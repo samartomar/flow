@@ -917,7 +917,7 @@ def named(name: str) -> Cli | None:
 def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
           cwd: str | None = None, cancel: threading.Event | None = None,
           cap: float | None = None, use_acp: bool = False,
-          on_chunk=None) -> tuple[str | None, str]:
+          on_chunk=None, session_id: str = "") -> tuple[str | None, str]:
     """One CLI, asked once: over ACP when `use_acp` and it has a route, else one process.
 
     **Over ACP the agent process stays warm** between calls and a session is open before
@@ -937,8 +937,10 @@ def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
             wait = min(wait, cap)
         out, reason, retry = acp.POOL.invoke(cli.name, prompt, timeout=wait, cwd=cwd,
                                              cancel=cancel, model=model, effort=effort,
-                                             on_chunk=on_chunk)
-        if out is not None or not retry:
+                                             on_chunk=on_chunk, session_id=session_id)
+        if out is not None or not retry or session_id:
+            # A question for a session that already exists is not quietly answered by a
+            # fresh one-shot that knows none of its history: the caller says so instead.
             return out, reason
     if cap is None:
         return _invoke(tuned(cli, model, effort), prompt, timeout=timeout, cwd=cwd,
@@ -960,6 +962,7 @@ def _invoke_any(
     health: Health | None = None,
     use_acp: bool = False,
     on_chunk=None,
+    session_id: str = "",
 ) -> tuple[str | None, str, Cli | None]:
     """Run `prompt`, falling through the preference order until one CLI answers.
 
@@ -1025,7 +1028,8 @@ def _invoke_any(
     timeout = sane_timeout(timeout)
     if cli is not None:
         out, reason = _call(cli, model, effort, prompt, timeout=timeout, cwd=cwd,
-                            cancel=cancel, use_acp=use_acp, on_chunk=on_chunk)
+                            cancel=cancel, use_acp=use_acp, on_chunk=on_chunk,
+                            session_id=session_id)
         # The *untuned* entry goes back to the caller. What answered is still codex, and
         # the pill's marker, the trace and `_clean`'s per-CLI stripping all key off that
         # identity — a tuned copy is the same CLI with a flag on it, not another one.
@@ -1879,6 +1883,7 @@ def ask(
     health: Health | None = None,
     use_acp: bool = False,
     on_chunk=None,
+    session_id: str = "",
 ) -> tuple[str | None, str]:
     """P9: put a question to the agent CLI and return its answer.
 
@@ -1922,6 +1927,7 @@ def ask(
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
         model=model, effort=effort, health=health, use_acp=use_acp, on_chunk=on_chunk,
+        session_id=session_id,
     )
     if out is None:
         return None, reason

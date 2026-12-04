@@ -120,6 +120,15 @@ def main():
                 result["models"] = {"currentModelId": MODELS[0],
                                     "availableModels": [{"modelId": m, "name": m} for m in MODELS]}
             send({"jsonrpc": "2.0", "id": rid, "result": result})
+        elif method == "session/load":
+            sid = params.get("sessionId")
+            # History is replayed before the answer, as claude's adapter does.
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid, "update": {"sessionUpdate": "user_message_chunk",
+                                             "content": {"type": "text", "text": "old question"}}}})
+            update(sid, "OLD HISTORY ")
+            result = {"configOptions": CONFIG} if CONFIG else {}
+            send({"jsonrpc": "2.0", "id": rid, "result": result})
         elif method == "session/set_model":
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method == "session/set_config_option":

@@ -67,6 +67,24 @@ asked first unless it has been failing. The bar above is not met for it, so `Pro
 stays off; what ACP is kept for regardless is what the next slices need - reaching a
 session that is already open, and handing work off.
 
+**Ask reaches the session already open for the project (same day), with ACP on.**
+`flow/sessions.py` asks `claude agents --json --all` (0.3 s) which sessions are open -
+terminals as `idle`/`busy`, background agents as `working`/`blocked` - and picks the one
+started in the workspace folder: an idle one over a busy one, a terminal over a
+background job, the latest after that. The question is asked of a copy of it over ACP
+(`session/load`, with its history), and the note says so as it leaves: "asking your
+claude session "flow-8c" from the terminal - a copy of it, so the terminal will not show
+this". **A busy session is waited for**, said aloud, and a side chat answers if it is
+still working when Ask's wait runs out: a copy asked mid-turn could split the
+conversation, and the prototype's "wait, side chat or copy anyway" buttons are their own
+slice. A session that cannot be reached hands over to a side chat out loud, never
+silently - a one-shot that knows none of the session's history is not the same answer.
+Measured live: a claude session opened in a terminal and told a codeword was found idle,
+and Flow's Ask answered "TANGERINE" from it, first words at 6.4 s and whole at 8.9 s
+(reopening a real session's history costs a few seconds over a fresh one). Only claude
+reports whether its sessions are open; codex (reached live with `codex queue`) and
+opencode follow when Flow can tell an open session from a saved one.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

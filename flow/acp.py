@@ -358,8 +358,13 @@ class Pool:
     def invoke(self, name: str, prompt: str, *, timeout: float, cwd: str | None = None,
                cancel: threading.Event | None = None, model: str = "",
                effort: str = "", on_chunk: Callable[[str], None] | None = None,
-               ) -> tuple[str | None, str, bool]:
-        """Ask `name` one question in a fresh session.
+               session_id: str = "") -> tuple[str | None, str, bool]:
+        """Ask `name` one question in a fresh session, or in `session_id`.
+
+        `session_id` reopens a session that already exists - the one open in the user's
+        terminal - with its whole history (`session/load`), so the question is asked of
+        the agent that already knows the task. Its replayed history is not part of the
+        answer: the listener is attached only once the load has finished.
 
         `on_chunk` is told the answer so far each time a piece of it arrives, on the
         agent's reader thread: the caller hops threads itself. A listener that raises
@@ -373,7 +378,14 @@ class Pool:
         cwd = cwd or os.getcwd()
         try:
             agent = self._agent(name)
-            session = agent.take_session(cwd)
+            if session_id:
+                params = {"sessionId": session_id, "cwd": cwd, "mcpServers": []}
+                if agent.meta:
+                    params["_meta"] = agent.meta
+                session = {**agent.request("session/load", params, START_SEC),
+                           "sessionId": session_id}
+            else:
+                session = agent.take_session(cwd)
         except AgentError as exc:
             return None, str(exc), True
         sid = session["sessionId"]
@@ -433,7 +445,8 @@ class Pool:
             return None, str(exc), True
         finally:
             agent.listen(sid, None)
-        agent.warm(cwd)
+        if not session_id:
+            agent.warm(cwd)
         out = "".join(chunks).strip()
         if result.get("stopReason") not in (None, "end_turn") and not out:
             return None, f"{name} stopped: {result.get('stopReason')}", False

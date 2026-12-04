@@ -26,7 +26,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, kinds, lenses
+from . import acp, kinds, lenses, sessions
 from .asr import Transcriber, WhisperTranscriber
 from .audio import BLOCK, Mic, SpeechGate
 from .diag import Diag, NullDiag
@@ -70,7 +70,7 @@ from .profile import path_key
 from .refine import TIMEOUT_SEC as REFINE_TIMEOUT_SEC
 from .refine import MAX_CHARS as REFINE_MAX_CHARS
 from .refine import ASK_TIMEOUT_SEC, EFFORT_DEFAULT, EFFORTS, Health
-from .refine import app_note, ask, available, refine, tail_sent
+from .refine import app_note, ask, available, named, refine, tail_sent
 from .thread import ASK_CONTEXT_CHARS, Thread
 
 # -- P4/P8: what a repair typed by hand teaches -------------------------------
@@ -1000,6 +1000,10 @@ def _landing_reason(problem: str) -> str:
         if needle in low:
             return category
     return "other"
+
+#: How often a busy session is looked at again while a question waits for it.
+BUSY_POLL_SEC = 2.0
+
 
 class _AnyOf:
     """Set when any of its events is: what `refine` and `acp` poll as one cancel."""
@@ -5455,20 +5459,75 @@ class Session:
             # the question it belongs to is still the one being asked.
             self.post(lambda: self._partial_reply(op, typed, text))
 
+        def say(text: str) -> None:
+            self.post(lambda: self._emit("note", text) if op == self._ask_op else None)
+
         def work() -> None:
             passed_over: list[str] = []
-            result = ask(framed, cwd=self._refine_cwd, context=context,
-                         cancel=halt, artifact=artifact,
-                         cli=self._cli, timeout=self.ask_timeout,
-                         model=self.cli_model, effort=self.cli_effort,
-                         skipped=passed_over, health=self.cli_health,
-                         use_acp=self.use_acp, on_chunk=piece)
+            target = self._open_session(halt, say)
+            result = None
+            if target is not None:
+                result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
+                             artifact=artifact, cli=named(target.agent),
+                             timeout=self.ask_timeout, model=self.cli_model,
+                             effort=self.cli_effort, skipped=passed_over,
+                             health=self.cli_health, use_acp=True, on_chunk=piece,
+                             session_id=target.session_id)
+                if result[0] is None and not halt.is_set():
+                    say(f"could not reach your {target.agent} session ({result[1]}) - "
+                        f"asking a side chat instead")
+                    result = None
+            if result is None:
+                result = ask(framed, cwd=self._refine_cwd, context=context,
+                             cancel=halt, artifact=artifact,
+                             cli=self._cli, timeout=self.ask_timeout,
+                             model=self.cli_model, effort=self.cli_effort,
+                             skipped=passed_over, health=self.cli_health,
+                             use_acp=self.use_acp, on_chunk=piece)
             with self._ask_lock:
                 # Written after `ask` returns and read under this lock, which is what
                 # makes the list safe to hand across: the worker owns it until here.
                 self._ask_result = (op, result, tuple(passed_over))
 
         threading.Thread(target=work, daemon=True, name="ask").start()
+
+    def _open_session(self, halt, say):
+        """The agent session already open for this project, ready to be asked, or None.
+
+        Runs on the question's own thread: the lookup is a process (0.3 s for claude)
+        and a busy session is waited for, neither of which may hold the pill's frame.
+
+        **Busy is waited for, not interrupted.** claude's terminal sessions can only be
+        reached as a copy, and a copy asked while the terminal is working could split
+        the conversation in two; so the question waits for it to finish, says so, and
+        goes to a side chat if it is still working when the wait runs out.
+        """
+        if not self.use_acp or not self._refine_cwd:
+            return None
+        agents = [self._cli.name] if self._cli is not None else [c.name for c in available()]
+        target = sessions.find(self._refine_cwd, agents)
+        if target is None:
+            return None
+        where = "terminal" if target.kind == "interactive" else "background"
+        if target.busy:
+            say(f"your {target.agent} session is working in the {where} - "
+                f"asking it when it is done")
+            end = time.monotonic() + self.ask_timeout
+            while target is not None and target.busy:
+                if halt.is_set():
+                    return None
+                if time.monotonic() >= end:
+                    say(f"your {target.agent} session is still working - "
+                        f"asking a side chat instead")
+                    return None
+                time.sleep(BUSY_POLL_SEC)
+                target = sessions.find(self._refine_cwd, agents)
+            if target is None:
+                return None
+        label = f' "{target.name[:40]}"' if target.name else ""
+        say(f"asking your {target.agent} session{label} from the {where} - a copy of it, "
+            f"so the {where} will not show this")
+        return target
 
     def _partial_reply(self, op, typed: bool, text: str) -> None:
         """The answer so far, for the surface that asked: shown while it grows."""
