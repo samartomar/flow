@@ -1817,6 +1817,19 @@ CLI's reading of it, ask for one; that is an ordinary question in converse mode.
 up is a second, and a session that keeps a dozen notes and is never told to wrap up leaves
 your disk exactly as it found it. Flow's own settings folder is never where notes go.
 
+### When your agent session is busy
+
+If Ask finds your session for the project working in the terminal, it does not interrupt
+it: the question waits until the session is idle, and goes to a side chat if it is still
+working when the wait runs out. The card says which session it is waiting for and offers
+the other two answers:
+
+- **Side chat** asks a fresh agent now, without the session.
+- **Copy anyway** asks a copy of the busy session now. The copy knows the task so far
+  but not what the terminal is doing this minute, and the terminal does not show it.
+
+Doing nothing is the third answer: it keeps waiting.
+
 ### Handing a task to an agent: "go do it"
 
 When a conversation has worked out what to do, say **"go do it"** (also "go ahead and do

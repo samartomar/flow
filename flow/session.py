@@ -1237,6 +1237,11 @@ class Session:
         self.jobs = jobs.Jobs(lambda job: self.post(lambda: self._job_changed(job)))
         #: The agent that gave the answer on screen: who a hand-off goes to.
         self._reply_agent = ""
+        #: The busy session a question is waiting for (`_open_session`), or None. The
+        #: card offers what else to do meanwhile; `choose_busy` is the answer.
+        self.waiting_on: sessions.Open | None = None
+        self._busy_choice = ""
+        self._busy_pick = threading.Event()
         #: The question in flight's own stop (`_start_ask`); a set Event when none is.
         self._ask_stop = threading.Event()
         self._ask_stop.set()
@@ -5593,7 +5598,10 @@ class Session:
         **Busy is waited for, not interrupted.** claude's terminal sessions can only be
         reached as a copy, and a copy asked while the terminal is working could split
         the conversation in two; so the question waits for it to finish, says so, and
-        goes to a side chat if it is still working when the wait runs out.
+        goes to a side chat if it is still working when the wait runs out. Meanwhile
+        the card offers the other two answers (`choose_busy`): a side chat now, or a
+        copy of the busy session anyway, which knows the task but not what the
+        terminal is doing this minute.
         """
         if not self.use_acp or not self._refine_cwd:
             return None
@@ -5602,25 +5610,57 @@ class Session:
         if target is None:
             return None
         where = "terminal" if target.kind == "interactive" else "background"
+        label = f' "{target.name[:40]}"' if target.name else ""
         if target.busy:
             say(f"your {target.agent} session is working in the {where} - "
                 f"asking it when it is done")
-            end = time.monotonic() + self.ask_timeout
-            while target is not None and target.busy:
-                if halt.is_set():
-                    return None
-                if time.monotonic() >= end:
-                    say(f"your {target.agent} session is still working - "
-                        f"asking a side chat instead")
-                    return None
-                time.sleep(BUSY_POLL_SEC)
-                target = sessions.find(self._refine_cwd, agents)
+            busy = target
+            self._busy_pick.clear()
+            self.post(lambda: self._set_waiting_on(busy))
+            try:
+                end = time.monotonic() + self.ask_timeout
+                while target is not None and target.busy:
+                    if halt.is_set():
+                        return None
+                    pick = self._busy_choice if self._busy_pick.is_set() else ""
+                    if pick == "side":
+                        say("asking a side chat instead, as you chose")
+                        return None
+                    if pick == "copy":
+                        say(f"asking a copy of your {target.agent} session{label} while it "
+                            f"works - it will not know what the {where} is doing now")
+                        return target
+                    if time.monotonic() >= end:
+                        say(f"your {target.agent} session is still working - "
+                            f"asking a side chat instead")
+                        return None
+                    # Woken at once by a choice on the card; otherwise looked at again.
+                    self._busy_pick.wait(BUSY_POLL_SEC)
+                    if not self._busy_pick.is_set():
+                        target = sessions.find(self._refine_cwd, agents)
+            finally:
+                self.post(lambda: self._set_waiting_on(None))
             if target is None:
                 return None
-        label = f' "{target.name[:40]}"' if target.name else ""
         say(f"asking your {target.agent} session{label} from the {where} - a copy of it, "
             f"so the {where} will not show this")
         return target
+
+    def _set_waiting_on(self, target) -> None:
+        self.waiting_on = target
+        self._emit("busy", f"{target.agent}\t{target.name}" if target is not None else "")
+
+    def choose_busy(self, choice: str) -> bool:
+        """What to do about a question waiting for a busy session: "side" asks a side
+        chat now, "copy" asks a copy of the busy session anyway, "wait" keeps waiting
+        (what happens if nobody chooses)."""
+        if self.waiting_on is None or choice not in ("side", "copy", "wait"):
+            return False
+        self.diag.write("busy_choice", route=choice)
+        if choice != "wait":
+            self._busy_choice = choice
+            self._busy_pick.set()
+        return True
 
     def _partial_reply(self, op, typed: bool, text: str) -> None:
         """The answer so far, for the surface that asked: shown while it grows."""

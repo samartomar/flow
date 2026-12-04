@@ -121,6 +121,16 @@ ahead and Not this (it does not come up while you are talking; a tap brings it),
 blue dot while one works. Not yet: answering by voice, a list of past jobs, and showing
 a result that arrives after a job's turn has ended.
 
+**A busy session: wait, side chat, or copy anyway (same day).** A question for a busy
+session still waits on its own (the safe default: a copy asked mid-turn misses what the
+terminal is doing), and now the card says which session and offers Side chat where Send
+sits and Copy anyway beside Copy; a choice wakes the waiting question at once rather than
+at the next 2 s look. Driven in the real app against a busy claude session: the card was
+up 0.4 s after the question, and Side chat answered 4.9 s after the press. Found doing
+it: Ask looks only for sessions of the agent it asks, so with codex as Ask's agent an
+open claude session is never seen; and a second, idle session in the same folder is
+preferred to the busy one, by design.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

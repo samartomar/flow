@@ -149,5 +149,66 @@ class TestRouting(Routed):
         found.assert_not_called()
 
 
+class TestChoosingWhileItIsBusy(Routed):
+    """The card's other two answers to a busy session (decisions.md 2026-12-04)."""
+
+    def ask_choosing(self, choice, answers):
+        def fake(question, **kw):
+            self.calls.append(kw)
+            return answers.pop(0) if answers else (None, "claude was cancelled")
+
+        self.s.toggle_mode(to=CONVERSE)
+        self.s.draft.set("why does the fallback key not register")
+        busy = mock.Mock(return_value=open_session(busy=True, sid="term-busy"))
+        events, chose = [], []
+        with mock.patch("flow.session.ask", side_effect=fake),                 mock.patch("flow.sessions.find", busy):
+            self.s.send()
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                self.s.pump_results()
+                events += self.s.events()
+                if self.s.waiting_on is not None and not chose:
+                    chose.append(self.s.choose_busy(choice))
+                if any(e.kind in ("reply", "error") for e in events):
+                    break
+                if choice == "wait" and chose and time.monotonic() > end - 4.5:
+                    break  # half a second of waiting is the whole claim
+                time.sleep(0.01)
+            # Ended inside the patches, so no question thread outlives this test and
+            # reads the next one's fakes - which is how this test first made another flaky.
+            self.s._ask_stop.set()
+            for t in threading.enumerate():
+                if t.name == "ask":
+                    t.join(5)
+        return events, chose
+
+    def test_the_card_hears_which_session_is_busy_and_when_the_wait_ends(self):
+        events, _ = self.ask_choosing("side", [("side answer", "claude")])
+        busy = [e.text for e in events if e.kind == "busy"]
+        self.assertEqual(busy, ["claude	the hotkey bug", ""])
+        self.assertIsNone(self.s.waiting_on)
+
+    def test_side_chat_asks_one_now_without_the_session(self):
+        events, chose = self.ask_choosing("side", [("side answer", "claude")])
+        self.assertEqual(chose, [True])
+        self.assertEqual(self.calls[0].get("session_id", ""), "")
+        self.assertIn("side answer", [e.text for e in events if e.kind == "reply"])
+
+    def test_copy_anyway_asks_the_busy_session_and_says_what_it_cannot_know(self):
+        events, _ = self.ask_choosing("copy", [("copy answer", "claude")])
+        self.assertEqual(self.calls[0]["session_id"], "term-busy")
+        notes = [e.text for e in events if e.kind == "note"]
+        self.assertTrue(any("copy of your claude session" in n and "will not know" in n
+                            for n in notes), notes)
+
+    def test_wait_changes_nothing_and_nothing_is_chosen_without_a_wait(self):
+        self.assertFalse(self.s.choose_busy("side"), "no question is waiting")
+        events, chose = self.ask_choosing("wait", [])
+        self.assertEqual(chose, [True])
+        self.assertTrue(all(c.get("session_id", "") == "" for c in self.calls),
+                        "the busy session was never asked")
+        self.assertTrue(any(e.kind == "busy" and e.text for e in events))
+
+
 if __name__ == "__main__":
     unittest.main()

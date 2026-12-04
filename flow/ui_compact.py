@@ -593,6 +593,9 @@ PANEL_SPEC[DRAFTING] = {
 #: and, while it waits for you, Go ahead where Send sits and Not this beside Copy.
 JOB = "job"
 GO_LABEL, NOT_LABEL = "Go ahead", "Not this"
+#: An Ask waiting for your busy agent session (decisions.md 2026-12-04): it waits on its
+#: own, and the card offers the other two answers in the same two places.
+SIDE_LABEL, COPY_LABEL = "Side chat", "Copy anyway"
 
 PANEL_SPEC[JOB] = {
     "heard_tag": None,
@@ -1061,6 +1064,8 @@ class CompactPill(tk.Tk):
     _drafting = None
     #: The hand-off job the card is showing, or None (`_show_job`).
     _job = None
+    #: The card's sentence while a question waits for a busy session (`_busy_news`).
+    _busy_text = ""
     #: Whether Refine and Ask raise the panel while you talk, as they did until
     #: 2026-11-22 (`Profile.panel_flows`, and decisions.md of that date, "The pill is an
     #: indicator"). False is the product: a Refine lands where you were typing, an
@@ -2201,6 +2206,8 @@ class CompactPill(tk.Tk):
                 self._say(_clip(ev.text))
             elif ev.kind == "job":
                 self._job_news(ev.text)
+            elif ev.kind == "busy":
+                self._busy_news(ev.text)
             elif ev.kind == "kept":
                 # The notes loop (one-surface.md step 4). A word, or the file's name
                 # when the notes were written to one — the user asked for a file and
@@ -3723,6 +3730,11 @@ class CompactPill(tk.Tk):
             job = self._job_shown()
             waiting = job is not None and job.question is not None
             return {**PANEL_SPEC[JOB], "send": waiting, "decline": waiting}
+        if self._busy_shown():
+            # A question waiting for a busy session: Side chat where Send sits, Copy
+            # anyway beside Copy; Insert and Continue have nothing to act on yet.
+            return {**PANEL_SPEC[CONVERSE], "send": True, "decline": True,
+                    "insert": False, "continue": False}
         return PANEL_SPEC.get(self._panel_mode, PANEL_SPEC[CONVERSE])
 
     def _result_tag(self) -> str:
@@ -4255,8 +4267,11 @@ class CompactPill(tk.Tk):
         elif self._spec()["send"] and _hit(layout.send, x, y):
             self._panel_send()
         elif (self._spec().get("decline")
-              and _hit(_insert_rect(layout.footer_y), x, y)):
-            self._answer_job(-1)
+              and _hit(self._decline_bounds(layout.footer_y), x, y)):
+            if self._busy_shown():
+                self.session.choose_busy("copy")
+            else:
+                self._answer_job(-1)
         elif (self._spec().get("insert")
               and _hit(self._insert_bounds(layout.footer_y), x, y)):
             self._insert_answer()
@@ -4276,7 +4291,8 @@ class CompactPill(tk.Tk):
         Keyed off `send` so "the modes holding one prompt worth correcting" stays a
         single fact rather than a mode list that can drift from `PANEL_SPEC`.
         """
-        return bool(self._spec()["send"]) and self._panel_mode not in (DRAFTING, JOB)
+        return (bool(self._spec()["send"]) and self._panel_mode not in (DRAFTING, JOB)
+                and not self._busy_shown())
 
     def _draw_edit_chip(self, layout: _Layout) -> None:
         """The Edit chip, in the same chip paint Send and Copy get.
@@ -4515,6 +4531,53 @@ class CompactPill(tk.Tk):
         if not self._panel_open:
             self._open_panel()
 
+    # -- an Ask waiting for a busy session -------------------------------------
+
+    def _busy_shown(self) -> bool:
+        """Whether the card is an Ask waiting for a busy session (`Session.waiting_on`)."""
+        from .sessions import Open
+        session = self.__dict__.get("session")
+        return (self._panel_mode == CONVERSE
+                and isinstance(getattr(session, "waiting_on", None), Open))
+
+    def _busy_news(self, text: str) -> None:
+        """The question started or stopped waiting for a busy session."""
+        if not text:
+            # Asked now, one way or another: the waiting sentence goes, and the card's
+            # own "asking via ..." line stands until the answer replaces it.
+            if self._panel_result == self._busy_text:
+                self._panel_result = ""
+            return
+        agent, _, name = text.partition("	")
+        target = self.session.waiting_on
+        where = "background" if getattr(target, "kind", "") == "background" else "terminal"
+        if len(name) > 40:
+            name = name[:39].rstrip() + "…"
+        label = f' "{name}"' if name else ""
+        self._panel_mode = CONVERSE
+        self._panel_heard = getattr(self.session, "_last_question", "") or self._panel_heard
+        self._panel_heard_final = True
+        self._panel_failed = False
+        self._panel_result = self._busy_text = (
+            f"Your {agent} session{label} is working in the {where}. Flow asks it when "
+            f"it is done - or ask a side chat now, or a copy of the session anyway.")
+        if not self._panel_open:
+            self._open_panel()
+
+    def _send_label(self) -> str:
+        if self._panel_mode == JOB:
+            return GO_LABEL
+        return SIDE_LABEL if self._busy_shown() else "Send"
+
+    def _decline_label(self) -> str:
+        return COPY_LABEL if self._busy_shown() else NOT_LABEL
+
+    def _decline_bounds(self, y: int) -> tuple:
+        """The second answer's chip, beside Copy and as wide as its label."""
+        left, top, right, bottom = _insert_rect(y)
+        width = self._text_width(self._decline_label(), FONT_CHIP) + 14
+        return left, top, max(right, left + width), bottom
+
     def _answer_job(self, index: int) -> None:
         """Go ahead (the first option) or Not this (the last), for the job shown."""
         job = self._job_shown()
@@ -4547,6 +4610,9 @@ class CompactPill(tk.Tk):
             return
         if self._panel_mode == JOB:
             self._answer_job(0)
+            return
+        if self._busy_shown():
+            self.session.choose_busy("side")
             return
         text = self._panel_text()
         if text:
@@ -5026,9 +5092,9 @@ class CompactPill(tk.Tk):
             c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=self._insert_label(),
                           font=FONT_CHIP, fill=CODE)
         if spec.get("decline"):
-            x1, y1, x2, y2 = _insert_rect(layout.footer_y)
+            x1, y1, x2, y2 = self._decline_bounds(layout.footer_y)
             _round_rect(c, x1, y1, x2, y2, CHIP_H // 2, fill=CHIP, outline="")
-            c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=NOT_LABEL,
+            c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=self._decline_label(),
                           font=FONT_CHIP, fill=CODE)
         elif not spec.get("insert") or self._insert_label() == INSERT_LABEL:
             c.create_text(x2 + 10, (y1 + y2) // 2, anchor="w",
@@ -5038,7 +5104,7 @@ class CompactPill(tk.Tk):
             _round_rect(c, x1, y1, x2, y2, CHIP_H // 2,
                         fill=PRIMARY_FILL, outline="")
             c.create_text((x1 + x2) // 2, (y1 + y2) // 2,
-                          text=GO_LABEL if self._panel_mode == JOB else "Send",
+                          text=self._send_label(),
                           font=FONT_CHIP_PRIMARY, fill=PRIMARY_TEXT)
         if spec.get("continue"):
             x1, y1, x2, y2 = _continue_rect(layout.footer_y)
