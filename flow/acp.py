@@ -62,6 +62,45 @@ START_SEC = 30.0
 CANCEL_GRACE_SEC = 3.0
 _POLL_SEC = 0.05
 
+#: Every session Flow opened itself while it runs: side chats, spares, hand-off jobs.
+#: opencode's service lists them beside the person's own and nothing tells them apart,
+#: so `sessions.opencode_sessions` leaves these out rather than take one for theirs.
+OWN_SESSIONS: set[str] = set()
+#: Where `OWN_SESSIONS` is kept between runs, or None to keep it in memory only (every
+#: test). Set at startup beside the profile: a side chat from yesterday's Flow is still
+#: Flow's. Session ids only - never a word that was said or answered.
+OWN_FILE = None
+#: How many ids the file keeps; the oldest go first.
+OWN_KEEP = 500
+
+
+def remember_own(path) -> None:
+    """Load Flow's own session ids from `path`, and keep new ones there from now on."""
+    global OWN_FILE
+    OWN_FILE = path
+    try:
+        with open(path, encoding="utf-8") as f:
+            OWN_SESSIONS.update(line.strip() for line in f if line.strip())
+    except OSError:
+        pass
+
+
+def _own(session_id: str) -> None:
+    OWN_SESSIONS.add(session_id)
+    if OWN_FILE is None:
+        return
+    try:
+        with open(OWN_FILE, encoding="utf-8") as f:
+            kept = [line.strip() for line in f if line.strip()]
+    except OSError:
+        kept = []
+    kept = (kept + [session_id])[-OWN_KEEP:]
+    try:
+        with open(OWN_FILE, "w", encoding="utf-8") as f:
+            f.write("\n".join(kept) + "\n")
+    except OSError:
+        pass  # remembered for this run; the next one may mistake it, as before
+
 
 def resolve_route(name: str) -> tuple[str, ...] | None:
     """The full command for `name`'s route, or None when its program is not on PATH."""
@@ -350,7 +389,10 @@ class Agent:
         params = {"cwd": cwd, "mcpServers": []}
         if self.meta:
             params["_meta"] = self.meta
-        return self.request("session/new", params, START_SEC)
+        session = self.request("session/new", params, START_SEC)
+        if session.get("sessionId"):
+            _own(str(session["sessionId"]))
+        return session
 
     def take_session(self, cwd: str) -> dict:
         """A ready session for `cwd`: the spare opened earlier, or a new one now."""

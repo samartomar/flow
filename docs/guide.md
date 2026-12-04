@@ -1817,6 +1817,22 @@ CLI's reading of it, ask for one; that is an ordinary question in converse mode.
 up is a second, and a session that keeps a dozen notes and is never told to wrap up leaves
 your disk exactly as it found it. Flow's own settings folder is never where notes go.
 
+### Which sessions Ask can reach
+
+With agents over ACP on, Ask looks for a session of its agent already open in the project
+folder and asks a copy of it, so the answer knows what you were working on. The copy
+changes nothing in your session: nothing is added to its history, and its mode and
+permissions are left alone.
+
+| Agent | How Flow sees it is open | The copy |
+|---|---|---|
+| claude | `claude agents`: every terminal and background session | ACP `session/load` |
+| codex | its local daemon: the sessions loaded in a terminal | a read-only fork that is never saved |
+| opencode | its service: the session in the folder used within the hour, or working now | a fork, deleted afterwards |
+
+Flow keeps the ids of the sessions it opens itself in `own-sessions.txt` beside the
+profile, so that opencode never mistakes one of Flow's side chats for yours.
+
 ### When your agent session is busy
 
 If Ask finds your session for the project working in the terminal, it does not interrupt

@@ -131,6 +131,27 @@ it: Ask looks only for sessions of the agent it asks, so with codex as Ask's age
 open claude session is never seen; and a second, idle session in the same folder is
 preferred to the busy one, by design.
 
+**codex and opencode sessions, asked as copies (same day).** Both now run their terminal
+sessions on a shared local service, and that is where Flow finds them. codex: the
+daemon's `thread/loaded/list` and `thread/list` give the open threads, folder and
+idle/active (0.02 s; WebSocket over `codex app-server proxy`, stdlib only). opencode:
+`opencode api` to its service; it says which sessions are running right now and nothing
+about which is open in a terminal, so the one used in the folder within the hour stands
+for it. Every one is asked as a copy that leaves the person's session as it was
+(`sessions.ask_copy`): codex an ephemeral, read-only `thread/fork` through the daemon
+(asking the thread itself would show in the terminal, but its read-only override
+"applies to this turn and subsequent turns"); opencode a service fork (0.6 s), asked over
+ACP and then deleted. **Corrected on the way:** opencode's ACP `session/load` is not a
+copy, as noted above - it asked the real session and left it in plan mode; claude's still
+is. Found in the real app: opencode's service lists Flow's own sessions (the spare an ACP
+connection opens, side chats) beside the person's, so Flow leaves out sessions that
+never answered and the ids it opened itself, kept between runs in `own-sessions.txt`
+beside the profile (ids only). Driven in the real app with Ask set to each: codex answered
+13.8 s after the press and opencode 5.7 s, and both probe sessions' histories were
+unchanged afterwards. Still: Ask looks only at the agent it asks; opencode's spares stay
+in its list as empty sessions; a side chat from before this file existed can still pass
+for the person's within the hour.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

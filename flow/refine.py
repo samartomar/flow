@@ -928,19 +928,25 @@ def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
     reach the agent through the protocol, the way `tuned` puts them on a one-shot's argv.
     A CLI that wants a neutral folder (`Cli.neutral_cwd`) keeps its one-shot for now.
     """
-    if use_acp and cli.name in acp.ROUTES and not cli.neutral_cwd:
+    if session_id or (use_acp and cli.name in acp.ROUTES and not cli.neutral_cwd):
         if cancel is not None and cancel.is_set():
             return None, f"{cli.name} was cancelled"
         wait = sane_timeout(timeout if cli.timeout_sec is None
                             else max(timeout, cli.timeout_sec))
         if cap is not None:
             wait = min(wait, cap)
+        if session_id:
+            # A session somebody already has open: a copy of it is asked, in the way
+            # each agent gives one (`sessions.ask_copy`). Never quietly answered by a
+            # fresh one-shot that knows none of its history: the caller says so instead.
+            from . import sessions
+            return sessions.ask_copy(cli.name, session_id, prompt, timeout=wait, cwd=cwd,
+                                     cancel=cancel, model=model, effort=effort,
+                                     on_chunk=on_chunk)
         out, reason, retry = acp.POOL.invoke(cli.name, prompt, timeout=wait, cwd=cwd,
                                              cancel=cancel, model=model, effort=effort,
-                                             on_chunk=on_chunk, session_id=session_id)
-        if out is not None or not retry or session_id:
-            # A question for a session that already exists is not quietly answered by a
-            # fresh one-shot that knows none of its history: the caller says so instead.
+                                             on_chunk=on_chunk)
+        if out is not None or not retry:
             return out, reason
     if cap is None:
         return _invoke(tuned(cli, model, effort), prompt, timeout=timeout, cwd=cwd,

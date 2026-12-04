@@ -922,6 +922,10 @@ def _run_app(args, desktop_launch=None) -> int:
     # CLI whose adapter is missing is reached the old way, and this line says which.
     from . import acp
     from .refine import available as _available_clis
+    if profile is not None:
+        # Flow's own agent sessions, kept beside the profile so a later run does not
+        # take yesterday's side chat for the person's open session (`sessions.py`).
+        acp.remember_own(profile.path.parent / "own-sessions.txt")
     if profile is not None and profile.acp:
         clis = [c.name for c in _available_clis()]
         warm = [n for n in clis if acp.resolve_route(n)]

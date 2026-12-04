@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
+import time
 from typing import Callable, NamedTuple
 
 #: How long the lookup may take before Ask goes ahead without it.
@@ -102,8 +104,140 @@ def claude_sessions(run: Callable | None = None) -> list[Open]:
     return parse_claude(done.stdout or "") if done.returncode == 0 else []
 
 
+def codex_sessions(threads: Callable[[], list[dict]] | None = None) -> list[Open]:
+    """The codex sessions open in a terminal, from the daemon they run on
+    (`flow.codex_daemon`); none when no codex terminal has started it."""
+    from . import codex_daemon
+
+    try:
+        listed = (threads or codex_daemon.open_threads)()
+    except codex_daemon.DaemonError:
+        return []
+    found = []
+    for t in listed:
+        cwd = t.get("cwd") or ""
+        status = (t.get("status") or {}).get("type")
+        if not t.get("id") or not cwd or status not in ("idle", "active"):
+            continue
+        name = t.get("name") or (t.get("preview") or "")[:60]
+        try:
+            started = float(t.get("createdAt") or 0)
+        except (TypeError, ValueError):
+            started = 0.0
+        found.append(Open("codex", str(t["id"]), str(cwd), status == "active",
+                          "interactive", str(name), started))
+    return found
+
+
+#: How recently an opencode session must have been used to count as the one somebody
+#: has open. opencode's service keeps every session it ever ran and says only which are
+#: running *right now* (`/api/session/active`, "sessions whose agent is running right
+#: now in this server process") - nothing marks a session as open in a terminal. So the
+#: session in the folder that is working, or was used within the hour, stands for it.
+#: The gap left: a side chat from an earlier run of Flow, used within the hour, looks
+#: like the person's own - this run remembers only the sessions it opened itself.
+OPENCODE_RECENT_SEC = 3600.0
+
+
+def _opencode_api(*args: str, run: Callable | None = None) -> dict | None:
+    """One request to the opencode service through `opencode api` (it holds the key)."""
+    from .refine import named, resolve
+
+    cli = named("opencode")
+    exe = resolve(cli) if cli is not None else None
+    if not exe:
+        return None
+    try:
+        done = (run or subprocess.run)(
+            [exe, "api", *args], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=LOOKUP_SEC,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        data = json.loads(done.stdout or "")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and done.returncode == 0 else None
+
+
+def opencode_sessions(api: Callable[..., dict | None] | None = None,
+                      now: float | None = None) -> list[Open]:
+    """The opencode session in each folder that is working or was just used."""
+    from .acp import OWN_SESSIONS
+
+    api = api or _opencode_api
+    listed = (api("GET", "/api/session") or {}).get("data") or []
+    running = (api("GET", "/api/session/active") or {}).get("data") or {}
+    now = time.time() if now is None else now
+    found = []
+    for it in listed:
+        if not isinstance(it, dict) or not str(it.get("id", "")).startswith("ses"):
+            continue
+        if it["id"] in OWN_SESSIONS or not it.get("outcome"):
+            # Flow's own (a side chat, a spare, a job), or one that has never answered:
+            # the spare an ACP connection opens ahead of time is exactly that, and was
+            # the first "open session" this found - which then could not be forked.
+            continue
+        cwd = ((it.get("location") or {}).get("directory")) or ""
+        times = it.get("time") or {}
+        busy = it["id"] in running
+        try:
+            updated = float(times.get("updated") or 0) / 1000.0
+            started = float(times.get("created") or 0) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        if not cwd or not (busy or now - updated <= OPENCODE_RECENT_SEC):
+            continue
+        found.append(Open("opencode", it["id"], cwd, busy, "interactive",
+                          str(it.get("title") or ""), started))
+    return found
+
+
 #: The agents whose open sessions Flow can see, by `refine.Cli.name`.
-FINDERS: dict[str, Callable[[], list[Open]]] = {"claude": claude_sessions}
+FINDERS: dict[str, Callable[[], list[Open]]] = {
+    "claude": claude_sessions, "codex": codex_sessions, "opencode": opencode_sessions}
+
+
+def ask_copy(agent: str, session_id: str, prompt: str, *, timeout: float,
+             cwd: str | None = None, cancel: threading.Event | None = None,
+             model: str = "", effort: str = "", on_chunk=None,
+             api: Callable[..., dict | None] | None = None) -> tuple[str | None, str]:
+    """Ask a copy of an open session, never the session itself.
+
+    A copy knows the whole conversation and leaves the person's own session as it was:
+    nothing added to its history, its mode and permissions untouched. How each agent
+    gives one (measured 2026-12-04):
+
+    - **claude**: ACP `session/load` is itself a copy; the terminal does not show it.
+    - **codex**: an ephemeral, read-only fork through its daemon (`flow.codex_daemon`).
+    - **opencode**: ACP `session/load` is *not* a copy - it asked the real session and
+      left it in plan mode - so the service forks it first (0.6 s), the fork is asked,
+      and the fork is deleted afterwards.
+    """
+    from . import acp
+
+    if agent == "codex":
+        from . import codex_daemon
+        return codex_daemon.ask_copy(session_id, prompt, timeout=timeout, cancel=cancel,
+                                     on_chunk=on_chunk)
+    if agent == "opencode":
+        api = api or _opencode_api
+        fork = (api("POST", f"/api/session/{session_id}/fork", "-d", "{}") or {}).get("data")
+        fid = fork.get("id") if isinstance(fork, dict) else None
+        if not fid:
+            return None, "opencode would not copy that session"
+        try:
+            out, reason, _ = acp.POOL.invoke("opencode", prompt, timeout=timeout, cwd=cwd,
+                                             cancel=cancel, model=model, effort=effort,
+                                             on_chunk=on_chunk, session_id=fid)
+        finally:
+            api("DELETE", f"/api/session/{fid}")
+        return out, reason
+    out, reason, _ = acp.POOL.invoke(agent, prompt, timeout=timeout, cwd=cwd, cancel=cancel,
+                                     model=model, effort=effort, on_chunk=on_chunk,
+                                     session_id=session_id)
+    return out, reason
 
 
 def find(cwd: str | None, agents: list[str], finders: dict | None = None) -> Open | None:
