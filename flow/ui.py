@@ -1773,8 +1773,9 @@ BUBBLE_FRAME = PAD + 6 + HELP_FOOT_BAND
 #: not admit to having.
 #: Re-measured for the compact pass (2026-09-01) at 17 px lines and 6 px gaps: the
 #: whole sheet with all five hotkeys registered is **1 075 px**, and this sits just above
-#: it, as before.
-HELP_MAX_H = 1090
+#: it, as before. **1 092 px** since "go do it" joined the command table (2026-12-04),
+#: one 17 px row past the old cap.
+HELP_MAX_H = 1110
 #: Air left around the window inside the work area, so it reads as floating rather than
 #: as a panel wedged against the edges.
 HELP_MARGIN = 48

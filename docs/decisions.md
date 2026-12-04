@@ -100,6 +100,27 @@ the owner's profile has the panel flow on, and the first cut held drafts only wi
 it. With that fixed: two holds into an app that holds drafts pasted nothing and grew the
 draft, "scratch that" took the second back, and the send key pasted the draft once.
 
+**Hand-off jobs: "go do it", plan then ask (same day).** The owner chose what a handed-off
+agent may do: work read-only, stop with a plan, and change files only after it is
+approved. Measured first, on four agents handed "add a line to README.md" in their
+read-only mode: claude and Kimi show the plan as a permission request to leave plan mode
+(refusing it ends claude's turn with no text; Kimi re-plans in a loop and also asks its
+own questions as permission requests), while codex and opencode answer with the plan and
+stop. So Flow holds a permission request open until the person answers it, and treats a
+plan that ends a turn the same way. Going ahead moves the agent to the mode that edits
+but still asks (`acp._EDITS`: claude `acceptEdits`, codex `workspace-write`, opencode
+`build`, Kimi `default`); every agent made the edit and nothing else, and no file
+changed before approval on any of them. Options that would stop the agent asking
+(bypass, auto, yolo, full access) are never offered. A job has its own agent process,
+apart from the warm one Ask shares, and always runs over ACP, whatever `Profile.acp`
+says: a one-shot call cannot wait for an answer and carry on. "go do it", "go ahead and
+do it", "go fix it" and "hand it off" are whole-utterance only; 0 of the 580 EdAcc
+utterances fire it, but none contain the phrases, so the adversarial set carries the
+sentences that would. The pill: an amber ring while a job needs you, the card with Go
+ahead and Not this (it does not come up while you are talking; a tap brings it), and a
+blue dot while one works. Not yet: answering by voice, a list of past jobs, and showing
+a result that arrives after a job's turn has ended.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

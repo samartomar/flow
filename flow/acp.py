@@ -104,6 +104,39 @@ def choose_model(offered: list[str], current: str | None, model: str, effort: st
 #: ending in `#plan`. claude's session *started* in `auto`, which acts without asking.
 _READ_ONLY = ("read-only", "readonly", "plan")
 
+#: The mode values that let an agent change files and still ask before anything else,
+#: best first - what a hand-off job moves to once its plan is approved (`flow.jobs`).
+#: Measured 2026-12-04, handing each agent "add a line to README.md": claude's
+#: `acceptEdits`, codex's `workspace-write`, opencode's `build` and Kimi's `default` each
+#: made the edit and nothing else. Never the modes that stop asking altogether - claude's
+#: `auto` and `bypassPermissions`, codex's `agent-full-access`, Kimi's `yolo`.
+_EDITS = ("acceptedits", "workspace-write", "build", "default", "agent")
+
+
+def mode_value(values: list, words: tuple[str, ...]) -> str | None:
+    """The first of `values` that names one of `words`, best word first.
+
+    A value matches its word exactly or as a URL's fragment (Copilot's modes are URLs
+    ending in `#plan` and `#agent`)."""
+    for word in words:
+        hit = next((v for v in values if isinstance(v, str)
+                    and (v.lower() == word or v.lower().endswith("#" + word))), None)
+        if hit:
+            return hit
+    return None
+
+
+def edit_mode(options: list[dict]) -> tuple[str, str] | None:
+    """`(configId, value)` for the mode that edits but still asks, or None if none is
+    offered."""
+    for opt in options:
+        if opt.get("category") == "mode" and opt.get("id"):
+            values = [v.get("value") for v in opt.get("options") or [] if isinstance(v, dict)]
+            hit = mode_value(values, _EDITS)
+            if hit:
+                return opt["id"], hit
+    return None
+
 
 def choose_config(options: list[dict], model: str, effort: str) -> list[tuple[str, str]]:
     """The `(configId, value)` pairs to set on a new session, by ACP category.
@@ -125,12 +158,7 @@ def choose_config(options: list[dict], model: str, effort: str) -> list[tuple[st
         values = [v.get("value") for v in opt.get("options") or [] if isinstance(v, dict)]
         want = None
         if cat == "mode":
-            for word in _READ_ONLY:
-                hit = next((v for v in values if isinstance(v, str)
-                            and (v.lower() == word or v.lower().endswith("#" + word))), None)
-                if hit:
-                    want = hit
-                    break
+            want = mode_value(values, _READ_ONLY)
         elif cat == "thought_level" and effort and effort != "default":
             want = effort if effort in values else None
         elif cat == "model" and model:
@@ -156,6 +184,8 @@ class Agent:
         self._listeners: dict[str, Callable[[dict], None]] = {}
         self._spares: dict[str, dict] = {}
         self._warming: set[str] = set()
+        #: Who answers a session's permission requests, when not Flow's "no" (`flow.jobs`).
+        self._askers: dict[str, Callable[[dict], None]] = {}
         self._next = 0
         self._dead = ""
 
@@ -232,8 +262,17 @@ class Agent:
                 self._ready.notify_all()
 
     def _answer(self, msg: dict) -> None:
-        """The agent asking Flow something. Refine and Ask are read-only: decline."""
+        """The agent asking Flow something. Refine and Ask are read-only: decline.
+
+        A hand-off job (`flow.jobs`) answers its own session's requests instead: the
+        question is put to the person, and the reply goes back with `reply` later."""
         if msg["method"] == "session/request_permission":
+            sid = (msg.get("params") or {}).get("sessionId")
+            with self._lock:
+                asker = self._askers.get(sid)
+            if asker is not None:
+                asker(msg)
+                return
             self._send({"jsonrpc": "2.0", "id": msg["id"],
                         "result": {"outcome": {"outcome": "cancelled"}}})
         else:
@@ -285,6 +324,18 @@ class Agent:
 
     def notify(self, method: str, params: dict) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def reply(self, rid, result: dict) -> None:
+        """Answer a request the agent sent, such as a permission request held open."""
+        self._send({"jsonrpc": "2.0", "id": rid, "result": result})
+
+    def ask_with(self, sid: str, fn: Callable[[dict], None] | None) -> None:
+        """Send `sid`'s permission requests to `fn` rather than declining them."""
+        with self._lock:
+            if fn is None:
+                self._askers.pop(sid, None)
+            else:
+                self._askers[sid] = fn
 
     def listen(self, sid: str, fn: Callable[[dict], None] | None) -> None:
         with self._lock:

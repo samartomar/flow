@@ -13,6 +13,11 @@ test can make it slow, crash, ask for permission or offer models.
     FAKE_ACP_MODELS    comma-separated model ids to offer; the first is current
     FAKE_ACP_CONFIG    JSON list of configOptions to offer on session/new
     FAKE_ACP_REFUSE    a configId whose set_config_option is refused
+    FAKE_ACP_PLAN      a hand-off job's plan, shown the way the real agents show it:
+                       "turn" ends the turn with it (codex, opencode), "permission"
+                       asks to leave plan mode with it (claude, Kimi). Read-only modes
+                       are `plan` and `read-only`; in any other mode the task is done.
+    FAKE_ACP_EDIT_ASK  "1": once editing, ask to run a command before finishing
 
 The answer is "ANSWER: " followed by the prompt's text in upper case, so a test can see
 which prompt it is reading, and nothing else.
@@ -32,17 +37,26 @@ PERMIT = os.environ.get("FAKE_ACP_PERMIT", "") == "1"
 MODELS = [m for m in os.environ.get("FAKE_ACP_MODELS", "").split(",") if m]
 CONFIG = json.loads(os.environ.get("FAKE_ACP_CONFIG", "[]") or "[]")
 REFUSE = os.environ.get("FAKE_ACP_REFUSE", "")
+PLAN = os.environ.get("FAKE_ACP_PLAN", "")
+EDIT_ASK = os.environ.get("FAKE_ACP_EDIT_ASK", "") == "1"
+READ_ONLY = ("plan", "read-only")
 
 out_lock = threading.Lock()
 cancelled: set[str] = set()
 answers: dict[int, dict] = {}
 answer_ready = threading.Condition()
 sessions = 0
+modes: dict[str, str] = {}
+
+
+log_lock = threading.Lock()
 
 
 def log(**fields):
+    # Locked: a hand-off job's turn logs from its own thread while the main one logs
+    # requests, and two appends at once could interleave into a line nobody can read.
     if LOG:
-        with open(LOG, "a", encoding="utf-8") as f:
+        with log_lock, open(LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps({"pid": os.getpid(), **fields}) + "\n")
 
 
@@ -58,20 +72,70 @@ def update(sid, text):
                                      "content": {"type": "text", "text": text}}}})
 
 
-def ask_permission(sid):
-    rid = 900000 + int(time.time() * 1000) % 1000
+_asked = [900000]
+
+RUN = {"toolCallId": "t1", "title": "Run npm test", "kind": "execute",
+       "rawInput": {"command": "npm test"}}
+ALLOW_DENY = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+              {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+#: claude's "Approve Plan", trimmed: the bypass option is one Flow must never offer.
+APPROVE_PLAN = {"toolCallId": "p1", "title": "Approve Plan", "kind": "switch_mode",
+                "rawInput": {"plan": "PLAN: step one, then step two"}}
+PLAN_OPTIONS = [
+    {"optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once"},
+    {"optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always"},
+    {"optionId": "reject", "name": "No, keep planning", "kind": "reject_once"}]
+
+
+def ask_permission(sid, call=None, options=None, timeout=10):
+    _asked[0] += 1
+    rid = _asked[0]
     send({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
-        "sessionId": sid, "toolCall": {"toolCallId": "t1", "title": "Run npm test"},
-        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}})
+        "sessionId": sid, "toolCall": call or RUN, "options": options or ALLOW_DENY}})
     with answer_ready:
-        answer_ready.wait_for(lambda: rid in answers, timeout=10)
+        answer_ready.wait_for(lambda: rid in answers, timeout=timeout)
         return answers.get(rid, {})
+
+
+def chosen(reply):
+    outcome = (reply.get("result") or {}).get("outcome") or {}
+    return outcome.get("optionId") if outcome.get("outcome") == "selected" else None
+
+
+def say_all(sid, rid, answer):
+    update(sid, answer)
+    send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+
+
+def job_prompt(rid, sid):
+    """A hand-off job's turn: plan while read-only, do the work otherwise."""
+    if modes.get(sid) in READ_ONLY:
+        if PLAN == "turn":
+            say_all(sid, rid, "PLAN: step one, then step two")
+            return
+        reply = ask_permission(sid, APPROVE_PLAN, PLAN_OPTIONS, timeout=60)
+        log(method="plan_answer", result=reply.get("result"))
+        pick = chosen(reply)
+        if not pick or pick == "reject":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
+            return
+        modes[sid] = "default"
+    if EDIT_ASK:
+        reply = ask_permission(sid, timeout=60)
+        log(method="permission_answer", result=reply.get("result"))
+        if sid in cancelled:
+            cancelled.discard(sid)
+            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
+            return
+    say_all(sid, rid, f"DONE: changed it in {modes.get(sid)} mode")
 
 
 def prompt(rid, params):
     sid = params["sessionId"]
     text = " ".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+    if PLAN:
+        job_prompt(rid, sid)
+        return
     if PERMIT:
         reply = ask_permission(sid)
         log(method="permission_answer", result=reply.get("result"))
@@ -136,6 +200,8 @@ def main():
                 send({"jsonrpc": "2.0", "id": rid, "error": {
                     "code": -32602, "message": f"{REFUSE} cannot be set"}})
             else:
+                if params.get("configId") == "mode":
+                    modes[params.get("sessionId")] = params.get("value")
                 send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method == "session/prompt":
             threading.Thread(target=prompt, args=(rid, params), daemon=True).start()

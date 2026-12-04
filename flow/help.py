@@ -129,6 +129,7 @@ COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("follow up: and add a rollback", "continue the last prompt", "followup/"),
     ("keep note", "file the answer on screen, with its question", "note/"),
     ("wrap up", "every kept note into one file (or 'give me my notes')", "wrap/"),
+    ("go do it", "an agent plans the task, then asks (or 'hand it off')", "handoff/"),
     ("make it a proper prompt", "restructure it (agent CLI, a few seconds)",
      "semantic/polish"),
     ("make it more formal", "any other rewrite (agent CLI)", "semantic/"),

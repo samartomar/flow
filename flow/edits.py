@@ -28,7 +28,7 @@ from typing import Literal
 from .phonetic import find_span, find_spans
 
 Kind = Literal["append", "local", "semantic", "undo", "rescue",
-              "recall", "followup", "take", "send_trigger", "note", "wrap"]
+              "recall", "followup", "take", "send_trigger", "note", "wrap", "handoff"]
 
 # Spoken numbers, for "delete the last two words".
 _NUMS = {
@@ -380,6 +380,18 @@ _WRAP_UP = re.compile(
     r"(?:give|show|send) me (?:the|my|our) notes|"
     r"(?:the |my )?notes,? please|"
     r"(?:save|export) (?:the|my|our) notes)[.!?]*$",
+    re.I,
+)
+
+#: "Go do it" - the task just talked through goes to an agent in the background
+#: (decisions.md 2026-12-04, "Companions"; `flow/jobs.py`). Whole-utterance only, for
+#: the send trigger's reason: every one of these phrases also opens ordinary sentences
+#: ("go do it yourself", "hand it off to the night shift"), and only the bare phrase is
+#: safe. Priced on the 580 EdAcc utterances (`scripts/command_bench.py`): 0 hits.
+_HANDOFF = re.compile(
+    "^" + _LEAD + r"(?:go (?:ahead |on )?(?:and )?(?:do|fix|build|make) (?:it|that|this)|"
+    r"hand (?:it|this|that) (?:off|over))"
+    r"(?:,? (?:for me|now|please))*[.!?]*$",
     re.I,
 )
 
@@ -919,6 +931,9 @@ def _plan_exact(utterance: str, draft: str = "") -> Plan:
 
     if _WRAP_UP.match(u):
         return Plan("wrap")
+
+    if _HANDOFF.match(u):
+        return Plan("handoff")
 
     if _UNDO.match(u):
         return Plan("undo")

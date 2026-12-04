@@ -26,7 +26,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, kinds, lenses, sessions
+from . import acp, jobs, kinds, lenses, sessions
 from .asr import Transcriber, WhisperTranscriber
 from .audio import BLOCK, Mic, SpeechGate
 from .diag import Diag, NullDiag
@@ -1227,9 +1227,16 @@ class Session:
         self.cli_model: str = str(getattr(profile, "cli_model", "") or "")
         self.cli_effort: str = str(getattr(profile, "cli_effort", "")
                                    or EFFORT_DEFAULT)
-        #: Reach agent CLIs over ACP, warm (`flow.acp`). From the profile, where it is on
-        #: by default; off without one, so a session built in a test starts no agent.
+        #: Reach agent CLIs over ACP, warm (`flow.acp`), for Refine and Ask. From the
+        #: profile, off by default (decisions.md 2026-12-04 says why); off without one,
+        #: so a session built in a test starts no agent.
         self.use_acp: bool = getattr(profile, "acp", False) is True
+        #: "go do it": tasks handed to agents working in the background (`flow.jobs`).
+        #: Always over ACP whatever `use_acp` says - a job is a session that plans,
+        #: waits for you, and goes on, which a one-shot CLI call cannot do.
+        self.jobs = jobs.Jobs(lambda job: self.post(lambda: self._job_changed(job)))
+        #: The agent that gave the answer on screen: who a hand-off goes to.
+        self._reply_agent = ""
         #: The question in flight's own stop (`_start_ask`); a set Event when none is.
         self._ask_stop = threading.Event()
         self._ask_stop.set()
@@ -1751,8 +1758,11 @@ class Session:
         self._mic_lingering = False
         self._cancel.set()
         self._ask_stop.set()
-        # The warm agents end with Flow: nothing it started outlives it.
+        # The warm agents end with Flow: nothing it started outlives it. Nor do the
+        # hand-off jobs: an agent left editing a project with nobody to ask is worse
+        # than one stopped.
         acp.shutdown()
+        self.jobs.shutdown()
         self.worker.close()
         # The trace's own thread, if it has one: what was written in the last frames
         # is on disk before the process is gone. Bounded inside, like the joins.
@@ -2785,6 +2795,10 @@ class Session:
         if thread_plan.kind == "wrap":
             trace("wrap")
             self.wrap_up()
+            return
+        if thread_plan.kind == "handoff":
+            trace("handoff")
+            self.hand_off()
             return
 
         # Also only with an empty draft — which is the state a Type paste leaves — and
@@ -5491,6 +5505,85 @@ class Session:
 
         threading.Thread(target=work, daemon=True, name="ask").start()
 
+    # -- hand-off jobs ("go do it") -------------------------------------------------
+
+    def hand_off(self) -> bool:
+        """"go do it": the task on screen goes to an agent working in the background.
+
+        The task is the draft when one is held - the words just said are the
+        instruction - and otherwise the exchange on screen: the question and the answer
+        that worked it out, so the agent starts where the conversation got to. It goes
+        to the agent that gave that answer, or the first one Flow can reach over ACP.
+
+        Plan, then ask (`flow.jobs`): the agent plans read-only and changes nothing
+        until the plan is approved on the card. Refuses out loud, like every verb.
+        """
+        if not self._refine_cwd:
+            self._emit("note", "nothing handed off - a job needs a project folder; "
+                               "pick one first")
+            return False
+        draft = self.draft.text.strip()
+        if draft:
+            task, title = draft, draft
+        elif self.reply and self._last_question:
+            task = (f"{self._last_question}\n\nWhat we worked out so far:\n{self.reply}")
+            title = self._last_question
+        else:
+            self._emit("note", "nothing to hand off yet - ask something first")
+            return False
+        agent = self._job_agent()
+        if not agent:
+            self._emit("note", "nothing handed off - a job needs an agent over ACP: "
+                               "claude-agent-acp, codex-acp, kimi, opencode, kiro-cli "
+                               "or copilot")
+            return False
+        if draft:
+            self.draft.clear()
+            self._after_draft_change()
+        words = title.split()
+        title = " ".join(words[:8]) + ("..." if len(words) > 8 else "")
+        job = self.jobs.start(agent, task, title, self._refine_cwd)
+        self.diag.write("handoff", n=job.num, provider=agent, chars=len(task))
+        self._emit("note", f"handed to {agent}: {title} - it plans first and asks "
+                           f"before changing anything")
+        self._emit("job", str(job.num))
+        return True
+
+    def _job_agent(self) -> str:
+        """Who a hand-off goes to: the agent that answered, or the first one reachable."""
+        names = [self._reply_agent] if self._reply_agent else []
+        if self._cli is not None:
+            names.append(self._cli.name)
+        names += [c.name for c in available()]
+        return next((n for n in names if n in acp.ROUTES and self.jobs.can_run(n)), "")
+
+    def answer_job(self, num: int, option_id: str) -> bool:
+        """The card's answer to what job `num` asked (`Jobs.answer`)."""
+        ok = self.jobs.answer(num, option_id)
+        if ok:
+            self.diag.write("job_answer", n=num, ok=True)
+            self._emit("job", str(num))
+        return ok
+
+    def stop_job(self, num: int) -> bool:
+        ok = self.jobs.stop(num)
+        if ok:
+            self._emit("job", str(num))
+        return ok
+
+    def _job_changed(self, job: jobs.Job) -> None:
+        """A job moved, on this thread now: say so, and tell the surfaces."""
+        if job.state == jobs.NEEDS_YOU and job.question is not None:
+            self._emit("note", f"{job.agent} needs you: {job.question.title}")
+        elif job.state == jobs.DONE:
+            self._emit("note", f"{job.agent} finished: {job.title}")
+        elif job.state == jobs.FAILED:
+            self._emit("note", f"{job.title}: {job.reason}")
+        elif job.state == jobs.STOPPED:
+            self._emit("note", f"{job.title}: {job.reason or 'stopped'}")
+        self.diag.write("job", n=job.num, state=job.state.replace(" ", "_"))
+        self._emit("job", str(job.num))
+
     def _open_session(self, halt, say):
         """The agent session already open for this project, ready to be asked, or None.
 
@@ -5562,6 +5655,7 @@ class Session:
             self.history.keep(entry)
         else:
             self.reply = answer
+            self._reply_agent = (note or "").split(" ", 1)[0].strip().lower()
             self._remember_recent(RECENT_ANSWERED, answer)
             # Recorded as a turn so the next question inherits it — this is what makes
             # "and what about the other one?" mean anything.

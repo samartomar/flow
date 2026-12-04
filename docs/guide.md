@@ -1817,6 +1817,32 @@ CLI's reading of it, ask for one; that is an ordinary question in converse mode.
 up is a second, and a session that keeps a dozen notes and is never told to wrap up leaves
 your disk exactly as it found it. Flow's own settings folder is never where notes go.
 
+### Handing a task to an agent: "go do it"
+
+When a conversation has worked out what to do, say **"go do it"** (also "go ahead and do
+it", "go fix it", "hand it off"). The task goes to an agent working in the background,
+and Flow is yours again at once. The task is the question on screen with the answer that
+worked it out, or, if you are holding a draft, the draft. It goes to the agent that
+answered, or to the first one Flow can reach over ACP (claude through `claude-agent-acp`,
+codex through `codex-acp`, Kimi, opencode, kiro-cli, Copilot).
+
+**It plans first and changes nothing until you say so.** The agent starts in its
+read-only or plan mode, looks at the project, and stops with a plan:
+
+- **The pill's ring turns amber** and the plan comes up on the card, unless you are
+  talking. Then it waits for you, and a tap on the pill brings it up.
+- **Go ahead** moves the agent to its mode that edits files but still asks before
+  anything else (claude's *accept edits*, codex's *workspace-write*, opencode's *build*,
+  Kimi's *default*). **Not this** ends the job with nothing changed.
+- Anything else it wants, such as a command to run or a question, comes back the same
+  way: amber ring, card, Go ahead or Not this. Flow never offers the options that would
+  stop an agent asking ("bypass permissions", "auto mode", "yolo", "full access").
+- A small blue dot by the pin means a job is still working. When it finishes, the card
+  shows what it did.
+
+A job needs a project folder (the workspace) and an agent reachable over ACP; without
+either, Flow says so and starts nothing. Quitting Flow stops every job.
+
 ### Conversations in Flow Home
 
 The same conversation, in a window: Flow Home ▸ **Conversations**, or **Continue in Flow**

@@ -587,6 +587,23 @@ PANEL_SPEC[DRAFTING] = {
     "send": True,
 }
 
+#: A hand-off job's card ("go do it", decisions.md 2026-12-04, "Companions";
+#: `flow/jobs.py`): which job and where it stands in the heard block, the plan or the
+#: request in the result block on an amber bar - amber is "needs you" on this pill -
+#: and, while it waits for you, Go ahead where Send sits and Not this beside Copy.
+JOB = "job"
+GO_LABEL, NOT_LABEL = "Go ahead", "Not this"
+
+PANEL_SPEC[JOB] = {
+    "heard_tag": None,
+    "heard_fill": TEXT,
+    "result_tag": None,
+    "result_accent": RECOVER,
+    "hint": "",
+    "send": True,
+    "decline": True,
+}
+
 #: The modes' names on this surface (README, Workspace.dc.html). The shipped
 #: UI's Dictate/Converse named the mechanism; the compact names the job.
 MODE_NAME = {DICTATE: "Type", REFINE: "Refine", CONVERSE: "Ask"}
@@ -1042,6 +1059,8 @@ class CompactPill(tk.Tk):
     _ask_hold = False
     #: The window a held draft is for, or None when no draft is held (`_show_draft`).
     _drafting = None
+    #: The hand-off job the card is showing, or None (`_show_job`).
+    _job = None
     #: Whether Refine and Ask raise the panel while you talk, as they did until
     #: 2026-11-22 (`Profile.panel_flows`, and decisions.md of that date, "The pill is an
     #: indicator"). False is the product: a Refine lands where you were typing, an
@@ -2180,6 +2199,8 @@ class CompactPill(tk.Tk):
                 # and why. Clipped like a failure is: one of them now carries
                 # a CLI's own error sentence, and the strip sizes to its words.
                 self._say(_clip(ev.text))
+            elif ev.kind == "job":
+                self._job_news(ev.text)
             elif ev.kind == "kept":
                 # The notes loop (one-surface.md step 4). A word, or the file's name
                 # when the notes were written to one — the user asked for a file and
@@ -3129,7 +3150,12 @@ class CompactPill(tk.Tk):
         `--no-hotkeys` - the pill is the only way to choose, and a tap still cycles.
         The mode key and the menu choose a mode on purpose and are unchanged.
         """
-        if self.panel_flows or not self._keys_line():
+        waiting = self._jobs_waiting()
+        if waiting:
+            # A job that needs you comes first: the amber mark on the pill is the
+            # question, and a tap is the answer to "what does it want".
+            self._show_job(waiting[0])
+        elif self.panel_flows or not self._keys_line():
             self._cycle_mode()
         else:
             self._toggle_landing()
@@ -3692,6 +3718,11 @@ class CompactPill(tk.Tk):
         closes the band, but a reply that reopens it lands after the switch,
         and the answer still draws as the Ask it is.
         """
+        if self._panel_mode == JOB:
+            # Go ahead and Not this only while the job is waiting for an answer.
+            job = self._job_shown()
+            waiting = job is not None and job.question is not None
+            return {**PANEL_SPEC[JOB], "send": waiting, "decline": waiting}
         return PANEL_SPEC.get(self._panel_mode, PANEL_SPEC[CONVERSE])
 
     def _result_tag(self) -> str:
@@ -4223,6 +4254,9 @@ class CompactPill(tk.Tk):
             self._open_editor()
         elif self._spec()["send"] and _hit(layout.send, x, y):
             self._panel_send()
+        elif (self._spec().get("decline")
+              and _hit(_insert_rect(layout.footer_y), x, y)):
+            self._answer_job(-1)
         elif (self._spec().get("insert")
               and _hit(self._insert_bounds(layout.footer_y), x, y)):
             self._insert_answer()
@@ -4242,7 +4276,7 @@ class CompactPill(tk.Tk):
         Keyed off `send` so "the modes holding one prompt worth correcting" stays a
         single fact rather than a mode list that can drift from `PANEL_SPEC`.
         """
-        return bool(self._spec()["send"]) and self._panel_mode != DRAFTING
+        return bool(self._spec()["send"]) and self._panel_mode not in (DRAFTING, JOB)
 
     def _draw_edit_chip(self, layout: _Layout) -> None:
         """The Edit chip, in the same chip paint Send and Copy get.
@@ -4418,6 +4452,78 @@ class CompactPill(tk.Tk):
         if not self._flash:
             self._say("answer inserted")
 
+    # -- hand-off jobs ---------------------------------------------------------
+
+    def _jobs(self):
+        """The session's jobs, or None for a session that has none (a fixture)."""
+        from .jobs import Jobs
+        # `__dict__`, not `getattr`: a drawing fixture built without a session has
+        # none, and Tk's own `__getattr__` recurses forever looking for one.
+        session = self.__dict__.get("session")
+        jobs = getattr(session, "jobs", None) if session is not None else None
+        return jobs if isinstance(jobs, Jobs) else None
+
+    def _jobs_waiting(self) -> list:
+        jobs = self._jobs()
+        return jobs.waiting() if jobs is not None else []
+
+    def _job_shown(self):
+        jobs = self._jobs()
+        return jobs.get(self._job) if jobs is not None and self._job is not None else None
+
+    def _job_news(self, num: str) -> None:
+        """A job moved (`Session._job_changed`): bring its card up when it needs you or
+        has finished, unless you are talking - the mark on the pill waits for a tap."""
+        from .jobs import DONE, NEEDS_YOU
+        jobs = self._jobs()
+        try:
+            job = jobs.get(int(num)) if jobs is not None else None
+        except ValueError:
+            job = None
+        if job is None:
+            return
+        showing = self._panel_open and self._panel_mode == JOB
+        if showing and self._job == job.num:
+            self._show_job(job)
+            return
+        if job.state not in (NEEDS_YOU, DONE):
+            return
+        self._say(f"{job.agent} needs you" if job.state == NEEDS_YOU
+                  else f"{job.agent} finished a job")
+        talking = getattr(self.session, "state", None) == State.LISTENING
+        if not talking and (not self._panel_open or showing):
+            self._show_job(job)
+
+    def _show_job(self, job) -> None:
+        """Put `job` on the card: where it stands, and what it wants or what it did."""
+        from .jobs import DONE, NEEDS_YOU, WORKING
+        self._job = job.num
+        self._panel_mode = JOB
+        where = {NEEDS_YOU: "needs you", WORKING: "working", DONE: "done"}.get(
+            job.state, job.state)
+        self._panel_heard = f"{job.agent} - {job.title} - {where}"
+        self._panel_heard_final = True
+        q = job.question
+        if q is not None:
+            body = f"{q.title}\n\n{q.detail}" if q.detail else q.title
+        elif job.state == WORKING:
+            body = job.doing or "working on it"
+        else:
+            body = job.text.strip() or job.reason or where
+        self._panel_result = body
+        self._panel_failed = False
+        if not self._panel_open:
+            self._open_panel()
+
+    def _answer_job(self, index: int) -> None:
+        """Go ahead (the first option) or Not this (the last), for the job shown."""
+        job = self._job_shown()
+        q = job.question if job is not None else None
+        if q is None or not q.options:
+            return
+        self.session.answer_job(job.num, q.options[index].id)
+        self._show_job(job)
+
     def _continue_in_flow(self) -> None:
         """Ask's footer chip: the conversation, carried on in Flow Home's
         Conversations page — every turn of it, a box to type the next question
@@ -4438,6 +4544,9 @@ class CompactPill(tk.Tk):
         """
         if self._panel_mode == DRAFTING:
             self._send_draft()
+            return
+        if self._panel_mode == JOB:
+            self._answer_job(0)
             return
         text = self._panel_text()
         if text:
@@ -4520,6 +4629,11 @@ class CompactPill(tk.Tk):
             # same fact in the only vocabulary this one has, and it is the
             # answer to "why did my first hold do nothing".
             return WAITING
+        if self._jobs_waiting():
+            # A hand-off job is waiting for you (`flow/jobs.py`): the launch notice's
+            # amber, which on this pill has always meant "look at me", and a tap opens
+            # what it wants. Below everything live, so a hold still shows as a hold.
+            return RECOVER
         # A disarmed pill is at rest whatever the session thinks: capture is
         # off, and a ring would claim otherwise.
         return ""
@@ -4797,6 +4911,12 @@ class CompactPill(tk.Tk):
             glyphs.pin(c, w - PILL_W + PIN_X, y0 + PIN_Y,
                        tint if self.pinned else DIM, slash=not self.pinned,
                        size=PIN_SIZE)
+            jobs = self._jobs()
+            if jobs is not None and jobs.working():
+                # Hand-off jobs at work in the background: a dot by the pin, in the
+                # waiting blue. Needing you is the amber ring instead (`_ring_colour`).
+                x, y = w - PILL_W + PIN_X - 4, y0 + 7
+                c.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=WAITING, outline="")
 
     def _draw_panel(self, c, layout: _Layout) -> None:
         """The band above the foot: strip, heard, result, footer.
@@ -4905,14 +5025,20 @@ class CompactPill(tk.Tk):
             _round_rect(c, x1, y1, x2, y2, CHIP_H // 2, fill=CHIP, outline="")
             c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=self._insert_label(),
                           font=FONT_CHIP, fill=CODE)
-        if not spec.get("insert") or self._insert_label() == INSERT_LABEL:
+        if spec.get("decline"):
+            x1, y1, x2, y2 = _insert_rect(layout.footer_y)
+            _round_rect(c, x1, y1, x2, y2, CHIP_H // 2, fill=CHIP, outline="")
+            c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=NOT_LABEL,
+                          font=FONT_CHIP, fill=CODE)
+        elif not spec.get("insert") or self._insert_label() == INSERT_LABEL:
             c.create_text(x2 + 10, (y1 + y2) // 2, anchor="w",
                           text=spec["hint"], font=FONT_TAG, fill=DIM)
         if spec["send"]:
             x1, y1, x2, y2 = layout.send
             _round_rect(c, x1, y1, x2, y2, CHIP_H // 2,
                         fill=PRIMARY_FILL, outline="")
-            c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text="Send",
+            c.create_text((x1 + x2) // 2, (y1 + y2) // 2,
+                          text=GO_LABEL if self._panel_mode == JOB else "Send",
                           font=FONT_CHIP_PRIMARY, fill=PRIMARY_TEXT)
         if spec.get("continue"):
             x1, y1, x2, y2 = _continue_rect(layout.footer_y)

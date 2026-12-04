@@ -992,8 +992,9 @@ class TestThePanelOpensForAskAndNeverForType(unittest.TestCase):
 
     def test_the_map_is_the_only_place_a_mode_joins_the_panel(self):
         # Type is never here (README); the two panel modes are the whole map, with
-        # the held draft's card beside them (it is not a mode: decisions.md 2026-12-04).
-        self.assertEqual(set(uc.PANEL_SPEC), {REFINE, CONVERSE, uc.DRAFTING})
+        # the held draft's card and a hand-off job's card beside them (neither is a
+        # mode: decisions.md 2026-12-04).
+        self.assertEqual(set(uc.PANEL_SPEC), {REFINE, CONVERSE, uc.DRAFTING, uc.JOB})
         self.assertNotIn(DICTATE, uc.PANEL_SPEC)
 
 
