@@ -6,6 +6,67 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-04 — Companions: Refine and Ask rebuilt around the agents you already run
+
+The owner explored the redesign over a day and decided it piece by piece. **Modes stay**
+(Type, Refine, Ask). **Type is the courier** and never changes your words; **Refine and Ask
+are companions**. Words land at once or wait as a draft you talk to, remembered per
+window, one tap apart. Ask talks to your **real agent session** when one is open for the
+project, and starts a side chat otherwise. **Every agent CLI is reached over the Agent
+Client Protocol (ACP)**. Voice is **local by default**; a **live voice** is an opt-in, with
+codex's realtime voice as the voice only and the chosen agent doing the work. The
+behaviour was clicked through as a throwaway prototype and accepted (local branch
+`prototype/companions`).
+
+Why ACP and not one entry per CLI: `refine.py`'s `CANDIDATES` was a hand-kept adapter
+table, and a model name meant for claude reaching codex is what that table produces. ACP
+is the same pattern kept by the vendors. Measured on 2026-12-04 on this machine's six
+agents (claude via `@agentclientprotocol/claude-agent-acp` 0.114.0, codex via
+`@agentclientprotocol/codex-acp` 2.13.0, kiro-cli 3.1.0, Copilot 1.0.105, opencode 2.4.2,
+Kimi Code 2.7.3): all six answered, took pictures, listed and reopened sessions, and
+stopped within 0.03 s of a cancel. Each describes its settings as `configOptions` by
+category - `model`, `thought_level`, `mode` - so Flow sets them by category, never by a
+vendor's name.
+
+The first slice, `flow/acp.py`, is a standard-library ACP client (R16: the official SDK
+needs pydantic; JSON-RPC over stdio needs nothing). Rules it keeps:
+1. **Read-only.** Each session is put in the agent's read-only or plan mode before it is
+   asked anything, and a permission request is declined. claude's session started in
+   `auto`, which acts without asking; an agent that refuses read-only is not asked.
+2. **A clean profile.** claude is started without the user's settings and hooks: 0.7 s to
+   open a session instead of 4.0 s, and no hook notice in the answer.
+3. **A fallback that costs one attempt.** No adapter, an adapter that will not start, or
+   one that dies hands the call to the one-shot CLI; a timeout or a cancel does not.
+4. **Effort as asked.** Kimi started at `max` thinking; codex lists effort inside model ids.
+
+**Off by default for now.** Whole answers were no faster than one process per call:
+claude 2.9-5.1 s against 3.3 s, codex 6.2-7.7 s against 4.9 s (codex spends 5.3 s before
+its first word in agent mode, and dropping its MCP servers saved only 0.5 s). What ACP
+does buy - claude's first words in 1.5-2.6 s, an instant stop, sessions - only shows once
+Ask displays an answer as it arrives, which is the next slice; `Profile.acp` turns it on.
+Reopen bar for the default: a release where Ask streams, and a measurement that ACP's
+whole-answer time is within a second of the one-shot for the CLI asked first.
+
+**Ask now streams (same day), and the default stays off.** Over ACP the session turns
+each piece of the answer into a `reply_partial` event tied to the question that asked
+for it, and the compact pill's answer card opens on the first words and grows; the
+finished, cleaned answer still arrives as `reply`. A question that is dropped - a new
+conversation, or quitting - raises its own stop, and the agent stops within a frame.
+Measured through Flow's own `ask` on three ordinary questions each:
+
+| | One process per call, whole answer | ACP, first words | ACP, turn ended |
+|---|---|---|---|
+| claude | 4.2-5.1 s | 3.2-3.9 s | 5.9-9.1 s |
+| codex | 5.2-6.4 s | 6.2-6.7 s | 8.3-12.8 s |
+
+For claude the whole text was on screen at the same moment as the one-shot's (4.66 s
+against 4.7 s on the same question, 379 characters against 369); the later "turn ended"
+is the adapter closing the turn 1.5 s after its last word, so on the card claude starts
+1.2 s sooner and finishes no later. codex is slower on both counts, and codex is the CLI
+asked first unless it has been failing. The bar above is not met for it, so `Profile.acp`
+stays off; what ACP is kept for regardless is what the next slices need - reaching a
+session that is already open, and handing work off.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

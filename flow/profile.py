@@ -608,6 +608,13 @@ class Profile:
         #: drops either for a CLI not measured to accept it.
         self.cli_model: str = ""
         self.cli_effort: str = EFFORT_DEFAULT
+        #: Reach agent CLIs over the Agent Client Protocol, warm, before falling back to
+        #: one process per call (decisions.md 2026-12-04, "Companions"). **Off until Ask
+        #: streams its answers**: measured whole-answer times were no better than one
+        #: process per call (claude 2.9-5.1 s against 3.3 s; codex 6.2-7.7 s against
+        #: 4.9 s), and what ACP does buy - first words in 1.5-2.6 s, an instant stop,
+        #: sessions - is only seen once the answer is shown as it arrives.
+        self.acp: bool = False
         #: Every model name that has been set, in the order they were first used. The
         #: settings menu has no text field to type one into and is not getting one, so
         #: this list *is* the menu: a name arrives once through `--cli-model` and is a
@@ -771,6 +778,7 @@ class Profile:
             self.design = DESIGN_DEFAULT
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
+        self.acp = take("acp", _flag, False)
         if self.cli_effort not in EFFORTS:
             self.cli_effort = EFFORT_DEFAULT
         self.cli_models = tuple(
@@ -909,6 +917,7 @@ class Profile:
             "design": self.design,
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
+            "acp": self.acp,
             "cli_models": list(self.cli_models),
             "partial_model": self.partial_model,
             "final_model": self.final_model,

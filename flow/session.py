@@ -26,7 +26,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import kinds, lenses
+from . import acp, kinds, lenses
 from .asr import Transcriber, WhisperTranscriber
 from .audio import BLOCK, Mic, SpeechGate
 from .diag import Diag, NullDiag
@@ -1001,6 +1001,16 @@ def _landing_reason(problem: str) -> str:
             return category
     return "other"
 
+class _AnyOf:
+    """Set when any of its events is: what `refine` and `acp` poll as one cancel."""
+
+    def __init__(self, *events: threading.Event) -> None:
+        self.events = events
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self.events)
+
+
 class Session:
     def __init__(
         self,
@@ -1213,6 +1223,12 @@ class Session:
         self.cli_model: str = str(getattr(profile, "cli_model", "") or "")
         self.cli_effort: str = str(getattr(profile, "cli_effort", "")
                                    or EFFORT_DEFAULT)
+        #: Reach agent CLIs over ACP, warm (`flow.acp`). From the profile, where it is on
+        #: by default; off without one, so a session built in a test starts no agent.
+        self.use_acp: bool = getattr(profile, "acp", False) is True
+        #: The question in flight's own stop (`_start_ask`); a set Event when none is.
+        self._ask_stop = threading.Event()
+        self._ask_stop.set()
         #: When the draft last stopped changing. None means nothing is pending.
         self._settled_at: float | None = None
         #: P8. What Flow has measured and learned about this person, on this machine.
@@ -1730,6 +1746,9 @@ class Session:
         self._mic_started = False
         self._mic_lingering = False
         self._cancel.set()
+        self._ask_stop.set()
+        # The warm agents end with Flow: nothing it started outlives it.
+        acp.shutdown()
         self.worker.close()
         # The trace's own thread, if it has one: what was written in the last frames
         # is on disk before the process is gone. Bounded inside, like the joins.
@@ -1806,6 +1825,24 @@ class Session:
             reason=None if ok else self._failure_category(note),
             skipped=[self._failure_category(s) for s in skipped] or None,
         )
+
+    def _prewarm(self) -> None:
+        """Start the agent that will answer, over ACP, before it is asked anything.
+
+        The first call in a warm session began answering in about a second where a fresh
+        process took six (measured 2026-12-04); switching to Refine or Ask is the moment
+        somebody has said they are about to need it. The CLI is the pin, or the first the
+        walk would try."""
+        if not self.use_acp:
+            return
+        cli = self._cli
+        if cli is None:
+            order = available()
+            if self.cli_health is not None:
+                order = self.cli_health.order(order)
+            cli = order[0] if order else None
+        if cli is not None:
+            acp.POOL.prewarm(cli.name, self._refine_cwd)
 
     def _provider(self) -> str:
         """Which agent CLI will answer, named *before* it is used.
@@ -4841,7 +4878,7 @@ class Session:
                 model=self.cli_model, effort=self.cli_effort,
                 skipped=passed_over, app=app, kind=wanted, name=signed,
                 instructions=styled,
-                health=self.cli_health,
+                health=self.cli_health, use_acp=self.use_acp,
             )
             with self._refine_lock:
                 self._refine_result = (op, revision, result, tuple(passed_over))
@@ -4982,6 +5019,7 @@ class Session:
         self._new_exchange()
         self.reply = ""
         self._ask_op = None
+        self._ask_stop.set()
         self._refine_open = False
         self._emit("conversation", "")
         self._emit("note", "new conversation")
@@ -5100,6 +5138,8 @@ class Session:
         # mis-dictated them, and the chip should not survive the change of mind.
         self._last_append = None
         self._emit("mode", self.mode)
+        if self.mode in (REFINE, CONVERSE):
+            self._prewarm()
         # Named after the button that is actually on screen. This used to say "Send asks
         # the CLI" while the chip renamed itself to "Ask", so the app announced one verb
         # and displayed another — and the first person to read both concluded the mode
@@ -5404,19 +5444,38 @@ class Session:
             self._emit("note", f"the CLI saw the last {len(context)} of {behind} "
                                f"earlier turns - the older ones did not fit")
 
+        # This question's own stop, raised when it is dropped (a new conversation) as
+        # well as when Flow quits: over ACP the agent then stops within a frame instead
+        # of finishing an answer nobody will see.
+        stop = self._ask_stop = threading.Event()
+        halt = _AnyOf(self._cancel, stop)
+
+        def piece(text: str) -> None:
+            # The agent's reader thread: hop to this one, and show the piece only if
+            # the question it belongs to is still the one being asked.
+            self.post(lambda: self._partial_reply(op, typed, text))
+
         def work() -> None:
             passed_over: list[str] = []
             result = ask(framed, cwd=self._refine_cwd, context=context,
-                         cancel=self._cancel, artifact=artifact,
+                         cancel=halt, artifact=artifact,
                          cli=self._cli, timeout=self.ask_timeout,
                          model=self.cli_model, effort=self.cli_effort,
-                         skipped=passed_over, health=self.cli_health)
+                         skipped=passed_over, health=self.cli_health,
+                         use_acp=self.use_acp, on_chunk=piece)
             with self._ask_lock:
                 # Written after `ask` returns and read under this lock, which is what
                 # makes the list safe to hand across: the worker owns it until here.
                 self._ask_result = (op, result, tuple(passed_over))
 
         threading.Thread(target=work, daemon=True, name="ask").start()
+
+    def _partial_reply(self, op, typed: bool, text: str) -> None:
+        """The answer so far, for the surface that asked: shown while it grows."""
+        if op != self._ask_op or not text or typed:
+            # Dropped, or asked from Flow Home, whose page shows the finished answer.
+            return
+        self._emit("reply_partial", text)
 
     def _pump_ask(self) -> None:
         with self._ask_lock:

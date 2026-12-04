@@ -25,7 +25,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import kinds
+from . import acp, kinds
 
 #: R11: never hand the CLI an unbounded draft. Past this, only the tail is sent.
 MAX_CHARS = 2000
@@ -914,6 +914,39 @@ def named(name: str) -> Cli | None:
     return next((c for c in CANDIDATES if c.name == want), None)
 
 
+def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
+          cwd: str | None = None, cancel: threading.Event | None = None,
+          cap: float | None = None, use_acp: bool = False,
+          on_chunk=None) -> tuple[str | None, str]:
+    """One CLI, asked once: over ACP when `use_acp` and it has a route, else one process.
+
+    **Over ACP the agent process stays warm** between calls and a session is open before
+    it is needed (decisions.md 2026-12-04, "Companions"). A failure of ACP's own - no
+    adapter, would not start, died - falls through to the one-shot `_invoke`, so a broken
+    adapter costs one attempt and never the answer; a timeout or a cancel does not, since
+    a second try would only double the wait the user is already in. `model` and `effort`
+    reach the agent through the protocol, the way `tuned` puts them on a one-shot's argv.
+    A CLI that wants a neutral folder (`Cli.neutral_cwd`) keeps its one-shot for now.
+    """
+    if use_acp and cli.name in acp.ROUTES and not cli.neutral_cwd:
+        if cancel is not None and cancel.is_set():
+            return None, f"{cli.name} was cancelled"
+        wait = sane_timeout(timeout if cli.timeout_sec is None
+                            else max(timeout, cli.timeout_sec))
+        if cap is not None:
+            wait = min(wait, cap)
+        out, reason, retry = acp.POOL.invoke(cli.name, prompt, timeout=wait, cwd=cwd,
+                                             cancel=cancel, model=model, effort=effort,
+                                             on_chunk=on_chunk)
+        if out is not None or not retry:
+            return out, reason
+    if cap is None:
+        return _invoke(tuned(cli, model, effort), prompt, timeout=timeout, cwd=cwd,
+                       cancel=cancel)
+    return _invoke(tuned(cli, model, effort), prompt, timeout=timeout, cwd=cwd,
+                   cancel=cancel, cap=cap)
+
+
 def _invoke_any(
     cli: Cli | None,
     prompt: str,
@@ -925,8 +958,12 @@ def _invoke_any(
     model: str = "",
     effort: str = EFFORT_DEFAULT,
     health: Health | None = None,
+    use_acp: bool = False,
+    on_chunk=None,
 ) -> tuple[str | None, str, Cli | None]:
     """Run `prompt`, falling through the preference order until one CLI answers.
+
+    `use_acp` asks each CLI over the Agent Client Protocol first, warm (see `_call`).
 
     `health`, when the caller keeps one, is what stops a CLI that did not answer from
     being asked first again a moment later; see `Health`. Without it the walk has no
@@ -987,8 +1024,8 @@ def _invoke_any(
     """
     timeout = sane_timeout(timeout)
     if cli is not None:
-        out, reason = _invoke(tuned(cli, model, effort), prompt, timeout=timeout,
-                              cwd=cwd, cancel=cancel)
+        out, reason = _call(cli, model, effort, prompt, timeout=timeout, cwd=cwd,
+                            cancel=cancel, use_acp=use_acp, on_chunk=on_chunk)
         # The *untuned* entry goes back to the caller. What answered is still codex, and
         # the pill's marker, the trace and `_clean`'s per-CLI stripping all key off that
         # identity — a tuned copy is the same CLI with a flag on it, not another one.
@@ -1017,8 +1054,8 @@ def _invoke_any(
         # and effort as the first choice. A walk that quietly reverted to a CLI's own
         # defaults the moment the first candidate failed would be slowest exactly when
         # the user is already waiting longest.
-        out, reason = _invoke(tuned(candidate, model, effort), prompt, timeout=timeout,
-                              cwd=cwd, cancel=cancel, cap=left)
+        out, reason = _call(candidate, model, effort, prompt, timeout=timeout, cwd=cwd,
+                            cancel=cancel, cap=left, use_acp=use_acp, on_chunk=on_chunk)
         if out is not None:
             if skipped is not None:
                 skipped.extend(reasons)
@@ -1754,6 +1791,7 @@ def refine(
     name: str = "",
     instructions: str | None = None,
     health: Health | None = None,
+    use_acp: bool = False,
 ) -> tuple[str | None, str]:
     """Apply a semantic instruction to `text`.
 
@@ -1807,7 +1845,7 @@ def refine(
 
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
-        model=model, effort=effort, health=health,
+        model=model, effort=effort, health=health, use_acp=use_acp,
     )
     if out is None:
         return None, reason
@@ -1839,8 +1877,13 @@ def ask(
     model: str = "",
     effort: str = EFFORT_DEFAULT,
     health: Health | None = None,
+    use_acp: bool = False,
+    on_chunk=None,
 ) -> tuple[str | None, str]:
     """P9: put a question to the agent CLI and return its answer.
+
+    `on_chunk`, with `use_acp`, is told the answer so far as it arrives, so a surface
+    can show it growing; the returned answer is still the finished, cleaned one.
 
     `artifact=True` swaps the three-sentence conversational brief for the
     deliverable one: no length ceiling in the prompt, requested structure honoured,
@@ -1878,7 +1921,7 @@ def ask(
 
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
-        model=model, effort=effort, health=health,
+        model=model, effort=effort, health=health, use_acp=use_acp, on_chunk=on_chunk,
     )
     if out is None:
         return None, reason

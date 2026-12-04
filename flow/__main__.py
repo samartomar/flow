@@ -917,6 +917,17 @@ def _run_app(args, desktop_launch=None) -> int:
         if profile.cli_model:
             say(f"model: {profile.cli_model}")
         say(f"effort: {profile.cli_effort} (where the CLI offers the choice)")
+    # Warm agents over ACP, falling back per call to one process per question
+    # (decisions.md 2026-12-04, "Companions"). Named at startup, the way the CLIs are: a
+    # CLI whose adapter is missing is reached the old way, and this line says which.
+    from . import acp
+    from .refine import available as _available_clis
+    if profile is not None and profile.acp:
+        clis = [c.name for c in _available_clis()]
+        warm = [n for n in clis if acp.resolve_route(n)]
+        cold = [n for n in clis if n not in warm]
+        say("agents over ACP: " + (", ".join(warm) or "none")
+            + (f" (one process per call: {', '.join(cold)})" if cold else ""))
 
     # `background=True`: written from a thread of its own. The trace records every
     # partial, route and state change from the UI thread, and each write was a file

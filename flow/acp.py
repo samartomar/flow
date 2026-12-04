@@ -1,0 +1,484 @@
+"""Reaching agent CLIs over the Agent Client Protocol (decisions.md 2026-12-04, "Companions").
+
+Refine and Ask used to start a fresh CLI for every call and wait for all of it: 6.4 s
+for a one-line rewrite with `claude -p`, measured. ACP keeps one agent process warm and a
+session open before it is needed, so a call pays only for the answer. Measured on
+2026-12-04 on six CLIs (claude and codex through their adapters; kiro-cli, Copilot,
+opencode and Kimi Code built in): a follow-up in a warm session began answering in 0.9 to
+4.8 s, and every one stopped within 0.03 s of a cancel.
+
+**Standard library only (R16).** ACP is newline-delimited JSON-RPC over the agent's
+stdio; the official Python SDK needs pydantic, and the probe that measured all six agents
+needed nothing but `json` and `subprocess`. The two adapters, `claude-agent-acp` and
+`codex-acp`, are npm packages the user installs like the CLIs themselves; Flow never
+downloads one. Where a route's command is not on PATH, the CLI is reached the old way.
+
+**Read-only, as before.** `--safe-mode` and codex's read-only sandbox made Refine and Ask
+unable to change anything; an agent that asks for permission here is told no.
+
+**A clean profile.** An agent started with the user's own hooks and settings is slower
+and noisier: claude's session took 4.0 s to open with them and its answer began with a
+hook's notice, against 0.7 s and none without (measured 2026-12-04). `Route.meta` says
+how each agent is asked to leave them out.
+
+Nothing starts unless a caller asks for it: `refine` uses this only when the session
+passes `use_acp`, which it takes from the profile, so a test that never builds one
+starts no agent.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from typing import Callable, NamedTuple
+
+
+class Route(NamedTuple):
+    """How one agent CLI is reached over ACP."""
+
+    command: tuple[str, ...]
+    #: Sent as `session/new`'s `_meta`: agent-specific options, here only the clean profile.
+    meta: dict = {}
+
+
+#: The six agents measured on 2026-12-04, keyed by `refine.Cli.name`.
+ROUTES: dict[str, Route] = {
+    "claude": Route(("claude-agent-acp",), {"claudeCode": {"options": {"settingSources": []}}}),
+    "codex": Route(("codex-acp",)),
+    "kiro-cli": Route(("kiro-cli", "acp")),
+    "copilot": Route(("copilot", "--acp")),
+    "opencode": Route(("opencode", "acp")),
+    "kimi": Route(("kimi", "acp")),
+}
+
+#: How long an agent may take to start and say hello, and to open a session. Measured
+#: worst cases were 3.8 s and 4.0 s; a cold npm adapter on a slow disk is slower.
+START_SEC = 30.0
+#: After a cancel, how long to wait for the agent to confirm the turn ended.
+CANCEL_GRACE_SEC = 3.0
+_POLL_SEC = 0.05
+
+
+def resolve_route(name: str) -> tuple[str, ...] | None:
+    """The full command for `name`'s route, or None when its program is not on PATH."""
+    route = ROUTES.get(name)
+    if route is None:
+        return None
+    exe = shutil.which(route.command[0])
+    return (exe, *route.command[1:]) if exe else None
+
+
+def choose_model(offered: list[str], current: str | None, model: str, effort: str) -> str | None:
+    """The model id to switch to, or None to leave the agent's choice alone.
+
+    codex lists models with the effort folded into the id (`gpt-6.2-astra[low]`), which is
+    how a cheap effort is asked for when the user's own config says `xhigh`. A model the
+    user named wins; otherwise the agent's current model is kept and only its effort moves.
+    """
+    def base(m: str) -> str:
+        return m.split("[", 1)[0]
+
+    if model and model in offered:
+        return model if model != current else None
+    want = model or (base(current) if current else "")
+    if not want:
+        return None
+    if effort and effort != "default":
+        pick = f"{want}[{effort}]"
+        if pick in offered:
+            return pick if pick != current else None
+    if model:
+        same = [m for m in offered if base(m) == model]
+        if same:
+            return same[0] if same[0] != current else None
+    return None
+
+
+#: The mode values that keep an agent from changing anything, best first, matched against
+#: what each agent offers under the `mode` category. Measured 2026-12-04: codex offers
+#: `read-only`; claude, opencode, Kimi and kiro-cli offer `plan`; Copilot offers a URL
+#: ending in `#plan`. claude's session *started* in `auto`, which acts without asking.
+_READ_ONLY = ("read-only", "readonly", "plan")
+
+
+def choose_config(options: list[dict], model: str, effort: str) -> list[tuple[str, str]]:
+    """The `(configId, value)` pairs to set on a new session, by ACP category.
+
+    Every agent measured describes its settings as `configOptions` with a category:
+    `model`, `thought_level` (effort, whatever the agent calls it: `effort`,
+    `reasoning_effort`, `thinking`) and `mode`. So Flow asks by category and never by a
+    vendor's name for it:
+
+    - **mode**: the agent's read-only or plan mode. Refine and Ask change nothing, as
+      `--safe-mode` and codex's read-only sandbox guaranteed for the one-shot CLIs.
+    - **thought_level**: the effort Flow was asked for, where the agent offers it. Kimi
+      started at `max`, claude at its own default.
+    - **model**: the model the user named, where the agent offers it.
+    """
+    picks: list[tuple[str, str]] = []
+    for opt in options:
+        cid, cat, cur = opt.get("id"), opt.get("category"), opt.get("currentValue")
+        values = [v.get("value") for v in opt.get("options") or [] if isinstance(v, dict)]
+        want = None
+        if cat == "mode":
+            for word in _READ_ONLY:
+                hit = next((v for v in values if isinstance(v, str)
+                            and (v.lower() == word or v.lower().endswith("#" + word))), None)
+                if hit:
+                    want = hit
+                    break
+        elif cat == "thought_level" and effort and effort != "default":
+            want = effort if effort in values else None
+        elif cat == "model" and model:
+            want = model if model in values else None
+        if cid and want is not None and want != cur:
+            picks.append((cid, want))
+    return picks
+
+
+class AgentError(Exception):
+    """The agent refused, failed or went away; the message is the reason, for the pill."""
+
+
+class Agent:
+    """One agent process and the sessions opened in it."""
+
+    def __init__(self, name: str, argv: tuple[str, ...], env: dict, meta: dict):
+        self.name, self.argv, self.env, self.meta = name, argv, env, meta
+        self.proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+        self._ready = threading.Condition(self._lock)
+        self._responses: dict[int, dict] = {}
+        self._listeners: dict[str, Callable[[dict], None]] = {}
+        self._spares: dict[str, dict] = {}
+        self._warming: set[str] = set()
+        self._next = 0
+        self._dead = ""
+
+    # -- the process -----------------------------------------------------------------
+
+    def start(self) -> None:
+        try:
+            self.proc = subprocess.Popen(
+                list(self.argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                bufsize=1, env=self.env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                start_new_session=os.name != "nt")
+        except OSError as exc:
+            raise AgentError(f"{self.name} over ACP failed to start: {exc}") from exc
+        threading.Thread(target=self._read, daemon=True, name=f"acp-{self.name}").start()
+        self.request("initialize", {
+            "protocolVersion": 1,
+            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
+                                   "terminal": False},
+            "clientInfo": {"name": "flow", "version": "0"}}, START_SEC)
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None and not self._dead
+
+    def close(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            from .refine import _kill_tree  # the one way Flow ends a CLI and its children
+            _kill_tree(proc)
+        try:
+            proc.wait(timeout=CANCEL_GRACE_SEC)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            proc.stdout.close()
+        except (OSError, ValueError):
+            pass
+        self.proc = proc  # kept for `alive` and for tests to read the exit
+
+    def _read(self) -> None:
+        proc = self.proc
+        try:
+            for line in proc.stdout:
+                self._take(line)
+        except (OSError, ValueError):
+            pass  # the pipe was closed under us: `close` ended this agent
+        with self._lock:
+            self._dead = self._dead or f"{self.name} over ACP stopped"
+            self._ready.notify_all()
+
+    def _take(self, line: str) -> None:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            return  # an agent's stray log line is not a message
+        if "method" in msg and "id" in msg:
+            self._answer(msg)
+        elif "method" in msg:
+            sid = (msg.get("params") or {}).get("sessionId")
+            with self._lock:
+                listener = self._listeners.get(sid)
+            if listener is not None:
+                listener(msg)
+        else:
+            with self._lock:
+                self._responses[msg.get("id")] = msg
+                self._ready.notify_all()
+
+    def _answer(self, msg: dict) -> None:
+        """The agent asking Flow something. Refine and Ask are read-only: decline."""
+        if msg["method"] == "session/request_permission":
+            self._send({"jsonrpc": "2.0", "id": msg["id"],
+                        "result": {"outcome": {"outcome": "cancelled"}}})
+        else:
+            self._send({"jsonrpc": "2.0", "id": msg["id"],
+                        "error": {"code": -32601, "message": "Flow does not offer that"}})
+
+    def _send(self, msg: dict) -> None:
+        proc = self.proc
+        if proc is None or proc.stdin is None:
+            raise AgentError(f"{self.name} over ACP is not running")
+        try:
+            with self._lock:
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise AgentError(f"{self.name} over ACP stopped") from exc
+
+    # -- requests --------------------------------------------------------------------
+
+    def send_request(self, method: str, params: dict) -> int:
+        with self._lock:
+            self._next += 1
+            rid = self._next
+        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        return rid
+
+    def response(self, rid: int, timeout: float) -> dict | None:
+        """The response to `rid`, waiting at most `timeout`; None if it has not come."""
+        end = time.monotonic() + timeout
+        with self._lock:
+            while rid not in self._responses:
+                if self._dead:
+                    raise AgentError(self._dead)
+                left = end - time.monotonic()
+                if left <= 0:
+                    return None
+                self._ready.wait(left)
+            msg = self._responses.pop(rid)
+        if "error" in msg:
+            err = msg["error"]
+            raise AgentError(f"{self.name}: {err.get('message', err)}"[:200])
+        return msg.get("result") or {}
+
+    def request(self, method: str, params: dict, timeout: float) -> dict:
+        result = self.response(self.send_request(method, params), timeout)
+        if result is None:
+            raise AgentError(f"{self.name} did not answer {method} in {timeout:.0f}s")
+        return result
+
+    def notify(self, method: str, params: dict) -> None:
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def listen(self, sid: str, fn: Callable[[dict], None] | None) -> None:
+        with self._lock:
+            if fn is None:
+                self._listeners.pop(sid, None)
+            else:
+                self._listeners[sid] = fn
+
+    # -- sessions --------------------------------------------------------------------
+
+    def new_session(self, cwd: str) -> dict:
+        params = {"cwd": cwd, "mcpServers": []}
+        if self.meta:
+            params["_meta"] = self.meta
+        return self.request("session/new", params, START_SEC)
+
+    def take_session(self, cwd: str) -> dict:
+        """A ready session for `cwd`: the spare opened earlier, or a new one now."""
+        with self._lock:
+            spare = self._spares.pop(cwd, None)
+        return spare if spare is not None else self.new_session(cwd)
+
+    def warm(self, cwd: str) -> None:
+        """Open the next session for `cwd` in the background, so the next call skips it."""
+        with self._lock:
+            if cwd in self._spares or cwd in self._warming:
+                return
+            self._warming.add(cwd)
+
+        def work():
+            try:
+                session = self.new_session(cwd)
+                with self._lock:
+                    self._spares.setdefault(cwd, session)
+            except AgentError:
+                pass
+            finally:
+                with self._lock:
+                    self._warming.discard(cwd)
+
+        threading.Thread(target=work, daemon=True, name=f"acp-warm-{self.name}").start()
+
+
+class Pool:
+    """The warm agents, one per CLI name, started on first use and ended at quit."""
+
+    def __init__(self, resolver: Callable[[str], tuple[str, ...] | None] = resolve_route,
+                 env: Callable[[str], dict] | None = None):
+        self.resolver, self.env = resolver, env or _env
+        self._agents: dict[str, Agent] = {}
+        self._lock = threading.Lock()
+
+    def _agent(self, name: str) -> Agent:
+        with self._lock:
+            agent = self._agents.get(name)
+            if agent is not None and agent.alive:
+                return agent
+            argv = self.resolver(name)
+            if not argv:
+                raise AgentError(f"{name} has no ACP route here")
+            route = ROUTES.get(name)
+            agent = Agent(name, argv, self.env(name), route.meta if route else {})
+            self._agents[name] = agent
+        try:
+            agent.start()
+        except AgentError:
+            agent.close()
+            raise
+        return agent
+
+    def invoke(self, name: str, prompt: str, *, timeout: float, cwd: str | None = None,
+               cancel: threading.Event | None = None, model: str = "",
+               effort: str = "", on_chunk: Callable[[str], None] | None = None,
+               ) -> tuple[str | None, str, bool]:
+        """Ask `name` one question in a fresh session.
+
+        `on_chunk` is told the answer so far each time a piece of it arrives, on the
+        agent's reader thread: the caller hops threads itself. A listener that raises
+        costs its report, never the answer.
+
+        Returns `(answer, "", False)`, or `(None, reason, retry)`: `retry` is True when the
+        failure was ACP's own - no route, would not start, died - so the caller may still
+        try the one-shot CLI, and False for a timeout or a cancel, where trying again
+        would only double the wait the user is already in.
+        """
+        cwd = cwd or os.getcwd()
+        try:
+            agent = self._agent(name)
+            session = agent.take_session(cwd)
+        except AgentError as exc:
+            return None, str(exc), True
+        sid = session["sessionId"]
+        models = session.get("models") or {}
+        offered = [m.get("modelId") for m in models.get("availableModels") or []]
+        options = session.get("configOptions") or []
+        modes = {o.get("id") for o in options if o.get("category") == "mode"}
+        for cid, value in choose_config(options, model, effort):
+            try:
+                agent.request("session/set_config_option",
+                              {"sessionId": sid, "configId": cid, "value": value}, START_SEC)
+            except AgentError as exc:
+                # A refused effort or model is worth nothing more than the agent's own
+                # choice. A refused read-only mode is the one setting Refine and Ask must
+                # not run without.
+                if cid in modes:
+                    return None, f"{name} would not stay read-only: {exc}", True
+        if not options:
+            pick = (choose_model(offered, models.get("currentModelId"), model, effort)
+                    if offered else None)
+            if pick:
+                try:
+                    agent.request("session/set_model", {"sessionId": sid, "modelId": pick},
+                                  START_SEC)
+                except AgentError:
+                    pass  # the agent's own model answers; a refused switch is not a failure
+        chunks: list[str] = []
+
+        def on_update(msg: dict) -> None:
+            update = (msg.get("params") or {}).get("update") or {}
+            content = update.get("content") or {}
+            if update.get("sessionUpdate") == "agent_message_chunk" and content.get("type") == "text":
+                chunks.append(content.get("text", ""))
+                if on_chunk is not None:
+                    try:
+                        on_chunk("".join(chunks).strip())
+                    except Exception:
+                        pass
+
+        agent.listen(sid, on_update)
+        try:
+            rid = agent.send_request("session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]})
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancel is not None and cancel.is_set():
+                    self._stop(agent, sid, rid)
+                    return None, f"{name} was cancelled", False
+                if time.monotonic() >= deadline:
+                    self._stop(agent, sid, rid)
+                    return None, f"{name} timed out after {timeout:.0f}s", False
+                result = agent.response(rid, _POLL_SEC)
+                if result is not None:
+                    break
+        except AgentError as exc:
+            agent.close()
+            return None, str(exc), True
+        finally:
+            agent.listen(sid, None)
+        agent.warm(cwd)
+        out = "".join(chunks).strip()
+        if result.get("stopReason") not in (None, "end_turn") and not out:
+            return None, f"{name} stopped: {result.get('stopReason')}", False
+        if not out:
+            return None, f"{name} answered nothing", False
+        return out, "", False
+
+    @staticmethod
+    def _stop(agent: Agent, sid: str, rid: int) -> None:
+        try:
+            agent.notify("session/cancel", {"sessionId": sid})
+            agent.response(rid, CANCEL_GRACE_SEC)
+        except AgentError:
+            agent.close()
+
+    def prewarm(self, name: str, cwd: str | None) -> None:
+        """Start `name`'s agent and open a session in the background, so the first call
+        after somebody switches to Refine or Ask is already warm. Failures are silent
+        here: the call itself will say what is wrong, and fall back."""
+        if name not in ROUTES:
+            return
+
+        def work():
+            try:
+                self._agent(name).warm(cwd or os.getcwd())
+            except AgentError:
+                pass
+
+        threading.Thread(target=work, daemon=True, name=f"acp-prewarm-{name}").start()
+
+    def shutdown(self) -> None:
+        with self._lock:
+            agents, self._agents = list(self._agents.values()), {}
+        for agent in agents:
+            agent.close()
+
+
+def _env(name: str) -> dict:
+    """The environment `refine` gives the same CLI: its secrets filtered the same way."""
+    from .refine import Cli, _agent_env, named
+    return _agent_env(named(name) or Cli(name, (name,)))
+
+
+POOL = Pool()
+
+
+def shutdown() -> None:
+    POOL.shutdown()

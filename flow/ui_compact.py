@@ -2004,6 +2004,16 @@ class CompactPill(tk.Tk):
                     # draft makes it final.
                     self._panel_heard = ev.text
                     self._panel_heard_final = False
+            elif ev.kind == "reply_partial":
+                # The answer so far, over ACP (decisions.md 2026-12-04): the card opens
+                # on the first words instead of the last, and grows as they come. A
+                # Refine lands where it was said and has no card to grow.
+                if ev.text and (self.panel_flows or self._landing is None):
+                    self._hold_fresh = False
+                    self._panel_failed = False
+                    self._panel_result = ev.text
+                    if not self._panel_open:
+                        self._open_panel()
             elif ev.kind == "reply":
                 if ev.text:
                     # Whatever hold is in flight has been overtaken: this
