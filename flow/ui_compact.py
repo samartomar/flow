@@ -533,6 +533,11 @@ RESULT_LINES_MAX = 12
 #: release's draft, `result` ← the reply, a Send chip when `send` is true) is
 #: mode-generic; the entries are the whole of what differs. Type is never here
 #: (README: "Type never opens a panel").
+#: The panel a held draft is shown on (decisions.md 2026-12-04, "Companions"): the words
+#: waiting for their window, with Send. Not a mode - Type and Refine both hold drafts for
+#: an app that asks for one - so it has a key of its own in `PANEL_SPEC`.
+DRAFTING = "drafting"
+
 PANEL_SPEC = {
     REFINE: {
         # Refine.dc.html: the raw dictation in PLACEHOLDER grey under a "heard"
@@ -569,6 +574,17 @@ PANEL_SPEC = {
         # thing most often done with an answer.
         "insert": True,
     },
+}
+
+PANEL_SPEC[DRAFTING] = {
+    # The draft is the heard block, in body text; nothing comes back under it except
+    # while the agent is rewriting it, when the tag row says so (`_waiting_line`).
+    "heard_tag": "your draft - hold to add or change it, then send",
+    "heard_fill": TEXT,
+    "result_tag": None,
+    "result_accent": None,
+    "hint": "or say boom",
+    "send": True,
 }
 
 #: The modes' names on this surface (README, Workspace.dc.html). The shipped
@@ -1024,6 +1040,8 @@ class CompactPill(tk.Tk):
     #: end, and an Ask hold that was refused (no agent CLI) must not end a
     #: hands-free utterance the toggle started.
     _ask_hold = False
+    #: The window a held draft is for, or None when no draft is held (`_show_draft`).
+    _drafting = None
     #: Whether Refine and Ask raise the panel while you talk, as they did until
     #: 2026-11-22 (`Profile.panel_flows`, and decisions.md of that date, "The pill is an
     #: indicator"). False is the product: a Refine lands where you were typing, an
@@ -1962,6 +1980,10 @@ class CompactPill(tk.Tk):
                 # and a hold long enough to queue two finals fired on the first
                 # of them, pasting half an utterance and stranding the rest.
                 self._last_draft = ev.text
+                if self._drafting is not None and self._panel_mode == DRAFTING:
+                    # The draft changed under a hold - words added, "change X to Y" -
+                    # and the card shows it as it is now.
+                    self._panel_heard = ev.text
             elif ev.kind == "partial":
                 if not self.panel_flows and (self._press_talking or self._handsfree):
                     # What is being heard, for the strip under the pill: the only
@@ -2207,6 +2229,15 @@ class CompactPill(tk.Tk):
                     # nothing: the hand is waiting to see what that hold did.
                     self._say(NO_WORDS)
                 return
+            if self._holds_here() and (paste or (self.session.mode == REFINE
+                                                 and not self.panel_flows)):
+                # (With the panel flow on, Refine's panel already waits for its Send.)
+                # This app holds a draft: nothing lands until you send it.
+                if paste:
+                    self._show_draft()
+                else:
+                    self._refine_into_draft()
+                return
             if paste:
                 self._send()
             else:
@@ -2317,6 +2348,10 @@ class CompactPill(tk.Tk):
         here needs to know which happened: an empty return delivers nothing,
         and the refusal notes say why when the answer is neither.
         """
+        if self._drafting is not None:
+            # A held draft goes as it stands: it has been read, changed and kept.
+            self._send_draft(submit)
+            return
         if (not self.panel_flows and getattr(self.session, "mode", None) == REFINE
                 and (self.session.draft.text or "").strip()):
             # Refine by the send key or "boom" takes the release's door, which is the
@@ -3097,7 +3132,7 @@ class CompactPill(tk.Tk):
         if self.panel_flows or not self._keys_line():
             self._cycle_mode()
         else:
-            self._say(self._keys_line())
+            self._toggle_landing()
 
     def _keys_line(self) -> str:
         """The keys there are to hold, as one line - "" when there are none."""
@@ -3259,6 +3294,7 @@ class CompactPill(tk.Tk):
                       if self.panel_flows or not self._keys_line()
                       else "what holding the pill does", state="disabled")
         m.add_separator()
+        self._add_landing_row(m)
         self._add_style_rows(m)
         self._add_lens_rows(m)
         # Paste last (the canvas's Pill artboard, and Wispr Flow's, FluidVoice's
@@ -3282,6 +3318,18 @@ class CompactPill(tk.Tk):
 
         m.add_command(label="models, microphone, shortcuts, settings",
                       state="disabled")
+
+    def _add_landing_row(self, m) -> None:
+        """Whether this app holds a draft, ticked: the switch the tap makes, reachable
+        wherever the tap is busy cycling modes (the panel flow, Lite)."""
+        app = self._landing_app()
+        prefs = getattr(getattr(self.session, "profile", None), "landing", None)
+        if self.lite or not app or not isinstance(prefs, dict):
+            return
+        self._landing_var = tk.BooleanVar(master=self, value=prefs.get(app) == "draft")
+        m.add_checkbutton(label=f"Hold a draft for {app.rsplit('.', 1)[0]}",
+                          variable=self._landing_var, command=self._toggle_landing)
+        m.add_separator()
 
     def _add_style_rows(self, m) -> None:
         """The style Refine writes in, ticked (decisions.md 2026-11-24): the same setting
@@ -3771,6 +3819,95 @@ class CompactPill(tk.Tk):
         elif self._waiting_said:
             self._waiting_said = False
 
+    # -- the held draft (decisions.md 2026-12-04, "Companions") --------------------
+
+    def _landing_app(self) -> str:
+        """The app the words are for, as `Profile.landing` keys it: its executable."""
+        app = getattr(self.session, "target_app", "")
+        return app.lower() if isinstance(app, str) else ""
+
+    def _holds_here(self) -> bool:
+        """Whether the window the words are for holds them as a draft."""
+        if self.lite:
+            return False
+        prefs = getattr(getattr(self.session, "profile", None), "landing", None)
+        app = self._landing_app()
+        return isinstance(prefs, dict) and bool(app) and prefs.get(app) == "draft"
+
+    def _toggle_landing(self) -> None:
+        """A tap on the pill: this app's words land at once, or wait as a draft.
+
+        Remembered per app, so a terminal where Enter runs things can hold drafts while
+        mail pastes at once. It took the tap from saying which keys to hold (2026-11-22):
+        that line is still the first-run notice and the menu's, and the tap had become
+        the one gesture that did nothing but talk.
+        """
+        app = self._landing_app()
+        profile = getattr(self.session, "profile", None)
+        if not app:
+            self._say("click into the window you are writing to, then tap")
+            return
+        prefs = getattr(profile, "landing", None)
+        if not isinstance(prefs, dict):
+            self._say("Flow is running without a profile - nothing to remember it in")
+            return
+        holds = prefs.get(app) != "draft"
+        prefs[app] = "draft" if holds else "paste"
+        try:
+            profile.save()
+        except Exception:
+            pass
+        name = app.rsplit(".", 1)[0]
+        self._say(f"{name}: your words wait as a draft - send with the send key or say boom"
+                  if holds else f"{name}: your words go in at once")
+
+    def _show_draft(self) -> None:
+        """Put the held draft on the card, for the window it is meant for."""
+        if self._drafting is None:
+            self._drafting = self.paste_target
+        self._panel_mode = DRAFTING
+        self._panel_heard = self.session.draft.text
+        self._panel_heard_final = True
+        self._panel_result = ""
+        self._panel_failed = False
+        if not self._panel_open:
+            self._open_panel()
+
+    def _refine_into_draft(self) -> None:
+        """A Refine release in an app that holds drafts: the agent rewrites the draft.
+
+        An instruction the session has already taken ("make it shorter" is a rewrite of
+        the draft in flight) is left to finish; anything else is the whole draft,
+        rewritten, coming back into the draft (`_land`)."""
+        state = getattr(self.session, "state", None)
+        said = self.session.draft.text
+        if state == State.REFINING or not (said or "").strip():
+            self._show_draft()
+            return
+        self._drafting = self._drafting if self._drafting is not None else self.paste_target
+        self._landing = (self.paste_target, said)
+        self._panel_mode = DRAFTING
+        self._panel_heard = said
+        self._panel_heard_final = True
+        self._panel_result = ""
+        self.session.send()
+        if not self._panel_open:
+            self._open_panel()
+
+    def _send_draft(self, submit: bool = False) -> None:
+        """Send the held draft as it stands, into the window it was meant for."""
+        target, self._drafting = self._drafting, None
+        text = self.session.send(dictate=True)
+        self._close_panel()
+        if not text:
+            return
+        if self.on_send and target and self.paste_target != target:
+            # The rule `_land` keeps: words meant for one window never land in another.
+            self._handed_over(text, "not pasted: you moved to another window")
+            self._say("your draft is ready - Paste last puts it where you are", ERROR_FRAMES)
+            return
+        self._deliver(text, submit=submit)
+
     def _land(self, text: str, failed: str = "") -> None:
         """Put a Refine where it was said, or say why it is somewhere else.
 
@@ -3796,6 +3933,14 @@ class CompactPill(tk.Tk):
         """
         target, said = self._landing
         self._landing = None
+        if self._drafting is not None:
+            # A Refine of a held draft comes back into the draft, not onto the page.
+            self.session.draft.set(said if failed else text)
+            self._show_draft()
+            if failed:
+                self._say(_clip("no rewrite - your draft is as it was: " + _reason(failed)),
+                          ERROR_FRAMES)
+            return
         words = said if failed else text
         kind = kinds.get(getattr(self.session, "refine_kind", kinds.PROMPT))
         if not words.strip():
@@ -4097,7 +4242,7 @@ class CompactPill(tk.Tk):
         Keyed off `send` so "the modes holding one prompt worth correcting" stays a
         single fact rather than a mode list that can drift from `PANEL_SPEC`.
         """
-        return bool(self._spec()["send"])
+        return bool(self._spec()["send"]) and self._panel_mode != DRAFTING
 
     def _draw_edit_chip(self, layout: _Layout) -> None:
         """The Edit chip, in the same chip paint Send and Copy get.
@@ -4291,6 +4436,9 @@ class CompactPill(tk.Tk):
         the raw dictation goes, because unrefined text beats no text. Ask's
         footer has no Send (Ask.dc.html), and Type never opens the panel.
         """
+        if self._panel_mode == DRAFTING:
+            self._send_draft()
+            return
         text = self._panel_text()
         if text:
             self._deliver(text)

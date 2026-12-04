@@ -85,6 +85,21 @@ and Flow's Ask answered "TANGERINE" from it, first words at 6.4 s and whole at 8
 reports whether its sessions are open; codex (reached live with `codex queue`) and
 opencode follow when Flow can tell an open session from a saved one.
 
+**A held draft, per app (same day).** `Profile.landing` names apps that hold a draft; an
+app not named pastes at once, as before, so nothing changes until somebody chooses. In
+one that holds: a release pastes nothing and shows the draft on the card; later holds
+add to it or change it through the draft router that was already there (append, local,
+semantic); Refine without the panel flow rewrites the whole draft back into the draft;
+and Send - the card, the `send` key, "boom" - pastes it as it stands into the window it
+was meant for, or keeps it for Paste last if you have moved. Enter stays with "enter
+boom", the rule that no button presses it. The switch is a menu row, "Hold a draft for
+*app*", and on the compact pill without the panel flow the tap, which said what the
+keys were (2026-11-22) and now switches the app: the first-run notice and the menu still
+say what the keys are. **Driven in the real app**, which found what the tests did not:
+the owner's profile has the panel flow on, and the first cut held drafts only without
+it. With that fixed: two holds into an app that holds drafts pasted nothing and grew the
+draft, "scratch that" took the second back, and the send key pasted the draft once.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

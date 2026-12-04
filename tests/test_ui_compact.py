@@ -991,8 +991,9 @@ class TestThePanelOpensForAskAndNeverForType(unittest.TestCase):
         self.assertFalse(p._panel_open)
 
     def test_the_map_is_the_only_place_a_mode_joins_the_panel(self):
-        # Type is never here (README); the two panel modes are the whole map.
-        self.assertEqual(set(uc.PANEL_SPEC), {REFINE, CONVERSE})
+        # Type is never here (README); the two panel modes are the whole map, with
+        # the held draft's card beside them (it is not a mode: decisions.md 2026-12-04).
+        self.assertEqual(set(uc.PANEL_SPEC), {REFINE, CONVERSE, uc.DRAFTING})
         self.assertNotIn(DICTATE, uc.PANEL_SPEC)
 
 
@@ -3711,18 +3712,29 @@ class TestATapDoesNotChangeTheMode(unittest.TestCase):
         self.tap(p)
         p.session.toggle_mode.assert_not_called()
 
-    def test_and_says_what_the_keys_are(self):
+    def test_the_keys_line_still_says_what_the_keys_are(self):
+        # A tap no longer says it (decisions.md 2026-12-04: the tap switches the app
+        # between paste and draft); the first-run notice and the menu still do.
         p = self.keyed()
-        self.tap(p)
         self.assertEqual(
-            p._notice_text,
+            p._keys_line(),
             "hold ctrl+win to talk - ctrl+alt+win to ask - right-click for more")
 
     def test_ask_is_not_offered_when_nothing_can_answer(self):
         p = self.keyed()
         p.session.provider = ""
+        self.assertEqual(p._keys_line(), "hold ctrl+win to talk - right-click for more")
+
+    def test_a_tap_switches_this_app_between_paste_and_draft(self):
+        p = self.keyed()
+        p.session.target_app = "WindowsTerminal.exe"
+        p.session.profile = mock.Mock(landing={})
         self.tap(p)
-        self.assertEqual(p._notice_text, "hold ctrl+win to talk - right-click for more")
+        self.assertEqual(p.session.profile.landing, {"windowsterminal.exe": "draft"})
+        self.assertIn("wait as a draft", p._notice_text)
+        self.tap(p)
+        self.assertEqual(p.session.profile.landing, {"windowsterminal.exe": "paste"})
+        self.assertIn("go in at once", p._notice_text)
 
     def test_with_no_keys_the_pill_is_the_only_way_to_choose_and_still_cycles(self):
         # Lite, and `--no-hotkeys`.

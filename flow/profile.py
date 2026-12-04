@@ -615,6 +615,10 @@ class Profile:
         #: 4.9 s), and what ACP does buy - first words in 1.5-2.6 s, an instant stop,
         #: sessions - is only seen once the answer is shown as it arrives.
         self.acp: bool = False
+        #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
+        #: executable, lower case, to "draft" (they wait as a draft you talk to and then
+        #: send) or "paste" (at once). An app not named pastes at once, as Flow always has.
+        self.landing: dict[str, str] = {}
         #: Every model name that has been set, in the order they were first used. The
         #: settings menu has no text field to type one into and is not getting one, so
         #: this list *is* the menu: a name arrives once through `--cli-model` and is a
@@ -779,6 +783,9 @@ class Profile:
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
+        landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
+        self.landing = {k.lower(): v for k, v in landing.items()
+                        if isinstance(k, str) and v in ("draft", "paste")}
         if self.cli_effort not in EFFORTS:
             self.cli_effort = EFFORT_DEFAULT
         self.cli_models = tuple(
@@ -918,6 +925,7 @@ class Profile:
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
             "acp": self.acp,
+            "landing": dict(self.landing),
             "cli_models": list(self.cli_models),
             "partial_model": self.partial_model,
             "final_model": self.final_model,

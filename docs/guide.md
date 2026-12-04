@@ -1463,6 +1463,26 @@ a word that is nobody's business but yours, `profile.json` still takes anything 
 
 ## Talking to the draft
 
+### Holding a draft for an app
+
+**An app can hold your words as a draft instead of getting them at once.** Right-click the
+pill and tick **Hold a draft for** *app* (on the compact pill without the panel flow, a
+tap on the pill does the same). It is remembered per app, so a terminal where Enter runs
+things can hold drafts while mail still gets your words the moment you let go. Nothing is
+named at first: every app pastes at once, as Flow always has.
+
+In an app that holds drafts:
+
+- **Let go and nothing lands.** The draft shows on the card above the pill, and every
+  hold after that adds to it or changes it, as below: more words, "change Tuesday to
+  Wednesday", "scratch that", "make it shorter".
+- **In Refine** (without the panel flow) the agent rewrites the whole draft and the result
+  comes back into the draft, not onto the page. With the panel flow on, Refine's own
+  panel already waits for its Send.
+- **Send puts it where it was meant to go:** the card's Send, the `send` key, or saying
+  "boom". "enter boom" also presses Enter; no button does. If you have moved to another
+  window, it is not pasted there: Paste last puts it where you are.
+
 While a draft is held, what you say is routed three ways — and only the third costs a
 subprocess:
 
