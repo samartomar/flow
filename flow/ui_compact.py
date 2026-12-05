@@ -119,6 +119,7 @@ from .ui import (
 from .ui import PANEL_BOTTOM_OFFSET, bottom_centre
 from .ui import RING as SEAM
 from . import kinds
+from . import live
 
 # The same five files `ui._load_fonts` registers, handed to GDI+ as well.
 # `AddFontResourceExW(FR_PRIVATE)` is a GDI registration, and GDI+ keeps its
@@ -3326,6 +3327,7 @@ class CompactPill(tk.Tk):
         m.add_command(label="tap the pill to cycle"
                       if self.panel_flows or not self._keys_line()
                       else "what holding the pill does", state="disabled")
+        self._add_live_row(m)
         m.add_separator()
         self._add_landing_row(m)
         self._add_style_rows(m)
@@ -3351,6 +3353,19 @@ class CompactPill(tk.Tk):
 
         m.add_command(label="models, microphone, shortcuts, settings",
                       state="disabled")
+
+    def _add_live_row(self, m) -> None:
+        """The live voice in Ask, ticked (`flow.live`). Only where it can run - the
+        extra installed and codex there - so the row never offers a voice that will
+        not come; the guide says how to get it."""
+        session = self.session
+        on = getattr(session, "live_voice", None)
+        if (self.lite or not isinstance(on, bool)
+                or getattr(session, "profile", None) is None or live.available()):
+            return
+        self._live_var = tk.BooleanVar(master=self, value=on)
+        m.add_checkbutton(label="Live voice in Ask (codex)", variable=self._live_var,
+                          command=lambda: session.set_live_voice(self._live_var.get()))
 
     def _add_landing_row(self, m) -> None:
         """Whether this app holds a draft, ticked: the switch the tap makes, reachable

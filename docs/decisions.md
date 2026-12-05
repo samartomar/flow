@@ -152,6 +152,33 @@ unchanged afterwards. Still: Ask looks only at the agent it asks; opencode's spa
 in its list as empty sessions; a side chat from before this file existed can still pass
 for the person's within the hour.
 
+**The live voice, opt-in (same day).** A switch in the pill's menu, off by default, and
+an extra (`[live]`, aiortc) by R16's reading, offered only where it can run. With it on,
+Ask is a conversation with codex's realtime voice (`flow/live.py`): Flow's own app-server,
+an ephemeral read-only thread in `~/.flow` with approvals refused, `thread/realtime/start`
+v3 over WebRTC (the only transport a ChatGPT sign-in gets), `clientManagedHandoffs`, no
+startup context, and a prompt that hands every question about the project to Flow and
+never states a result it was not given. A hand-off (`delegation.created`) is asked of the
+agent Ask would have asked, the open session's copy or a side chat, and its answer goes
+back as a developer message for the voice to say; the card keeps the agent's own words.
+codex's own turn on the hand-off is interrupted. Flow keeps the speaker and the
+microphone: **half-duplex** (the voice hears you while you hold the keys, or while it is
+not talking), and **a press silences it** at once. It stays silent until you start a new
+turn and any answer it was cutting off has ended; measured, an answer's sound comes
+before its turn is announced, so unmuting on the answer's turn lost "Four." whole. Flow
+still hears its own commands ("go do it", "note that", "wrap up") and keeps the voice
+quiet about them; everything else said is the voice's. **Connecting takes 6.4-6.9 s**, of
+which `thread/realtime/start` is ~5.3 s whether or not the thread was started early or
+codex's MCP servers were off, so what is said into the connect is kept (up to 20 s) and
+sent when it is ready, and the voice stays connected for two minutes after leaving Ask.
+Driven in the real app, the voice's sound measured and not played: the first question
+said into the connect was answered aloud 3.2-3.8 s after release; "count the files" was
+handed over 0.1-0.9 s after release, the voice said "on it" and nothing else, then said
+the agent's answer 3.3-6.9 s after it arrived (claude 18 s to answer, opencode 3.3 s); a
+press silenced it in 0.01-0.02 s; Type and back kept the same conversation. Still: the
+voice is codex's only (no other agent CLI has one), what you say goes to OpenAI as audio,
+and a long answer is retold, not read.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

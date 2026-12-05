@@ -53,16 +53,22 @@ def _codex() -> str | None:
 
 
 class Daemon:
-    """One connection to the codex daemon. A context manager: closing it ends the proxy."""
+    """One connection to the codex daemon. A context manager: closing it ends the proxy.
 
-    def __init__(self, exe: str | None = None):
+    `own=True` starts an app-server of Flow's own instead (`codex app-server`, JSON lines
+    on stdio): the live voice runs there, so it needs no terminal open and its thread
+    is never one of the person's sessions."""
+
+    def __init__(self, exe: str | None = None, *, own: bool = False):
         exe = exe or _codex()
         if not exe:
             raise DaemonError("codex is not installed")
+        self._lines = own
         try:
             self.proc = subprocess.Popen(
-                [exe, "app-server", "proxy"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                [exe, "app-server"] + ([] if own else ["proxy"]), stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
             raise DaemonError(f"codex would not start: {exc}") from exc
         self._next = 0
@@ -71,7 +77,8 @@ class Daemon:
         #: Notifications that arrived while a reply was awaited, kept for `next_note`:
         #: the first words of an answer can beat `turn/start`'s own reply.
         self._notes: list[dict] = []
-        self._handshake()
+        if not own:
+            self._handshake()
         threading.Thread(target=self._read, daemon=True, name="codex-daemon").start()
         self.call("initialize", {"clientInfo": {"name": "flow", "version": "0"},
                                  "capabilities": {"experimentalApi": True}})
@@ -120,6 +127,13 @@ class Daemon:
 
     def _send(self, msg: dict) -> None:
         data = json.dumps(msg).encode()
+        if self._lines:
+            try:
+                self.proc.stdin.write(data + b"\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise DaemonError("codex went away") from exc
+            return
         n = len(data)
         if n < 126:
             head = bytes([0x81, 0x80 | n])
@@ -148,6 +162,17 @@ class Daemon:
         return head[0] & 0x0F, read(n)
 
     def _read(self) -> None:
+        if self._lines:
+            try:
+                for line in self.proc.stdout:
+                    try:
+                        self._inbox.put(json.loads(line))
+                    except ValueError:
+                        continue
+            except (OSError, ValueError):
+                pass
+            self._inbox.put(None)
+            return
         try:
             while True:
                 frame = self._frame()

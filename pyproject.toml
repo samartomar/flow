@@ -60,6 +60,20 @@ cuda = [
 voice = [
     "piper-tts>=1.6",
 ]
+# `live` is the opt-in live voice in Ask (`flow/live.py`): codex's realtime voice talks
+# and your agent does the work. An extra by the same reading of R16: a default install
+# still fetches three packages. aiortc is the only WebRTC stack for Python, and WebRTC is
+# the only way codex's voice answers a ChatGPT sign-in (its WebSocket wants an API key).
+# It needs codex installed and signed in; the switch is in the pill's menu.
+#
+#     uv pip install -e ".[live]"
+#
+# Not pinned tighter than 1.14, the first version tested: what this depends on is
+# `RTCPeerConnection`, a data channel and an audio track, which `flow/live.py` uses and
+# nothing more.
+live = [
+    "aiortc>=1.14",
+]
 # `parakeet` is the opt-in second speech engine, and an extra by the same reading of R16: a
 # default install still fetches three packages. `onnx-asr` is ~7 MB and the `cpu` extra of it
 # is what pulls `onnxruntime` (with the version exclusions onnx-asr itself knows about) —

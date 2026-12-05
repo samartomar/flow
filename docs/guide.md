@@ -1872,6 +1872,41 @@ read-only or plan mode, looks at the project, and stops with a plan:
 A job needs a project folder (the workspace) and an agent reachable over ACP; without
 either, Flow says so and starts nothing. Quitting Flow stops every job.
 
+### The live voice (opt-in)
+
+Ask can be a spoken conversation instead of a question and an answer read out. With the
+live voice on, codex's realtime voice talks with you and your agent does the work: ask
+about the project and the voice says "on it", Flow asks your agent (your open session's
+copy, or a side chat, as above), and the voice tells you the answer. Small talk it
+answers itself. The card shows the agent's own answer in full.
+
+**What it costs you.** What you say in Ask goes to OpenAI as audio, through codex's
+realtime voice on your ChatGPT sign-in; Flow says so each time it connects. Flow's own
+voice never sends anything anywhere. The voice never sees your project: the agent does
+the work, as it does without the live voice.
+
+**Turning it on.** It needs codex installed and signed in, and the live extra:
+
+```powershell
+uv pip install -e ".[live]"
+```
+
+Then tick **Live voice in Ask (codex)** in the pill's menu; the row is there only once
+both are in place. It is remembered in `profile.json` as `live_voice`.
+
+**Using it.** Hold the Ask keys and talk, as always. The first time it takes about seven
+seconds to connect; what you say meanwhile is kept and heard when it is ready. It stays
+connected for two minutes after you leave Ask, so moving between dictating and asking
+does not wait each time.
+
+- **Press the keys to stop it talking.** It stops at once, and answers what you say next.
+- **It hears you while you hold the keys, or while it is quiet**, never itself.
+- **Flow's own commands still work**: "go do it", "note that", "take it", "wrap up". The
+  voice stays quiet about them.
+- If the voice hangs up (codex's limits, a lost connection), Flow says why, Ask answers on
+  the card as it does without the live voice, and the next hold of the Ask keys connects
+  again.
+
 ### Conversations in Flow Home
 
 The same conversation, in a window: Flow Home ▸ **Conversations**, or **Continue in Flow**

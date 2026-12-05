@@ -26,7 +26,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, jobs, kinds, lenses, sessions
+from . import acp, jobs, kinds, lenses, live, sessions
 from .asr import Transcriber, WhisperTranscriber
 from .audio import BLOCK, Mic, SpeechGate
 from .diag import Diag, NullDiag
@@ -1003,6 +1003,15 @@ def _landing_reason(problem: str) -> str:
 
 #: How often a busy session is looked at again while a question waits for it.
 BUSY_POLL_SEC = 2.0
+#: What Flow still does itself while the live voice is on: its commands about the
+#: answer on screen. Everything else said is the voice's to answer.
+LIVE_COMMANDS = frozenset({"recall", "take", "note", "wrap", "handoff"})
+#: How much of an answer the live voice is given to say: enough to summarise it.
+LIVE_RESULT_CHARS = 4000
+#: How long the live voice stays connected after you leave Ask. Connecting takes
+#: 6.4-6.9 s, most of it on codex's side, so moving between dictating and asking would
+#: otherwise pay it every time; idle, it hears only silence.
+LIVE_LINGER_SEC = 120.0
 
 
 class _AnyOf:
@@ -1237,6 +1246,21 @@ class Session:
         self.jobs = jobs.Jobs(lambda job: self.post(lambda: self._job_changed(job)))
         #: The agent that gave the answer on screen: who a hand-off goes to.
         self._reply_agent = ""
+        #: The live voice (`flow.live`): codex's realtime voice talks in Ask and the
+        #: agent does the work. From the profile, off by default - it sends what you
+        #: say to OpenAI as audio, which Flow's own voice never does.
+        self.live_voice: bool = getattr(profile, "live_voice", False) is True
+        self.live: live.Live | None = None
+        #: When a voice kept connected after leaving Ask hangs up (`LIVE_LINGER_SEC`).
+        self._live_until: float | None = None
+        #: The voice is retelling an agent's answer: the card keeps the agent's own
+        #: words, until you say something new.
+        self._live_retelling = False
+        #: The push-to-talk keys are down: the voice hears you even while it talks.
+        self._holding = False
+        #: The question out was handed over by the live voice, so its answer goes back
+        #: to the voice to say rather than to Flow's own.
+        self._ask_live = False
         #: The busy session a question is waiting for (`_open_session`), or None. The
         #: card offers what else to do meanwhile; `choose_busy` is the answer.
         self.waiting_on: sessions.Open | None = None
@@ -1671,6 +1695,15 @@ class Session:
             if self._closed:
                 return False
         self._reset_hold_audio()
+        self._holding = True
+        if self.mode == CONVERSE and self.live is None:
+            # A voice that hung up connects again on the next hold, not only on the
+            # next visit to Ask.
+            self._start_live()
+        if self._live_on():
+            # A press talks over the voice: it stops at once, not when the server
+            # notices 1.3 s later.
+            self.live.hush()
         if self._mic_started:
             self._ptt_opened = False
             self.warm()
@@ -1698,6 +1731,7 @@ class Session:
         different question; whether they are kept is not up for debate (P2).
         """
         pending = bool(self._utter)
+        self._holding = False
         self._finalise()
         if self._ptt_opened:
             # The stream stays open and stops being read — see `MIC_LINGER_SEC` for
@@ -1750,6 +1784,7 @@ class Session:
                 return
             self._closed = True
             preload = self._preload_thread
+        self._end_live()
         try:
             self.mic.stop()
         except Exception:
@@ -2105,6 +2140,7 @@ class Session:
         self._pump_refine()
         self._pump_ask()
         self._pump_linger()
+        self._pump_live()
         self._pump_engine()
 
     def post(self, fn) -> None:
@@ -2556,6 +2592,18 @@ class Session:
             self.gate.reset()
             return
 
+        # The live voice hears what Flow hears, half-duplex like the rest: while it
+        # talks only a hold reaches it, so it never answers itself. Flow keeps
+        # listening too, for its own commands (`LIVE_COMMANDS`: "go do it", "note that").
+        if self._live_on():
+            if self._holding or not self.live.talking:
+                self.live.feed(blocks)
+            if self.live.talking and not self._holding:
+                self.gate.reset()
+                self.echo_blocks += len(blocks)
+                self._count_discarded_blocks(blocks, "speaking")
+                return
+
         # P9: while an answer is playing, the microphone is hearing the speakers, not
         # the user — and there is no echo cancellation here to tell those apart (a real
         # AEC is a dependency, and R16 does not have room for one).
@@ -2762,6 +2810,15 @@ class Session:
         # The two thread verbs are the only commands that mean anything with an empty
         # draft — which is precisely the state Send leaves behind.
         thread_plan = plan(utterance, self.draft.text, self.send_words)
+        if self._live_on():
+            if thread_plan.kind not in LIVE_COMMANDS:
+                # The voice heard it too, and answers it or hands it over: with the live
+                # voice on, Flow listens only for its own commands.
+                trace("live")
+                return
+            # A command for Flow, not a question for the voice: whatever it starts to
+            # say about it is not heard.
+            self.live.hush()
         if thread_plan.kind == "send_trigger":
             # Asked for, not done here. In dictate mode the paste belongs to the UI
             # thread, which is the only place that knows which window Send is aimed at —
@@ -5163,6 +5220,11 @@ class Session:
         self._emit("mode", self.mode)
         if self.mode in (REFINE, CONVERSE):
             self._prewarm()
+        if self.mode == CONVERSE:
+            self._live_until = None
+            self._start_live()
+        elif self.live is not None:
+            self._live_until = time.monotonic() + LIVE_LINGER_SEC
         # Named after the button that is actually on screen. This used to say "Send asks
         # the CLI" while the chip renamed itself to "Ask", so the app announced one verb
         # and displayed another — and the first person to read both concluded the mode
@@ -5385,14 +5447,16 @@ class Session:
         self._set_state(State.IDLE)
         return text
 
-    def _start_ask(self, question: str, typed: bool = False) -> None:
+    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False) -> None:
         """P9: put the draft to the CLI off the hot path (R11) and wait for the reply.
 
         `typed` is a question from Flow Home's composer rather than from the pill; see
-        `ask` for what that changes when the answer lands.
+        `ask` for what that changes when the answer lands. `live_task` is one the live
+        voice handed over: its answer goes back to the voice to say.
         """
         op = self._ask_op = self._next_op()
         self._ask_typed = typed
+        self._ask_live = live_task
         # Decided from the request, before the answer exists to bias the guess. The
         # flag outlives the call because the *speaker* needs it when the answer lands.
         artifact = self._ask_artifact = is_artifact_request(question)
@@ -5509,6 +5573,91 @@ class Session:
                 self._ask_result = (op, result, tuple(passed_over))
 
         threading.Thread(target=work, daemon=True, name="ask").start()
+
+    # -- the live voice (`flow.live`) ------------------------------------------------
+
+    def _live_on(self) -> bool:
+        return self.live is not None and self.mode == CONVERSE
+
+    def set_live_voice(self, on: bool) -> bool:
+        """The live voice on or off, remembered. True if the setting changed.
+
+        Refused, said, where it cannot run - without the extra or without codex - so the
+        switch never claims a voice that will not come."""
+        on = bool(on)
+        if on == self.live_voice:
+            return False
+        if on:
+            why = live.available()
+            if why:
+                self._emit("note", why)
+                return False
+        self.live_voice = on
+        if self.profile is not None:
+            self.profile.live_voice = on
+            self._request_save()
+        self.diag.write("live", ok=on)
+        if not on:
+            self._end_live()
+            self._emit("note", "live voice off - Ask answers on the card, as before")
+        elif self.mode == CONVERSE:
+            self._start_live()
+        else:
+            self._emit("note", "live voice on - it starts when you switch to Ask")
+        return True
+
+    def _start_live(self) -> None:
+        """Connect the voice, in the background: about seven seconds, and what is said
+        meanwhile is kept for it (`live.BACKLOG_SEC`)."""
+        if not self.live_voice or self.live is not None or self._closed:
+            return
+        why = live.available()
+        if why:
+            self._emit("note", why)
+            return
+        voice = live.Live(lambda kind, text: self.post(
+            lambda: self._live_event(voice, kind, text)))
+        self.live = voice
+        voice.start()
+        # Said every time it connects, not once: this is the moment words start
+        # leaving the machine as sound, which Flow's own voice never does.
+        self._emit("note", "live voice: connecting to codex's voice - what you say "
+                           "in Ask goes to OpenAI as audio")
+
+    def _end_live(self) -> None:
+        voice, self.live, self._live_until = self.live, None, None
+        if voice is not None:
+            voice.stop()
+
+    def _pump_live(self) -> None:
+        if (self._live_until is not None and self.mode != CONVERSE
+                and time.monotonic() >= self._live_until):
+            self._end_live()
+
+    def _live_event(self, voice, kind: str, text: str) -> None:
+        if voice is not self.live:
+            return  # an ended conversation's last words
+        if kind == "ready":
+            who = self._provider() or "your agent"
+            self._emit("note", f"live voice on - hold to talk; {who} does the work, "
+                               f"and a press stops the voice")
+            self.diag.write("live", state="ready")
+        elif kind == "heard":
+            self._live_retelling = False
+        elif kind == "saying":
+            if self._ask_op is None and not self._live_retelling:
+                # What the voice says to small talk, as it says it. While a question is
+                # out, and while it retells the answer, the card is the agent's.
+                self._emit("reply_partial", text)
+        elif kind == "task":
+            self.diag.write("live", state="task", chars=len(text))
+            self._start_ask(text, live_task=True)
+        elif kind == "closed":
+            self.live = None
+            self.diag.write("live", state="closed", ok=not text)
+            if text:
+                self._emit("note", f"live voice ended ({text}) - Ask answers on the "
+                                   f"card; the next hold connects again")
 
     # -- hand-off jobs ("go do it") -------------------------------------------------
 
@@ -5679,6 +5828,7 @@ class Session:
             return
         self._ask_op = None
         typed, self._ask_typed = self._ask_typed, False
+        for_voice, self._ask_live = self._ask_live and self.live is not None, False
         self._trace_cli("ask", op, answer is not None, note, skipped)
         self._say_down()
         secs = round(time.perf_counter() - self._cli_started, 1)
@@ -5686,6 +5836,8 @@ class Session:
             # Non-destructive by construction: the question is still in the thread, so
             # "say that again" and a retry both still work.
             self._emit("error", f"ask failed ({note})")
+            if for_voice:
+                self.live.result(f"The agent could not answer: {note}. Say so in a sentence.")
             self.reply = ""
             # Kept as an answer that did not come, so the page shows the question
             # answered by the reason rather than hanging there as if still asked.
@@ -5708,7 +5860,15 @@ class Session:
             # would raise the pill's panel under whatever question the panel last
             # heard, and read aloud to somebody who is reading it already.
             self._emit("answer" if typed else "reply", answer)
-            if not typed and self.speaker is not None and not self.muted:
+            if for_voice:
+                # The voice says it, in its own words: the prompt has it summarise
+                # anything long, which is on the card in full.
+                agent = self._reply_agent or "the agent"
+                said = answer if len(answer) <= LIVE_RESULT_CHARS else (
+                    answer[:LIVE_RESULT_CHARS] + " ... (the rest is on their screen)")
+                self.live.result(f"Result from {agent}: {said}")
+                self._live_retelling = True
+            elif not typed and self.speaker is not None and not self.muted:
                 spoken = answer
                 if self._ask_artifact:
                     lines = answer.count("\n") + 1
