@@ -41,6 +41,29 @@ class FakeLive:
     def result(self, text):
         self.results.append(text)
 
+    def release_speaker(self):
+        Order.log.append("speaker closed")
+
+    def reopen_speaker(self):
+        Order.log.append("speaker reopened")
+
+
+class Order:
+    log = []
+
+
+class ResettingMic(FakeMic):
+    """A microphone that resets PortAudio, as the real one does on every arm."""
+
+    def refresh(self):
+        Order.log.append("portaudio reset")
+        return True
+
+    def restart(self):
+        self.stop()
+        self.refresh()
+        self.start()
+
 
 class LiveSession(unittest.TestCase):
     def setUp(self):
@@ -60,6 +83,39 @@ class LiveSession(unittest.TestCase):
     def ask_mode(self):
         self.s.toggle_mode(to=CONVERSE)
         return FakeLive.made[-1]
+
+
+class TestTheSpeakerSurvivesResets(unittest.TestCase):
+    """Measured: Flow resets PortAudio on every arm, which frees every open stream, so
+    the voice's speaker was dead from the first press and nothing was ever heard."""
+
+    def setUp(self):
+        FakeLive.made, Order.log = [], []
+        for target, value in (("flow.session.live.Live", FakeLive),
+                              ("flow.session.live.available", lambda: "")):
+            patch = mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.s = Session(asr=FakeAsr(), mic=ResettingMic())
+        self.addCleanup(self.s.close)
+        self.s.live_voice = True
+        self.s.toggle_mode(to=CONVERSE)
+
+    def test_a_press_closes_the_voices_speaker_around_the_reset(self):
+        Order.log = []
+        self.s.talk_start()
+        self.assertEqual(Order.log, ["speaker closed", "portaudio reset", "speaker reopened"])
+
+    def test_a_microphone_recovery_does_too(self):
+        Order.log = []
+        self.s._retry_device()
+        self.assertEqual(Order.log, ["speaker closed", "portaudio reset", "speaker reopened"])
+
+    def test_without_the_voice_the_reset_is_as_before(self):
+        self.s._end_live()
+        Order.log = []
+        self.s._retry_device()
+        self.assertEqual(Order.log, ["portaudio reset"])
 
 
 class TestWhenItRuns(LiveSession):

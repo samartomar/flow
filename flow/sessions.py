@@ -202,7 +202,8 @@ FINDERS: dict[str, Callable[[], list[Open]]] = {
 def ask_copy(agent: str, session_id: str, prompt: str, *, timeout: float,
              cwd: str | None = None, cancel: threading.Event | None = None,
              model: str = "", effort: str = "", on_chunk=None,
-             api: Callable[..., dict | None] | None = None) -> tuple[str | None, str]:
+             api: Callable[..., dict | None] | None = None,
+             image: str | None = None) -> tuple[str | None, str]:
     """Ask a copy of an open session, never the session itself.
 
     A copy knows the whole conversation and leaves the person's own session as it was:
@@ -220,7 +221,7 @@ def ask_copy(agent: str, session_id: str, prompt: str, *, timeout: float,
     if agent == "codex":
         from . import codex_daemon
         return codex_daemon.ask_copy(session_id, prompt, timeout=timeout, cancel=cancel,
-                                     on_chunk=on_chunk)
+                                     on_chunk=on_chunk, image=image)
     if agent == "opencode":
         api = api or _opencode_api
         fork = (api("POST", f"/api/session/{session_id}/fork", "-d", "{}") or {}).get("data")
@@ -230,13 +231,14 @@ def ask_copy(agent: str, session_id: str, prompt: str, *, timeout: float,
         try:
             out, reason, _ = acp.POOL.invoke("opencode", prompt, timeout=timeout, cwd=cwd,
                                              cancel=cancel, model=model, effort=effort,
-                                             on_chunk=on_chunk, session_id=fid)
+                                             on_chunk=on_chunk, session_id=fid,
+                                             image=image)
         finally:
             api("DELETE", f"/api/session/{fid}")
         return out, reason
     out, reason, _ = acp.POOL.invoke(agent, prompt, timeout=timeout, cwd=cwd, cancel=cancel,
                                      model=model, effort=effort, on_chunk=on_chunk,
-                                     session_id=session_id)
+                                     session_id=session_id, image=image)
     return out, reason
 
 

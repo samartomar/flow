@@ -61,7 +61,9 @@ BACKLOG_SEC = 20.0
 VOICE_PROMPT = (
     "You are the voice of Flow, a desk assistant in front of the person's coding agent. "
     "Keep every reply to a sentence or two. For any question about their project, files "
-    "or code, and for any task, delegate it, in their words; while it runs, say only that "
+    "or code, for any question about what is on their screen or in a window (Flow shows "
+    "the agent a picture of it), and for any task, delegate it, in their words; never say "
+    "you cannot see their screen. While it runs, say only that "
     "it is in progress, in a few words. Never state, estimate or guess a result until a "
     "developer message gives it to you; then say it briefly and plainly, and summarise "
     "anything long, because it is on their screen in full. Short commands to Flow itself, "
@@ -115,6 +117,8 @@ class Live:
         self.thread_id = ""
         self._rtc = None
         self._player = None
+        self._speaking_to = False
+        self._speaker_lock = threading.Lock()
         #: Silenced by a press of the keys or a command Flow handled, until the voice
         #: answers something new: once you start talking again and the answer that was
         #: cut off has ended, or for a result. Measured order of events: an answer's
@@ -162,14 +166,30 @@ class Live:
         self._muted, self._unmute_next = True, False
         self._cut_open = self._answer_open or self.talking
         self._last_sound = 0.0
-        if self._player is not None:
-            self._player.flush()
+        player = self._player
+        if player is not None:
+            player.flush()
 
     def result(self, text: str) -> None:
         """The answer to a "task", for the voice to say."""
         self._muted = False
         self._jobs.put(("thread/realtime/appendText",
                         {"role": "developer", "text": text}))
+
+    def release_speaker(self) -> None:
+        """Close the speaker before Flow resets PortAudio, which it does on every arm
+        (`audio.refresh_devices`). The reset frees every open stream, so one left open
+        is dead afterwards: measured, the voice went silent from the first press on."""
+        with self._speaker_lock:
+            player, self._player = self._player, None
+            if player is not None:
+                player.close()
+
+    def reopen_speaker(self) -> None:
+        """A fresh speaker once the reset is done, if the voice is still on."""
+        with self._speaker_lock:
+            if self._speaking_to and self._player is None and not self._stop.is_set():
+                self._player = self._player_factory()
 
     def stop(self) -> None:
         self._stop.set()
@@ -194,14 +214,15 @@ class Live:
         except Exception as exc:  # aiortc, the sound device: anything ends it, said
             why = f"{type(exc).__name__}: {exc}"[:200]
         finally:
-            self.ready = False
-            for part in (self._rtc, self._player, server):
-                try:
-                    if part is not None:
-                        part.close()
-                except Exception:
-                    pass
-            self._rtc = self._player = None
+            with self._speaker_lock:
+                self.ready = self._speaking_to = False
+                for part in (self._rtc, self._player, server):
+                    try:
+                        if part is not None:
+                            part.close()
+                    except Exception:
+                        pass
+                self._rtc = self._player = None
             self._emit("closed", "" if self._stop.is_set() else why)
 
     def _converse(self, server) -> str:
@@ -211,7 +232,9 @@ class Live:
         tid = self.thread_id = (thread.get("thread") or {}).get("id", "")
         if not tid:
             return "codex would not start a conversation"
-        self._player = self._player_factory()
+        with self._speaker_lock:
+            self._player = self._player_factory()
+            self._speaking_to = True
         self._rtc = self._rtc_factory(on_message=self._on_message, on_audio=self._on_audio)
         server.call("thread/realtime/start", {
             "threadId": tid, "outputModality": "audio", "version": "v3",
@@ -278,11 +301,12 @@ class Live:
     # -- the voice's side (aiortc's thread) -----------------------------------------
 
     def _on_audio(self, samples: np.ndarray) -> None:
-        if self._muted or self._player is None:
+        player = self._player  # once: `release_speaker` can clear it from another thread
+        if self._muted or player is None:
             return
         if samples.size and int(np.abs(samples).max()) > 300:
             self._last_sound = time.monotonic()
-        self._player.push(samples)
+        player.push(samples)
 
     def _on_message(self, event: dict) -> None:
         kind = event.get("type", "")
@@ -463,7 +487,9 @@ class Player:
 
     def close(self) -> None:
         try:
-            self._stream.stop()
+            # `abort`, not `stop`: stop waits for the device to drain, measured 245 ms
+            # on the UI thread at every press; abort 5-14 ms.
+            self._stream.abort()
             self._stream.close()
         except Exception:
             pass

@@ -562,6 +562,50 @@ class Cli:
     #: the workspace. See `CANDIDATES`, where kiro-cli is the one entry that sets it, for
     #: the finding that made it necessary.
     neutral_cwd: bool = False
+    #: The flag that attaches an image file to the prompt, or empty where this CLI has
+    #: not been measured to take one. codex prints `-i, --image <FILE>...` in `exec
+    #: --help`; measured 2026-12-02 on codex-cli 0.163.0 with the prompt still on stdin
+    #: (`-`): a red|blue test picture came back "Red, then blue." and the same call
+    #: without the flag answered "Please attach the image." (decisions.md 2026-12-03).
+    image_flag: str = ""
+    #: The flag that lets this CLI read files in one more folder, for a CLI that looks at
+    #: an image with its own file tool rather than taking it as an attachment. claude's
+    #: `--add-dir`, measured the same day: with the picture's folder granted it read the
+    #: file and answered correctly; without, "I couldn't read it: permission denied" -
+    #: `--safe-mode` does not stop Read, the folder grant is what it needs. The folder
+    #: is the picture's own and holds nothing else (`flow/screen.py`).
+    image_dir_flag: str = ""
+
+
+def sees_images(cli: Cli) -> bool:
+    """Whether a screenshot can be sent to this CLI's one-shot by a measured route."""
+    return bool(cli.image_flag or cli.image_dir_flag)
+
+
+def can_see(cli: Cli, use_acp: bool) -> bool:
+    """Whether a screenshot can reach this CLI at all: on its one-shot argv, or over ACP,
+    where every agent measured here took one as a content block (decisions.md
+    2026-12-04, "Companions": pictures, yes, on all six). An agent that turns out to say
+    otherwise refuses at `acp.Pool.invoke`, never answering blind."""
+    return sees_images(cli) or (use_acp and cli.name in acp.ROUTES and not cli.neutral_cwd)
+
+
+def shown(cli: Cli, image: str) -> Cli:
+    """`cli` with `image` handed to it, the way that CLI takes one.
+
+    `tuned`'s shape and its reasons: a new frozen `Cli`, flags inserted at `tune_at`
+    (after the subcommand, before codex's trailing `-`). Both flags take a *list* of
+    values in their CLI's own parser, so what follows them must be another flag or the
+    end - which `tune_at` guarantees, since every entry's argv carries on with flags.
+    """
+    if cli.image_flag:
+        extra: tuple[str, ...] = (cli.image_flag, image)
+    elif cli.image_dir_flag:
+        extra = (cli.image_dir_flag, os.path.dirname(image))
+    else:
+        return cli
+    at = max(1, min(cli.tune_at, len(cli.argv)))
+    return replace(cli, argv=cli.argv[:at] + extra + cli.argv[at:])
 
 
 #: Order is the preference order — codex first, per R10.
@@ -714,9 +758,11 @@ CANDIDATES: tuple[Cli, ...] = (
     Cli("codex", ("codex", "exec", "--skip-git-repo-check", "--ephemeral",
                   "--disable", "hooks",
                   "-s", "read-only", "-c", "project_doc_max_bytes=0", "-"), stdin_ok=True,
-        model_flag="-m", effort_config="model_reasoning_effort", tune_at=2),
+        model_flag="-m", effort_config="model_reasoning_effort", tune_at=2,
+        image_flag="-i"),
     Cli("claude", ("claude", "--safe-mode", "--no-session-persistence", "-p"),
-        stdin_ok=True, model_flag="--model", effort_flag="--effort"),
+        stdin_ok=True, model_flag="--model", effort_flag="--effort",
+        image_dir_flag="--add-dir"),
     Cli("kiro-cli", ("kiro-cli", "chat", "--no-interactive", "--trust-tools="),
         probe=(r"%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe",),
         timeout_sec=60.0, marker="kiro", neutral_cwd=True,
@@ -917,7 +963,8 @@ def named(name: str) -> Cli | None:
 def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
           cwd: str | None = None, cancel: threading.Event | None = None,
           cap: float | None = None, use_acp: bool = False,
-          on_chunk=None, session_id: str = "") -> tuple[str | None, str]:
+          on_chunk=None, session_id: str = "",
+          image: str | None = None) -> tuple[str | None, str]:
     """One CLI, asked once: over ACP when `use_acp` and it has a route, else one process.
 
     **Over ACP the agent process stays warm** between calls and a session is open before
@@ -927,6 +974,10 @@ def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
     a second try would only double the wait the user is already in. `model` and `effort`
     reach the agent through the protocol, the way `tuned` puts them on a one-shot's argv.
     A CLI that wants a neutral folder (`Cli.neutral_cwd`) keeps its one-shot for now.
+
+    `image`, a screenshot's path: over ACP the picture goes in the prompt itself, and an
+    agent that says it takes none is refused here rather than asked blind; to a one-shot
+    CLI it goes the way that CLI was measured to take one (`shown`).
     """
     if session_id or (use_acp and cli.name in acp.ROUTES and not cli.neutral_cwd):
         if cancel is not None and cancel.is_set():
@@ -942,17 +993,20 @@ def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
             from . import sessions
             return sessions.ask_copy(cli.name, session_id, prompt, timeout=wait, cwd=cwd,
                                      cancel=cancel, model=model, effort=effort,
-                                     on_chunk=on_chunk)
+                                     on_chunk=on_chunk, image=image)
         out, reason, retry = acp.POOL.invoke(cli.name, prompt, timeout=wait, cwd=cwd,
                                              cancel=cancel, model=model, effort=effort,
-                                             on_chunk=on_chunk)
+                                             on_chunk=on_chunk, image=image)
         if out is not None or not retry:
             return out, reason
+        if image and not sees_images(cli):
+            return None, reason
+    ready = tuned(cli, model, effort)
+    if image:
+        ready = shown(ready, image)
     if cap is None:
-        return _invoke(tuned(cli, model, effort), prompt, timeout=timeout, cwd=cwd,
-                       cancel=cancel)
-    return _invoke(tuned(cli, model, effort), prompt, timeout=timeout, cwd=cwd,
-                   cancel=cancel, cap=cap)
+        return _invoke(ready, prompt, timeout=timeout, cwd=cwd, cancel=cancel)
+    return _invoke(ready, prompt, timeout=timeout, cwd=cwd, cancel=cancel, cap=cap)
 
 
 def _invoke_any(
@@ -969,10 +1023,18 @@ def _invoke_any(
     use_acp: bool = False,
     on_chunk=None,
     session_id: str = "",
+    image: str | None = None,
 ) -> tuple[str | None, str, Cli | None]:
     """Run `prompt`, falling through the preference order until one CLI answers.
 
     `use_acp` asks each CLI over the Agent Client Protocol first, warm (see `_call`).
+
+    `image`, a screenshot's path, changes two things (decisions.md 2026-12-03). Only a
+    CLI that `can_see` it is asked - one that cannot would answer a question about a
+    picture it never got, fluently. And **only one is asked**: no fallback. AGENT-08
+    already counts a fallback as a second vendor seeing the prompt; a picture of
+    somebody's screen is the most that prompt has ever carried, and the user agreed to
+    send it to the CLI they were told about, not to whichever answers.
 
     `health`, when the caller keeps one, is what stops a CLI that did not answer from
     being asked first again a moment later; see `Health`. Without it the walk has no
@@ -1033,9 +1095,12 @@ def _invoke_any(
     """
     timeout = sane_timeout(timeout)
     if cli is not None:
+        if image and not can_see(cli, use_acp or bool(session_id)):
+            return None, (f"{cli.name} cannot be sent a screenshot yet - the question "
+                          f"was not sent"), None
         out, reason = _call(cli, model, effort, prompt, timeout=timeout, cwd=cwd,
                             cancel=cancel, use_acp=use_acp, on_chunk=on_chunk,
-                            session_id=session_id)
+                            session_id=session_id, image=image)
         # The *untuned* entry goes back to the caller. What answered is still codex, and
         # the pill's marker, the trace and `_clean`'s per-CLI stripping all key off that
         # identity — a tuned copy is the same CLI with a flag on it, not another one.
@@ -1044,6 +1109,11 @@ def _invoke_any(
     candidates = available()
     if health is not None:
         candidates = health.order(candidates)
+    if image:
+        candidates = [c for c in candidates if can_see(c, use_acp)][:1]
+        if not candidates:
+            return None, ("no agent CLI here can be sent a screenshot - install codex or "
+                          "claude; the question was not sent"), None
     # The wait `_invoke` will compute for each, mirrored here rather than guessed: this
     # sum is a promise that every candidate gets the number that function will ask for,
     # and the two drifting apart is exactly how the last one starves.
@@ -1065,7 +1135,8 @@ def _invoke_any(
         # defaults the moment the first candidate failed would be slowest exactly when
         # the user is already waiting longest.
         out, reason = _call(candidate, model, effort, prompt, timeout=timeout, cwd=cwd,
-                            cancel=cancel, cap=left, use_acp=use_acp, on_chunk=on_chunk)
+                            cancel=cancel, cap=left, use_acp=use_acp, on_chunk=on_chunk,
+                            image=image)
         if out is not None:
             if skipped is not None:
                 skipped.extend(reasons)
@@ -1100,6 +1171,16 @@ _ASK_PROMPT = (
     "If you need something you were not told, say what is missing in one sentence "
     "rather than guessing.\n\n"
     "QUESTION:\n{text}"
+)
+
+#: The screenshot, named after the question (`ask`). Firm rather than optional, unlike
+#: the workspace clause: the user asked for this picture to go with this question, so it
+#: is never a question it does not concern. Worded for both routes: over ACP the picture
+#: is attached to the prompt, and a one-shot CLI is given the file (`shown`).
+_SCREEN_LINE = (
+    "\n\nSCREEN: a screenshot of the window{app} the developer was looking at when they "
+    "asked is attached (file: {path}). Look at it before answering; the question is "
+    "about what it shows."
 )
 
 #: How long an answer may be before it is treated as the model ignoring the brief. Far
@@ -1890,11 +1971,20 @@ def ask(
     use_acp: bool = False,
     on_chunk=None,
     session_id: str = "",
+    image: str | None = None,
+    image_app: str = "",
 ) -> tuple[str | None, str]:
     """P9: put a question to the agent CLI and return its answer.
 
     `on_chunk`, with `use_acp`, is told the answer so far as it arrives, so a surface
     can show it growing; the returned answer is still the finished, cleaned one.
+
+    `image` is a screenshot the user chose to send with this question, and `image_app`
+    the executable whose window it shows. Over ACP the picture itself goes in the
+    prompt; to a one-shot CLI the prompt names the file's path - claude reads it from
+    there, codex has it attached as well. Either way the app is named, **never the
+    window's title** (`Session.target_title`: a title is not sent to a CLI). The line
+    goes after the question, where `_split_tail`'s cut cannot reach it.
 
     `artifact=True` swaps the three-sentence conversational brief for the
     deliverable one: no length ceiling in the prompt, requested structure honoured,
@@ -1929,11 +2019,13 @@ def ask(
             "EARLIER IN THIS CONVERSATION (for continuity - do not answer these again):"
             + chr(10) + prior + chr(10) + chr(10) + prompt
         )
+    if image:
+        prompt += _SCREEN_LINE.format(path=image, app=f" ({image_app})" if image_app else "")
 
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
         model=model, effort=effort, health=health, use_acp=use_acp, on_chunk=on_chunk,
-        session_id=session_id,
+        session_id=session_id, image=image,
     )
     if out is None:
         return None, reason

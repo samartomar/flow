@@ -1,0 +1,331 @@
+"""A picture of one window, for one question (decisions.md 2026-12-03, "Screen context").
+
+Ask can carry a screenshot of the window the user was in when they asked for it. This
+module takes that picture and nothing else: no deciding when to look (the user arms it,
+one question at a time), no sending (the CLI entry says how it takes an image), and no
+keeping (the file is deleted once the question is answered, cancelled or dropped).
+
+**Where the file lives is part of what is sent.** claude reads the image with its own
+Read tool, which it may only do in a folder it has been granted (`--add-dir`, measured
+2026-12-02: without it, "permission denied"). Granting a folder grants everything in
+it, so every picture gets a new, private folder of its own holding that one file and
+nothing else - never the temp directory itself.
+
+Windows only. Lite and the Mac have no target-window awareness, so there is no window
+to picture; `capture` says so rather than taking the whole screen instead.
+
+Only the standard library and numpy, which R16 already ships: the picture is copied by
+the window manager (`PrintWindow`), shrunk by GDI (`StretchBlt` in HALFTONE mode, which
+averages rather than dropping pixels), and written as a PNG by `zlib`.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import zlib
+from dataclasses import dataclass
+
+#: The long edge a picture is shrunk to. Readable text on a 4K window survives it
+#: (bol uses the same figure), and it keeps the image well inside what either CLI
+#: accepts without resizing it again on its own terms.
+MAX_EDGE = 1600
+
+#: Below this the window is not a window anybody is reading: a tool strip, a hidden
+#: helper, a minimised remnant. Refused rather than sent as a smear.
+MIN_EDGE = 32
+
+#: The file's name inside its own folder. Fixed, so nothing the user's filesystem or
+#: window manager wrote ever ends up in a path a CLI is shown.
+FILE_NAME = "screen.png"
+
+
+@dataclass(frozen=True)
+class Shot:
+    """One picture, waiting for its question. `folder` holds `path` and nothing else."""
+
+    path: str
+    folder: str
+    #: The executable the window belongs to, as `inject.Target.process` spells it: what
+    #: the note names. Never the window's title - see `Session.target_title`.
+    app: str
+    width: int
+    height: int
+    #: The window that was pictured, so the pill can draw the outline round it while
+    #: the picture waits (`frame`). 0 when nobody knows - a picture made in a test.
+    hwnd: int = 0
+
+
+#: What asking about the screen sounds like (decisions.md 2026-12-04, "Say it"). Words
+#: that *ask to be shown* - the screen or this window named, "what do you see", "look at
+#: this", "screenshot" - and not words that merely mention seeing ("do you see a
+#: problem with that"), because a picture sent unasked is the one outcome this must not
+#: produce. Third person too ("the user's screen"): that is how the live voice words the
+#: task it hands over. A spoken request is still the user's act, not Flow guessing: the note at
+#: egress says "screen: Code" and the eye reads "saw Code" afterwards.
+ASKS_TO_SEE = re.compile(r"""\b(
+      (my|the|this|your|their|(the\s+)?users?'?s?)\s+(screen|display|monitor)
+    | (this|that|my|their|the\s+current|(the\s+)?users?'?s?)\s+window
+    | on\s+screen
+    | what\s+(do|can)\s+you\s+see
+    | what\s+you\s+see
+    | can\s+you\s+see\s+(this|that|it|my|the|what)
+    | (look|looking)\s+at\s+(this|that|my|what)
+    | take\s+a\s+look\s+at\s+(this|that|my)
+    | screen\s*shot
+)\b""", re.I | re.X)
+
+
+def asks_to_see(words: str) -> bool:
+    """Whether `words` ask Flow to show the agent the window you are in."""
+    return bool(ASKS_TO_SEE.search(words or ""))
+
+
+def discard(shot: Shot | None) -> None:
+    """Delete a picture and its folder. Safe to call twice, and on None."""
+    if shot is not None:
+        shutil.rmtree(shot.folder, ignore_errors=True)
+
+
+def scaled(width: int, height: int, edge: int = MAX_EDGE) -> tuple[int, int]:
+    """`width` x `height` shrunk so neither side passes `edge`, aspect kept. Never grown."""
+    longest = max(width, height)
+    if longest <= edge:
+        return width, height
+    factor = edge / longest
+    return max(1, round(width * factor)), max(1, round(height * factor))
+
+
+def png(rgb: bytes, width: int, height: int) -> bytes:
+    """Encode tightly packed 8-bit RGB rows as a PNG. Filter type 0 on every row."""
+    stride = width * 3
+    if len(rgb) != stride * height:
+        raise ValueError(f"{len(rgb)} bytes is not {width}x{height} RGB")
+    raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def save(rgb: bytes, width: int, height: int, app: str, hwnd: int = 0) -> Shot:
+    """Write a picture into a folder of its own and return it."""
+    folder = tempfile.mkdtemp(prefix="flow-screen-")
+    path = os.path.join(folder, FILE_NAME)
+    try:
+        with open(path, "wb") as f:
+            f.write(png(rgb, width, height))
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return Shot(path=path, folder=folder, app=app, width=width, height=height, hwnd=hwnd)
+
+
+def capture(hwnd: int | None, app: str = "") -> tuple[Shot | None, str]:
+    """Picture the window `hwnd`. Returns `(shot, "")`, or `(None, why not)`.
+
+    The reason is a sentence for the pill: what the user can do about it, not a Win32
+    error number. Nothing is sent and nothing is kept on any failure.
+    """
+    if sys.platform != "win32":
+        return None, "screen context needs the Windows build - there is no window to picture here"
+    if not hwnd:
+        return None, "no window to picture yet - click into the one you mean, then try again"
+    import ctypes
+
+    # Sizes measured in the same pixels PrintWindow draws in, for the length of the
+    # capture: the *window's own* DPI awareness, taken on by this thread. Both ways of
+    # getting that wrong were measured. A thread less aware than the window is told
+    # its scaled size while PrintWindow draws it at its real one, so on a 150 % display
+    # the picture came back as the top-left two thirds of the window. A thread more
+    # aware than the window - a DPI-unaware app on a 200 % display - is told its real
+    # size while PrintWindow draws it at its logical one: the window filled a quarter
+    # of the picture and the agent read "the rest is black" (2026-12-04). Per-thread and
+    # put back after, so nothing else Flow draws changes scale under it.
+    user32 = ctypes.WinDLL("user32")
+    set_ctx = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    own_ctx = getattr(user32, "GetWindowDpiAwarenessContext", None)
+    before = None
+    if set_ctx is not None:
+        set_ctx.argtypes = [ctypes.c_void_p]
+        set_ctx.restype = ctypes.c_void_p
+        want = None
+        if own_ctx is not None:
+            own_ctx.argtypes = [ctypes.c_void_p]
+            own_ctx.restype = ctypes.c_void_p
+            want = own_ctx(ctypes.c_void_p(int(hwnd)))
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 when the window's cannot be read.
+        before = set_ctx(ctypes.c_void_p(want or -4))
+    try:
+        return _capture_windows(int(hwnd), app)
+    except OSError as e:
+        return None, f"could not picture that window ({e.__class__.__name__})"
+    finally:
+        if set_ctx is not None and before:
+            set_ctx(ctypes.c_void_p(before))
+
+
+def _capture_windows(hwnd: int, app: str) -> tuple[Shot | None, str]:
+    import ctypes
+    from ctypes import wintypes
+
+    import numpy as np
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.GetDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
+    gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+    gdi32.SetStretchBltMode.restype = ctypes.c_int
+    gdi32.SetBrushOrgEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    gdi32.SetBrushOrgEx.restype = wintypes.BOOL
+    gdi32.StretchBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, wintypes.HDC, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, wintypes.DWORD]
+    gdi32.StretchBlt.restype = wintypes.BOOL
+    gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    gdi32.GetDIBits.restype = ctypes.c_int
+
+    if not user32.IsWindow(hwnd):
+        return None, "that window has closed - click into the one you mean, then try again"
+    if user32.IsIconic(hwnd):
+        return None, "that window is minimised - bring it back, then try again"
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None, "could not find where that window is"
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width < MIN_EDGE or height < MIN_EDGE:
+        return None, "that window is too small to picture"
+    out_w, out_h = scaled(width, height)
+
+    PW_RENDERFULLCONTENT = 0x2  # Chrome, Edge and anything else composed by DWM
+    HALFTONE = 4
+    SRCCOPY = 0x00CC0020
+
+    screen_dc = user32.GetDC(None)
+    full_dc = gdi32.CreateCompatibleDC(screen_dc)
+    small_dc = gdi32.CreateCompatibleDC(screen_dc)
+    full_bmp = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
+    small_bmp = gdi32.CreateCompatibleBitmap(screen_dc, out_w, out_h)
+    old_full = gdi32.SelectObject(full_dc, full_bmp)
+    old_small = gdi32.SelectObject(small_dc, small_bmp)
+    try:
+        if not user32.PrintWindow(hwnd, full_dc, PW_RENDERFULLCONTENT):
+            return None, "Windows would not picture that window"
+        gdi32.SetStretchBltMode(small_dc, HALFTONE)
+        gdi32.SetBrushOrgEx(small_dc, 0, 0, None)  # HALFTONE's own requirement
+        if not gdi32.StretchBlt(small_dc, 0, 0, out_w, out_h,
+                                full_dc, 0, 0, width, height, SRCCOPY):
+            return None, "could not shrink the picture of that window"
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long),
+                        ("biHeight", ctypes.c_long), ("biPlanes", wintypes.WORD),
+                        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD),
+                        ("biClrImportant", wintypes.DWORD)]
+
+        info = BITMAPINFOHEADER()
+        info.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        info.biWidth = out_w
+        info.biHeight = -out_h  # top-down rows, the order a PNG writes them in
+        info.biPlanes = 1
+        info.biBitCount = 32
+        buf = ctypes.create_string_buffer(out_w * out_h * 4)
+        # SelectObject out first: GetDIBits wants the bitmap not selected into a DC.
+        gdi32.SelectObject(small_dc, old_small)
+        old_small = None
+        if gdi32.GetDIBits(small_dc, small_bmp, 0, out_h, buf, ctypes.byref(info), 0) != out_h:
+            return None, "could not read the picture of that window"
+    finally:
+        if old_small is not None:
+            gdi32.SelectObject(small_dc, old_small)
+        gdi32.SelectObject(full_dc, old_full)
+        gdi32.DeleteObject(small_bmp)
+        gdi32.DeleteObject(full_bmp)
+        gdi32.DeleteDC(small_dc)
+        gdi32.DeleteDC(full_dc)
+        user32.ReleaseDC(None, screen_dc)
+
+    bgra = np.frombuffer(buf.raw, dtype=np.uint8).reshape(out_h, out_w, 4)
+    rgb = np.ascontiguousarray(bgra[:, :, 2::-1])
+    if not rgb.any():
+        # All black: the window drew nothing for PrintWindow. Protected video and some
+        # GPU-only surfaces do this, and a black square answered confidently is worse
+        # than no answer.
+        return None, "that window came back blank - it may block screenshots"
+    return save(rgb.tobytes(), out_w, out_h, app, hwnd), ""
+
+
+def frame(hwnd: int | None) -> tuple[int, int, int, int] | None:
+    """Where the window `hwnd` is drawn, as `(left, top, right, bottom)` screen pixels.
+
+    The outline the pill draws round a pictured window goes here, so it is the edge the
+    eye sees: DWM's extended frame bounds, not `GetWindowRect`, which on Windows 10 and
+    later includes an invisible resize border several pixels wide on three sides and
+    would put the outline floating off the window. None when the window is gone,
+    minimised, or there is no Windows to ask.
+    """
+    if sys.platform != "win32" or not hwnd:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user32 = ctypes.WinDLL("user32")
+        dwmapi = ctypes.WinDLL("dwmapi")
+    except OSError:
+        return None
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    if (not user32.IsWindow(hwnd) or user32.IsIconic(hwnd)
+            or not user32.IsWindowVisible(hwnd)):
+        return None
+    dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                             ctypes.c_void_p, wintypes.DWORD]
+    dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    rect = wintypes.RECT()
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                    ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+    if rect.right - rect.left < MIN_EDGE or rect.bottom - rect.top < MIN_EDGE:
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom

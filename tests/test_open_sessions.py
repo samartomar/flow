@@ -223,6 +223,15 @@ class TestTheCodexCopy(unittest.TestCase):
         self.assertEqual(d.calls[1][1]["threadId"], "fork-1", "the turn is on the copy")
         self.assertEqual(d.calls[-1], ("thread/unsubscribe", {"threadId": "fork-1"}))
 
+    def test_a_picture_goes_as_codexs_own_local_image(self):
+        d = FakeDaemon([delta("A red error"), DONE])
+        cd.ask_copy("t-real", "what is this", timeout=5, daemon_factory=lambda: d,
+                    image=r"C:\t\flow-screen-x\screen.png")
+        turn = dict(d.calls)["turn/start"]
+        self.assertEqual(turn["input"], [
+            {"type": "text", "text": "what is this"},
+            {"type": "localImage", "path": r"C:\t\flow-screen-x\screen.png"}])
+
     def test_a_cancel_interrupts_the_copys_turn(self):
         stop = threading.Event()
         stop.set()

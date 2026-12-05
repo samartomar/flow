@@ -178,6 +178,92 @@ the agent's answer 3.3-6.9 s after it arrived (claude 18 s to answer, opencode 3
 press silenced it in 0.01-0.02 s; Type and back kept the same conversation. Still: the
 voice is codex's only (no other agent CLI has one), what you say goes to OpenAI as audio,
 and a long answer is retold, not read.
+### 2026-12-04 — Screen context: Ask can carry a picture of your window, and you see which
+
+The idea came from bol (github.com/mehulmpt/bol, MIT), a macOS voice assistant whose agent
+has a `look_at_screen` tool it calls whenever it decides a request is about the screen.
+Flow takes the outcome and not the trigger. **The user arms it, per question, and sees
+it**: an eye in the Ask panel's strip names the window they were in ("show Code"); a click
+pictures it at that moment, a violet outline sits on that window while the picture waits,
+and the next Ask — spoken or typed — carries it. "saw Code" on the answer says what it
+looked at. The agent never decides to look. That is the 2026-08-02 workspace decision's
+rule applied again: inferring what somebody meant from the window in front was rejected
+there because a wrong guess is worse than a visible act, and a screenshot is a bigger thing
+to guess wrong about than a folder. A setting (`profile.screen`) offers "every question"
+for people who want it always, with the same outline in front of it, and "never".
+
+**First built as a key, `alt+shift+S`, and replaced before it shipped (2026-12-04).** The
+owner tried it and could not use it at all: a key pressed *before* asking needs the
+question planned before it is asked, nothing on screen says the key exists, and nothing
+showed what had been pictured. Copilot Vision (an outline round what it can see) and
+ChatGPT's Appshots (the front window, no picker) pointed the same way: the window you are
+in is already the right one, and what is missing is seeing it. Asked whether the picture
+should go by default, the owner chose the click.
+
+How each CLI takes the picture was measured before anything was built, on 2026-12-02,
+with a generated red|blue PNG and the question "which two colours, left then right":
+- **codex** (0.163.0): `-i <file>` alongside the prompt on stdin (`-`) under `-s
+  read-only` — "Red, then blue." in 5.7 s; without the flag, "Please attach the image."
+- **claude** (2.1.332): the path named in the prompt plus `--add-dir <its folder>` —
+  correct in 4.1–6.4 s; without `--add-dir`, "I couldn't read it: permission denied".
+  `--safe-mode` does not stop Read; the folder grant is what it needs.
+- claude also took the picture inline through `--input-format stream-json` (3.4–3.8 s).
+  **Not chosen**: it would change how claude's answer is read, from plain stdout to JSON,
+  for about half a second. `--add-dir` keeps both CLIs on the same file-based shape.
+Run again through `refine.ask` itself once built: codex 5.2 s, claude 4.8 s, both correct.
+
+Rules that follow from what the picture is:
+1. **Its own folder, holding only it.** claude is granted the folder, and a grant covers
+   everything in it — so never the temp directory itself (`flow/screen.py`).
+2. **One vendor.** A question with a picture goes to the first CLI that can take one and
+   does not fall back (AGENT-08 already counts a fallback as a second vendor seeing the
+   prompt). A CLI with no measured route is skipped, and with none left the question is
+   not sent, rather than answered fluently about a picture the CLI never got.
+3. **Named at egress, kept nowhere.** The asking note says `screen: <app>`. The file is
+   deleted when the answer is back, whatever happened, and on quit. History records the
+   app (`screen`), the trace records `screen: true`, and neither ever holds the picture or
+   the window's title — the title rule `Session.target_title` already kept.
+4. **A click, not a phrase.** A new trigger word would need the EdAcc sweep every shipped
+   one passed, and the picture should be of the moment you chose, not of the moment a
+   decode finished. A question released while its picture is still being taken waits for
+   it, for at most `SCREEN_WAIT_SEC` (3 s), and then goes without it.
+
+**Say it, added the same day on the companions branch.** The owner's verdict on the eye,
+once it reached Ask: *"I don't know how to use screen."* The click was still a control to
+find, and asking about the screen is something people simply say. So in Ask, words that
+*ask to be shown* - the screen or this window named, "what do you see", "look at this",
+"screenshot" (`screen.ASKS_TO_SEE`) - picture the window you were in, as the words end.
+That is not the guess rule 4 refused: it is the user's request, said back the same way a
+click is (`screen: Code` at egress, "saw Code" on the answer), and words that merely
+mention seeing are left alone, because a picture sent unasked is the one outcome this must
+not produce. With the live voice on, Flow's own transcript of the hold arms the picture
+and the task the voice hands over carries it; the task's own words count too, in case it
+arrives first, and the voice is told never to say it cannot see the screen. Typed
+questions in Flow Home are not pictured: the window in front of them is Flow Home.
+
+How the picture travels now that Ask speaks ACP: as an image block in `session/prompt`
+when the agent said `promptCapabilities.image` at `initialize` (refused, not asked blind,
+when it did not), as codex's own `localImage` input for a copy of an open codex session,
+and on the one-shot argv as before. Measured with a red|blue picture and "which two
+colours, left then right": claude 6.0 s one-shot and 5.5 s over ACP, opencode 4.4 s over
+ACP, codex 9.3 s one-shot - all correct. Driven in the real app against a window showing
+"ERROR 42: DISK FULL": the spoken question left 0.1 s after release and claude named the
+error; with the live voice on, the task left 0.4 s after release and was answered the
+same way; the eye's outline sat exactly on the window's frame; a plain question pictured
+nothing.
+
+Two capture faults found on the way. A window from a DPI-unaware app on a 200 % display
+filled a quarter of the picture ("the rest of the capture is black"): the capture now
+takes on the window's own DPI awareness, not per-monitor always. And picturing a window
+that belongs to Flow's own UI thread froze the pill for 11-50 s: harness-only, since a
+real target is always another program's window, but worth knowing before anyone points
+the eye at a Flow window.
+
+Not taken from bol, deliberately: its agent clicking and typing on the user's machine with
+permission checks off, and its background tasks. Both may come later, each as its own
+decision. Still to build: pointing at a different window while holding Ask, and dragging
+to send part of one. Reopen bar for the default: evidence that people forget the eye often
+enough that "every question" should be where Flow starts.
 
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 

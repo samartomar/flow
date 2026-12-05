@@ -1746,6 +1746,47 @@ A path that has gone is reported and then ignored. A startup that refused over a
 setting would be worse than an ungrounded question — the project moved, and Flow is not
 the thing that should stop working.
 
+### Showing it your screen
+
+**Say it.** Hold `ctrl+alt+win` and ask about your screen in so many words — *"what's on
+my screen?"*, *"look at this error"*, *"what do you see?"*, *"what's in this window?"* — and
+the window you were in goes with that question. With the live voice on it works the same
+way: Flow hears the words too, and the task the voice hands over carries the picture.
+Words that only mention seeing (*"do you see a problem with that?"*) picture nothing.
+
+**Or click the eye.** The Ask panel's top strip has an eye in it, naming the window you
+were in: **show Code**. Click it while you talk, or any time the panel is up, and that
+window goes with your next question, whatever it says:
+
+- The window gets a **violet outline** for as long as its picture is waiting, so you can
+  see which window it is before a word is sent. The eye reads **sending Code**.
+- Let go and the question goes with the picture. The note says `screen: Code` as it
+  leaves, and once the answer is back the eye reads **saw Code**, so you know what the
+  answer was looking at.
+- Click the eye again before you let go and the picture is left out.
+
+Flow Home ▸ Models ▸ Ask and Refine ▸ **Show your window** chooses when this happens:
+
+| Setting | What it does |
+|---|---|
+| When I click the eye (the default) | Nothing is pictured until you click, one question at a time |
+| Every question | Every Ask hold pictures the window you were in. The outline shows which, and the eye leaves it out |
+| Never | No eye, and no picture |
+
+- **The window you were in, not the whole screen**, and never Flow's own. With a window
+  pinned on the compact pill, it is the window in front of you, not the pinned one.
+- **One CLI sees it.** A question with a picture goes to the first CLI that can take one —
+  codex (`-i`) or claude (it reads the file, from a folder holding nothing else) — and is not
+  passed on to another if that one fails. kiro-cli cannot take one yet, so the question is
+  not sent rather than answered blind.
+- **Nothing is kept.** The picture is deleted as soon as the answer is back, failed or not,
+  and on quit. History records which app was pictured, never the picture or the window's
+  title, and the trace records only that there was one.
+- **A slow window doesn't hold the question.** If the picture isn't ready within three
+  seconds of letting go, the question goes without it and the pill says so.
+- **Windows and the compact pill**, for now: Lite and the Mac have no window to picture, and
+  the Classic pill has no eye (it follows the Every question setting).
+
 ### Lenses: the viewpoint Ask answers from
 
 **Ask answers through the lens you selected.** A lens is a named viewpoint, with
@@ -2370,7 +2411,9 @@ figure — along with everything else in there.
 
 Deleting `~/.flow/profile.json` forgets every inference and nothing else. None of these
 files is ever uploaded — the one value in them that can leave the machine is the
-`workspace` path, which the workshop preamble names when you ask a question. Carrying on a
+`workspace` path, which the workshop preamble names when you ask a question. A screenshot
+you choose to send with a question ([Showing it your screen](#showing-it-your-screen)) is
+written to a temporary folder of its own and deleted when the answer is back. Carrying on a
 kept conversation sends its earlier turns to the agent CLI as context, exactly as the same
 conversation would have sent them had Flow never quit.
 
@@ -2396,6 +2439,8 @@ tracked at all, and which parts of it are deliberately not.
 - **The rewrite key takes `alt+shift+X` from every program while Flow runs.** Word uses
   it to mark an index entry and Eclipse's keymap starts its Run shortcuts with it. Move
   it in Flow Home ▸ Settings if one of those is yours.
+- **A window that blocks screenshots comes back blank**, and Flow says so instead of sending
+  it — protected video, and some apps that draw only on the GPU.
 - **Paste last shares `alt+shift+Z` with Wispr Flow's own Paste last transcript.** A
   global shortcut belongs to whichever program registered it first: with Wispr Flow
   running first, Flow takes `alt+shift+V` instead, and the startup lines and Flow Home ▸

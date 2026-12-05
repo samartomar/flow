@@ -2642,6 +2642,9 @@ class Pill(tk.Tk):
         # The session asks this pill for the front window's title when Refine is
         # about to write (`Session.kind_here`); see `_front_title`.
         session.title_probe = self._front_title
+        # And which window a picture for Ask is of (`Session.want_screen`): the one a
+        # paste would go to, never Flow's own (`_track_target`).
+        session.window_probe = lambda: getattr(self, "paste_target", None)
         # A second Refine here starts again, as it always has on this surface: there is
         # no heard block to show that the first one's words went along with it
         # (`Session.refine_says_more`).

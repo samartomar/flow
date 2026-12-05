@@ -210,6 +210,23 @@ class TestHushing(LiveTest):
         self.rtc.on_audio(LOUD)
         self.assertEqual(len(self.player.pushed), 2)
 
+    def test_the_speaker_is_closed_for_a_reset_and_a_fresh_one_plays_after(self):
+        old = self.player
+        self.v.release_speaker()
+        self.assertTrue(old.closed)
+        self.rtc.on_audio(LOUD)
+        self.assertEqual(old.pushed, [], "nothing goes to a closed speaker")
+        self.v.reopen_speaker()
+        self.assertIsNot(self.v._player, old)
+        self.rtc.on_audio(LOUD)
+        self.assertEqual(len(self.v._player.pushed), 1)
+
+    def test_no_speaker_is_reopened_once_the_voice_has_hung_up(self):
+        self.v.stop()
+        self.assertTrue(wait_for(lambda: "closed" in self.kinds()))
+        self.v.reopen_speaker()
+        self.assertIsNone(self.v._player)
+
     def test_a_result_is_always_heard(self):
         self.v.hush()
         self.v.result("Result: done.")

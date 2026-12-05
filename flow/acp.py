@@ -28,6 +28,7 @@ starts no agent.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -227,6 +228,9 @@ class Agent:
         self._askers: dict[str, Callable[[dict], None]] = {}
         self._next = 0
         self._dead = ""
+        #: What the agent said it takes in a prompt at `initialize`
+        #: (`agentCapabilities.promptCapabilities`): `image` is what a screenshot needs.
+        self.prompt_caps: dict = {}
 
     # -- the process -----------------------------------------------------------------
 
@@ -240,11 +244,13 @@ class Agent:
         except OSError as exc:
             raise AgentError(f"{self.name} over ACP failed to start: {exc}") from exc
         threading.Thread(target=self._read, daemon=True, name=f"acp-{self.name}").start()
-        self.request("initialize", {
+        hello = self.request("initialize", {
             "protocolVersion": 1,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
                                    "terminal": False},
-            "clientInfo": {"name": "flow", "version": "0"}}, START_SEC)
+            "clientInfo": {"name": "flow", "version": "0"}}, START_SEC) or {}
+        caps = (hello.get("agentCapabilities") or {}).get("promptCapabilities") or {}
+        self.prompt_caps = caps if isinstance(caps, dict) else {}
 
     @property
     def alive(self) -> bool:
@@ -451,7 +457,7 @@ class Pool:
     def invoke(self, name: str, prompt: str, *, timeout: float, cwd: str | None = None,
                cancel: threading.Event | None = None, model: str = "",
                effort: str = "", on_chunk: Callable[[str], None] | None = None,
-               session_id: str = "") -> tuple[str | None, str, bool]:
+               session_id: str = "", image: str | None = None) -> tuple[str | None, str, bool]:
         """Ask `name` one question in a fresh session, or in `session_id`.
 
         `session_id` reopens a session that already exists - the one open in the user's
@@ -462,6 +468,10 @@ class Pool:
         `on_chunk` is told the answer so far each time a piece of it arrives, on the
         agent's reader thread: the caller hops threads itself. A listener that raises
         costs its report, never the answer.
+
+        `image` is a PNG's path, sent with the question as an ACP image block. An agent
+        that did not say it takes images is not asked at all: an answer about a picture
+        it never saw would be fluent and wrong.
 
         Returns `(answer, "", False)`, or `(None, reason, retry)`: `retry` is True when the
         failure was ACP's own - no route, would not start, died - so the caller may still
@@ -481,6 +491,16 @@ class Pool:
                 session = agent.take_session(cwd)
         except AgentError as exc:
             return None, str(exc), True
+        blocks: list[dict] = [{"type": "text", "text": prompt}]
+        if image:
+            if not agent.prompt_caps.get("image"):
+                return None, f"{name} does not take pictures over ACP", True
+            try:
+                with open(image, "rb") as f:
+                    data = base64.b64encode(f.read()).decode("ascii")
+            except OSError as exc:
+                return None, f"the picture could not be read ({exc.__class__.__name__})", False
+            blocks.append({"type": "image", "mimeType": "image/png", "data": data})
         sid = session["sessionId"]
         models = session.get("models") or {}
         offered = [m.get("modelId") for m in models.get("availableModels") or []]
@@ -520,8 +540,7 @@ class Pool:
 
         agent.listen(sid, on_update)
         try:
-            rid = agent.send_request("session/prompt", {
-                "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]})
+            rid = agent.send_request("session/prompt", {"sessionId": sid, "prompt": blocks})
             deadline = time.monotonic() + timeout
             while True:
                 if cancel is not None and cancel.is_set():

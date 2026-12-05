@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import queue
 import re
+import os
 import threading
 import time
 import traceback
@@ -26,7 +27,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, jobs, kinds, lenses, live, sessions
+from . import acp, jobs, kinds, lenses, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
 from .audio import BLOCK, Mic, SpeechGate
 from .diag import Diag, NullDiag
@@ -66,7 +67,7 @@ from .history import (
 )
 from .notes import Notes, render as render_notes, write as write_notes
 from .phonetic import MATCH_THRESHOLD, similarity
-from .profile import path_key
+from .profile import SCREEN_DEFAULT, SCREEN_MODES, path_key
 from .refine import TIMEOUT_SEC as REFINE_TIMEOUT_SEC
 from .refine import MAX_CHARS as REFINE_MAX_CHARS
 from .refine import ASK_TIMEOUT_SEC, EFFORT_DEFAULT, EFFORTS, Health
@@ -274,6 +275,18 @@ def ask_framing(cwd: str | None) -> str:
 #: bounded, because it is the one word in that note the user's filesystem wrote.
 #: `help.MAX_HEAD`'s figure, `help.fit`'s idiom.
 WORKSPACE_LEAF_MAX = 24
+
+#: How long a released question waits for the picture its eye asked for. A capture is
+#: tens of milliseconds; a window that takes longer than this is hung, and the question
+#: is not held hostage to it - it goes without the picture, and the pill says so.
+SCREEN_WAIT_SEC = 3.0
+
+#: What the pill says when the screen setting changes (`Session.set_screen_mode`).
+SCREEN_MODE_NOTE = {
+    "click": "your window goes with a question when you click the eye",
+    "always": "every question takes a picture of your window - the outline shows which",
+    "never": "pictures of your window are off",
+}
 
 #: How close an utterance has to sound to a configured trigger before Flow says so.
 #:
@@ -1304,6 +1317,32 @@ class Session:
         #: browser was last clicked. None on Lite and in a harness, where `target_title`
         #: is simply whatever it was set to.
         self.title_probe = None
+        #: The window a screenshot would picture (`want_screen`): a callable the pill
+        #: supplies, `title_probe`'s shape, answering the handle of the last window in
+        #: front that was not Flow's own. None on Lite and in a harness, which have no
+        #: window to picture.
+        self.window_probe = None
+        #: The screenshot armed for the next question, or None (decisions.md
+        #: 2026-12-04). Taken when the user clicks the eye (or holds Ask, with the
+        #: setting on "always"), sent with the next Ask from the pill or the page, and
+        #: deleted once that answer is back. Never more than one, never kept.
+        self.screen_shot = None
+        #: Bumped by every arm and drop, so a capture that finishes after the user has
+        #: changed their mind is thrown away rather than armed.
+        self._screen_gen = 0
+        self._screen_taking = False
+        #: When Ask may carry a picture (`profile.SCREEN_MODES`): the eye, every hold,
+        #: or never.
+        self.screen_mode: str = str(getattr(profile, "screen", "") or SCREEN_DEFAULT)
+        if self.screen_mode not in SCREEN_MODES:
+            self.screen_mode = SCREEN_DEFAULT
+        #: A question released while its picture was still being taken, as
+        #: `_start_ask`'s arguments: sent the moment the picture lands, or without it
+        #: after `SCREEN_WAIT_SEC`. None almost always.
+        self._ask_held = None
+        #: The app the answer on screen was given looking at, or "": what the Ask
+        #: panel's eye says once the question has gone ("saw Code").
+        self.screen_seen = ""
         #: The kind of writing the Refine in flight is producing, or the last one did
         #: (`flow/kinds.py`). Public and read-only for a surface, `provider`'s bargain:
         #: the panel's tag over a result has to say what the result *is*, and that is
@@ -1498,7 +1537,7 @@ class Session:
                 self._end_linger()
             again = getattr(self.mic, "refresh", None)
             if callable(again) and not self.talking:
-                again()
+                self._resetting_audio(again)
             self.mic.start()
         self._mic_started = True
         # Arming is the fresh start the give-up path promises, so nothing about the last
@@ -1704,6 +1743,10 @@ class Session:
             # A press talks over the voice: it stops at once, not when the server
             # notices 1.3 s later.
             self.live.hush()
+        if self.mode == CONVERSE and self.screen_mode == "always":
+            # Every Ask hold pictures the window you were in; the outline round it
+            # says so while you are still talking, and the eye leaves it out.
+            self.want_screen(True)
         if self._mic_started:
             self._ptt_opened = False
             self.warm()
@@ -1803,6 +1846,10 @@ class Session:
         # than one stopped.
         acp.shutdown()
         self.jobs.shutdown()
+        # A screenshot nobody asked a question with yet: not left in the temp folder.
+        self._screen_gen += 1
+        self._ask_held = None
+        self._drop_screen()
         self.worker.close()
         # The trace's own thread, if it has one: what was written in the last frames
         # is on disk before the process is gone. Bounded inside, like the joins.
@@ -2448,11 +2495,24 @@ class Session:
         self._emit("note", plain(
             f"microphone stopped - {self._mic_trouble}; {where}{self._cut_clause()}"))
 
+    def _resetting_audio(self, run) -> None:
+        """Run something that resets PortAudio with the live voice's speaker closed
+        around it. The reset frees every open stream in the process, and the voice keeps
+        one open for as long as it is on: left open, it went dead at the first press."""
+        voice = getattr(self, "live", None)
+        if voice is not None:
+            voice.release_speaker()
+        try:
+            run()
+        finally:
+            if voice is not None:
+                voice.reopen_speaker()
+
     def _retry_device(self) -> None:
         """One attempt. Ends the incident, or announces it and schedules the next."""
         self._mic_tries += 1
         try:
-            self.mic.restart()
+            self._resetting_audio(self.mic.restart)
             # Opened is not the same as working: a stream can be handed back already
             # finished, and a fake that only flips `active` answers here too.
             failed = self._mic_reason()
@@ -2813,8 +2873,12 @@ class Session:
         if self._live_on():
             if thread_plan.kind not in LIVE_COMMANDS:
                 # The voice heard it too, and answers it or hands it over: with the live
-                # voice on, Flow listens only for its own commands.
+                # voice on, Flow listens only for its own commands. Words asking to be
+                # shown the screen picture the window now, so the task the voice hands
+                # over a moment later carries it (`_picture_if_asked`).
                 trace("live")
+                if not self.asking and self._ask_held is None:
+                    self._picture_if_asked(utterance)
                 return
             # A command for Flow, not a question for the voice: whatever it starts to
             # say about it is not heard.
@@ -5104,6 +5168,143 @@ class Session:
         self._emit("conversation", "")
         self._emit("note", "new conversation")
 
+    # -- screen context (decisions.md 2026-12-03, 2026-12-04) ------------------
+
+    @property
+    def screen_armed(self) -> bool:
+        """True while a screenshot is waiting to go with the next question."""
+        return self.screen_shot is not None
+
+    @property
+    def screen_taking(self) -> bool:
+        """True while the picture the user asked for is still being taken."""
+        return self._screen_taking
+
+    def set_screen_mode(self, mode: str) -> None:
+        """When Ask may carry a picture: "click", "always" or "never" (`SCREEN_MODES`)."""
+        if mode not in SCREEN_MODES:
+            raise ValueError(f"screen is one of {', '.join(SCREEN_MODES)}")
+        self.screen_mode = mode
+        if self.profile is not None:
+            self.profile.screen = mode
+            self.profile.save()
+        if mode == "never":
+            self.want_screen(False)
+        self._emit("note", SCREEN_MODE_NOTE[mode])
+
+    def arm_screen(self) -> None:
+        """Toggle the picture for the next question: the eye's click."""
+        self.want_screen(not (self.screen_shot is not None or self._screen_taking))
+
+    def want_screen(self, on: bool) -> None:
+        """Picture the window you were in for the next question (`on`), or drop it.
+
+        **The user decides, every time.** bol lets the agent look whenever it likes;
+        Flow does not, for the reason the workspace decision gave (decisions.md
+        2026-08-02): a guess about what you meant is worse than a visible act. So the
+        eye's click takes the picture *now* - the window as it is when you ask for it,
+        not as it is by the time the CLI gets round to looking - the outline round that
+        window says so for as long as it waits, and the next Ask carries it. "always"
+        (`SCREEN_MODES`) is the same act made by every Ask hold instead of a click, with
+        the same outline in front of it.
+
+        The capture runs off this thread. `PrintWindow` waits on the window it is
+        picturing, and a hung app would otherwise freeze the pill with it.
+        """
+        busy = self.screen_shot is not None or self._screen_taking
+        if not on:
+            if busy:
+                self._screen_gen += 1
+                self._drop_screen()
+                self._screen_taking = False
+                self._emit("note", "your window stays here - the question goes without it")
+                self._resume_ask()
+            return
+        if busy:
+            return
+        if self.screen_mode == "never":
+            self._emit("note", "pictures of your window are off - Flow Home, Ask and Refine")
+            return
+        probe = self.window_probe
+        if not callable(probe):
+            self._emit("note", "no window to picture here - screen context needs "
+                               "the Windows pill")
+            return
+        try:
+            hwnd = probe()
+        except Exception:
+            hwnd = None
+        app = self.target_app if isinstance(self.target_app, str) else ""
+        self._screen_gen += 1
+        gen = self._screen_gen
+        self._screen_taking = True
+
+        def work() -> None:
+            shot, why = screen.capture(hwnd, app)
+            self.post(lambda: self._screen_taken(gen, shot, why))
+
+        threading.Thread(target=work, daemon=True, name="screen").start()
+
+    def _screen_taken(self, gen: int, shot, why: str) -> None:
+        """The capture's result, back on the session's thread."""
+        if gen != self._screen_gen or self._closed:
+            # Dropped, or quit, while the picture was being taken.
+            screen.discard(shot)
+            return
+        self._screen_taking = False
+        if shot is None:
+            self._emit("note", why)
+        else:
+            self.screen_shot = shot
+            self.diag.write("screen", armed=True)
+            if self._ask_held is None:
+                self._emit("note", f"your {self._screen_name(shot)} window goes with "
+                                   f"the next question")
+        self._resume_ask()
+
+    def _picture_if_asked(self, words: str) -> None:
+        """Picture the window you were in when your words ask to be shown it.
+
+        "What's on my screen", "look at this", "what do you see": said in Ask, the window
+        goes with that question (decisions.md 2026-12-04, "Say it"). The eye was the only
+        way in, and the owner could not find it; a spoken request is the user's act just
+        as a click is, and it is said back the same way - `screen: Code` as it leaves,
+        "saw Code" on the answer. The picture is of the window as the words end, which is
+        the window they were about: Flow never takes the focus while you talk."""
+        if (self.mode != CONVERSE or self.screen_mode == "never"
+                or self.screen_shot is not None or self._screen_taking
+                or not screen.asks_to_see(words)):
+            return
+        self.want_screen(True)
+
+    def _resume_ask(self) -> None:
+        """Send the question that was waiting for its picture, with it or without it."""
+        held, self._ask_held = self._ask_held, None
+        if held is not None:
+            self._start_ask(*held)
+
+    def _ask_waited_too_long(self, gen: int) -> None:
+        """The picture a question is waiting for never came: send it without one."""
+        if self._ask_held is not None and gen == self._screen_gen:
+            self._screen_gen += 1
+            self._screen_taking = False
+            self._emit("note", "that window would not be pictured in time - "
+                               "the question went without it")
+            self._resume_ask()
+
+    @staticmethod
+    def _screen_name(shot) -> str:
+        """What the note calls the pictured window: its app, bounded, or "".
+
+        The executable and never the title (`target_title`), with `.exe` taken off
+        because nobody says it."""
+        app = os.path.splitext(getattr(shot, "app", "") or "")[0]
+        return app[:WORKSPACE_LEAF_MAX] or "current"
+
+    def _drop_screen(self) -> None:
+        shot, self.screen_shot = self.screen_shot, None
+        screen.discard(shot)
+
     @property
     def asking(self) -> bool:
         """True while a question is out with the agent CLI, from the pill or the page."""
@@ -5454,6 +5655,18 @@ class Session:
         `ask` for what that changes when the answer lands. `live_task` is one the live
         voice handed over: its answer goes back to the voice to say.
         """
+        if not typed:
+            self._picture_if_asked(question)
+        if self._screen_taking:
+            # The eye was clicked a moment before the release, and the picture is not
+            # back yet. The question waits for it - briefly, never for a hung window.
+            self._ask_held = (question, typed, live_task)
+            gen = self._screen_gen
+            timer = threading.Timer(
+                SCREEN_WAIT_SEC, lambda: self.post(lambda: self._ask_waited_too_long(gen)))
+            timer.daemon = True
+            timer.start()
+            return
         op = self._ask_op = self._next_op()
         self._ask_typed = typed
         self._ask_live = live_task
@@ -5489,12 +5702,20 @@ class Session:
         # The page's half and the file's half of the same fact, one shape for both.
         # The workspace is kept whole: a conversation reopened next week has to say
         # which project it was about, and the leaf alone cannot tell two "api"s apart.
+        # The armed screenshot goes with this question and no other: taken off the
+        # session here, so a second question cannot carry it too, and handed to the
+        # worker, which deletes it once the CLI is done with it.
+        shot, self.screen_shot = self.screen_shot, None
+        seen = self._screen_name(shot) if shot is not None else ""
+        self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
-                           ws=self._refine_cwd, via="typed" if typed else "voice")
+                           ws=self._refine_cwd, via="typed" if typed else "voice",
+                           screen=getattr(shot, "app", "") or ("window" if shot else ""))
         self.exchanges.append(entry)
         self.history.keep(entry)
         self.diag.write("ask", op=op, chars=len(question),
-                        sent=len(kept), mode=self.mode, artifact=artifact)
+                        sent=len(kept), mode=self.mode, artifact=artifact,
+                        screen=shot is not None)
         self._cli_started = time.perf_counter()
         self._set_state(State.ASKING)
         # The moment of egress names the ground. The startup line and the mode-switch
@@ -5507,6 +5728,10 @@ class Session:
         where = self._workspace_leaf()
         if lens_text:
             who = f"{who} through the {lens_name} lens"
+        # The moment of egress names the picture too: what leaves the machine is said as
+        # it leaves, the workspace decision's rule.
+        if seen:
+            where = f"{where} · screen: {seen}" if where else f"screen: {seen}"
         self._emit("note", f"asking {who} · {where}…" if where else f"asking {who}…")
         sent = len(kept)
         if sent < len(question):
@@ -5547,26 +5772,35 @@ class Session:
 
         def work() -> None:
             passed_over: list[str] = []
-            target = self._open_session(halt, say)
-            result = None
-            if target is not None:
-                result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
-                             artifact=artifact, cli=named(target.agent),
-                             timeout=self.ask_timeout, model=self.cli_model,
-                             effort=self.cli_effort, skipped=passed_over,
-                             health=self.cli_health, use_acp=True, on_chunk=piece,
-                             session_id=target.session_id)
-                if result[0] is None and not halt.is_set():
-                    say(f"could not reach your {target.agent} session ({result[1]}) - "
-                        f"asking a side chat instead")
-                    result = None
-            if result is None:
-                result = ask(framed, cwd=self._refine_cwd, context=context,
-                             cancel=halt, artifact=artifact,
-                             cli=self._cli, timeout=self.ask_timeout,
-                             model=self.cli_model, effort=self.cli_effort,
-                             skipped=passed_over, health=self.cli_health,
-                             use_acp=self.use_acp, on_chunk=piece)
+            image = shot.path if shot is not None else None
+            image_app = getattr(shot, "app", "") if shot is not None else ""
+            try:
+                target = self._open_session(halt, say)
+                result = None
+                if target is not None:
+                    result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
+                                 artifact=artifact, cli=named(target.agent),
+                                 timeout=self.ask_timeout, model=self.cli_model,
+                                 effort=self.cli_effort, skipped=passed_over,
+                                 health=self.cli_health, use_acp=True, on_chunk=piece,
+                                 session_id=target.session_id,
+                                 image=image, image_app=image_app)
+                    if result[0] is None and not halt.is_set():
+                        say(f"could not reach your {target.agent} session ({result[1]}) - "
+                            f"asking a side chat instead")
+                        result = None
+                if result is None:
+                    result = ask(framed, cwd=self._refine_cwd, context=context,
+                                 cancel=halt, artifact=artifact,
+                                 cli=self._cli, timeout=self.ask_timeout,
+                                 model=self.cli_model, effort=self.cli_effort,
+                                 skipped=passed_over, health=self.cli_health,
+                                 use_acp=self.use_acp, on_chunk=piece,
+                                 image=image, image_app=image_app)
+            finally:
+                # Whatever happened - answered, refused, timed out, cancelled - the agent
+                # is finished with the picture, and nothing else ever reads it.
+                screen.discard(shot)
             with self._ask_lock:
                 # Written after `ask` returns and read under this lock, which is what
                 # makes the list safe to hand across: the worker owns it until here.

@@ -6,6 +6,7 @@ is ready before it is needed. These tests drive `flow.acp` against `fake_acp_age
 a stand-in that speaks the protocol; no real agent CLI is ever started here.
 """
 
+import base64
 import json
 import os
 import sys
@@ -332,3 +333,38 @@ class TestRefineUsesItWhenAsked(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAPicture(FakeAgent):
+    """A screenshot goes in the prompt as an ACP image block (decisions.md 2026-12-04)."""
+
+    def setUp(self):
+        super().setUp()
+        self.png = os.path.join(self.dir, "screen.png")
+        with open(self.png, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\nfake")
+
+    def prompt_blocks(self):
+        return [r["params"]["prompt"] for r in self.requests()
+                if r["method"] == "session/prompt"][-1]
+
+    def test_it_follows_the_words_as_an_image_block(self):
+        out, _reason, _retry = self.ask("what is this error", image=self.png)
+        self.assertEqual(out, "ANSWER: WHAT IS THIS ERROR")
+        text, picture = self.prompt_blocks()
+        self.assertEqual(text, {"type": "text", "text": "what is this error"})
+        self.assertEqual(picture["type"], "image")
+        self.assertEqual(picture["mimeType"], "image/png")
+        self.assertEqual(base64.b64decode(picture["data"]), b"\x89PNG\r\n\x1a\nfake")
+
+    def test_an_agent_that_takes_no_pictures_is_not_asked_blind(self):
+        self.env["FAKE_ACP_NO_IMAGE"] = "1"
+        out, reason, retry = self.ask("what is this error", image=self.png)
+        self.assertIsNone(out)
+        self.assertIn("does not take pictures", reason)
+        self.assertTrue(retry, "its one-shot may still take one")
+        self.assertNotIn("session/prompt", self.methods())
+
+    def test_without_a_picture_the_prompt_is_the_words_alone(self):
+        self.ask("make it short")
+        self.assertEqual(self.prompt_blocks(), [{"type": "text", "text": "make it short"}])

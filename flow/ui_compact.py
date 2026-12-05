@@ -49,6 +49,8 @@ from typing import NamedTuple
 from . import tray
 from . import paint
 from . import glyphs
+from . import outline as outline_mod
+from . import screen as screen_mod
 from .profile import DESIGNS
 from .session import CONVERSE, DICTATE, REFINE, Session, State
 
@@ -429,6 +431,20 @@ LINE_NOMINAL = 18
 #: The close cross, in the strip. The one panel rect that never moves: the
 #: strip is the band's top row and the band grows downward from it.
 CLOSE_RECT = (PANEL_W - 30, 8, PANEL_W - 6, 30)
+
+#: The eye, in Ask's strip, just left of the close (decisions.md 2026-12-04): click it
+#: and the window you were in goes with the question, outlined until it does. Its
+#: label's app name is cut to this many characters so the chip never reaches the path.
+EYE_NAME_MAX = 10
+EYE_H = 22
+EYE_GAP = 6
+#: The nominal advance of `FONT_TAG`'s mono face, which sizes the chip. Measured on the
+#: painter would be exact, but the click has to find the same rect the draw used, and
+#: one number both can reach is what keeps them from disagreeing.
+EYE_ADVANCE = 6
+#: How often, in frames, the outline asks where its window is now - so a window that
+#: is moved or resized while its picture waits takes the outline with it.
+OUTLINE_EVERY = 6
 
 
 def _chip_rects(footer_y: int) -> tuple:
@@ -1067,6 +1083,9 @@ class CompactPill(tk.Tk):
     _job = None
     #: The card's sentence while a question waits for a busy session (`_busy_news`).
     _busy_text = ""
+    #: The outline round a pictured window (`flow/outline.py`), made on first use.
+    _outline = None
+    _outline_tick = 0
     #: Whether Refine and Ask raise the panel while you talk, as they did until
     #: 2026-11-22 (`Profile.panel_flows`, and decisions.md of that date, "The pill is an
     #: indicator"). False is the product: a Refine lands where you were typing, an
@@ -1199,6 +1218,9 @@ class CompactPill(tk.Tk):
         # The session asks this pill for the front window's title when Refine is
         # about to write (`Session.kind_here`); see `_front_title`.
         session.title_probe = self._front_title
+        # Which window the Ask panel's eye pictures (`Session.want_screen`); see
+        # `_screen_window`.
+        session.window_probe = self._screen_window
         self.panel_flows = getattr(getattr(session, "profile", None),
                                    "panel_flows", False) is True
         # A second hold may say more only where a result stays up to say more about:
@@ -1579,6 +1601,7 @@ class CompactPill(tk.Tk):
         self._drain_tray()
         self._sync_monitor()
         self._track_target()
+        self._sync_outline()
         self._watch_paste_run()
         if self.armed:
             self.session.tick()
@@ -2733,6 +2756,16 @@ class CompactPill(tk.Tk):
         and `window_title` answers "" for it.
         """
         return window_title(self.paste_target)
+
+    def _screen_window(self):
+        """The window a screenshot pictures: the one you are in.
+
+        Not always `paste_target`. While a window is pinned the words go there, but
+        what you are looking at is `_last_front`, and a question about "this" means the
+        window in front of you. Unpinned, the two are the same window."""
+        if getattr(self, "pinned", None):
+            return getattr(self, "_last_front", None) or self.pinned
+        return getattr(self, "paste_target", None)
 
     def _note_front(self) -> None:
         """While pinned, keep `_last_front`: the window you are in, which the
@@ -4273,8 +4306,11 @@ class CompactPill(tk.Tk):
         """
         x, y = self.design(e.x), self.design(e.y)
         layout = self._panel_layout()
+        eye = self._eye()
         if _hit(layout.close, x, y):
             self._close_panel()
+        elif eye is not None and _hit(self._eye_rect(layout, eye[1]), x, y):
+            self._click_eye()
         elif _hit(layout.copy, x, y):
             self._copy_result()
         elif self._can_edit() and layout.edit and _hit(layout.edit, x, y):
@@ -4784,7 +4820,7 @@ class CompactPill(tk.Tk):
             # The tag over a Refine result, and the line that stands in for it
             # while the CLI is out - whose seconds are the one thing here that
             # moves on its own, once a second, for as long as a call is waiting.
-            self._result_tag(), self._waiting_line(),
+            self._result_tag(), self._waiting_line(), self._eye(),
             (self.paste_target, self.pinned_name, getattr(session, "target_app", ""))
             if self._panel_open else None,
         )
@@ -5032,9 +5068,15 @@ class CompactPill(tk.Tk):
         c.create_text(PAD_X + 20, STRIP_H // 2, anchor="w",
                       text=ws or "no workspace", font=FONT_TAG,
                       fill=CODE if ws else PLACEHOLDER)
-        c.create_text(layout.close[0] - 10, STRIP_H // 2, anchor="e",
-                      text="grounded" if ws else "plain talk",
-                      font=FONT_TAG, fill=DIM)
+        eye = self._eye()
+        if eye is None:
+            c.create_text(layout.close[0] - 10, STRIP_H // 2, anchor="e",
+                          text="grounded" if ws else "plain talk",
+                          font=FONT_TAG, fill=DIM)
+        else:
+            # Ask's eye stands where the grounding note stood: the folder's colour
+            # already says grounded, and the strip has room for one of the two.
+            self._draw_eye(c, layout, *eye)
         cx, cy = (layout.close[0] + layout.close[2]) // 2, STRIP_H // 2
         # gen.py's close cross, in the same box it was drawn at by hand: the
         # 16-unit glyph puts its two lines 8 px apart, which is where they were.
@@ -5130,6 +5172,99 @@ class CompactPill(tk.Tk):
         # being clipped by it — the footer is one row of three and Copy's hint label is
         # the only loose text on it.
         self._draw_edit_chip(layout)
+
+    # -- the eye and the outline (decisions.md 2026-12-04) -------------------
+
+    def _eye(self) -> tuple[str, str] | None:
+        """What Ask's eye says now, as `(state, label)`, or None when it is not drawn.
+
+        `off`: nothing goes - "show Code", naming the window a click would picture.
+        `taking`: the click's picture is being taken. `on`: it goes with the next
+        question - "sending Code", with the outline on that window. `seen`: the answer
+        on screen was given looking at it - "saw Code", until the next question.
+
+        Drawn only in Ask's band, only where there is a window to picture (not Lite),
+        and not at all when the setting says never."""
+        if not self._panel_open or self._panel_mode != CONVERSE or self.lite:
+            return None
+        session = self.session
+        # Read as the session's own types and nothing else: a stand-in session that
+        # answers every name with something is not a session offering an eye.
+        mode = getattr(session, "screen_mode", "never")
+        if mode not in ("click", "always") or not callable(
+                getattr(session, "want_screen", None)):
+            return None
+        shot = getattr(session, "screen_shot", None)
+        if getattr(session, "screen_taking", False) is True:
+            return "taking", "picturing..."
+        if isinstance(shot, screen_mod.Shot):
+            return "on", f"sending {self._eye_name(getattr(shot, 'app', ''))}"
+        seen = getattr(session, "screen_seen", "")
+        if seen and self._panel_result and isinstance(seen, str):
+            return "seen", f"saw {seen[:EYE_NAME_MAX]}"
+        return "off", f"show {self._eye_name(getattr(session, 'target_app', ''))}"
+
+    @staticmethod
+    def _eye_name(app) -> str:
+        """An app as the eye names it: no `.exe`, bounded, "window" when unknown."""
+        import os
+
+        name = os.path.splitext(app if isinstance(app, str) else "")[0]
+        return name[:EYE_NAME_MAX] or "window"
+
+    @staticmethod
+    def _eye_rect(layout: _Layout, label: str) -> tuple:
+        """The eye chip's rect for `label`, ending just left of the close."""
+        right = layout.close[0] - EYE_GAP
+        left = right - (26 + EYE_ADVANCE * len(label))
+        top = (STRIP_H - EYE_H) // 2
+        return left, top, right, top + EYE_H
+
+    def _draw_eye(self, c, layout: _Layout, state: str, label: str) -> None:
+        x1, y1, x2, y2 = self._eye_rect(layout, label)
+        lit = state in ("on", "taking")
+        colour = CARD_ACCENT if lit else (MUTED if state == "seen" else DIM)
+        fill = _mix(STRIP, CARD_ACCENT, 0.22) if lit else CHIP
+        _round_rect(c, x1, y1, x2, y2, EYE_H // 2, fill=fill,
+                    outline=CARD_ACCENT if state == "on" else "")
+        cy = (y1 + y2) / 2
+        glyphs.eye(c, x1 + 6, cy - 6.5, colour, size=13, slash=state == "off")
+        c.create_text(x1 + 22, cy, anchor="w", text=label, font=FONT_TAG,
+                      fill=CARD_ACCENT if lit else (CODE if state == "off" else MUTED))
+
+    def _click_eye(self) -> None:
+        """The eye's click: picture the window you were in for the next question, or
+        leave it out. "saw" is a past fact, and clicking it asks for a new picture."""
+        session = self.session
+        on = (isinstance(getattr(session, "screen_shot", None), screen_mod.Shot)
+              or getattr(session, "screen_taking", False) is True)
+        want = getattr(session, "want_screen", None)
+        if callable(want):
+            want(not on)
+
+    def _sync_outline(self) -> None:
+        """Keep the violet outline on the window whose picture is waiting, and only then.
+
+        The rect is asked for every `OUTLINE_EVERY` frames rather than every frame:
+        a window being dragged takes the outline with it a fifth of a second late,
+        which reads as following it, and a resting pill asks Windows nothing extra."""
+        shot = getattr(self.session, "screen_shot", None)
+        hwnd = shot.hwnd if isinstance(shot, screen_mod.Shot) else 0
+        if not isinstance(hwnd, int) or not hwnd:
+            if self._outline is not None:
+                self._outline.hide()
+            return
+        self._outline_tick = (self._outline_tick + 1) % OUTLINE_EVERY
+        if self._outline is not None and self._outline.shown and self._outline_tick:
+            return
+        try:
+            if self._outline is None:
+                self._outline = outline_mod.Outline(self, CARD_ACCENT)
+            self._outline.show(screen_mod.frame(hwnd))
+        except (tk.TclError, RuntimeError, AttributeError):
+            # A fixture with no interpreter behind it, or a window gone mid-frame: no
+            # outline this frame is the whole of the cost.
+            pass
 
     def _draw_folder(self, c, x: int, cy: int, colour: str = DIM) -> None:
         """The strip's folder glyph, stroked like the mic: gen.py's `FOLDER`,

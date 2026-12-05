@@ -254,8 +254,11 @@ def open_threads(daemon: Daemon | None = None) -> list[dict]:
 def ask_copy(thread_id: str, prompt: str, *, timeout: float,
              cancel: threading.Event | None = None,
              on_chunk: Callable[[str], None] | None = None,
-             daemon_factory: Callable[[], Daemon] = Daemon) -> tuple[str | None, str]:
+             daemon_factory: Callable[[], Daemon] = Daemon,
+             image: str | None = None) -> tuple[str | None, str]:
     """Ask a read-only, ephemeral copy of codex session `thread_id`.
+
+    `image`, a PNG's path, goes with the question as codex's own `localImage` input.
 
     Returns `(answer, "")` or `(None, reason)`. The copy is unloaded afterwards, so it
     never looks like a session somebody has open."""
@@ -268,8 +271,10 @@ def ask_copy(thread_id: str, prompt: str, *, timeout: float,
             if not fid:
                 return None, "codex would not copy that session"
             try:
-                turn = d.call("turn/start", {"threadId": fid, "input": [
-                    {"type": "text", "text": prompt}]}, timeout=30)
+                given: list[dict] = [{"type": "text", "text": prompt}]
+                if image:
+                    given.append({"type": "localImage", "path": image})
+                turn = d.call("turn/start", {"threadId": fid, "input": given}, timeout=30)
                 tid = (turn.get("turn") or {}).get("id", "")
                 text, end = "", time.monotonic() + timeout
                 while True:

@@ -18,6 +18,7 @@ test can make it slow, crash, ask for permission or offer models.
                        asks to leave plan mode with it (claude, Kimi). Read-only modes
                        are `plan` and `read-only`; in any other mode the task is done.
     FAKE_ACP_EDIT_ASK  "1": once editing, ask to run a command before finishing
+    FAKE_ACP_NO_IMAGE  "1": say at initialize that prompts take no images
 
 The answer is "ANSWER: " followed by the prompt's text in upper case, so a test can see
 which prompt it is reading, and nothing else.
@@ -39,6 +40,7 @@ CONFIG = json.loads(os.environ.get("FAKE_ACP_CONFIG", "[]") or "[]")
 REFUSE = os.environ.get("FAKE_ACP_REFUSE", "")
 PLAN = os.environ.get("FAKE_ACP_PLAN", "")
 EDIT_ASK = os.environ.get("FAKE_ACP_EDIT_ASK", "") == "1"
+NO_IMAGE = os.environ.get("FAKE_ACP_NO_IMAGE", "") == "1"
 READ_ONLY = ("plan", "read-only")
 
 out_lock = threading.Lock()
@@ -174,7 +176,7 @@ def main():
             send({"jsonrpc": "2.0", "id": rid, "result": {
                 "protocolVersion": 1, "agentInfo": {"name": "fake", "version": "0"},
                 "agentCapabilities": {"loadSession": True,
-                                      "promptCapabilities": {"image": True}}}})
+                                      "promptCapabilities": {"image": not NO_IMAGE}}}})
         elif method == "session/new":
             sessions += 1
             result = {"sessionId": f"s{os.getpid()}-{sessions}"}
