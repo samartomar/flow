@@ -184,13 +184,13 @@ The idea came from bol (github.com/mehulmpt/bol, MIT), a macOS voice assistant w
 has a `look_at_screen` tool it calls whenever it decides a request is about the screen.
 Flow takes the outcome and not the trigger. **The user arms it, per question, and sees
 it**: an eye in the Ask panel's strip names the window they were in ("show Code"); a click
-pictures it at that moment, a violet outline sits on that window while the picture waits,
+pictures it at that moment, a soft violet glow sits round that window while the picture waits,
 and the next Ask — spoken or typed — carries it. "saw Code" on the answer says what it
 looked at. The agent never decides to look. That is the 2026-08-02 workspace decision's
 rule applied again: inferring what somebody meant from the window in front was rejected
 there because a wrong guess is worse than a visible act, and a screenshot is a bigger thing
 to guess wrong about than a folder. A setting (`profile.screen`) offers "every question"
-for people who want it always, with the same outline in front of it, and "never".
+for people who want it always, with the same glow in front of it, and "never".
 
 **First built as a key, `alt+shift+S`, and replaced before it shipped (2026-12-04).** The
 owner tried it and could not use it at all: a key pressed *before* asking needs the
@@ -251,6 +251,12 @@ ACP, codex 9.3 s one-shot - all correct. Driven in the real app against a window
 error; with the live voice on, the task left 0.4 s after release and was answered the
 same way; the eye's outline sat exactly on the window's frame; a plain question pictured
 nothing.
+
+**The outline became a glow the same day.** The owner, trying it, asked whether clicking
+the eye should show a shadow round the window; the 4 px line inside its edge was easy to
+miss on a dark or busy window border. It is now six rings, 3 px each at 100 % scale,
+fading outward from the window's edge, and fading inward instead on any side that meets
+the screen's edge, so a maximised or snapped window still glows.
 
 Two capture faults found on the way. A window from a DPI-unaware app on a 200 % display
 filled a quarter of the picture ("the rest of the capture is black"): the capture now

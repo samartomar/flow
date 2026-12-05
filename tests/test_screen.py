@@ -563,6 +563,37 @@ class TestTheOutline(unittest.TestCase):
         self.assertEqual(left, (100, 53, 3, 294))
         self.assertEqual(right, (497, 53, 3, 294))
 
+    def test_the_glow_is_strongest_at_the_edge_and_fades_outward(self):
+        from flow.outline import glow
+
+        pieces = glow((100, 100, 500, 400), screen=(0, 0, 1920, 1080), rings=3, width=2)
+        self.assertEqual(len(pieces), 12, "four bars a ring")
+        alphas = [a for *_r, a in pieces]
+        self.assertEqual(alphas[0:4], [alphas[0]] * 4, "a ring is one opacity")
+        self.assertGreater(alphas[0], alphas[4])
+        self.assertGreater(alphas[4], alphas[8])
+        self.assertGreater(alphas[8], 0)
+        first_top, last_top = pieces[0], pieces[8]
+        self.assertEqual(first_top[:4], (98, 98, 404, 2), "just outside the window")
+        self.assertEqual(last_top[:4], (94, 94, 412, 2))
+
+    def test_a_maximised_window_glows_inward(self):
+        from flow.outline import glow
+
+        pieces = glow((0, 0, 1920, 1080), screen=(0, 0, 1920, 1080), rings=3, width=2)
+        for x, y, w, h, _a in pieces:
+            self.assertTrue(x >= 0 and y >= 0 and x + w <= 1920 and y + h <= 1080,
+                            "every bar is on the screen")
+        self.assertEqual(pieces[0][:4], (0, 0, 1920, 2), "the strongest ring at the edge")
+        self.assertEqual(pieces[8][:4], (4, 4, 1912, 2))
+
+    def test_only_the_side_against_the_screen_turns_inward(self):
+        from flow.outline import glow
+
+        # Snapped to the left half: the left edge is the screen's, the rest are free.
+        top = glow((0, 100, 960, 900), screen=(0, 0, 1920, 1080), rings=2, width=3)[0]
+        self.assertEqual(top[:4], (0, 97, 963, 3))
+
     def test_no_window_means_no_frame(self):
         self.assertIsNone(screen.frame(None))
         self.assertIsNone(screen.frame(0))

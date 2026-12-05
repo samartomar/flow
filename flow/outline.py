@@ -1,16 +1,19 @@
-"""The outline round a window Ask is about to be shown (decisions.md 2026-12-04).
+"""The glow round a window Ask is about to be shown (decisions.md 2026-12-04).
 
 A picture you cannot see is a picture you cannot trust. While a picture of a window is
-waiting to go with the next question, that window wears a thin line in Ask's own violet,
-so which window it is - and that there is one at all - is visible on the window itself,
-not in a note that scrolls away. Copilot Vision settled the same question the same way:
-a glow round whatever it can see.
+waiting to go with the next question, that window glows in Ask's own violet, so which
+window it is - and that there is one at all - is visible on the window itself, not in a
+note that scrolls away. Copilot Vision settled the same question the same way: a glow
+round whatever it can see.
 
-Four thin bars rather than one window with a hole in it. A bar is a plain filled
-rectangle, so there is nothing to make transparent and nothing to colour-key, and each
-is taken out of the activation chain and made click-through: the outline never takes
-the focus or a click from the window it is drawn on. Drawn just *inside* the window's
-visible edge, because outside it a maximised window's outline would be off the screen.
+It was a 4 px line drawn just inside the window's edge, and the first person to use it
+asked for a soft glow instead: a line that thin is lost on a dark or busy window edge.
+The glow is a few concentric rings, each four plain bars at its own opacity, strongest
+at the window's edge and fading outward. A bar is a plain filled rectangle, so there is
+nothing to colour-key, and each is taken out of the activation chain and made
+click-through: the glow never takes the focus or a click from the window it is round.
+On a side where the window meets its screen's edge - every side, when it is maximised -
+the rings fade inward instead, since outward there is no screen to draw on.
 
 Windows only; elsewhere every call is a no-op, since there is no window to outline.
 """
@@ -20,9 +23,12 @@ from __future__ import annotations
 import sys
 import tkinter as tk
 
-#: How thick the line is, in screen pixels: enough to see from across the room, thin
-#: enough not to cover a scrollbar's arrow.
-THICKNESS = 4
+#: The glow's rings, nearest the window's edge first: how many, how wide each is in
+#: screen pixels at 100 % scale, and the opacity of the first. Each further ring is
+#: fainter, falling off as a square so the outer edge melts rather than stops.
+RINGS = 6
+RING_WIDTH = 3
+FIRST_ALPHA = 0.85
 
 #: Extended window styles for a bar: layered and transparent to the mouse, a tool
 #: window so it never reaches the taskbar or Alt+Tab, and never activated.
@@ -33,8 +39,8 @@ _WS_EX_NOACTIVATE = 0x08000000
 _GWL_EXSTYLE = -20
 
 
-def bars(rect: tuple[int, int, int, int], t: int = THICKNESS) -> list[tuple[int, int, int, int]]:
-    """The four bars - top, bottom, left, right - as `(x, y, w, h)`, inside `rect`."""
+def bars(rect: tuple[int, int, int, int], t: int = RING_WIDTH) -> list[tuple[int, int, int, int]]:
+    """One ring: the four bars - top, bottom, left, right - as `(x, y, w, h)`, inside `rect`."""
     left, top, right, bottom = rect
     w, h = right - left, bottom - top
     return [
@@ -45,8 +51,38 @@ def bars(rect: tuple[int, int, int, int], t: int = THICKNESS) -> list[tuple[int,
     ]
 
 
+def alpha(k: int, rings: int = RINGS) -> float:
+    """The opacity of ring `k`, counting from 0 at the window's edge."""
+    return FIRST_ALPHA * (1 - k / rings) ** 2
+
+
+def glow(rect: tuple[int, int, int, int], screen: tuple[int, int, int, int] | None = None,
+         rings: int = RINGS, width: int = RING_WIDTH) -> list[tuple[int, int, int, int, float]]:
+    """Every bar of the glow round `rect`, as `(x, y, w, h, alpha)`, ring by ring.
+
+    Outside `rect`, except on a side where the glow would leave `screen` (the monitor the
+    window is on): there it runs inward from the edge instead."""
+    left, top, right, bottom = rect
+    span = rings * width
+    if screen is None:
+        out = (True, True, True, True)
+    else:
+        sl, st, sr, sb = screen
+        out = (left - span >= sl, top - span >= st, right + span <= sr, bottom + span <= sb)
+    out_l, out_t, out_r, out_b = out
+    found = []
+    for k in range(rings):
+        a = alpha(k, rings)
+        ring = (left - (k + 1) * width if out_l else left + k * width,
+                top - (k + 1) * width if out_t else top + k * width,
+                right + (k + 1) * width if out_r else right - k * width,
+                bottom + (k + 1) * width if out_b else bottom - k * width)
+        found += [(x, y, w, h, a) for x, y, w, h in bars(ring, width)]
+    return found
+
+
 class Outline:
-    """Four bars round one window, shown and hidden as the picture comes and goes."""
+    """The glow round one window, shown and hidden as the picture comes and goes."""
 
     def __init__(self, root, colour: str) -> None:
         self.root = root
@@ -56,19 +92,21 @@ class Outline:
 
     @property
     def shown(self) -> tuple | None:
-        """The rectangle outlined now, or None."""
+        """The rectangle glowing now, or None."""
         return self._rect
 
     def show(self, rect: tuple[int, int, int, int] | None) -> None:
-        """Outline `rect` (screen pixels), or hide the outline when it is None."""
+        """Glow round `rect` (screen pixels), or hide the glow when it is None."""
         if rect is None:
             self.hide()
             return
         if sys.platform != "win32" or rect == self._rect:
             return
+        width = max(1, round(RING_WIDTH * _scale(self.root)))
+        pieces = glow(rect, _monitor(rect), RINGS, width)
         if not self._bars:
-            self._bars = [self._bar() for _ in range(4)]
-        for win, (x, y, w, h) in zip(self._bars, bars(rect)):
+            self._bars = [self._bar(a) for *_r, a in pieces]
+        for win, (x, y, w, h, _a) in zip(self._bars, pieces):
             if w <= 0 or h <= 0:
                 win.withdraw()
                 continue
@@ -96,18 +134,52 @@ class Outline:
                 pass
         self._bars = []
 
-    def _bar(self):
+    def _bar(self, opacity: float = 1.0):
         win = tk.Toplevel(self.root)
         win.withdraw()
         win.overrideredirect(True)
         win.configure(bg=self.colour)
         win.attributes("-topmost", True)
-        _click_through(win)
+        _click_through(win, opacity)
         return win
 
 
-def _click_through(win) -> None:
-    """Make `win` ignore the mouse and never activate. Best effort: a bar that took a
+def _scale(root) -> float:
+    """Flow's display scale (1.0 at 96 dpi), so the glow is as wide to the eye on a
+    200 % screen as on a 100 % one."""
+    try:
+        return max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
+    except (tk.TclError, AttributeError, TypeError, ValueError):
+        return 1.0
+
+
+def _monitor(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """The bounds of the monitor most of `rect` is on, or None if Windows will not say."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.WinDLL("user32")
+        user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+        user32.MonitorFromRect.restype = wintypes.HMONITOR
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        mon = user32.MonitorFromRect(ctypes.byref(wintypes.RECT(*rect)), 2)  # NEAREST
+        info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+        if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+            return None
+        r = info.rcMonitor
+        return (r.left, r.top, r.right, r.bottom)
+    except Exception:
+        return None
+
+
+def _click_through(win, opacity: float = 1.0) -> None:
+    """Make `win` ignore the mouse and never activate, at `opacity`. Best effort: a bar that took a
     click would be a nuisance, not a fault, so a refusal here is not raised."""
     try:
         import ctypes
@@ -124,9 +196,10 @@ def _click_through(win) -> None:
         style = get(hwnd, _GWL_EXSTYLE)
         put(hwnd, _GWL_EXSTYLE, style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT
             | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE)
-        # A layered window draws nothing until it is given an alpha: fully opaque.
+        # A layered window draws nothing until it is given an alpha.
         user32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint,
                                                       ctypes.c_ubyte, ctypes.c_uint]
-        user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)  # LWA_ALPHA
+        level = max(1, min(255, round(255 * opacity)))
+        user32.SetLayeredWindowAttributes(hwnd, 0, level, 0x2)  # LWA_ALPHA
     except Exception:
         pass

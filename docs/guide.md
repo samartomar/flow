@@ -1758,7 +1758,7 @@ Words that only mention seeing (*"do you see a problem with that?"*) picture not
 were in: **show Code**. Click it while you talk, or any time the panel is up, and that
 window goes with your next question, whatever it says:
 
-- The window gets a **violet outline** for as long as its picture is waiting, so you can
+- The window gets a **soft violet glow** round it for as long as its picture is waiting, so you can
   see which window it is before a word is sent. The eye reads **sending Code**.
 - Let go and the question goes with the picture. The note says `screen: Code` as it
   leaves, and once the answer is back the eye reads **saw Code**, so you know what the
@@ -1770,7 +1770,7 @@ Flow Home ▸ Models ▸ Ask and Refine ▸ **Show your window** chooses when th
 | Setting | What it does |
 |---|---|
 | When I click the eye (the default) | Nothing is pictured until you click, one question at a time |
-| Every question | Every Ask hold pictures the window you were in. The outline shows which, and the eye leaves it out |
+| Every question | Every Ask hold pictures the window you were in. The glow shows which, and the eye leaves it out |
 | Never | No eye, and no picture |
 
 - **The window you were in, not the whole screen**, and never Flow's own. With a window
