@@ -178,6 +178,63 @@ the agent's answer 3.3-6.9 s after it arrived (claude 18 s to answer, opencode 3
 press silenced it in 0.01-0.02 s; Type and back kept the same conversation. Still: the
 voice is codex's only (no other agent CLI has one), what you say goes to OpenAI as audio,
 and a long answer is retold, not read.
+
+**Talking freely, added the same day.** The owner asked why Ask was press-and-ask when the
+live voice was meant to listen and be interrupted like a conversation. It was still
+hold-to-talk because it had inherited two older rules: the microphone is never open
+between holds (an open microphone in a loud room was found on 2026-11-23), and no spoken
+word interrupts a playing reply (no echo cancellation). The owner chose an open
+conversation. **A tap of the Ask keys** (`ask-toggle`) now opens the microphone in Ask
+for the live voice and leaves it open. The voice hears you whenever it is not talking,
+and the strip says how to stop. The tap had done nothing since 2026-11-24, when a brushed
+key that opened the microphone with nothing said was the reason to remove it. So it does
+something only with the live voice on, and is refused silently otherwise. It ends on a
+second tap, on leaving Ask, when the voice is turned off or hangs up, and after two
+minutes with nothing said either way, as hands-free does. It is still half-duplex:
+holding the keys is how you cut in. Talking over the voice waits for echo cancellation,
+the next slice.
+
+A rule tried and taken out the same day. The voice answered the pause in "what is two
+plus two? answer in one short sentence", then, half-duplex, stopped hearing the rest, so
+the next question lost its middle. "If you are mid-sentence when it starts, your words
+win" hushed it whenever Flow's gate was open as it began, and the owner then heard
+nothing at all. The gate stays open for its hangover after you stop, and in a room it
+hears it is open nearly all the time. Driven with a room louder than the gate, the voice
+was cut off after 4 frames of sound and said nothing. Flow's gate cannot tell you from the
+room, so the pause case waits for echo cancellation, which lets the voice hear you while
+it talks. Driven with claude behind: a tap, then "count the files" said with no keys down, reached
+claude 1.0 s after the words ended; it counted five and the voice said so. A second tap
+closed the microphone, and with the live voice off a tap opened nothing. The line under
+the pill was missing with the rising panel on (the owner's setting) and now shows there
+too.
+
+**A hold is one turn, found the next day.** The owner held the keys for "tell me about
+this project, keep it brief … and also, what do you see on the screen", and heard only
+the screen answered. Two causes, both reproduced with the real voice. The voice ends a
+turn on a pause it hears, and holding the keys did not change what it heard: replayed
+with a 1.2 s breath between the parts, it handed the first part to the agent on its own,
+3 times out of 3. While the keys are down, a pause the gate hears as quiet now reaches
+the voice cut to 0.3 s (`HOLD_PAUSE_SEC`); the words are all sent, and the voice still
+hears a pause, just not one long enough to end the turn. Replayed again, the whole
+question went over as one task 3 times out of 3. A room loud enough to keep the gate
+open is not cut, and there the voice still decides. Second, in the owner's try the agent
+answered both parts, and the voice folded "Flow is a voice companion" into "on your
+screen is …". It was told only "Result from codex: …". It now hears what was asked with
+the answer, and is asked to answer every part. Replayed with the owner's real answer,
+two of three tellings said both parts and one still blended them. That is the voice's
+own wording, and the full answer is on the card.
+
+**The picture no longer decides what "this project" means.** Talking freely, the owner
+asked about "this project" and the screen, and codex described the window, Flow,
+while Ask worked in another repository: "you directly jump into the screen". The
+picture's line told the agent the question "is about what it shows". With the screen
+setting on "always" every question carries a picture, so every question was taken to
+be about the window. It now says to look at the picture for what the question says
+about the screen. The project, files and code are the working folder's, and if the
+window shows a different project, the agent says which one it answered about. Asked of
+codex with a stand-in window showing another project, the old line described that
+project 3 times out of 3. The new one described the working folder, then the screen,
+and said they differ, 3 times out of 3.
 ### 2026-12-04 — Screen context: Ask can carry a picture of your window, and you see which
 
 The idea came from bol (github.com/mehulmpt/bol, MIT), a macOS voice assistant whose agent

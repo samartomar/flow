@@ -1626,6 +1626,10 @@ class CompactPill(tk.Tk):
         if self.panel_flows:
             if self._panel_open and self._outside_click_now():
                 self._close_panel()
+            # Only talking freely says anything here (`_listening_text`): the rising
+            # panel shows a hold for itself, but an open microphone with no keys down
+            # has nothing else to say it is open.
+            self._pump_listening()
         else:
             # An answer card is not closed by a click somewhere else: going back to
             # your own work is exactly when you still want to glance at it, and a
@@ -1762,6 +1766,11 @@ class CompactPill(tk.Tk):
                 if self._ask_hold:
                     self._ask_hold = False
                     self._talk_end(send=name == "ask-end")
+            elif name == "ask-toggle":
+                # A tap of the Ask keys: talking freely with the live voice
+                # (decisions.md 2026-12-04). The session refuses it silently
+                # without the voice, so a brushed key changes nothing.
+                self._toggle_free_talk()
             elif name == "send":
                 self._send()
             elif name == "cancel":
@@ -2033,7 +2042,7 @@ class CompactPill(tk.Tk):
                     # and the card shows it as it is now.
                     self._panel_heard = ev.text
             elif ev.kind == "partial":
-                if not self.panel_flows and (self._press_talking or self._handsfree):
+                if not self.panel_flows and self._capture_wanted():
                     # What is being heard, for the strip under the pill: the only
                     # proof on screen that the words are arriving.
                     self._hold_words = ev.text or ""
@@ -2171,8 +2180,8 @@ class CompactPill(tk.Tk):
                 # long as the stream lingered, with whatever the room said going into
                 # the draft and out with the next release. A hold that is down, or
                 # hands-free that is on, is what a later capture looks like.
-                if ev.text == "push-to-talk":
-                    if not (self._press_talking or self._handsfree):
+                if ev.text in ("push-to-talk", "free talk"):
+                    if not self._capture_wanted():
                         self.armed = False
                 elif ev.text == "lent":
                     if self.session.state is not State.LISTENING:
@@ -3025,6 +3034,35 @@ class CompactPill(tk.Tk):
             self._hold_words = ""
             self._handsfree_heard_at = time.monotonic()
 
+    def _free_talking(self) -> bool:
+        """The session has the microphone open for the live voice (`toggle_free_talk`)."""
+        return getattr(self.session, "free_talk", False) is True
+
+    def _toggle_free_talk(self) -> None:
+        """Talking freely on or off. The pill stays armed while it is on, so the frame
+        keeps reading the microphone; the quick press's own release, read a moment
+        later, is not taken for the end of it (`_capture_wanted`)."""
+        toggle = getattr(self.session, "toggle_free_talk", None)
+        if not callable(toggle):
+            return
+        try:
+            on = toggle()
+        except Exception:
+            self._flash = FLASH_FRAMES
+            self._mic_gone = True
+            return
+        if on is True:
+            self._mic_gone = False
+            self.armed = True
+            self._hold_words = ""
+        elif not self._capture_wanted():
+            self.armed = False
+
+    def _capture_wanted(self) -> bool:
+        """A hold is down, hands-free is on, or the live voice is being talked to
+        freely: what a capture that should keep running looks like."""
+        return bool(self._press_talking or self._handsfree or self._free_talking())
+
     def _handsfree_off(self, why: str = "") -> None:
         """Hands-free ends: the microphone closes, and the strip says so when it was not
         the user's own tap that ended it."""
@@ -3851,7 +3889,9 @@ class CompactPill(tk.Tk):
         - but the line under it says it is listening and what the release will do,
         which is also the one place a mode is named at the moment it matters.
         """
-        if not (self._press_talking or self._handsfree) or self.panel_flows:
+        if self._free_talking() and not self._press_talking:
+            return self._free_talk_text()
+        if not self._capture_wanted() or self.panel_flows:
             return ""
         if getattr(self.session, "state", None) in (State.REFINING, State.ASKING):
             # A pause before letting go ends the utterance, and what was said can be
@@ -3880,6 +3920,22 @@ class CompactPill(tk.Tk):
             return f"listening - let go and it is written {kinds.written(key)}"
         return ("listening - let go to copy" if self.lite or not self.on_send
                 else "listening - let go to paste")
+
+    def _free_talk_text(self) -> str:
+        """The line while talking freely with the live voice: that the microphone is
+        open and how to stop, or, while the voice talks, that it cannot hear you and
+        how to cut in. Shown with the rising panel too: with the microphone open and
+        no keys down, this line is the only sign that it is. "" while a question is
+        out, whose own waiting line is what is true then."""
+        if getattr(self.session, "state", None) in (State.REFINING, State.ASKING):
+            return ""
+        ask = getattr(self.hotkeys, "ask_chord", None) if self.hotkeys else None
+        keys = ask.describe() if ask is not None else ""
+        keys = keys if isinstance(keys, str) and keys else "the Ask keys"
+        voice = getattr(self.session, "live", None)
+        if getattr(voice, "talking", False) is True:
+            return f"the voice is talking - hold {keys} to cut in"
+        return f"talking freely - tap {keys} to stop"
 
     def _pump_listening(self) -> None:
         """Keep the listening line under the pill while a hold is down. Three frames

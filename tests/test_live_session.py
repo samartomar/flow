@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 
 import flow.live as live
+import flow.session as session
 from flow.session import CONVERSE, DICTATE, Session
 from test_ask_stream import FakeAsr, FakeMic
 
@@ -207,6 +208,185 @@ class TestWhatReachesIt(LiveSession):
         self.assertFalse(self.s._holding)
 
 
+class TestAHoldIsOneTurn(LiveSession):
+    """Found by the owner, 2026-12-05: "it answered the latest part of my message but
+    missed the first part". The voice ends a turn on a pause it hears, so a breath in
+    the middle of a held question sent the first half to the agent on its own. While
+    the keys are down, a pause reaches the voice cut short."""
+
+    SPEECH = np.full(1024, 0.1, np.float32)
+    PAUSE = np.full(1024, 1e-5, np.float32)
+
+    def setUp(self):
+        super().setUp()
+        self.voice = self.ask_mode()
+        self.s._mic_started = True
+
+    def say(self, *blocks):
+        self.s.mic.drain = lambda: list(blocks)
+        self.s._pump_audio()
+
+    def quiet_heard(self):
+        return sum(b.size for b in self.voice.fed if abs(b).max() < 0.01)
+
+    def test_a_long_pause_in_a_hold_reaches_the_voice_short(self):
+        self.s._holding = True
+        self.say(*[self.SPEECH] * 5, *[self.PAUSE] * 30, *[self.SPEECH] * 5)
+        self.assertEqual(sum(1 for b in self.voice.fed if abs(b).max() >= 0.01), 10,
+                         "every word is heard")
+        self.assertLessEqual(self.quiet_heard(),
+                             session.HOLD_PAUSE_SEC * session.SAMPLE_RATE + 1024)
+        self.assertGreater(self.quiet_heard(), 0, "a pause still sounds like one")
+
+    def test_a_short_pause_is_left_as_it_is(self):
+        self.s._holding = True
+        self.say(self.SPEECH, *[self.PAUSE] * 3, self.SPEECH)
+        self.assertEqual(len(self.voice.fed), 5)
+
+    def test_talking_freely_the_voice_hears_every_pause(self):
+        # No keys down, so a pause is how you tell it you have finished.
+        self.say(self.SPEECH, *[self.PAUSE] * 30)
+        self.assertEqual(len(self.voice.fed), 31)
+
+    def test_each_hold_starts_with_no_pause_counted(self):
+        self.s._holding = True
+        self.say(*[self.PAUSE] * 30)
+        self.s._holding = False
+        self.s.talk_start()
+        before = len(self.voice.fed)
+        self.say(*[self.PAUSE] * 2)
+        self.assertEqual(len(self.voice.fed) - before, 2)
+
+
+class TestTalkingFreely(LiveSession):
+    """A tap of the Ask keys with the live voice on: the microphone stays open in Ask, so
+    you talk with the voice instead of holding keys for every sentence. The owner's
+    words: Ask "suppose to listen, interrupt and whole nine yard"."""
+
+    def setUp(self):
+        super().setUp()
+        self.voice = self.ask_mode()
+        self.block = np.zeros(320, np.float32)
+        self.s.mic.drain = lambda: [self.block]
+
+    def test_a_tap_opens_the_microphone_and_says_how_to_stop(self):
+        self.assertTrue(self.s.toggle_free_talk())
+        self.assertTrue(self.s.free_talk)
+        self.assertTrue(self.s._mic_started, "armed, not borrowed for a hold")
+        self.assertTrue(any("talking freely" in n for n in self.notes()))
+
+    def test_the_voice_hears_you_with_no_keys_down(self):
+        self.s.toggle_free_talk()
+        self.s._pump_audio()
+        self.assertEqual(len(self.voice.fed), 1)
+
+    def test_while_it_talks_it_still_does_not_hear_itself(self):
+        self.s.toggle_free_talk()
+        self.voice.talking = True
+        self.s._pump_audio()
+        self.assertEqual(self.voice.fed, [], "no echo cancellation: a press cuts in")
+
+    def test_a_room_the_gate_hears_never_silences_it(self):
+        # Found by the owner: "did not speak back to me, no sound". A rule that hushed
+        # the voice when it began over an open gate cut off every answer, because in a
+        # room the gate hears it is open nearly all the time.
+        self.s.toggle_free_talk()
+        self.s.gate.speaking = True
+        self.voice.talking = True
+        for _ in range(5):
+            self.s._pump_audio()
+            self.s.gate.speaking = True
+        self.assertEqual(self.voice.hushes, 0)
+        self.assertEqual(self.voice.fed, [], "and it still does not hear itself")
+
+    def test_a_hold_in_the_middle_leaves_the_microphone_open(self):
+        self.s.toggle_free_talk()
+        self.s.talk_start()
+        self.assertEqual(self.voice.hushes, 1, "a press still cuts the voice off")
+        self.s.talk_end()
+        self.assertTrue(self.s._mic_started)
+        self.assertTrue(self.s.free_talk)
+
+    def test_a_second_tap_closes_it(self):
+        self.s.toggle_free_talk()
+        self.assertFalse(self.s.toggle_free_talk())
+        self.assertFalse(self.s.free_talk)
+        self.assertFalse(self.s._mic_started)
+        self.assertIn("free talk", [e.text for e in self.s.events() if e.kind == "disarm"])
+
+    def test_the_tap_as_the_keys_send_it_still_opens_it(self):
+        # A quick press is a hold too: ask, ask-end, then the tap.
+        self.s.talk_start()
+        self.s.talk_end()
+        self.assertTrue(self.s.toggle_free_talk())
+        self.assertTrue(self.s._mic_started)
+
+    def test_without_the_live_voice_a_tap_does_nothing(self):
+        self.s.set_live_voice(False)
+        self.s.events()
+        self.assertFalse(self.s.toggle_free_talk())
+        self.assertFalse(self.s._mic_started, "a brushed key never opens the microphone")
+        self.assertEqual(self.notes(), [])
+
+    def test_outside_ask_a_tap_does_nothing(self):
+        self.s.toggle_mode(to=DICTATE)
+        self.assertFalse(self.s.toggle_free_talk())
+        self.assertFalse(self.s._mic_started)
+
+    def test_leaving_ask_ends_it(self):
+        self.s.toggle_free_talk()
+        self.s.toggle_mode(to=DICTATE)
+        self.assertFalse(self.s.free_talk)
+        self.assertFalse(self.s._mic_started)
+
+    def test_leaving_ask_mid_hold_keeps_the_hold(self):
+        # The talk keys pressed from Ask dictate, and the pill leaves Ask mid-hold.
+        self.s.toggle_free_talk()
+        self.s.talk_start()
+        self.s.toggle_mode(to=DICTATE)
+        self.assertFalse(self.s.free_talk)
+        self.assertTrue(self.s._mic_started, "the hold is still talking")
+        self.s.talk_end()
+        self.assertFalse(self.s._mic_started, "and its release closes it, as a hold's does")
+
+    def test_turning_the_voice_off_ends_it(self):
+        self.s.toggle_free_talk()
+        self.s.set_live_voice(False)
+        self.assertFalse(self.s.free_talk)
+        self.assertFalse(self.s._mic_started)
+
+    def test_the_voice_hanging_up_ends_it_and_says_so(self):
+        self.s.toggle_free_talk()
+        self.s._live_event(self.voice, "closed", "network")
+        self.assertFalse(self.s.free_talk)
+        self.assertFalse(self.s._mic_started)
+
+    def test_two_minutes_of_silence_ends_it(self):
+        from flow import session as session_mod
+
+        self.s.toggle_free_talk()
+        later = self.s._free_heard_at + session_mod.FREE_TALK_IDLE_SEC + 1
+        with mock.patch("flow.session.time.monotonic", return_value=later):
+            self.s.pump_results()
+        self.assertFalse(self.s.free_talk)
+        self.assertTrue(any("two minutes" in n for n in self.notes()))
+
+    def test_the_voice_talking_is_not_silence(self):
+        from flow import session as session_mod
+
+        self.s.toggle_free_talk()
+        self.voice.talking = True
+        later = self.s._free_heard_at + session_mod.FREE_TALK_IDLE_SEC + 1
+        with mock.patch("flow.session.time.monotonic", return_value=later):
+            self.s.pump_results()
+        self.assertTrue(self.s.free_talk)
+
+    def test_what_you_say_is_the_voices(self):
+        self.s.toggle_free_talk()
+        self.s._route("what does the fallback key do")
+        self.assertEqual(self.s.draft.text, "")
+
+
 class TestWhatFlowStillDoes(LiveSession):
     def setUp(self):
         super().setUp()
@@ -242,8 +422,20 @@ class TestATaskHandedOver(LiveSession):
         self.s._live_event(self.voice, "task", "Count the files in the working folder")
         self.assertTrue(self.s.wait_idle(5))
         self.assertTrue(self.asked[0].startswith("Count the files in the working folder"))
-        self.assertEqual(self.voice.results, ["Result from claude: There are 7 files."])
+        self.assertEqual(len(self.voice.results), 1)
+        self.assertIn("Result from claude: There are 7 files.", self.voice.results[0])
         self.assertEqual(self.s.reply, "There are 7 files.", "and it is on the card")
+
+    def test_the_voice_hears_the_question_with_the_answer_and_says_every_part(self):
+        # Found by the owner, 2026-12-05: asked about the project and the screen, the
+        # agent answered both, and the voice folded the first into the second ("On your
+        # screen is Flow, a voice companion...") - so only the last part seemed answered.
+        asked = "Tell me about this project. And what do you see on the screen?"
+        self.s._live_event(self.voice, "task", asked)
+        self.assertTrue(self.s.wait_idle(5))
+        said = self.voice.results[0]
+        self.assertIn(asked, said)
+        self.assertIn("every part", said)
 
     def test_flows_own_voice_does_not_read_it_too(self):
         self.s.speaker = mock.Mock(speaking=False)

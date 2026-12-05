@@ -1173,14 +1173,19 @@ _ASK_PROMPT = (
     "QUESTION:\n{text}"
 )
 
-#: The screenshot, named after the question (`ask`). Firm rather than optional, unlike
-#: the workspace clause: the user asked for this picture to go with this question, so it
-#: is never a question it does not concern. Worded for both routes: over ACP the picture
-#: is attached to the prompt, and a one-shot CLI is given the file (`shown`).
+#: The screenshot, named after the question (`ask`). Worded for both routes: over ACP
+#: the picture is attached to the prompt, and a one-shot CLI is given the file (`shown`).
+#: It once said the question "is about what it shows". With a picture on every Ask (the
+#: "always" setting), "tell me about this project" was then answered from the window,
+#: another repository, instead of the working folder (the owner, 2026-12-05: "you
+#: directly jump into the screen"). The picture answers what the question says about
+#: the screen; the project stays the one the agent is working in.
 _SCREEN_LINE = (
     "\n\nSCREEN: a screenshot of the window{app} the developer was looking at when they "
-    "asked is attached (file: {path}). Look at it before answering; the question is "
-    "about what it shows."
+    "asked is attached (file: {path}). Look at it for whatever the question says about "
+    "the screen, a window or what they are looking at. The project, files and code they "
+    "mean are in your working folder, whatever the window shows; if the window shows a "
+    "different project and it matters, say which one you answered about."
 )
 
 #: How long an answer may be before it is treated as the model ignoring the brief. Far

@@ -211,6 +211,16 @@ class TestThePrompt(unittest.TestCase):
         self.assertGreater(prompt.index("SCREEN:"), prompt.index("what is this error"))
         self.assertEqual(got["image"], r"C:\t\screen.png")
 
+    def test_the_picture_does_not_take_over_what_this_project_means(self):
+        # Found by the owner, 2026-12-05: with a picture on every Ask, "tell me about
+        # this project" was answered from the window (Flow) instead of the working
+        # folder (another repository) - "you directly jump into the screen". The
+        # line used to say the question "is about what it shows".
+        prompt = self.sent(image=r"C:\t\screen.png")["prompt"]
+        self.assertNotIn("the question is about what it shows", prompt)
+        self.assertIn("working folder", prompt)
+        self.assertIn("say which", prompt)
+
     def test_without_a_picture_the_prompt_says_nothing_about_a_screen(self):
         got = self.sent()
         self.assertNotIn("SCREEN", got["prompt"])

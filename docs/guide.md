@@ -580,7 +580,8 @@ minute. It is remembered in `profile.json` as `"gesture": "toggle"`.
 `ctrl+win`** to dictate and let go to send, **tap `ctrl+win`** (under 400 ms) to turn
 hands-free on, and tap it again to turn it off. That is the whole of the shortcut. A
 double tap is not a gesture of its own: it is two taps, so it turns hands-free on and
-straight off again. A tap of the Ask keys (`ctrl+alt+win`) does nothing.
+straight off again. A tap of the Ask keys (`ctrl+alt+win`) does nothing, unless the live
+voice is on: then it starts talking freely with it (see [The live voice](#the-live-voice-opt-in)).
 
 It was two taps until the trace said otherwise: of 74 deliberate presses the median hold
 was 626 ms against a 400 ms tap window, so "two taps inside 500 ms" was a gesture the
@@ -1935,13 +1936,27 @@ uv pip install -e ".[live]"
 Then tick **Live voice in Ask (codex)** in the pill's menu; the row is there only once
 both are in place. It is remembered in `profile.json` as `live_voice`.
 
-**Using it.** Hold the Ask keys and talk, as always. The first time it takes about seven
-seconds to connect; what you say meanwhile is kept and heard when it is ready. It stays
-connected for two minutes after you leave Ask, so moving between dictating and asking
-does not wait each time.
+**Using it.** Two ways to talk to it:
 
-- **Press the keys to stop it talking.** It stops at once, and answers what you say next.
-- **It hears you while you hold the keys, or while it is quiet**, never itself.
+- **Tap the Ask keys (`ctrl+alt+win`) to talk freely.** The microphone stays open in Ask,
+  so you just talk: no keys for each sentence. The strip under the pill says
+  **talking freely - tap ctrl+alt+win to stop**. Tap again to stop. Leaving Ask, turning
+  the live voice off, or two minutes with nothing said either way also stops it.
+- **Or hold the Ask keys and talk**, as always.
+
+The first time it takes about seven seconds to connect; what you say meanwhile is kept
+and heard when it is ready. It stays connected for two minutes after you leave Ask, so
+moving between dictating and asking does not wait each time.
+
+- **Hold the keys to cut in.** While it talks the strip says **the voice is talking - hold
+  ctrl+alt+win to cut in**: it stops at once, and answers what you say next. Talking over
+  it does not work yet. Flow has no echo cancellation, so through your speakers it would
+  hear itself.
+- **It hears you while you hold the keys, or while it is quiet**, never itself. With no
+  keys down, a pause is how it knows you have finished, so a pause mid-sentence may
+  start it answering and miss the rest. To ask something long or in parts, hold the
+  keys: while they are down a pause does not end your turn, and everything you say
+  goes over as one question.
 - **Flow's own commands still work**: "go do it", "note that", "take it", "wrap up". The
   voice stays quiet about them.
 - If the voice hangs up (codex's limits, a lost connection), Flow says why, Ask answers on

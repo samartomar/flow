@@ -29,7 +29,7 @@ import numpy as np
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
 from . import acp, jobs, kinds, lenses, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
-from .audio import BLOCK, Mic, SpeechGate
+from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
     SEND_ENTER_WORD,
@@ -1026,6 +1026,18 @@ LIVE_RESULT_CHARS = 4000
 #: otherwise pay it every time; idle, it hears only silence.
 LIVE_LINGER_SEC = 120.0
 
+#: Talking freely with the live voice (a tap of the Ask keys) ends itself after this
+#: long with nothing said either way - hands-free's own two minutes, for the same reason:
+#: an open microphone nobody is using should not stay open.
+FREE_TALK_IDLE_SEC = 120.0
+
+#: While the Ask keys are held, a pause reaches the live voice cut to this long. The
+#: voice ends a turn on a pause it hears, so a breath in the middle of a held question
+#: sent the first half to the agent on its own (the owner, 2026-12-05: "it answered the
+#: latest part of my message but missed the first part"). Holding is how you say you
+#: have not finished; a pause the gate hears as quiet tells the voice nothing more.
+HOLD_PAUSE_SEC = 0.3
+
 
 class _AnyOf:
     """Set when any of its events is: what `refine` and `acp` poll as one cancel."""
@@ -1271,9 +1283,18 @@ class Session:
         self._live_retelling = False
         #: The push-to-talk keys are down: the voice hears you even while it talks.
         self._holding = False
+        #: Talking freely: a tap of the Ask keys left the microphone open for the live
+        #: voice, so it hears you whenever it is not talking (`toggle_free_talk`).
+        self.free_talk = False
+        #: When something was last said, either way, while talking freely.
+        self._free_heard_at = 0.0
+        #: Samples of pause the live voice has heard in a row during this hold.
+        self._hold_pause = 0
         #: The question out was handed over by the live voice, so its answer goes back
         #: to the voice to say rather than to Flow's own.
         self._ask_live = False
+        #: What the voice handed over, said back to it with the answer.
+        self._ask_live_task = ""
         #: The busy session a question is waiting for (`_open_session`), or None. The
         #: card offers what else to do meanwhile; `choose_busy` is the answer.
         self.waiting_on: sessions.Open | None = None
@@ -1735,6 +1756,7 @@ class Session:
                 return False
         self._reset_hold_audio()
         self._holding = True
+        self._hold_pause = 0
         if self.mode == CONVERSE and self.live is None:
             # A voice that hung up connects again on the next hold, not only on the
             # next visit to Ask.
@@ -1839,6 +1861,7 @@ class Session:
             pass
         self._mic_started = False
         self._mic_lingering = False
+        self.free_talk = False
         self._cancel.set()
         self._ask_stop.set()
         # The warm agents end with Flow: nothing it started outlives it. Nor do the
@@ -2656,7 +2679,13 @@ class Session:
         # talks only a hold reaches it, so it never answers itself. Flow keeps
         # listening too, for its own commands (`LIVE_COMMANDS`: "go do it", "note that").
         if self._live_on():
-            if self._holding or not self.live.talking:
+            # Nothing here hushes the voice on what the gate hears. Tried for talking
+            # freely, "you were mid-sentence when it started", and it silenced every
+            # answer: in a room the gate hears, the gate is open nearly all the time,
+            # so the voice was cut off at its first frames (the owner heard nothing).
+            if self._holding:
+                self.live.feed(self._held_turn(blocks))
+            elif not self.live.talking:
                 self.live.feed(blocks)
             if self.live.talking and not self._holding:
                 self.gate.reset()
@@ -5424,8 +5453,10 @@ class Session:
         if self.mode == CONVERSE:
             self._live_until = None
             self._start_live()
-        elif self.live is not None:
-            self._live_until = time.monotonic() + LIVE_LINGER_SEC
+        else:
+            self._end_free_talk("stopped talking freely - you left Ask")
+            if self.live is not None:
+                self._live_until = time.monotonic() + LIVE_LINGER_SEC
         # Named after the button that is actually on screen. This used to say "Send asks
         # the CLI" while the chip renamed itself to "Ask", so the app announced one verb
         # and displayed another — and the first person to read both concluded the mode
@@ -5670,6 +5701,7 @@ class Session:
         op = self._ask_op = self._next_op()
         self._ask_typed = typed
         self._ask_live = live_task
+        self._ask_live_task = question if live_task else ""
         # Decided from the request, before the answer exists to bias the guess. The
         # flag outlives the call because the *speaker* needs it when the answer lands.
         artifact = self._ask_artifact = is_artifact_request(question)
@@ -5832,6 +5864,7 @@ class Session:
             self._request_save()
         self.diag.write("live", ok=on)
         if not on:
+            self._end_free_talk("")
             self._end_live()
             self._emit("note", "live voice off - Ask answers on the card, as before")
         elif self.mode == CONVERSE:
@@ -5867,14 +5900,91 @@ class Session:
         if (self._live_until is not None and self.mode != CONVERSE
                 and time.monotonic() >= self._live_until):
             self._end_live()
+        if self.free_talk:
+            now = time.monotonic()
+            voice = self.live
+            if (self.state is State.LISTENING or self._holding or self.asking
+                    or (voice is not None and voice.talking)):
+                self._free_heard_at = now
+            elif now - self._free_heard_at >= FREE_TALK_IDLE_SEC:
+                self._end_free_talk("stopped talking freely - two minutes of silence; "
+                                    "tap the Ask keys to start again")
+
+    def _held_turn(self, blocks) -> list:
+        """The blocks of a hold as the voice should hear them: every word, and no pause
+        longer than `HOLD_PAUSE_SEC`, so one hold is one turn. Quiet is the gate's own
+        judgement (its floor and margin), asked without moving it."""
+        threshold = self.gate.floor_db + self.gate.margin_db
+        keep = []
+        for block in blocks:
+            if rms_db(block) > threshold:
+                self._hold_pause = 0
+            else:
+                self._hold_pause += len(block)
+                if self._hold_pause > HOLD_PAUSE_SEC * SAMPLE_RATE:
+                    continue
+            keep.append(block)
+        return keep
+
+    def toggle_free_talk(self) -> bool:
+        """A tap of the Ask keys: talk with the live voice without holding anything.
+        True if the microphone is open for it when this returns.
+
+        Push-to-talk was the whole of the live voice, and the owner's report was the
+        honest reading of that: a conversation you hold a key for every sentence of is
+        not a conversation. So a tap opens the microphone in Ask and leaves it open; the
+        voice hears you whenever it is not talking. It is still half-duplex - with no
+        echo cancellation it would hear itself - so a press is still how you cut in.
+
+        **Only with the live voice, and silently refused without it.** The Ask keys'
+        tap was taken away on 2026-11-24 because a hand that brushed them found the
+        microphone open with nothing said; without the voice there is nobody to talk
+        to, so a tap still does nothing at all.
+
+        Raises what `start()` raises; the pill renders it, as it does for an arm.
+        """
+        if self.free_talk:
+            self._end_free_talk("")
+            return False
+        if self.mode != CONVERSE or not self.live_voice:
+            return False
+        if self.live is None:
+            self._start_live()
+            if self.live is None:
+                return False  # refused, and `_start_live` said why
+        if not self._mic_started:
+            self.start()
+        self._ptt_opened = False
+        self.free_talk = True
+        self._free_heard_at = time.monotonic()
+        self.diag.write("live", state="free")
+        self._emit("note", "talking freely - the voice hears you whenever it is not "
+                           "talking; hold the Ask keys to cut in, tap them to stop")
+        return True
+
+    def _end_free_talk(self, why: str) -> None:
+        """Talking freely is over: the microphone closes, unless a hold is down - then
+        that hold's release closes it, as a hold's always does."""
+        if not self.free_talk:
+            return
+        self.free_talk = False
+        self.diag.write("live", state="free_end")
+        if self._holding:
+            self._ptt_opened = True
+        elif self._mic_started:
+            self.pause()
+        self._emit("disarm", "free talk")
+        if why:
+            self._emit("note", why)
 
     def _live_event(self, voice, kind: str, text: str) -> None:
         if voice is not self.live:
             return  # an ended conversation's last words
         if kind == "ready":
             who = self._provider() or "your agent"
-            self._emit("note", f"live voice on - hold to talk; {who} does the work, "
-                               f"and a press stops the voice")
+            self._emit("note", f"live voice on - hold to talk, or tap the Ask keys to "
+                               f"talk freely; {who} does the work, and a press stops "
+                               f"the voice")
             self.diag.write("live", state="ready")
         elif kind == "heard":
             self._live_retelling = False
@@ -5888,6 +5998,7 @@ class Session:
             self._start_ask(text, live_task=True)
         elif kind == "closed":
             self.live = None
+            self._end_free_talk("")
             self.diag.write("live", state="closed", ok=not text)
             if text:
                 self._emit("note", f"live voice ended ({text}) - Ask answers on the "
@@ -6100,7 +6211,12 @@ class Session:
                 agent = self._reply_agent or "the agent"
                 said = answer if len(answer) <= LIVE_RESULT_CHARS else (
                     answer[:LIVE_RESULT_CHARS] + " ... (the rest is on their screen)")
-                self.live.result(f"Result from {agent}: {said}")
+                # With the question it answers: told only the answer, the voice
+                # folded "tell me about this project" into "what is on the screen", and
+                # the owner heard only the last part answered (2026-12-05).
+                self.live.result(f'They asked: "{self._ask_live_task}". Result from '
+                                 f'{agent}: {said} Say it so every part of what they '
+                                 f'asked is answered, each in its own words.')
                 self._live_retelling = True
             elif not typed and self.speaker is not None and not self.muted:
                 spoken = answer
