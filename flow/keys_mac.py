@@ -606,6 +606,16 @@ DENIED_LINE = ("chord   unavailable: macOS has not granted Input Monitoring. Ope
 REFUSED_LINE = ("chord   unavailable (macOS would not start the key listener); "
                 "hold the pill to talk")
 UNAVAILABLE_LINE = "chord   unavailable ({why}); hold the pill to talk"
+
+
+def name_host(text: str, host: str) -> str:
+    """`text` with "the terminal you started Flow from" replaced by the app macOS really
+    asks about (`audio.mac_host_app`). Run from the Claude app's terminal panel, the
+    grant belongs to Claude, and "your terminal" sent people to Terminal (2026-12-06)."""
+    if not host:
+        return text
+    return (text.replace("the terminal you started Flow from", host)
+            .replace("your terminal", host).replace("that terminal", host))
 COMPILING_LINE = "keys    compiling the macOS key helper (once, a few seconds)..."
 
 
@@ -657,7 +667,9 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
     if not keys:
         return None, helper
     if status == "denied":
-        say(DENIED_LINE)
+        from .audio import mac_host_app
+
+        say(name_host(DENIED_LINE, mac_host_app()))
         return None, helper
     if status != "ready":
         say(REFUSED_LINE)

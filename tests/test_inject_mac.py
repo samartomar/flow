@@ -128,7 +128,8 @@ class Paste(unittest.TestCase):
         self.assertEqual(ran.copied(), [])
         self.assertIn("had the focus", inject_mac.take_warnings()[0])
 
-    def test_a_refused_keystroke_names_the_permission_and_the_terminal(self):
+    @mock.patch("flow.audio.mac_host_app", return_value="")
+    def test_a_refused_keystroke_names_the_permission_and_the_terminal(self, _host):
         """The only message most people will ever see from this module.
 
         Accessibility is granted to the *responsible* process — the terminal — so a note

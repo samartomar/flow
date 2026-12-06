@@ -248,3 +248,108 @@ class TestTheMacKeysHelperAnswersForTheKeys(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestThePillIsCutToItsShape(unittest.TestCase):
+    """Reported from a Mac (2026-12-06): a dark square box around the capsule. Tk on
+    Aqua paints every pixel, so the window is cut to the pieces `_draw` draws."""
+
+    def shape(self, **attrs):
+        p = pill()
+        p._shell_w, p._shell_h = attrs.pop("size")
+        p._capsule_off = attrs.pop("band", 0)
+        p._panel_open = attrs.pop("panel", False)
+        p._notice = attrs.pop("notice", 0)
+        return p._mac_pieces()
+
+    def test_at_rest_it_is_the_capsule_alone(self):
+        self.assertEqual(self.shape(size=(uc.PILL_W, uc.PILL_H)),
+                         [(0, 0, uc.PILL_W, uc.PILL_H, uc.PILL_H / 2, "all")])
+
+    def test_a_notice_adds_its_strip_under_the_capsule(self):
+        got = self.shape(size=(300, uc.PILL_H + uc.NOTICE_H), notice=5)
+        self.assertEqual(got[0][:4], (0, 0, uc.PILL_W, uc.PILL_H))
+        self.assertEqual(got[1], (0, uc.PILL_H, 300, uc.NOTICE_H, uc.NOTICE_H / 2,
+                                  "bottom"))
+
+    def test_the_panel_is_a_band_on_a_foot(self):
+        got = self.shape(size=(uc.PANEL_W, 200 + uc.PILL_H), band=200, panel=True)
+        self.assertEqual(got, [(0, 0, uc.PANEL_W, 200, 18, "top"),
+                               (0, 200, uc.PANEL_W, uc.PILL_H, uc.PILL_H / 2, "bottom")])
+
+    def test_off_a_mac_nothing_is_cut(self):
+        p = pill()
+        with mock.patch.object(uc.sys, "platform", "win32"), \
+                mock.patch.object(uc, "mac_shape") as cut:
+            p._mac_reshape()
+        cut.assert_not_called()
+
+
+class TestTheMenuOpensAboveThePill(unittest.TestCase):
+    """At the pointer the menu hung into the Dock and scrolled (2026-12-06)."""
+
+    def test_its_bottom_sits_above_the_capsule(self):
+        p = pill()
+        p._menu = mock.Mock()
+        p._menu.winfo_reqheight.return_value = 300
+        p._capsule_y = 850
+        p.work = (0, 45, 1512, 903)
+        self.assertEqual(p._mac_menu_origin(700), (700, 850 - 300 - 12))
+
+    def test_and_never_above_the_work_area(self):
+        p = pill()
+        p._menu = mock.Mock()
+        p._menu.winfo_reqheight.return_value = 2000
+        p._capsule_y = 850
+        p.work = (0, 45, 1512, 903)
+        self.assertEqual(p._mac_menu_origin(10)[1], 45)
+
+
+class TestAMicMacOSWithholdsIsNamed(unittest.TestCase):
+    """The pill said "listening" and heard silence because the host app had no mic."""
+
+    def test_a_refusal_names_the_app_and_the_setting(self):
+        from flow.audio import mac_mic_line
+
+        line = mac_mic_line("denied", "Claude")
+        self.assertIn("Claude", line)
+        self.assertIn("Privacy & Security > Microphone", line)
+        self.assertEqual(mac_mic_line("authorized", "Claude"), "")
+        self.assertIn("Allow", mac_mic_line("undetermined", ""))
+
+    def test_the_host_is_the_outermost_app_bundle(self):
+        from flow.audio import mac_host_app
+
+        tree = {
+            50: (40, "/Users/x/.venv/bin/python"),
+            40: (30, "/bin/zsh"),
+            30: (1, "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/"
+                    "Contents/MacOS/Claude Helper"),
+        }
+        self.assertEqual(mac_host_app(50, ps=lambda p: tree[p]), "Claude")
+        self.assertEqual(mac_host_app(40, ps=lambda p: {40: (1, "/bin/zsh")}[p]), "")
+
+    def test_the_pill_says_blocked_rather_than_check_the_microphone(self):
+        with mock.patch.object(uc.sys, "platform", "darwin"), \
+                mock.patch("flow.audio.mac_mic_permission", return_value="denied"):
+            self.assertEqual(uc._heard_nothing(), uc.MIC_BLOCKED)
+        with mock.patch.object(uc.sys, "platform", "win32"):
+            self.assertEqual(uc._heard_nothing(), uc.HEARD_NOTHING)
+
+    def test_the_question_is_asked_off_the_ui_thread(self):
+        from flow.audio import mac_ask_for_mic
+
+        opened = []
+        mac_ask_for_mic(open_stream=lambda: opened.append(1)).join(2)
+        self.assertEqual(opened, [1])
+
+
+class TestTheBlockedStripGoesToTheSwitch(unittest.TestCase):
+    def test_a_click_on_it_opens_the_microphone_pane(self):
+        p = pill()
+        p._notice = uc.ERROR_FRAMES
+        p._notice_text = uc.MIC_BLOCKED
+        p._shell_h = uc.PILL_H + uc.NOTICE_H
+        with mock.patch.object(uc, "_open_mac_mic_settings") as opened:
+            p._on_press(mock.Mock(y=p.dev(p._shell_h - 1)))
+        opened.assert_called_once_with()

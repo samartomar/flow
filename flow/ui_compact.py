@@ -121,7 +121,7 @@ from .ui import (
     window_pid,
     window_title,
 )
-from .ui import PANEL_BOTTOM_OFFSET, bottom_centre
+from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_shape
 from .ui import RING as SEAM
 from . import kinds
 from . import live
@@ -264,6 +264,36 @@ HEARD_NOTHING_SEC = 0.7
 
 #: What that hold is told. It names the one thing worth checking and where.
 HEARD_NOTHING = "Heard nothing · Check microphone →"
+
+#: The same hold on a Mac whose microphone macOS is withholding: the cause is known, and
+#: "check microphone" would send somebody to a device that is working.
+MIC_BLOCKED = "Mic blocked by macOS · Privacy & Security → Microphone"
+
+
+#: The Microphone pane of macOS's Privacy & Security settings.
+MAC_MIC_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+
+
+def _open_mac_mic_settings() -> None:
+    """A click on `MIC_BLOCKED` goes where the switch is, as the Windows strip goes to
+    Flow's own microphone setting. `open` with a fixed URL: nothing of the user's in it."""
+    import subprocess
+
+    try:
+        subprocess.Popen(["open", MAC_MIC_SETTINGS])
+    except OSError:
+        pass
+
+
+def _heard_nothing() -> str:
+    """`HEARD_NOTHING`, or `MIC_BLOCKED` on a Mac that has not been given the mic."""
+    if sys.platform == "darwin":
+        from .audio import mac_mic_permission
+
+        if mac_mic_permission() in ("denied", "restricted", "undetermined"):
+            return MIC_BLOCKED
+    return HEARD_NOTHING
+
 
 #: And a hold that heard *something* the decoder made no words of, where the session
 #: has not already said why.
@@ -1364,6 +1394,10 @@ class CompactPill(tk.Tk):
                                        PILL_ALPHA, self.k)
         if getattr(self.paint, "antialiased", False):
             _unkey(self)
+        # Once the window is on screen: the NSWindow is found by its frame, and an
+        # unmapped window has none yet.
+        if sys.platform == "darwin":
+            self.after(50, self._mac_reshape)
 
         # Three gestures on one button (README: "Tap (< PILL_HOLD_SEC) cycles
         # the mode; hold talks; right-click is the only menu"). The hold is
@@ -3037,7 +3071,7 @@ class CompactPill(tk.Tk):
                 and held >= HEARD_NOTHING_SEC and self._strip_is_free()):
             self.last_silent_blocks = (audio["blocks"] + audio["deaf"]
                                        if isinstance(audio, dict) else None)
-            self._say(HEARD_NOTHING, ERROR_FRAMES)
+            self._say(_heard_nothing(), ERROR_FRAMES)
         if send and words:
             self._send_since = time.perf_counter()
             if self.session.mode == DICTATE:
@@ -3167,6 +3201,10 @@ class CompactPill(tk.Tk):
         if (e is not None and self._notice and self._notice_text == HEARD_NOTHING
                 and self.design(e.y) >= self._shell_h - NOTICE_H):
             self._open_home("settings")
+            return
+        if (e is not None and self._notice and self._notice_text == MIC_BLOCKED
+                and self.design(e.y) >= self._shell_h - NOTICE_H):
+            _open_mac_mic_settings()
             return
         if (self._panel_open and e is not None
                 and self.design(getattr(e, "y", self.dev(PILL_H)))
@@ -3585,8 +3623,11 @@ class CompactPill(tk.Tk):
         previous = foreground_hwnd() if self.no_activate else 0
         if self.no_activate:
             _user32.SetForegroundWindow(toplevel_hwnd(self))
+        x, y = e.x_root, e.y_root
+        if sys.platform == "darwin":
+            x, y = self._mac_menu_origin(x)
         try:
-            self._menu.tk_popup(e.x_root, e.y_root)
+            self._menu.tk_popup(x, y)
         finally:
             self._menu.grab_release()  # the documented idiom; cheap insurance
             if previous:
@@ -4449,6 +4490,54 @@ class CompactPill(tk.Tk):
         resize = getattr(self.paint, "resize", None)
         if resize is not None:
             resize(w, h)
+        self._mac_reshape()
+
+    def _mac_pieces(self) -> list[tuple]:
+        """What of the window is the pill, in its own points: the capsule (or the foot,
+        with the band above it) and the notice strip under it. The same arithmetic
+        `_draw`, `_draw_panel` and `_draw_notice` lay those down with."""
+        w, h = self._shell_w, self._shell_h
+        band_h = self._capsule_off
+        pieces = []
+        if self._panel_open and band_h:
+            pieces.append((0, 0, PANEL_W, band_h, 18, "top"))
+            pieces.append((0, band_h, PANEL_W, PILL_H, PILL_H / 2, "bottom"))
+        else:
+            pieces.append((0, band_h, PILL_W, PILL_H, PILL_H / 2, "all"))
+        if self._notice:
+            pieces.append((0, h - NOTICE_H, w, NOTICE_H, NOTICE_H / 2, "bottom"))
+        return pieces
+
+    def _mac_menu_origin(self, x: int) -> tuple[int, int]:
+        """Where the menu's top-left goes on a Mac: its bottom just above the capsule.
+
+        At the pointer, the menu hangs *down* from a pill that stands just above the
+        Dock, and AppKit answers a menu that does not fit by scrolling it rather than
+        moving it - reported from a Mac (2026-12-06): five rows showing, the rest
+        behind a scroll arrow over the Dock. Tk's estimate of the native menu's height
+        is close (307 pt asked, 317 drawn for the same rows, measured), and AppKit
+        pulls a menu that starts above the screen back onto it, so being a little
+        short costs a few points of overlap with the pill and never a scroll arrow."""
+        try:
+            self._menu.update_idletasks()
+            h = int(self._menu.winfo_reqheight())
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return x, getattr(self, "_capsule_y", 0)
+        top = self.work[1] if getattr(self, "work", None) else 0
+        return x, max(top, int(self._capsule_y) - h - 12)
+
+    def _mac_reshape(self) -> None:
+        """On a Mac, cut the window to what is drawn on it (`ui.mac_shape`).
+
+        Without this the pill was a dark rectangle with the capsule painted inside it,
+        and a notice made it a wide dark box (reported from a Mac, 2026-12-06): Tk on
+        Aqua cannot leave a pixel transparent, so the corners Windows keys out were
+        painted in `SHELL`. Re-cut on every resize, since the shape is what changed."""
+        # `self.__dict__`, not `getattr`: a pill built without Tk (the suite's
+        # `__new__` fixtures) has no interpreter, and Tk's `__getattr__` recurses.
+        if sys.platform != "darwin" or "tk" not in self.__dict__:
+            return
+        mac_shape(self, self._mac_pieces(), size=(self._shell_w, self._shell_h))
 
     def _say_more(self, was_failed: bool = False) -> bool:
         """Is this hold continuing a Refine rather than starting one (step 5)?

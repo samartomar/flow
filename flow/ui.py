@@ -306,6 +306,108 @@ def mac_front_pid() -> int:
         return 0
 
 
+class _CGRect(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double),
+                ("w", ctypes.c_double), ("h", ctypes.c_double)]
+
+
+#: `maskedCorners` bits (CACornerMask), named for a layer whose y runs upward, which
+#: is what a mask on Tk's content view gets (measured: `geometryFlipped` is NO there).
+_MIN_X_MIN_Y, _MAX_X_MIN_Y, _MIN_X_MAX_Y, _MAX_X_MAX_Y = 1, 2, 4, 8
+#: Which corners each named shape rounds, in a window's own top-down terms.
+_CORNERS = {
+    "all": _MIN_X_MIN_Y | _MAX_X_MIN_Y | _MIN_X_MAX_Y | _MAX_X_MAX_Y,
+    "top": _MIN_X_MAX_Y | _MAX_X_MAX_Y,
+    "bottom": _MIN_X_MIN_Y | _MAX_X_MIN_Y,
+    "none": 0,
+}
+
+
+def _ns_window_of(win, size=None):
+    """The NSWindow behind Tk window `win`, found by its frame: Tk exposes no handle
+    to it, and the size plus left edge in points is unique among Flow's windows.
+    `size` is the size just asked of `geometry`, which `winfo_*` may not report yet."""
+    got = _objc_send(ctypes.c_void_p)
+    count = _objc_send(ctypes.c_ulong)
+    at = _objc_send(ctypes.c_void_p, ctypes.c_ulong)
+    frame_of = _objc_send(_CGRect)
+    if None in (got, count, at, frame_of):
+        return None
+    send, cls, sel = got
+    w, h = size or (win.winfo_width(), win.winfo_height())
+    x = win.winfo_rootx()
+    app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
+    windows = send(app, sel(b"windows")) if app else None
+    if not windows:
+        return None
+    best = None
+    for i in range(count[0](windows, sel(b"count"))):
+        ns = at[0](windows, sel(b"objectAtIndex:"), i)
+        f = frame_of[0](ns, sel(b"frame"))
+        if round(f.w) == w and round(f.h) == h:
+            if round(f.x) == x:
+                return ns
+            best = best or ns
+    return best
+
+
+def mac_shape(win, pieces, size=None) -> bool:
+    """Cut a Tk window on a Mac to the union of rounded rectangles.
+
+    Why: Tk on Aqua cannot draw a transparent pixel. `-transparent` with
+    `systemTransparent` paints black on Tk 9.0.4 (measured 2026-12-06), so the pill was
+    a dark box with the capsule drawn inside it. Core Animation can: the window is made
+    non-opaque with a clear background, and its content view gets a mask whose pieces
+    are rounded rectangles - the capsule, the panel band, the notice strip. Outside
+    them nothing is drawn and clicks fall through to the app behind.
+
+    `pieces` are `(x, y, w, h, radius, corners)` in the window's own points with y
+    running down, `corners` one of `_CORNERS`. No permission is involved. False off a
+    Mac or when anything in the chain is missing, and the window is then left as it was.
+    """
+    if sys.platform != "darwin":
+        return False
+    got = _objc_send(ctypes.c_void_p)
+    set_bool = _objc_send(None, ctypes.c_bool)
+    set_obj = _objc_send(None, ctypes.c_void_p)
+    set_dbl = _objc_send(None, ctypes.c_double)
+    set_ulong = _objc_send(None, ctypes.c_ulong)
+    set_rect = _objc_send(None, _CGRect)
+    if None in (got, set_bool, set_obj, set_dbl, set_ulong, set_rect):
+        return False
+    send, cls, sel = got
+    try:
+        win.update_idletasks()
+        ns = _ns_window_of(win, size)
+        if not ns:
+            return False
+        view = send(ns, sel(b"contentView"))
+        if not view:
+            return False
+        set_bool[0](ns, sel(b"setOpaque:"), False)
+        set_obj[0](ns, sel(b"setBackgroundColor:"),
+                   send(cls(b"NSColor"), sel(b"clearColor")))
+        set_bool[0](view, sel(b"setWantsLayer:"), True)
+        layer = send(view, sel(b"layer"))
+        if not layer:
+            return False
+        width, height = map(float, size or (win.winfo_width(), win.winfo_height()))
+        mask = send(cls(b"CALayer"), sel(b"layer"))
+        set_rect[0](mask, sel(b"setFrame:"), _CGRect(0, 0, width, height))
+        black = send(send(cls(b"NSColor"), sel(b"blackColor")), sel(b"CGColor"))
+        for x, y, w, h, radius, corners in pieces:
+            piece = send(cls(b"CALayer"), sel(b"layer"))
+            set_rect[0](piece, sel(b"setFrame:"), _CGRect(x, height - y - h, w, h))
+            set_obj[0](piece, sel(b"setBackgroundColor:"), black)
+            set_dbl[0](piece, sel(b"setCornerRadius:"), float(radius))
+            set_ulong[0](piece, sel(b"setMaskedCorners:"), _CORNERS[corners])
+            set_obj[0](mask, sel(b"addSublayer:"), piece)
+        set_obj[0](layer, sel(b"setMask:"), mask)
+        return True
+    except (OSError, ValueError, KeyError, tk.TclError):
+        return False
+
+
 def mac_activate(pid: int) -> bool:
     """Bring app `pid` forward on a Mac. Works while Flow is itself in front, which is
     the only moment it is asked: macOS lets the active app hand activation on."""

@@ -790,9 +790,15 @@ def _run_app(args, desktop_launch=None) -> int:
     mac_keys = (sys.platform == "darwin" and not args.lite and not args.no_hotkeys
                 and not args.no_chord)
     if lite:
-        say((MAC_LINE if sys.platform == "darwin" and not args.no_paste
-             else LITE_LINE).format(platform=sys.platform,
-                                    keys=MAC_KEYS if mac_keys else MAC_NO_KEYS))
+        banner = (MAC_LINE if sys.platform == "darwin" and not args.no_paste
+                  else LITE_LINE).format(platform=sys.platform,
+                                         keys=MAC_KEYS if mac_keys else MAC_NO_KEYS)
+        if sys.platform == "darwin":
+            from .audio import mac_host_app
+            from .keys_mac import name_host
+
+            banner = name_host(banner, mac_host_app())
+        say(banner)
         if args.no_paste:
             # Accepted rather than refused: a launcher shared between two machines should
             # not fail on a flag that has simply run out of things to suppress.
@@ -1111,6 +1117,18 @@ def _run_app(args, desktop_launch=None) -> int:
             say(f"microphone: {profile.mic_device} is not connected - using the system default")
         else:
             say(f"microphone: {profile.mic_device}")
+    # A Mac's microphone is a permission charged to the app Flow runs in, and a refusal
+    # arrives as silence, not an error (`audio.mac_mic_permission`). Said at launch,
+    # and an undecided one is asked now rather than in the middle of the first hold.
+    if sys.platform == "darwin":
+        from .audio import mac_ask_for_mic, mac_host_app, mac_mic_line, mac_mic_permission
+
+        mic_status = mac_mic_permission()
+        mic_line = mac_mic_line(mic_status, mac_host_app())
+        if mic_line:
+            say(mic_line)
+        if mic_status == "undetermined":
+            mac_ask_for_mic()
 
     session = Session(
         # The asked-for names, or None: the transcriber resolves a None to the tier

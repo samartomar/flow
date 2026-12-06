@@ -617,3 +617,109 @@ class SpeechGate:
         self.speaking = False
         self._quiet_blocks = 0
         self._preroll.clear()
+
+
+# -- macOS microphone permission ---------------------------------------------------------
+#
+# On a Mac the microphone is a TCC permission, charged to the *app* Flow was started
+# from (Terminal, iTerm, VS Code, Claude), not to Python. Reported from a Mac,
+# 2026-12-06: the pill showed "listening" and every hold ended as `silence` at a peak
+# of -50 dB, because that app had never been allowed the microphone. The first open
+# then blocked for ~30 s behind a dialog and failed with PortAudio -9986. Nothing on
+# screen said any of it. These read the answer without asking the question.
+
+#: `AVAuthorizationStatus`, in AVFoundation's order.
+_AV_STATUS = {0: "undetermined", 1: "restricted", 2: "denied", 3: "authorized"}
+
+
+def mac_mic_permission() -> str:
+    """`AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio` for this
+    process's responsible app: authorized, denied, restricted or undetermined. "" off
+    a Mac or when it cannot be read. Never prompts - only `requestAccess` and opening
+    the device do that."""
+    import sys
+
+    if sys.platform != "darwin":
+        return ""
+    import ctypes
+
+    try:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        avf = ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.c_void_p)(("objc_msgSend", objc))
+        media = ctypes.c_void_p.in_dll(avf, "AVMediaTypeAudio").value
+        status = send(objc.objc_getClass(b"AVCaptureDevice"),
+                      objc.sel_registerName(b"authorizationStatusForMediaType:"), media)
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return _AV_STATUS.get(int(status), "")
+
+
+def mac_host_app(pid: int | None = None, ps=None) -> str:
+    """The app macOS charges Flow's permissions to: the nearest ancestor process that
+    runs from inside an `.app` bundle, by its bundle name ("Terminal", "Claude"). ""
+    when there is none (launchd, ssh) or it cannot be read."""
+    import os
+    import re
+    import subprocess
+
+    def _ps(p: int) -> tuple[int, str]:
+        out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(p)],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+        ppid, _, comm = out.partition(" ")
+        return int(ppid or 0), comm.strip()
+
+    ps = ps or _ps
+    p = os.getpid() if pid is None else pid
+    try:
+        for _ in range(32):
+            if p <= 1:
+                return ""
+            p, comm = ps(p)
+            m = re.search(r"/([^/]+)\.app/Contents/MacOS/", comm)
+            if m:
+                # The outermost bundle: a helper app nested inside Claude.app is Claude's.
+                return re.search(r"([^/]+)\.app/", comm).group(1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    return ""
+
+
+def mac_mic_line(status: str, host: str) -> str:
+    """The startup line for a microphone macOS will not give Flow, or "" when it will."""
+    who = host or "the app you started Flow from"
+    where = "System Settings > Privacy & Security > Microphone"
+    if status in ("denied", "restricted"):
+        return (f"microphone: macOS has not allowed {who} to use the microphone, so Flow "
+                f"hears silence - turn {who} on in {where}, then restart Flow")
+    if status == "undetermined":
+        return (f"microphone: macOS is asking whether {who} may use the microphone - "
+                f"click Allow, or Flow hears silence")
+    return ""
+
+
+def mac_ask_for_mic(open_stream=None) -> threading.Thread:
+    """Raise macOS's microphone dialog now, from a background thread, rather than at
+    the first hold - where opening the device blocked the hold for ~30 s and then
+    failed. Opening the default input is what asks; the stream is closed at once and
+    nothing it delivers is read."""
+    def _open() -> None:
+        try:
+            if open_stream is not None:
+                open_stream()
+                return
+            import sounddevice as sd
+
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, blocksize=BLOCK):
+                time.sleep(0.05)
+        except Exception:
+            pass  # denied or no device: the hold will say so, as it always has
+
+    t = threading.Thread(target=_open, name="flow-mic-permission", daemon=True)
+    t.start()
+    return t

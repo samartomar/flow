@@ -378,7 +378,8 @@ class TheStartup(unittest.TestCase):
         for line in said:
             line.encode("ascii")
 
-    def test_denied_names_input_monitoring_and_keeps_the_helper_for_paste(self):
+    @mock.patch("flow.audio.mac_host_app", return_value="")
+    def test_denied_names_input_monitoring_and_keeps_the_helper_for_paste(self, _host):
         hotkeys, helper, _h, _f, said = self.run_start("denied")
         self.assertIsNone(hotkeys)
         self.assertIsNotNone(helper)
@@ -595,3 +596,15 @@ class TheHelperSource(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheHostIsNamed(unittest.TestCase):
+    """Run from Claude's terminal panel, "your terminal" sent people to Terminal."""
+
+    def test_the_app_macos_asks_about_is_named(self):
+        line = keys_mac.name_host(keys_mac.DENIED_LINE, "Claude")
+        self.assertIn("switch on Claude", line)
+        self.assertNotIn("terminal", line)
+
+    def test_with_no_app_found_the_words_stay_general(self):
+        self.assertEqual(keys_mac.name_host(keys_mac.DENIED_LINE, ""), keys_mac.DENIED_LINE)

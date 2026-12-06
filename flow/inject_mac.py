@@ -141,10 +141,12 @@ def automation_denied(reason: str) -> bool:
 
 def automation_note() -> str:
     """-1743's sentence: the other switch, under the other heading."""
-    return ("not pasted: macOS has not allowed the terminal you started Flow from to "
+    from .audio import mac_host_app
+
+    return keys_mac.name_host("not pasted: macOS has not allowed the terminal you started Flow from to "
             "control System Events. Open System Settings > Privacy & Security > "
             "Automation, switch on System Events under that terminal, then try again. "
-            "The text is on the clipboard, so Cmd-V works in the meantime.")
+            "The text is on the clipboard, so Cmd-V works in the meantime.", mac_host_app())
 
 
 def permission_note() -> str:
@@ -154,10 +156,13 @@ def permission_note() -> str:
     actually attached to — macOS assigns it to the responsible process — and looking for
     "Flow" in that list is a dead end.
     """
-    return ("not pasted: macOS has not granted permission to send keystrokes. Open "
-            "System Settings > Privacy & Security > Accessibility and switch on the "
-            "terminal you started Flow from, then try again. The text is on the "
-            "clipboard, so Cmd-V works in the meantime.")
+    from .audio import mac_host_app
+
+    return keys_mac.name_host(
+        "not pasted: macOS has not granted permission to send keystrokes. Open "
+        "System Settings > Privacy & Security > Accessibility and switch on the "
+        "terminal you started Flow from, then try again. The text is on the "
+        "clipboard, so Cmd-V works in the meantime.", mac_host_app())
 
 
 def frontmost() -> tuple[str, str]:

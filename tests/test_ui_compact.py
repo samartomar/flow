@@ -3959,6 +3959,13 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
     """"Does not respond back, no error." A muted microphone, one turned down, or a
     question the decoder made nothing of all ended in a pill that said nothing."""
 
+    def setUp(self):
+        # The mic these tests mean is a working one, whatever this machine's macOS
+        # has granted; a withheld one is `test_mac_body.TestAMicMacOSWithholdsIsNamed`.
+        patch = mock.patch("flow.audio.mac_mic_permission", return_value="authorized")
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def released(self, secs, *, send=True, mode=DICTATE, pending=False,
                  panel_flows=False):
         p = direct(mode=mode)
