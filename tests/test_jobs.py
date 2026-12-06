@@ -67,6 +67,17 @@ class Harness(unittest.TestCase):
                     pass  # the fake is still writing this line: read it next time
         return [r for r in rows if method is None or r["method"] == method]
 
+    def logged(self, method, timeout=15):
+        """`method`'s rows once the fake has written one. A job that is turned down
+        stops as soon as Flow replies, before the fake has read the reply and logged it
+        (failed that way on CI, 2026-12-06)."""
+        end = time.monotonic() + timeout
+        while not (rows := self.requests(method)):
+            if time.monotonic() >= end:
+                self.fail(f"the agent never logged {method}")
+            time.sleep(0.02)
+        return rows
+
     def modes_set(self):
         return [r["params"]["value"] for r in self.requests("session/set_config_option")]
 
@@ -146,7 +157,7 @@ class TestAPlanThatAsksToLeavePlanMode(Harness):
         self.until(job, jobs.NEEDS_YOU)
         self.jobs.answer(job.num, "reject")
         self.until(job, jobs.STOPPED)
-        self.assertEqual(self.requests("plan_answer")[0]["result"]["outcome"]["optionId"],
+        self.assertEqual(self.logged("plan_answer")[0]["result"]["outcome"]["optionId"],
                          "reject")
         self.assertEqual(self.modes_set(), ["plan"])
 
