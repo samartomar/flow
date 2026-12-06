@@ -6,6 +6,345 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-04 — Companions: Refine and Ask rebuilt around the agents you already run
+
+The owner explored the redesign over a day and decided it piece by piece. **Modes stay**
+(Type, Refine, Ask). **Type is the courier** and never changes your words; **Refine and Ask
+are companions**. Words land at once or wait as a draft you talk to, remembered per
+window, one tap apart. Ask talks to your **real agent session** when one is open for the
+project, and starts a side chat otherwise. **Every agent CLI is reached over the Agent
+Client Protocol (ACP)**. Voice is **local by default**; a **live voice** is an opt-in, with
+codex's realtime voice as the voice only and the chosen agent doing the work. The
+behaviour was clicked through as a throwaway prototype and accepted (local branch
+`prototype/companions`).
+
+Why ACP and not one entry per CLI: `refine.py`'s `CANDIDATES` was a hand-kept adapter
+table, and a model name meant for claude reaching codex is what that table produces. ACP
+is the same pattern kept by the vendors. Measured on 2026-12-04 on this machine's six
+agents (claude via `@agentclientprotocol/claude-agent-acp` 0.114.0, codex via
+`@agentclientprotocol/codex-acp` 2.13.0, kiro-cli 3.1.0, Copilot 1.0.105, opencode 2.4.2,
+Kimi Code 2.7.3): all six answered, took pictures, listed and reopened sessions, and
+stopped within 0.03 s of a cancel. Each describes its settings as `configOptions` by
+category - `model`, `thought_level`, `mode` - so Flow sets them by category, never by a
+vendor's name.
+
+The first slice, `flow/acp.py`, is a standard-library ACP client (R16: the official SDK
+needs pydantic; JSON-RPC over stdio needs nothing). Rules it keeps:
+1. **Read-only.** Each session is put in the agent's read-only or plan mode before it is
+   asked anything, and a permission request is declined. claude's session started in
+   `auto`, which acts without asking; an agent that refuses read-only is not asked.
+2. **A clean profile.** claude is started without the user's settings and hooks: 0.7 s to
+   open a session instead of 4.0 s, and no hook notice in the answer.
+3. **A fallback that costs one attempt.** No adapter, an adapter that will not start, or
+   one that dies hands the call to the one-shot CLI; a timeout or a cancel does not.
+4. **Effort as asked.** Kimi started at `max` thinking; codex lists effort inside model ids.
+
+**Off by default for now.** Whole answers were no faster than one process per call:
+claude 2.9-5.1 s against 3.3 s, codex 6.2-7.7 s against 4.9 s (codex spends 5.3 s before
+its first word in agent mode, and dropping its MCP servers saved only 0.5 s). What ACP
+does buy - claude's first words in 1.5-2.6 s, an instant stop, sessions - only shows once
+Ask displays an answer as it arrives, which is the next slice; `Profile.acp` turns it on.
+Reopen bar for the default: a release where Ask streams, and a measurement that ACP's
+whole-answer time is within a second of the one-shot for the CLI asked first.
+
+**Ask now streams (same day), and the default stays off.** Over ACP the session turns
+each piece of the answer into a `reply_partial` event tied to the question that asked
+for it, and the compact pill's answer card opens on the first words and grows; the
+finished, cleaned answer still arrives as `reply`. A question that is dropped - a new
+conversation, or quitting - raises its own stop, and the agent stops within a frame.
+Measured through Flow's own `ask` on three ordinary questions each:
+
+| | One process per call, whole answer | ACP, first words | ACP, turn ended |
+|---|---|---|---|
+| claude | 4.2-5.1 s | 3.2-3.9 s | 5.9-9.1 s |
+| codex | 5.2-6.4 s | 6.2-6.7 s | 8.3-12.8 s |
+
+For claude the whole text was on screen at the same moment as the one-shot's (4.66 s
+against 4.7 s on the same question, 379 characters against 369); the later "turn ended"
+is the adapter closing the turn 1.5 s after its last word, so on the card claude starts
+1.2 s sooner and finishes no later. codex is slower on both counts, and codex is the CLI
+asked first unless it has been failing. The bar above is not met for it, so `Profile.acp`
+stays off; what ACP is kept for regardless is what the next slices need - reaching a
+session that is already open, and handing work off.
+
+**Ask reaches the session already open for the project (same day), with ACP on.**
+`flow/sessions.py` asks `claude agents --json --all` (0.3 s) which sessions are open -
+terminals as `idle`/`busy`, background agents as `working`/`blocked` - and picks the one
+started in the workspace folder: an idle one over a busy one, a terminal over a
+background job, the latest after that. The question is asked of a copy of it over ACP
+(`session/load`, with its history), and the note says so as it leaves: "asking your
+claude session "flow-8c" from the terminal - a copy of it, so the terminal will not show
+this". **A busy session is waited for**, said aloud, and a side chat answers if it is
+still working when Ask's wait runs out: a copy asked mid-turn could split the
+conversation, and the prototype's "wait, side chat or copy anyway" buttons are their own
+slice. A session that cannot be reached hands over to a side chat out loud, never
+silently - a one-shot that knows none of the session's history is not the same answer.
+Measured live: a claude session opened in a terminal and told a codeword was found idle,
+and Flow's Ask answered "TANGERINE" from it, first words at 6.4 s and whole at 8.9 s
+(reopening a real session's history costs a few seconds over a fresh one). Only claude
+reports whether its sessions are open; codex (reached live with `codex queue`) and
+opencode follow when Flow can tell an open session from a saved one.
+
+**A held draft, per app (same day).** `Profile.landing` names apps that hold a draft; an
+app not named pastes at once, as before, so nothing changes until somebody chooses. In
+one that holds: a release pastes nothing and shows the draft on the card; later holds
+add to it or change it through the draft router that was already there (append, local,
+semantic); Refine without the panel flow rewrites the whole draft back into the draft;
+and Send - the card, the `send` key, "boom" - pastes it as it stands into the window it
+was meant for, or keeps it for Paste last if you have moved. Enter stays with "enter
+boom", the rule that no button presses it. The switch is a menu row, "Hold a draft for
+*app*", and on the compact pill without the panel flow the tap, which said what the
+keys were (2026-11-22) and now switches the app: the first-run notice and the menu still
+say what the keys are. **Driven in the real app**, which found what the tests did not:
+the owner's profile has the panel flow on, and the first cut held drafts only without
+it. With that fixed: two holds into an app that holds drafts pasted nothing and grew the
+draft, "scratch that" took the second back, and the send key pasted the draft once.
+
+**Hand-off jobs: "go do it", plan then ask (same day).** The owner chose what a handed-off
+agent may do: work read-only, stop with a plan, and change files only after it is
+approved. Measured first, on four agents handed "add a line to README.md" in their
+read-only mode: claude and Kimi show the plan as a permission request to leave plan mode
+(refusing it ends claude's turn with no text; Kimi re-plans in a loop and also asks its
+own questions as permission requests), while codex and opencode answer with the plan and
+stop. So Flow holds a permission request open until the person answers it, and treats a
+plan that ends a turn the same way. Going ahead moves the agent to the mode that edits
+but still asks (`acp._EDITS`: claude `acceptEdits`, codex `workspace-write`, opencode
+`build`, Kimi `default`); every agent made the edit and nothing else, and no file
+changed before approval on any of them. Options that would stop the agent asking
+(bypass, auto, yolo, full access) are never offered. A job has its own agent process,
+apart from the warm one Ask shares, and always runs over ACP, whatever `Profile.acp`
+says: a one-shot call cannot wait for an answer and carry on. "go do it", "go ahead and
+do it", "go fix it" and "hand it off" are whole-utterance only; 0 of the 580 EdAcc
+utterances fire it, but none contain the phrases, so the adversarial set carries the
+sentences that would. The pill: an amber ring while a job needs you, the card with Go
+ahead and Not this (it does not come up while you are talking; a tap brings it), and a
+blue dot while one works. Not yet: answering by voice, a list of past jobs, and showing
+a result that arrives after a job's turn has ended.
+
+**A busy session: wait, side chat, or copy anyway (same day).** A question for a busy
+session still waits on its own (the safe default: a copy asked mid-turn misses what the
+terminal is doing), and now the card says which session and offers Side chat where Send
+sits and Copy anyway beside Copy; a choice wakes the waiting question at once rather than
+at the next 2 s look. Driven in the real app against a busy claude session: the card was
+up 0.4 s after the question, and Side chat answered 4.9 s after the press. Found doing
+it: Ask looks only for sessions of the agent it asks, so with codex as Ask's agent an
+open claude session is never seen; and a second, idle session in the same folder is
+preferred to the busy one, by design.
+
+**codex and opencode sessions, asked as copies (same day).** Both now run their terminal
+sessions on a shared local service, and that is where Flow finds them. codex: the
+daemon's `thread/loaded/list` and `thread/list` give the open threads, folder and
+idle/active (0.02 s; WebSocket over `codex app-server proxy`, stdlib only). opencode:
+`opencode api` to its service; it says which sessions are running right now and nothing
+about which is open in a terminal, so the one used in the folder within the hour stands
+for it. Every one is asked as a copy that leaves the person's session as it was
+(`sessions.ask_copy`): codex an ephemeral, read-only `thread/fork` through the daemon
+(asking the thread itself would show in the terminal, but its read-only override
+"applies to this turn and subsequent turns"); opencode a service fork (0.6 s), asked over
+ACP and then deleted. **Corrected on the way:** opencode's ACP `session/load` is not a
+copy, as noted above - it asked the real session and left it in plan mode; claude's still
+is. Found in the real app: opencode's service lists Flow's own sessions (the spare an ACP
+connection opens, side chats) beside the person's, so Flow leaves out sessions that
+never answered and the ids it opened itself, kept between runs in `own-sessions.txt`
+beside the profile (ids only). Driven in the real app with Ask set to each: codex answered
+13.8 s after the press and opencode 5.7 s, and both probe sessions' histories were
+unchanged afterwards. Still: Ask looks only at the agent it asks; opencode's spares stay
+in its list as empty sessions; a side chat from before this file existed can still pass
+for the person's within the hour.
+
+**The live voice, opt-in (same day).** A switch in the pill's menu, off by default, and
+an extra (`[live]`, aiortc) by R16's reading, offered only where it can run. With it on,
+Ask is a conversation with codex's realtime voice (`flow/live.py`): Flow's own app-server,
+an ephemeral read-only thread in `~/.flow` with approvals refused, `thread/realtime/start`
+v3 over WebRTC (the only transport a ChatGPT sign-in gets), `clientManagedHandoffs`, no
+startup context, and a prompt that hands every question about the project to Flow and
+never states a result it was not given. A hand-off (`delegation.created`) is asked of the
+agent Ask would have asked, the open session's copy or a side chat, and its answer goes
+back as a developer message for the voice to say; the card keeps the agent's own words.
+codex's own turn on the hand-off is interrupted. Flow keeps the speaker and the
+microphone: **half-duplex** (the voice hears you while you hold the keys, or while it is
+not talking), and **a press silences it** at once. It stays silent until you start a new
+turn and any answer it was cutting off has ended; measured, an answer's sound comes
+before its turn is announced, so unmuting on the answer's turn lost "Four." whole. Flow
+still hears its own commands ("go do it", "note that", "wrap up") and keeps the voice
+quiet about them; everything else said is the voice's. **Connecting takes 6.4-6.9 s**, of
+which `thread/realtime/start` is ~5.3 s whether or not the thread was started early or
+codex's MCP servers were off, so what is said into the connect is kept (up to 20 s) and
+sent when it is ready, and the voice stays connected for two minutes after leaving Ask.
+Driven in the real app, the voice's sound measured and not played: the first question
+said into the connect was answered aloud 3.2-3.8 s after release; "count the files" was
+handed over 0.1-0.9 s after release, the voice said "on it" and nothing else, then said
+the agent's answer 3.3-6.9 s after it arrived (claude 18 s to answer, opencode 3.3 s); a
+press silenced it in 0.01-0.02 s; Type and back kept the same conversation. Still: the
+voice is codex's only (no other agent CLI has one), what you say goes to OpenAI as audio,
+and a long answer is retold, not read.
+
+**Talking freely, added the same day.** The owner asked why Ask was press-and-ask when the
+live voice was meant to listen and be interrupted like a conversation. It was still
+hold-to-talk because it had inherited two older rules: the microphone is never open
+between holds (an open microphone in a loud room was found on 2026-11-23), and no spoken
+word interrupts a playing reply (no echo cancellation). The owner chose an open
+conversation. **A tap of the Ask keys** (`ask-toggle`) now opens the microphone in Ask
+for the live voice and leaves it open. The voice hears you whenever it is not talking,
+and the strip says how to stop. The tap had done nothing since 2026-11-24, when a brushed
+key that opened the microphone with nothing said was the reason to remove it. So it does
+something only with the live voice on, and is refused silently otherwise. It ends on a
+second tap, on leaving Ask, when the voice is turned off or hangs up, and after two
+minutes with nothing said either way, as hands-free does. It is still half-duplex:
+holding the keys is how you cut in. Talking over the voice waits for echo cancellation,
+the next slice.
+
+A rule tried and taken out the same day. The voice answered the pause in "what is two
+plus two? answer in one short sentence", then, half-duplex, stopped hearing the rest, so
+the next question lost its middle. "If you are mid-sentence when it starts, your words
+win" hushed it whenever Flow's gate was open as it began, and the owner then heard
+nothing at all. The gate stays open for its hangover after you stop, and in a room it
+hears it is open nearly all the time. Driven with a room louder than the gate, the voice
+was cut off after 4 frames of sound and said nothing. Flow's gate cannot tell you from the
+room, so the pause case waits for echo cancellation, which lets the voice hear you while
+it talks. Driven with claude behind: a tap, then "count the files" said with no keys down, reached
+claude 1.0 s after the words ended; it counted five and the voice said so. A second tap
+closed the microphone, and with the live voice off a tap opened nothing. The line under
+the pill was missing with the rising panel on (the owner's setting) and now shows there
+too.
+
+**A hold is one turn, found the next day.** The owner held the keys for "tell me about
+this project, keep it brief … and also, what do you see on the screen", and heard only
+the screen answered. Two causes, both reproduced with the real voice. The voice ends a
+turn on a pause it hears, and holding the keys did not change what it heard: replayed
+with a 1.2 s breath between the parts, it handed the first part to the agent on its own,
+3 times out of 3. While the keys are down, a pause the gate hears as quiet now reaches
+the voice cut to 0.3 s (`HOLD_PAUSE_SEC`); the words are all sent, and the voice still
+hears a pause, just not one long enough to end the turn. Replayed again, the whole
+question went over as one task 3 times out of 3. A room loud enough to keep the gate
+open is not cut, and there the voice still decides. Second, in the owner's try the agent
+answered both parts, and the voice folded "Flow is a voice companion" into "on your
+screen is …". It was told only "Result from codex: …". It now hears what was asked with
+the answer, and is asked to answer every part. Replayed with the owner's real answer,
+two of three tellings said both parts and one still blended them. That is the voice's
+own wording, and the full answer is on the card.
+
+**The picture no longer decides what "this project" means.** Talking freely, the owner
+asked about "this project" and the screen, and codex described the window, Flow,
+while Ask worked in another repository: "you directly jump into the screen". The
+picture's line told the agent the question "is about what it shows". With the screen
+setting on "always" every question carries a picture, so every question was taken to
+be about the window. It now says to look at the picture for what the question says
+about the screen. The project, files and code are the working folder's, and if the
+window shows a different project, the agent says which one it answered about. Asked of
+codex with a stand-in window showing another project, the old line described that
+project 3 times out of 3. The new one described the working folder, then the screen,
+and said they differ, 3 times out of 3.
+
+The same check on the other agents, 3 tries per wording. claude, asked the way Ask asks
+it, and Kimi over ACP kept the folder and the window apart under both lines, so the old
+line had only misled codex. kiro-cli over ACP behaves differently: with the picture
+attached to Ask's prompt it described the project in none of 18 tries, under the old
+line, the new one, no screen line at all, and a line telling it to look with its tools.
+In the 14 where its tool calls were logged it opened no file, and it mostly said the
+folder was empty; the old line once got the window's project instead. It does look
+without the picture, and with the picture on a plain "what files are here". So Ask
+never sending kiro-cli a picture (`Cli.neutral_cwd`, `can_see`) is the right state to
+keep: a picture would cost its answer the project.
+
+What changed is the refusal. With kiro-cli picked and the screen on "always", every Ask
+used to be refused because kiro-cli could not take the picture. The owner chose to send
+the question without it: the picture is dropped before the note and the history name
+it, and the note says `kiro-cli takes no picture - asking without it`.
+
+### 2026-12-04 — Screen context: Ask can carry a picture of your window, and you see which
+
+The idea came from bol (github.com/mehulmpt/bol, MIT), a macOS voice assistant whose agent
+has a `look_at_screen` tool it calls whenever it decides a request is about the screen.
+Flow takes the outcome and not the trigger. **The user arms it, per question, and sees
+it**: an eye in the Ask panel's strip names the window they were in ("show Code"); a click
+pictures it at that moment, a soft violet glow sits round that window while the picture waits,
+and the next Ask — spoken or typed — carries it. "saw Code" on the answer says what it
+looked at. The agent never decides to look. That is the 2026-08-02 workspace decision's
+rule applied again: inferring what somebody meant from the window in front was rejected
+there because a wrong guess is worse than a visible act, and a screenshot is a bigger thing
+to guess wrong about than a folder. A setting (`profile.screen`) offers "every question"
+for people who want it always, with the same glow in front of it, and "never".
+
+**First built as a key, `alt+shift+S`, and replaced before it shipped (2026-12-04).** The
+owner tried it and could not use it at all: a key pressed *before* asking needs the
+question planned before it is asked, nothing on screen says the key exists, and nothing
+showed what had been pictured. Copilot Vision (an outline round what it can see) and
+ChatGPT's Appshots (the front window, no picker) pointed the same way: the window you are
+in is already the right one, and what is missing is seeing it. Asked whether the picture
+should go by default, the owner chose the click.
+
+How each CLI takes the picture was measured before anything was built, on 2026-12-02,
+with a generated red|blue PNG and the question "which two colours, left then right":
+- **codex** (0.163.0): `-i <file>` alongside the prompt on stdin (`-`) under `-s
+  read-only` — "Red, then blue." in 5.7 s; without the flag, "Please attach the image."
+- **claude** (2.1.332): the path named in the prompt plus `--add-dir <its folder>` —
+  correct in 4.1–6.4 s; without `--add-dir`, "I couldn't read it: permission denied".
+  `--safe-mode` does not stop Read; the folder grant is what it needs.
+- claude also took the picture inline through `--input-format stream-json` (3.4–3.8 s).
+  **Not chosen**: it would change how claude's answer is read, from plain stdout to JSON,
+  for about half a second. `--add-dir` keeps both CLIs on the same file-based shape.
+Run again through `refine.ask` itself once built: codex 5.2 s, claude 4.8 s, both correct.
+
+Rules that follow from what the picture is:
+1. **Its own folder, holding only it.** claude is granted the folder, and a grant covers
+   everything in it — so never the temp directory itself (`flow/screen.py`).
+2. **One vendor.** A question with a picture goes to the first CLI that can take one and
+   does not fall back (AGENT-08 already counts a fallback as a second vendor seeing the
+   prompt). A CLI with no measured route is skipped, and with none left the question is
+   not sent, rather than answered fluently about a picture the CLI never got.
+3. **Named at egress, kept nowhere.** The asking note says `screen: <app>`. The file is
+   deleted when the answer is back, whatever happened, and on quit. History records the
+   app (`screen`), the trace records `screen: true`, and neither ever holds the picture or
+   the window's title — the title rule `Session.target_title` already kept.
+4. **A click, not a phrase.** A new trigger word would need the EdAcc sweep every shipped
+   one passed, and the picture should be of the moment you chose, not of the moment a
+   decode finished. A question released while its picture is still being taken waits for
+   it, for at most `SCREEN_WAIT_SEC` (3 s), and then goes without it.
+
+**Say it, added the same day on the companions branch.** The owner's verdict on the eye,
+once it reached Ask: *"I don't know how to use screen."* The click was still a control to
+find, and asking about the screen is something people simply say. So in Ask, words that
+*ask to be shown* - the screen or this window named, "what do you see", "look at this",
+"screenshot" (`screen.ASKS_TO_SEE`) - picture the window you were in, as the words end.
+That is not the guess rule 4 refused: it is the user's request, said back the same way a
+click is (`screen: Code` at egress, "saw Code" on the answer), and words that merely
+mention seeing are left alone, because a picture sent unasked is the one outcome this must
+not produce. With the live voice on, Flow's own transcript of the hold arms the picture
+and the task the voice hands over carries it; the task's own words count too, in case it
+arrives first, and the voice is told never to say it cannot see the screen. Typed
+questions in Flow Home are not pictured: the window in front of them is Flow Home.
+
+How the picture travels now that Ask speaks ACP: as an image block in `session/prompt`
+when the agent said `promptCapabilities.image` at `initialize` (refused, not asked blind,
+when it did not), as codex's own `localImage` input for a copy of an open codex session,
+and on the one-shot argv as before. Measured with a red|blue picture and "which two
+colours, left then right": claude 6.0 s one-shot and 5.5 s over ACP, opencode 4.4 s over
+ACP, codex 9.3 s one-shot - all correct. Driven in the real app against a window showing
+"ERROR 42: DISK FULL": the spoken question left 0.1 s after release and claude named the
+error; with the live voice on, the task left 0.4 s after release and was answered the
+same way; the eye's outline sat exactly on the window's frame; a plain question pictured
+nothing.
+
+**The outline became a glow the same day.** The owner, trying it, asked whether clicking
+the eye should show a shadow round the window; the 4 px line inside its edge was easy to
+miss on a dark or busy window border. It is now six rings, 3 px each at 100 % scale,
+fading outward from the window's edge, and fading inward instead on any side that meets
+the screen's edge, so a maximised or snapped window still glows.
+
+Two capture faults found on the way. A window from a DPI-unaware app on a 200 % display
+filled a quarter of the picture ("the rest of the capture is black"): the capture now
+takes on the window's own DPI awareness, not per-monitor always. And picturing a window
+that belongs to Flow's own UI thread froze the pill for 11-50 s: harness-only, since a
+real target is always another program's window, but worth knowing before anyone points
+the eye at a Flow window.
+
+Not taken from bol, deliberately: its agent clicking and typing on the user's machine with
+permission checks off, and its background tasks. Both may come later, each as its own
+decision. Still to build: pointing at a different window while holding Ask, and dragging
+to send part of one. Reopen bar for the default: evidence that people forget the eye often
+enough that "every question" should be where Flow starts.
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

@@ -49,6 +49,8 @@ from typing import NamedTuple
 from . import tray
 from . import paint
 from . import glyphs
+from . import outline as outline_mod
+from . import screen as screen_mod
 from .profile import DESIGNS
 from .session import CONVERSE, DICTATE, REFINE, Session, State
 
@@ -119,6 +121,7 @@ from .ui import (
 from .ui import PANEL_BOTTOM_OFFSET, bottom_centre
 from .ui import RING as SEAM
 from . import kinds
+from . import live
 
 # The same five files `ui._load_fonts` registers, handed to GDI+ as well.
 # `AddFontResourceExW(FR_PRIVATE)` is a GDI registration, and GDI+ keeps its
@@ -429,6 +432,20 @@ LINE_NOMINAL = 18
 #: strip is the band's top row and the band grows downward from it.
 CLOSE_RECT = (PANEL_W - 30, 8, PANEL_W - 6, 30)
 
+#: The eye, in Ask's strip, just left of the close (decisions.md 2026-12-04): click it
+#: and the window you were in goes with the question, outlined until it does. Its
+#: label's app name is cut to this many characters so the chip never reaches the path.
+EYE_NAME_MAX = 10
+EYE_H = 22
+EYE_GAP = 6
+#: The nominal advance of `FONT_TAG`'s mono face, which sizes the chip. Measured on the
+#: painter would be exact, but the click has to find the same rect the draw used, and
+#: one number both can reach is what keeps them from disagreeing.
+EYE_ADVANCE = 6
+#: How often, in frames, the outline asks where its window is now - so a window that
+#: is moved or resized while its picture waits takes the outline with it.
+OUTLINE_EVERY = 6
+
 
 def _chip_rects(footer_y: int) -> tuple:
     """`(copy, send)` for a footer whose chips start at `footer_y`.
@@ -533,6 +550,11 @@ RESULT_LINES_MAX = 12
 #: release's draft, `result` ← the reply, a Send chip when `send` is true) is
 #: mode-generic; the entries are the whole of what differs. Type is never here
 #: (README: "Type never opens a panel").
+#: The panel a held draft is shown on (decisions.md 2026-12-04, "Companions"): the words
+#: waiting for their window, with Send. Not a mode - Type and Refine both hold drafts for
+#: an app that asks for one - so it has a key of its own in `PANEL_SPEC`.
+DRAFTING = "drafting"
+
 PANEL_SPEC = {
     REFINE: {
         # Refine.dc.html: the raw dictation in PLACEHOLDER grey under a "heard"
@@ -569,6 +591,37 @@ PANEL_SPEC = {
         # thing most often done with an answer.
         "insert": True,
     },
+}
+
+PANEL_SPEC[DRAFTING] = {
+    # The draft is the heard block, in body text; nothing comes back under it except
+    # while the agent is rewriting it, when the tag row says so (`_waiting_line`).
+    "heard_tag": "your draft - hold to add or change it, then send",
+    "heard_fill": TEXT,
+    "result_tag": None,
+    "result_accent": None,
+    "hint": "or say boom",
+    "send": True,
+}
+
+#: A hand-off job's card ("go do it", decisions.md 2026-12-04, "Companions";
+#: `flow/jobs.py`): which job and where it stands in the heard block, the plan or the
+#: request in the result block on an amber bar - amber is "needs you" on this pill -
+#: and, while it waits for you, Go ahead where Send sits and Not this beside Copy.
+JOB = "job"
+GO_LABEL, NOT_LABEL = "Go ahead", "Not this"
+#: An Ask waiting for your busy agent session (decisions.md 2026-12-04): it waits on its
+#: own, and the card offers the other two answers in the same two places.
+SIDE_LABEL, COPY_LABEL = "Side chat", "Copy anyway"
+
+PANEL_SPEC[JOB] = {
+    "heard_tag": None,
+    "heard_fill": TEXT,
+    "result_tag": None,
+    "result_accent": RECOVER,
+    "hint": "",
+    "send": True,
+    "decline": True,
 }
 
 #: The modes' names on this surface (README, Workspace.dc.html). The shipped
@@ -1024,6 +1077,15 @@ class CompactPill(tk.Tk):
     #: end, and an Ask hold that was refused (no agent CLI) must not end a
     #: hands-free utterance the toggle started.
     _ask_hold = False
+    #: The window a held draft is for, or None when no draft is held (`_show_draft`).
+    _drafting = None
+    #: The hand-off job the card is showing, or None (`_show_job`).
+    _job = None
+    #: The card's sentence while a question waits for a busy session (`_busy_news`).
+    _busy_text = ""
+    #: The outline round a pictured window (`flow/outline.py`), made on first use.
+    _outline = None
+    _outline_tick = 0
     #: Whether Refine and Ask raise the panel while you talk, as they did until
     #: 2026-11-22 (`Profile.panel_flows`, and decisions.md of that date, "The pill is an
     #: indicator"). False is the product: a Refine lands where you were typing, an
@@ -1156,6 +1218,9 @@ class CompactPill(tk.Tk):
         # The session asks this pill for the front window's title when Refine is
         # about to write (`Session.kind_here`); see `_front_title`.
         session.title_probe = self._front_title
+        # Which window the Ask panel's eye pictures (`Session.want_screen`); see
+        # `_screen_window`.
+        session.window_probe = self._screen_window
         self.panel_flows = getattr(getattr(session, "profile", None),
                                    "panel_flows", False) is True
         # A second hold may say more only where a result stays up to say more about:
@@ -1536,6 +1601,7 @@ class CompactPill(tk.Tk):
         self._drain_tray()
         self._sync_monitor()
         self._track_target()
+        self._sync_outline()
         self._watch_paste_run()
         if self.armed:
             self.session.tick()
@@ -1560,6 +1626,10 @@ class CompactPill(tk.Tk):
         if self.panel_flows:
             if self._panel_open and self._outside_click_now():
                 self._close_panel()
+            # Only talking freely says anything here (`_listening_text`): the rising
+            # panel shows a hold for itself, but an open microphone with no keys down
+            # has nothing else to say it is open.
+            self._pump_listening()
         else:
             # An answer card is not closed by a click somewhere else: going back to
             # your own work is exactly when you still want to glance at it, and a
@@ -1696,6 +1766,11 @@ class CompactPill(tk.Tk):
                 if self._ask_hold:
                     self._ask_hold = False
                     self._talk_end(send=name == "ask-end")
+            elif name == "ask-toggle":
+                # A tap of the Ask keys: talking freely with the live voice
+                # (decisions.md 2026-12-04). The session refuses it silently
+                # without the voice, so a brushed key changes nothing.
+                self._toggle_free_talk()
             elif name == "send":
                 self._send()
             elif name == "cancel":
@@ -1962,8 +2037,12 @@ class CompactPill(tk.Tk):
                 # and a hold long enough to queue two finals fired on the first
                 # of them, pasting half an utterance and stranding the rest.
                 self._last_draft = ev.text
+                if self._drafting is not None and self._panel_mode == DRAFTING:
+                    # The draft changed under a hold - words added, "change X to Y" -
+                    # and the card shows it as it is now.
+                    self._panel_heard = ev.text
             elif ev.kind == "partial":
-                if not self.panel_flows and (self._press_talking or self._handsfree):
+                if not self.panel_flows and self._capture_wanted():
                     # What is being heard, for the strip under the pill: the only
                     # proof on screen that the words are arriving.
                     self._hold_words = ev.text or ""
@@ -2004,6 +2083,16 @@ class CompactPill(tk.Tk):
                     # draft makes it final.
                     self._panel_heard = ev.text
                     self._panel_heard_final = False
+            elif ev.kind == "reply_partial":
+                # The answer so far, over ACP (decisions.md 2026-12-04): the card opens
+                # on the first words instead of the last, and grows as they come. A
+                # Refine lands where it was said and has no card to grow.
+                if ev.text and (self.panel_flows or self._landing is None):
+                    self._hold_fresh = False
+                    self._panel_failed = False
+                    self._panel_result = ev.text
+                    if not self._panel_open:
+                        self._open_panel()
             elif ev.kind == "reply":
                 if ev.text:
                     # Whatever hold is in flight has been overtaken: this
@@ -2091,8 +2180,8 @@ class CompactPill(tk.Tk):
                 # long as the stream lingered, with whatever the room said going into
                 # the draft and out with the next release. A hold that is down, or
                 # hands-free that is on, is what a later capture looks like.
-                if ev.text == "push-to-talk":
-                    if not (self._press_talking or self._handsfree):
+                if ev.text in ("push-to-talk", "free talk"):
+                    if not self._capture_wanted():
                         self.armed = False
                 elif ev.text == "lent":
                     if self.session.state is not State.LISTENING:
@@ -2148,6 +2237,10 @@ class CompactPill(tk.Tk):
                 # and why. Clipped like a failure is: one of them now carries
                 # a CLI's own error sentence, and the strip sizes to its words.
                 self._say(_clip(ev.text))
+            elif ev.kind == "job":
+                self._job_news(ev.text)
+            elif ev.kind == "busy":
+                self._busy_news(ev.text)
             elif ev.kind == "kept":
                 # The notes loop (one-surface.md step 4). A word, or the file's name
                 # when the notes were written to one — the user asked for a file and
@@ -2196,6 +2289,15 @@ class CompactPill(tk.Tk):
                     # said why (a rejected utterance says its own reason). Never
                     # nothing: the hand is waiting to see what that hold did.
                     self._say(NO_WORDS)
+                return
+            if self._holds_here() and (paste or (self.session.mode == REFINE
+                                                 and not self.panel_flows)):
+                # (With the panel flow on, Refine's panel already waits for its Send.)
+                # This app holds a draft: nothing lands until you send it.
+                if paste:
+                    self._show_draft()
+                else:
+                    self._refine_into_draft()
                 return
             if paste:
                 self._send()
@@ -2307,6 +2409,10 @@ class CompactPill(tk.Tk):
         here needs to know which happened: an empty return delivers nothing,
         and the refusal notes say why when the answer is neither.
         """
+        if self._drafting is not None:
+            # A held draft goes as it stands: it has been read, changed and kept.
+            self._send_draft(submit)
+            return
         if (not self.panel_flows and getattr(self.session, "mode", None) == REFINE
                 and (self.session.draft.text or "").strip()):
             # Refine by the send key or "boom" takes the release's door, which is the
@@ -2660,6 +2766,16 @@ class CompactPill(tk.Tk):
         """
         return window_title(self.paste_target)
 
+    def _screen_window(self):
+        """The window a screenshot pictures: the one you are in.
+
+        Not always `paste_target`. While a window is pinned the words go there, but
+        what you are looking at is `_last_front`, and a question about "this" means the
+        window in front of you. Unpinned, the two are the same window."""
+        if getattr(self, "pinned", None):
+            return getattr(self, "_last_front", None) or self.pinned
+        return getattr(self, "paste_target", None)
+
     def _note_front(self) -> None:
         """While pinned, keep `_last_front`: the window you are in, which the
         target no longer follows. `_track_target`'s rules for it — never Flow's
@@ -2918,6 +3034,35 @@ class CompactPill(tk.Tk):
             self._hold_words = ""
             self._handsfree_heard_at = time.monotonic()
 
+    def _free_talking(self) -> bool:
+        """The session has the microphone open for the live voice (`toggle_free_talk`)."""
+        return getattr(self.session, "free_talk", False) is True
+
+    def _toggle_free_talk(self) -> None:
+        """Talking freely on or off. The pill stays armed while it is on, so the frame
+        keeps reading the microphone; the quick press's own release, read a moment
+        later, is not taken for the end of it (`_capture_wanted`)."""
+        toggle = getattr(self.session, "toggle_free_talk", None)
+        if not callable(toggle):
+            return
+        try:
+            on = toggle()
+        except Exception:
+            self._flash = FLASH_FRAMES
+            self._mic_gone = True
+            return
+        if on is True:
+            self._mic_gone = False
+            self.armed = True
+            self._hold_words = ""
+        elif not self._capture_wanted():
+            self.armed = False
+
+    def _capture_wanted(self) -> bool:
+        """A hold is down, hands-free is on, or the live voice is being talked to
+        freely: what a capture that should keep running looks like."""
+        return bool(self._press_talking or self._handsfree or self._free_talking())
+
     def _handsfree_off(self, why: str = "") -> None:
         """Hands-free ends: the microphone closes, and the strip says so when it was not
         the user's own tap that ended it."""
@@ -3084,10 +3229,15 @@ class CompactPill(tk.Tk):
         `--no-hotkeys` - the pill is the only way to choose, and a tap still cycles.
         The mode key and the menu choose a mode on purpose and are unchanged.
         """
-        if self.panel_flows or not self._keys_line():
+        waiting = self._jobs_waiting()
+        if waiting:
+            # A job that needs you comes first: the amber mark on the pill is the
+            # question, and a tap is the answer to "what does it want".
+            self._show_job(waiting[0])
+        elif self.panel_flows or not self._keys_line():
             self._cycle_mode()
         else:
-            self._say(self._keys_line())
+            self._toggle_landing()
 
     def _keys_line(self) -> str:
         """The keys there are to hold, as one line - "" when there are none."""
@@ -3248,7 +3398,9 @@ class CompactPill(tk.Tk):
         m.add_command(label="tap the pill to cycle"
                       if self.panel_flows or not self._keys_line()
                       else "what holding the pill does", state="disabled")
+        self._add_live_row(m)
         m.add_separator()
+        self._add_landing_row(m)
         self._add_style_rows(m)
         self._add_lens_rows(m)
         # Paste last (the canvas's Pill artboard, and Wispr Flow's, FluidVoice's
@@ -3272,6 +3424,31 @@ class CompactPill(tk.Tk):
 
         m.add_command(label="models, microphone, shortcuts, settings",
                       state="disabled")
+
+    def _add_live_row(self, m) -> None:
+        """The live voice in Ask, ticked (`flow.live`). Only where it can run - the
+        extra installed and codex there - so the row never offers a voice that will
+        not come; the guide says how to get it."""
+        session = self.session
+        on = getattr(session, "live_voice", None)
+        if (self.lite or not isinstance(on, bool)
+                or getattr(session, "profile", None) is None or live.available()):
+            return
+        self._live_var = tk.BooleanVar(master=self, value=on)
+        m.add_checkbutton(label="Live voice in Ask (codex)", variable=self._live_var,
+                          command=lambda: session.set_live_voice(self._live_var.get()))
+
+    def _add_landing_row(self, m) -> None:
+        """Whether this app holds a draft, ticked: the switch the tap makes, reachable
+        wherever the tap is busy cycling modes (the panel flow, Lite)."""
+        app = self._landing_app()
+        prefs = getattr(getattr(self.session, "profile", None), "landing", None)
+        if self.lite or not app or not isinstance(prefs, dict):
+            return
+        self._landing_var = tk.BooleanVar(master=self, value=prefs.get(app) == "draft")
+        m.add_checkbutton(label=f"Hold a draft for {app.rsplit('.', 1)[0]}",
+                          variable=self._landing_var, command=self._toggle_landing)
+        m.add_separator()
 
     def _add_style_rows(self, m) -> None:
         """The style Refine writes in, ticked (decisions.md 2026-11-24): the same setting
@@ -3634,6 +3811,16 @@ class CompactPill(tk.Tk):
         closes the band, but a reply that reopens it lands after the switch,
         and the answer still draws as the Ask it is.
         """
+        if self._panel_mode == JOB:
+            # Go ahead and Not this only while the job is waiting for an answer.
+            job = self._job_shown()
+            waiting = job is not None and job.question is not None
+            return {**PANEL_SPEC[JOB], "send": waiting, "decline": waiting}
+        if self._busy_shown():
+            # A question waiting for a busy session: Side chat where Send sits, Copy
+            # anyway beside Copy; Insert and Continue have nothing to act on yet.
+            return {**PANEL_SPEC[CONVERSE], "send": True, "decline": True,
+                    "insert": False, "continue": False}
         return PANEL_SPEC.get(self._panel_mode, PANEL_SPEC[CONVERSE])
 
     def _result_tag(self) -> str:
@@ -3702,7 +3889,9 @@ class CompactPill(tk.Tk):
         - but the line under it says it is listening and what the release will do,
         which is also the one place a mode is named at the moment it matters.
         """
-        if not (self._press_talking or self._handsfree) or self.panel_flows:
+        if self._free_talking() and not self._press_talking:
+            return self._free_talk_text()
+        if not self._capture_wanted() or self.panel_flows:
             return ""
         if getattr(self.session, "state", None) in (State.REFINING, State.ASKING):
             # A pause before letting go ends the utterance, and what was said can be
@@ -3731,6 +3920,22 @@ class CompactPill(tk.Tk):
             return f"listening - let go and it is written {kinds.written(key)}"
         return ("listening - let go to copy" if self.lite or not self.on_send
                 else "listening - let go to paste")
+
+    def _free_talk_text(self) -> str:
+        """The line while talking freely with the live voice: that the microphone is
+        open and how to stop, or, while the voice talks, that it cannot hear you and
+        how to cut in. Shown with the rising panel too: with the microphone open and
+        no keys down, this line is the only sign that it is. "" while a question is
+        out, whose own waiting line is what is true then."""
+        if getattr(self.session, "state", None) in (State.REFINING, State.ASKING):
+            return ""
+        ask = getattr(self.hotkeys, "ask_chord", None) if self.hotkeys else None
+        keys = ask.describe() if ask is not None else ""
+        keys = keys if isinstance(keys, str) and keys else "the Ask keys"
+        voice = getattr(self.session, "live", None)
+        if getattr(voice, "talking", False) is True:
+            return f"the voice is talking - hold {keys} to cut in"
+        return f"talking freely - tap {keys} to stop"
 
     def _pump_listening(self) -> None:
         """Keep the listening line under the pill while a hold is down. Three frames
@@ -3761,6 +3966,95 @@ class CompactPill(tk.Tk):
         elif self._waiting_said:
             self._waiting_said = False
 
+    # -- the held draft (decisions.md 2026-12-04, "Companions") --------------------
+
+    def _landing_app(self) -> str:
+        """The app the words are for, as `Profile.landing` keys it: its executable."""
+        app = getattr(self.session, "target_app", "")
+        return app.lower() if isinstance(app, str) else ""
+
+    def _holds_here(self) -> bool:
+        """Whether the window the words are for holds them as a draft."""
+        if self.lite:
+            return False
+        prefs = getattr(getattr(self.session, "profile", None), "landing", None)
+        app = self._landing_app()
+        return isinstance(prefs, dict) and bool(app) and prefs.get(app) == "draft"
+
+    def _toggle_landing(self) -> None:
+        """A tap on the pill: this app's words land at once, or wait as a draft.
+
+        Remembered per app, so a terminal where Enter runs things can hold drafts while
+        mail pastes at once. It took the tap from saying which keys to hold (2026-11-22):
+        that line is still the first-run notice and the menu's, and the tap had become
+        the one gesture that did nothing but talk.
+        """
+        app = self._landing_app()
+        profile = getattr(self.session, "profile", None)
+        if not app:
+            self._say("click into the window you are writing to, then tap")
+            return
+        prefs = getattr(profile, "landing", None)
+        if not isinstance(prefs, dict):
+            self._say("Flow is running without a profile - nothing to remember it in")
+            return
+        holds = prefs.get(app) != "draft"
+        prefs[app] = "draft" if holds else "paste"
+        try:
+            profile.save()
+        except Exception:
+            pass
+        name = app.rsplit(".", 1)[0]
+        self._say(f"{name}: your words wait as a draft - send with the send key or say boom"
+                  if holds else f"{name}: your words go in at once")
+
+    def _show_draft(self) -> None:
+        """Put the held draft on the card, for the window it is meant for."""
+        if self._drafting is None:
+            self._drafting = self.paste_target
+        self._panel_mode = DRAFTING
+        self._panel_heard = self.session.draft.text
+        self._panel_heard_final = True
+        self._panel_result = ""
+        self._panel_failed = False
+        if not self._panel_open:
+            self._open_panel()
+
+    def _refine_into_draft(self) -> None:
+        """A Refine release in an app that holds drafts: the agent rewrites the draft.
+
+        An instruction the session has already taken ("make it shorter" is a rewrite of
+        the draft in flight) is left to finish; anything else is the whole draft,
+        rewritten, coming back into the draft (`_land`)."""
+        state = getattr(self.session, "state", None)
+        said = self.session.draft.text
+        if state == State.REFINING or not (said or "").strip():
+            self._show_draft()
+            return
+        self._drafting = self._drafting if self._drafting is not None else self.paste_target
+        self._landing = (self.paste_target, said)
+        self._panel_mode = DRAFTING
+        self._panel_heard = said
+        self._panel_heard_final = True
+        self._panel_result = ""
+        self.session.send()
+        if not self._panel_open:
+            self._open_panel()
+
+    def _send_draft(self, submit: bool = False) -> None:
+        """Send the held draft as it stands, into the window it was meant for."""
+        target, self._drafting = self._drafting, None
+        text = self.session.send(dictate=True)
+        self._close_panel()
+        if not text:
+            return
+        if self.on_send and target and self.paste_target != target:
+            # The rule `_land` keeps: words meant for one window never land in another.
+            self._handed_over(text, "not pasted: you moved to another window")
+            self._say("your draft is ready - Paste last puts it where you are", ERROR_FRAMES)
+            return
+        self._deliver(text, submit=submit)
+
     def _land(self, text: str, failed: str = "") -> None:
         """Put a Refine where it was said, or say why it is somewhere else.
 
@@ -3786,6 +4080,14 @@ class CompactPill(tk.Tk):
         """
         target, said = self._landing
         self._landing = None
+        if self._drafting is not None:
+            # A Refine of a held draft comes back into the draft, not onto the page.
+            self.session.draft.set(said if failed else text)
+            self._show_draft()
+            if failed:
+                self._say(_clip("no rewrite - your draft is as it was: " + _reason(failed)),
+                          ERROR_FRAMES)
+            return
         words = said if failed else text
         kind = kinds.get(getattr(self.session, "refine_kind", kinds.PROMPT))
         if not words.strip():
@@ -4060,14 +4362,23 @@ class CompactPill(tk.Tk):
         """
         x, y = self.design(e.x), self.design(e.y)
         layout = self._panel_layout()
+        eye = self._eye()
         if _hit(layout.close, x, y):
             self._close_panel()
+        elif eye is not None and _hit(self._eye_rect(layout, eye[1]), x, y):
+            self._click_eye()
         elif _hit(layout.copy, x, y):
             self._copy_result()
         elif self._can_edit() and layout.edit and _hit(layout.edit, x, y):
             self._open_editor()
         elif self._spec()["send"] and _hit(layout.send, x, y):
             self._panel_send()
+        elif (self._spec().get("decline")
+              and _hit(self._decline_bounds(layout.footer_y), x, y)):
+            if self._busy_shown():
+                self.session.choose_busy("copy")
+            else:
+                self._answer_job(-1)
         elif (self._spec().get("insert")
               and _hit(self._insert_bounds(layout.footer_y), x, y)):
             self._insert_answer()
@@ -4087,7 +4398,8 @@ class CompactPill(tk.Tk):
         Keyed off `send` so "the modes holding one prompt worth correcting" stays a
         single fact rather than a mode list that can drift from `PANEL_SPEC`.
         """
-        return bool(self._spec()["send"])
+        return (bool(self._spec()["send"]) and self._panel_mode not in (DRAFTING, JOB)
+                and not self._busy_shown())
 
     def _draw_edit_chip(self, layout: _Layout) -> None:
         """The Edit chip, in the same chip paint Send and Copy get.
@@ -4263,6 +4575,125 @@ class CompactPill(tk.Tk):
         if not self._flash:
             self._say("answer inserted")
 
+    # -- hand-off jobs ---------------------------------------------------------
+
+    def _jobs(self):
+        """The session's jobs, or None for a session that has none (a fixture)."""
+        from .jobs import Jobs
+        # `__dict__`, not `getattr`: a drawing fixture built without a session has
+        # none, and Tk's own `__getattr__` recurses forever looking for one.
+        session = self.__dict__.get("session")
+        jobs = getattr(session, "jobs", None) if session is not None else None
+        return jobs if isinstance(jobs, Jobs) else None
+
+    def _jobs_waiting(self) -> list:
+        jobs = self._jobs()
+        return jobs.waiting() if jobs is not None else []
+
+    def _job_shown(self):
+        jobs = self._jobs()
+        return jobs.get(self._job) if jobs is not None and self._job is not None else None
+
+    def _job_news(self, num: str) -> None:
+        """A job moved (`Session._job_changed`): bring its card up when it needs you or
+        has finished, unless you are talking - the mark on the pill waits for a tap."""
+        from .jobs import DONE, NEEDS_YOU
+        jobs = self._jobs()
+        try:
+            job = jobs.get(int(num)) if jobs is not None else None
+        except ValueError:
+            job = None
+        if job is None:
+            return
+        showing = self._panel_open and self._panel_mode == JOB
+        if showing and self._job == job.num:
+            self._show_job(job)
+            return
+        if job.state not in (NEEDS_YOU, DONE):
+            return
+        self._say(f"{job.agent} needs you" if job.state == NEEDS_YOU
+                  else f"{job.agent} finished a job")
+        talking = getattr(self.session, "state", None) == State.LISTENING
+        if not talking and (not self._panel_open or showing):
+            self._show_job(job)
+
+    def _show_job(self, job) -> None:
+        """Put `job` on the card: where it stands, and what it wants or what it did."""
+        from .jobs import DONE, NEEDS_YOU, WORKING
+        self._job = job.num
+        self._panel_mode = JOB
+        where = {NEEDS_YOU: "needs you", WORKING: "working", DONE: "done"}.get(
+            job.state, job.state)
+        self._panel_heard = f"{job.agent} - {job.title} - {where}"
+        self._panel_heard_final = True
+        q = job.question
+        if q is not None:
+            body = f"{q.title}\n\n{q.detail}" if q.detail else q.title
+        elif job.state == WORKING:
+            body = job.doing or "working on it"
+        else:
+            body = job.text.strip() or job.reason or where
+        self._panel_result = body
+        self._panel_failed = False
+        if not self._panel_open:
+            self._open_panel()
+
+    # -- an Ask waiting for a busy session -------------------------------------
+
+    def _busy_shown(self) -> bool:
+        """Whether the card is an Ask waiting for a busy session (`Session.waiting_on`)."""
+        from .sessions import Open
+        session = self.__dict__.get("session")
+        return (self._panel_mode == CONVERSE
+                and isinstance(getattr(session, "waiting_on", None), Open))
+
+    def _busy_news(self, text: str) -> None:
+        """The question started or stopped waiting for a busy session."""
+        if not text:
+            # Asked now, one way or another: the waiting sentence goes, and the card's
+            # own "asking via ..." line stands until the answer replaces it.
+            if self._panel_result == self._busy_text:
+                self._panel_result = ""
+            return
+        agent, _, name = text.partition("	")
+        target = self.session.waiting_on
+        where = "background" if getattr(target, "kind", "") == "background" else "terminal"
+        if len(name) > 40:
+            name = name[:39].rstrip() + "…"
+        label = f' "{name}"' if name else ""
+        self._panel_mode = CONVERSE
+        self._panel_heard = getattr(self.session, "_last_question", "") or self._panel_heard
+        self._panel_heard_final = True
+        self._panel_failed = False
+        self._panel_result = self._busy_text = (
+            f"Your {agent} session{label} is working in the {where}. Flow asks it when "
+            f"it is done - or ask a side chat now, or a copy of the session anyway.")
+        if not self._panel_open:
+            self._open_panel()
+
+    def _send_label(self) -> str:
+        if self._panel_mode == JOB:
+            return GO_LABEL
+        return SIDE_LABEL if self._busy_shown() else "Send"
+
+    def _decline_label(self) -> str:
+        return COPY_LABEL if self._busy_shown() else NOT_LABEL
+
+    def _decline_bounds(self, y: int) -> tuple:
+        """The second answer's chip, beside Copy and as wide as its label."""
+        left, top, right, bottom = _insert_rect(y)
+        width = self._text_width(self._decline_label(), FONT_CHIP) + 14
+        return left, top, max(right, left + width), bottom
+
+    def _answer_job(self, index: int) -> None:
+        """Go ahead (the first option) or Not this (the last), for the job shown."""
+        job = self._job_shown()
+        q = job.question if job is not None else None
+        if q is None or not q.options:
+            return
+        self.session.answer_job(job.num, q.options[index].id)
+        self._show_job(job)
+
     def _continue_in_flow(self) -> None:
         """Ask's footer chip: the conversation, carried on in Flow Home's
         Conversations page — every turn of it, a box to type the next question
@@ -4281,6 +4712,15 @@ class CompactPill(tk.Tk):
         the raw dictation goes, because unrefined text beats no text. Ask's
         footer has no Send (Ask.dc.html), and Type never opens the panel.
         """
+        if self._panel_mode == DRAFTING:
+            self._send_draft()
+            return
+        if self._panel_mode == JOB:
+            self._answer_job(0)
+            return
+        if self._busy_shown():
+            self.session.choose_busy("side")
+            return
         text = self._panel_text()
         if text:
             self._deliver(text)
@@ -4362,6 +4802,11 @@ class CompactPill(tk.Tk):
             # same fact in the only vocabulary this one has, and it is the
             # answer to "why did my first hold do nothing".
             return WAITING
+        if self._jobs_waiting():
+            # A hand-off job is waiting for you (`flow/jobs.py`): the launch notice's
+            # amber, which on this pill has always meant "look at me", and a tap opens
+            # what it wants. Below everything live, so a hold still shows as a hold.
+            return RECOVER
         # A disarmed pill is at rest whatever the session thinks: capture is
         # off, and a ring would claim otherwise.
         return ""
@@ -4431,7 +4876,7 @@ class CompactPill(tk.Tk):
             # The tag over a Refine result, and the line that stands in for it
             # while the CLI is out - whose seconds are the one thing here that
             # moves on its own, once a second, for as long as a call is waiting.
-            self._result_tag(), self._waiting_line(),
+            self._result_tag(), self._waiting_line(), self._eye(),
             (self.paste_target, self.pinned_name, getattr(session, "target_app", ""))
             if self._panel_open else None,
         )
@@ -4639,6 +5084,12 @@ class CompactPill(tk.Tk):
             glyphs.pin(c, w - PILL_W + PIN_X, y0 + PIN_Y,
                        tint if self.pinned else DIM, slash=not self.pinned,
                        size=PIN_SIZE)
+            jobs = self._jobs()
+            if jobs is not None and jobs.working():
+                # Hand-off jobs at work in the background: a dot by the pin, in the
+                # waiting blue. Needing you is the amber ring instead (`_ring_colour`).
+                x, y = w - PILL_W + PIN_X - 4, y0 + 7
+                c.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=WAITING, outline="")
 
     def _draw_panel(self, c, layout: _Layout) -> None:
         """The band above the foot: strip, heard, result, footer.
@@ -4673,9 +5124,15 @@ class CompactPill(tk.Tk):
         c.create_text(PAD_X + 20, STRIP_H // 2, anchor="w",
                       text=ws or "no workspace", font=FONT_TAG,
                       fill=CODE if ws else PLACEHOLDER)
-        c.create_text(layout.close[0] - 10, STRIP_H // 2, anchor="e",
-                      text="grounded" if ws else "plain talk",
-                      font=FONT_TAG, fill=DIM)
+        eye = self._eye()
+        if eye is None:
+            c.create_text(layout.close[0] - 10, STRIP_H // 2, anchor="e",
+                          text="grounded" if ws else "plain talk",
+                          font=FONT_TAG, fill=DIM)
+        else:
+            # Ask's eye stands where the grounding note stood: the folder's colour
+            # already says grounded, and the strip has room for one of the two.
+            self._draw_eye(c, layout, *eye)
         cx, cy = (layout.close[0] + layout.close[2]) // 2, STRIP_H // 2
         # gen.py's close cross, in the same box it was drawn at by hand: the
         # 16-unit glyph puts its two lines 8 px apart, which is where they were.
@@ -4747,14 +5204,20 @@ class CompactPill(tk.Tk):
             _round_rect(c, x1, y1, x2, y2, CHIP_H // 2, fill=CHIP, outline="")
             c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=self._insert_label(),
                           font=FONT_CHIP, fill=CODE)
-        if not spec.get("insert") or self._insert_label() == INSERT_LABEL:
+        if spec.get("decline"):
+            x1, y1, x2, y2 = self._decline_bounds(layout.footer_y)
+            _round_rect(c, x1, y1, x2, y2, CHIP_H // 2, fill=CHIP, outline="")
+            c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text=self._decline_label(),
+                          font=FONT_CHIP, fill=CODE)
+        elif not spec.get("insert") or self._insert_label() == INSERT_LABEL:
             c.create_text(x2 + 10, (y1 + y2) // 2, anchor="w",
                           text=spec["hint"], font=FONT_TAG, fill=DIM)
         if spec["send"]:
             x1, y1, x2, y2 = layout.send
             _round_rect(c, x1, y1, x2, y2, CHIP_H // 2,
                         fill=PRIMARY_FILL, outline="")
-            c.create_text((x1 + x2) // 2, (y1 + y2) // 2, text="Send",
+            c.create_text((x1 + x2) // 2, (y1 + y2) // 2,
+                          text=self._send_label(),
                           font=FONT_CHIP_PRIMARY, fill=PRIMARY_TEXT)
         if spec.get("continue"):
             x1, y1, x2, y2 = _continue_rect(layout.footer_y)
@@ -4765,6 +5228,99 @@ class CompactPill(tk.Tk):
         # being clipped by it — the footer is one row of three and Copy's hint label is
         # the only loose text on it.
         self._draw_edit_chip(layout)
+
+    # -- the eye and the outline (decisions.md 2026-12-04) -------------------
+
+    def _eye(self) -> tuple[str, str] | None:
+        """What Ask's eye says now, as `(state, label)`, or None when it is not drawn.
+
+        `off`: nothing goes - "show Code", naming the window a click would picture.
+        `taking`: the click's picture is being taken. `on`: it goes with the next
+        question - "sending Code", with the outline on that window. `seen`: the answer
+        on screen was given looking at it - "saw Code", until the next question.
+
+        Drawn only in Ask's band, only where there is a window to picture (not Lite),
+        and not at all when the setting says never."""
+        if not self._panel_open or self._panel_mode != CONVERSE or self.lite:
+            return None
+        session = self.session
+        # Read as the session's own types and nothing else: a stand-in session that
+        # answers every name with something is not a session offering an eye.
+        mode = getattr(session, "screen_mode", "never")
+        if mode not in ("click", "always") or not callable(
+                getattr(session, "want_screen", None)):
+            return None
+        shot = getattr(session, "screen_shot", None)
+        if getattr(session, "screen_taking", False) is True:
+            return "taking", "picturing..."
+        if isinstance(shot, screen_mod.Shot):
+            return "on", f"sending {self._eye_name(getattr(shot, 'app', ''))}"
+        seen = getattr(session, "screen_seen", "")
+        if seen and self._panel_result and isinstance(seen, str):
+            return "seen", f"saw {seen[:EYE_NAME_MAX]}"
+        return "off", f"show {self._eye_name(getattr(session, 'target_app', ''))}"
+
+    @staticmethod
+    def _eye_name(app) -> str:
+        """An app as the eye names it: no `.exe`, bounded, "window" when unknown."""
+        import os
+
+        name = os.path.splitext(app if isinstance(app, str) else "")[0]
+        return name[:EYE_NAME_MAX] or "window"
+
+    @staticmethod
+    def _eye_rect(layout: _Layout, label: str) -> tuple:
+        """The eye chip's rect for `label`, ending just left of the close."""
+        right = layout.close[0] - EYE_GAP
+        left = right - (26 + EYE_ADVANCE * len(label))
+        top = (STRIP_H - EYE_H) // 2
+        return left, top, right, top + EYE_H
+
+    def _draw_eye(self, c, layout: _Layout, state: str, label: str) -> None:
+        x1, y1, x2, y2 = self._eye_rect(layout, label)
+        lit = state in ("on", "taking")
+        colour = CARD_ACCENT if lit else (MUTED if state == "seen" else DIM)
+        fill = _mix(STRIP, CARD_ACCENT, 0.22) if lit else CHIP
+        _round_rect(c, x1, y1, x2, y2, EYE_H // 2, fill=fill,
+                    outline=CARD_ACCENT if state == "on" else "")
+        cy = (y1 + y2) / 2
+        glyphs.eye(c, x1 + 6, cy - 6.5, colour, size=13, slash=state == "off")
+        c.create_text(x1 + 22, cy, anchor="w", text=label, font=FONT_TAG,
+                      fill=CARD_ACCENT if lit else (CODE if state == "off" else MUTED))
+
+    def _click_eye(self) -> None:
+        """The eye's click: picture the window you were in for the next question, or
+        leave it out. "saw" is a past fact, and clicking it asks for a new picture."""
+        session = self.session
+        on = (isinstance(getattr(session, "screen_shot", None), screen_mod.Shot)
+              or getattr(session, "screen_taking", False) is True)
+        want = getattr(session, "want_screen", None)
+        if callable(want):
+            want(not on)
+
+    def _sync_outline(self) -> None:
+        """Keep the violet outline on the window whose picture is waiting, and only then.
+
+        The rect is asked for every `OUTLINE_EVERY` frames rather than every frame:
+        a window being dragged takes the outline with it a fifth of a second late,
+        which reads as following it, and a resting pill asks Windows nothing extra."""
+        shot = getattr(self.session, "screen_shot", None)
+        hwnd = shot.hwnd if isinstance(shot, screen_mod.Shot) else 0
+        if not isinstance(hwnd, int) or not hwnd:
+            if self._outline is not None:
+                self._outline.hide()
+            return
+        self._outline_tick = (self._outline_tick + 1) % OUTLINE_EVERY
+        if self._outline is not None and self._outline.shown and self._outline_tick:
+            return
+        try:
+            if self._outline is None:
+                self._outline = outline_mod.Outline(self, CARD_ACCENT)
+            self._outline.show(screen_mod.frame(hwnd))
+        except (tk.TclError, RuntimeError, AttributeError):
+            # A fixture with no interpreter behind it, or a window gone mid-frame: no
+            # outline this frame is the whole of the cost.
+            pass
 
     def _draw_folder(self, c, x: int, cy: int, colour: str = DIM) -> None:
         """The strip's folder glyph, stroked like the mic: gen.py's `FOLDER`,
