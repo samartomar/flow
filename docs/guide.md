@@ -1778,8 +1778,10 @@ Flow Home ▸ Models ▸ Ask and Refine ▸ **Show your window** chooses when th
   pinned on the compact pill, it is the window in front of you, not the pinned one.
 - **One CLI sees it.** A question with a picture goes to the first CLI that can take one —
   codex (`-i`) or claude (it reads the file, from a folder holding nothing else) — and is not
-  passed on to another if that one fails. kiro-cli cannot take one yet, so the question is
-  not sent rather than answered blind.
+  passed on to another if that one fails. kiro-cli takes no picture. If you picked kiro-cli,
+  the question goes to it without the picture, and the note says
+  `kiro-cli takes no picture - asking without it`. When Flow picks, a question with a
+  picture skips kiro-cli; with no CLI here that can take one, it is not sent.
 - **Nothing is kept.** The picture is deleted as soon as the answer is back, failed or not,
   and on quit. History records which app was pictured, never the picture or the window's
   title, and the trace records only that there was one.

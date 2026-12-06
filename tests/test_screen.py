@@ -396,6 +396,42 @@ class TestSpentOnOneQuestion(unittest.TestCase):
         self.ask_with(s, second)
         self.assertIsNone(got["image"])
 
+    def test_a_pinned_agent_that_takes_no_picture_is_asked_without_it(self):
+        # The owner, 2026-12-05: with the screen on "always" and kiro-cli pinned, every
+        # Ask was refused; send the question, leave the picture.
+        s = session()
+        s._cli = refine_mod.named("kiro-cli")
+        made = shot("Code.exe")
+        s.screen_shot = made
+        got = {}
+
+        def fake(question, **kw):
+            got.update(kw)
+            return "It means the port is taken.", "kiro-cli"
+
+        self.ask_with(s, fake)
+        self.assertIsNone(got["image"])
+        self.assertEqual(s.reply, "It means the port is taken.")
+        self.assertFalse(os.path.exists(made.folder))
+        notes = [e.text for e in s.events() if e.kind == "note"]
+        self.assertIn("kiro-cli takes no picture - asking without it", notes)
+        self.assertFalse(any("screen:" in n for n in notes), notes)
+        self.assertFalse([e for e in s.exchanges if e.get("screen")])
+
+    def test_a_pinned_agent_that_takes_one_still_gets_it(self):
+        s = session()
+        s._cli = refine_mod.named("claude")
+        made = shot("Code.exe")
+        s.screen_shot = made
+        got = {}
+
+        def fake(question, **kw):
+            got.update(kw)
+            return "ok", "claude"
+
+        self.ask_with(s, fake)
+        self.assertEqual(got["image"], made.path)
+
     def test_the_title_is_never_in_what_is_sent_or_kept(self):
         s = session()
         s.target_title = "Secret plans - Inbox"

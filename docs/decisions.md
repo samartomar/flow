@@ -235,6 +235,23 @@ window shows a different project, the agent says which one it answered about. As
 codex with a stand-in window showing another project, the old line described that
 project 3 times out of 3. The new one described the working folder, then the screen,
 and said they differ, 3 times out of 3.
+
+The same check on the other agents, 3 tries per wording. claude, asked the way Ask asks
+it, and Kimi over ACP kept the folder and the window apart under both lines, so the old
+line had only misled codex. kiro-cli over ACP behaves differently: with the picture
+attached to Ask's prompt it described the project in none of 18 tries, under the old
+line, the new one, no screen line at all, and a line telling it to look with its tools.
+In the 14 where its tool calls were logged it opened no file, and it mostly said the
+folder was empty; the old line once got the window's project instead. It does look
+without the picture, and with the picture on a plain "what files are here". So Ask
+never sending kiro-cli a picture (`Cli.neutral_cwd`, `can_see`) is the right state to
+keep: a picture would cost its answer the project.
+
+What changed is the refusal. With kiro-cli picked and the screen on "always", every Ask
+used to be refused because kiro-cli could not take the picture. The owner chose to send
+the question without it: the picture is dropped before the note and the history name
+it, and the note says `kiro-cli takes no picture - asking without it`.
+
 ### 2026-12-04 — Screen context: Ask can carry a picture of your window, and you see which
 
 The idea came from bol (github.com/mehulmpt/bol, MIT), a macOS voice assistant whose agent

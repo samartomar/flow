@@ -71,7 +71,7 @@ from .profile import SCREEN_DEFAULT, SCREEN_MODES, path_key
 from .refine import TIMEOUT_SEC as REFINE_TIMEOUT_SEC
 from .refine import MAX_CHARS as REFINE_MAX_CHARS
 from .refine import ASK_TIMEOUT_SEC, EFFORT_DEFAULT, EFFORTS, Health
-from .refine import app_note, ask, available, named, refine, tail_sent
+from .refine import app_note, ask, available, can_see, named, refine, tail_sent
 from .thread import ASK_CONTEXT_CHARS, Thread
 
 # -- P4/P8: what a repair typed by hand teaches -------------------------------
@@ -5738,6 +5738,17 @@ class Session:
         # session here, so a second question cannot carry it too, and handed to the
         # worker, which deletes it once the CLI is done with it.
         shot, self.screen_shot = self.screen_shot, None
+        # A pinned agent no route can show a picture to (kiro-cli) is asked without it,
+        # not refused: with the screen on "always" a refusal meant no Ask at all (the
+        # owner, 2026-12-05). Dropped here, before the note and the history name it.
+        # kiro-cli would not be helped by one anyway: given a picture with Ask's prompt it
+        # stopped reading the working folder (decisions.md, "The picture no longer
+        # decides").
+        if (shot is not None and self._cli is not None
+                and not can_see(self._cli, self.use_acp)):
+            screen.discard(shot)
+            shot = None
+            self._emit("note", f"{self._cli.name} takes no picture - asking without it")
         seen = self._screen_name(shot) if shot is not None else ""
         self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
