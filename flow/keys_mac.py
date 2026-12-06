@@ -1,0 +1,696 @@
+"""The chord and the paste on macOS, through `native/flow_keys.swift`.
+
+**What was missing.** On a Mac Flow ran Lite: no global hotkey, hold the pill instead.
+`hotkey.py` is `RegisterHotKey` plus a `WH_KEYBOARD_LL` hook and binds `user32` at import,
+so none of it can load here. What *was* portable is the hard part: `hold.Hold` is the
+chord's whole state machine with no operating system in it, built so that "a second
+platform can feed it later without a second machine" (hold.py). This module is that
+second platform's feed.
+
+**Why a Swift helper and not ctypes.** docs/mac-plan.md, Phase 2: a `CGEventTap` needs a
+CFRunLoop, and a run loop driven from Python through ctypes is fragile in the way that
+takes the interpreter down with it. `pynput` breaks R16. So the tap lives in a ~300-line
+binary compiled on first use, exactly as `native.py` does for `flow_stt.swift`, and a
+crash there is an exit code and a line here.
+
+**The privacy line is unchanged.** The helper reports `d ctrl` / `u ctrl` for the four
+modifiers and a bare `k` / `K` for every other key — no key code, no character. That is
+the property `hotkey.py` argues for its hook ("it never learns which key you pressed"),
+held on the far side of the pipe so nothing on this side could break it by accident.
+
+**The permission is the part that will actually bite, so it is named.** A listen-only
+tap needs Input Monitoring; posting Cmd-V needs Accessibility. macOS attributes both to
+the *responsible* process — the terminal Flow was started from — and neither can be
+requested by a prompt that helps (the prompt names the terminal, and the grant only
+takes effect after a restart). So the helper only *preflights*, never asks, and every
+refusal is a sentence with the System Settings path in it. With no grant, Flow falls
+back to exactly what it was: Lite, hold the pill.
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .hold import (
+    BREAK,
+    DOUBLE_TAP,
+    IDLE,
+    LATCH,
+    MOD_DOWN,
+    MOD_NAMES,
+    MOD_UP,
+    OTHER_DOWN,
+    OTHER_UP,
+    START,
+    STOP,
+    TOGGLE,
+    GESTURE_DEFAULT,
+    GESTURES,
+    Hold,
+)
+
+#: The helper's source, and where its build lands — `native.py`'s choices, for its
+#: reasons: the user's cache rather than the checkout, so a read-only checkout works and
+#: a binary is never committed by accident.
+SOURCE = Path(__file__).resolve().parent.parent / "native" / "flow_keys.swift"
+BUILD_DIR = Path.home() / ".flow" / "bin"
+BINARY = BUILD_DIR / "flow-keys"
+
+#: Measured on an M-series Mac with Xcode Command Line Tools (Swift 6.4): 4.4 s cold.
+#: The bound is `native.BUILD_TIMEOUT_SEC`'s, for a toolchain that is slower than that.
+BUILD_TIMEOUT_SEC = 120.0
+
+#: How long `Helper.start` waits for the helper's first two lines (`access`, `keys`).
+#: They are written before the run loop starts, so this is process start-up and
+#: nothing else; the bound is for a helper that never answers at all.
+START_TIMEOUT_SEC = 3.0
+
+#: How long a paste may take end to end inside the helper: up to 0.8 s for the target
+#: to come forward, up to 1 s for the hand to leave the modifiers, then the keys. The
+#: outer bound sits above both so a slow answer is not mistaken for a dead helper.
+PASTE_TIMEOUT_SEC = 4.0
+
+
+class NotAvailable(RuntimeError):
+    """This Mac cannot run the key helper, with the reason in the message.
+
+    `native.NotAvailable`'s shape: every way of not having it — wrong platform, no
+    toolchain, a failed build — means the same thing to the caller, which is Lite and
+    this sentence.
+    """
+
+
+# -- the build ----------------------------------------------------------------------
+
+#: One build at a time per process. Two launches inside one interpreter (the test
+#: suite does this dozens of times) would otherwise race two `swiftc` runs onto one
+#: output path.
+_build_lock = threading.Lock()
+
+
+def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                          check=False)
+
+
+def stale(binary: Path = BINARY, source: Path = SOURCE) -> bool:
+    """Whether the binary is missing or older than its source.
+
+    `native.build` checks existence only, which means a helper built before a fix keeps
+    running the bug until somebody deletes `~/.flow/bin` by hand. A `git pull` touches
+    the source's mtime, so comparing the two rebuilds exactly when there is something
+    new to build.
+    """
+    try:
+        return binary.stat().st_mtime < source.stat().st_mtime
+    except OSError:
+        return True
+
+
+def build(force: bool = False, on_compile=None) -> Path:
+    """Compile the helper if it is missing or stale. Returns the binary's path.
+
+    `on_compile` is called just before `swiftc` starts, so the caller can say why the
+    first launch is a few seconds slower than the rest — a pause nobody is told about
+    reads as a hang.
+
+    Written to a temporary name and renamed into place: a launch killed mid-compile must
+    not leave a truncated binary at the path the next launch will trust.
+    """
+    if sys.platform != "darwin":
+        raise NotAvailable("the key helper is macOS only")
+    with _build_lock:
+        if not force and not stale():
+            return BINARY
+        if not SOURCE.exists():
+            raise NotAvailable(f"helper source missing: {SOURCE}")
+        try:
+            which = _run(["xcrun", "--find", "swiftc"], 20.0)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise NotAvailable(f"no Swift toolchain: {exc}") from exc
+        if which.returncode != 0:
+            raise NotAvailable("no Swift toolchain - run: xcode-select --install")
+        BUILD_DIR.mkdir(parents=True, exist_ok=True)
+        if on_compile is not None:
+            on_compile()
+        partial = BINARY.with_name(f"{BINARY.name}.{os.getpid()}.partial")
+        try:
+            # `-parse-as-library` for `flow_stt`'s reason: `@main` and script mode are
+            # mutually exclusive in a single-file build.
+            built = _run(["xcrun", "swiftc", "-O", "-parse-as-library",
+                          "-o", str(partial), str(SOURCE)], BUILD_TIMEOUT_SEC)
+        except (OSError, subprocess.SubprocessError) as exc:
+            partial.unlink(missing_ok=True)
+            raise NotAvailable(f"build failed: {exc}") from exc
+        if built.returncode != 0 or not partial.exists():
+            partial.unlink(missing_ok=True)
+            detail = (built.stderr or built.stdout or "").strip().splitlines()
+            raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
+        os.replace(partial, BINARY)
+        return BINARY
+
+
+def check(binary: Path = BINARY) -> tuple[bool | None, bool | None]:
+    """`(input monitoring, accessibility)` as the OS reports them, or None for unknown.
+
+    The helper's `--check` uses the preflight calls only, so this never raises a
+    permission dialog — it is safe to ask from a diagnostic or a test on a real Mac.
+    """
+    try:
+        done = _run([str(binary), "--check"], 10.0)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    fields = dict(part.split("=", 1) for part in done.stdout.split() if "=" in part)
+    def flag(name):
+        return {"1": True, "0": False}.get(fields.get(name))
+    return flag("listen"), flag("post")
+
+
+# -- names ----------------------------------------------------------------------------
+
+#: What a Mac person may write in profile.json, mapped onto Flow's modifier names.
+#:
+#: **One vocabulary, two keyboards.** Flow's names are Windows' (`ctrl+win`), and
+#: profile.json is the same file on both machines, so `win` has to mean something here.
+#: It means Command: Command sits where Win sits on a PC keyboard, and macOS maps a PC
+#: keyboard's Win key to Command. The shipped `CHORD_DEFAULT` ("ctrl+win") is therefore
+#: Control+Command on a Mac with no per-platform default, and a chord written on one
+#: machine is the same two physical keys on the other.
+#:
+#: Why Control+Command is a good Mac chord and not merely the mapped one: neither key
+#: alone, nor the pair held without a third, does anything in macOS; every system
+#: shortcut on the pair needs a third key (Ctrl-Cmd-Q locks the screen, -F full screen,
+#: -Space the emoji picker, -D look up), and a third key is exactly what `hold.Hold`
+#: treats as "the OS meant something else" — the same reason ctrl+win+d is safe on
+#: Windows. Control+Option was the alternative and is VoiceOver's modifier.
+#:
+#: Fn/Globe is refused by name. It is macOS's own dictation key (press it twice), and
+#: docs/mac-plan.md asks for that conflict to be avoided rather than raced.
+ALIASES = {
+    "ctrl": "ctrl", "control": "ctrl", "ctl": "ctrl",
+    "alt": "alt", "opt": "alt", "option": "alt",
+    "shift": "shift",
+    "win": "win", "cmd": "win", "command": "win",
+}
+
+#: How each name is said on a Mac, in Apple's modifier order (Control, Option, Shift,
+#: Command). ASCII for the reason `__main__.say` gives: a legacy console cannot draw ⌃⌘.
+MAC_NAMES = {"ctrl": "ctrl", "alt": "opt", "shift": "shift", "win": "cmd"}
+
+
+def parse_chord(text) -> tuple[frozenset | None, str]:
+    """`hotkey.parse_chord`'s rules with the Mac's names: two or three modifiers.
+
+    Duplicated rather than imported because `flow.hotkey` binds `user32` at import and
+    cannot load here; the rules are three lines and `tests/test_keys_mac.py` holds the
+    two to the same answers.
+    """
+    if not isinstance(text, str):
+        return None, "not a string"
+    parts = [p.strip().lower() for p in text.split("+") if p.strip()]
+    if not parts:
+        return None, "empty"
+    seen = set()
+    for part in parts:
+        if part in ("fn", "globe"):
+            return None, f"{part} is macOS's dictation key - Flow leaves it alone"
+        name = ALIASES.get(part)
+        if name is None:
+            return None, f"'{part[:32]}' is not a modifier"
+        seen.add(name)
+    if len(seen) < 2:
+        return None, "a chord needs two modifiers"
+    if len(seen) > 3:
+        return None, "a chord of four modifiers cannot be held"
+    return frozenset(seen), ""
+
+
+def describe_chord(mods) -> str:
+    return "+".join(MAC_NAMES[name] for name in MOD_NAMES if name in mods)
+
+
+# -- the chord ------------------------------------------------------------------------
+
+#: The `tap` that turns hands-free on, as `hotkey._tap_enabled`: a function whose only
+#: job is to be not-None, because `Hold` skips its tap arithmetic without one and the
+#: word itself is dispatched from the returned effect.
+def _tap_enabled() -> None:
+    """Present so `Hold` will do the tap arithmetic. Deliberately does nothing."""
+
+
+class MacChord:
+    """`hotkey.Chord`'s contract — the same words on the same queue — fed by the helper.
+
+    Everything the UI, Home and `__main__` read off a `Chord` is here under the same
+    name (`mods`, `gesture`, `describe`, `trace`, `riders`, `installed`, the action
+    words), so a surface cannot tell which platform built it. What is *not* here is the
+    hook: there is none in this process.
+    """
+
+    #: `Chord._EFFECTS`, copied because `flow.hotkey` cannot be imported here. The test
+    #: suite compares the two on Windows, where both load.
+    _EFFECTS = {START: None, STOP: "end_action", BREAK: "break_action",
+                TOGGLE: "toggle_action", LATCH: "toggle_action",
+                DOUBLE_TAP: "toggle_action", IDLE: None}
+
+    def __init__(self, presses, mods=frozenset({"ctrl", "win"}),
+                 action: str = "talk", warm_action: str = "warm",
+                 end_action: str = "talk-end", break_action: str = "talk-break",
+                 gesture: str | None = None, toggle_action: str = "toggle") -> None:
+        self.presses = presses
+        self.mods = frozenset(mods)
+        self.action = action
+        self.warm_action = warm_action
+        self.end_action = end_action
+        self.break_action = break_action
+        #: A plain attribute, read on every event, for `Chord.gesture`'s reason: Home
+        #: switches it with one assignment (`api.set_gesture`).
+        self.gesture = gesture if gesture in GESTURES else GESTURE_DEFAULT
+        self.toggle_action = toggle_action
+        self.clock = time.monotonic
+        #: True once the helper reported its tap running. Read by nothing on the hot
+        #: path; it is what `Chord.installed` says, under the same name.
+        self.installed = False
+        #: `Chord.trace`: the machine's verdict, never a key.
+        self.trace = None
+        self._traced: tuple | None = None
+        #: Always empty here — every chord is fed by the one helper — and present
+        #: because `__main__._ask_chord`'s shape appends to it on Windows.
+        self.riders: list = []
+        self._hold = Hold(self.mods, gesture=self.gesture,
+                          on_latch=_tap_enabled if self.toggle_action else None)
+
+    def describe(self) -> str:
+        return describe_chord(self.mods)
+
+    def stop(self) -> None:
+        """Nothing to stop: the helper belongs to `MacHotkeys`."""
+
+    def feed(self, kind: str, name: str | None = None) -> None:
+        """One helper line, as `Chord._feed` handles one hook event.
+
+        `kind` is the helper's word: `d`/`u` for a modifier by name, `k`/`K` for any
+        other key down/up. A modifier this chord does not want is still `MOD_DOWN` with
+        its name — `Hold` decides from the name alone, exactly as on Windows.
+        """
+        self._hold.gesture = self.gesture
+        if kind == "d":
+            event = MOD_DOWN
+        elif kind == "u":
+            event = MOD_UP
+        elif kind == "k":
+            event, name = OTHER_DOWN, None
+        elif kind == "K":
+            # `Chord._feed`'s rule: the release of an ordinary key needs no clock.
+            self._hold.feed(OTHER_UP, None, 0.0)
+            return
+        else:
+            return
+        effects = self._hold.feed(event, name, self.clock())
+        self._dispatch(effects)
+
+    def _dispatch(self, effects) -> None:
+        if self.trace is not None and effects:
+            machine = self._hold
+            last_tap = round(machine.last_tap_at, 3)
+            reading = (machine.armed, machine.other, machine.talking, last_tap)
+            if tuple(effects) != (IDLE,) or reading != self._traced:
+                self._traced = reading
+                self.trace("chord", effect=".".join(effects), armed=machine.armed,
+                           other=machine.other, talking=machine.talking,
+                           last_tap=last_tap)
+        for effect in effects:
+            if effect == START:
+                # Warm, then capture: the order is the feature (hold.py).
+                self.presses.put(self.warm_action)
+                self.presses.put(self.action)
+                continue
+            action = self._EFFECTS.get(effect, "")
+            if action:
+                self.presses.put(getattr(self, action))
+
+
+# -- the helper process -----------------------------------------------------------------
+
+#: What each one-word refusal from the helper's `paste` means, as the bubble says it.
+#: `inject_mac` adds "not pasted:" and the clipboard sentence; these are the reasons.
+PASTE_REASONS = {
+    "gone": "{name} quit before Send",
+    "front": "the target window changed before Send",
+    "held": "a modifier key stayed down, and Cmd-V would have arrived as something else",
+    "access": "",  # `inject_mac.permission_note`, which carries its own path
+    "submit": "",  # pasted; only the Return was declined
+    "usage": "the key helper did not understand the request",
+    # Not "refused": the helper may still post the Cmd-V after Python stops waiting.
+    # The clipboard is left holding Flow's text (`inject_mac._release`), so a late paste
+    # lands these words and never the user's old clipboard.
+    "timeout": "the key helper did not answer in time, so it may still paste",
+    "busy": "the key helper was still finishing the last paste",
+    "exited": "the key helper stopped",
+}
+
+
+class Helper:
+    """One long-lived `flow-keys` process: key events out, paste requests in.
+
+    Long-lived for `NativeTranscriber`'s reason — a process launch per paste costs more
+    than the paste — and because the tap has to be running *before* the chord is
+    pressed, not started by it.
+
+    `_line` is the whole protocol and takes a string, so the suite drives every rule
+    here without a process; `popen` is injectable for the one test that wants the pipe.
+    """
+
+    def __init__(self, binary: Path | str | None = None, *, tap: bool = True,
+                 popen=subprocess.Popen, own_pid: int | None = None) -> None:
+        self.binary = Path(binary) if binary else BINARY
+        self.tap = tap
+        self._popen = popen
+        #: Flow's own pid: the Tk window belongs to this Python process, so an `app`
+        #: line naming it is Flow coming to the front, never a paste target.
+        self.own_pid = os.getpid() if own_pid is None else own_pid
+        self.proc = None
+        #: `ready`, `denied`, `refused`, `off`, or "" before the helper has said.
+        self.keys = ""
+        #: What the helper's preflight said at start, None until it has.
+        self.listen: bool | None = None
+        self.post: bool | None = None
+        #: The last app that came to the front and was not Flow: `(pid, bundle, name)`.
+        #: This is the paste target, and it is why a click on the pill no longer costs
+        #: the paste — the pill taking the front does not change it.
+        self.front: tuple[int, str, str] | None = None
+        #: Flow's modifiers held right now, by name, from the helper's own lines.
+        self.held: set[str] = set()
+        #: Called as `listener(kind, name)` for every key line, on the reader thread.
+        self.listeners: list = []
+        self._ready = threading.Event()
+        self._lock = threading.Lock()
+        self._pending: dict[str, list] = {}
+        self._next = 0
+        #: One paste at a time: two Cmd-Vs interleaved over one pipe would be answered
+        #: in an order nobody could match up, and the clipboard is one thing anyway.
+        self._paste_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    # -- lifecycle --------------------------------------------------------------
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, timeout: float = START_TIMEOUT_SEC) -> str:
+        """Start the helper and wait for it to say whether it has a tap.
+
+        Returns the `keys` word (`ready`, `denied`, `refused`, `off`), or `exited` /
+        `timeout` when it never said one. Never raises: every failure is a word the
+        caller turns into a startup line.
+        """
+        argv = [str(self.binary)] + ([] if self.tap else ["--no-tap"])
+        try:
+            self.proc = self._popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                                    encoding="utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            return "exited"
+        self._thread = threading.Thread(target=self._read, daemon=True, name="flow-keys")
+        self._thread.start()
+        if not self._ready.wait(timeout):
+            return "exited" if not self.alive else "timeout"
+        return self.keys or "exited"
+
+    def stop(self) -> None:
+        """Close the pipe, which is the helper's way out, then make sure."""
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        if proc.poll() is None:
+            proc.kill()
+
+    def _read(self) -> None:
+        proc = self.proc
+        try:
+            for line in proc.stdout:
+                self._line(line)
+        except (OSError, ValueError):
+            pass
+        # Whatever was waiting on an answer gets one: a helper that died mid-paste is a
+        # reason on the bubble, not a send that hangs for `PASTE_TIMEOUT_SEC`.
+        self._ready.set()
+        with self._lock:
+            pending, self._pending = self._pending, {}
+        for slot in pending.values():
+            slot[1] = "exited"
+            slot[0].set()
+
+    # -- the protocol ------------------------------------------------------------
+
+    def _line(self, line: str) -> None:
+        """One line from the helper. The only parser, so the only thing to test."""
+        line = line.rstrip("\n")
+        head, _, rest = line.partition(" ")
+        if head in ("d", "u"):
+            if rest not in MOD_NAMES:
+                return
+            if head == "d":
+                self.held.add(rest)
+            else:
+                self.held.discard(rest)
+            self._tell(head, rest)
+        elif head in ("k", "K"):
+            self._tell(head, None)
+        elif head == "app":
+            fields = rest.split(" ", 2)
+            if len(fields) < 2:
+                return
+            try:
+                pid = int(fields[0])
+            except ValueError:
+                return
+            if pid == self.own_pid:
+                return
+            bundle = "" if fields[1] == "-" else fields[1]
+            self.front = (pid, bundle, fields[2] if len(fields) > 2 else "")
+        elif head == "access":
+            fields = dict(p.split("=", 1) for p in rest.split() if "=" in p)
+            self.listen = fields.get("listen") == "1"
+            self.post = fields.get("post") == "1"
+        elif head == "keys":
+            self.keys = rest.strip()
+            self._ready.set()
+        elif head in ("ok", "no"):
+            ident, _, why = rest.partition(" ")
+            with self._lock:
+                slot = self._pending.pop(ident, None)
+            if slot is not None:
+                slot[1] = None if head == "ok" else (why.strip() or "usage")
+                slot[0].set()
+
+    def _tell(self, kind: str, name: str | None) -> None:
+        for listener in self.listeners:
+            listener(kind, name)
+
+    def held_now(self) -> bool:
+        """Whether a modifier is down, as far as the tap has said. False without one."""
+        return bool(self.held) and self.keys == "ready"
+
+    def paste(self, pid: int, submit: bool = False,
+              timeout: float = PASTE_TIMEOUT_SEC) -> str | None:
+        """Ask the helper to bring `pid` forward and press Cmd-V there. None on success,
+        else one word from `PASTE_REASONS`."""
+        if not self.alive:
+            return "exited"
+        with self._paste_lock:
+            done = threading.Event()
+            slot = [done, "timeout"]
+            with self._lock:
+                self._next += 1
+                ident = str(self._next)
+                self._pending[ident] = slot
+            try:
+                self.proc.stdin.write(f"paste {ident} {int(pid)} {1 if submit else 0}\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError, AttributeError):
+                with self._lock:
+                    self._pending.pop(ident, None)
+                return "exited"
+            done.wait(timeout)
+            with self._lock:
+                self._pending.pop(ident, None)
+            return slot[1]
+
+
+# -- what the pill and `__main__` hold ------------------------------------------------
+
+class MacHotkeys:
+    """`hotkey.Hotkeys`' surface — the part the pill, Home and Help read — on a Mac.
+
+    `presses`/`drain` carry the same words; `chord` and `ask_chord` are `MacChord`s;
+    `chosen` and `failed` are empty because the Mac registers no combos.
+
+    **No combos, on purpose.** `RegisterHotKey` *takes* its key: no app sees
+    ctrl+alt+Q while Flow holds it. A listen-only tap cannot take anything, so a Mac
+    "quit" combo would also reach the app in front — and an active tap that can
+    swallow keys is a larger permission and a larger claim than this file makes. The
+    chords need neither: a modifier-only hold is harmless to pass through.
+
+    **`hook` is None, on purpose.** On Windows it is what a voice correction after a Type
+    paste stands on (it says whether a key was typed since), and the correction then
+    takes characters back with Backspace. `inject_mac` has no take-back, so a hook here
+    would offer a correction that cannot be made. None says so to every surface that
+    asks (`ui_compact._key_hook`, Home's `corrects`).
+    """
+
+    hook = None
+
+    def __init__(self, helper: Helper) -> None:
+        self.helper = helper
+        self.presses: queue.Queue[str] = queue.Queue()
+        self.chord: MacChord | None = None
+        self.ask_chord: MacChord | None = None
+        self.chosen: dict[str, str] = {}
+        self.failed: list[str] = []
+        self.ignored: list[str] = []
+        self.altgr_lines: list[str] = []
+        helper.listeners.append(self._on_key)
+
+    def _on_key(self, kind: str, name: str | None) -> None:
+        for chord in (self.chord, self.ask_chord):
+            if chord is not None:
+                chord.feed(kind, name)
+
+    def drain(self) -> list[str]:
+        out = []
+        while True:
+            try:
+                out.append(self.presses.get_nowait())
+            except queue.Empty:
+                return out
+
+    def stop(self) -> None:
+        self.helper.stop()
+
+
+# -- startup ----------------------------------------------------------------------------
+
+#: The startup lines, in the `chord   ...` shape `__main__` already prints on Windows,
+#: because that block is where somebody looks when a shortcut is dead.
+HOLD_LINE = ("chord   {gesture:8s} {keys}  (hold to talk, release to send; "
+             "tap for hands-free)")
+TOGGLE_LINE = "chord   {gesture:8s} {keys}  (press to start, again to stop)"
+ASK_LINE = "chord   ask      {keys}  (hold to ask, release to send the question)"
+IGNORED_LINE = "chord   in profile.json ignored: {combo} - {reason}"
+ASK_IGNORED_LINE = "chord   ask_chord in profile.json ignored: {combo} - {reason}"
+
+#: Input Monitoring not granted. Names the terminal and the restart, because both are
+#: the parts people get wrong: the grant is attached to the responsible process, and a
+#: tap only sees events after the process that asked has started again.
+DENIED_LINE = ("chord   unavailable: macOS has not granted Input Monitoring. Open System "
+               "Settings > Privacy & Security > Input Monitoring, switch on the terminal "
+               "you started Flow from, then restart Flow. Hold the pill to talk meanwhile.")
+REFUSED_LINE = ("chord   unavailable (macOS would not start the key listener); "
+                "hold the pill to talk")
+UNAVAILABLE_LINE = "chord   unavailable ({why}); hold the pill to talk"
+COMPILING_LINE = "keys    compiling the macOS key helper (once, a few seconds)..."
+
+
+def _echo(text) -> str:
+    flat = "".join(c if " " <= c <= "~" else "?" for c in " ".join(str(text).split()))
+    return f"'{flat[:29] + '...' if len(flat) > 32 else flat}'"
+
+
+def start(profile, say, *, keys: bool = True, paste: bool = True,
+          chord_default: str = "ctrl+win", ask_default: str = "ctrl+alt+win",
+          trace=None, helper_factory=Helper, builder=build):
+    """Start the Mac's hands, say what happened, and return `(hotkeys, helper)`.
+
+    `keys` is whether to listen for the chord (off for `--lite`, `--no-hotkeys`,
+    `--no-chord`); `paste` is whether the helper should exist for Send at all. Either
+    may be None: `hotkeys` is None when there is no chord to hold, and the pill is then
+    the gesture, as it always was; `helper` is None when there is nothing to paste with,
+    and `inject_mac` falls back to `osascript`.
+
+    Every path out prints a line when `keys` was wanted — `__main__._chord`'s contract —
+    because a chord that did not start looks exactly like one nobody pressed.
+    """
+    if not (keys or paste):
+        return None, None
+    talk_text = getattr(profile, "chord", chord_default) if profile is not None \
+        else chord_default
+    ask_text = getattr(profile, "ask_chord", ask_default) if profile is not None \
+        else ask_default
+    gesture = getattr(profile, "gesture", None) if profile is not None else None
+    # An empty chord is how somebody turns it off in the file (`__main__._chord`).
+    if keys and not (talk_text or "").strip() and not (
+            isinstance(ask_text, str) and ask_text.strip()):
+        keys = False
+        if not paste:
+            return None, None
+    try:
+        binary = builder(on_compile=lambda: say(COMPILING_LINE))
+    except NotAvailable as exc:
+        if keys:
+            say(UNAVAILABLE_LINE.format(why=exc))
+        return None, None
+    helper = helper_factory(binary, tap=keys)
+    status = helper.start()
+    if status in ("exited", "timeout"):
+        if keys:
+            say(UNAVAILABLE_LINE.format(why=f"the key helper {status}"))
+        helper.stop()
+        return None, None
+    if not keys:
+        return None, helper
+    if status == "denied":
+        say(DENIED_LINE)
+        return None, helper
+    if status != "ready":
+        say(REFUSED_LINE)
+        return None, helper
+
+    hotkeys = MacHotkeys(helper)
+    talk = None
+    if (talk_text or "").strip():
+        mods, reason = parse_chord(talk_text)
+        if mods is None:
+            say(IGNORED_LINE.format(combo=_echo(talk_text), reason=reason))
+        else:
+            talk = MacChord(hotkeys.presses, mods, gesture=gesture)
+            talk.installed = True
+            hotkeys.chord = talk
+            line = HOLD_LINE if talk.gesture == "hold" else TOGGLE_LINE
+            say(line.format(gesture=talk.gesture, keys=talk.describe()))
+    if isinstance(ask_text, str) and ask_text.strip():
+        mods, reason = parse_chord(ask_text)
+        if mods is None:
+            say(ASK_IGNORED_LINE.format(combo=_echo(ask_text), reason=reason))
+        elif talk is not None and talk.mods == mods:
+            say(ASK_IGNORED_LINE.format(combo=_echo(ask_text),
+                                        reason="those are the talk keys"))
+        else:
+            # Always a hold, and no tap: `hotkey.ASK_ACTIONS`, spelled here because
+            # that module cannot load on a Mac.
+            ask = MacChord(hotkeys.presses, mods, gesture="hold", action="ask",
+                           end_action="ask-end", break_action="ask-break",
+                           toggle_action="")
+            ask.installed = True
+            hotkeys.ask_chord = ask
+            say(ASK_LINE.format(keys=ask.describe()))
+    if hotkeys.chord is None and hotkeys.ask_chord is None:
+        return None, helper
+    if trace is not None:
+        for chord in (hotkeys.chord, hotkeys.ask_chord):
+            if chord is not None:
+                chord.trace = trace
+    return hotkeys, helper

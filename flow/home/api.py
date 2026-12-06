@@ -61,10 +61,32 @@ HOTKEY_LABELS = {
     "quit": "Quit Flow",
 }
 
+#: What this machine is called in a sentence: "on this PC" was written on Windows and
+#: read wrong on the first Mac to open Home. One name, so a message cannot say both.
+HERE = "this Mac" if sys.platform == "darwin" else "this PC"
+
+def _native_group() -> str:
+    """The group a voice with no known engine falls into: this machine's own voices —
+    `speak.NATIVE`, which is `say` on a Mac and `sapi` elsewhere, rather than Windows'
+    name on every machine."""
+    try:
+        from ..speak import NATIVE
+    except Exception:
+        NATIVE = "say" if sys.platform == "darwin" else "sapi"
+    return VOICE_ENGINES.get(NATIVE, VOICE_ENGINES["sapi"])
+
+
+#: How a chord is spelled in an error, by the names this machine's keys have
+#: (`flow.keys_mac`: win is Command, alt is Option, shown as cmd and opt).
+CHORD_EXAMPLE = "ctrl+cmd" if sys.platform == "darwin" else "ctrl+win"
+ASK_CHORD_EXAMPLE = "ctrl+opt+cmd" if sys.platform == "darwin" else "ctrl+alt+win"
+
 #: The voice engines, as somebody choosing between them needs to hear it.
 VOICE_ENGINES = {
     "sapi": "Windows voices",
-    "piper": "Piper - on this PC",
+    # `speak.py`'s Mac engine (`say`): the voices System Settings > Spoken Content has.
+    "say": "Mac voices",
+    "piper": f"Piper - on {HERE}",
     "edge": "Natural - the text goes to Microsoft",
 }
 
@@ -552,7 +574,7 @@ class Api:
                         else "loading" if live["loading"] else "not loaded yet"),
              "page": "models"},
             {"id": "agent", "title": "Ask and Refine", "done": bool(live["cli"]),
-             "detail": (f"{live['cli']} found on this PC" if live["cli"]
+             "detail": (f"{live['cli']} found on {HERE}" if live["cli"]
                         else "install claude or codex to ask questions and refine prompts"),
              "page": "models"},
             {"id": "workspace", "title": "A workspace for Ask", "done": bool(live["workspace"]),
@@ -670,7 +692,7 @@ class Api:
                 for v in listed:
                     voices.append({"name": v.name, "label": v.describe(),
                                    "engine": v.engine,
-                                   "group": VOICE_ENGINES.get(v.engine, VOICE_ENGINES["sapi"])})
+                                   "group": VOICE_ENGINES.get(v.engine, _native_group())})
             except Exception:
                 voices = []
         return {
@@ -757,13 +779,13 @@ class Api:
             from .. import parakeet
 
             if not parakeet.remove_legacy():
-                raise ApiError("the old Parakeet files are not on this PC")
+                raise ApiError(f"the old Parakeet files are not on {HERE}")
             return self.models({})
         if body.get("name") == UNLISTED_ROW:
             # Models Flow stopped listing (decisions.md 2026-10-05). Only what nothing is
             # using, and only on this press: the page names them first.
             if not self.home.models.remove_unlisted():
-                raise ApiError("there are no unlisted models on this PC")
+                raise ApiError(f"there are no unlisted models on {HERE}")
             return self.models({})
         spec = self._spec(body)
         if spec.name in self.home.models.in_use():
@@ -774,7 +796,7 @@ class Api:
         from .models import remove
 
         if not remove(spec):
-            raise ApiError(f"{spec.name} is not on this PC")
+            raise ApiError(f"{spec.name} is not on {HERE}")
         self.home.models.forget_scan()
         return self.models({})
 
@@ -927,7 +949,7 @@ class Api:
         """The voice that reads answers aloud, and whether it does. On the Models page."""
         s = self.session
         if getattr(s, "speaker", None) is None:
-            raise ApiError("spoken replies are not available on this PC")
+            raise ApiError(f"spoken replies are not available on {HERE}")
         if "voice" in body:
             name = body["voice"]
             if name is not None and name not in [v.name for v in s.voices()]:
@@ -959,7 +981,7 @@ class Api:
 
         packs = getattr(self.home, "packs", None)
         if why == edge.REFUSED:
-            why += (" - this PC's copy of the Microsoft voices is too old for it. Update "
+            why += (f" - {HERE}'s copy of the Microsoft voices is too old for it. Update "
                     "them under Better voices on the Models page."
                     if packs is not None and packs.outdated("edge") else
                     ". Choose a Windows or Piper voice for now.")
@@ -969,7 +991,7 @@ class Api:
         s = self.session
         speaker = getattr(s, "speaker", None)
         if speaker is None:
-            raise ApiError("spoken replies are not available on this PC")
+            raise ApiError(f"spoken replies are not available on {HERE}")
         self._say(speaker, "This is how Flow will read its answers to you.")
         return {"ok": True}
 
@@ -1002,7 +1024,7 @@ class Api:
                 raise ApiError("that voice is the one Flow speaks with - choose another "
                                "first")
             if not packs.delete(key):
-                raise ApiError("that voice is not on this PC")
+                raise ApiError(f"that voice is not on {HERE}")
         else:
             raise ApiError("the action is download, cancel or delete")
         return self.models({})
@@ -1488,7 +1510,7 @@ class Api:
             return self.ask_page({"conv": body.get("conv")})
         speaker = getattr(s, "speaker", None)
         if speaker is None:
-            raise ApiError("no voice on this PC - answers are shown and not read")
+            raise ApiError(f"no voice on {HERE} - answers are shown and not read")
         text, _question = self._answer(body)
         self._say(speaker, text)
         return self.ask_page({"conv": body.get("conv")})
@@ -1902,7 +1924,7 @@ class Api:
     def set_chord(self, body: dict) -> dict:
         keys = body.get("keys", "")
         if not isinstance(keys, str):
-            raise ApiError("the chord is written like ctrl+win")
+            raise ApiError(f"the chord is written like {CHORD_EXAMPLE}")
         keys = keys.strip().lower()
         profile = self._need_profile()
         if keys:
@@ -1929,7 +1951,7 @@ class Api:
         press would start both holds."""
         keys = body.get("keys", "")
         if not isinstance(keys, str):
-            raise ApiError("the Ask keys are written like ctrl+alt+win")
+            raise ApiError(f"the Ask keys are written like {ASK_CHORD_EXAMPLE}")
         keys = keys.strip().lower()
         profile = self._need_profile()
         if keys:
@@ -1973,7 +1995,7 @@ class Api:
         if path is not None and not isinstance(path, str):
             raise ApiError("a workspace is a folder path")
         if path and not Path(path).is_dir():
-            raise ApiError(f"{path} is not a folder on this PC")
+            raise ApiError(f"{path} is not a folder on {HERE}")
         self._switch_workspace(path or None)
         return self.settings({})
 
@@ -1984,7 +2006,7 @@ class Api:
             if not path:
                 return self.settings({})
         if not isinstance(path, str) or not Path(path).is_dir():
-            raise ApiError(f"{path} is not a folder on this PC")
+            raise ApiError(f"{path} is not a folder on {HERE}")
         self._switch_workspace(path)
         return self.settings({})
 
@@ -2026,7 +2048,7 @@ class Api:
         want = bool(body.get("on"))
         s = self.session
         if getattr(s, "speaker", None) is None:
-            raise ApiError("spoken replies are not available on this PC")
+            raise ApiError(f"spoken replies are not available on {HERE}")
         self._call(lambda: s.toggle_speech() if (not bool(s.muted)) != want else None)
         return self.settings({})
 
@@ -2345,7 +2367,21 @@ class Api:
 
 def _hotkey_module(name: str):
     """A function from `flow.hotkey`, or None off Windows — that module binds user32 at
-    import, and the checks it offers only mean anything where the hotkeys exist."""
+    import, and the checks it offers only mean anything where the hotkeys exist.
+
+    A Mac has a chord too (`flow.keys_mac`, the CGEventTap helper) and its own
+    `parse_chord` with the same rules under the Mac's names, so Home judges a typed
+    chord there as well; without this every string was saved unchecked and failed
+    only at the next start. Single-key hotkeys have no Mac counterpart: still None."""
+    if sys.platform == "darwin":
+        if name != "parse_chord":
+            return None
+        try:
+            from .. import keys_mac
+
+            return keys_mac.parse_chord
+        except Exception:
+            return None
     if sys.platform != "win32":
         return None
     try:

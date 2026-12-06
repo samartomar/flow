@@ -6,6 +6,43 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-06 — The Mac gets the full set: Parakeet on Metal, a Control+Command chord, `say`
+
+The first day on a real Mac (Apple M5 Pro, 20-core GPU, 48 GB, macOS 27.2.1), and the
+`docs/mac-plan.md` phases it could close without a person at the keyboard. Measured on
+the same 300 EdAcc clips as the 2026-10-05 entry:
+
+| Engine on the Mac | Errors per 100 words | Real-time factor |
+|---|---|---|
+| Parakeet GPU, parakeet.cpp v0.6.1 Metal, q8_0 | **14.5** | **0.010** (p50 53 ms a clip) |
+| Whisper `small.en`, CPU int8 | 19.3 | 0.187 (p50 1.04 s) |
+| Whisper `large-v3`, CPU int8 | — | 4.8–6.5 s an utterance: unusable |
+
+Silence and noise: 0 of 8 invented. Word confidence p1/p5/p50 0.53/0.68/0.89, CUDA's
+0.52/0.68/0.89, so the 0.45 gate holds unchanged.
+
+- **Mac `auto` is Parakeet's GPU build via Metal** (`parakeet.gpu_backend` answers
+  `metal` on Apple silicon). This is the plan's decision rule applied, not a new one: the
+  most accurate engine that holds the latency budget. First run is the PC's policy:
+  Whisper at once, the Metal build fetched in the background. An Intel Mac has no
+  backend and keeps Whisper. Apple's recogniser is skipped by `auto` until Speech
+  Recognition has been answered, so `auto` never raises that dialog.
+- **The chord is Control+Command, Ask adds Option.** Profile names are shared (`win` is
+  Command, `alt` is Option), so a profile moves between machines. Control+Command alone
+  does nothing in macOS, and a third key ends the hold as ctrl+win+d does on Windows.
+  Control+Option is VoiceOver's; Fn/Globe is macOS's own dictation key and is refused.
+  The source is a listen-only `CGEventTap` in `native/flow_keys.swift`, which also posts
+  the Cmd-V into the app that was in front before Flow, so a click on the pill no longer
+  costs the paste.
+- **Replies speak through `/usr/bin/say`**, the Mac's default where SAPI is Windows'.
+  About 0.6 s to first audio; one process a reply, since keeping one warm saved 0.15 s.
+- **No menu-bar icon yet**: only a native process can own an `NSStatusItem`. The pill's
+  menu gains Open Flow and Quit Flow, and the Dock icon brings the pill back.
+
+**Reopen:** a Speech Recognition grant and an EdAcc run of Apple's recogniser (never
+measured), and the desk checks in NEEDS_YOU (permissions, focus after a pill click,
+release-to-paste latency).
+
 ### 2026-10-05 — Parakeet on the GPU is the primary engine, and the Whisper catalog is cut to four
 
 The owner read the benchmark and decided. The measurement was 300 clips of accented English

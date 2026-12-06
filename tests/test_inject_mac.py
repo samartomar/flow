@@ -12,6 +12,7 @@ wrong.
 """
 
 import subprocess
+import time
 import unittest
 from unittest import mock
 
@@ -238,8 +239,6 @@ class TheStartupLine(unittest.TestCase):
             line.encode("cp437")
 
 
-if __name__ == "__main__":  # pragma: no cover
-    unittest.main()
 
 class TestATerminalNeverRunsWhatWasDictated(unittest.TestCase):
     """The guard `inject.py` has had since 2026-08-03, on the platform that had none.
@@ -451,3 +450,291 @@ class TestTheFrontmostQuery(unittest.TestCase):
         ran = Ran(fail="frontmost", reason="(-1719)")
         with mock.patch.object(inject_mac, "_run", ran):
             self.assertEqual(inject_mac.frontmost(), ("", ""))
+
+
+class FakeHelper:
+    """`keys_mac.Helper` as `inject_mac` sees it: alive, a remembered front app, and a
+    `paste` that answers with one word (None for done)."""
+
+    def __init__(self, front=(4242, "com.apple.TextEdit", "TextEdit"), answer=None,
+                 alive=True):
+        self.front, self.answer, self.alive = front, answer, alive
+        self.pastes: list[tuple[int, bool]] = []
+
+    def paste(self, pid, submit=False):
+        self.pastes.append((pid, submit))
+        return self.answer
+
+
+class TestTheHelperRoute(unittest.TestCase):
+    """Cmd-V from `flow-keys` into the app that was in front before Flow.
+
+    The reason this route exists is the click: a Tk window can make Python the frontmost
+    app, and "paste into whatever is frontmost" then means Flow, which the `osascript`
+    route can only refuse. The helper remembers the last app that was not Flow and
+    brings it back first.
+    """
+
+    def setUp(self):
+        inject_mac.take_warnings()
+        self.addCleanup(inject_mac.take_warnings)
+        self.addCleanup(inject_mac.use_helper, None)
+
+    def run_paste(self, helper, ran=None, text="hello", **kw):
+        ran = ran or Ran()
+        inject_mac.use_helper(helper)
+        with mock.patch.object(inject_mac, "_run", ran), \
+                mock.patch.object(inject_mac, "_restore_later") as later:
+            ok = inject_mac.paste(text, **kw)
+        return ok, ran, later, inject_mac.take_warnings()
+
+    def test_it_pastes_into_the_remembered_app_without_asking_system_events(self):
+        helper = FakeHelper()
+        ok, ran, later, warnings = self.run_paste(helper)
+        self.assertTrue(ok)
+        self.assertEqual(helper.pastes, [(4242, False)])
+        self.assertNotIn("osascript", ran.tools)
+        self.assertEqual(ran.copied(), ["hello"])
+        later.assert_called_once_with("old text")
+        self.assertEqual(warnings, [])
+
+    def test_even_when_flow_is_frontmost(self):
+        # The front app as System Events would see it is Flow; the helper's answer is the
+        # app before it, so the click on the pill costs nothing.
+        helper = FakeHelper()
+        ok, _ran, _later, _w = self.run_paste(helper, Ran(front="Python"))
+        self.assertTrue(ok)
+        self.assertEqual(helper.pastes[0][0], 4242)
+
+    def test_the_clipboard_is_written_before_the_keys(self):
+        order = []
+        helper = FakeHelper()
+        helper.paste = lambda pid, submit=False: order.append("keys")
+        ran = Ran()
+
+        def run(argv, stdin=None):
+            if argv[0] == "pbcopy":
+                order.append("copy")
+            return ran(argv, stdin)
+
+        self.run_paste(helper, run)
+        self.assertEqual(order, ["copy", "keys"])
+
+    def test_submit_is_passed_through(self):
+        helper = FakeHelper()
+        self.run_paste(helper, submit=True)
+        self.assertEqual(helper.pastes, [(4242, True)])
+
+    def test_the_terminal_guard_still_refuses_lines_that_would_run(self):
+        helper = FakeHelper(front=(7, "com.apple.Terminal", "Terminal"))
+        ok, ran, later, warnings = self.run_paste(helper, text="a\nb")
+        self.assertFalse(ok)
+        self.assertEqual(helper.pastes, [])
+        self.assertEqual(ran.copied(), ["a\nb"])
+        later.assert_not_called()
+        self.assertIn("each line", warnings[0])
+
+    def test_and_strips_the_trailing_newline_for_one(self):
+        helper = FakeHelper(front=(7, "com.apple.Terminal", "Terminal"))
+        _ok, ran, _later, _w = self.run_paste(helper, text="ls -la\n")
+        self.assertEqual(ran.copied(), ["ls -la"])
+
+    def test_no_accessibility_is_the_permission_note(self):
+        ok, _ran, later, warnings = self.run_paste(FakeHelper(answer="access"))
+        self.assertFalse(ok)
+        later.assert_not_called()
+        self.assertEqual(warnings, [inject_mac.permission_note()])
+
+    def test_each_refusal_is_a_sentence_with_the_clipboard_in_it(self):
+        for why in ("gone", "front", "held", "timeout", "exited", "something new"):
+            with self.subTest(why=why):
+                ok, _ran, later, warnings = self.run_paste(FakeHelper(answer=why))
+                self.assertFalse(ok)
+                later.assert_not_called()
+                self.assertTrue(warnings[0].startswith("not pasted: "))
+                self.assertIn("Cmd-V puts it in", warnings[0])
+                warnings[0].encode("ascii")
+        _ok, _ran, _later, warnings = self.run_paste(FakeHelper(answer="gone"))
+        self.assertIn("TextEdit quit", warnings[0])
+
+    def test_a_declined_return_still_counts_as_pasted(self):
+        ok, _ran, later, warnings = self.run_paste(FakeHelper(answer="submit"),
+                                                   submit=True)
+        self.assertTrue(ok)
+        later.assert_called_once()
+        self.assertIn("not submitted", warnings[0])
+
+    def test_with_no_remembered_app_it_falls_back_to_system_events(self):
+        helper = FakeHelper(front=None)
+        ok, ran, _later, _w = self.run_paste(helper)
+        self.assertTrue(ok)
+        self.assertEqual(helper.pastes, [])
+        self.assertIn('keystroke "v"', ran.script())
+
+    def test_and_so_does_a_helper_that_has_died(self):
+        helper = FakeHelper(alive=False)
+        ok, ran, _later, _w = self.run_paste(helper)
+        self.assertTrue(ok)
+        self.assertEqual(helper.pastes, [])
+        self.assertIn('keystroke "v"', ran.script())
+
+
+class TestACorrectionIsRefusedRatherThanCrashing(unittest.TestCase):
+    """`on_send` passes `remove` for a correction after a Type paste. Windows takes the
+    characters back with Backspace; a Mac has no take-back, and a TypeError out of
+    `paste` would have been the bubble's only account of it."""
+
+    def test_remove_is_a_sentence(self):
+        inject_mac.take_warnings()
+        with mock.patch.object(inject_mac, "_run") as ran:
+            self.assertFalse(inject_mac.paste("new", remove="old"))
+        ran.assert_not_called()
+        self.assertIn("not changed", inject_mac.take_warnings()[0])
+
+
+class TestAutomationIsNotAccessibility(unittest.TestCase):
+    """-1743: the terminal may not send Apple Events to System Events at all.
+
+    A separate switch, under Automation rather than Accessibility, asked for by its own
+    prompt the first time. The Accessibility note sent people to the wrong list."""
+
+    def test_it_gets_its_own_note(self):
+        inject_mac.take_warnings()
+        ran = Ran(fail="System Events",
+                  reason="execution error: Not authorized to send Apple events to "
+                         "System Events. (-1743)")
+        with mock.patch.object(inject_mac, "_run", ran), \
+                mock.patch.object(inject_mac, "_restore_later"):
+            self.assertFalse(inject_mac.paste("hello"))
+        note = inject_mac.take_warnings()[0]
+        self.assertIn("Automation", note)
+        self.assertIn("System Events", note)
+        self.assertNotIn("Accessibility", note)
+        note.encode("ascii")
+
+    def test_and_is_not_mistaken_for_the_accessibility_codes(self):
+        self.assertFalse(inject_mac.denied("(-1743)"))
+        self.assertTrue(inject_mac.automation_denied("(-1743)"))
+
+
+class TestTheBorrowedClipboard(unittest.TestCase):
+    """`inject.py`'s two clipboard faults, which this file still had.
+
+    A second send inside the 8 s delay read Flow's own first payload as "what the user
+    had" and restored that; and a copy made during the delay was overwritten. Driven
+    through a fake pasteboard and a zero delay, so the restore worker really runs.
+    """
+
+    def setUp(self):
+        inject_mac.take_warnings()
+        self.addCleanup(inject_mac.take_warnings)
+        self.board = ["the user's text"]
+        self.addCleanup(inject_mac._release)
+
+        def run(argv, stdin=None):
+            if argv[0] == "pbpaste":
+                return True, self.board[0]
+            if argv[0] == "pbcopy":
+                self.board[0] = stdin
+                return True, ""
+            if argv[0] == "osascript" and is_query(argv[-1]):
+                return True, "TextEdit|com.apple.TextEdit"
+            return True, ""
+
+        self.run = run
+
+    def settle(self):
+        worker = inject_mac._BORROWED.worker
+        if worker is not None:
+            worker.join(2.0)
+
+    def test_two_quick_sends_give_back_what_the_user_had(self):
+        with mock.patch.object(inject_mac, "_run", self.run), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.05):
+            inject_mac.paste("first")
+            inject_mac.paste("second")
+            self.settle()
+        self.assertEqual(self.board[0], "the user's text")
+
+    def test_a_copy_made_meanwhile_is_kept(self):
+        with mock.patch.object(inject_mac, "_run", self.run), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.1):
+            inject_mac.paste("dictated")
+            self.board[0] = "copied after the paste"
+            self.settle()
+        self.assertEqual(self.board[0], "copied after the paste")
+        self.assertIn("kept what you copied", inject_mac.take_warnings()[0])
+
+    def test_an_empty_clipboard_is_not_written_back_over_the_draft(self):
+        # `pbpaste` says "" for an empty board and for an image alike; writing "" back
+        # would take the dictated text away and give nothing.
+        self.board[0] = ""
+        with mock.patch.object(inject_mac, "_run", self.run), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.01):
+            inject_mac.paste("dictated")
+            self.settle()
+        self.assertEqual(self.board[0], "dictated")
+
+    def test_a_refusal_cancels_a_restore_that_was_pending(self):
+        # Told to press Cmd-V by hand, the user must find the text there — an earlier
+        # send's restore landing afterwards would take it away.
+        with mock.patch.object(inject_mac, "_run", self.run), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.1):
+            inject_mac.paste("first")
+            with mock.patch.object(inject_mac, "frontmost",
+                                   return_value=("Terminal", "com.apple.Terminal")):
+                self.assertFalse(inject_mac.paste("a\nb"))
+            self.settle()
+        self.assertEqual(self.board[0], "a\nb")
+
+    def test_a_restore_due_mid_paste_waits_for_that_paste(self):
+        # Review 2026-12-06: the second send inherited the debt but only pushed the
+        # deadline after its keystroke returned, so a restore due meanwhile put the
+        # user's clipboard back under the Cmd-V and that is what got pasted.
+        pasted = []
+
+        def slow(argv, stdin=None):
+            if argv[0] == "osascript" and not is_query(argv[-1]):
+                time.sleep(0.2)
+                pasted.append(self.board[0])
+                return True, ""
+            return self.run(argv, stdin)
+
+        with mock.patch.object(inject_mac, "_run", slow), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.3):
+            inject_mac.paste("first")
+            time.sleep(0.15)
+            inject_mac.paste("second")
+            self.settle()
+        self.assertEqual(pasted, ["first", "second"])
+        self.assertEqual(self.board[0], "the user's text")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
+
+
+class TestTheOsascriptRouteGivesTheFrontBack(unittest.TestCase):
+    """A click on the pill puts Flow in front; without the helper, the pill's record of
+    the app before it is what lets the paste still land there."""
+
+    def setUp(self):
+        from flow import inject_mac
+        self.m = inject_mac
+        self.addCleanup(setattr, inject_mac, "last_front", inject_mac.last_front)
+
+    def test_no_record_means_no_activation(self):
+        self.m.last_front = None
+        self.assertFalse(self.m._give_back())
+
+    def test_a_recorded_pid_is_activated_and_the_caller_asks_again(self):
+        self.m.last_front = lambda: 4242
+        with mock.patch("flow.ui.mac_activate", return_value=True) as act, \
+                mock.patch.object(self.m.time, "sleep"):
+            self.assertTrue(self.m._give_back())
+        act.assert_called_once_with(4242)
+
+    def test_a_refused_activation_leaves_the_refusal_in_place(self):
+        self.m.last_front = lambda: 4242
+        with mock.patch("flow.ui.mac_activate", return_value=False):
+            self.assertFalse(self.m._give_back())

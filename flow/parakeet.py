@@ -47,7 +47,26 @@ any of the 8 clips, on either backend. It costs a process, ~1 GB of video memory
 and checked before every launch (0.05 s for Vulkan's, 0.17 s for CUDA's, measured), and the
 helper is bound to 127.0.0.1 and tied to Flow with a Windows Job Object so it cannot listen on
 the network or outlive a hard kill. It needs no add-on and no onnxruntime, only a CUDA runtime
-(`[cuda]`, NVIDIA's own wheels) or a Vulkan driver; Windows only for now.
+(`[cuda]`, NVIDIA's own wheels) or a Vulkan driver.
+
+**On a Mac it is the Metal build** (`metal`, Apple silicon only): parakeet.cpp's own
+`macos-metal-arm64` release, a 2.6 MB `.tar.gz` holding a 3.5 MB `parakeet-server` that links
+nothing outside the OS (Metal, Accelerate, Foundation; checked with `otool -L`) and needs
+macOS 14. Same model file, same HTTP shape, same word-confidence gate. Measured on an Apple
+M5 Pro (20-core GPU, macOS 27.2), 2026-12-06, the same 300 clips:
+
+    backend   errors/100   RTF     real time   p50 / p95 per clip   load        footprint
+    Metal        14.5      0.010     103x         53 / 112 ms       0.4 s warm  1015 MB
+
+Per group: indian 15.5, japanese 20.3, russian 9.3, spanish 12.9, us-control 16.4 - level with
+CUDA's. Silence: nothing invented on any of the 8 clips. Mean word confidence p1 0.53, p5 0.68,
+p50 0.89 against CUDA's 0.52 / 0.68 / 0.89, so `clean.WORD_CONF_MIN` (0.45) needs no Mac value.
+The first load after the download took 6.9 s (Metal building its pipelines), 0.3-0.4 s after.
+What differs is said
+where it differs: the archive is a tarball (`_unpack`), the executable needs its mode bits
+(`chmod 755`, which a zip on Windows never had to carry), there is no Job Object, so a helper
+a hard kill left behind is stopped at the next start instead (`_reap_orphans`), and the memory
+it takes is the Mac's unified memory rather than a card's.
 
 **What it costs, stated rather than discovered.**
 
@@ -285,6 +304,9 @@ def runtime_installed() -> tuple[bool, str]:
 #: publishes for the assets, which match the ones computed from the downloads.
 CPP_REPO = "mudler/parakeet.cpp"
 CPP_VERSION = "v0.6.1"
+#: The helper's file name in the Windows releases. The macOS release's has no extension, so
+#: each `Runtime` carries its own (`Runtime.exe`); this stays for what is Windows by
+#: construction (Setup's CUDA payload, `cuda_setup.py`).
 SERVER_EXE = "parakeet-server.exe"
 
 #: What `LOAD_SEC` is for the GPU build, by backend. Steady state is about a second and a
@@ -293,22 +315,31 @@ SERVER_EXE = "parakeet-server.exe"
 #: from PTX) took **26.9 s** with the driver's cache disabled and 16 s in an earlier run, and
 #: is fast once the driver has cached them. Flow cannot see that cache, so it remembers its
 #: own first success in a marker file beside the helper and promises 30 s until it exists.
-GPU_LOAD_SEC = {"cuda": 2, "vulkan": 2}
-GPU_FIRST_LOAD_SEC = {"cuda": 30}
+#: Metal, measured on an M5 Pro: 6.9 s the first time (pipelines compiled, the model just
+#: downloaded), 0.3-0.4 s every time after, warm-up decode included.
+GPU_LOAD_SEC = {"cuda": 2, "vulkan": 2, "metal": 1}
+GPU_FIRST_LOAD_SEC = {"cuda": 30, "metal": 10}
 LOADED_MARKER = ".loaded"
 
 
 @dataclass(frozen=True)
 class Runtime:
-    """One backend's helper, as released: the zip, and the executable inside it."""
+    """One backend's helper, as released: the archive, and the executable inside it.
+
+    `zip` is the release archive whatever its format - a `.zip` for Windows, a `.tar.gz`
+    for macOS (`_unpack` reads both by the name's suffix). The field kept its name because
+    Setup's pins and the Models page's sizes read it.
+    """
 
     backend: str
     zip: File
-    #: SHA-256 and size of the extracted `parakeet-server.exe`. Pinned rather than recorded
+    #: SHA-256 and size of the extracted server executable. Pinned rather than recorded
     #: at install, so a file swapped on disk after the download is caught too — Flow is
     #: about to *execute* it, which is why it is hashed again before every launch.
     exe_sha256: str
     exe_bytes: int
+    #: The executable's name inside the archive and on disk.
+    exe: str = SERVER_EXE
 
     @property
     def dirname(self) -> str:
@@ -326,6 +357,15 @@ RUNTIMES: dict[str, Runtime] = {
         File(f"parakeet-{CPP_VERSION}-bin-win-vulkan-x64.zip", 36_194_416,
              "1b9adfb041394ebd016865a15699614a3c095876e07e7c3d67669d5a00cdda86"),
         "0c834c36dfc2ceab0d25ade2633b7605b314ef0869dee45aa9716c7919e7b715", 59_278_848),
+    # Apple silicon. Downloaded 2026-12-06 and hashed on an M5 Pro: the archive's SHA-256 is
+    # the digest GitHub publishes for the asset, and the server inside it is a thin arm64
+    # Mach-O, ad-hoc (linker) signed, minimum macOS 14.0, linking only system frameworks.
+    "metal": Runtime(
+        "metal",
+        File(f"parakeet-{CPP_VERSION}-bin-macos-metal-arm64.tar.gz", 2_587_801,
+             "bc97b5e6253e928d1127f48f08242324317495ef8708e31db1e09b9537d1bb74"),
+        "868881f3da9bc9c5e72e57fe0d9e8a66bb84199cb374b7814e159d4f5917c6ba", 3_508_784,
+        exe="parakeet-server"),
 }
 
 #: What the CUDA helper links beside the system: the runtime and cuBLAS, both from NVIDIA's
@@ -333,7 +373,7 @@ RUNTIMES: dict[str, Runtime] = {
 #: listing of the executable and by running it with nothing else on its PATH.
 CUDA_DLLS = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
 
-BACKEND_LABEL = {"cuda": "CUDA", "vulkan": "Vulkan"}
+BACKEND_LABEL = {"cuda": "CUDA", "vulkan": "Vulkan", "metal": "Metal"}
 
 _backend_cache: tuple[str, str] | None = None
 _nvidia_cache: bool | None = None
@@ -358,7 +398,13 @@ def _nvidia_present() -> bool:
     global _nvidia_cache
     if _nvidia_cache is None:
         _nvidia_cache = False
-        exe = _nvidia_smi()
+        try:
+            exe = _nvidia_smi()
+        except (OSError, AttributeError):
+            # `shutil.which` on a Python whose `sys.platform` says win32 but is not
+            # Windows (a test pretending to be one, on a Mac) reaches `_winapi`, which is
+            # None there. A probe that cannot run is "no NVIDIA GPU", not a crash.
+            exe = None
         if exe:
             try:
                 out = subprocess.run([exe, "-L"], capture_output=True, text=True, timeout=10,
@@ -400,10 +446,38 @@ def _vulkan_loader() -> bool:
         return False
 
 
+def _apple_silicon() -> bool:
+    """Whether this Mac has an Apple GPU, which every Apple silicon Mac has, with Metal.
+
+    Asked of the kernel and not of `platform.machine()` alone: a Python running under
+    Rosetta reports x86_64 on an arm64 Mac, and the arm64 helper would still run there
+    natively. `hw.optional.arm64` is 1 on Apple silicon whatever the caller's architecture.
+    """
+    import platform
+
+    if platform.machine() == "arm64":
+        return True
+    try:
+        out = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True,
+                             text=True, timeout=5)
+        return out.stdout.strip() == "1"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _detect_backend() -> tuple[str, str]:
-    """`(backend, why not)`: "cuda", "vulkan", or "" with the reason there is none."""
+    """`(backend, why not)`: "cuda", "vulkan", "metal", or "" with the reason there is none.
+
+    On a Mac the answer is Metal on Apple silicon and nothing on an Intel Mac: parakeet.cpp
+    ships only a CPU build for macOS x64, which is not a GPU build, and the ONNX builds are
+    already Flow's answer for a CPU (not measured against each other: no Intel Mac here).
+    """
+    if sys.platform == "darwin":
+        if _apple_silicon():
+            return "metal", ""
+        return "", "the GPU build of Parakeet needs Apple silicon on a Mac (Metal)"
     if sys.platform != "win32":
-        return "", "the GPU build of Parakeet is Windows-only for now"
+        return "", "the GPU build of Parakeet runs on Windows and Apple silicon Macs only"
     nvidia = _nvidia_present()
     if nvidia and cuda_dirs():
         return "cuda", ""
@@ -438,7 +512,7 @@ def runtime_present(backend: str) -> bool:
     runtime = RUNTIMES.get(backend)
     if runtime is None:
         return False
-    exe = runtime_dir(backend) / SERVER_EXE
+    exe = runtime_dir(backend) / runtime.exe
     try:
         return exe.is_file() and exe.stat().st_size == runtime.exe_bytes
     except OSError:
@@ -453,7 +527,7 @@ def verify_runtime(backend: str) -> Path:
     alternative is executing whatever a file on disk has become since it was verified.
     """
     runtime = RUNTIMES[backend]
-    exe = runtime_dir(backend) / SERVER_EXE
+    exe = runtime_dir(backend) / runtime.exe
     if not runtime_present(backend):
         raise NotAvailable(f"the GPU helper is not installed yet ({exe})")
     digest = hashlib.sha256()
@@ -464,7 +538,7 @@ def verify_runtime(backend: str) -> Path:
     except OSError as exc:
         raise NotAvailable(f"could not read the GPU helper: {exc}") from exc
     if digest.hexdigest() != runtime.exe_sha256:
-        raise NotAvailable(f"{SERVER_EXE} does not match the release it was downloaded from "
+        raise NotAvailable(f"{runtime.exe} does not match the release it was downloaded from "
                            f"- not running it. Delete {exe.parent} and download it again")
     return exe
 
@@ -704,6 +778,17 @@ def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _safe_match(filename: str, is_file: bool, name: str) -> int | None:
+    """The depth of archive member `filename` when it is a regular file called `name` at a
+    path that stays inside the archive, else None. Shared by the zip and tar readers."""
+    parts = PurePosixPath(filename.replace("\\", "/")).parts
+    if (is_file and parts and parts[-1] == name and ".." not in parts
+            and not filename.startswith(("/", "\\"))
+            and not (len(filename) > 1 and filename[1] == ":")):
+        return len(parts)
+    return None
+
+
 def _member(archive: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
     """The one file called `name` in `archive`, wherever it sits — and never by its own path.
 
@@ -713,37 +798,101 @@ def _member(archive: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
     """
     found = []
     for info in archive.infolist():
-        parts = PurePosixPath(info.filename.replace("\\", "/")).parts
-        if (not info.is_dir() and parts and parts[-1] == name and ".." not in parts
-                and not info.filename.startswith(("/", "\\"))
-                and not (len(info.filename) > 1 and info.filename[1] == ":")):
-            found.append((len(parts), info))
+        depth = _safe_match(info.filename, not info.is_dir(), name)
+        if depth is not None:
+            found.append((depth, info))
     if not found:
         raise NotAvailable(f"the release archive has no {name}")
     return min(found, key=lambda pair: pair[0])[1]
 
 
+def _tar_member(archive, name: str):
+    """`_member` for a tarball: regular files only, so a symlink or a device node called
+    `parakeet-server` is never what gets copied out and executed."""
+    found = []
+    for info in archive.getmembers():
+        depth = _safe_match(info.name, info.isreg(), name)
+        if depth is not None:
+            found.append((depth, info))
+    if not found:
+        raise NotAvailable(f"the release archive has no {name}")
+    return min(found, key=lambda pair: pair[0])[1]
+
+
+def _unpack(archive: Path, out: Path, names: tuple[str, ...]) -> None:
+    """Copy `names` out of a release archive into `out`, by basename, nothing else.
+
+    A `.zip` (the Windows releases) or a `.tar.gz` (the macOS one), told apart by the
+    archive's pinned name rather than sniffed. Neither format's own extraction is used:
+    `extractall` writes where the archive says, and this writes only where Flow says.
+    """
+    import tarfile
+
+    if archive.name.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(archive, "r:gz") as tf:
+            for name in names:
+                source = tf.extractfile(_tar_member(tf, name))
+                if source is None:
+                    raise NotAvailable(f"the release archive's {name} is not a file")
+                with source, open(out / name, "wb") as sink:
+                    shutil.copyfileobj(source, sink)
+        return
+    with zipfile.ZipFile(archive) as zf:
+        for name in names:
+            with zf.open(_member(zf, name)) as source, open(out / name, "wb") as sink:
+                shutil.copyfileobj(source, sink)
+
+
+def _make_runnable(exe: Path) -> None:
+    """What a POSIX helper needs before it can be started; nothing on Windows.
+
+    **The mode.** Copied out of an archive by bytes, the file is 0644, and a 0644 file is a
+    `PermissionError` at `Popen`. 0755, as the release itself ships it.
+
+    **Quarantine.** macOS stops an unsigned or ad-hoc-signed binary only when it carries
+    `com.apple.quarantine`, and that attribute is written by apps that opt in (browsers,
+    Mail) - not by `urllib`, and not on a file this process creates. So a helper fetched by
+    Flow has none (checked on the M5 Pro: only `com.apple.provenance`, which Gatekeeper does
+    not gate on, and the server ran). It is removed anyway, best effort, for the one path
+    that can carry it: a release somebody downloaded in a browser and copied in by hand.
+    """
+    if sys.platform == "win32":
+        return
+    try:
+        exe.chmod(0o755)
+    except OSError as exc:
+        raise NotAvailable(f"could not make the GPU helper executable: {exc}") from exc
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(["xattr", "-d", "com.apple.quarantine", str(exe)],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -> Path:
-    """The helper for one backend: the release zip, checked, and from it `parakeet-server.exe`
-    and its `LICENSE` — nothing else is extracted — into `runtime_dir`, atomically."""
+    """The helper for one backend: the release archive, checked, and from it the server
+    executable and its `LICENSE` — nothing else is extracted — into `runtime_dir`,
+    atomically."""
+    import tarfile
+
     dest = runtime_dir(runtime.backend)
     scratch = _scratch(dest.parent)
     try:
-        archive = scratch / "release.zip"
+        # Named after the pinned asset, so `_unpack` reads the format the pin says it is.
+        archive = scratch / runtime.zip.name
         _download(url_for(runtime.zip.name), archive, runtime.zip, 0, total, progress, cancelled)
         out = scratch / "unpacked"
         out.mkdir()
         try:
-            with zipfile.ZipFile(archive) as zf:
-                for name in (SERVER_EXE, "LICENSE"):
-                    with zf.open(_member(zf, name)) as source, open(out / name, "wb") as sink:
-                        shutil.copyfileobj(source, sink)
-        except (zipfile.BadZipFile, OSError) as exc:
+            _unpack(archive, out, (runtime.exe, "LICENSE"))
+        except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError) as exc:
             raise NotAvailable(f"could not unpack the GPU helper: {exc}") from exc
-        exe = out / SERVER_EXE
+        exe = out / runtime.exe
         digest = hashlib.sha256(exe.read_bytes()).hexdigest()
         if digest != runtime.exe_sha256 or exe.stat().st_size != runtime.exe_bytes:
-            raise NotAvailable(f"{SERVER_EXE} in the release is not the one this Flow pins")
+            raise NotAvailable(f"{runtime.exe} in the release is not the one this Flow pins")
+        _make_runnable(exe)
         if cancelled is not None and cancelled():
             raise Cancelled()
         _install(out, dest, "GPU helper")
@@ -768,7 +917,7 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     huggingface.co. Raises `NotAvailable`, with the reason, for every way this can fail.
 
     **The GPU build is two downloads**, and `dest` is its model's directory: the helper
-    (`parakeet-server.exe` and `LICENSE` out of the pinned release zip on github.com, for
+    (the server and `LICENSE` out of the pinned release archive on github.com, for
     `backend` or the one `gpu_backend()` chose) unless it is already installed and
     verified, then the model. `runtime_url_for(name)` overrides the zip's source. Progress
     counts both, so the bar is one bar.
@@ -993,7 +1142,8 @@ def _bind_to_job(proc: subprocess.Popen) -> bool:
     the job is terminated. A GPU helper that outlived Flow would hold the model in video
     memory with nobody to talk to it, which `unload()` and `atexit` cover on a clean exit
     and cannot on any other. Best effort: False if this is not Windows or the OS said no,
-    and the callers still stop the helper themselves.
+    and the callers still stop the helper themselves. Off Windows, `_reap_orphans` is the
+    substitute: it cannot stop a helper at the moment Flow dies, only at the next start.
     """
     global _job_handle
     if sys.platform != "win32":
@@ -1046,6 +1196,74 @@ def _bind_to_job(proc: subprocess.Popen) -> bool:
         return False
 
 
+#: Beside the helper, one file per running helper on a system with no Job Object:
+#: `.helper-<helper pid>`, holding the pid of the Flow that started it.
+_OWNER_PREFIX = ".helper-"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it exists and is somebody else's: alive, and not ours to judge
+    return True
+
+
+def _command_of(pid: int) -> str:
+    """The executable path of process `pid`, as `ps` reports it, or ""."""
+    try:
+        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip()
+
+
+def _reap_orphans(exe: Path) -> int:
+    """Stop helpers a previous Flow started from `exe` and did not live to stop. POSIX only.
+
+    **Why this and not a Job Object.** Windows ends a helper with its parent
+    (`_bind_to_job`); macOS has no equivalent a child can be put in from Python, so a Flow
+    killed hard (`kill -9`, a crash, a force quit) leaves `parakeet-server` running with the
+    model in memory - ~1 GB of a Mac's unified memory - and nobody to talk to it. Each start
+    records `.helper-<pid>` with its owner's pid beside the executable, each clean stop
+    removes it, and each start stops what the records say outlived its owner.
+
+    Three checks before a kill, because killing the wrong process is worse than a leak: the
+    owner is gone, the helper is still there, and it is still *this* executable (a pid can
+    be reused). A helper whose owner is alive - another Flow, or a benchmark beside Flow -
+    is left alone. Returns how many were stopped.
+    """
+    import signal
+
+    stopped = 0
+    try:
+        records = list(exe.parent.glob(_OWNER_PREFIX + "*"))
+    except OSError:
+        return 0
+    for record in records:
+        try:
+            helper = int(record.name[len(_OWNER_PREFIX):])
+            owner = int(record.read_text(encoding="utf-8").strip() or 0)
+        except (OSError, ValueError):
+            continue
+        if owner and _alive(owner):
+            continue
+        if _alive(helper) and _command_of(helper) == str(exe):
+            try:
+                os.kill(helper, signal.SIGTERM)
+                stopped += 1
+            except OSError:
+                pass
+        try:
+            record.unlink()
+        except OSError:
+            pass
+    return stopped
+
+
 def _free_port() -> int:
     """A port nothing is listening on, on the loopback interface only."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -1096,6 +1314,8 @@ class _Helper:
         self.port = 0
         self.proc: subprocess.Popen | None = None
         self._log = ""
+        #: This helper's `.helper-<pid>` record, off Windows (`_reap_orphans`).
+        self._record: Path | None = None
 
     @property
     def alive(self) -> bool:
@@ -1111,6 +1331,8 @@ class _Helper:
         env = dict(os.environ)
         if self.env_dirs:
             env["PATH"] = os.pathsep.join(self.env_dirs + [env.get("PATH", "")])
+        if sys.platform != "win32" and not self.prefix:
+            _reap_orphans(self.exe)
         fd, self._log = tempfile.mkstemp(prefix="flow-parakeet-", suffix=".log")
         try:
             with os.fdopen(fd, "wb") as sink:
@@ -1121,7 +1343,13 @@ class _Helper:
         except OSError as exc:
             self._forget_log()
             raise NotAvailable(f"could not start the GPU helper: {exc}") from exc
-        _bind_to_job(self.proc)
+        if not _bind_to_job(self.proc) and sys.platform != "win32":
+            record = self.exe.parent / f"{_OWNER_PREFIX}{self.proc.pid}"
+            try:
+                record.write_text(f"{os.getpid()}\n", encoding="utf-8")
+                self._record = record
+            except OSError:
+                pass  # only the clean-up after a hard kill; the helper itself is fine
         deadline = time.monotonic() + timeout
         while True:
             if "listening on" in self.log_text():
@@ -1144,6 +1372,10 @@ class _Helper:
         text = self.log_text()
         lowered = text.lower()
         if "out of memory" in lowered or "cudamalloc failed" in lowered:
+            # On a Mac the GPU's memory is the machine's memory, so "video memory" would
+            # send the reader looking for a card that is not there.
+            if sys.platform == "darwin":
+                return "not enough free memory for Parakeet on this Mac's GPU"
             return "not enough video memory for Parakeet on this GPU"
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         code = self.proc.returncode if self.proc is not None else None
@@ -1203,6 +1435,12 @@ class _Helper:
                     proc.wait(timeout=5.0)
                 except subprocess.TimeoutExpired:
                     pass
+        record, self._record = self._record, None
+        if record is not None:
+            try:
+                record.unlink()
+            except OSError:
+                pass
         self._forget_log()
 
     def _forget_log(self) -> None:
@@ -1283,12 +1521,12 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
         backend = self.backend
         if backend in RUNTIMES:
             out.append(("parakeet.cpp", f"{CPP_VERSION}-{backend}"))
-            out.append((SERVER_EXE, RUNTIMES[backend].exe_sha256[:16]))
+            out.append((RUNTIMES[backend].exe, RUNTIMES[backend].exe_sha256[:16]))
         return out
 
     @property
     def backend(self) -> str:
-        """"cuda" or "vulkan" - the backend this transcriber runs on, or would."""
+        """"cuda", "vulkan" or "metal" - the backend this transcriber runs on, or would."""
         return self._backend or gpu_backend()[0]
 
     @property

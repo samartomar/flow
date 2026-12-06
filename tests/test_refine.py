@@ -2182,3 +2182,53 @@ class TestAFailureReasonIsNeverTheUsersWords(unittest.TestCase):
         import inspect
 
         self.assertIn("_why(err, out, prompt)", inspect.getsource(refine_mod._run))
+
+
+class TestAMacFindsItsCliWithoutItsShellsPath(unittest.TestCase):
+    """A Flow started from Finder has launchd's PATH, `/usr/bin:/bin:/usr/sbin:/sbin`.
+
+    Measured on macOS 27.2: under that PATH `shutil.which` found none of claude, codex,
+    node or kiro-cli, all of which a terminal there finds. `search_path` appends the
+    directories their installers use; these pin that it appends rather than reorders, that
+    it adds nothing off a Mac, and that the call inherits the same PATH as the lookup.
+    """
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="flow-macpath-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.brew = self.root / "brew"
+        self.local = self.root / "local"
+        for d in (self.brew, self.local):
+            d.mkdir()
+        etc = self.root / "paths"
+        etc.write_text(f"/usr/bin\n{self.brew}\n", encoding="utf-8")
+        for patch in (
+            mock.patch.object(refine_mod, "MAC_BIN_DIRS",
+                              (str(self.local), str(self.root / "missing"), "relative/bin")),
+            mock.patch.object(refine_mod, "_ETC_PATHS", (str(etc), str(self.root / "none.d"))),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_user_order_is_kept_and_the_installers_homes_follow(self):
+        with mock.patch.object(refine_mod.sys, "platform", "darwin"):
+            found = refine_mod.search_path(os.pathsep.join(["/usr/bin", "/bin"]))
+        self.assertEqual(found.split(os.pathsep),
+                         ["/usr/bin", "/bin", str(self.brew), str(self.local)])
+
+    def test_nothing_changes_off_a_mac(self):
+        with mock.patch.object(refine_mod.sys, "platform", "win32"):
+            self.assertEqual(refine_mod.search_path("C:\\x;C:\\y"), "C:\\x;C:\\y")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX: an executable bit, not PATHEXT")
+    def test_a_cli_only_the_installer_knows_about_is_found_and_runs_on_that_path(self):
+        cli = self.local / "claude"
+        cli.write_bytes(b"")  # never run: presence and the bit are all `which` reads
+        cli.chmod(0o755)
+        with mock.patch.object(refine_mod.sys, "platform", "darwin"), \
+                mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}):
+            self.assertEqual(refine_mod.resolve(refine_mod.named("claude")), str(cli))
+            env = refine_mod._agent_env(refine_mod.named("codex"))
+        # codex is `#!/usr/bin/env node`: its interpreter is found on the child's PATH.
+        self.assertIn(str(self.brew), env["PATH"].split(os.pathsep))
+        self.assertTrue(env["PATH"].startswith("/usr/bin:/bin:/usr/sbin:/sbin"))

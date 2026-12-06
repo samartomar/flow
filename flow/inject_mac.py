@@ -12,12 +12,13 @@ step Flow was built to remove. Everything else about the Mac was made to work fi
 window stays up, takes clicks, sits above the Dock — and the thing it all leads to still
 handed you a clipboard.
 
-**System Events rather than CGEvent, for now.** Posting a synthetic Cmd-V through
-`CGEventPost` is faster and needs no `osascript` process, and it is where this should
-eventually go — `native/flow_stt.swift` is already a compiled binary with a build step.
-It is also an entitlement question and a second thing to be right about before anybody
-could try this once. `osascript` is on every Mac, needs no dependency (R16 holds at
-three) and asks the OS for the same permission the compiled route would.
+**Two routes, and the helper is preferred.** When `keys_mac`'s helper is running
+(`use_helper`), the Cmd-V is a `CGEventPost` from inside it: no process per paste, no
+Apple Events, and the target is the app that was in front *before* Flow — which is what
+makes a click on the pill harmless (see `_paste_with_helper`). Without the helper (no
+Swift toolchain, `--no-paste` aside) the `osascript` route below is unchanged: on every
+Mac, no dependency (R16 holds at three), and the one docs/mac-plan.md kept for the first
+build.
 
 **The permission is the thing that will actually bite.** Synthesising keystrokes needs
 Accessibility, and macOS grants it to the *responsible* process — the terminal Flow was
@@ -31,10 +32,15 @@ import subprocess
 import threading
 import time
 
+from . import keys_mac
+
 #: How long the target app gets to read the clipboard before Flow puts the old contents
 #: back. `inject.py`'s reasoning applies unchanged: the keystroke is queued, not waited
 #: on, so restoring immediately would hand back the old text before the new text had been
-#: read. The number is its number, for the same reason.
+#: read. The number was copied from `inject.py` when that said 8 s; Windows has since
+#: measured its way down to 0.6 s, and nobody has measured a Mac. Left long, because a
+#: restore that lands before the app reads pastes the *old* text — and the guard in
+#: `_restore_worker` is what makes long safe: a copy made in the meantime is kept.
 RESTORE_DELAY_SEC = 8.0
 
 #: How long any one `osascript` call may take. Generous for a process that normally
@@ -47,6 +53,13 @@ SCRIPT_TIMEOUT_SEC = 10.0
 #: appear on stderr with the number in them. Matched on the numbers rather than the
 #: prose, which is localised.
 DENIED_CODES = ("-1719", "1002", "-25211")
+
+#: What `osascript` says when the terminal may not send Apple Events to System Events at
+#: all — the *Automation* permission, a separate switch from Accessibility and asked for
+#: by its own prompt on the first `tell application "System Events"`. Declined, every
+#: script here fails with -1743 ("not authorized to send Apple events"), and the note
+#: for Accessibility would send the user to the wrong list.
+AUTOMATION_CODES = ("-1743",)
 
 #: Bundle identifiers of the terminals a dictated line must never be allowed to *run*
 #: in. `inject.py` classifies its target by window class or process name and this is the
@@ -120,6 +133,18 @@ def _run(argv: list[str], stdin: str | None = None) -> tuple[bool, str]:
 
 def denied(reason: str) -> bool:
     return any(code in reason for code in DENIED_CODES)
+
+
+def automation_denied(reason: str) -> bool:
+    return any(code in reason for code in AUTOMATION_CODES)
+
+
+def automation_note() -> str:
+    """-1743's sentence: the other switch, under the other heading."""
+    return ("not pasted: macOS has not allowed the terminal you started Flow from to "
+            "control System Events. Open System Settings > Privacy & Security > "
+            "Automation, switch on System Events under that terminal, then try again. "
+            "The text is on the clipboard, so Cmd-V works in the meantime.")
 
 
 def permission_note() -> str:
@@ -236,8 +261,79 @@ def set_clipboard_text(text: str) -> bool:
     return ok
 
 
+# -- the clipboard Flow borrows -------------------------------------------------------
+#
+# `inject.py`'s `_Borrowed`, for the two faults it fixed on Windows and that this file
+# still had:
+#
+#   **Two sends inside the restore delay lost the user's clipboard.** The second send
+#   read the clipboard to learn what it owed — while the clipboard held the *first*
+#   send's text — so its restore put Flow's own words back and what the user had copied
+#   was gone. Here the delay is 8 s, so two quick sentences were enough. Now a send that
+#   arrives while a restore is pending inherits what is already owed instead of reading.
+#
+#   **A copy made during the delay was overwritten.** Windows stamps the clipboard's
+#   sequence number; `pbpaste` has no such counter, so the restore compares the contents
+#   instead: if the clipboard no longer holds what Flow wrote, somebody copied something
+#   and it is kept. (Copying the very same text is indistinguishable, and harmless.)
+
+class _Borrowed:
+    def __init__(self) -> None:
+        # Re-entrant because the restore holds it across `set_clipboard_text`.
+        self.lock = threading.RLock()
+        #: True from the first send of a burst until its restore runs or is given up.
+        self.pending = False
+        #: What the user had before that first send, or None when nothing is owed.
+        self.owed: str | None = None
+        #: What Flow last wrote, so the restore can tell whether it is still there.
+        self.written: str | None = None
+        self.due = 0.0
+        self.worker: threading.Thread | None = None
+
+
+_BORROWED = _Borrowed()
+
+
+def _borrow(restore: bool) -> str | None:
+    """What this send owes back: read from the clipboard, unless a restore is already
+    pending, in which case the clipboard holds Flow's text and the debt is inherited."""
+    if not restore:
+        return None
+    with _BORROWED.lock:
+        if _BORROWED.pending:
+            # The deadline moves *now*, not after this send's paste returns: otherwise a
+            # restore due while this Cmd-V is in flight puts the user's old clipboard
+            # back under it, and the keystroke pastes that instead (review 2026-12-06,
+            # reproduced with a 0.3 s paste arriving 0.1 s before the deadline).
+            _BORROWED.due = max(_BORROWED.due, time.monotonic() + RESTORE_DELAY_SEC)
+            return _BORROWED.owed
+    previous = get_clipboard_text()
+    # Empty is an empty clipboard or one holding an image or files, which `pbpaste`
+    # cannot tell apart: either way there is no text to give back, and writing "" over
+    # Flow's text would only take away the thing just dictated.
+    return previous or None
+
+
+def _write(text: str) -> bool:
+    ok = set_clipboard_text(text)
+    if ok:
+        with _BORROWED.lock:
+            _BORROWED.written = text
+    return ok
+
+
+def _release() -> None:
+    """Give the debt up: the text is staying on the clipboard on purpose, because the
+    user was just told to press Cmd-V. `inject._release`'s reason: restoring later would
+    take that away."""
+    with _BORROWED.lock:
+        _BORROWED.pending = False
+        _BORROWED.owed = None
+
+
 def _restore_later(previous: str | None) -> None:
-    """Put the old clipboard back, once the paste has had time to happen.
+    """Put the old clipboard back once the paste has had time to happen — one worker per
+    burst, re-reading its deadline, and only if the clipboard is still Flow's.
 
     A daemon thread, so quitting Flow between the paste and the restore does not hold the
     process open. The cost of losing the restore is the draft staying on the clipboard,
@@ -245,12 +341,105 @@ def _restore_later(previous: str | None) -> None:
     """
     if previous is None:
         return
+    with _BORROWED.lock:
+        _BORROWED.pending = True
+        _BORROWED.owed = previous
+        _BORROWED.due = time.monotonic() + RESTORE_DELAY_SEC
+        if _BORROWED.worker is not None and _BORROWED.worker.is_alive():
+            return
+        _BORROWED.worker = threading.Thread(
+            target=_restore_worker, name="flow-clipboard-restore", daemon=True)
+        _BORROWED.worker.start()
 
-    def worker() -> None:
-        time.sleep(RESTORE_DELAY_SEC)
-        _run(["pbcopy"], stdin=previous)
 
-    threading.Thread(target=worker, name="flow-clipboard-restore", daemon=True).start()
+def _restore_worker() -> None:
+    while True:
+        with _BORROWED.lock:
+            wait = _BORROWED.due - time.monotonic()
+            if wait <= 0:
+                owed, written = _BORROWED.owed, _BORROWED.written
+                _BORROWED.pending = False
+                _BORROWED.owed = None
+                _BORROWED.worker = None
+                if owed is None:
+                    return
+                now = get_clipboard_text()
+                if now is not None and written is not None and now != written:
+                    _warn("kept what you copied since - the clipboard Flow borrowed was "
+                          "not put back")
+                    return
+                set_clipboard_text(owed)
+                return
+        time.sleep(wait)
+
+
+# -- the helper route -------------------------------------------------------------------
+
+#: The running `keys_mac.Helper`, when `__main__` started one. Module state for
+#: `_warnings`' reason: `paste` is the two-function contract `on_send` is written
+#: against, and a third argument would be one more thing Windows' `inject.paste` had to
+#: accept and ignore.
+_helper = None
+
+
+def use_helper(helper) -> None:
+    """Paste through `helper` from now on (None to go back to `osascript`)."""
+    global _helper
+    _helper = helper
+
+
+def _live_helper():
+    helper = _helper
+    if helper is None or not getattr(helper, "alive", False):
+        return None
+    if getattr(helper, "front", None) is None:
+        # No app other than Flow has come to the front since the helper started, so
+        # there is nothing to aim at that `osascript` could not aim at better.
+        return None
+    return helper
+
+
+def _paste_with_helper(helper, text: str, restore_clipboard: bool,
+                       submit: bool) -> bool:
+    """The Cmd-V, posted by the helper into the last app that was in front before Flow.
+
+    **This is the focus answer docs/mac-plan.md asked for** (Phase 3, option (a)). The
+    pill is a Tk window, and a click on it can make Python the frontmost app — at which
+    point "paste into whatever is frontmost" pastes into Flow, and the `osascript` route
+    can only refuse. The helper watches `NSWorkspace` activations and remembers the last
+    app that was not Flow (`Helper.front`); the paste brings that app back to the front
+    if it has to, checks it *is* in front, and only then presses the keys. A hold of the
+    chord never moves the front at all, so there the bring-forward is a no-op.
+
+    The terminal guard, the clipboard write-before-keystroke and the refusal sentences
+    are the `osascript` route's, so the two cannot disagree about what is safe.
+    """
+    pid, bundle, name = helper.front
+    text, hazard = prepare(text, name, bundle)
+    if not text:
+        return False
+    previous = _borrow(restore_clipboard)
+    if not _write(text):
+        return False
+    if hazard:
+        _warn(f"not pasted: {hazard} - the text is on the clipboard, so Cmd-V is yours")
+        _release()
+        return False
+    why = helper.paste(pid, submit=submit)
+    if why is None or why == "submit":
+        if why == "submit":
+            _warn("pasted, but not submitted: the window changed after the paste")
+        if restore_clipboard:
+            _restore_later(previous)
+        return True
+    _release()
+    if why == "access":
+        _warn(permission_note())
+        return False
+    reason = keys_mac.PASTE_REASONS.get(why) or f"the key helper said {why}"
+    _warn(f"not pasted: {reason.format(name=name or 'that app')}"
+          " - the text is on the clipboard, so Cmd-V puts it in")
+    return False
 
 
 def paste(
@@ -259,25 +448,79 @@ def paste(
     hwnd: int | None = None,
     restore_clipboard: bool = True,
     submit: bool = False,
+    remove: str = "",
 ) -> bool:
-    """Put `text` on the clipboard and send Cmd-V to whatever is frontmost.
+    """Put `text` on the clipboard and send Cmd-V to the app you were working in.
 
     `hwnd` exists for the signature `__main__.on_send` is written against and is ignored:
-    macOS has no window handle to aim at, and it does not need one. Flow's own windows are
-    built without the `titled` bit and never take focus (`ui._bare_window`), so the app
-    that was frontmost when you started speaking is still frontmost now — which is why the
-    window work had to come first.
+    macOS has no window handle to aim at. The target is the helper's last non-Flow app
+    when the helper is running, and whatever is frontmost when it is not.
+
+    `remove` is accepted so a correction after a Type paste fails with a sentence rather
+    than a TypeError: taking text back needs Backspaces counted against a keyboard hook
+    that has seen nothing typed since, and on a Mac there is neither (`MacHotkeys.hook`).
 
     **The clipboard is written before the keystroke is attempted**, deliberately, and it
     is the same decision `inject.py` made: if the keystroke is refused, the text is still
     somewhere the user can reach with their own Cmd-V.
     """
+    if remove:
+        _warn("not changed: Flow cannot take back a paste on a Mac yet")
+        return False
     if not text:
         return False
+    helper = _live_helper()
+    if helper is not None:
+        return _paste_with_helper(helper, text, restore_clipboard, submit)
+    return _paste_with_osascript(text, restore_clipboard, submit)
 
+
+# The pid of the last app in front that was not Flow, as the pill keeps it
+# (`CompactPill.mac_last_front`), or None when no pill has said. Set by the pill rather
+# than imported from it, so this module stays free of Tk.
+last_front = None
+# Long enough for an activation the window server has accepted to show in System Events'
+# answer; a human cannot type into the app in this time anyway.
+GIVE_BACK_SETTLE_SEC = 0.15
+
+
+def _give_back() -> bool:
+    """Flow is in front (a click on the pill): hand the front back to the app before it.
+
+    The helper route does this itself; this is the same answer for the `osascript` route
+    (no Swift toolchain, so no helper), and `ui.mac_activate` needs no permission. True
+    only when an activation was asked for, so the caller asks System Events again.
+    """
+    pid = 0
+    try:
+        pid = int(last_front() or 0) if callable(last_front) else 0
+    except Exception:
+        pid = 0
+    if not pid:
+        return False
+    try:
+        from .ui import mac_activate
+    except Exception:
+        return False
+    if not mac_activate(pid):
+        return False
+    time.sleep(GIVE_BACK_SETTLE_SEC)
+    return True
+
+
+def _paste_with_osascript(text: str, restore_clipboard: bool, submit: bool) -> bool:
+    """The System Events route: what `paste` did before the helper existed, unchanged
+    but for the clipboard bookkeeping (`_borrow`, `_release`) and -1743.
+
+    **It cannot restore focus**, and that is the reason the helper route is preferred:
+    when the pill has taken the front (a click on it), the frontmost app *is* Flow, and
+    the only safe answer here is the refusal below.
+    """
     # Asked before anything is touched, so the refusal costs no clipboard — and asked
     # *once*, because the answer decides both whether to paste at all and what to paste.
     name, bundle = frontmost()
+    if name.lower() in FLOW_NAMES and _give_back():
+        name, bundle = frontmost()
     if name.lower() in FLOW_NAMES:
         _warn(f"not pasted: {name} had the focus, not the window you were aiming at")
         return False
@@ -303,8 +546,8 @@ def paste(
               f"safely enough to aim at it")
         return False
 
-    previous = get_clipboard_text() if restore_clipboard else None
-    if not set_clipboard_text(text):
+    previous = _borrow(restore_clipboard)
+    if not _write(text):
         return False
 
     if hazard:
@@ -313,6 +556,7 @@ def paste(
         # `inject.paste`'s reasoning, word for word. No restore, for the same reason —
         # it would take away the thing the hand needs.
         _warn(f"not pasted: {hazard} - the text is on the clipboard, so Cmd-V is yours")
+        _release()
         return False
 
     # One script rather than two calls: each `osascript` is a process launch, and the gap
@@ -344,11 +588,15 @@ def paste(
             if restore_clipboard:
                 _restore_later(previous)
             return True
+        _release()
         if "9001" in reason:
             _warn("not pasted: the target window changed before Send"
                   " - the text is on the clipboard, so Cmd-V puts it in")
             return False
-        _warn(permission_note() if denied(reason) else f"not pasted: {reason}")
+        if automation_denied(reason):
+            _warn(automation_note())
+        else:
+            _warn(permission_note() if denied(reason) else f"not pasted: {reason}")
         return False
 
     if restore_clipboard:

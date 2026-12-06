@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_home import STATIC, Pumped  # noqa: E402
 
 from flow import parakeet  # noqa: E402
+from flow.home import api  # noqa: E402
 from flow.home import models as models_mod  # noqa: E402
 
 PK = "parakeet-tdt-0.6b-v3"
@@ -753,7 +754,7 @@ class TestTheOldSherpaFiles(_Case):
             status, body = self.h.call("POST", "/api/models/delete",
                                        {"name": "sherpa-onnx-legacy"})
         self.assertEqual(status, 400)
-        self.assertIn("not on this PC", body["error"])
+        self.assertIn(f"not on {api.HERE}", body["error"])
 
     def test_the_page_script_offers_it(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")

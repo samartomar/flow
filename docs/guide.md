@@ -49,10 +49,13 @@ timing behaviour around them was measured on Windows, so a native macOS *body* m
 re-taking those measurements rather than swapping a few calls — it waits for Mac users
 asking and Mac hardware to measure on.
 
-**Off Windows, Flow starts in Lite** rather than refusing. Everything that does not need
+**On a Mac, Flow has hands**: a Control+Command chord through a listen-only event tap
+(Input Monitoring) and a paste into the app you were in (Accessibility). Without either
+grant it falls back to the pill and the clipboard and says which grant is missing.
+**On Linux, Flow starts in Lite** rather than refusing. Everything that does not need
 hands is there — both decoder tiers, the correction loop, the lexicon, the profile, the
 polish, the thread, converse mode — and Send copies the draft for you to paste. See
-[README](../README.md#macos-and-linux) for the short version and
+[README](../README.md#macos) for the short version and
 [product.md](product.md#flow-lite--the-portable-body) for the definition and the fence.
 `--lite` runs the same code on Windows.
 

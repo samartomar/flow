@@ -76,7 +76,46 @@ def origin():
     if native is not None:
         return time.monotonic() - native
     start = _windows_start()
+    if start is None:
+        start = _mac_start()
     return None if start is None else time.time() - start
+
+
+def _mac_start():
+    """Process start time on macOS as a Unix timestamp, or None elsewhere.
+
+    **`time._start_time` is not there on a Mac either**: CPython 3.12.16 on an M5 Pro has
+    no such attribute, so this measurement answered None for `import` on the second
+    platform as it once had on the first. The kernel keeps the start time in the process's
+    `kinfo_proc`, which `sysctl(CTL_KERN, KERN_PROC, KERN_PROC_PID, pid)` returns; its
+    first field is `p_starttime`, a `struct timeval` (8-byte seconds, 4-byte microseconds
+    on 64-bit macOS). ctypes and libc only (R16). Checked on the M5 Pro: a 648-byte
+    answer, and 10 ms between that start and the line that read it under `uv run`.
+    """
+    import sys
+
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import os
+        import struct
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        mib = (ctypes.c_int * 4)(1, 14, 1, os.getpid())  # CTL_KERN, KERN_PROC, _PID
+        buf = ctypes.create_string_buffer(1024)
+        size = ctypes.c_size_t(len(buf))
+        if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+            return None
+        if size.value < 16:
+            return None
+        sec, usec = struct.unpack_from("qi", buf.raw, 0)
+        started = sec + usec / 1e6
+        import time
+
+        return started if 0 < started <= time.time() else None
+    except Exception:  # noqa: BLE001 - a measurement must not be the thing that fails
+        return None
 
 
 def from_filetime(ticks) -> float | None:

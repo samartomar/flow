@@ -198,6 +198,7 @@ class TestAutoNeverPaysForAnEngineItMayNotUse(_NoGpuBackend):
         # the sentence should say so.
         with mock.patch.object(sys, "platform", "darwin"), \
                 mock.patch.object(Path, "exists", return_value=True), \
+                mock.patch.object(native, "_up_to_date", return_value=True), \
                 mock.patch.object(native, "_run",
                                   side_effect=subprocess.TimeoutExpired("probe", 10)):
             ok, why = native.available(timeout=10.0)
@@ -424,3 +425,146 @@ class TestItLooksLikeATranscriberToTheSession(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main(verbosity=2)
+
+
+
+class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
+    """A binary built by an older Flow used to run forever: `build()` stopped at "the file
+    exists". It now carries the SHA-256 of what it was built from."""
+
+    def setUp(self):
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.source, self.plist = root / "flow_stt.swift", root / "flow_stt-Info.plist"
+        self.source.write_text("// v1")
+        self.plist.write_text("<plist/>")
+        self.binary, self.stamp = root / "bin" / "flow-stt", root / "bin" / "stamp"
+        for name, value in (("SOURCE", self.source), ("PLIST", self.plist),
+                            ("BUILD_DIR", root / "bin"), ("BINARY", self.binary),
+                            ("STAMP", self.stamp)):
+            patcher = mock.patch.object(native, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def compile(self):
+        """A `_run` that 'compiles' by writing the binary, and records what it was asked."""
+        calls = []
+
+        def run(argv, timeout):
+            calls.append(argv)
+            if argv[:2] == ["xcrun", "swiftc"]:
+                self.binary.parent.mkdir(parents=True, exist_ok=True)
+                self.binary.write_text("built")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        return calls, run
+
+    def test_a_fresh_build_is_stamped_and_then_reused(self):
+        calls, run = self.compile()
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(native, "_run", run):
+            native.build()
+            native.build()
+        self.assertEqual(sum(1 for c in calls if c[:2] == ["xcrun", "swiftc"]), 1)
+        self.assertTrue(native._up_to_date())
+
+    def test_a_changed_source_or_plist_is_rebuilt(self):
+        calls, run = self.compile()
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(native, "_run", run):
+            native.build()
+            self.source.write_text("// v2")
+            native.build()
+            self.plist.write_text("<plist><dict/></plist>")
+            native.build()
+        self.assertEqual(sum(1 for c in calls if c[:2] == ["xcrun", "swiftc"]), 3)
+
+    def test_an_unstamped_binary_from_an_older_flow_is_not_trusted_by_auto(self):
+        self.binary.parent.mkdir(parents=True)
+        self.binary.write_text("built long ago")
+        with mock.patch.object(sys, "platform", "darwin"):
+            ok, why = native.available(compile_if_missing=False)
+        self.assertFalse(ok)
+        self.assertIn("--engine native", why)
+
+    def test_the_plist_is_linked_into_the_binary(self):
+        argv = native._compile_argv()
+        self.assertIn("-sectcreate", argv)
+        at = argv.index("__info_plist")
+        self.assertEqual(argv[at + 2], str(self.plist))
+        self.assertIn("-parse-as-library", argv)
+
+    def test_the_shipped_plist_carries_the_usage_string(self):
+        import plistlib
+
+        real = Path(__file__).resolve().parent.parent / "native" / "flow_stt-Info.plist"
+        info = plistlib.loads(real.read_bytes())
+        self.assertTrue(info["NSSpeechRecognitionUsageDescription"].strip())
+        self.assertTrue(info["CFBundleIdentifier"])
+
+
+class TestTheStatusIsAskedBeforeTheProbe(unittest.TestCase):
+    """`--status` reads the decision already made; the probe asks for one. A launch says a
+    known answer at once and never raises a dialog nobody asked it to."""
+
+    def available(self, line, compile_if_missing=True, probe_ok=True):
+        calls = []
+
+        def run(argv, timeout):
+            calls.append(argv[1:])
+            if argv[1:] == ["--status"]:
+                return mock.Mock(returncode=0, stdout=line + "\n", stderr="")
+            return mock.Mock(returncode=0 if probe_ok else 2, stdout="ok\n",
+                             stderr="refused")
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(Path, "exists", return_value=True), \
+                mock.patch.object(native, "_up_to_date", return_value=True), \
+                mock.patch.object(native, "_run", run):
+            got = native.available(compile_if_missing=compile_if_missing, timeout=10.0)
+        return got, calls
+
+    READY = "auth=authorized recognizer=true available=true on_device=true usage_string=true"
+
+    def test_the_line_is_read_as_pairs(self):
+        with mock.patch.object(native, "_run", return_value=mock.Mock(
+                returncode=0, stdout=self.READY + "\n")):
+            self.assertEqual(native.status(Path("/x"))["auth"], "authorized")
+        with mock.patch.object(native, "_run", side_effect=OSError("gone")):
+            self.assertEqual(native.status(Path("/x")), {})
+
+    def test_authorized_goes_on_to_the_probe(self):
+        (ok, why), calls = self.available(self.READY)
+        self.assertTrue(ok, why)
+        self.assertEqual(calls, [["--status"], ["--probe"]])
+
+    def test_denied_is_said_without_probing(self):
+        (ok, why), calls = self.available(self.READY.replace("authorized", "denied"))
+        self.assertFalse(ok)
+        self.assertIn("Privacy & Security > Speech Recognition", why)
+        self.assertEqual(calls, [["--status"]])
+
+    def test_auto_never_raises_the_dialog(self):
+        line = self.READY.replace("authorized", "undetermined")
+        (ok, why), calls = self.available(line, compile_if_missing=False)
+        self.assertFalse(ok)
+        self.assertIn("--engine native", why)
+        self.assertNotIn(["--probe"], calls)
+
+    def test_asking_by_name_does_raise_it(self):
+        line = self.READY.replace("authorized", "undetermined")
+        (ok, _why), calls = self.available(line, compile_if_missing=True)
+        self.assertTrue(ok)
+        self.assertIn(["--probe"], calls)
+
+    def test_no_offline_model_is_named(self):
+        (ok, why), _calls = self.available(self.READY.replace("on_device=true",
+                                                              "on_device=false"))
+        self.assertFalse(ok)
+        self.assertIn("Dictation", why)
+
+    def test_a_helper_that_cannot_answer_status_still_gets_probed(self):
+        (ok, _why), calls = self.available("garbage")
+        self.assertTrue(ok)
+        self.assertIn(["--probe"], calls)

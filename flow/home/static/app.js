@@ -16,6 +16,15 @@
     try { sessionStorage.setItem("flow-token", start.get("token")); } catch (_) { /* private */ }
     history.replaceState(null, "", "#/" + (PAGES.includes(start.get("page")) ? start.get("page") : "home"));
   }
+  // The machine this page describes. Home is served on 127.0.0.1 only (server.py), so the
+  // browser showing it runs on the machine Flow runs on, and its own platform is the
+  // answer — no field in the API for it. Read for wording only: "this PC", "Windows",
+  // Ctrl were written on Windows and read wrong on the first Mac to open Home.
+  const MAC = /Mac/.test(navigator.platform || navigator.userAgent || "");
+  const HERE = MAC ? "this Mac" : "this PC";
+  const OS = MAC ? "macOS" : "Windows";
+  const MOD = MAC ? "\u2318" : "Ctrl+";
+
   let TOKEN = "";
   try { TOKEN = sessionStorage.getItem("flow-token") || start.get("token") || ""; } catch (_) { TOKEN = start.get("token") || ""; }
 
@@ -237,7 +246,7 @@
         <section class="card side-card">
           <div class="row"><span class="disc">${glyph(C.ask, 1.15)}</span><h2 class="grow">Ask</h2>${d.mode === "ask" ? '<span class="badge violet">the pill is on Ask</span>' : ""}${keys(sc.ask)}<span class="fine">${sc.ask ? "hold, ask, let go" : ""}</span></div>
           <p class="lead">Ask a question and the answer appears on a card. Choose a workspace for questions about your project.</p>
-          <p class="note">${d.read_aloud === "unavailable" ? "Spoken answers are unavailable on this PC." : `<a href="#/lenses">Read answers aloud</a> is ${d.read_aloud === "on" ? "on" : "off"}.`}</p>
+          <p class="note">${d.read_aloud === "unavailable" ? "Spoken answers are unavailable on " + HERE + "." : `<a href="#/lenses">Read answers aloud</a> is ${d.read_aloud === "on" ? "on" : "off"}.`}</p>
           <p class="note">${askHow}</p>
           <hr class="rule">
           <div class="row">${icon("folder", d.workspace ? C.green : C.soft, 16)}<span class="mono grow ellipsis">${esc(d.workspace || "no workspace - answers are about anything")}</span><a class="btn ghost sm" href="#/settings">Change</a></div>
@@ -257,7 +266,7 @@
           <div class="row"><h2 class="grow">This session</h2></div>
           <div class="col">${recent || '<p class="note">Nothing yet. What you say and ask shows up here.</p>'}</div>
           <div class="row">${icon("lock", C.soft, 14)}<p class="fine">${hist.keeping
-            ? `In memory, and kept in <a href="#/history">History</a> for ${esc(hist.days)} days on this PC.`
+            ? `In memory, and kept in <a href="#/history">History</a> for ${esc(hist.days)} days on ${HERE}.`
             : hist.choice === "off" ? "In memory only - gone when Flow quits. History is off, so nothing is written to disk."
               : `In memory only - gone when Flow quits. <a href="#/history">History</a> can keep it, if you choose to.`}</p></div>
         </section>
@@ -292,7 +301,7 @@
       const using = m.in_use.length > 0;
       const use = picks && !using
         ? `<button type="button" class="btn sm primary" data-act="pk-use" data-value="${esc(m.variant)}" ${queued ? "disabled" : ""}>${queued ? "Switching&hellip;" : "Use this"}</button>` : "";
-      return `${failed}${use}<span class="note">on this PC</span>
+      return `${failed}${use}<span class="note">on ${HERE}</span>
         <button type="button" class="icon-btn" aria-label="Delete ${esc(m.name)}" title="${using ? "In use - choose another model first" : "Delete"}" data-act="delete" data-name="${esc(m.name)}" ${using || busy ? "disabled" : ""}>${icon("trash", using ? C.dim : C.soft, 16)}</button>`;
     }
     // A model whose engine cannot run here is not offered for download: gigabytes for
@@ -401,7 +410,7 @@
     const updateEngine = (name, e, label) => {
       if (running(e.job)) return `<p class="note"><span class="dot blue"></span> Updating ${esc(label)} - usually under a minute.</p>`;
       const said = `<p class="note warn">${esc(e.old)}</p>`;
-      if (!e.can) return `${said}<p class="note">This download of Flow cannot update them itself. A newer Flow carries the fix; until then, choose a Windows or Piper voice.</p>`;
+      if (!e.can) return `${said}<p class="note">This download of Flow cannot update them itself. A newer Flow carries the fix; until then, choose ${MAC ? "a built-in" : "a Windows"} or Piper voice.</p>`;
       return `${said}<div class="row wrap"><button type="button" class="btn primary" data-act="pack-update" data-engine="${name}">${icon("download", "#15171C", 15)}Update ${esc(label)}</button><span class="note">a small download</span></div>`
         + (e.job && e.job.state === "failed" ? `<p class="note warn">${esc(e.job.error)}</p>` : "");
     };
@@ -409,7 +418,7 @@
       const j = v.job;
       const act = v.installed
         ? (v.in_use ? '<span class="badge green">speaking</span>'
-          : `<span class="note">on this PC</span><button type="button" class="icon-btn" aria-label="Delete ${esc(v.label)}" data-act="piper-delete" data-name="${esc(v.key)}">${icon("trash", C.soft, 14)}</button>`)
+          : `<span class="note">on ${HERE}</span><button type="button" class="icon-btn" aria-label="Delete ${esc(v.label)}" data-act="piper-delete" data-name="${esc(v.key)}">${icon("trash", C.soft, 14)}</button>`)
         : running(j)
           ? `<span class="note">${j.total ? Math.round((100 * j.done) / j.total) : 0}%</span><button type="button" class="btn ghost sm" data-act="piper-cancel" data-name="${esc(v.key)}">Cancel</button>`
           : `<span class="note">${esc(v.size_text)}</span><button type="button" class="btn sm" data-act="piper-download" data-name="${esc(v.key)}">${icon("download", C.text, 14)}Download</button>`;
@@ -419,11 +428,11 @@
     const packs = vo.available && pk ? `
       <section class="card">
         <div class="row"><h2 class="grow">Better voices</h2></div>
-        <p class="note">Windows' own voices are from 2013. These two sound like people, and each adds its voices to the list above.</p>
+        <p class="note">${MAC ? "" : "Windows' own voices are from 2013. "}These two sound like people, and each adds its voices to the list above.</p>
         <div class="packs">
           <div class="pack">
-            <div class="row">${icon("shield", C.green, 16)}<b class="grow">Piper</b><span class="badge green">on this PC</span></div>
-            <p class="note">Natural voices that run here. Nothing leaves this PC, and they work offline.</p>
+            <div class="row">${icon("shield", C.green, 16)}<b class="grow">Piper</b><span class="badge green">on ${HERE}</span></div>
+            <p class="note">Natural voices that run here. Nothing leaves ${HERE}, and they work offline.</p>
             ${pk.piper.outdated ? updateEngine("piper", pk.piper, "Piper") : addEngine("piper", pk.piper, "Add Piper")}
             ${pk.piper.installed ? `<div class="pack-voices">${pk.piper.voices.map(piperRow).join("")}</div>
             <p class="fine">Hear them first on <a href="${esc(pk.piper.samples)}" target="_blank" rel="noopener noreferrer">Piper's samples page</a>.</p>` : ""}
@@ -441,7 +450,7 @@
     // beside the voice, where the silence is noticed, and not only on the card below.
     const silentEngine = pk && ["piper", "edge"].find((n) => pk[n].outdated
       && (vo.voices || []).some((v) => v.name === vo.current && v.engine === n));
-    const voiceOptions = [`<option value="" ${vo.current ? "" : "selected"}>The engine's default</option>`]
+    const voiceOptions = [`<option value="" ${vo.current ? "" : "selected"}>${MAC ? "Your Mac's voice (System Settings)" : "The engine's default"}</option>`]
       .concat(Object.entries(groups).map(([g, vs]) => `<optgroup label="${esc(g)}">${vs.map((v) =>
         `<option value="${esc(v.name)}" ${v.name === vo.current ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</optgroup>`)).join("");
     return `
@@ -449,17 +458,17 @@
       <section class="card tight"><div class="row wrap pc">
         ${icon("chip", onGpu ? C.green : C.muted, 22)}
         <div class="col grow">
-          <div class="row wrap"><b>${esc(gpu ? gpu.name : "No NVIDIA GPU found")}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
+          <div class="row wrap"><b>${esc(gpu ? gpu.name : (MAC ? "No GPU found" : "No NVIDIA GPU found"))}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
             <span class="badge ${onGpu ? "green" : ""}">${onGpu ? '<span class="dot green"></span>speech runs on the GPU' : "speech runs on the CPU"}</span>
             ${engine !== "parakeet" && sp.compute_types.includes("int8") && onGpu && !sp.compute_types.includes("float16") ? '<span class="badge">int8</span>' : ""}</div>
-          <p class="note">${activeEngine === "parakeet" ? (parakeet.variant === "gpu" ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : "The Accurate and Light versions of Parakeet run on the CPU whatever graphics card this PC has; the card matters only to Whisper and the GPU version.") : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
+          <p class="note">${activeEngine === "parakeet" ? (parakeet.variant === "gpu" ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
             : esc(sp.why_cpu || "The CPU runs the smaller models in time; the large ones need a GPU.")}</p>
         </div>
       </div></section>
       <section class="card">
         <div class="row wrap"><h2 class="grow">Speech recognition</h2>${sp.loading ? '<span class="badge"><span class="dot blue"></span>loading a model</span>' : ""}
-          <span class="note">${esc(sp.cache.text)} on this PC</span><button type="button" class="btn sm" data-act="open" data-what="${engine === "parakeet" ? "parakeet" : "models"}">${icon("folder", C.text, 14)}Open folder</button></div>
-        <p class="note">Parakeet from NVIDIA is the engine Flow uses on a PC with a GPU: the most accurate model measured here, and the fastest. Whisper from OpenAI is the engine for Hindi, for a PC without a GPU, and for the rest of what Parakeet does not hear. Both are downloaded from Hugging Face (the Parakeet GPU helper, parakeet.cpp, from GitHub) and run on this PC; nothing you say is sent to either.</p>
+          <span class="note">${esc(sp.cache.text)} on ${HERE}</span><button type="button" class="btn sm" data-act="open" data-what="${engine === "parakeet" ? "parakeet" : "models"}">${icon("folder", C.text, 14)}Open folder</button></div>
+        <p class="note">Parakeet from NVIDIA is the engine Flow uses on a PC with a GPU: the most accurate model measured here, and the fastest. Whisper from OpenAI is the engine for Hindi, for a PC without a GPU, and for the rest of what Parakeet does not hear. Both are downloaded from Hugging Face (the Parakeet GPU helper, parakeet.cpp, from GitHub) and run on ${HERE}; nothing you say is sent to either.</p>
         ${engineControl}
         <p class="note">Active engine: <b>${esc(activeEngine)}</b></p>
         ${switchStrip(sstate)}
@@ -487,14 +496,14 @@
         ${otherModels.length ? `<h3>${engine === "parakeet" ? "Whisper" : "Parakeet"} models</h3>
           ${otherModels.map((m) => `<div class="row"><span class="mono grow">${esc(m.name)}</span>
             <span class="note">${esc(m.size_text)}</span>${modelActions(m, sp.loading, sstate, true)}</div>`).join("")}` : ""}
-        ${engine !== "parakeet" && sp.unlisted && sp.unlisted.names.length ? `<div class="row wrap"><p class="note grow">Flow no longer lists ${sp.unlisted.names.length === 1 ? "this Whisper model" : `these ${sp.unlisted.names.length} Whisper models`}, still on this PC: <span class="mono">${sp.unlisted.names.map(esc).join(", ")}</span> (${esc(sp.unlisted.text)}). They keep working if a flag names them; removing them frees the space.</p><button type="button" class="btn sm" data-act="unlisted-delete" data-names="${esc(sp.unlisted.names.join(", "))}" data-text="${esc(sp.unlisted.text)}">Remove ${sp.unlisted.names.length} model${sp.unlisted.names.length === 1 ? "" : "s"} (${esc(sp.unlisted.text)})</button></div>` : ""}
+        ${engine !== "parakeet" && sp.unlisted && sp.unlisted.names.length ? `<div class="row wrap"><p class="note grow">Flow no longer lists ${sp.unlisted.names.length === 1 ? "this Whisper model" : `these ${sp.unlisted.names.length} Whisper models`}, still on ${HERE}: <span class="mono">${sp.unlisted.names.map(esc).join(", ")}</span> (${esc(sp.unlisted.text)}). They keep working if a flag names them; removing them frees the space.</p><button type="button" class="btn sm" data-act="unlisted-delete" data-names="${esc(sp.unlisted.names.join(", "))}" data-text="${esc(sp.unlisted.text)}">Remove ${sp.unlisted.names.length} model${sp.unlisted.names.length === 1 ? "" : "s"} (${esc(sp.unlisted.text)})</button></div>` : ""}
         <p class="fine">${engine === "parakeet"
           ? "Errors per 100 words were measured on 300 clips of accented English (EdAcc), the same clips as the Whisper models; speed is how many times faster than you talk. The Accurate and Light versions were measured on a CPU with 8 threads, so they are not comparable to the Whisper speeds; the GPU version was measured on the same GTX 1070 as the Whisper speeds, through CUDA or Vulkan as marked. They compare the models - your own voice is its own measurement. Parakeet is NVIDIA's model (CC-BY-4.0), run through onnx-asr and parakeet.cpp (MIT)."
           : `Errors per 100 words and speed were measured on ${esc(sp.measured_on)}; speed is how many times faster than you talk. They compare the models - your own voice is its own measurement.`}</p>
       </section>
       <div class="split">
         <section class="card">
-          <div class="row"><h2 class="grow">Ask and Refine</h2><span class="note">${ag.available.length ? "found on this PC" : ""}</span></div>
+          <div class="row"><h2 class="grow">Ask and Refine</h2><span class="note">${ag.available.length ? "found on " + HERE + "" : ""}</span></div>
           <p class="note">The agent CLI you already use does the answering. Flow never holds a key.</p>
           ${ag.available.length ? `<div class="row wrap">${clis}</div>
           ${(ag.down || []).map((c) => `<p class="note warn"><b>${esc(c.name)} did not answer</b>${(ag.down || []).length < ag.available.length ? ", so Flow is trying it last for now" : ""}: ${esc(c.why)}. ${(ag.down || []).length < ag.available.length ? "Fix it or pick another above - Flow tries it first again as soon as it answers." : "It is still asked each time."}</p>`).join("")}
@@ -508,8 +517,8 @@
           ${vo.available ? `<p class="note">Answers from Ask can be read aloud. Flow never listens while it talks.</p>
           <div class="row"><select id="voice" class="grow" data-change="voice" aria-label="Voice">${voiceOptions}</select><button type="button" class="btn" data-act="preview">${icon("play", C.text, 14)}Preview</button></div>
           ${silentEngine ? `<p class="note warn">This voice is silent until ${silentEngine === "edge" ? "the Microsoft voices are" : "Piper is"} updated - see Better voices, below.</p>` : ""}
-          <div class="row top">${icon("shield", C.soft, 14)}<p class="fine">Natural voices send the answer's text to Microsoft to be spoken. Windows and Piper voices stay on this PC.</p></div>`
-          : '<p class="note">No speech engine answered on this PC, so answers are shown and not read.</p>'}
+          <div class="row top">${icon("shield", C.soft, 14)}<p class="fine">Natural voices send the answer's text to Microsoft to be spoken. ${MAC ? "Built-in" : "Windows"} and Piper voices stay on ${HERE}.</p></div>`
+          : '<p class="note">No speech engine answered on ' + HERE + ', so answers are shown and not read.</p>'}
         </section>
       </div>${packs}`;
   }
@@ -640,7 +649,7 @@
           <section class="card">
             <div class="setting"><div class="text"><b>Selected lens</b><span class="note">Stays selected until you change it, here or from the pill's right-click menu.</span></div>
               <select data-change="lens-pick" aria-label="Selected lens">${options}</select></div>
-            ${d.ask.speaks ? `<div class="setting"><div class="text"><b>Read answers aloud</b><span class="note">${d.ask.read_answers ? "On: each answer is read aloud as it lands, and stays on its card." : "Off: an answer stays on its card, and nothing speaks unasked."}</span></div>${sw(d.ask.read_answers, "read-answers", "Read answers aloud")}</div>` : `<p class="note">Answers stay on their card. Spoken answers are not available on this PC.</p>`}
+            ${d.ask.speaks ? `<div class="setting"><div class="text"><b>Read answers aloud</b><span class="note">${d.ask.read_answers ? "On: each answer is read aloud as it lands, and stays on its card." : "Off: an answer stays on its card, and nothing speaks unasked."}</span></div>${sw(d.ask.read_answers, "read-answers", "Read answers aloud")}</div>` : `<p class="note">Answers stay on their card. Spoken answers are not available on ${HERE}.</p>`}
           </section>
           ${cards}
         </div>
@@ -669,14 +678,14 @@
       .concat(mic.devices.map((dev) => `<option value="${esc(dev.name)}" ${dev.name === mic.chosen ? "selected" : ""}>${esc(dev.name)}</option>`)).join("");
     const hot = sh.available ? `
       <div class="hotkey"><span class="what">Talk</span>${keys(sh.chord.describe) || '<span class="note">off</span>'}<span class="grow"></span>${seg([["hold", "Hold"], ["toggle", "Toggle"]], sh.chord.gesture, "gesture", "How the talk keys work")}</div>
-      <div class="hotkey"><label class="what" for="chord-keys">Talk keys</label><input id="chord-keys" class="input mono grow" value="${esc(sh.chord.keys)}" placeholder="ctrl+win - empty turns it off"><button type="button" class="btn sm" data-act="chord">Save</button></div>
+      <div class="hotkey"><label class="what" for="chord-keys">Talk keys</label><input id="chord-keys" class="input mono grow" value="${esc(sh.chord.keys)}" placeholder="${MAC ? "ctrl+cmd" : "ctrl+win"} - empty turns it off"><button type="button" class="btn sm" data-act="chord">Save</button></div>
       <div class="hotkey"><span class="what">Ask</span>${keys(sh.ask_chord.describe) || '<span class="note">off</span>'}<span class="grow"></span><span class="note">hold, ask, let go</span></div>
-      <div class="hotkey"><label class="what" for="ask-chord-keys">Ask keys</label><input id="ask-chord-keys" class="input mono grow" value="${esc(sh.ask_chord.keys)}" placeholder="ctrl+alt+win - empty turns it off"><button type="button" class="btn sm" data-act="ask-chord">Save</button></div>
-      ${sh.hotkeys.map((h) => `
+      <div class="hotkey"><label class="what" for="ask-chord-keys">Ask keys</label><input id="ask-chord-keys" class="input mono grow" value="${esc(sh.ask_chord.keys)}" placeholder="${MAC ? "ctrl+opt+cmd" : "ctrl+alt+win"} - empty turns it off"><button type="button" class="btn sm" data-act="ask-chord">Save</button></div>
+      ${(MAC ? [] : sh.hotkeys).map((h) => `
       <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.combo ? keys(h.combo) : '<span class="note">not registered</span>'}<span class="grow"></span>
         <span class="rebind"><input class="input mono" data-hotkey="${esc(h.action)}" value="${esc(h.override)}" placeholder="ctrl+alt+..." aria-label="New keys for ${esc(h.label)}">
         <button type="button" class="btn sm" data-act="hotkey" data-action="${esc(h.action)}">Save</button></span></div>`).join("")}
-      <p class="fine">Hold and Toggle change now. New keys take effect the next time Flow starts.</p>`
+      <p class="fine">Hold and Toggle change now. New keys take effect the next time Flow starts.${MAC ? " On a Mac there are no single-key shortcuts yet: the talk and Ask keys, and the pill, do it all." : ""}</p>`
       : `<p class="note">${sh.lite ? "No global shortcuts in Lite: hold the pill to talk. Nothing to grant but the microphone." : "Global shortcuts are off for this launch."}</p>`;
     const ws = d.workspaces;
     const wsRows = ws.recent.map((p) => `
@@ -694,7 +703,7 @@
             <div class="row"><select id="mic" class="grow" data-change="mic" aria-label="Microphone">${devices}</select>${bars(12)}</div>
             <p class="note">${mic.flag ? "Chosen by --device for this launch. " : ""}${mic.chosen || mic.flag
               ? "If it goes away, Flow keeps trying this one and tells you - it never switches to another on its own."
-              : "Follows the one Windows uses, and moves with it when you plug something in."}</p>
+              : `Follows the one ${OS} uses, and moves with it when you plug something in.`}</p>
             <button type="button" class="btn sm" data-act="mic-check">Test microphone</button>
             <span id="mic-check-status" class="note" role="status"></span>
           </section>
@@ -734,14 +743,14 @@
             <p class="note">Refine writes in the style you select, everywhere, unless a program has its own. <a href="#/styles">Styles</a> shows each one in full and lets you change it or add your own.</p>
           </section>
           <section class="card">
-            <h2>What leaves this PC</h2>
+            <h2>What leaves ${HERE}</h2>
             <div class="privacy">${icon("circlecheck", C.green, 18)}<div class="col"><b>Your voice never does</b><span class="note">Speech is recognised here. No account, no key.</span></div></div>
             <div class="privacy">${icon("terminal", C.blue, 18)}<div class="col"><b>Ask and Refine send text to your agent CLI</b><span class="note">The words, and the workspace path when one is set.</span></div></div>
             <div class="privacy">${icon("lock", C.soft, 18)}<div class="col"><b>The program in front picks its style only if you gave it one</b><span class="note">Its name is checked against your list when you refine. Window titles are not read for this, and nothing is kept or sent.</span></div></div>
-            <div class="privacy">${icon("lock", C.soft, 18)}<div class="col"><b>The trace keeps timings and counts, never words</b><span class="note">Flow's own diagnostics, on this PC.</span></div></div>
+            <div class="privacy">${icon("lock", C.soft, 18)}<div class="col"><b>The trace keeps timings and counts, never words</b><span class="note">Flow's own diagnostics, on ${HERE}.</span></div></div>
             <div class="privacy">${icon("history", d.history && d.history.keeping ? C.green : C.soft, 18)}<div class="col"><b>${d.history && d.history.keeping
               ? `History keeps your words for ${esc(d.history.days)} days`
-              : d.history && d.history.choice === "off" ? "History is off: your words are not kept" : "History keeps nothing until you choose"}</b><span class="note">On this PC only. <a href="#/history">History</a> changes it.</span></div></div>
+              : d.history && d.history.choice === "off" ? "History is off: your words are not kept" : "History keeps nothing until you choose"}</b><span class="note">On ${HERE} only. <a href="#/history">History</a> changes it.</span></div></div>
             <div class="row wrap"><button type="button" class="btn sm" data-act="open" data-what="settings">${icon("folder", C.text, 14)}Settings folder</button><button type="button" class="btn sm" data-act="open" data-what="trace">${icon("folder", C.text, 14)}Trace folder</button></div>
           </section>
         </div>
@@ -792,7 +801,7 @@
         ${t.state === "done" ? '<p class="note good">Saved. Flow is listening with these now.</p>' : ""}
         ${t.state === "failed" ? `<p class="note warn">${esc(t.error)}</p>` : ""}
         <div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : "#15171C", 15)}${last ? "Tune again" : "Tune Flow to your voice"}</button>
-          <p class="note">${t.profile ? "Read one paragraph aloud, about 45 seconds. Nothing leaves this PC." : "Started with --no-profile: a tuning has nowhere to be saved."}</p></div>
+          <p class="note">${t.profile ? "Read one paragraph aloud, about 45 seconds. Nothing leaves " + HERE + "." : "Started with --no-profile: a tuning has nowhere to be saved."}</p></div>
       </section>`;
   }
 
@@ -873,7 +882,7 @@
   function renderVoice(d) {
     const send = d.send;
     return `
-      <div class="page-head"><div class="grow"><h1>Voice</h1><p class="sub">Teach Flow how you speak. Everything on this page stays on this PC.</p></div></div>
+      <div class="page-head"><div class="grow"><h1>Voice</h1><p class="sub">Teach Flow how you speak. Everything on this page stays on ${HERE}.</p></div></div>
       <div class="split stretch">${tuneCard(d.tune)}${checkCard(d.check, d.dictionary)}</div>
       <div class="split">
         ${dictionaryCard(d.dictionary)}
@@ -903,7 +912,7 @@
         <div class="choice-grid">
           <button type="button" class="choice" data-act="history-keep" ${d.profile ? "" : "disabled"}>${icon("history", C.green, 20)}
             <b>Keep what I dictate and ask for ${esc(days)} days</b>
-            <span class="note">On this PC only. Find it, copy it again, fix words Flow got wrong. Conversations are kept too, so you can carry them on.</span></button>
+            <span class="note">On ${HERE} only. Find it, copy it again, fix words Flow got wrong. Conversations are kept too, so you can carry them on.</span></button>
           <button type="button" class="choice" data-act="history-decline" ${d.profile ? "" : "disabled"}>${icon("lock", C.soft, 20)}
             <b>Don't keep it</b>
             <span class="note">Flow keeps times and word counts, never the words. What you said this session stays on Home until Flow quits.</span></button>
@@ -1000,7 +1009,7 @@
       <div class="entries">${list || empty}</div>
       ${d.more ? `<p class="note">${esc(d.more)} older ${d.more === 1 ? "entry is" : "entries are"} not shown - search to find ${d.more === 1 ? "it" : "them"}.</p>` : ""}
       <hr class="rule">
-      <div class="row wrap">${icon("lock", C.soft, 14)}<p class="fine grow">Stored only on this PC, in <span class="mono">${esc(d.path)}</span>, and deleted after ${esc(d.days)} days.${d.paste_last ? ` Paste last (${esc(d.paste_last)}) pastes the newest one again.` : ""}</p>
+      <div class="row wrap">${icon("lock", C.soft, 14)}<p class="fine grow">Stored only on ${HERE}, in <span class="mono">${esc(d.path)}</span>, and deleted after ${esc(d.days)} days.${d.paste_last ? ` Paste last (${esc(d.paste_last)}) pastes the newest one again.` : ""}</p>
         <button type="button" class="btn ghost sm" data-act="history-clear" ${d.counts.all ? "" : "disabled"}>Clear dictation history</button>
         <button type="button" class="btn ghost sm danger" data-act="history-off">Stop keeping</button></div>`;
   }
@@ -1091,7 +1100,7 @@
         <div class="row wrap"><span class="fine grow">Enter asks, Shift+Enter starts a new line. Or hold the talk keys and dictate into the box.</span>
           <button type="button" class="btn violet" data-act="ask" ${cur.cli && !cur.asking ? "" : "disabled"}>${icon("send", C.ask, 15)}Ask</button></div>
       </div>
-      <div class="row">${icon("shield", C.soft, 14)}<p class="fine">${cur.cli ? `Your question${cur.workspace ? ` and the path <span class="mono">${esc(cur.workspace)}</span> go` : " goes"} to ${esc(cur.cli)}. Audio never leaves this PC.` : "No agent CLI found. Install claude or codex and sign in to it to ask."}</p></div>`;
+      <div class="row">${icon("shield", C.soft, 14)}<p class="fine">${cur.cli ? `Your question${cur.workspace ? ` and the path <span class="mono">${esc(cur.workspace)}</span> go` : " goes"} to ${esc(cur.cli)}. Audio never leaves ${HERE}.` : "No agent CLI found. Install claude or codex and sign in to it to ask."}</p></div>`;
     const wrap = wrapped ? `
       <section class="card">
         <div class="row">${icon("bookmark", C.ask, 16)}<h2 class="grow">Wrapped up ${esc(wrapped.count)} note${wrapped.count === 1 ? "" : "s"}</h2>
@@ -1137,13 +1146,13 @@
           <span class="note">the answer rises above the pill, like ChatGPT</span></div>
       </div>
       <div class="row">${glyph(C.refine, 0.9)}<p class="note grow">And when the words need work: say them the way you would to a person &ndash; <i>&ldquo;tell Priya the release moves to Tuesday and say sorry for the late notice&rdquo;</i> &ndash; then hold again and say <b>polish that</b>. Flow rewrites what it just typed, where it stands, in your selected style.</p></div>
-      <p class="fine">${icon("shield", C.soft, 13)} Speech is recognised on this PC. No account, no API key.</p>`;
+      <p class="fine">${icon("shield", C.soft, 13)} Speech is recognised on ${HERE}. No account, no API key.</p>`;
   }
 
   function stepMic(d) {
     const m = d.mic;
     const l = m.listen;
-    const options = [["", `Windows default${!m.chosen && m.current ? ": " + m.current : ""}`]]
+    const options = [["", `${OS} default${!m.chosen && m.current ? ": " + m.current : ""}`]]
       .concat(m.devices.map((dev) => [dev.name, dev.name]));
     const chosen = m.chosen || "";
     const status = l.state === "failed" ? `<span class="warn">${esc(l.error)}</span>`
@@ -1162,7 +1171,7 @@
 
   function modelLine(t, role) {
     const dl = t.download;
-    if (t.installed) return `<div class="fr-model">${icon("circlecheck", C.green, 18)}<span class="mono">${esc(t.name)}</span><span class="note grow">${role}</span><span class="note">on this PC</span></div>`;
+    if (t.installed) return `<div class="fr-model">${icon("circlecheck", C.green, 18)}<span class="mono">${esc(t.name)}</span><span class="note grow">${role}</span><span class="note">on ${HERE}</span></div>`;
     if (dl && dl.state === "running") {
       const pct = dl.total ? Math.min(100, Math.round((dl.done / dl.total) * 100)) : 0;
       return `<div class="fr-model col"><div class="row">${icon("download", C.blue, 18)}<span class="mono">${esc(t.name)}</span><span class="note grow">${role}</span>
@@ -1182,15 +1191,15 @@
     const why = onGpu && speed
       ? (measuredHere ? `Your ${esc(gpu)} runs it about ${speed} times faster than you talk.`
         : `On a GTX 1070 it runs about ${speed} times faster than speech; ${esc(gpu || "your card")} is likely no slower.`)
-      : onGpu ? "It runs on your graphics card." : "It runs on this PC's processor.";
+      : onGpu ? "It runs on your graphics card." : "It runs on " + HERE + "'s processor.";
     const action = m.ready
-      ? `<p class="note good">${icon("circlecheck", C.green, 15)} ${m.loaded ? "Ready." : m.loading ? "On this PC - loading it now." : "On this PC."}</p>`
+      ? `<p class="note good">${icon("circlecheck", C.green, 15)} ${m.loaded ? "Ready." : m.loading ? "On " + HERE + " - loading it now." : "On " + HERE + "."}</p>`
       : m.downloading
         ? '<div class="row"><p class="note grow">You can keep going while it downloads. Models in Flow Home can swap it later.</p><button type="button" class="btn ghost sm" data-act="fr-models" data-value="cancel">Cancel</button></div>'
         : `<div class="row"><button type="button" class="btn primary" data-act="fr-models" data-value="download">${icon("download", "#15171C", 15)}Download</button><p class="note grow">You can keep going while it downloads.</p></div>`;
     return `
       <h1 class="fr-title">Getting the speech model</h1>
-      <p class="sub">Recommended for this PC: <b>${esc(m.final.name)}</b>. ${why}</p>
+      <p class="sub">Recommended for ${HERE}: <b>${esc(m.final.name)}</b>. ${why}</p>
       <div class="col">${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview") : `${modelLine(m.final, "writes the words that get pasted")}${modelLine(m.partial, "draws the live preview")}`}</div>
       ${action}
       ${m.alternative && !m.ready ? `<p class="note">Short on space or time? <button type="button" class="linkish" data-act="fr-models" data-value="smaller">Use ${esc(m.alternative.final)} instead${m.alternative.size_text ? " - " + esc(m.alternative.size_text) : ""}</button></p>` : ""}`;
@@ -1218,8 +1227,8 @@
       ${t.state === "failed" ? `<p class="note warn">${esc(t.error)}</p>` : ""}
       ${last && t.state !== "done" ? `<p class="note">Already tuned: the room at ${esc(last.floor_db)} dB, your voice at ${esc(last.speech_db)} dB.</p>` : ""}
       ${ready ? `<div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : "#15171C", 15)}${last || t.state === "done" ? "Tune again" : "Start reading"}</button>
-          <span class="note">Nothing leaves this PC. Or skip it - Voice in Flow Home does it any time.</span></div>`
-        : `<p class="note">${icon("download", C.soft, 14)} Tuning listens through the speech model, which is still ${d.model.downloading ? "downloading" : "not on this PC"}. Skip it for now - Voice in Flow Home does it any time.</p>`}`;
+          <span class="note">Nothing leaves ${HERE}. Or skip it - Voice in Flow Home does it any time.</span></div>`
+        : `<p class="note">${icon("download", C.soft, 14)} Tuning listens through the speech model, which is still ${d.model.downloading ? "downloading" : "not on " + HERE + ""}. Skip it for now - Voice in Flow Home does it any time.</p>`}`;
   }
 
   // Hands-free, said where the person is already holding the keys down.
@@ -1238,7 +1247,10 @@
   function handsFreeLine(k, d) {
     const chord = holdKeys(k);
     if (!chord) return "";
-    const verb = d.lite ? "tap the pill" : `tap ${chord}`;
+    // The keys when there are keys, Lite or not: a Mac is Lite and can still have a
+    // chord (`flow.keys_mac`). `holdKeys` already answers "the pill" where there are none.
+    // With no chord the words are the ones Lite always had, unbolded.
+    const verb = k.dictate ? `tap ${chord}` : "tap the pill";
     // The send word is read rather than hardcoded: it is a profile setting with a tested
     // list behind it, and onboarding that says "say send" to somebody who changed it to
     // "goose" teaches them the wrong word on their first evening.
@@ -1259,18 +1271,18 @@
     // they refine, and the words would wait on the pill instead of landing here.
     const blocked = d.mode === "refine" || (d.mode === "ask" && !k.dictate)
       ? `<p class="note warn">The pill is on ${esc(MODE_WORD[d.mode] || d.mode)} - tap it until its mic is white, then try this.</p>`
-      : !d.model.ready ? '<p class="note warn">The speech model is not on this PC yet - try this once its download finishes.</p>' : "";
+      : !d.model.ready ? '<p class="note warn">The speech model is not on ' + HERE + ' yet - try this once its download finishes.</p>' : "";
     return `
       <h1 class="fr-title">Last thing: keep a history?</h1>
       <p class="sub">Nothing is chosen for you. Pick one; History in Flow Home changes it later.</p>
       <div class="choice-grid">
-        ${choice("keep", `Keep what I dictate and ask for ${esc(h.days || 30)} days`, "On this PC only. Find it, copy it again, fix words Flow got wrong.")}
+        ${choice("keep", `Keep what I dictate and ask for ${esc(h.days || 30)} days`, "On " + HERE + " only. Find it, copy it again, fix words Flow got wrong.")}
         ${choice("off", "Don't keep it", "Flow keeps times and word counts, never the words.")}
       </div>
       <hr class="rule">
       <h2>Try it</h2>
-      <p class="note">${d.lite
-        ? `Click in the box, hold the pill, say &ldquo;Flow is ready&rdquo;, let go - then press Ctrl+V in the box: Lite copies instead of pasting.`
+      <p class="note">${d.lite && !k.dictate
+        ? `Click in the box, hold the pill, say &ldquo;Flow is ready&rdquo;, let go - then press ${MOD}V in the box: Lite copies instead of pasting.`
         : `Click in the box, hold ${holdKeys(k)}, say &ldquo;Flow is ready&rdquo;, let go.`}</p>
       ${blocked}
       ${handsFreeLine(k, d)}
@@ -1457,7 +1469,7 @@
       await navigator.clipboard.writeText(text);
       toast(said);
     } catch (_) {
-      toast("Could not copy - select the text and press Ctrl+C", true);
+      toast(`Could not copy - select the text and press ${MOD}C`, true);
     }
   }
 
@@ -1513,7 +1525,7 @@
     download: (el) => run(() => api("models/download", { name: el.dataset.name }), `Downloading ${el.dataset.name}`),
     cancel: (el) => run(() => api("models/cancel", { name: el.dataset.name }), "Cancelled"),
     delete: (el) => {
-      if (!confirm(`Delete ${el.dataset.name} from this PC? You can download it again.`)) return;
+      if (!confirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`)) return;
       run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`);
     },
     engine: (el) => {
@@ -1528,7 +1540,7 @@
       "Choosing that Parakeet"),
     "engine-cancel": () => run(() => api("models/engine/cancel", {}), "Cancelled"),
     "unlisted-delete": (el) => {
-      if (!confirm(`Remove ${el.dataset.names} (${el.dataset.text}) from this PC? Flow no longer lists them; you can download any of them again by naming it with --final-model.`)) return;
+      if (!confirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? Flow no longer lists them; you can download any of them again by naming it with --final-model.`)) return;
       run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed");
     },
     "legacy-delete": () => {
@@ -1574,12 +1586,12 @@
       el.dataset.value === "download" ? "Downloading - you can keep going"
         : el.dataset.value === "smaller" ? `Switching to the smaller models` : "Cancelled"),
     "fr-history": (el) => run(() => here(api("history/choice", { choice: el.dataset.value })),
-      el.dataset.value === "keep" ? "History is on, on this PC only" : "Nothing you say will be kept"),
+      el.dataset.value === "keep" ? "History is on, on " + HERE + " only" : "Nothing you say will be kept"),
     "check-start": () => run(() => api("voice/check", { action: "start" })),
     "check-record": () => run(() => api("voice/check", { action: "record" })),
     "check-stop": () => run(() => api("voice/check", { action: "stop" })),
     "check-cancel": () => run(() => api("voice/check", { action: "cancel" })),
-    "history-keep": () => run(() => api("history/choice", { choice: "keep" }), "History is on, on this PC only"),
+    "history-keep": () => run(() => api("history/choice", { choice: "keep" }), "History is on, on " + HERE + " only"),
     "history-decline": () => run(() => api("history/choice", { choice: "off" }), "Nothing you say will be kept"),
     "history-off": () => {
       if (!confirm("Stop keeping history? This deletes everything kept so far - dictation and conversations.")) return;

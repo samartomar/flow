@@ -86,6 +86,96 @@ def launch(platform: str, argv=(), **patches):
     return code, out.getvalue(), pill, session
 
 
+class TestAMacGetsHands(unittest.TestCase):
+    """The Mac's chord and paste helper (`keys_mac`), as `main()` wires them.
+
+    `keys_mac.start` is faked: the wiring is what is under test — which flags turn the
+    keys off, where the answer goes — and the real one compiles Swift and asks the OS
+    about Input Monitoring, which no test should do on somebody's Mac.
+    """
+
+    def launch(self, argv=(), answer=(None, None)):
+        import flow.inject_mac
+        import flow.keys_mac
+
+        with mock.patch.object(flow.keys_mac, "start", return_value=answer) as start, \
+                mock.patch.object(flow.inject_mac, "use_helper") as use:
+            code, out, pill, _session = launch("darwin", argv)
+        self.assertEqual(code, 0)
+        return start, use, out, pill
+
+    def test_a_mac_launch_asks_for_the_keys_and_the_paste_helper(self):
+        start, _use, _out, _pill = self.launch()
+        start.assert_called_once()
+        self.assertTrue(start.call_args.kwargs["keys"])
+        self.assertTrue(start.call_args.kwargs["paste"])
+
+    def test_with_the_shipped_chords_as_the_defaults(self):
+        # One vocabulary on both machines: "ctrl+win" is Control+Command on a Mac, with
+        # no per-platform default to drift (keys_mac.ALIASES).
+        from flow.profile import ASK_CHORD_DEFAULT, CHORD_DEFAULT
+
+        start, _use, _out, _pill = self.launch()
+        self.assertEqual(start.call_args.kwargs["chord_default"], CHORD_DEFAULT)
+        self.assertEqual(start.call_args.kwargs["ask_default"], ASK_CHORD_DEFAULT)
+
+    def test_each_flag_that_turns_the_keys_off_on_windows_does_here(self):
+        for flag in ("--lite", "--no-hotkeys", "--no-chord"):
+            with self.subTest(flag=flag):
+                start, _use, out, _pill = self.launch([flag])
+                self.assertFalse(start.call_args.kwargs["keys"])
+                # ...and the banner says what it always said, rather than pointing at a
+                # chord line that will not be printed.
+                self.assertIn("No global hotkeys", out)
+
+    def test_no_paste_asks_for_no_paste_helper(self):
+        start, use, _out, _pill = self.launch(["--no-paste"])
+        self.assertFalse(start.call_args.kwargs["paste"])
+        use.assert_not_called()
+
+    def test_lite_without_paste_starts_nothing_at_all(self):
+        start, _use, _out, _pill = self.launch(["--lite", "--no-paste"])
+        start.assert_not_called()
+
+    def test_the_banner_names_the_second_permission_when_the_keys_are_wanted(self):
+        _start, _use, out, _pill = self.launch()
+        self.assertIn("Input Monitoring", out)
+        self.assertIn("Accessibility", out)
+        self.assertNotIn("No global hotkeys", out)
+        out.encode("ascii")
+
+    def test_the_chord_reaches_the_pill_and_the_helper_reaches_the_paste(self):
+        hotkeys, helper = mock.Mock(chosen={}), mock.Mock()
+        hotkeys.chord.describe.return_value = "ctrl+cmd"
+        hotkeys.ask_chord = None
+        _start, use, _out, pill = self.launch(answer=(hotkeys, helper))
+        self.assertIs(pill.call_args.kwargs["hotkeys"], hotkeys)
+        use.assert_called_once_with(helper)
+        self.assertIsNotNone(pill.call_args.kwargs["on_send"])
+
+    def test_a_refused_chord_still_leaves_the_paste_helper(self):
+        # Input Monitoring and Accessibility are two switches. Without the first there
+        # is no tap, and the helper still pastes into the app you were in.
+        helper = mock.Mock()
+        _start, use, _out, pill = self.launch(answer=(None, helper))
+        self.assertIsNone(pill.call_args.kwargs["hotkeys"])
+        use.assert_called_once_with(helper)
+
+    def test_the_helper_is_stopped_when_the_launch_ends(self):
+        helper = mock.Mock()
+        self.launch(answer=(None, helper))
+        helper.stop.assert_called()
+
+    def test_the_gesture_line_names_the_mac_keys(self):
+        hotkeys = mock.Mock(chosen={})
+        hotkeys.chord.describe.return_value = "ctrl+cmd"
+        hotkeys.chord.gesture = "hold"
+        hotkeys.ask_chord.describe.return_value = "ctrl+opt+cmd"
+        _start, _use, out, _pill = self.launch(answer=(hotkeys, mock.Mock()))
+        self.assertIn("hold the pill or ctrl+cmd to talk", out)
+        self.assertIn("hold ctrl+opt+cmd to ask", out)
+
+
 class TestNonWindowsRunsLite(unittest.TestCase):
     def test_the_entry_point_imports_at_all_without_win32(self):
         # Still the check that keeps the Win32 imports inside `main()`: an import at
@@ -112,10 +202,11 @@ class TestNonWindowsRunsLite(unittest.TestCase):
     def test_no_hotkey_is_registered_but_a_paste_handler_is(self):
         """"No hands" was two halves and is now one.
 
-        The hotkeys stay unregistered: there is no `RegisterHotKey` here and the pill is
-        the gesture. The paste closure is built, because `inject_mac` gives it something
-        to close over — `osascript` rather than `SendInput`. Handing one over used to be
-        a handler that would fail on its first call; it is not any more.
+        No combo is registered: there is no `RegisterHotKey` here, and the Mac's chord
+        (`keys_mac`, faked off by `desktop_env` for this module) is not a `hotkey` line.
+        The paste closure is built, because `inject_mac` gives it something to close
+        over. Handing one over used to be a handler that would fail on its first call; it
+        is not any more. `TestAMacGetsHands` covers the chord.
         """
         _code, out, pill, _session = launch("darwin")
         # The registration report is `hotkey  <action> <combo>` per line. Matched on the

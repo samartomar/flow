@@ -12,7 +12,18 @@
 //  download at all: the models belong to the OS.
 //
 //  Build:
-//      swiftc -O -parse-as-library -o flow-stt native/flow_stt.swift
+//      swiftc -O -parse-as-library -o flow-stt native/flow_stt.swift \
+//          -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist \
+//          -Xlinker native/flow_stt-Info.plist
+//
+//  The last line embeds an Info.plist in the binary. A command-line tool has no bundle,
+//  and Apple requires `NSSpeechRecognitionUsageDescription` in the main bundle's
+//  Info.plist before it will ask for consent - without one, macOS ends the process (a TCC
+//  privacy-violation abort) instead of showing the dialog. Not reproduced here on purpose:
+//  reproducing it means raising the dialog. Embedded, `Bundle.main` finds it (`--status`
+//  reports `usage_string=true`, checked on an M5 Pro, macOS 27.2). Built without it the
+//  binary still links and `--status` still answers; only the consent request is refused,
+//  and `authorize` says so as exit 6 rather than a crash.
 //
 //  `-parse-as-library` is not optional and not decoration. A single-file executable is
 //  treated as a script, and `@main` and script mode are mutually exclusive — the
@@ -20,11 +31,17 @@
 //  and going back to top-level statements; the flag keeps the file named after what it
 //  is, and every caller that builds it passes the flag (`flow/native.py`, CI, the guide).
 //
-//  Two ways to run it, and the first exists so the second is worth doing:
+//  Three ways to run it, and the first exists so the second is worth doing:
 //
 //      flow-stt --file some.wav     one transcript to stdout, then exit.
 //                                   Judge Apple's quality on your own voice before
 //                                   anybody wires this into a dictation loop.
+//
+//      flow-stt --status            what this Mac would say, **without asking**: the
+//                                   authorization as it stands, whether an en-US
+//                                   recogniser exists and is on-device, and whether the
+//                                   usage string is embedded. Never shows a dialog, so a
+//                                   launch can ask it.
 //
 //      flow-stt                     serve: repeatedly read a length-prefixed block of
 //                                   float32 mono 16 kHz PCM from stdin and write one
@@ -64,6 +81,13 @@ func die(_ message: String, _ code: Int32 = 1) -> Never {
 /// the same. The prompt is attributed to whatever launched this — a terminal, usually —
 /// which is the known wart of running unbundled and is documented on the Python side.
 func authorize() {
+    // Checked first, because the alternative is not an error but an abort: the Speech
+    // framework ends a process that asks for consent with no usage string to show.
+    guard Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil
+    else {
+        die("built without its Info.plist, so macOS would refuse to ask for Speech "
+            + "Recognition - rebuild with the -sectcreate flags in this file's header", 6)
+    }
     let gate = DispatchSemaphore(value: 0)
     var status: SFSpeechRecognizerAuthorizationStatus = .notDetermined
     SFSpeechRecognizer.requestAuthorization { got in
@@ -216,7 +240,27 @@ func fromFile(_ path: String, _ rec: SFSpeechRecognizer) {
     print(transcribe(rec, samples))
 }
 
+/// The `--status` line: `key=value` pairs, space-separated, one line. Asks nothing of the
+/// user - `authorizationStatus()` reads the decision already made, and constructing a
+/// recogniser is not a request (both checked on macOS 27.2: no dialog, exit 0).
+func status() -> String {
+    let auth: String
+    switch SFSpeechRecognizer.authorizationStatus() {
+    case .authorized: auth = "authorized"
+    case .denied: auth = "denied"
+    case .restricted: auth = "restricted"
+    case .notDetermined: auth = "undetermined"
+    @unknown default: auth = "unknown"
+    }
+    let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    let plist = Bundle.main.object(
+        forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil
+    return "auth=\(auth) recognizer=\(rec != nil) available=\(rec?.isAvailable ?? false) "
+        + "on_device=\(rec?.supportsOnDeviceRecognition ?? false) usage_string=\(plist)"
+}
+
 enum Mode {
+    case status
     case probe
     case file(String)
     case serve
@@ -231,20 +275,28 @@ struct FlowSTT {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         let mode: Mode
-        if args == ["--probe"] {
+        if args == ["--status"] {
+            mode = .status
+        } else if args == ["--probe"] {
             mode = .probe
         } else if args.count == 2 && args[0] == "--file" {
             mode = .file(args[1])
         } else if args.isEmpty {
             mode = .serve
         } else {
-            die("usage: flow-stt [--probe | --file AUDIO]")
+            die("usage: flow-stt [--status | --probe | --file AUDIO]")
+        }
+        if case .status = mode {
+            print(status())
+            return
         }
 
         // Everything past here needs a recogniser, and a recogniser needs consent.
         authorize()
         let rec = makeRecognizer()
         switch mode {
+        case .status:
+            return  // answered above, before anything was asked
         case .probe:
             // What the Python side calls to decide whether this engine exists at all,
             // before it commits a session to it. Reaching this line is the answer.

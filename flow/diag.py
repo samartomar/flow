@@ -412,6 +412,43 @@ def _cli_version(name: str) -> str:
     return found.group(0) if found else ""
 
 
+def _os_version() -> str:
+    """The OS as a trace token. Windows' `platform.version()` is one ("10.0.26100"); a
+    Mac's is the Darwin kernel banner - spaces, colons, a semicolon, 100+ characters - so
+    `_TOKEN` refused it and every Mac trace recorded `<refused>` for the OS. On a Mac it is
+    the product version instead, "macos-27.2.1", which is also what a reader looks up."""
+    import platform
+    import sys
+
+    if sys.platform == "darwin":
+        release = platform.mac_ver()[0]
+        if release:
+            return f"macos-{release}"
+    return platform.version()
+
+
+def chip() -> str:
+    """This Mac's chip as a token ("Apple-M5-Pro"), or "" anywhere else or unknown.
+
+    Recorded on a Mac because there the chip is the whole of what a decode speed belongs
+    to - CPU and GPU are one part, and Whisper's speed and Parakeet's Metal speed are both
+    numbers about it. On Windows the device line and the GPU name already carry that, and
+    nothing there changes.
+    """
+    import subprocess
+    import sys
+
+    if sys.platform != "darwin":
+        return ""
+    try:
+        out = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    token = "-".join(out.split())
+    return token if _TOKEN.match(token) else ""
+
+
 def identity(models=()) -> list[tuple[str, str]]:
     """Everything that decides what a measurement means, as (component, version).
 
@@ -428,7 +465,9 @@ def identity(models=()) -> list[tuple[str, str]]:
 
     out = list(_packages())
     out.append(("python", platform.python_version()))
-    out.append(("os", platform.version()))
+    out.append(("os", _os_version()))
+    if chip():
+        out.append(("chip", chip()))
     for name in models:
         revision = model_revision(name)
         out.append((f"model:{name}", revision or "uncached"))
@@ -493,6 +532,10 @@ def bench_identity(models=(), clis=(), device=None) -> dict:
             block[name] = "absent"
     if device is not None:
         block["device"] = device
+    if chip():
+        # A Mac's: see `chip`. Absent elsewhere, so a Windows result file is unchanged.
+        block["chip"] = chip()
+        block["os"] = _os_version()
     block["models"] = {name: model_revision(name) or "uncached" for name in models}
     if clis:
         block["clis"] = {name: _cli_version(name) or "absent" for name in clis}

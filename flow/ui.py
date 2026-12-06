@@ -269,6 +269,59 @@ def toplevel_hwnd(win) -> int:
     return _user32.GetParent(win.winfo_id()) or 0
 
 
+def _objc_send(restype, *argtypes):
+    """`objc_msgSend` with a declared signature, or None off a Mac. Declared per call
+    shape because on arm64 the variadic trampoline must be called through the exact
+    prototype; ctypes' argtypes is that prototype."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(
+            ("objc_msgSend", objc))
+        return fn, objc.objc_getClass, objc.sel_registerName
+    except (AttributeError, OSError):
+        return None
+
+
+def mac_front_pid() -> int:
+    """The pid of the app in front on a Mac (`NSWorkspace.frontmostApplication`), 0
+    when it cannot be had or this is not a Mac. Asks for no permission: which app is
+    in front is public, only its windows' contents are not."""
+    got = _objc_send(ctypes.c_void_p)
+    pid_of = _objc_send(ctypes.c_int)
+    if got is None or pid_of is None:
+        return 0
+    send, cls, sel = got
+    try:
+        ws = send(cls(b"NSWorkspace"), sel(b"sharedWorkspace"))
+        app = send(ws, sel(b"frontmostApplication")) if ws else None
+        return int(pid_of[0](app, sel(b"processIdentifier"))) if app else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def mac_activate(pid: int) -> bool:
+    """Bring app `pid` forward on a Mac. Works while Flow is itself in front, which is
+    the only moment it is asked: macOS lets the active app hand activation on."""
+    find = _objc_send(ctypes.c_void_p, ctypes.c_int)
+    act = _objc_send(ctypes.c_bool, ctypes.c_ulong)
+    if not pid or find is None or act is None:
+        return False
+    send, cls, sel = find
+    try:
+        app = send(cls(b"NSRunningApplication"),
+                   sel(b"runningApplicationWithProcessIdentifier:"), pid)
+        return bool(app) and bool(act[0](app, sel(b"activateWithOptions:"), 1))
+    except (OSError, ValueError):
+        return False
+
+
 def set_icon(root) -> None:
     """Flow's icon on every window this Tk creates (decisions.md 2026-09-23, "Flow gets an
     icon"), in place of Tk's feather — `iconbitmap(default=)` is the one call that covers
@@ -877,6 +930,11 @@ def _load_fonts() -> None:
     behind on every path but process exit. `_loaded_fonts` non-empty means the process
     already has them, and only `_unload_fonts` empties it.
     """
+    if sys.platform == "darwin":
+        # CoreText, process scope: `paint.load_fonts` holds the Mac half, idempotent,
+        # and nothing to unload — the registration ends with the process.
+        paint.load_fonts(str(_FONT_DIR / name) for name in _FONT_FILES)
+        return
     if sys.platform != "win32" or _loaded_fonts:
         return
     try:
@@ -1009,6 +1067,11 @@ FONT_BODY = (FONT_SANS, -13)  # draft text, the answer, the hand editor
 FONT_NOTE = (FONT_SANS, -11)
 FONT_CHIP = (FONT_SANS_MEDIUM, -12)  # secondary chip label
 FONT_CHIP_PRIMARY = (FONT_SANS_SEMIBOLD, -12)  # Send / Ask / Done / Bring it back
+if sys.platform == "darwin":
+    # Aqua has no family per weight: "IBM Plex Sans SmBld" resolves to the Regular face
+    # (measured, `paint._load_fonts_mac`). `bold` is Tk's only heavier word, and with
+    # SemiBold the heaviest Plex Sans registered, it is SemiBold that answers it.
+    FONT_CHIP_PRIMARY = (FONT_SANS, -12, "bold")
 #: Trace/code text and the pill's bar label (§02, `Bar label · Plex Mono 11 · +.1em`).
 #: The editor's key hints and `Pill._bar_label` are the two things drawn in it.
 FONT_TRACE = (FONT_MONO, -11)
@@ -2473,14 +2536,28 @@ PASTE_LAST_WAIT_SEC = 3.0
 _MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)
 
 
-def modifiers_held() -> bool:
+def modifiers_held(hotkeys=None) -> bool:
     """True while a modifier key is physically down. False where there are no hands.
 
     Paste last is a shortcut, and `RegisterHotKey` fires on the key going *down* — with
     Ctrl and Alt still held. A Ctrl-V sent then arrives as Ctrl-Alt-V, which Word and
     Excel read as Paste Special and many keyboard layouts read as AltGr-V, so the paste
     waits for the hand to come off the keys.
+
+    **On a Mac the answer is the keys helper's** (`flow.keys_mac`): `GetAsyncKeyState`
+    does not exist there, and the CGEventTap helper that sees the chord also knows which
+    modifiers are down (`hotkeys.helper.held_now()`). Without it this answered False on
+    every Mac, and a Cmd-V sent under a still-held chord arrived as Ctrl-Cmd-V. No helper
+    (no chord this launch) is still False: nothing is waiting on a key.
     """
+    if sys.platform == "darwin":
+        held_now = getattr(getattr(hotkeys, "helper", None), "held_now", None)
+        if not callable(held_now):
+            return False
+        try:
+            return bool(held_now())
+        except Exception:
+            return False
     try:
         return any(_user32.GetAsyncKeyState(vk) & 0x8000 for vk in _MODIFIER_VKS)
     except Exception:
@@ -3952,7 +4029,7 @@ class Pill(tk.Tk):
             if self.paste_target:
                 _user32.SetForegroundWindow(self.paste_target)
             return
-        held = modifiers_held()
+        held = modifiers_held(getattr(self, "hotkeys", None))
         if held and time.perf_counter() - since < PASTE_LAST_WAIT_SEC:
             return
         self._paste_last_wait = None
@@ -7128,7 +7205,9 @@ class Bubble(tk.Frame):
         """Esc cancels, Ctrl+Enter keeps — as small mono tokens beside plain words."""
         c = self.canvas
         x = PAD
-        for token, word in (("Esc", "cancel"), ("Ctrl+↵", "keep")):
+        # ⌘↵ on a Mac, where Command-Return is bound beside Control-Return (`_edit`).
+        keep = "⌘↵" if sys.platform == "darwin" else "Ctrl+↵"
+        for token, word in (("Esc", "cancel"), (keep, "keep")):
             c.create_text(x, y, anchor="nw", text=token, fill=CODE,
                           font=FONT_TRACE, tags="body")
             x += 8 + 7 * len(token)
@@ -7836,6 +7915,8 @@ class Bubble(tk.Frame):
         # prompt is not a single line and the chips are the discoverable way out anyway.
         box.bind("<Escape>", lambda _e: (self._cancel_edit(), "break")[1])
         box.bind("<Control-Return>", lambda _e: (self._commit_edit(), "break")[1])
+        if sys.platform == "darwin":
+            box.bind("<Command-Return>", lambda _e: (self._commit_edit(), "break")[1])
         # The wheel over the box, and a repaint after every key, so the bar and the
         # count beside it follow the cursor instead of describing where it used to be.
         box.bind("<MouseWheel>", self._wheel_edit)

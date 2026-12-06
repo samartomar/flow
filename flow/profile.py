@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 from collections import Counter
 from pathlib import Path
@@ -361,10 +362,19 @@ def path_key(path: str | None) -> str | None:
     Windows so is a different casing — `normcase+normpath` is the OS's own answer.
     Identity only, never display: the stored spelling stays the user's. None passes
     through so "no workspace" compares like any other value.
+
+    **A Mac folds case too, and `normcase` does not know it.** macOS's default volume
+    (APFS, case-insensitive) opens `~/Dev/flow` and `~/dev/flow` as one folder, but
+    `os.path.normcase` is the identity on every POSIX system, so the two spellings were
+    two workspaces. Folded here on darwin. The cost is a case-*sensitive* APFS volume, an
+    opt-in format, where two folders differing only in case would share one key.
     """
     if not path:
         return None
-    return os.path.normcase(os.path.normpath(path))
+    key = os.path.normcase(os.path.normpath(path))
+    if sys.platform == "darwin":
+        key = key.casefold()
+    return key
 
 
 def resolve_workspace(flag: str | None, profile) -> tuple[str | None, str]:

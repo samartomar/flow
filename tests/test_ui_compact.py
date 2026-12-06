@@ -1452,10 +1452,29 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         p.session.workspace = workspace
         p.session.profile = mock.Mock(design=design)
         m = FakeMenu()
+        # A machine with a tray, which is the artboard's machine: the Mac's extra
+        # Quit row is its own test below.
         with mock.patch.object(uc.tk, "StringVar", FakeVar), \
-                mock.patch.object(uc, "_dark_menu", FakeMenu):
+                mock.patch.object(uc, "_dark_menu", FakeMenu), \
+                mock.patch.object(uc.tray, "available", return_value=True):
             p._populate_menu(m)
         return p, m
+
+    def test_with_no_tray_the_menu_carries_quit(self):
+        # A Mac: no tray icon to hold Quit, no `quit` hotkey registered. The row the
+        # tray would have carried comes back, last, and it is the real quit.
+        p = pill()
+        p.session.workspace = "~/dev/products/flow"
+        p.session.profile = mock.Mock(design="compact")
+        m = FakeMenu()
+        with mock.patch.object(uc.tk, "StringVar", FakeVar), \
+                mock.patch.object(uc, "_dark_menu", FakeMenu), \
+                mock.patch.object(uc.tray, "available", return_value=False):
+            p._populate_menu(m)
+        self.assertEqual(m.order[-1], "Quit Flow")
+        p.quit_app = mock.Mock()
+        m.commands["Quit Flow"]()
+        p.quit_app.assert_called_once_with()
 
     def test_the_structure_in_order(self):
         _p, m = self.build()
@@ -2052,7 +2071,7 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
     def test_the_notice_draws_the_line_and_counts_down_to_120(self):
         p = panel_pill(x=100, y=400, _notice=2, _shell_h=uc.PILL_H + uc.NOTICE_H)
         p._draw()
-        lines = [t for t in p.canvas.texts if t[1] == "copied — press Ctrl+V"]
+        lines = [t for t in p.canvas.texts if t[1] == uc.COPIED_TEXT]
         self.assertEqual(len(lines), 1)
         # Quiet, and never an error colour. `NOTICE_TEXT` rather than `DIM`
         # since 2026-11-22: the strip carries failures now, and has to be read.
@@ -3434,7 +3453,7 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
         p = self.released()
         self.reply(p, self.EMAIL)
         # And the way back, said when it lands: the window's own undo.
-        self.assertEqual(p._notice_text, "written as an email - Ctrl+Z there undoes it")
+        self.assertEqual(p._notice_text, f"written as an email - {kinds.UNDO_HINT}")
         self.assertEqual(p._flash, 0)
 
     def test_in_a_terminal_no_undo_is_promised(self):
@@ -3750,8 +3769,13 @@ class TestATapDoesNotChangeTheMode(unittest.TestCase):
         self.assertEqual(p._mode_line(),
                          "Refine - writes an email for OUTLOOK and pastes it")
         p.lite = True
+        p.on_send = None
         self.assertEqual(p._mode_line(),
                          "Refine - writes an email for OUTLOOK and copies it")
+        # A Mac: Lite, and still pasting through `inject_mac`, so it says so.
+        p.on_send = mock.Mock()
+        self.assertEqual(p._mode_line(),
+                         "Refine - writes an email for OUTLOOK and pastes it")
 
 
 class TestTheProductIsTheDirectFlow(unittest.TestCase):

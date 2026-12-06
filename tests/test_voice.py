@@ -624,6 +624,7 @@ class TestEdgeVoices(unittest.TestCase):
              mock.patch("flow.edge._fetch",
                         side_effect=AssertionError("no network")), \
              mock.patch("flow.piper.voices", return_value=[]), \
+             mock.patch("flow.speak.NATIVE", "sapi"), \
              mock.patch("flow.speak._sapi_voices",
                         return_value=[Voice("Microsoft Zira", "Female", "en-US")]):
             # What `__main__`'s speech warm-up calls, in its order.
@@ -643,10 +644,35 @@ class TestEdgeVoices(unittest.TestCase):
              mock.patch("flow.edge._system_locale", return_value="en-US"), \
              mock.patch("flow.edge._fetch", return_value=self.PAYLOAD) as fetch, \
              mock.patch("flow.piper.voices", return_value=[]), \
+             mock.patch("flow.speak.NATIVE", "sapi"), \
              mock.patch("flow.speak._sapi_voices", return_value=[]):
             self.assertEqual(speak.pick("Natural en-US-AvaNeural"),
                              "Natural en-US-AvaNeural")
         fetch.assert_called_once()
+
+    def test_a_locale_is_read_as_a_tag_and_no_locale_as_none(self):
+        from flow.edge import _tag
+
+        self.assertEqual(_tag("en_GB"), "en-GB")
+        self.assertEqual(_tag("en_GB.UTF-8"), "en-GB")
+        self.assertEqual(_tag("en_US@rg=gbzzzz"), "en-US")  # a Mac's region override
+        # What a Mac app started from Finder reports, with no LANG: not a locale.
+        self.assertEqual(_tag("C"), "")
+        self.assertEqual(_tag("POSIX"), "")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS-only: CoreFoundation")
+    def test_a_mac_reads_its_region_without_lang_and_without_the_deprecated_call(self):
+        import warnings
+
+        from flow import edge
+
+        with mock.patch.dict("os.environ", {}, clear=False) as env, \
+                warnings.catch_warnings():
+            for name in ("LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE"):
+                env.pop(name, None)
+            warnings.simplefilter("error", DeprecationWarning)
+            tag = edge._system_locale()
+        self.assertRegex(tag, r"^[a-z]{2,3}(-[A-Za-z0-9]+)*$")
 
     def test_rate_maps_onto_the_percentage_the_service_takes(self):
         from flow.edge import rate_percent
@@ -834,6 +860,8 @@ class TestLegacyVoicesAreHidden(unittest.TestCase):
                 mock.patch("flow.speak._ALL", None),
                 mock.patch("flow.piper.voices", return_value=list(piper_voices)),
                 mock.patch("flow.edge.voices", return_value=list(edge_voices)),
+                # The Windows engine on either CI leg: these are SAPI's rules.
+                mock.patch("flow.speak.NATIVE", "sapi"),
                 mock.patch("flow.speak._sapi_voices", return_value=self.SAPI),
             ):
                 stack.enter_context(patch)
@@ -986,6 +1014,7 @@ class TestEnumeration(unittest.TestCase):
         # full one and a stale full list would survive the refresh.
         with mock.patch("flow.speak._CACHE", None), \
              mock.patch("flow.speak._ALL", None), \
+             mock.patch("flow.speak.NATIVE", "sapi"), \
              mock.patch("flow.piper.voices", return_value=[]), \
              mock.patch("flow.edge.voices", return_value=[]), \
              mock.patch("flow.speak.subprocess.run") as run:

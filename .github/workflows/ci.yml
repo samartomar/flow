@@ -132,7 +132,9 @@ jobs:
       # `-warnings-as-errors` because this file is edited by people who cannot run it.
       # A warning here is the only signal that reaches them before a user does.
       - name: compile the macOS decoder
-        run: xcrun swiftc -O -parse-as-library -warnings-as-errors -o /tmp/flow-stt native/flow_stt.swift
+        run: >-
+          xcrun swiftc -O -parse-as-library -warnings-as-errors -o /tmp/flow-stt native/flow_stt.swift
+          -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker native/flow_stt-Info.plist
 
       # It links against AVFoundation and Speech, so a binary that builds but cannot
       # resolve a symbol is still a broken helper. Asking it for its usage line proves
@@ -147,3 +149,17 @@ jobs:
           # silent success on an argument that is not valid — is a broken build.
           if [ "$code" -ne 1 ]; then echo "expected exit 1, got $code"; exit 1; fi
           case "$out" in *usage*) ;; *) echo "expected a usage line"; exit 1 ;; esac
+
+      # The second helper: the macOS chord and paste (`flow/keys_mac.py`). Same flags as the
+      # decoder, for the same reason: it is edited from Windows too.
+      - name: compile the macOS keys helper
+        run: xcrun swiftc -O -parse-as-library -warnings-as-errors -o /tmp/flow-keys native/flow_keys.swift
+
+      # `--check` only *preflights* Input Monitoring and event posting, which never
+      # prompts, so a headless runner answers `listen=0 post=0` and exits 0. A link
+      # failure or a crash is anything else.
+      - name: the keys helper links and answers its preflight
+        run: |
+          out=$(/tmp/flow-keys --check)
+          echo "$out"
+          case "$out" in *listen=*post=*) ;; *) echo "expected listen= post="; exit 1 ;; esac

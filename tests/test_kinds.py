@@ -51,6 +51,30 @@ class TestWhereTheWordsAreGoing(unittest.TestCase):
     def test_the_name_is_matched_whatever_its_case(self):
         self.assertEqual(kinds.detect("Slack.EXE"), kinds.detect("slack.exe"))
 
+    def test_the_mac_names_are_known_too(self):
+        # What System Events calls the frontmost process: the bundle's executable, read
+        # from the installed apps on an M5 Pro - "Code" for VS Code, "ghostty" lower-case.
+        for app, kind in (("Terminal", PROMPT), ("ghostty", PROMPT), ("iTerm2", PROMPT),
+                          ("Code", PROMPT), ("Cursor", PROMPT), ("Claude", PROMPT),
+                          ("ChatGPT", PROMPT), ("Mail", EMAIL),
+                          ("Microsoft Outlook", EMAIL), ("Slack", MESSAGE),
+                          ("Messages", MESSAGE), ("TextEdit", TIDY), ("Notes", TIDY)):
+            self.assertEqual(kinds.detect(app), kind, app)
+        self.assertTrue(kinds.is_terminal("Terminal"))
+        self.assertFalse(kinds.is_terminal("TextEdit"))
+
+    def test_a_mac_browser_is_judged_by_its_tab(self):
+        self.assertEqual(kinds.detect("Google Chrome", "Inbox (3) - you@example.com - Gmail"),
+                         EMAIL)
+        self.assertEqual(kinds.detect("Safari", "A recipe for bread"), TIDY)
+
+    def test_no_windows_name_changed_meaning(self):
+        # The Mac names carry no extension, so a Windows process (always `.exe`) can
+        # never match one: "arc.exe" is the browser, and "arc" exists only on a Mac.
+        for name in kinds._TERMINALS | kinds._AI_APPS | kinds._MAIL_APPS | \
+                kinds._CHAT_APPS | kinds._BROWSERS:
+            self.assertEqual(name, name.lower())
+
 
 class TestABrowserIsJudgedByItsTab(unittest.TestCase):
     """One process for mail, chat and an AI tab alike, so the title decides - and only
@@ -143,6 +167,12 @@ class TestWhatThePillSays(unittest.TestCase):
         for kind in kinds.KINDS.values():
             for text in (kind.label, kind.noun, kind.doing, kind.tag):
                 text.encode("cp437")
+
+    def test_the_undo_hint_names_the_key_this_os_undoes_with(self):
+        self.assertEqual(kinds.undo_hint("win32"), "Ctrl+Z there undoes it")
+        self.assertEqual(kinds.undo_hint("darwin"), "\u2318Z there undoes it")
+        self.assertEqual(kinds.UNDO_HINT, kinds.undo_hint(sys.platform))
+        kinds.undo_hint("win32").encode("cp437")  # the one a Windows console prints
 
     def test_every_kind_in_the_pickers_order_exists(self):
         self.assertEqual(set(kinds.ORDER), set(kinds.KINDS))

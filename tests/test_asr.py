@@ -333,14 +333,21 @@ class TestTheCpuFallbackSaysWhichCheckFailed(unittest.TestCase):
         flow.asr._cuda_ok = None
         flow.asr._cuda_why = ""
 
-    def _probe(self, devices: int, dlls_load: bool):
-        """Run the probe against a machine described by its two interesting facts."""
+    def _probe(self, devices: int, dlls_load: bool, platform: str | None = None):
+        """Run the probe against a machine described by its two interesting facts.
+
+        On a PC's platform: a Mac answers before any of this is asked (its own test below),
+        so a Mac running the suite is told it is Linux, which asks the same questions
+        Windows does less the DLL step."""
         import flow.asr
 
+        if platform is None:
+            platform = "win32" if sys.platform == "win32" else "linux"
         ct2 = mock.Mock()
         ct2.get_cuda_device_count.return_value = devices
         cdll = mock.DEFAULT if dlls_load else OSError("Could not find module")
         with mock.patch.dict(sys.modules, {"ctranslate2": ct2}), \
+                mock.patch.object(sys, "platform", platform), \
                 mock.patch.object(flow.asr, "_wheel_dll_dirs", return_value=[]), \
                 mock.patch("ctypes.CDLL", side_effect=None if dlls_load else cdll):
             return flow.asr.cuda_ready(), flow.asr.cuda_reason()
@@ -368,11 +375,18 @@ class TestTheCpuFallbackSaysWhichCheckFailed(unittest.TestCase):
     def test_every_reason_survives_a_legacy_console(self):
         # Same rule as every other startup line: `say()` writes these to a stdout that
         # may be on cp437, and a line carrying anything else crashes instead of printing.
-        for devices, dlls in ((0, False), (1, False)):
+        for devices, dlls, platform in ((0, False, None), (1, False, None), (0, False, "darwin")):
             self._reset()
-            _ok, why = self._probe(devices=devices, dlls_load=dlls)
+            _ok, why = self._probe(devices=devices, dlls_load=dlls, platform=platform)
             why.encode("cp437")
             why.encode("ascii")
+
+    def test_a_mac_is_told_whisper_is_a_cpu_engine_there_not_that_a_card_is_missing(self):
+        ok, why = self._probe(devices=0, dlls_load=False, platform="darwin")
+        self.assertFalse(ok)
+        self.assertIn("Metal", why)
+        self.assertNotIn("NVIDIA", why)
+        self.assertNotIn("install", why)
 
 
 class TestTheModelsArePinned(unittest.TestCase):

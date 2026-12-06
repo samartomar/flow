@@ -20,6 +20,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -863,6 +864,89 @@ def tuned(cli: Cli, model: str = "", effort: str = EFFORT_DEFAULT) -> Cli:
     return replace(cli, argv=cli.argv[:at] + tuple(extra) + cli.argv[at:])
 
 
+#: Where an agent CLI lives on a Mac, beyond what PATH says. Appended to PATH, never put
+#: in front of it, and only on a Mac.
+#:
+#: **A Flow started from Finder or the Dock does not have the PATH its owner's shell has.**
+#: launchd hands a GUI app `/usr/bin:/bin:/usr/sbin:/sbin` and nothing from `.zprofile`,
+#: and under exactly that PATH `shutil.which` found none of `claude`, `codex`, `node` or
+#: `kiro-cli` on the machine this was written on (macOS 27.2), where a terminal finds all
+#: four. Measured there: claude's own installer puts it in `~/.local/bin`, so does
+#: kiro-cli's, and codex came from Homebrew into `/opt/homebrew/bin`.
+#:
+#: The child needs the same PATH as the lookup, not only the lookup: `codex` there is
+#: `#!/usr/bin/env node`, a script, and `env` finds `node` on the PATH it was given. So
+#: `_agent_env` hands this to the call too - a codex found and then unable to start would
+#: be the `which`-versus-`CreateProcess` disagreement `resolve` was written to end, moved
+#: one process along.
+#:
+#: Literal directories, for the reason `probed` is a list and not a search. `/etc/paths`
+#: and `/etc/paths.d` are read as well, because that is the list macOS's own `path_helper`
+#: gives every login shell (Homebrew registers itself there); the rest are the user-level
+#: installers' documented homes. What is *not* reached, and why: a CLI under nvm's
+#: per-version `~/.nvm/versions/node/<v>/bin`, which can only be found by a search.
+MAC_BIN_DIRS = (
+    "/opt/homebrew/bin",      # Homebrew on Apple silicon; npm -g under Homebrew's node
+    "/usr/local/bin",         # Homebrew on Intel, and the npm -g default prefix
+    "~/.local/bin",           # claude's and kiro-cli's own installers (measured)
+    "~/.claude/local",        # claude's older per-user install
+    "~/.npm-global/bin",      # the prefix npm's own docs suggest for -g without sudo
+    "~/.bun/bin",
+    "~/.volta/bin",
+    "~/.opencode/bin",        # opencode's install script
+)
+
+#: macOS's `path_helper` sources, in the order it reads them.
+_ETC_PATHS = ("/etc/paths", "/etc/paths.d")
+
+
+def _etc_paths() -> list[str]:
+    """What `/etc/paths` and `/etc/paths.d/*` list, as `path_helper` reads them."""
+    found: list[str] = []
+    files = [_ETC_PATHS[0]]
+    try:
+        files += sorted(os.path.join(_ETC_PATHS[1], f) for f in os.listdir(_ETC_PATHS[1]))
+    except OSError:
+        pass
+    for name in files:
+        try:
+            with open(name, encoding="utf-8", errors="replace") as f:
+                found += [ln.strip() for ln in f if ln.strip()]
+        except OSError:
+            continue
+    return found
+
+
+def search_path(base: str | None = None) -> str:
+    """The PATH an agent CLI is looked for on and run with. `base` itself off a Mac.
+
+    On a Mac, `base` (this process's PATH by default) and then `MAC_BIN_DIRS`, each
+    directory once. The user's own order is kept and wins: these are appended, so a
+    terminal-launched Flow, whose PATH already has them, resolves exactly as it did.
+    Only absolute directories that exist are added - a relative entry is the
+    current-directory door `trusted` closes, and a missing one is noise in every child's
+    environment.
+    """
+    if base is None:
+        base = os.environ.get("PATH", "")
+    if sys.platform != "darwin":
+        return base
+    dirs = [d for d in base.split(os.pathsep)]
+    seen = set(dirs)
+    for extra in _etc_paths() + [os.path.expanduser(d) for d in MAC_BIN_DIRS]:
+        if os.path.isabs(extra) and extra not in seen and os.path.isdir(extra):
+            seen.add(extra)
+            dirs.append(extra)
+    return os.pathsep.join(d for d in dirs if d) if dirs else base
+
+
+def _which(name: str) -> str | None:
+    """`shutil.which`, on the Mac's wider PATH there and exactly as it was elsewhere."""
+    if sys.platform == "darwin":
+        return shutil.which(name, path=search_path())
+    return shutil.which(name)
+
+
 def resolve(cli: Cli) -> str | None:
     """Where this CLI actually is, or None. The one answer detection and launch share.
 
@@ -875,7 +959,7 @@ def resolve(cli: Cli) -> str | None:
     search: a workspace copy shadowing a real install must not take the CLI away from the
     user, and `probed` is a list of literal paths written in the entry itself.
     """
-    return trusted(shutil.which(cli.argv[0])) or probed(cli)
+    return trusted(_which(cli.argv[0])) or probed(cli)
 
 
 def available() -> list[Cli]:
@@ -1179,6 +1263,10 @@ def _agent_env(cli: Cli, base: dict[str, str] | None = None) -> dict[str, str]:
             continue
         if upper in _SECRET_NAMES or upper.startswith(_SECRET_PREFIXES):
             del env[name]
+    if sys.platform == "darwin":
+        # The PATH the CLI was found on, so a `#!/usr/bin/env node` script can find its
+        # interpreter too. See `MAC_BIN_DIRS`.
+        env["PATH"] = search_path(env.get("PATH", ""))
     return env
 
 
