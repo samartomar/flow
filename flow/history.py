@@ -100,6 +100,8 @@ _FIELDS: dict[str, type | tuple[type, ...]] = {
     "conv": str,       # an Ask entry: which conversation
     "ws": str,         # an Ask entry: the workspace it was grounded in
     "via": str,        # an asked entry: "voice" or "typed"
+    "screen": str,     # an asked entry: the app whose window went with it as a
+                       # screenshot. The picture itself is never kept, nor the title
     "failed": str,     # an answered entry with no answer: what the CLI said instead
     "fixed": bool,     # the text was corrected here after it was kept
 }

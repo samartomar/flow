@@ -804,7 +804,7 @@ class TestTheSessionRunsWhatWasPosted(unittest.TestCase):
         order = []
         s.post(lambda: order.append("posted"))
         for name in ("_pump_saves", "_pump_decodes", "_pump_drops", "_pump_refine",
-                     "_pump_ask", "_pump_linger"):
+                     "_pump_ask", "_pump_linger", "_pump_live"):
             setattr(s, name, lambda n=name: order.append(n))
         s.pump_results()
         self.assertEqual(order[0], "posted")

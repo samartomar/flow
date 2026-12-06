@@ -583,7 +583,8 @@ minute. It is remembered in `profile.json` as `"gesture": "toggle"`.
 `ctrl+win`** to dictate and let go to send, **tap `ctrl+win`** (under 400 ms) to turn
 hands-free on, and tap it again to turn it off. That is the whole of the shortcut. A
 double tap is not a gesture of its own: it is two taps, so it turns hands-free on and
-straight off again. A tap of the Ask keys (`ctrl+alt+win`) does nothing.
+straight off again. A tap of the Ask keys (`ctrl+alt+win`) does nothing, unless the live
+voice is on: then it starts talking freely with it (see [The live voice](#the-live-voice-opt-in)).
 
 It was two taps until the trace said otherwise: of 74 deliberate presses the median hold
 was 626 ms against a 400 ms tap window, so "two taps inside 500 ms" was a gesture the
@@ -1466,6 +1467,26 @@ a word that is nobody's business but yours, `profile.json` still takes anything 
 
 ## Talking to the draft
 
+### Holding a draft for an app
+
+**An app can hold your words as a draft instead of getting them at once.** Right-click the
+pill and tick **Hold a draft for** *app* (on the compact pill without the panel flow, a
+tap on the pill does the same). It is remembered per app, so a terminal where Enter runs
+things can hold drafts while mail still gets your words the moment you let go. Nothing is
+named at first: every app pastes at once, as Flow always has.
+
+In an app that holds drafts:
+
+- **Let go and nothing lands.** The draft shows on the card above the pill, and every
+  hold after that adds to it or changes it, as below: more words, "change Tuesday to
+  Wednesday", "scratch that", "make it shorter".
+- **In Refine** (without the panel flow) the agent rewrites the whole draft and the result
+  comes back into the draft, not onto the page. With the panel flow on, Refine's own
+  panel already waits for its Send.
+- **Send puts it where it was meant to go:** the card's Send, the `send` key, or saying
+  "boom". "enter boom" also presses Enter; no button does. If you have moved to another
+  window, it is not pasted there: Paste last puts it where you are.
+
 While a draft is held, what you say is routed three ways — and only the third costs a
 subprocess:
 
@@ -1729,6 +1750,49 @@ A path that has gone is reported and then ignored. A startup that refused over a
 setting would be worse than an ungrounded question — the project moved, and Flow is not
 the thing that should stop working.
 
+### Showing it your screen
+
+**Say it.** Hold `ctrl+alt+win` and ask about your screen in so many words — *"what's on
+my screen?"*, *"look at this error"*, *"what do you see?"*, *"what's in this window?"* — and
+the window you were in goes with that question. With the live voice on it works the same
+way: Flow hears the words too, and the task the voice hands over carries the picture.
+Words that only mention seeing (*"do you see a problem with that?"*) picture nothing.
+
+**Or click the eye.** The Ask panel's top strip has an eye in it, naming the window you
+were in: **show Code**. Click it while you talk, or any time the panel is up, and that
+window goes with your next question, whatever it says:
+
+- The window gets a **soft violet glow** round it for as long as its picture is waiting, so you can
+  see which window it is before a word is sent. The eye reads **sending Code**.
+- Let go and the question goes with the picture. The note says `screen: Code` as it
+  leaves, and once the answer is back the eye reads **saw Code**, so you know what the
+  answer was looking at.
+- Click the eye again before you let go and the picture is left out.
+
+Flow Home ▸ Models ▸ Ask and Refine ▸ **Show your window** chooses when this happens:
+
+| Setting | What it does |
+|---|---|
+| When I click the eye (the default) | Nothing is pictured until you click, one question at a time |
+| Every question | Every Ask hold pictures the window you were in. The glow shows which, and the eye leaves it out |
+| Never | No eye, and no picture |
+
+- **The window you were in, not the whole screen**, and never Flow's own. With a window
+  pinned on the compact pill, it is the window in front of you, not the pinned one.
+- **One CLI sees it.** A question with a picture goes to the first CLI that can take one —
+  codex (`-i`) or claude (it reads the file, from a folder holding nothing else) — and is not
+  passed on to another if that one fails. kiro-cli takes no picture. If you picked kiro-cli,
+  the question goes to it without the picture, and the note says
+  `kiro-cli takes no picture - asking without it`. When Flow picks, a question with a
+  picture skips kiro-cli; with no CLI here that can take one, it is not sent.
+- **Nothing is kept.** The picture is deleted as soon as the answer is back, failed or not,
+  and on quit. History records which app was pictured, never the picture or the window's
+  title, and the trace records only that there was one.
+- **A slow window doesn't hold the question.** If the picture isn't ready within three
+  seconds of letting go, the question goes without it and the pill says so.
+- **Windows and the compact pill**, for now: Lite and the Mac have no window to picture, and
+  the Classic pill has no eye (it follows the Every question setting).
+
 ### Lenses: the viewpoint Ask answers from
 
 **Ask answers through the lens you selected.** A lens is a named viewpoint, with
@@ -1799,6 +1863,110 @@ CLI's reading of it, ask for one; that is an ordinary question in converse mode.
 **Nothing is written until you have said so twice.** Keeping a note is one act and wrapping
 up is a second, and a session that keeps a dozen notes and is never told to wrap up leaves
 your disk exactly as it found it. Flow's own settings folder is never where notes go.
+
+### Which sessions Ask can reach
+
+With agents over ACP on, Ask looks for a session of its agent already open in the project
+folder and asks a copy of it, so the answer knows what you were working on. The copy
+changes nothing in your session: nothing is added to its history, and its mode and
+permissions are left alone.
+
+| Agent | How Flow sees it is open | The copy |
+|---|---|---|
+| claude | `claude agents`: every terminal and background session | ACP `session/load` |
+| codex | its local daemon: the sessions loaded in a terminal | a read-only fork that is never saved |
+| opencode | its service: the session in the folder used within the hour, or working now | a fork, deleted afterwards |
+
+Flow keeps the ids of the sessions it opens itself in `own-sessions.txt` beside the
+profile, so that opencode never mistakes one of Flow's side chats for yours.
+
+### When your agent session is busy
+
+If Ask finds your session for the project working in the terminal, it does not interrupt
+it: the question waits until the session is idle, and goes to a side chat if it is still
+working when the wait runs out. The card says which session it is waiting for and offers
+the other two answers:
+
+- **Side chat** asks a fresh agent now, without the session.
+- **Copy anyway** asks a copy of the busy session now. The copy knows the task so far
+  but not what the terminal is doing this minute, and the terminal does not show it.
+
+Doing nothing is the third answer: it keeps waiting.
+
+### Handing a task to an agent: "go do it"
+
+When a conversation has worked out what to do, say **"go do it"** (also "go ahead and do
+it", "go fix it", "hand it off"). The task goes to an agent working in the background,
+and Flow is yours again at once. The task is the question on screen with the answer that
+worked it out, or, if you are holding a draft, the draft. It goes to the agent that
+answered, or to the first one Flow can reach over ACP (claude through `claude-agent-acp`,
+codex through `codex-acp`, Kimi, opencode, kiro-cli, Copilot).
+
+**It plans first and changes nothing until you say so.** The agent starts in its
+read-only or plan mode, looks at the project, and stops with a plan:
+
+- **The pill's ring turns amber** and the plan comes up on the card, unless you are
+  talking. Then it waits for you, and a tap on the pill brings it up.
+- **Go ahead** moves the agent to its mode that edits files but still asks before
+  anything else (claude's *accept edits*, codex's *workspace-write*, opencode's *build*,
+  Kimi's *default*). **Not this** ends the job with nothing changed.
+- Anything else it wants, such as a command to run or a question, comes back the same
+  way: amber ring, card, Go ahead or Not this. Flow never offers the options that would
+  stop an agent asking ("bypass permissions", "auto mode", "yolo", "full access").
+- A small blue dot by the pin means a job is still working. When it finishes, the card
+  shows what it did.
+
+A job needs a project folder (the workspace) and an agent reachable over ACP; without
+either, Flow says so and starts nothing. Quitting Flow stops every job.
+
+### The live voice (opt-in)
+
+Ask can be a spoken conversation instead of a question and an answer read out. With the
+live voice on, codex's realtime voice talks with you and your agent does the work: ask
+about the project and the voice says "on it", Flow asks your agent (your open session's
+copy, or a side chat, as above), and the voice tells you the answer. Small talk it
+answers itself. The card shows the agent's own answer in full.
+
+**What it costs you.** What you say in Ask goes to OpenAI as audio, through codex's
+realtime voice on your ChatGPT sign-in; Flow says so each time it connects. Flow's own
+voice never sends anything anywhere. The voice never sees your project: the agent does
+the work, as it does without the live voice.
+
+**Turning it on.** It needs codex installed and signed in, and the live extra:
+
+```powershell
+uv pip install -e ".[live]"
+```
+
+Then tick **Live voice in Ask (codex)** in the pill's menu; the row is there only once
+both are in place. It is remembered in `profile.json` as `live_voice`.
+
+**Using it.** Two ways to talk to it:
+
+- **Tap the Ask keys (`ctrl+alt+win`) to talk freely.** The microphone stays open in Ask,
+  so you just talk: no keys for each sentence. The strip under the pill says
+  **talking freely - tap ctrl+alt+win to stop**. Tap again to stop. Leaving Ask, turning
+  the live voice off, or two minutes with nothing said either way also stops it.
+- **Or hold the Ask keys and talk**, as always.
+
+The first time it takes about seven seconds to connect; what you say meanwhile is kept
+and heard when it is ready. It stays connected for two minutes after you leave Ask, so
+moving between dictating and asking does not wait each time.
+
+- **Hold the keys to cut in.** While it talks the strip says **the voice is talking - hold
+  ctrl+alt+win to cut in**: it stops at once, and answers what you say next. Talking over
+  it does not work yet. Flow has no echo cancellation, so through your speakers it would
+  hear itself.
+- **It hears you while you hold the keys, or while it is quiet**, never itself. With no
+  keys down, a pause is how it knows you have finished, so a pause mid-sentence may
+  start it answering and miss the rest. To ask something long or in parts, hold the
+  keys: while they are down a pause does not end your turn, and everything you say
+  goes over as one question.
+- **Flow's own commands still work**: "go do it", "note that", "take it", "wrap up". The
+  voice stays quiet about them.
+- If the voice hangs up (codex's limits, a lost connection), Flow says why, Ask answers on
+  the card as it does without the live voice, and the next hold of the Ask keys connects
+  again.
 
 ### Conversations in Flow Home
 
@@ -2263,7 +2431,9 @@ figure — along with everything else in there.
 
 Deleting `~/.flow/profile.json` forgets every inference and nothing else. None of these
 files is ever uploaded — the one value in them that can leave the machine is the
-`workspace` path, which the workshop preamble names when you ask a question. Carrying on a
+`workspace` path, which the workshop preamble names when you ask a question. A screenshot
+you choose to send with a question ([Showing it your screen](#showing-it-your-screen)) is
+written to a temporary folder of its own and deleted when the answer is back. Carrying on a
 kept conversation sends its earlier turns to the agent CLI as context, exactly as the same
 conversation would have sent them had Flow never quit.
 
@@ -2289,6 +2459,8 @@ tracked at all, and which parts of it are deliberately not.
 - **The rewrite key takes `alt+shift+X` from every program while Flow runs.** Word uses
   it to mark an index entry and Eclipse's keymap starts its Run shortcuts with it. Move
   it in Flow Home ▸ Settings if one of those is yours.
+- **A window that blocks screenshots comes back blank**, and Flow says so instead of sending
+  it — protected video, and some apps that draw only on the GPU.
 - **Paste last shares `alt+shift+Z` with Wispr Flow's own Paste last transcript.** A
   global shortcut belongs to whichever program registered it first: with Wispr Flow
   running first, Flow takes `alt+shift+V` instead, and the startup lines and Flow Home ▸

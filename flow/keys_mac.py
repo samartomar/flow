@@ -99,7 +99,7 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
                           check=False)
 
 
-def stale(binary: Path = BINARY, source: Path = SOURCE) -> bool:
+def stale(binary: Path | None = None, source: Path | None = None) -> bool:
     """Whether the binary is missing or older than its source.
 
     `native.build` checks existence only, which means a helper built before a fix keeps
@@ -107,6 +107,10 @@ def stale(binary: Path = BINARY, source: Path = SOURCE) -> bool:
     the source's mtime, so comparing the two rebuilds exactly when there is something
     new to build.
     """
+    # Read at call time, not bound as defaults: a default is fixed at import, so a
+    # patched `BINARY` (the tests) would still be judged against the real ~/.flow/bin.
+    binary = BINARY if binary is None else binary
+    source = SOURCE if source is None else source
     try:
         return binary.stat().st_mtime < source.stat().st_mtime
     except OSError:

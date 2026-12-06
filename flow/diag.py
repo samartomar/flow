@@ -59,7 +59,7 @@ FIELDS = frozenset({
     "state",      # a State value
     "was",        # the State it replaced
     "route",      # append | local | semantic | undo | rescue | recall | followup |
-                  # take | note | wrap | paste_fix
+                  # take | note | wrap | handoff | paste_fix
     "tier",       # base.en | small.en
     "ms",         # a duration
     "provider",   # codex | claude
@@ -78,6 +78,7 @@ FIELDS = frozenset({
     "component",  # what a version belongs to: a package, the OS, a model, a CLI
     "version",    # a version string or a revision hash, never a path
     "artifact",   # whether the ask requested a piece of work rather than an answer
+    "screen",     # whether the ask carried a screenshot - never what it showed
     "kept",       # a count: notes held (P9)
     "exchange",   # whether a kept note carried the question that produced it
     "wrote",      # whether a wrap-up reached a file, never where it went

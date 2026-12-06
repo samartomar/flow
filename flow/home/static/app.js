@@ -509,6 +509,8 @@
           ${(ag.down || []).map((c) => `<p class="note warn"><b>${esc(c.name)} did not answer</b>${(ag.down || []).length < ag.available.length ? ", so Flow is trying it last for now" : ""}: ${esc(c.why)}. ${(ag.down || []).length < ag.available.length ? "Fix it or pick another above - Flow tries it first again as soon as it answers." : "It is still asked each time."}</p>`).join("")}
           <div class="row"><label class="note" for="cli-model">Model</label><input id="cli-model" class="input grow" list="cli-models" value="${esc(ag.model)}" placeholder="the CLI's own default" maxlength="120"><datalist id="cli-models">${ag.models.map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist><button type="button" class="btn sm" data-act="cli-model">Save</button></div>
           <div class="row"><span class="note">Effort</span>${seg(ag.efforts, ag.effort, "effort", "How hard the CLI may think")}</div>
+          <div class="row"><span class="note">Show your window</span>${seg([["click", "When I click the eye"], ["always", "Every question"], ["never", "Never"]], ag.screen, "screen", "When a question carries a picture of your window")}</div>
+          <p class="fine">In Ask, say "what's on my screen" or "look at this", or click the eye in the Ask panel's top strip. The window it pictures gets a violet outline until the question goes, and the picture is deleted once the answer is back.</p>
           <div class="row"><label class="note" for="cli-timeout">Wait up to</label><input id="cli-timeout" class="input" type="number" min="1" max="600" step="1" value="${Math.round(ag.timeout)}"><span class="note grow">seconds${ag.ask_timeout > ag.timeout ? `; a question gets ${Math.round(ag.ask_timeout)}, because reading a project takes longer than a rewrite` : ""}</span><button type="button" class="btn sm" data-act="cli-timeout">Save</button></div>`
           : '<p class="note">None found. Install <span class="mono">claude</span> or <span class="mono">codex</span> and sign in to it - Flow finds it on your PATH.</p>'}
         </section>
@@ -1555,6 +1557,7 @@
     "cli-model": () => run(() => api("agent", { model: value("cli-model") || "" }), "Saved"),
     "cli-timeout": () => run(() => api("agent", { timeout: Number(value("cli-timeout")) }), "Saved"),
     effort: (el) => run(() => api("agent", { effort: el.dataset.value }), `Effort: ${el.dataset.value}`),
+    screen: (el) => run(() => api("agent", { screen: el.dataset.value }), "Saved"),
     mute: (el) => run(() => api("replies", { muted: el.getAttribute("aria-checked") === "true" })),
     preview: () => run(() => api("replies/preview", {}), null, false),
     "pack-add": (el) => run(() => api("voices/engine", { engine: el.dataset.engine }), "Adding - this takes a minute"),

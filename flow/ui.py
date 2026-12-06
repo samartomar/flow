@@ -1836,8 +1836,9 @@ BUBBLE_FRAME = PAD + 6 + HELP_FOOT_BAND
 #: not admit to having.
 #: Re-measured for the compact pass (2026-09-01) at 17 px lines and 6 px gaps: the
 #: whole sheet with all five hotkeys registered is **1 075 px**, and this sits just above
-#: it, as before.
-HELP_MAX_H = 1090
+#: it, as before. **1 092 px** since "go do it" joined the command table (2026-12-04),
+#: one 17 px row past the old cap.
+HELP_MAX_H = 1110
 #: Air left around the window inside the work area, so it reads as floating rather than
 #: as a panel wedged against the edges.
 HELP_MARGIN = 48
@@ -2718,6 +2719,9 @@ class Pill(tk.Tk):
         # The session asks this pill for the front window's title when Refine is
         # about to write (`Session.kind_here`); see `_front_title`.
         session.title_probe = self._front_title
+        # And which window a picture for Ask is of (`Session.want_screen`): the one a
+        # paste would go to, never Flow's own (`_track_target`).
+        session.window_probe = lambda: getattr(self, "paste_target", None)
         # A second Refine here starts again, as it always has on this surface: there is
         # no heard block to show that the first one's words went along with it
         # (`Session.refine_says_more`).

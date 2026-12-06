@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import queue
 import re
+import os
 import threading
 import time
 import traceback
@@ -26,9 +27,9 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import kinds, lenses
+from . import acp, jobs, kinds, lenses, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
-from .audio import BLOCK, Mic, SpeechGate
+from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
     SEND_ENTER_WORD,
@@ -66,11 +67,11 @@ from .history import (
 )
 from .notes import Notes, render as render_notes, write as write_notes
 from .phonetic import MATCH_THRESHOLD, similarity
-from .profile import path_key
+from .profile import SCREEN_DEFAULT, SCREEN_MODES, path_key
 from .refine import TIMEOUT_SEC as REFINE_TIMEOUT_SEC
 from .refine import MAX_CHARS as REFINE_MAX_CHARS
 from .refine import ASK_TIMEOUT_SEC, EFFORT_DEFAULT, EFFORTS, Health
-from .refine import app_note, ask, available, refine, tail_sent
+from .refine import app_note, ask, available, can_see, named, refine, tail_sent
 from .thread import ASK_CONTEXT_CHARS, Thread
 
 # -- P4/P8: what a repair typed by hand teaches -------------------------------
@@ -274,6 +275,18 @@ def ask_framing(cwd: str | None) -> str:
 #: bounded, because it is the one word in that note the user's filesystem wrote.
 #: `help.MAX_HEAD`'s figure, `help.fit`'s idiom.
 WORKSPACE_LEAF_MAX = 24
+
+#: How long a released question waits for the picture its eye asked for. A capture is
+#: tens of milliseconds; a window that takes longer than this is hung, and the question
+#: is not held hostage to it - it goes without the picture, and the pill says so.
+SCREEN_WAIT_SEC = 3.0
+
+#: What the pill says when the screen setting changes (`Session.set_screen_mode`).
+SCREEN_MODE_NOTE = {
+    "click": "your window goes with a question when you click the eye",
+    "always": "every question takes a picture of your window - the outline shows which",
+    "never": "pictures of your window are off",
+}
 
 #: How close an utterance has to sound to a configured trigger before Flow says so.
 #:
@@ -1001,6 +1014,41 @@ def _landing_reason(problem: str) -> str:
             return category
     return "other"
 
+#: How often a busy session is looked at again while a question waits for it.
+BUSY_POLL_SEC = 2.0
+#: What Flow still does itself while the live voice is on: its commands about the
+#: answer on screen. Everything else said is the voice's to answer.
+LIVE_COMMANDS = frozenset({"recall", "take", "note", "wrap", "handoff"})
+#: How much of an answer the live voice is given to say: enough to summarise it.
+LIVE_RESULT_CHARS = 4000
+#: How long the live voice stays connected after you leave Ask. Connecting takes
+#: 6.4-6.9 s, most of it on codex's side, so moving between dictating and asking would
+#: otherwise pay it every time; idle, it hears only silence.
+LIVE_LINGER_SEC = 120.0
+
+#: Talking freely with the live voice (a tap of the Ask keys) ends itself after this
+#: long with nothing said either way - hands-free's own two minutes, for the same reason:
+#: an open microphone nobody is using should not stay open.
+FREE_TALK_IDLE_SEC = 120.0
+
+#: While the Ask keys are held, a pause reaches the live voice cut to this long. The
+#: voice ends a turn on a pause it hears, so a breath in the middle of a held question
+#: sent the first half to the agent on its own (the owner, 2026-12-05: "it answered the
+#: latest part of my message but missed the first part"). Holding is how you say you
+#: have not finished; a pause the gate hears as quiet tells the voice nothing more.
+HOLD_PAUSE_SEC = 0.3
+
+
+class _AnyOf:
+    """Set when any of its events is: what `refine` and `acp` poll as one cancel."""
+
+    def __init__(self, *events: threading.Event) -> None:
+        self.events = events
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self.events)
+
+
 class Session:
     def __init__(
         self,
@@ -1213,6 +1261,48 @@ class Session:
         self.cli_model: str = str(getattr(profile, "cli_model", "") or "")
         self.cli_effort: str = str(getattr(profile, "cli_effort", "")
                                    or EFFORT_DEFAULT)
+        #: Reach agent CLIs over ACP, warm (`flow.acp`), for Refine and Ask. From the
+        #: profile, off by default (decisions.md 2026-12-04 says why); off without one,
+        #: so a session built in a test starts no agent.
+        self.use_acp: bool = getattr(profile, "acp", False) is True
+        #: "go do it": tasks handed to agents working in the background (`flow.jobs`).
+        #: Always over ACP whatever `use_acp` says - a job is a session that plans,
+        #: waits for you, and goes on, which a one-shot CLI call cannot do.
+        self.jobs = jobs.Jobs(lambda job: self.post(lambda: self._job_changed(job)))
+        #: The agent that gave the answer on screen: who a hand-off goes to.
+        self._reply_agent = ""
+        #: The live voice (`flow.live`): codex's realtime voice talks in Ask and the
+        #: agent does the work. From the profile, off by default - it sends what you
+        #: say to OpenAI as audio, which Flow's own voice never does.
+        self.live_voice: bool = getattr(profile, "live_voice", False) is True
+        self.live: live.Live | None = None
+        #: When a voice kept connected after leaving Ask hangs up (`LIVE_LINGER_SEC`).
+        self._live_until: float | None = None
+        #: The voice is retelling an agent's answer: the card keeps the agent's own
+        #: words, until you say something new.
+        self._live_retelling = False
+        #: The push-to-talk keys are down: the voice hears you even while it talks.
+        self._holding = False
+        #: Talking freely: a tap of the Ask keys left the microphone open for the live
+        #: voice, so it hears you whenever it is not talking (`toggle_free_talk`).
+        self.free_talk = False
+        #: When something was last said, either way, while talking freely.
+        self._free_heard_at = 0.0
+        #: Samples of pause the live voice has heard in a row during this hold.
+        self._hold_pause = 0
+        #: The question out was handed over by the live voice, so its answer goes back
+        #: to the voice to say rather than to Flow's own.
+        self._ask_live = False
+        #: What the voice handed over, said back to it with the answer.
+        self._ask_live_task = ""
+        #: The busy session a question is waiting for (`_open_session`), or None. The
+        #: card offers what else to do meanwhile; `choose_busy` is the answer.
+        self.waiting_on: sessions.Open | None = None
+        self._busy_choice = ""
+        self._busy_pick = threading.Event()
+        #: The question in flight's own stop (`_start_ask`); a set Event when none is.
+        self._ask_stop = threading.Event()
+        self._ask_stop.set()
         #: When the draft last stopped changing. None means nothing is pending.
         self._settled_at: float | None = None
         #: P8. What Flow has measured and learned about this person, on this machine.
@@ -1248,6 +1338,32 @@ class Session:
         #: browser was last clicked. None on Lite and in a harness, where `target_title`
         #: is simply whatever it was set to.
         self.title_probe = None
+        #: The window a screenshot would picture (`want_screen`): a callable the pill
+        #: supplies, `title_probe`'s shape, answering the handle of the last window in
+        #: front that was not Flow's own. None on Lite and in a harness, which have no
+        #: window to picture.
+        self.window_probe = None
+        #: The screenshot armed for the next question, or None (decisions.md
+        #: 2026-12-04). Taken when the user clicks the eye (or holds Ask, with the
+        #: setting on "always"), sent with the next Ask from the pill or the page, and
+        #: deleted once that answer is back. Never more than one, never kept.
+        self.screen_shot = None
+        #: Bumped by every arm and drop, so a capture that finishes after the user has
+        #: changed their mind is thrown away rather than armed.
+        self._screen_gen = 0
+        self._screen_taking = False
+        #: When Ask may carry a picture (`profile.SCREEN_MODES`): the eye, every hold,
+        #: or never.
+        self.screen_mode: str = str(getattr(profile, "screen", "") or SCREEN_DEFAULT)
+        if self.screen_mode not in SCREEN_MODES:
+            self.screen_mode = SCREEN_DEFAULT
+        #: A question released while its picture was still being taken, as
+        #: `_start_ask`'s arguments: sent the moment the picture lands, or without it
+        #: after `SCREEN_WAIT_SEC`. None almost always.
+        self._ask_held = None
+        #: The app the answer on screen was given looking at, or "": what the Ask
+        #: panel's eye says once the question has gone ("saw Code").
+        self.screen_seen = ""
         #: The kind of writing the Refine in flight is producing, or the last one did
         #: (`flow/kinds.py`). Public and read-only for a surface, `provider`'s bargain:
         #: the panel's tag over a result has to say what the result *is*, and that is
@@ -1442,7 +1558,7 @@ class Session:
                 self._end_linger()
             again = getattr(self.mic, "refresh", None)
             if callable(again) and not self.talking:
-                again()
+                self._resetting_audio(again)
             self.mic.start()
         self._mic_started = True
         # Arming is the fresh start the give-up path promises, so nothing about the last
@@ -1639,6 +1755,20 @@ class Session:
             if self._closed:
                 return False
         self._reset_hold_audio()
+        self._holding = True
+        self._hold_pause = 0
+        if self.mode == CONVERSE and self.live is None:
+            # A voice that hung up connects again on the next hold, not only on the
+            # next visit to Ask.
+            self._start_live()
+        if self._live_on():
+            # A press talks over the voice: it stops at once, not when the server
+            # notices 1.3 s later.
+            self.live.hush()
+        if self.mode == CONVERSE and self.screen_mode == "always":
+            # Every Ask hold pictures the window you were in; the outline round it
+            # says so while you are still talking, and the eye leaves it out.
+            self.want_screen(True)
         if self._mic_started:
             self._ptt_opened = False
             self.warm()
@@ -1666,6 +1796,7 @@ class Session:
         different question; whether they are kept is not up for debate (P2).
         """
         pending = bool(self._utter)
+        self._holding = False
         self._finalise()
         if self._ptt_opened:
             # The stream stays open and stops being read — see `MIC_LINGER_SEC` for
@@ -1718,6 +1849,7 @@ class Session:
                 return
             self._closed = True
             preload = self._preload_thread
+        self._end_live()
         try:
             self.mic.stop()
         except Exception:
@@ -1729,7 +1861,18 @@ class Session:
             pass
         self._mic_started = False
         self._mic_lingering = False
+        self.free_talk = False
         self._cancel.set()
+        self._ask_stop.set()
+        # The warm agents end with Flow: nothing it started outlives it. Nor do the
+        # hand-off jobs: an agent left editing a project with nobody to ask is worse
+        # than one stopped.
+        acp.shutdown()
+        self.jobs.shutdown()
+        # A screenshot nobody asked a question with yet: not left in the temp folder.
+        self._screen_gen += 1
+        self._ask_held = None
+        self._drop_screen()
         self.worker.close()
         # The trace's own thread, if it has one: what was written in the last frames
         # is on disk before the process is gone. Bounded inside, like the joins.
@@ -1806,6 +1949,24 @@ class Session:
             reason=None if ok else self._failure_category(note),
             skipped=[self._failure_category(s) for s in skipped] or None,
         )
+
+    def _prewarm(self) -> None:
+        """Start the agent that will answer, over ACP, before it is asked anything.
+
+        The first call in a warm session began answering in about a second where a fresh
+        process took six (measured 2026-12-04); switching to Refine or Ask is the moment
+        somebody has said they are about to need it. The CLI is the pin, or the first the
+        walk would try."""
+        if not self.use_acp:
+            return
+        cli = self._cli
+        if cli is None:
+            order = available()
+            if self.cli_health is not None:
+                order = self.cli_health.order(order)
+            cli = order[0] if order else None
+        if cli is not None:
+            acp.POOL.prewarm(cli.name, self._refine_cwd)
 
     def _provider(self) -> str:
         """Which agent CLI will answer, named *before* it is used.
@@ -2049,6 +2210,7 @@ class Session:
         self._pump_refine()
         self._pump_ask()
         self._pump_linger()
+        self._pump_live()
         self._pump_engine()
 
     def post(self, fn) -> None:
@@ -2356,11 +2518,24 @@ class Session:
         self._emit("note", plain(
             f"microphone stopped - {self._mic_trouble}; {where}{self._cut_clause()}"))
 
+    def _resetting_audio(self, run) -> None:
+        """Run something that resets PortAudio with the live voice's speaker closed
+        around it. The reset frees every open stream in the process, and the voice keeps
+        one open for as long as it is on: left open, it went dead at the first press."""
+        voice = getattr(self, "live", None)
+        if voice is not None:
+            voice.release_speaker()
+        try:
+            run()
+        finally:
+            if voice is not None:
+                voice.reopen_speaker()
+
     def _retry_device(self) -> None:
         """One attempt. Ends the incident, or announces it and schedules the next."""
         self._mic_tries += 1
         try:
-            self.mic.restart()
+            self._resetting_audio(self.mic.restart)
             # Opened is not the same as working: a stream can be handed back already
             # finished, and a fake that only flips `active` answers here too.
             failed = self._mic_reason()
@@ -2499,6 +2674,24 @@ class Session:
         if self._mic_lingering and not self._mic_started:
             self.gate.reset()
             return
+
+        # The live voice hears what Flow hears, half-duplex like the rest: while it
+        # talks only a hold reaches it, so it never answers itself. Flow keeps
+        # listening too, for its own commands (`LIVE_COMMANDS`: "go do it", "note that").
+        if self._live_on():
+            # Nothing here hushes the voice on what the gate hears. Tried for talking
+            # freely, "you were mid-sentence when it started", and it silenced every
+            # answer: in a room the gate hears, the gate is open nearly all the time,
+            # so the voice was cut off at its first frames (the owner heard nothing).
+            if self._holding:
+                self.live.feed(self._held_turn(blocks))
+            elif not self.live.talking:
+                self.live.feed(blocks)
+            if self.live.talking and not self._holding:
+                self.gate.reset()
+                self.echo_blocks += len(blocks)
+                self._count_discarded_blocks(blocks, "speaking")
+                return
 
         # P9: while an answer is playing, the microphone is hearing the speakers, not
         # the user — and there is no echo cancellation here to tell those apart (a real
@@ -2706,6 +2899,19 @@ class Session:
         # The two thread verbs are the only commands that mean anything with an empty
         # draft — which is precisely the state Send leaves behind.
         thread_plan = plan(utterance, self.draft.text, self.send_words)
+        if self._live_on():
+            if thread_plan.kind not in LIVE_COMMANDS:
+                # The voice heard it too, and answers it or hands it over: with the live
+                # voice on, Flow listens only for its own commands. Words asking to be
+                # shown the screen picture the window now, so the task the voice hands
+                # over a moment later carries it (`_picture_if_asked`).
+                trace("live")
+                if not self.asking and self._ask_held is None:
+                    self._picture_if_asked(utterance)
+                return
+            # A command for Flow, not a question for the voice: whatever it starts to
+            # say about it is not heard.
+            self.live.hush()
         if thread_plan.kind == "send_trigger":
             # Asked for, not done here. In dictate mode the paste belongs to the UI
             # thread, which is the only place that knows which window Send is aimed at —
@@ -2744,6 +2950,10 @@ class Session:
         if thread_plan.kind == "wrap":
             trace("wrap")
             self.wrap_up()
+            return
+        if thread_plan.kind == "handoff":
+            trace("handoff")
+            self.hand_off()
             return
 
         # Also only with an empty draft — which is the state a Type paste leaves — and
@@ -4841,7 +5051,7 @@ class Session:
                 model=self.cli_model, effort=self.cli_effort,
                 skipped=passed_over, app=app, kind=wanted, name=signed,
                 instructions=styled,
-                health=self.cli_health,
+                health=self.cli_health, use_acp=self.use_acp,
             )
             with self._refine_lock:
                 self._refine_result = (op, revision, result, tuple(passed_over))
@@ -4982,9 +5192,147 @@ class Session:
         self._new_exchange()
         self.reply = ""
         self._ask_op = None
+        self._ask_stop.set()
         self._refine_open = False
         self._emit("conversation", "")
         self._emit("note", "new conversation")
+
+    # -- screen context (decisions.md 2026-12-03, 2026-12-04) ------------------
+
+    @property
+    def screen_armed(self) -> bool:
+        """True while a screenshot is waiting to go with the next question."""
+        return self.screen_shot is not None
+
+    @property
+    def screen_taking(self) -> bool:
+        """True while the picture the user asked for is still being taken."""
+        return self._screen_taking
+
+    def set_screen_mode(self, mode: str) -> None:
+        """When Ask may carry a picture: "click", "always" or "never" (`SCREEN_MODES`)."""
+        if mode not in SCREEN_MODES:
+            raise ValueError(f"screen is one of {', '.join(SCREEN_MODES)}")
+        self.screen_mode = mode
+        if self.profile is not None:
+            self.profile.screen = mode
+            self.profile.save()
+        if mode == "never":
+            self.want_screen(False)
+        self._emit("note", SCREEN_MODE_NOTE[mode])
+
+    def arm_screen(self) -> None:
+        """Toggle the picture for the next question: the eye's click."""
+        self.want_screen(not (self.screen_shot is not None or self._screen_taking))
+
+    def want_screen(self, on: bool) -> None:
+        """Picture the window you were in for the next question (`on`), or drop it.
+
+        **The user decides, every time.** bol lets the agent look whenever it likes;
+        Flow does not, for the reason the workspace decision gave (decisions.md
+        2026-08-02): a guess about what you meant is worse than a visible act. So the
+        eye's click takes the picture *now* - the window as it is when you ask for it,
+        not as it is by the time the CLI gets round to looking - the outline round that
+        window says so for as long as it waits, and the next Ask carries it. "always"
+        (`SCREEN_MODES`) is the same act made by every Ask hold instead of a click, with
+        the same outline in front of it.
+
+        The capture runs off this thread. `PrintWindow` waits on the window it is
+        picturing, and a hung app would otherwise freeze the pill with it.
+        """
+        busy = self.screen_shot is not None or self._screen_taking
+        if not on:
+            if busy:
+                self._screen_gen += 1
+                self._drop_screen()
+                self._screen_taking = False
+                self._emit("note", "your window stays here - the question goes without it")
+                self._resume_ask()
+            return
+        if busy:
+            return
+        if self.screen_mode == "never":
+            self._emit("note", "pictures of your window are off - Flow Home, Ask and Refine")
+            return
+        probe = self.window_probe
+        if not callable(probe):
+            self._emit("note", "no window to picture here - screen context needs "
+                               "the Windows pill")
+            return
+        try:
+            hwnd = probe()
+        except Exception:
+            hwnd = None
+        app = self.target_app if isinstance(self.target_app, str) else ""
+        self._screen_gen += 1
+        gen = self._screen_gen
+        self._screen_taking = True
+
+        def work() -> None:
+            shot, why = screen.capture(hwnd, app)
+            self.post(lambda: self._screen_taken(gen, shot, why))
+
+        threading.Thread(target=work, daemon=True, name="screen").start()
+
+    def _screen_taken(self, gen: int, shot, why: str) -> None:
+        """The capture's result, back on the session's thread."""
+        if gen != self._screen_gen or self._closed:
+            # Dropped, or quit, while the picture was being taken.
+            screen.discard(shot)
+            return
+        self._screen_taking = False
+        if shot is None:
+            self._emit("note", why)
+        else:
+            self.screen_shot = shot
+            self.diag.write("screen", armed=True)
+            if self._ask_held is None:
+                self._emit("note", f"your {self._screen_name(shot)} window goes with "
+                                   f"the next question")
+        self._resume_ask()
+
+    def _picture_if_asked(self, words: str) -> None:
+        """Picture the window you were in when your words ask to be shown it.
+
+        "What's on my screen", "look at this", "what do you see": said in Ask, the window
+        goes with that question (decisions.md 2026-12-04, "Say it"). The eye was the only
+        way in, and the owner could not find it; a spoken request is the user's act just
+        as a click is, and it is said back the same way - `screen: Code` as it leaves,
+        "saw Code" on the answer. The picture is of the window as the words end, which is
+        the window they were about: Flow never takes the focus while you talk."""
+        if (self.mode != CONVERSE or self.screen_mode == "never"
+                or self.screen_shot is not None or self._screen_taking
+                or not screen.asks_to_see(words)):
+            return
+        self.want_screen(True)
+
+    def _resume_ask(self) -> None:
+        """Send the question that was waiting for its picture, with it or without it."""
+        held, self._ask_held = self._ask_held, None
+        if held is not None:
+            self._start_ask(*held)
+
+    def _ask_waited_too_long(self, gen: int) -> None:
+        """The picture a question is waiting for never came: send it without one."""
+        if self._ask_held is not None and gen == self._screen_gen:
+            self._screen_gen += 1
+            self._screen_taking = False
+            self._emit("note", "that window would not be pictured in time - "
+                               "the question went without it")
+            self._resume_ask()
+
+    @staticmethod
+    def _screen_name(shot) -> str:
+        """What the note calls the pictured window: its app, bounded, or "".
+
+        The executable and never the title (`target_title`), with `.exe` taken off
+        because nobody says it."""
+        app = os.path.splitext(getattr(shot, "app", "") or "")[0]
+        return app[:WORKSPACE_LEAF_MAX] or "current"
+
+    def _drop_screen(self) -> None:
+        shot, self.screen_shot = self.screen_shot, None
+        screen.discard(shot)
 
     @property
     def asking(self) -> bool:
@@ -5100,6 +5448,15 @@ class Session:
         # mis-dictated them, and the chip should not survive the change of mind.
         self._last_append = None
         self._emit("mode", self.mode)
+        if self.mode in (REFINE, CONVERSE):
+            self._prewarm()
+        if self.mode == CONVERSE:
+            self._live_until = None
+            self._start_live()
+        else:
+            self._end_free_talk("stopped talking freely - you left Ask")
+            if self.live is not None:
+                self._live_until = time.monotonic() + LIVE_LINGER_SEC
         # Named after the button that is actually on screen. This used to say "Send asks
         # the CLI" while the chip renamed itself to "Ask", so the app announced one verb
         # and displayed another — and the first person to read both concluded the mode
@@ -5322,14 +5679,29 @@ class Session:
         self._set_state(State.IDLE)
         return text
 
-    def _start_ask(self, question: str, typed: bool = False) -> None:
+    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False) -> None:
         """P9: put the draft to the CLI off the hot path (R11) and wait for the reply.
 
         `typed` is a question from Flow Home's composer rather than from the pill; see
-        `ask` for what that changes when the answer lands.
+        `ask` for what that changes when the answer lands. `live_task` is one the live
+        voice handed over: its answer goes back to the voice to say.
         """
+        if not typed:
+            self._picture_if_asked(question)
+        if self._screen_taking:
+            # The eye was clicked a moment before the release, and the picture is not
+            # back yet. The question waits for it - briefly, never for a hung window.
+            self._ask_held = (question, typed, live_task)
+            gen = self._screen_gen
+            timer = threading.Timer(
+                SCREEN_WAIT_SEC, lambda: self.post(lambda: self._ask_waited_too_long(gen)))
+            timer.daemon = True
+            timer.start()
+            return
         op = self._ask_op = self._next_op()
         self._ask_typed = typed
+        self._ask_live = live_task
+        self._ask_live_task = question if live_task else ""
         # Decided from the request, before the answer exists to bias the guess. The
         # flag outlives the call because the *speaker* needs it when the answer lands.
         artifact = self._ask_artifact = is_artifact_request(question)
@@ -5362,12 +5734,31 @@ class Session:
         # The page's half and the file's half of the same fact, one shape for both.
         # The workspace is kept whole: a conversation reopened next week has to say
         # which project it was about, and the leaf alone cannot tell two "api"s apart.
+        # The armed screenshot goes with this question and no other: taken off the
+        # session here, so a second question cannot carry it too, and handed to the
+        # worker, which deletes it once the CLI is done with it.
+        shot, self.screen_shot = self.screen_shot, None
+        # A pinned agent no route can show a picture to (kiro-cli) is asked without it,
+        # not refused: with the screen on "always" a refusal meant no Ask at all (the
+        # owner, 2026-12-05). Dropped here, before the note and the history name it.
+        # kiro-cli would not be helped by one anyway: given a picture with Ask's prompt it
+        # stopped reading the working folder (decisions.md, "The picture no longer
+        # decides").
+        if (shot is not None and self._cli is not None
+                and not can_see(self._cli, self.use_acp)):
+            screen.discard(shot)
+            shot = None
+            self._emit("note", f"{self._cli.name} takes no picture - asking without it")
+        seen = self._screen_name(shot) if shot is not None else ""
+        self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
-                           ws=self._refine_cwd, via="typed" if typed else "voice")
+                           ws=self._refine_cwd, via="typed" if typed else "voice",
+                           screen=getattr(shot, "app", "") or ("window" if shot else ""))
         self.exchanges.append(entry)
         self.history.keep(entry)
         self.diag.write("ask", op=op, chars=len(question),
-                        sent=len(kept), mode=self.mode, artifact=artifact)
+                        sent=len(kept), mode=self.mode, artifact=artifact,
+                        screen=shot is not None)
         self._cli_started = time.perf_counter()
         self._set_state(State.ASKING)
         # The moment of egress names the ground. The startup line and the mode-switch
@@ -5380,6 +5771,10 @@ class Session:
         where = self._workspace_leaf()
         if lens_text:
             who = f"{who} through the {lens_name} lens"
+        # The moment of egress names the picture too: what leaves the machine is said as
+        # it leaves, the workspace decision's rule.
+        if seen:
+            where = f"{where} · screen: {seen}" if where else f"screen: {seen}"
         self._emit("note", f"asking {who} · {where}…" if where else f"asking {who}…")
         sent = len(kept)
         if sent < len(question):
@@ -5404,19 +5799,380 @@ class Session:
             self._emit("note", f"the CLI saw the last {len(context)} of {behind} "
                                f"earlier turns - the older ones did not fit")
 
+        # This question's own stop, raised when it is dropped (a new conversation) as
+        # well as when Flow quits: over ACP the agent then stops within a frame instead
+        # of finishing an answer nobody will see.
+        stop = self._ask_stop = threading.Event()
+        halt = _AnyOf(self._cancel, stop)
+
+        def piece(text: str) -> None:
+            # The agent's reader thread: hop to this one, and show the piece only if
+            # the question it belongs to is still the one being asked.
+            self.post(lambda: self._partial_reply(op, typed, text))
+
+        def say(text: str) -> None:
+            self.post(lambda: self._emit("note", text) if op == self._ask_op else None)
+
         def work() -> None:
             passed_over: list[str] = []
-            result = ask(framed, cwd=self._refine_cwd, context=context,
-                         cancel=self._cancel, artifact=artifact,
-                         cli=self._cli, timeout=self.ask_timeout,
-                         model=self.cli_model, effort=self.cli_effort,
-                         skipped=passed_over, health=self.cli_health)
+            image = shot.path if shot is not None else None
+            image_app = getattr(shot, "app", "") if shot is not None else ""
+            try:
+                target = self._open_session(halt, say)
+                result = None
+                if target is not None:
+                    result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
+                                 artifact=artifact, cli=named(target.agent),
+                                 timeout=self.ask_timeout, model=self.cli_model,
+                                 effort=self.cli_effort, skipped=passed_over,
+                                 health=self.cli_health, use_acp=True, on_chunk=piece,
+                                 session_id=target.session_id,
+                                 image=image, image_app=image_app)
+                    if result[0] is None and not halt.is_set():
+                        say(f"could not reach your {target.agent} session ({result[1]}) - "
+                            f"asking a side chat instead")
+                        result = None
+                if result is None:
+                    result = ask(framed, cwd=self._refine_cwd, context=context,
+                                 cancel=halt, artifact=artifact,
+                                 cli=self._cli, timeout=self.ask_timeout,
+                                 model=self.cli_model, effort=self.cli_effort,
+                                 skipped=passed_over, health=self.cli_health,
+                                 use_acp=self.use_acp, on_chunk=piece,
+                                 image=image, image_app=image_app)
+            finally:
+                # Whatever happened - answered, refused, timed out, cancelled - the agent
+                # is finished with the picture, and nothing else ever reads it.
+                screen.discard(shot)
             with self._ask_lock:
                 # Written after `ask` returns and read under this lock, which is what
                 # makes the list safe to hand across: the worker owns it until here.
                 self._ask_result = (op, result, tuple(passed_over))
 
         threading.Thread(target=work, daemon=True, name="ask").start()
+
+    # -- the live voice (`flow.live`) ------------------------------------------------
+
+    def _live_on(self) -> bool:
+        return self.live is not None and self.mode == CONVERSE
+
+    def set_live_voice(self, on: bool) -> bool:
+        """The live voice on or off, remembered. True if the setting changed.
+
+        Refused, said, where it cannot run - without the extra or without codex - so the
+        switch never claims a voice that will not come."""
+        on = bool(on)
+        if on == self.live_voice:
+            return False
+        if on:
+            why = live.available()
+            if why:
+                self._emit("note", why)
+                return False
+        self.live_voice = on
+        if self.profile is not None:
+            self.profile.live_voice = on
+            self._request_save()
+        self.diag.write("live", ok=on)
+        if not on:
+            self._end_free_talk("")
+            self._end_live()
+            self._emit("note", "live voice off - Ask answers on the card, as before")
+        elif self.mode == CONVERSE:
+            self._start_live()
+        else:
+            self._emit("note", "live voice on - it starts when you switch to Ask")
+        return True
+
+    def _start_live(self) -> None:
+        """Connect the voice, in the background: about seven seconds, and what is said
+        meanwhile is kept for it (`live.BACKLOG_SEC`)."""
+        if not self.live_voice or self.live is not None or self._closed:
+            return
+        why = live.available()
+        if why:
+            self._emit("note", why)
+            return
+        voice = live.Live(lambda kind, text: self.post(
+            lambda: self._live_event(voice, kind, text)))
+        self.live = voice
+        voice.start()
+        # Said every time it connects, not once: this is the moment words start
+        # leaving the machine as sound, which Flow's own voice never does.
+        self._emit("note", "live voice: connecting to codex's voice - what you say "
+                           "in Ask goes to OpenAI as audio")
+
+    def _end_live(self) -> None:
+        voice, self.live, self._live_until = self.live, None, None
+        if voice is not None:
+            voice.stop()
+
+    def _pump_live(self) -> None:
+        if (self._live_until is not None and self.mode != CONVERSE
+                and time.monotonic() >= self._live_until):
+            self._end_live()
+        if self.free_talk:
+            now = time.monotonic()
+            voice = self.live
+            if (self.state is State.LISTENING or self._holding or self.asking
+                    or (voice is not None and voice.talking)):
+                self._free_heard_at = now
+            elif now - self._free_heard_at >= FREE_TALK_IDLE_SEC:
+                self._end_free_talk("stopped talking freely - two minutes of silence; "
+                                    "tap the Ask keys to start again")
+
+    def _held_turn(self, blocks) -> list:
+        """The blocks of a hold as the voice should hear them: every word, and no pause
+        longer than `HOLD_PAUSE_SEC`, so one hold is one turn. Quiet is the gate's own
+        judgement (its floor and margin), asked without moving it."""
+        threshold = self.gate.floor_db + self.gate.margin_db
+        keep = []
+        for block in blocks:
+            if rms_db(block) > threshold:
+                self._hold_pause = 0
+            else:
+                self._hold_pause += len(block)
+                if self._hold_pause > HOLD_PAUSE_SEC * SAMPLE_RATE:
+                    continue
+            keep.append(block)
+        return keep
+
+    def toggle_free_talk(self) -> bool:
+        """A tap of the Ask keys: talk with the live voice without holding anything.
+        True if the microphone is open for it when this returns.
+
+        Push-to-talk was the whole of the live voice, and the owner's report was the
+        honest reading of that: a conversation you hold a key for every sentence of is
+        not a conversation. So a tap opens the microphone in Ask and leaves it open; the
+        voice hears you whenever it is not talking. It is still half-duplex - with no
+        echo cancellation it would hear itself - so a press is still how you cut in.
+
+        **Only with the live voice, and silently refused without it.** The Ask keys'
+        tap was taken away on 2026-11-24 because a hand that brushed them found the
+        microphone open with nothing said; without the voice there is nobody to talk
+        to, so a tap still does nothing at all.
+
+        Raises what `start()` raises; the pill renders it, as it does for an arm.
+        """
+        if self.free_talk:
+            self._end_free_talk("")
+            return False
+        if self.mode != CONVERSE or not self.live_voice:
+            return False
+        if self.live is None:
+            self._start_live()
+            if self.live is None:
+                return False  # refused, and `_start_live` said why
+        if not self._mic_started:
+            self.start()
+        self._ptt_opened = False
+        self.free_talk = True
+        self._free_heard_at = time.monotonic()
+        self.diag.write("live", state="free")
+        self._emit("note", "talking freely - the voice hears you whenever it is not "
+                           "talking; hold the Ask keys to cut in, tap them to stop")
+        return True
+
+    def _end_free_talk(self, why: str) -> None:
+        """Talking freely is over: the microphone closes, unless a hold is down - then
+        that hold's release closes it, as a hold's always does."""
+        if not self.free_talk:
+            return
+        self.free_talk = False
+        self.diag.write("live", state="free_end")
+        if self._holding:
+            self._ptt_opened = True
+        elif self._mic_started:
+            self.pause()
+        self._emit("disarm", "free talk")
+        if why:
+            self._emit("note", why)
+
+    def _live_event(self, voice, kind: str, text: str) -> None:
+        if voice is not self.live:
+            return  # an ended conversation's last words
+        if kind == "ready":
+            who = self._provider() or "your agent"
+            self._emit("note", f"live voice on - hold to talk, or tap the Ask keys to "
+                               f"talk freely; {who} does the work, and a press stops "
+                               f"the voice")
+            self.diag.write("live", state="ready")
+        elif kind == "heard":
+            self._live_retelling = False
+        elif kind == "saying":
+            if self._ask_op is None and not self._live_retelling:
+                # What the voice says to small talk, as it says it. While a question is
+                # out, and while it retells the answer, the card is the agent's.
+                self._emit("reply_partial", text)
+        elif kind == "task":
+            self.diag.write("live", state="task", chars=len(text))
+            self._start_ask(text, live_task=True)
+        elif kind == "closed":
+            self.live = None
+            self._end_free_talk("")
+            self.diag.write("live", state="closed", ok=not text)
+            if text:
+                self._emit("note", f"live voice ended ({text}) - Ask answers on the "
+                                   f"card; the next hold connects again")
+
+    # -- hand-off jobs ("go do it") -------------------------------------------------
+
+    def hand_off(self) -> bool:
+        """"go do it": the task on screen goes to an agent working in the background.
+
+        The task is the draft when one is held - the words just said are the
+        instruction - and otherwise the exchange on screen: the question and the answer
+        that worked it out, so the agent starts where the conversation got to. It goes
+        to the agent that gave that answer, or the first one Flow can reach over ACP.
+
+        Plan, then ask (`flow.jobs`): the agent plans read-only and changes nothing
+        until the plan is approved on the card. Refuses out loud, like every verb.
+        """
+        if not self._refine_cwd:
+            self._emit("note", "nothing handed off - a job needs a project folder; "
+                               "pick one first")
+            return False
+        draft = self.draft.text.strip()
+        if draft:
+            task, title = draft, draft
+        elif self.reply and self._last_question:
+            task = (f"{self._last_question}\n\nWhat we worked out so far:\n{self.reply}")
+            title = self._last_question
+        else:
+            self._emit("note", "nothing to hand off yet - ask something first")
+            return False
+        agent = self._job_agent()
+        if not agent:
+            self._emit("note", "nothing handed off - a job needs an agent over ACP: "
+                               "claude-agent-acp, codex-acp, kimi, opencode, kiro-cli "
+                               "or copilot")
+            return False
+        if draft:
+            self.draft.clear()
+            self._after_draft_change()
+        words = title.split()
+        title = " ".join(words[:8]) + ("..." if len(words) > 8 else "")
+        job = self.jobs.start(agent, task, title, self._refine_cwd)
+        self.diag.write("handoff", n=job.num, provider=agent, chars=len(task))
+        self._emit("note", f"handed to {agent}: {title} - it plans first and asks "
+                           f"before changing anything")
+        self._emit("job", str(job.num))
+        return True
+
+    def _job_agent(self) -> str:
+        """Who a hand-off goes to: the agent that answered, or the first one reachable."""
+        names = [self._reply_agent] if self._reply_agent else []
+        if self._cli is not None:
+            names.append(self._cli.name)
+        names += [c.name for c in available()]
+        return next((n for n in names if n in acp.ROUTES and self.jobs.can_run(n)), "")
+
+    def answer_job(self, num: int, option_id: str) -> bool:
+        """The card's answer to what job `num` asked (`Jobs.answer`)."""
+        ok = self.jobs.answer(num, option_id)
+        if ok:
+            self.diag.write("job_answer", n=num, ok=True)
+            self._emit("job", str(num))
+        return ok
+
+    def stop_job(self, num: int) -> bool:
+        ok = self.jobs.stop(num)
+        if ok:
+            self._emit("job", str(num))
+        return ok
+
+    def _job_changed(self, job: jobs.Job) -> None:
+        """A job moved, on this thread now: say so, and tell the surfaces."""
+        if job.state == jobs.NEEDS_YOU and job.question is not None:
+            self._emit("note", f"{job.agent} needs you: {job.question.title}")
+        elif job.state == jobs.DONE:
+            self._emit("note", f"{job.agent} finished: {job.title}")
+        elif job.state == jobs.FAILED:
+            self._emit("note", f"{job.title}: {job.reason}")
+        elif job.state == jobs.STOPPED:
+            self._emit("note", f"{job.title}: {job.reason or 'stopped'}")
+        self.diag.write("job", n=job.num, state=job.state.replace(" ", "_"))
+        self._emit("job", str(job.num))
+
+    def _open_session(self, halt, say):
+        """The agent session already open for this project, ready to be asked, or None.
+
+        Runs on the question's own thread: the lookup is a process (0.3 s for claude)
+        and a busy session is waited for, neither of which may hold the pill's frame.
+
+        **Busy is waited for, not interrupted.** claude's terminal sessions can only be
+        reached as a copy, and a copy asked while the terminal is working could split
+        the conversation in two; so the question waits for it to finish, says so, and
+        goes to a side chat if it is still working when the wait runs out. Meanwhile
+        the card offers the other two answers (`choose_busy`): a side chat now, or a
+        copy of the busy session anyway, which knows the task but not what the
+        terminal is doing this minute.
+        """
+        if not self.use_acp or not self._refine_cwd:
+            return None
+        agents = [self._cli.name] if self._cli is not None else [c.name for c in available()]
+        target = sessions.find(self._refine_cwd, agents)
+        if target is None:
+            return None
+        where = "terminal" if target.kind == "interactive" else "background"
+        label = f' "{target.name[:40]}"' if target.name else ""
+        if target.busy:
+            say(f"your {target.agent} session is working in the {where} - "
+                f"asking it when it is done")
+            busy = target
+            self._busy_pick.clear()
+            self.post(lambda: self._set_waiting_on(busy))
+            try:
+                end = time.monotonic() + self.ask_timeout
+                while target is not None and target.busy:
+                    if halt.is_set():
+                        return None
+                    pick = self._busy_choice if self._busy_pick.is_set() else ""
+                    if pick == "side":
+                        say("asking a side chat instead, as you chose")
+                        return None
+                    if pick == "copy":
+                        say(f"asking a copy of your {target.agent} session{label} while it "
+                            f"works - it will not know what the {where} is doing now")
+                        return target
+                    if time.monotonic() >= end:
+                        say(f"your {target.agent} session is still working - "
+                            f"asking a side chat instead")
+                        return None
+                    # Woken at once by a choice on the card; otherwise looked at again.
+                    self._busy_pick.wait(BUSY_POLL_SEC)
+                    if not self._busy_pick.is_set():
+                        target = sessions.find(self._refine_cwd, agents)
+            finally:
+                self.post(lambda: self._set_waiting_on(None))
+            if target is None:
+                return None
+        say(f"asking your {target.agent} session{label} from the {where} - a copy of it, "
+            f"so the {where} will not show this")
+        return target
+
+    def _set_waiting_on(self, target) -> None:
+        self.waiting_on = target
+        self._emit("busy", f"{target.agent}\t{target.name}" if target is not None else "")
+
+    def choose_busy(self, choice: str) -> bool:
+        """What to do about a question waiting for a busy session: "side" asks a side
+        chat now, "copy" asks a copy of the busy session anyway, "wait" keeps waiting
+        (what happens if nobody chooses)."""
+        if self.waiting_on is None or choice not in ("side", "copy", "wait"):
+            return False
+        self.diag.write("busy_choice", route=choice)
+        if choice != "wait":
+            self._busy_choice = choice
+            self._busy_pick.set()
+        return True
+
+    def _partial_reply(self, op, typed: bool, text: str) -> None:
+        """The answer so far, for the surface that asked: shown while it grows."""
+        if op != self._ask_op or not text or typed:
+            # Dropped, or asked from Flow Home, whose page shows the finished answer.
+            return
+        self._emit("reply_partial", text)
 
     def _pump_ask(self) -> None:
         with self._ask_lock:
@@ -5428,6 +6184,7 @@ class Session:
             return
         self._ask_op = None
         typed, self._ask_typed = self._ask_typed, False
+        for_voice, self._ask_live = self._ask_live and self.live is not None, False
         self._trace_cli("ask", op, answer is not None, note, skipped)
         self._say_down()
         secs = round(time.perf_counter() - self._cli_started, 1)
@@ -5435,6 +6192,8 @@ class Session:
             # Non-destructive by construction: the question is still in the thread, so
             # "say that again" and a retry both still work.
             self._emit("error", f"ask failed ({note})")
+            if for_voice:
+                self.live.result(f"The agent could not answer: {note}. Say so in a sentence.")
             self.reply = ""
             # Kept as an answer that did not come, so the page shows the question
             # answered by the reason rather than hanging there as if still asked.
@@ -5444,6 +6203,7 @@ class Session:
             self.history.keep(entry)
         else:
             self.reply = answer
+            self._reply_agent = (note or "").split(" ", 1)[0].strip().lower()
             self._remember_recent(RECENT_ANSWERED, answer)
             # Recorded as a turn so the next question inherits it — this is what makes
             # "and what about the other one?" mean anything.
@@ -5456,7 +6216,20 @@ class Session:
             # would raise the pill's panel under whatever question the panel last
             # heard, and read aloud to somebody who is reading it already.
             self._emit("answer" if typed else "reply", answer)
-            if not typed and self.speaker is not None and not self.muted:
+            if for_voice:
+                # The voice says it, in its own words: the prompt has it summarise
+                # anything long, which is on the card in full.
+                agent = self._reply_agent or "the agent"
+                said = answer if len(answer) <= LIVE_RESULT_CHARS else (
+                    answer[:LIVE_RESULT_CHARS] + " ... (the rest is on their screen)")
+                # With the question it answers: told only the answer, the voice
+                # folded "tell me about this project" into "what is on the screen", and
+                # the owner heard only the last part answered (2026-12-05).
+                self.live.result(f'They asked: "{self._ask_live_task}". Result from '
+                                 f'{agent}: {said} Say it so every part of what they '
+                                 f'asked is answered, each in its own words.')
+                self._live_retelling = True
+            elif not typed and self.speaker is not None and not self.muted:
                 spoken = answer
                 if self._ask_artifact:
                     lines = answer.count("\n") + 1

@@ -325,6 +325,13 @@ GESTURE_DEFAULT = "hold"
 DESIGN_DEFAULT = "compact"
 DESIGNS = ("current", "compact")
 
+#: When Ask may carry a picture of your window (decisions.md 2026-12-04). "click": the
+#: eye in the Ask panel, one question at a time - the default, because the user chooses
+#: and Flow does not guess (2026-08-02). "always": every Ask hold pictures the window,
+#: and the outline round it says so before a word is sent. "never": no eye at all.
+SCREEN_DEFAULT = "click"
+SCREEN_MODES = ("click", "always", "never")
+
 #: The style selected when nobody has chosen one: Prompt, the product's first promise.
 #: "auto" (read the window) was the default until 2026-11-24 and is no longer a value:
 #: the user chooses and Flow does not guess (decisions.md), so a profile that says
@@ -618,6 +625,22 @@ class Profile:
         #: drops either for a CLI not measured to accept it.
         self.cli_model: str = ""
         self.cli_effort: str = EFFORT_DEFAULT
+        #: Reach agent CLIs over the Agent Client Protocol, warm, before falling back to
+        #: one process per call (decisions.md 2026-12-04, "Companions"). **Off until Ask
+        #: streams its answers**: measured whole-answer times were no better than one
+        #: process per call (claude 2.9-5.1 s against 3.3 s; codex 6.2-7.7 s against
+        #: 4.9 s), and what ACP does buy - first words in 1.5-2.6 s, an instant stop,
+        #: sessions - is only seen once the answer is shown as it arrives.
+        self.acp: bool = False
+        #: The live voice in Ask (`flow.live`): codex's realtime voice talks and the
+        #: agent works. Off unless chosen - it sends speech to OpenAI as audio.
+        self.live_voice: bool = False
+        #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
+        #: executable, lower case, to "draft" (they wait as a draft you talk to and then
+        #: send) or "paste" (at once). An app not named pastes at once, as Flow always has.
+        self.landing: dict[str, str] = {}
+        #: When Ask may carry a picture of your window - see `SCREEN_MODES`.
+        self.screen: str = SCREEN_DEFAULT
         #: Every model name that has been set, in the order they were first used. The
         #: settings menu has no text field to type one into and is not getting one, so
         #: this list *is* the menu: a name arrives once through `--cli-model` and is a
@@ -781,8 +804,16 @@ class Profile:
             self.design = DESIGN_DEFAULT
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
+        self.acp = take("acp", _flag, False)
+        self.live_voice = take("live_voice", _flag, False)
+        landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
+        self.landing = {k.lower(): v for k, v in landing.items()
+                        if isinstance(k, str) and v in ("draft", "paste")}
         if self.cli_effort not in EFFORTS:
             self.cli_effort = EFFORT_DEFAULT
+        self.screen = take("screen", _text, SCREEN_DEFAULT)
+        if self.screen not in SCREEN_MODES:
+            self.screen = SCREEN_DEFAULT
         self.cli_models = tuple(
             take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
         )
@@ -919,6 +950,10 @@ class Profile:
             "design": self.design,
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
+            "acp": self.acp,
+            "live_voice": self.live_voice,
+            "landing": dict(self.landing),
+            "screen": self.screen,
             "cli_models": list(self.cli_models),
             "partial_model": self.partial_model,
             "final_model": self.final_model,

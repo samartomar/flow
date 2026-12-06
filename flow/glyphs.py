@@ -375,6 +375,23 @@ def search(c, x: float, y: float, colour: str, *, size: float = UNIT,
     _line(c, b, (10.6, 10.6, 13.6, 13.6), colour, width, tags)
 
 
+def eye(c, x: float, y: float, colour: str, *, size: float = UNIT,
+        width: float = STROKE, slash: bool = False, tags=()) -> None:
+    """The Ask panel's eye: an almond, its pupil, and a slash when it is not looking.
+
+    The almond is one closed polyline - two lids meeting at the corners - for the reason
+    `_rrect` is arcs and lines: a stroke that goes round once, with no smoothing for the
+    painter to disagree about."""
+    b = _Box(x, y, size)
+    _line(c, b, (1.2, 8.0, 3.6, 5.0, 6.0, 3.8, 8.0, 3.5, 10.0, 3.8, 12.4, 5.0, 14.8, 8.0,
+                 12.4, 11.0, 10.0, 12.2, 8.0, 12.5, 6.0, 12.2, 3.6, 11.0, 1.2, 8.0),
+          colour, width, tags)
+    c.create_oval(*b(5.9, 5.9, 10.1, 10.1), fill="", outline=colour, width=width,
+                  tags=tags)
+    if slash:
+        _line(c, b, (2.5, 13.5, 13.5, 2.5), colour, width, tags)
+
+
 def gear(c, x: float, y: float, colour: str, *, size: float = UNIT,
          width: float = STROKE, tags=()) -> None:
     """A settings gear: a toothed rim and a hole through the middle.

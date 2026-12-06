@@ -154,7 +154,7 @@ ADVERSARIAL = [
 #: other replaces the reply with a document — so a false fire costs a sentence exactly
 #: the way a spurious delete does. A grammar priced only on the kinds that existed when
 #: the harness was written scores every *new* verb as free.
-MISROUTES = ("local", "undo", "note", "wrap")
+MISROUTES = ("local", "undo", "note", "wrap", "handoff")
 
 
 #: The same idea for the verbs that are only live with **no draft held**, which the set
@@ -179,6 +179,14 @@ ADVERSARIAL_EMPTY = [
     "save the notes from the standup somewhere sensible.",
     "note taking is not the same as listening.",
     "keep noting the same defect and nothing changes.",
+    # "go do it" (`_HANDOFF`): the corpus has none of these phrases at all, so its 0 is
+    # the "node" kind of zero, and these are the sentences that would cost one.
+    "go do it yourself if it matters that much.",
+    "go ahead and do it the old way.",
+    "hand it off to the night shift.",
+    "hand that over to Sameer when he is back.",
+    "go fix it before the demo.",
+    "do it.",
 ]
 
 

@@ -39,7 +39,7 @@ from ..history import (
     matches,
 )
 from ..history import DAYS as HISTORY_DAYS
-from ..profile import STYLES_MAX
+from ..profile import SCREEN_DEFAULT, SCREEN_MODES, STYLES_MAX
 from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, available, named, style_text
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
 from ..version import check_update, version
@@ -666,6 +666,7 @@ class Api:
                 "model": getattr(s, "cli_model", "") or "",
                 "models": list(getattr(profile, "cli_models", ()) or ()),
                 "effort": getattr(s, "cli_effort", "") or "",
+                "screen": getattr(s, "screen_mode", "") or SCREEN_DEFAULT,
                 "timeout": float(getattr(s, "cli_timeout", 0) or 0),
                 "ask_timeout": float(getattr(s, "ask_timeout", 0) or 0),
                 # The CLIs being passed over, each with what it said (`refine.Health`).
@@ -704,6 +705,8 @@ class Api:
                 "models": live["models"],
                 "effort": live["effort"],
                 "efforts": list(EFFORTS),
+                "screen": live["screen"],
+                "screens": list(SCREEN_MODES),
                 "ask_timeout": live["ask_timeout"],
                 "down": [{"name": name, "why": why}
                          for name, why in sorted(live["down"].items())],
@@ -937,6 +940,10 @@ class Api:
             if body["effort"] not in EFFORTS:
                 raise ApiError(f"effort is one of {', '.join(EFFORTS)}")
             self._call(lambda: s.set_cli_effort(body["effort"]))
+        if "screen" in body:
+            if body["screen"] not in SCREEN_MODES:
+                raise ApiError(f"screen is one of {', '.join(SCREEN_MODES)}")
+            self._call(lambda: s.set_screen_mode(body["screen"]))
         if "timeout" in body:
             try:
                 seconds = float(body["timeout"])
