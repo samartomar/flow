@@ -32,9 +32,19 @@ class TestTheStripIsSizedByWhatDrawsIt(unittest.TestCase):
         p.paint = object()  # a painter with no `measure`
         font = mock.Mock()
         font.measure.return_value = 431
-        with mock.patch.object(uc.tkfont, "Font", return_value=font) as made:
+        with mock.patch.object(uc.tkfont, "Font", return_value=font) as made, \
+                mock.patch.object(uc.sys, "platform", "darwin"):
             self.assertEqual(p._text_width("skipping codex", ("IBM Plex Mono", -10)), 431)
         made.assert_called_once_with(font=("IBM Plex Mono", -10))
+
+    def test_windows_lite_keeps_the_nominal_width(self):
+        # Mac-only on purpose (review 2026-12-06): Windows Lite's strips are unchanged.
+        p = pill()
+        p.paint = object()
+        with mock.patch.object(uc.tkfont, "Font") as made, \
+                mock.patch.object(uc.sys, "platform", "win32"):
+            self.assertEqual(p._text_width("abcd", ("X", -10)), int(4 * 10 * 0.55))
+        made.assert_not_called()
 
     def test_no_interpreter_still_gets_the_nominal_number(self):
         p = pill()

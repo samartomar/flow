@@ -370,7 +370,8 @@ class TestWhatProducedAMeasurement(Temp):
         if sys.platform == "darwin":
             got = self.record()
             self.assertTrue(got["os"].startswith("macos-"), got["os"])
-            self.assertEqual(got.get("chip"), chip())
+            # A CI runner's VM may name no chip; then the record carries none.
+            self.assertEqual(got.get("chip") or "", chip())
             self.assertNotIn("<refused>", got.values())
 
     def test_no_chip_is_recorded_off_a_mac(self):

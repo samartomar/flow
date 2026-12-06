@@ -311,7 +311,8 @@ class TheProcess(unittest.TestCase):
         h, status, argv = self.start(FakeProc(["access listen=0 post=0", "keys denied",
                                                "app 7 com.apple.finder Finder"]))
         self.assertEqual(status, "denied")
-        self.assertEqual(argv, [["/bin/flow-keys"]])
+        # `Helper` holds a `Path`, which Windows spells with backslashes.
+        self.assertEqual(argv, [[str(Path("/bin/flow-keys"))]])
 
     def test_no_tap_asks_for_none(self):
         _h, status, argv = self.start(FakeProc(["keys off"]), tap=False)
