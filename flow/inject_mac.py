@@ -393,19 +393,38 @@ def use_helper(helper) -> None:
     _helper = helper
 
 
-def _live_helper():
+def _live_helper(aimed: bool = False):
+    """The helper when it can paste. `aimed`: the target is known already, so the helper
+    need not have seen an app come to the front."""
     helper = _helper
     if helper is None or not getattr(helper, "alive", False):
         return None
-    if getattr(helper, "front", None) is None:
+    if not aimed and getattr(helper, "front", None) is None:
         # No app other than Flow has come to the front since the helper started, so
         # there is nothing to aim at that `osascript` could not aim at better.
         return None
     return helper
 
 
+def _aimed_at(hwnd) -> tuple[int, str, str] | None:
+    """`(pid, bundle, name)` of the app that owns window number `hwnd`, or None when
+    there is no such window or it is Flow's (`flow.windows_mac`). What lets a pinned paste
+    go to the pinned window's app rather than to the last app in front."""
+    if not hwnd:
+        return None
+    try:
+        from . import windows_mac  # noqa: PLC0415 - darwin only, like this module
+    except ImportError:
+        return None
+    pid = windows_mac.window_pid(hwnd)
+    if not pid or windows_mac.owned_by_flow(hwnd):
+        return None
+    exe, bundle, _shown = windows_mac.app_names(pid)
+    return pid, bundle, exe
+
+
 def _paste_with_helper(helper, text: str, restore_clipboard: bool,
-                       submit: bool) -> bool:
+                       submit: bool, front: tuple[int, str, str] | None = None) -> bool:
     """The Cmd-V, posted by the helper into the last app that was in front before Flow.
 
     **This is the focus answer docs/mac-plan.md asked for** (Phase 3, option (a)). The
@@ -419,7 +438,7 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
     The terminal guard, the clipboard write-before-keystroke and the refusal sentences
     are the `osascript` route's, so the two cannot disagree about what is safe.
     """
-    pid, bundle, name = helper.front
+    pid, bundle, name = front or helper.front
     text, hazard = prepare(text, name, bundle)
     if not text:
         return False
@@ -457,9 +476,10 @@ def paste(
 ) -> bool:
     """Put `text` on the clipboard and send Cmd-V to the app you were working in.
 
-    `hwnd` exists for the signature `__main__.on_send` is written against and is ignored:
-    macOS has no window handle to aim at. The target is the helper's last non-Flow app
-    when the helper is running, and whatever is frontmost when it is not.
+    `hwnd` is a window number (`flow.windows_mac`, 2026-12-09): the paste goes to the app
+    that owns it, which is what a pinned paste needs. With no such window, the target is
+    the helper's last non-Flow app when the helper is running, and whatever is frontmost
+    when it is not.
 
     `remove` is accepted so a correction after a Type paste fails with a sentence rather
     than a TypeError: taking text back needs Backspaces counted against a keyboard hook
@@ -474,9 +494,10 @@ def paste(
         return False
     if not text:
         return False
-    helper = _live_helper()
+    aimed = _aimed_at(hwnd)
+    helper = _live_helper(aimed is not None)
     if helper is not None:
-        return _paste_with_helper(helper, text, restore_clipboard, submit)
+        return _paste_with_helper(helper, text, restore_clipboard, submit, aimed)
     return _paste_with_osascript(text, restore_clipboard, submit)
 
 

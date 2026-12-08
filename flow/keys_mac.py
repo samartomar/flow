@@ -704,11 +704,11 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
             else:
                 line = HOLD_LINE if talk.gesture == "hold" else TOGGLE_LINE
                 say(line.format(gesture=talk.gesture, keys=talk.describe()))
-                # Fn beside the chord, so a Mac has a talk key that is one key down.
-                fn = MacChord(hotkeys.presses, frozenset({"fn"}), gesture=gesture)
-                fn.installed = True
-                hotkeys.fn_chord = fn
-                say(FN_LINE.format(gesture=fn.gesture))
+                # No Fn beside the chord. It was added on 2026-12-08 and taken off the
+                # same day (Samar: "why do we need the function key here?"): the Mac
+                # keeps the Windows workflow, ctrl+cmd for ctrl+win, and a default Fn
+                # costs a macOS keyboard setting to keep the emoji picker away. Fn stays
+                # one choice away, as the talk keys themselves (`chord: fn`).
     if isinstance(ask_text, str) and ask_text.strip():
         mods, reason = parse_chord(ask_text)
         if mods is None:

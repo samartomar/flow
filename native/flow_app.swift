@@ -1,0 +1,466 @@
+//  flow_app.swift — Flow.app's own process on a Mac (docs/mac-app-plan.md, Phases 1-2).
+//
+//  macOS charges every permission to the *responsible* app. Run from a terminal, that is
+//  Terminal, or Claude's hidden helper, and nothing ever asks. This process is the app
+//  macOS sees instead: LaunchServices starts it from Flow.app, and the Python core it
+//  starts is charged to Flow. Measured on the M5 Pro, macOS 27.2.1 (2026-12-08): a
+//  child of an ad-hoc signed app opened with `open` read the microphone as
+//  "undetermined" (a new app nobody had granted), while the same check from Claude's
+//  shell read "authorized" (Claude's grant).
+//
+//  What it owns, and nothing more:
+//      - the menu-bar icon, the Mac's tray and its pill: a microphone while Flow listens,
+//        a speaker while it talks, a waveform otherwise; Open Flow, Paste last, Show or
+//        Hide the pill, the mode, each permission's state, Quit. The pill stays off
+//        screen under Flow.app unless a panel needs it or it is asked for (2026-12-08)
+//      - asking for the three permissions, once, in order, while someone is watching
+//      - starting and stopping the Python core, `<repo>/.venv/bin/python -m flow`
+//
+//  **This is the one place Flow asks.** `flow_keys.swift` only preflights, so a test run
+//  from a terminal never raises a dialog; that rule stays. The request calls below run
+//  only from the setup sequence, before the core starts.
+//
+//  The core is told it runs under Flow.app by `FLOW_APP=1`. Commands go to its stdin, one
+//  a line: `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin`,
+//  `mode <dictate|refine|converse>`, `quit`. It answers on stdout with lines that start
+//  `@flow-app ` (`mode <m>`, `last 0|1`, `fn 0|1`, `state idle|listening|speaking`,
+//  `pill 0|1`, `pin <app>|-`, `ready`); everything else goes to ~/.flow/flow-app.log.
+//
+//  **A rebuild keeps the grants** when `scripts/build_mac_app.py` signs with Flow's own
+//  certificate, because macOS then knows Flow by that certificate and not by its code.
+//  When a build comes up without them anyway (an ad-hoc build, a new certificate), the
+//  old build's switches are still in System Settings, look on and do nothing. So a new
+//  build that lacks a permission clears Flow's own entry for it (`tccutil reset`, which
+//  needs no password and touches no other app) and runs the setup again: the person
+//  only switches Flow on, as for any Mac app (`clearStaleGrants`).
+//
+//  Build: `uv run python scripts/build_mac_app.py` (swiftc, codesign -s -, no account).
+
+import AVFoundation
+import AppKit
+import ApplicationServices
+import CryptoKit
+
+let flowHome = NSHomeDirectory() + "/.flow"
+let logPath = flowHome + "/flow-app.log"
+let configPath = flowHome + "/flow-app.json"
+let pane = "x-apple.systempreferences:com.apple.preference.security?"
+let micPane = pane + "Privacy_Microphone"
+let listenPane = pane + "Privacy_ListenEvent"
+let axPane = pane + "Privacy_Accessibility"
+let keyboardPane = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+
+func open(_ url: String) {
+    if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+}
+
+/// Where the repository is, written by `scripts/build_mac_app.py` beside the profile and
+/// kept out of the bundle: anything inside the bundle is part of its signature, so a
+/// moved checkout would otherwise cost every grant.
+func repoPath() -> String? {
+    guard let data = FileManager.default.contents(atPath: configPath),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let repo = obj["repo"] as? String else { return nil }
+    return repo
+}
+
+enum Access { case on, off, notAsked }
+
+func micAccess() -> Access {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized: return .on
+    case .notDetermined: return .notAsked
+    default: return .off
+    }
+}
+func listenAccess() -> Access { CGPreflightListenEventAccess() ? .on : .off }
+func axAccess() -> Access { AXIsProcessTrusted() ? .on : .off }
+
+/// Whether Keyboard > "Press fn key to" is Do Nothing (0). Absent means the default,
+/// which shows the emoji picker or starts dictation on a Fn hold.
+func fnIsFlows() -> Bool {
+    UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int == 0
+}
+
+/// This build, by its executable's hash: what tells a new build from the one the
+/// permissions were last set up for.
+func buildID() -> String {
+    guard let url = Bundle.main.executableURL,
+          let data = try? Data(contentsOf: url) else { return "" }
+    return SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
+}
+
+/// A new build missing a permission: clear Flow's stale entries and ask again. The
+/// same build missing one is the person's own choice, and stays as it is.
+func clearStaleGrants() {
+    let defaults = UserDefaults.standard
+    let build = buildID()
+    let known = defaults.string(forKey: "build")
+    defaults.set(build, forKey: "build")
+    // No build recorded but setup has run: a launcher from before this check.
+    guard known != build, known != nil || defaults.bool(forKey: "asked") else { return }
+    var services: [String] = []
+    if micAccess() == .off { services.append("Microphone") }
+    if listenAccess() != .on { services.append("ListenEvent") }
+    if axAccess() != .on { services.append("Accessibility") }
+    guard !services.isEmpty else { return }
+    for service in services {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        p.arguments = ["reset", service, Bundle.main.bundleIdentifier ?? "dev.samartomar.flow"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+    }
+    defaults.set(false, forKey: "asked")
+}
+
+final class Core {
+    var process: Process?
+    var input: FileHandle?
+    var onLine: (String) -> Void = { _ in }
+    var onExit: (Int32) -> Void = { _ in }
+    private var pending = Data()
+
+    func start(repo: String) -> String? {
+        let python = repo + "/.venv/bin/python"
+        guard FileManager.default.isExecutableFile(atPath: python) else {
+            return "No Python at \(python). Run `uv sync` in \(repo)."
+        }
+        if let size = (try? FileManager.default.attributesOfItem(atPath: logPath))?[.size] as? Int,
+           size > 1_000_000 {
+            try? FileManager.default.removeItem(atPath: logPath)
+        }
+        FileManager.default.createFile(atPath: logPath, contents: nil) // no-op if it exists
+        let log = FileHandle(forWritingAtPath: logPath)
+        log?.seekToEndOfFile()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: python)
+        p.arguments = ["-m", "flow"]
+        p.currentDirectoryURL = URL(fileURLWithPath: repo)
+        var env = ProcessInfo.processInfo.environment
+        env["FLOW_APP"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        p.environment = env
+        let stdin = Pipe(), stdout = Pipe()
+        p.standardInput = stdin
+        p.standardOutput = stdout
+        p.standardError = log ?? FileHandle.nullDevice
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            DispatchQueue.main.async { self?.take(chunk, log: log) }
+        }
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async { self?.onExit(proc.terminationStatus) }
+        }
+        do { try p.run() } catch { return "Flow could not start: \(error.localizedDescription)" }
+        process = p
+        input = stdin.fileHandleForWriting
+        return nil
+    }
+
+    private func take(_ chunk: Data, log: FileHandle?) {
+        pending.append(chunk)
+        while let nl = pending.firstIndex(of: 0x0A) {
+            let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
+            pending.removeSubrange(pending.startIndex...nl)
+            if line.hasPrefix("@flow-app ") {
+                onLine(String(line.dropFirst("@flow-app ".count)))
+            } else {
+                log?.write(Data((line + "\n").utf8))
+            }
+        }
+    }
+
+    func send(_ command: String) {
+        guard let input, process?.isRunning == true else { return }
+        try? input.write(contentsOf: Data((command + "\n").utf8))
+    }
+
+    var running: Bool { process?.isRunning == true }
+
+    func stop() {
+        guard let p = process, p.isRunning else { return }
+        send("quit")
+        let deadline = Date().addingTimeInterval(3)
+        while p.isRunning && Date() < deadline { usleep(50_000) }
+        if p.isRunning { p.terminate() }
+    }
+}
+
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let core = Core()
+    var item: NSStatusItem!
+    var mode = "dictate"
+    var canPasteLast = false
+    var fnTalks = false
+    var pillShown = false
+    var pinned = ""
+    var state = "idle"
+    var quitting = false
+    var stopped: String?
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        showState("idle")
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        item.menu = menu
+        core.onLine = { [weak self] line in self?.heard(line) }
+        core.onExit = { [weak self] status in self?.coreEnded(status) }
+        clearStaleGrants()
+        if needsAsking() && !UserDefaults.standard.bool(forKey: "asked") {
+            setUp { [weak self] in self?.startCore() }
+        } else {
+            startCore()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        core.send("open-home")
+        return false
+    }
+
+    func applicationWillTerminate(_ note: Notification) {
+        quitting = true
+        core.stop()
+    }
+
+    // MARK: the core
+
+    func startCore() {
+        stopped = nil
+        guard let repo = repoPath() else {
+            stopped = "Flow does not know where its folder is. Run scripts/build_mac_app.py again."
+            return
+        }
+        if let why = core.start(repo: repo) { stopped = why }
+    }
+
+    func heard(_ line: String) {
+        let words = line.split(separator: " ").map(String.init)
+        switch words.first {
+        case "mode": if words.count > 1 { mode = words[1] }
+        case "last": canPasteLast = words.count > 1 && words[1] == "1"
+        case "fn": fnTalks = words.count > 1 && words[1] == "1"
+        case "pill": pillShown = words.count > 1 && words[1] == "1"
+        case "state": if words.count > 1 { showState(words[1]) }
+        case "pin":
+            let rest = String(line.dropFirst("pin".count)).trimmingCharacters(in: .whitespaces)
+            pinned = rest == "-" ? "" : rest
+            showState(state)
+        default: break
+        }
+    }
+
+    /// The icon is the pill on a Mac: what the capsule's colour says on Windows.
+    func showState(_ next: String) {
+        state = next
+        var (symbol, said) = switch next {
+        case "listening": ("mic.fill", "Flow is listening")
+        case "speaking": ("speaker.wave.2.fill", "Flow is speaking")
+        default: ("waveform", "Flow")
+        }
+        // Pinned and quiet: the pin is what the pill's own pin end would show.
+        if next == "idle" && !pinned.isEmpty {
+            (symbol, said) = ("pin.fill", "Flow is pinned to \(pinned)")
+        }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: said)
+        image?.isTemplate = true
+        item.button?.image = image
+        item.button?.toolTip = said
+    }
+
+    func coreEnded(_ status: Int32) {
+        showState("idle")
+        if quitting { return }
+        if status == 0 {
+            // Quit Flow from the pill's own menu: the whole app goes, as on Windows.
+            NSApp.terminate(nil)
+            return
+        }
+        stopped = "Flow stopped unexpectedly (exit \(status)). The log has the reason."
+    }
+
+    // MARK: permissions
+
+    func needsAsking() -> Bool {
+        micAccess() != .on || listenAccess() != .on || axAccess() != .on
+    }
+
+    /// The three questions, one at a time, while someone is watching: before the core
+    /// starts, so the microphone dialog is this one and not one the core's first open
+    /// would raise. Each Flow alert says what the next macOS dialog is for.
+    func setUp(then done: @escaping () -> Void) {
+        UserDefaults.standard.set(true, forKey: "asked")
+        NSApp.activate(ignoringOtherApps: true)
+        let start = alert("Set up Flow on this Mac",
+                          "macOS will ask you about three things, each naming Flow:\n\n"
+                          + "• Microphone, so Flow can hear you.\n"
+                          + "• Input Monitoring, so holding Fn or Control+Command talks.\n"
+                          + "• Accessibility, so your words are pasted where you were.",
+                          ["Continue", "Later"])
+        guard start == .alertFirstButtonReturn else { done(); return }
+        let before = (listenAccess(), axAccess())
+        askMic { [weak self] in
+            guard let self else { return }
+            self.askListen()
+            self.askAX()
+            let after = (listenAccess(), axAccess())
+            if after != before && (after.0 == .on || after.1 == .on) {
+                let r = self.alert("Relaunch Flow",
+                                   "Input Monitoring and Accessibility take effect when Flow starts again.",
+                                   ["Relaunch Flow", "Later"])
+                if r == .alertFirstButtonReturn { self.relaunch(); return }
+            }
+            done()
+        }
+    }
+
+    func askMic(then next: @escaping () -> Void) {
+        switch micAccess() {
+        case .notAsked:
+            AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async(execute: next) }
+        case .off:
+            if alert("Microphone is off for Flow",
+                     "Switch Flow on in Privacy & Security > Microphone.",
+                     ["Open Microphone settings", "Skip"]) == .alertFirstButtonReturn {
+                open(micPane)
+                _ = alert("Microphone", "When Flow is switched on, come back here.", ["Done"])
+            }
+            next()
+        case .on:
+            next()
+        }
+    }
+
+    func askListen() {
+        guard listenAccess() != .on else { return }
+        _ = CGRequestListenEventAccess()
+        _ = alert("Input Monitoring",
+                  "In the window macOS opened, choose Open System Settings and switch Flow on "
+                  + "under Input Monitoring. Then come back here.",
+                  ["Done"])
+    }
+
+    func askAX() {
+        guard axAccess() != .on else { return }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        _ = alert("Accessibility",
+                  "In the window macOS opened, choose Open System Settings and switch Flow on "
+                  + "under Accessibility. Then come back here.",
+                  ["Done"])
+    }
+
+    @discardableResult
+    func alert(_ title: String, _ text: String, _ buttons: [String]) -> NSApplication.ModalResponse {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        for b in buttons { a.addButton(withTitle: b) }
+        return a.runModal()
+    }
+
+    func relaunch() {
+        let path = Bundle.main.bundlePath
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", path]
+        try? p.run()
+        NSApp.terminate(nil)
+    }
+
+    // MARK: the menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if let stopped {
+            add(menu, stopped, nil).isEnabled = false
+            add(menu, "Start Flow", #selector(startAgain))
+            add(menu, "Open the log", #selector(openLog))
+            menu.addItem(.separator())
+        }
+        let running = core.running
+        add(menu, "Open Flow", #selector(openHome)).isEnabled = running
+        add(menu, "Paste last", #selector(pasteLast)).isEnabled = running && canPasteLast
+        add(menu, pillShown ? "Hide the pill" : "Show the pill",
+            #selector(togglePill)).isEnabled = running
+        // The pill's pin end, from the menu bar: opening this menu does not change the
+        // app in front, so the app named is the one the words are coming from.
+        if !pinned.isEmpty {
+            let i = add(menu, "Unpin \(pinned)", #selector(togglePin))
+            i.state = .on
+            i.isEnabled = running
+        } else {
+            let front = NSWorkspace.shared.frontmostApplication
+            let other = front.map { $0.processIdentifier != core.process?.processIdentifier
+                && $0.bundleIdentifier != Bundle.main.bundleIdentifier } ?? false
+            let name = other ? (front?.localizedName ?? "this window") : "this window"
+            add(menu, "Pin to \(name)", #selector(togglePin)).isEnabled = running && other
+        }
+        menu.addItem(.separator())
+        for (name, key) in [("Type", "dictate"), ("Refine", "refine"), ("Ask", "converse")] {
+            let i = add(menu, name, #selector(pickMode(_:)))
+            i.representedObject = key
+            i.state = mode == key ? .on : .off
+            i.isEnabled = running
+        }
+        menu.addItem(.separator())
+        for (name, access, url) in [("Microphone", micAccess(), micPane),
+                                    ("Input Monitoring", listenAccess(), listenPane),
+                                    ("Accessibility", axAccess(), axPane)] {
+            let i = add(menu, name + (access == .on ? "" : ": off - open settings"),
+                        #selector(openPane(_:)))
+            i.state = access == .on ? .on : .off
+            i.representedObject = url
+        }
+        // Only when Fn is a talk key the person chose (`chord: fn`): it is not one by
+        // default (2026-12-08), and the tip is a macOS setting nobody else needs.
+        if fnTalks && !fnIsFlows() {
+            let i = add(menu, "Fn key: set \u{201C}Press fn key to\u{201D} to Do Nothing",
+                        #selector(openPane(_:)))
+            i.representedObject = keyboardPane
+        }
+        if needsAsking() { add(menu, "Set up permissions\u{2026}", #selector(setUpAgain)) }
+        add(menu, "Relaunch Flow", #selector(relaunchNow))
+        menu.addItem(.separator())
+        add(menu, "Quit Flow", #selector(quit))
+    }
+
+    @discardableResult
+    func add(_ menu: NSMenu, _ title: String, _ action: Selector?) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        i.target = self
+        menu.addItem(i)
+        return i
+    }
+
+    @objc func openHome() { core.send("open-home") }
+    @objc func pasteLast() { core.send("paste-last") }
+    @objc func togglePill() { core.send(pillShown ? "hide-pill" : "show-pill") }
+    @objc func togglePin() { core.send("pin") }
+    @objc func pickMode(_ sender: NSMenuItem) {
+        if let key = sender.representedObject as? String { core.send("mode " + key) }
+    }
+    @objc func openPane(_ sender: NSMenuItem) {
+        if let url = sender.representedObject as? String { open(url) }
+    }
+    @objc func setUpAgain() {
+        UserDefaults.standard.set(false, forKey: "asked")
+        setUp { }
+    }
+    @objc func relaunchNow() { relaunch() }
+    @objc func startAgain() { startCore() }
+    @objc func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
+    @objc func quit() { NSApp.terminate(nil) }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

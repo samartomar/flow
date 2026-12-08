@@ -285,6 +285,76 @@ class TestThePillIsCutToItsShape(unittest.TestCase):
         cut.assert_not_called()
 
 
+class TestTheShapeCanBeSwitchedOff(unittest.TestCase):
+    """Phase 0 of docs/mac-app-plan.md: the same pill with and without the cut."""
+
+    def reshape(self, env):
+        p = pill()
+        p.__dict__["tk"] = object()
+        p._shell_w, p._shell_h, p._capsule_off = uc.PILL_W, uc.PILL_H, 0
+        p._panel_open, p._notice = False, 0
+        with mock.patch.object(uc.sys, "platform", "darwin"), \
+                mock.patch.dict(uc.os.environ, env, clear=False), \
+                mock.patch.object(uc, "mac_shape") as cut:
+            if not env:
+                uc.os.environ.pop(uc.MAC_NO_SHAPE_ENV, None)
+            p._mac_reshape()
+        return cut
+
+    def test_by_default_the_window_is_cut(self):
+        self.reshape({}).assert_called_once()
+
+    def test_the_switch_leaves_it_uncut(self):
+        self.reshape({uc.MAC_NO_SHAPE_ENV: "1"}).assert_not_called()
+
+    def test_any_other_value_still_cuts(self):
+        self.reshape({uc.MAC_NO_SHAPE_ENV: "0"}).assert_called_once()
+
+
+class TheCutWindowStillTakesPresses(unittest.TestCase):
+    """Without the cut a press arrived, with it none did (decisions.md 2026-12-08)."""
+
+    def test_the_window_is_told_to_take_mouse_events(self):
+        from flow import ui
+        source = Path(ui.__file__).read_text(encoding="utf-8")
+        body = source[source.index("def mac_shape"):source.index("def mac_activate")]
+        self.assertIn('sel(b"setIgnoresMouseEvents:"), False)', body)
+
+
+class TestAPressOnTheMacPillIsTraced(unittest.TestCase):
+    """A hold that starts nothing must say whether the press arrived (Phase 0)."""
+
+    def press_and_release(self, platform):
+        p = pill()
+        p.trace = mock.Mock()
+        p._notice = 0
+        p._panel_open = False
+        with mock.patch.object(uc.sys, "platform", platform), \
+                mock.patch.dict(uc.os.environ, {uc.MAC_NO_SHAPE_ENV: "1"}), \
+                mock.patch.object(p, "_talk_end"), mock.patch.object(p, "_tap"), \
+                mock.patch.object(p, "_on_pin", return_value=False):
+            p._on_press(mock.Mock(x=10, y=10, x_root=500, y_root=800))
+            p._on_release(mock.Mock())
+        return [c for c in p.trace.call_args_list if c.args[:1] == ("pill",)]
+
+    def test_on_a_mac_each_press_and_release_is_a_row(self):
+        rows = self.press_and_release("darwin")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0].kwargs, {"effect": "press", "shaped": False})
+        self.assertEqual(rows[1].kwargs["effect"], "release")
+        self.assertFalse(rows[1].kwargs["talking"])
+        self.assertFalse(rows[1].kwargs["moved"])
+        self.assertIsInstance(rows[1].kwargs["ms"], int)
+
+    def test_off_a_mac_nothing_is_written(self):
+        self.assertEqual(self.press_and_release("win32"), [])
+
+    def test_every_field_is_on_the_allow_list(self):
+        from flow import diag
+        for name in ("effect", "shaped", "ms", "talking", "moved"):
+            self.assertIn(name, diag.FIELDS)
+
+
 class TestTheMenuOpensAboveThePill(unittest.TestCase):
     """At the pointer the menu hung into the Dock and scrolled (2026-12-06)."""
 

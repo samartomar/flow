@@ -106,6 +106,10 @@ FIELDS = frozenset({
     "gate_db",    # the threshold applied to the peak block, in dB
     "deaf",       # blocks thrown away unheard
     "deaf_why",   # latest discard reason: speaking | editing | release
+    # --- `pill`, a left press or release on the Mac pill (docs/mac-app-plan.md,
+    # Phase 0), with `effect` press | release, `ms` and `talking` on the release.
+    "shaped",     # whether the Mac pill's window was cut to shape (FLOW_MAC_NO_SHAPE)
+    "moved",      # whether a pill press travelled past the drag slop
 })
 
 #: Named so that adding one to FIELDS fails loudly. These are the words themselves —

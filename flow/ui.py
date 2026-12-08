@@ -234,6 +234,20 @@ else:
     def bring_forward(_hwnd, _wait: float = 0.0) -> bool:
         return False
 
+    if sys.platform == "darwin":
+        # A Mac has windows to tell apart after all (decisions.md 2026-12-09, "The Mac
+        # leaves Lite"): the window server's numbers stand in for HWNDs, and
+        # Accessibility, which Flow.app holds for the paste, raises one.
+        from .windows_mac import (  # noqa: F811 - the stubs above are Linux's
+            bring_forward,
+            classify,
+            foreground_hwnd,
+            owned_by_flow,
+            window_alive,
+            window_pid,
+            window_title,
+        )
+
     _user32 = _NoHands()
 
     def _get_style(*_a, **_kw) -> int:
@@ -359,7 +373,7 @@ def mac_shape(win, pieces, size=None) -> bool:
     a dark box with the capsule drawn inside it. Core Animation can: the window is made
     non-opaque with a clear background, and its content view gets a mask whose pieces
     are rounded rectangles - the capsule, the panel band, the notice strip. Outside
-    them nothing is drawn and clicks fall through to the app behind.
+    them nothing is drawn; the window still takes every press inside its rectangle.
 
     `pieces` are `(x, y, w, h, radius, corners)` in the window's own points with y
     running down, `corners` one of `_CORNERS`. No permission is involved. False off a
@@ -387,6 +401,12 @@ def mac_shape(win, pieces, size=None) -> bool:
         set_bool[0](ns, sel(b"setOpaque:"), False)
         set_obj[0](ns, sel(b"setBackgroundColor:"),
                    send(cls(b"NSColor"), sel(b"clearColor")))
+        # Said outright, not left to AppKit. Until it is set, a non-opaque window lets
+        # the window server decide per pixel whether a press is its own, and the cut
+        # pill lost every left press that way (decisions.md 2026-12-08: no `pill` row
+        # with the cut, a press and a hold without it). The cost is the transparent
+        # corners around the capsule taking a click meant for the app behind.
+        set_bool[0](ns, sel(b"setIgnoresMouseEvents:"), False)
         set_bool[0](view, sel(b"setWantsLayer:"), True)
         layer = send(view, sel(b"layer"))
         if not layer:

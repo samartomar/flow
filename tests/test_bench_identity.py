@@ -40,6 +40,10 @@ WRITERS = (
 #: nothing for a model revision to explain.
 MANIFESTS = ("fetch_accent_data.py", "ingest_recordings.py")
 
+#: Not a result either: `build_mac_app.py` writes ~/.flow/flow-app.json, where Flow.app
+#: finds the repository (docs/mac-app-plan.md). Configuration, with no number in it.
+CONFIGS = ("build_mac_app.py",)
+
 
 class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
     def test_each_writer_puts_an_identity_block_in_its_payload(self):
@@ -70,7 +74,7 @@ class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
             if re.search(r"write_text\(\s*\n?\s*(json\.dumps|$)|json\.dumps\(",
                          p.read_text(encoding="utf-8"))
         }
-        unexplained = writes - set(WRITERS) - set(MANIFESTS)
+        unexplained = writes - set(WRITERS) - set(MANIFESTS) - set(CONFIGS)
         self.assertEqual(unexplained, set(),
                          "a script writes json and is neither a bench nor a manifest")
 

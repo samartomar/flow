@@ -756,6 +756,10 @@ def main(argv: list[str] | None = None) -> int:
                     return 2
                 if launch.reopen():
                     say("Flow is already running - opening Flow Home")
+                    from . import mac_app
+
+                    if mac_app.active():
+                        mac_app.say_already_running()
                     return 0
             return _run_app(args, launch)
     return _run_app(args)
@@ -1437,6 +1441,27 @@ def _run_app(args, desktop_launch=None) -> int:
     # (or about to be) and not a Whisper pair that would be fetched as well.
     home.gpu_auto = _gpu_auto(args, saved_engine, saved_variant, whisper_asked)
 
+    # Started by Flow.app on a Mac (docs/mac-app-plan.md): its menu-bar icon sends the
+    # pill's own menu commands down stdin and shows what this core reports back. None
+    # everywhere else, a terminal `uv run flow` on a Mac included.
+    from . import mac_app
+    app_link = mac_app.Link() if mac_app.active() else None
+    if app_link is not None:
+        app_link.start()
+
+    def surface_lite(name: str) -> bool:
+        """Lite for the pill: Lite, except the compact pill on a Mac that pastes.
+
+        Lite on a Mac was a stand-in from before anyone could test on one (Samar,
+        2026-12-09). A Mac that pastes has windows to tell apart (`flow.windows_mac`), so
+        its compact pill takes the full path: the pin, the tap's per-app landing, the
+        live-voice and draft rows, History's "went to". `lite` itself stays as it was
+        for what really is Windows-only: the Windows hotkey module, Home's key rows.
+        `--lite` keeps its meaning. The shipped design keeps Lite on a Mac: nobody has
+        run it there without."""
+        return lite and not (sys.platform == "darwin" and paste is not None
+                             and not args.lite and name == "compact")
+
     def build(name: str, arm: bool = False):
         """The surface `name` draws, over the session that is already running.
 
@@ -1462,7 +1487,7 @@ def _run_app(args, desktop_launch=None) -> int:
             session, on_send=on_send if paste is not None else None,
             hotkeys=hotkeys, arm=arm,
             settings_path=DEFAULT_PATH if args.no_lexicon else lexicon.path,
-            lite=lite,
+            lite=surface_lite(name),
         )
         # Home's Settings page talks to the pill that is on screen (the panel-flow
         # switch applies at once), so Home is told which object that is, every time.
@@ -1471,6 +1496,9 @@ def _run_app(args, desktop_launch=None) -> int:
         # trace belongs to the run, and `build` is the one place that knows what the run
         # turned out to be. Re-run on a design switch, so both designs trace alike.
         surface.trace = diag.write if diag is not None else None
+        if app_link is not None:
+            app_link.attach(surface)
+            mac_app.hide_from_dock()
         return surface
 
     say_gesture(design, args.arm)

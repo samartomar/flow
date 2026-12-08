@@ -1,0 +1,318 @@
+"""Flow.app on a Mac (docs/mac-app-plan.md, Phases 1-2): the core's end of the pipe,
+the build script's bundle, and the one place Flow asks for permissions."""
+
+import io
+import plistlib
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from flow import mac_app  # noqa: E402
+import build_mac_app  # noqa: E402
+
+
+class FakeSurface:
+    def __init__(self):
+        self.session = mock.Mock(mode="dictate", last_handed="")
+        self.menu_bar = False
+        self.pill_wanted = False
+        self.calls = []
+        self.scheduled = []
+
+    def after(self, ms, fn):
+        self.scheduled.append((ms, fn))
+
+    def _open_home(self):
+        self.calls.append("home")
+
+    def _paste_last(self):
+        self.calls.append("paste")
+
+    def _reopen(self):
+        self.calls.append("show")
+
+    def hide_pill(self):
+        self.calls.append("hide")
+
+    def _toggle_pin(self):
+        self.calls.append("pin")
+
+    def _pick_mode(self, mode):
+        self.calls.append(("mode", mode))
+
+    def quit_app(self):
+        self.calls.append("quit")
+
+
+def link():
+    out = io.StringIO()
+    return mac_app.Link(stdin=io.StringIO(""), stdout=out), out
+
+
+class OnlyUnderFlowApp(unittest.TestCase):
+    """A terminal `uv run flow` is exactly what it was, and Windows never sees this."""
+
+    def test_a_mac_started_by_flow_app(self):
+        self.assertTrue(mac_app.active({"FLOW_APP": "1"}, "darwin"))
+
+    def test_a_mac_terminal(self):
+        self.assertFalse(mac_app.active({}, "darwin"))
+
+    def test_never_on_windows(self):
+        self.assertFalse(mac_app.active({"FLOW_APP": "1"}, "win32"))
+
+    def test_startup_wires_it_only_when_active(self):
+        source = (ROOT / "flow" / "__main__.py").read_text(encoding="utf-8")
+        self.assertIn("app_link = mac_app.Link() if mac_app.active() else None", source)
+        self.assertIn("if app_link is not None:\n            app_link.attach(surface)",
+                      source)
+
+
+class OpenedWhileATerminalFlowRuns(unittest.TestCase):
+    """The terminal Flow keeps the lock; Flow.app must say why it closed."""
+
+    def test_an_alert_says_what_to_do(self):
+        run = mock.Mock()
+        self.assertTrue(mac_app.say_already_running(run))
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ["osascript", "-e"])
+        self.assertIn("Quit Flow", argv[2])
+        self.assertNotIn('"', mac_app.ALREADY_RUNNING)
+
+    def test_only_under_flow_app(self):
+        source = (ROOT / "flow" / "__main__.py").read_text(encoding="utf-8")
+        self.assertIn("if mac_app.active():\n                        "
+                      "mac_app.say_already_running()", source)
+
+
+class TheMenuBarDoesWhatThePillMenuDoes(unittest.TestCase):
+
+    def setUp(self):
+        self.link, self.out = link()
+        self.surface = FakeSurface()
+        self.link.attach(self.surface)
+
+    def test_each_command_is_the_pill_menus_own(self):
+        for line in ("open-home", "paste-last", "show-pill", "hide-pill", "pin",
+                     "mode refine", "quit"):
+            self.assertTrue(self.link.dispatch(line), line)
+        self.assertEqual(self.surface.calls,
+                         ["home", "paste", "show", "hide", "pin", ("mode", "refine"), "quit"])
+
+    def test_the_surface_is_told_the_menu_bar_stands_in_for_it(self):
+        self.assertTrue(self.surface.menu_bar)
+
+    def test_an_unknown_command_or_mode_does_nothing(self):
+        self.assertFalse(self.link.dispatch("format-disk"))
+        self.assertFalse(self.link.dispatch("mode shout"))
+        self.assertEqual(self.surface.calls, [])
+
+    def test_a_failing_command_never_takes_the_core_down(self):
+        self.surface._open_home = mock.Mock(side_effect=RuntimeError("tk gone"))
+        self.assertFalse(self.link.dispatch("open-home"))
+
+    def test_the_queue_is_drained_on_the_tk_loop_and_polled_again(self):
+        self.link.commands.put("show-pill")
+        self.link.poll(self.surface)
+        self.assertEqual(self.surface.calls, ["show"])
+        self.assertEqual(len(self.surface.scheduled), 2)  # attach, then this poll
+
+    def test_a_replaced_surface_stops_polling(self):
+        old = self.surface
+        self.link.attach(FakeSurface())
+        before = len(old.scheduled)
+        self.link.commands.put("show-pill")
+        self.link.poll(old)
+        self.assertEqual(old.calls, [])
+        self.assertEqual(len(old.scheduled), before)
+
+    def test_the_reader_feeds_the_queue(self):
+        lk = mac_app.Link(stdin=io.StringIO("show-pill\n\nmode ask\n"), stdout=io.StringIO())
+        lk._read()
+        self.assertEqual([lk.commands.get_nowait(), lk.commands.get_nowait()],
+                         ["show-pill", "mode ask"])
+
+
+class WhatTheMenuShows(unittest.TestCase):
+
+    def test_ready_then_mode_and_last_once_each(self):
+        lk, out = link()
+        s = FakeSurface()
+        lk.attach(s)
+        lk.report()
+        lk.report()
+        self.assertEqual(out.getvalue().splitlines(),
+                         ["@flow-app ready", "@flow-app mode dictate", "@flow-app last 0",
+                          "@flow-app fn 0", "@flow-app state idle", "@flow-app pill 0",
+                          "@flow-app pin -"])
+        s.session.mode = "converse"
+        s.session.last_handed = "hello"
+        lk.report()
+        self.assertEqual(out.getvalue().splitlines()[-2:],
+                         ["@flow-app mode converse", "@flow-app last 1"])
+
+    def test_the_icon_follows_the_mic_and_the_speaker(self):
+        lk, out = link()
+        s = FakeSurface()
+        s.session.capturing = False
+        s.session.talking = False
+        lk.attach(s)
+        lk.report()
+        s.session.capturing = True
+        lk.report()
+        s.session.talking = True
+        lk.report()
+        s.session.capturing = s.session.talking = False
+        s.pill_wanted = True
+        lk.report()
+        states = [l for l in out.getvalue().splitlines()
+                  if l.startswith("@flow-app state") or l.startswith("@flow-app pill")]
+        self.assertEqual(states, ["@flow-app state idle", "@flow-app pill 0",
+                                  "@flow-app state listening", "@flow-app state speaking",
+                                  "@flow-app state idle", "@flow-app pill 1"])
+
+    def test_the_pin_is_reported_by_name(self):
+        s = FakeSurface()
+        self.assertEqual(mac_app.pinned_name(s), "-")
+        s.pinned, s.pinned_name = 1508, "Google  Chrome"
+        self.assertEqual(mac_app.pinned_name(s), "Google Chrome")
+        s.pinned_name = ""
+        self.assertEqual(mac_app.pinned_name(s), "that window")
+
+    def test_the_launcher_offers_pin_and_unpin(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for bit in ('"Unpin \\(pinned)"', '"Pin to \\(name)"', 'core.send("pin")',
+                    '"pin.fill"', 'case "pin":'):
+            self.assertIn(bit, swift)
+
+    def test_only_a_real_true_lights_the_icon(self):
+        self.assertEqual(mac_app.state_of(mock.Mock()), "idle")
+        self.assertEqual(mac_app.state_of(None), "idle")
+
+    def test_the_launcher_draws_each_state_and_offers_show_or_hide(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for bit in ('"mic.fill"', '"speaker.wave.2.fill"', '"waveform"',
+                    'pillShown ? "Hide the pill" : "Show the pill"',
+                    'core.send(pillShown ? "hide-pill" : "show-pill")'):
+            self.assertIn(bit, swift)
+
+    def test_opening_flow_again_opens_home_not_the_pill(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        reopen = swift.split("func applicationShouldHandleReopen", 1)[1].split("}", 1)[0]
+        self.assertIn('core.send("open-home")', reopen)
+        self.assertNotIn("show-pill", reopen)
+
+    def test_fn_is_reported_only_when_chosen(self):
+        self.assertFalse(mac_app.fn_talks(None))
+        self.assertFalse(mac_app.fn_talks(mock.Mock(chord=mock.Mock(mods=frozenset({"ctrl", "win"})),
+                                                    fn_chord=None)))
+        self.assertTrue(mac_app.fn_talks(mock.Mock(chord=mock.Mock(mods=frozenset({"fn"})),
+                                                   fn_chord=None)))
+
+    def test_the_launcher_offers_the_fn_tip_only_when_fn_talks(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("if fnTalks && !fnIsFlows() {", swift)
+
+    def test_the_launcher_parses_the_same_prefix(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn('"@flow-app "', swift)
+        self.assertEqual(mac_app.PREFIX, "@flow-app ")
+
+
+class TheBundle(unittest.TestCase):
+
+    def test_a_menu_bar_app_named_flow_that_says_why_it_wants_the_mic(self):
+        info = build_mac_app.info_plist("0.8.4")
+        self.assertEqual(info["CFBundleIdentifier"], "dev.samartomar.flow")
+        self.assertEqual(info["CFBundleName"], "Flow")
+        self.assertIs(info["LSUIElement"], True)
+        self.assertIn("on this Mac", info["NSMicrophoneUsageDescription"])
+        plistlib.dumps(info)
+
+    def test_a_flow_release_does_not_cost_the_grants(self):
+        # The rebuild is decided on a plist with a fixed version, so only the launcher's
+        # own source or its keys change the code hash macOS knows Flow by.
+        source = (ROOT / "scripts" / "build_mac_app.py").read_text(encoding="utf-8")
+        self.assertIn('plistlib.dumps(info_plist("0"))', source)
+
+    def test_the_icon_is_flows_own(self):
+        png = build_mac_app.png_256(build_mac_app.ICON.read_bytes())
+        self.assertIsNotNone(png)
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_it_says_so_off_a_mac(self):
+        with mock.patch.object(build_mac_app.sys, "platform", "win32"), \
+                mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(build_mac_app.main([]), 1)
+
+
+class TheGrantsSurviveARebuild(unittest.TestCase):
+    """2026-12-08: an ad-hoc rebuild left the old switch on in System Settings, doing
+    nothing, and the only way out was removing Flow and adding it back."""
+
+    def test_signed_with_flows_own_certificate_when_there_is_one(self):
+        with mock.patch.object(build_mac_app, "_keychain",
+                               return_value=(Path("/k.keychain-db"), "pw")), \
+                mock.patch.object(build_mac_app.subprocess, "run",
+                                  return_value=mock.Mock(returncode=0)):
+            self.assertEqual(build_mac_app.sign_args(),
+                             ["--sign", "Flow Local Signing", "--keychain", "/k.keychain-db"])
+
+    def test_ad_hoc_only_when_it_cannot_be_made_and_says_so(self):
+        err = io.StringIO()
+        with mock.patch.object(build_mac_app, "_keychain", return_value=None), \
+                mock.patch("sys.stderr", err):
+            self.assertEqual(build_mac_app.sign_args(), ["--sign", "-"])
+        self.assertIn("ask for its permissions again", err.getvalue())
+
+    def test_the_certificate_is_for_code_signing_only(self):
+        self.assertIn("extendedKeyUsage = critical, codeSigning", build_mac_app.CERT_CONFIG)
+        self.assertIn("CA:false", build_mac_app.CERT_CONFIG)
+
+    def test_the_build_signs_through_sign_args(self):
+        source = (ROOT / "scripts" / "build_mac_app.py").read_text(encoding="utf-8")
+        self.assertIn('["codesign", "--force", *sign_args(),', source)
+        self.assertNotIn('"--sign", "-", "--identifier"', source)
+
+    def test_a_new_build_missing_a_permission_clears_only_flows_own_entry(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        body = swift.split("func clearStaleGrants()", 1)[1].split("\nfinal class Core", 1)[0]
+        self.assertIn('"/usr/bin/tccutil"', body)
+        self.assertIn('["reset", service, Bundle.main.bundleIdentifier', body)
+        self.assertIn("guard known != build", body)
+        self.assertIn('defaults.set(false, forKey: "asked")', body)
+        # Only what is missing: a permission that works is never cleared.
+        for check in ("micAccess() == .off", "listenAccess() != .on", "axAccess() != .on"):
+            self.assertIn(check, body)
+
+    def test_it_runs_before_deciding_whether_to_ask(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("clearStaleGrants()\n        if needsAsking()", swift)
+
+
+class OnlyFlowAppAsks(unittest.TestCase):
+    """The request calls live in Flow.app's launcher and nowhere else, so a terminal run
+    or a test never raises a dialog (`tests/test_keys_mac.TheHelperSource`)."""
+
+    def test_the_launcher_asks_for_all_three(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for call in ("AVCaptureDevice.requestAccess(for: .audio)",
+                     "CGRequestListenEventAccess()",
+                     "AXIsProcessTrustedWithOptions(options)"):
+            self.assertIn(call, swift)
+
+    def test_the_key_helper_still_only_preflights(self):
+        keys = (ROOT / "native" / "flow_keys.swift").read_text(encoding="utf-8")
+        code = "\n".join(line for line in keys.splitlines()
+                         if not line.lstrip().startswith("//"))
+        self.assertNotIn("CGRequestListenEventAccess(", code)
+        self.assertNotIn("kAXTrustedCheckOptionPrompt", code)
+
+
+if __name__ == "__main__":
+    unittest.main()

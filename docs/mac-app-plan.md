@@ -5,6 +5,13 @@ real Mac (Apple M5 Pro, macOS 27.2.1, Tk 9.0.4). **Windows is out of scope and m
 change.** Every step below is Mac-only code, behind `sys.platform == "darwin"` or in new
 files, and the Windows legs of CI stay green.
 
+**Everything Windows does, item by item, and which step closes each Mac gap:**
+[mac-parity.md](mac-parity.md). That list sets the order of the work.
+
+**Waiting for the next launcher rebuild** (each rebuild asks for the three permissions
+again, so changes to `native/flow_app.swift` are batched; Samar, 2026-12-08):
+- the menu's Fn tip shows only when Fn is a chosen talk key (in the source, not yet built)
+
 ## Where it stands
 
 What works on the Mac, checked on the machine:
@@ -75,7 +82,9 @@ How the Mac apps that work do it (read from their sources 2026-12-08):
    phase means for you, then a yes, then the work.
 2. **Nothing new from outside.** The fix uses only what macOS and this repo already have:
    - Swift compiled locally, as `flow_keys.swift` already is
-   - ad-hoc signing (`codesign -s -`), which is free and needs no account
+   - signing with a certificate made on this Mac (`scripts/build_mac_app.py`), free and
+     with no account; unlike ad-hoc signing it keeps the permissions across a rebuild
+     (`docs/decisions.md`, 2026-12-08)
    - no new Python dependencies (R16), no frameworks, and no paid Apple Developer ID
 
    A Developer ID and notarisation stay an optional later step, for handing Flow to
@@ -153,6 +162,11 @@ Either way, Phase 3 replaces this window.
 
 ### Phase 3 — a native pill
 
+Since 2026-12-08 the pill is off screen under Flow.app unless a panel is open or Show the
+pill was picked; the menu-bar icon shows listening and speaking (`docs/decisions.md`).
+So the native pill matters most for its panels, and its idle capsule only for those who
+show it.
+
 - **The window.** An `NSPanel` owned by Flow.app:
   - `.borderless, .nonactivatingPanel`
   - `isOpaque = false`, `backgroundColor = .clear`
@@ -163,12 +177,19 @@ Either way, Phase 3 replaces this window.
 
   It draws the capsule and its states: idle, listening with a level, working, notice,
   panel. Take the look from `flow/ui_compact.py` and `paint`.
-- **Gestures**, in AppKit:
+- **Gestures: the Windows workflow, unchanged** (Samar, 2026-12-08: "workflow can not
+  change"). The native pill does exactly what the Tk pill does today, read from
+  `flow/ui_compact.py`, and nothing else:
   - press-and-hold talks (`PILL_HOLD_SEC`, 0.30 s)
-  - a click toggles hands-free on a Mac (FreeFlow's pattern, and the gesture a trackpad
-    makes)
-  - right-click opens the menu (`NSMenu`)
+  - a tap on the capsule toggles this app's landing, paste at once or wait as a draft
+    (`_toggle_landing`; a job waiting comes first, and without keys a tap cycles the
+    mode, as on Windows)
+  - a tap on the pin end (`PIN_HIT`) pins the paste to the window you were in, or lets
+    it go (`_toggle_pin`)
+  - right-click (and Control-click, two-finger click) opens the same menu
   - dragging moves the pill
+  - the keys keep their Windows meaning: hold to talk, tap for hands-free, the Ask chord
+  A Mac may add (Fn as a talk key, the permissions card), never take away or remap.
 - **The protocol.** The pill and the Python core talk over the same kind of line
   protocol as `flow-keys`: state in, gestures out. The Python side gets a thin adapter
   with the surface `__main__` drives `CompactPill` through, so the session code does not
@@ -185,8 +206,8 @@ Either way, Phase 3 replaces this window.
 - Fold `flow_keys.swift` (tap, paste, front-app tracking) into the Flow.app process, so
   one bundle holds Input Monitoring and Accessibility. Keep the same line protocol so
   `flow/keys_mac.py` barely changes.
-- Fn (hold to talk, tap for hands-free) is the default Mac talk key. Control+Command stays
-  beside it.
+- Control+Command is the Mac talk key, as Control+Win is on Windows. Fn talks only for a
+  profile that chooses it (decisions.md 2026-12-08, "Fn is not a talk key by default").
 
 ### Phase 5 — ship
 

@@ -12,6 +12,7 @@ wrong.
 """
 
 import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
@@ -578,6 +579,44 @@ class TestTheHelperRoute(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(helper.pastes, [])
         self.assertIn('keystroke "v"', ran.script())
+
+
+class TestAPasteGoesToTheWindowItIsAimedAt(TestTheHelperRoute):
+    """2026-12-09: `hwnd` is a window number now (`flow.windows_mac`), so a pinned paste
+    goes to the pinned window's app and not to the last app that was in front."""
+
+    def aimed(self, pid=777, flow=False, names=("Notes", "com.apple.Notes", "Notes")):
+        wm = mock.Mock()
+        wm.window_pid.return_value = pid
+        wm.owned_by_flow.return_value = flow
+        wm.app_names.return_value = names
+        import flow  # noqa: PLC0415
+
+        return mock.patch.object(flow, "windows_mac", wm, create=True), wm
+
+    def test_the_owner_of_the_window_gets_the_paste(self):
+        patch, _wm = self.aimed()
+        helper = FakeHelper()
+        with patch:
+            ok, *_rest = self.run_paste(helper, hwnd=55)
+        self.assertTrue(ok)
+        self.assertEqual(helper.pastes, [(777, False)])
+
+    def test_a_gone_or_flow_window_falls_back_to_the_last_app(self):
+        for pid, flow in ((0, False), (777, True)):
+            patch, _wm = self.aimed(pid=pid, flow=flow)
+            helper = FakeHelper()
+            with patch:
+                self.run_paste(helper, hwnd=55)
+            self.assertEqual(helper.pastes, [(4242, False)], (pid, flow))
+
+    def test_aimed_needs_no_remembered_front(self):
+        patch, _wm = self.aimed()
+        helper = FakeHelper(front=None)
+        with patch:
+            ok, *_rest = self.run_paste(helper, hwnd=55)
+        self.assertTrue(ok)
+        self.assertEqual(helper.pastes, [(777, False)])
 
 
 class TestACorrectionIsRefusedRatherThanCrashing(unittest.TestCase):

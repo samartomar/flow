@@ -1,0 +1,108 @@
+"""A Mac's window functions (`flow/windows_mac.py`, decisions.md 2026-12-09, "The Mac
+leaves Lite"): what the pin and per-app landing ask of a window, answered by window
+number. The live calls are checked on a Mac only; the choices are checked everywhere."""
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from flow import windows_mac as wm  # noqa: E402
+
+
+def win(number, pid, layer=0, frame=(0, 0, 800, 600)):
+    return {"number": number, "pid": pid, "layer": layer, "frame": frame}
+
+
+class TheFrontWindow(unittest.TestCase):
+
+    def test_the_front_apps_first_ordinary_window(self):
+        windows = [win(1, 50, layer=25), win(2, 99), win(3, 50), win(4, 50)]
+        self.assertEqual(wm.front_window(windows, pid=50), 3)
+
+    def test_menus_and_slivers_are_not_windows(self):
+        windows = [win(1, 50, layer=101), win(2, 50, frame=(0, 0, 1, 1))]
+        self.assertEqual(wm.front_window(windows, pid=50), 0)
+
+    def test_no_front_app_no_window(self):
+        self.assertEqual(wm.front_window([win(1, 50)], pid=0), 0)
+
+
+class TheFrontIsAskedLive(unittest.TestCase):
+    """2026-12-09: the pin waited for the switch on Tk's thread while asking
+    `NSWorkspace`, whose answer only moves when that thread's run loop runs, so every
+    pinned paste from another app ended `no_switch`."""
+
+    def test_not_through_nsworkspace(self):
+        import inspect
+
+        source = inspect.getsource(wm._front_pid)
+        self.assertNotIn("mac_front_pid()", source.split('"""', 2)[2])
+        self.assertIn("AXFocusedApplication", source)
+
+    def test_without_accessibility_the_front_window_owner(self):
+        fake_ax = mock.Mock()
+        fake_ax.AXIsProcessTrusted.return_value = False
+        with mock.patch.object(wm, "_lib", return_value=(mock.Mock(), mock.Mock(), fake_ax)), \
+                mock.patch.object(wm, "_windows", return_value=[
+                    win(1, 9, layer=25), win(2, 31)]):
+            self.assertEqual(wm._front_pid(), 31)
+
+
+class FlowsOwnWindows(unittest.TestCase):
+
+    def test_this_core_and_flow_app_are_flow(self):
+        with mock.patch.dict(wm.os.environ, {"FLOW_APP": "1"}):
+            self.assertEqual(wm._flow_pids(), {wm.os.getpid(), wm.os.getppid()})
+
+    def test_a_terminal_flow_is_only_itself(self):
+        with mock.patch.dict(wm.os.environ, {}, clear=True):
+            self.assertEqual(wm._flow_pids(), {wm.os.getpid()})
+
+    def test_classify_names_the_executable(self):
+        with mock.patch.object(wm, "window_pid", return_value=77), \
+                mock.patch.object(wm, "app_names", return_value=("Code", "b", "VS Code")):
+            t = wm.classify(9)
+        self.assertEqual(t.process, "Code")
+        self.assertFalse(t.is_shell)
+        self.assertFalse(t.is_flow)
+
+    def test_a_gone_window_is_nobody(self):
+        with mock.patch.object(wm, "window_pid", return_value=0):
+            self.assertEqual(wm.classify(9).process, "")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the window server is a Mac's")
+class OnThisMac(unittest.TestCase):
+
+    def test_a_window_that_does_not_exist(self):
+        self.assertFalse(wm.window_alive(2 ** 31 - 7))
+        self.assertEqual(wm.window_pid(2 ** 31 - 7), 0)
+        self.assertEqual(wm.window_title(2 ** 31 - 7), "")
+        self.assertFalse(wm.bring_forward(0))
+
+    def test_the_front_window_belongs_to_the_front_app(self):
+        from flow.ui import mac_front_pid
+
+        wid = wm.foreground_hwnd()
+        if wid:
+            self.assertEqual(wm.window_pid(wid), mac_front_pid())
+            self.assertTrue(wm.window_alive(wid))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "ui.py chooses these on a Mac")
+class TheUiUsesThemOnAMac(unittest.TestCase):
+
+    def test_ui_exports_the_mac_functions(self):
+        from flow import ui
+
+        for name in ("foreground_hwnd", "classify", "owned_by_flow", "window_alive",
+                     "window_pid", "window_title", "bring_forward"):
+            self.assertIs(getattr(ui, name), getattr(wm, name), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

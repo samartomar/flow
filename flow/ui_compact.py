@@ -148,6 +148,9 @@ if sys.platform == "win32":
     _user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
     _user32.GetCursorPos.restype = ctypes.c_int
 
+#: What the pin's refusals call the system that would not switch windows.
+_OS = "macOS" if sys.platform == "darwin" else "Windows"
+
 #: The left mouse button, for the click-outside poll's edge detector.
 _VK_LBUTTON = 0x01
 
@@ -283,6 +286,18 @@ def _open_mac_mic_settings() -> None:
         subprocess.Popen(["open", MAC_MIC_SETTINGS])
     except OSError:
         pass
+
+
+#: Set to 1 to leave the pill's window uncut on a Mac (docs/mac-app-plan.md, Phase 0).
+#: A left press on the pill has not reached Flow since the window was cut to shape on
+#: 2026-12-06, while a right-click still does; this switch runs the same pill with and
+#: without the cut so a person's hold can say which. Read only on darwin.
+MAC_NO_SHAPE_ENV = "FLOW_MAC_NO_SHAPE"
+
+
+def _mac_shaping() -> bool:
+    """Whether the pill's window is cut to shape on this Mac: yes unless the switch is 1."""
+    return os.environ.get(MAC_NO_SHAPE_ENV, "") != "1"
 
 
 def _heard_nothing() -> str:
@@ -1195,6 +1210,11 @@ class CompactPill(tk.Tk):
     #: Where the window was when it was hidden, so `show_from_tray` puts it
     #: back rather than where the window manager feels like.
     _home = None
+    #: Under Flow.app on a Mac (`mac_app.Link.attach` sets it): the menu-bar icon shows
+    #: listening and speaking, so the pill stays off screen until a panel has something
+    #: to show, or the person picks Show the pill (`pill_wanted`). Samar, 2026-12-08.
+    menu_bar = False
+    pill_wanted = False
     #: The standalone box (the workspace palette) and its state: None when
     #: closed — which is all a fixture ever sees. `_palette` holds the
     #: palette's logic while its box is open; `_box_kind` says which box.
@@ -1329,6 +1349,8 @@ class CompactPill(tk.Tk):
         self._tray_events = queue.Queue()
         self._hidden = False
         self._home = None
+        self.menu_bar = False
+        self.pill_wanted = False
         self._box = None
         self._box_canvas = None
         self._box_kind = ""
@@ -1683,6 +1705,7 @@ class CompactPill(tk.Tk):
             return
         self._pump_side()
         self._drain_tray()
+        self._sync_menu_bar()
         self._sync_monitor()
         self._track_target()
         self._sync_outline()
@@ -3222,6 +3245,7 @@ class CompactPill(tk.Tk):
         self._drag = (getattr(e, "x", 0), getattr(e, "y", 0))
         self._press_moved = False
         self._press_talking = False
+        self._mac_trace_press("press")
 
     def _on_motion(self, e=None) -> None:
         """A press that travels past the slop drags the window.
@@ -3298,6 +3322,7 @@ class CompactPill(tk.Tk):
         """
         if self._press_at is None:
             return
+        self._mac_trace_press("release", time.perf_counter() - self._press_at)
         talking = self._press_talking
         moved = self._press_moved
         self._press_at = None
@@ -3431,8 +3456,8 @@ class CompactPill(tk.Tk):
         back = foreground_hwnd()
         if back != pinned and not bring_forward(pinned):
             if extra.get("remove"):
-                return f"{verb}: Windows would not switch to {self.pinned_name}"
-            return (f"{verb}: Windows would not switch to {self.pinned_name}"
+                return f"{verb}: {_OS} would not switch to {self.pinned_name}"
+            return (f"{verb}: {_OS} would not switch to {self.pinned_name}"
                     " - click it, then Paste last")
         try:
             return self.on_send(text, window, **extra) or ""
@@ -3527,7 +3552,12 @@ class CompactPill(tk.Tk):
             # problem, the way out you cannot find. The row the tray would
             # have carried comes back here, and only here.
             m.add_separator()
-            m.add_command(label="Quit Flow", command=lambda: self.quit_app())
+            # After the menu has closed, not inside it: on a Mac `tk_popup` runs the
+            # menu's own loop, and a quit from in there destroyed Tk under it, so
+            # `_on_menu`'s `grab_release` raised a TclError on every Quit (seen on a
+            # Mac, 2026-12-08).
+            m.add_command(label="Quit Flow",
+                          command=lambda: self.after_idle(self.quit_app))
 
     def _add_live_row(self, m) -> None:
         """The live voice in Ask, ticked (`flow.live`). Only where it can run - the
@@ -3717,7 +3747,12 @@ class CompactPill(tk.Tk):
         self.after(250, self._mac_give_back)
 
     def _reopen(self) -> None:
-        """The Dock icon was clicked: bring the pill back, wherever it was."""
+        """The Dock icon was clicked: bring the pill back, wherever it was.
+
+        Under Flow.app it is the menu's Show the pill, and it stays until Hide the pill.
+        """
+        if self.menu_bar:
+            self.pill_wanted = True
         if self._hidden:
             self.show_from_tray()
             return
@@ -3744,6 +3779,34 @@ class CompactPill(tk.Tk):
         if not self._start_tray():
             self._flash = FLASH_FRAMES
             return False
+        self._withdraw_home()
+        return True
+
+    def hide_pill(self) -> None:
+        """Flow.app's Hide the pill: back to the menu-bar icon alone. A panel still open
+        stays until it closes (`_sync_menu_bar`)."""
+        self.pill_wanted = False
+        self._sync_menu_bar()
+
+    def _sync_menu_bar(self) -> None:
+        """Under Flow.app, show the window only while it has a panel up or was asked for.
+
+        The menu-bar icon is the way back here, as the tray is on Windows, so a hidden
+        pill is never a Flow nobody can reach (`hide_to_tray`'s invariant). Talking
+        does not need the pill: the chord and Fn are keys. What does need it is a panel -
+        a Refine draft, an Ask answer, a held draft - so the window comes up for those
+        and goes again when they close.
+        """
+        if not self.menu_bar:
+            return
+        want = self.pill_wanted or self._panel_open
+        if want and self._hidden:
+            self.show_from_tray()
+        elif not want and not self._hidden:
+            self._withdraw_home()
+
+    def _withdraw_home(self) -> None:
+        """Take the window off screen, remembering where it was."""
         # The tracked anchor, not `winfo_*`: this is the position the window
         # was last *given*, and `winfo_rootx` lags a `geometry` call by a
         # frame or two — so a hide within a frame of a panel closing recorded
@@ -3751,7 +3814,6 @@ class CompactPill(tk.Tk):
         self._home = self._shell_xy
         self._hidden = True
         self.withdraw()
-        return True
 
     def show_from_tray(self) -> None:
         """Bring the window back where the user left it. The icon stays:
@@ -4540,7 +4602,29 @@ class CompactPill(tk.Tk):
         # `__new__` fixtures) has no interpreter, and Tk's `__getattr__` recurses.
         if sys.platform != "darwin" or "tk" not in self.__dict__:
             return
+        if not _mac_shaping():
+            return
         mac_shape(self, self._mac_pieces(), size=(self._shell_w, self._shell_h))
+
+    def _mac_trace_press(self, effect: str, held: float | None = None) -> None:
+        """One `pill` row per left press and release on a Mac (docs/mac-app-plan.md,
+        Phase 0). A hold that starts no recording reads the same in the trace whether
+        the press never arrived or arrived and was taken for a tap; these rows tell the
+        two apart, and `shaped` says which kind of window the press landed on."""
+        if sys.platform != "darwin" or self.trace is None:
+            return
+        fields = {"effect": effect, "shaped": _mac_shaping()}
+        if held is not None:
+            fields["ms"] = round(held * 1000)
+            fields["talking"] = bool(self._press_talking)
+            # A press past the drag slop is a drag, neither a hold nor a tap: a 629 ms
+            # press logged `talking: false` on a Mac (2026-12-08) and only this says
+            # whether that was the reason.
+            fields["moved"] = bool(self._press_moved)
+        try:
+            self.trace("pill", **fields)
+        except Exception:  # noqa: BLE001 - a trace row is never worth the gesture
+            pass
 
     def _say_more(self, was_failed: bool = False) -> bool:
         """Is this hold continuing a Refine rather than starting one (step 5)?

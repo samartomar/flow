@@ -1,0 +1,231 @@
+"""Flow's side of Flow.app on a Mac (docs/mac-app-plan.md, Phases 1-2).
+
+`native/flow_app.swift` is the process macOS sees: it owns the menu-bar icon and the
+permissions, and starts this core with `FLOW_APP=1`. The two talk over the core's own
+pipes, the shape `keys_mac` already uses with `flow_keys`:
+
+- **in, on stdin**, one command a line, each the same thing the pill's own menu does:
+  `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin` (pin the window you are in,
+  or let the pin go: the pill's pin end), `mode <dictate|refine|converse>`, `quit`.
+- **out, on stdout**, lines that start `@flow-app `: `ready`, `mode <m>`, `last 0|1`,
+  `fn 0|1` (whether Fn is a talk key, so the menu offers its keyboard tip only then),
+  `state idle|listening|speaking` (what the menu-bar icon shows: a microphone while the
+  mic is open, a speaker while a reply plays) and `pill 0|1` (whether the pill was asked
+  for, so the menu offers Show or Hide), `pin <app>` or `pin -` (what is pinned, so the
+  menu offers Unpin and the icon wears a pin). Everything else Flow prints goes to the app's
+  log, so these are told apart by prefix.
+
+Under Flow.app the pill is off screen unless a panel has something to show or the person
+picked Show the pill (Samar, 2026-12-08): the icon in the menu bar is where a Mac looks
+for "is it listening", beside macOS's own microphone light.
+
+Nothing here runs off a Mac or outside Flow.app: `active()` is the gate, and a terminal
+`uv run flow` is exactly what it was.
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import sys
+import threading
+
+#: Set by Flow.app for the core it starts.
+ENV = "FLOW_APP"
+#: What marks a line on stdout as meant for Flow.app rather than for its log.
+PREFIX = "@flow-app "
+#: Modes by the names both sides use; the session's own constants.
+MODES = ("dictate", "refine", "converse")
+#: How often the menu-bar side is caught up, in ms. The commands are a person's clicks.
+POLL_MS = 100
+
+
+def active(environ=None, platform: str | None = None) -> bool:
+    """Whether this core was started by Flow.app on a Mac."""
+    environ = os.environ if environ is None else environ
+    platform = sys.platform if platform is None else platform
+    return platform == "darwin" and environ.get(ENV) == "1"
+
+
+def hide_from_dock() -> bool:
+    """Take the core out of the Dock: Flow.app's menu-bar icon is the way back to the
+    pill (Show the pill), as the tray icon is on Windows, and a second "Python" tile
+    beside it named nothing anyone chose. `NSApplicationActivationPolicyAccessory`."""
+    from .ui import _objc_send
+    import ctypes
+
+    got = _objc_send(ctypes.c_void_p)
+    set_policy = _objc_send(ctypes.c_bool, ctypes.c_long)
+    if got is None or set_policy is None:
+        return False
+    send, cls, sel = got
+    try:
+        app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
+        return bool(app) and bool(set_policy[0](app, sel(b"setActivationPolicy:"), 1))
+    except (OSError, ValueError):
+        return False
+
+
+#: Said when Flow.app is opened while a Flow started from a terminal is still running.
+#: The terminal one keeps the lock, so Flow.app hands over to it and closes; without this
+#: it vanished with no word (2026-12-08, the first open of Flow.app).
+ALREADY_RUNNING = ("Flow is already running from a terminal, so that one is still in "
+                   "charge and Flow.app has closed. Quit it (right-click the pill, then "
+                   "Quit Flow), then open Flow again.")
+
+
+def say_already_running(run=None) -> bool:
+    """Tell the person, in a macOS alert, why Flow.app closed. `osascript display alert`
+    needs no permission. False when it could not be shown."""
+    import subprocess
+
+    run = subprocess.run if run is None else run
+    try:
+        run(["osascript", "-e", f'display alert "Flow" message "{ALREADY_RUNNING}"'],
+            capture_output=True, timeout=120)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def state_of(session) -> str:
+    """What the menu-bar icon shows. A reply playing wins over an open mic, because the
+    mic is deaf while Flow talks (`Session.hearing`). Only a real True counts."""
+    if getattr(session, "talking", False) is True:
+        return "speaking"
+    if getattr(session, "capturing", False) is True:
+        return "listening"
+    return "idle"
+
+
+def pinned_name(surface) -> str:
+    """What the menu says is pinned: the app's name, or "-" for nothing."""
+    if not getattr(surface, "pinned", 0):
+        return "-"
+    name = getattr(surface, "pinned_name", "")
+    return " ".join(name.split()) if isinstance(name, str) and name.strip() else "that window"
+
+
+def fn_talks(hotkeys) -> bool:
+    """Whether Fn is one of the talk keys, which only a profile that chose it makes it."""
+    for name in ("chord", "fn_chord"):
+        mods = getattr(getattr(hotkeys, name, None), "mods", None)
+        if isinstance(mods, (set, frozenset)) and mods == {"fn"}:
+            return True
+    return False
+
+
+class Link:
+    """The core's end of the pipe to Flow.app.
+
+    A thread reads stdin into a queue; the surface's own Tk loop drains it, because Tk
+    is not to be touched from another thread. `attach` is called again on a design
+    switch, and the old surface's loop stops by itself when it is no longer current.
+    """
+
+    def __init__(self, stdin=None, stdout=None) -> None:
+        self.stdin = sys.stdin if stdin is None else stdin
+        self.stdout = sys.__stdout__ if stdout is None else stdout
+        self.commands: queue.Queue[str] = queue.Queue()
+        self.surface = None
+        self._said: dict[str, str] = {}
+        self._reader: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._reader is None:
+            self._reader = threading.Thread(target=self._read, daemon=True,
+                                            name="flow-app")
+            self._reader.start()
+
+    def _read(self) -> None:
+        try:
+            for line in self.stdin:
+                line = line.strip()
+                if line:
+                    self.commands.put(line)
+        except (OSError, ValueError):
+            pass
+
+    def attach(self, surface) -> None:
+        self.surface = surface
+        self._said.clear()
+        # The menu-bar icon stands in for the pill (see the module's docstring). Set on
+        # every surface, a design switch included; the shipped design has no such flag.
+        if hasattr(surface, "menu_bar"):
+            surface.menu_bar = True
+        if not self._said_ready:
+            self.emit("ready")
+            self._said_ready = True
+        self._schedule(surface)
+
+    _said_ready = False
+
+    def _schedule(self, surface) -> None:
+        try:
+            surface.after(POLL_MS, lambda: self.poll(surface))
+        except Exception:  # noqa: BLE001 - a surface being torn down
+            pass
+
+    def poll(self, surface) -> None:
+        if surface is not self.surface:
+            return
+        while True:
+            try:
+                self.dispatch(self.commands.get_nowait())
+            except queue.Empty:
+                break
+        self.report()
+        self._schedule(surface)
+
+    def dispatch(self, line: str) -> bool:
+        """Do what one command asks, by the pill's own methods. False when unknown."""
+        s = self.surface
+        if s is None:
+            return False
+        word, _, arg = line.partition(" ")
+        try:
+            if word == "open-home":
+                s._open_home()
+            elif word == "paste-last":
+                s._paste_last()
+            elif word == "show-pill":
+                s._reopen()
+            elif word == "hide-pill" and callable(getattr(s, "hide_pill", None)):
+                s.hide_pill()
+            elif word == "pin" and callable(getattr(s, "_toggle_pin", None)):
+                s._toggle_pin()
+            elif word == "mode" and arg in MODES:
+                s._pick_mode(arg)
+            elif word == "quit":
+                s.quit_app()
+            else:
+                return False
+        except Exception:  # noqa: BLE001 - a menu click never takes the core down
+            return False
+        return True
+
+    def report(self) -> None:
+        """Tell Flow.app what its menu shows, when it changed."""
+        session = getattr(self.surface, "session", None)
+        if session is None:
+            return
+        mode = getattr(session, "mode", "")
+        last = getattr(session, "last_handed", "")
+        self._say("mode", mode if mode in MODES else "")
+        self._say("last", "1" if isinstance(last, str) and last else "0")
+        self._say("fn", "1" if fn_talks(getattr(self.surface, "hotkeys", None)) else "0")
+        self._say("state", state_of(session))
+        self._say("pill", "1" if getattr(self.surface, "pill_wanted", False) is True else "0")
+        self._say("pin", pinned_name(self.surface))
+
+    def _say(self, key: str, value: str) -> None:
+        if value and self._said.get(key) != value:
+            self._said[key] = value
+            self.emit(key, value)
+
+    def emit(self, *words: str) -> None:
+        try:
+            self.stdout.write(PREFIX + " ".join(words) + "\n")
+            self.stdout.flush()
+        except (OSError, ValueError, AttributeError):
+            pass

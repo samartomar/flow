@@ -1475,8 +1475,12 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
             p._populate_menu(m)
         self.assertEqual(m.order[-1], "Quit Flow")
         p.quit_app = mock.Mock()
+        p.after_idle = mock.Mock()
         m.commands["Quit Flow"]()
-        p.quit_app.assert_called_once_with()
+        # Once the menu's own loop has returned (2026-12-08: a quit from inside it
+        # raised a TclError on a Mac), and then it is the real quit.
+        p.quit_app.assert_not_called()
+        p.after_idle.assert_called_once_with(p.quit_app)
 
     def test_the_structure_in_order(self):
         _p, m = self.build()
@@ -1770,6 +1774,61 @@ class TestTheTrayStays(unittest.TestCase):
         p._tray.stop.assert_called_once_with()
         p.session.close.assert_called_once_with()
 
+
+
+class TestTheMenuBarStandsInForThePill(unittest.TestCase):
+    """Under Flow.app on a Mac (Samar, 2026-12-08): the menu-bar icon shows listening
+    and speaking, so the pill is off screen unless a panel needs it or it was asked for."""
+
+    def menu_pill(self):
+        p = TestTheTrayStays.tray_pill(None)
+        p.menu_bar = True
+        p._panel_open = False
+        return p
+
+    def test_off_screen_with_nothing_to_show(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p.withdraw.assert_called_once_with()
+        self.assertTrue(p._hidden)
+
+    def test_no_tray_is_needed_to_hide(self):
+        p = self.menu_pill()
+        with mock.patch.object(uc.tray, "available", return_value=False):
+            p._sync_menu_bar()
+        self.assertTrue(p._hidden)
+
+    def test_a_panel_brings_it_up_and_its_close_takes_it_away(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p._panel_open = True
+        p._sync_menu_bar()
+        p.deiconify.assert_called_once_with()
+        self.assertFalse(p._hidden)
+        p._panel_open = False
+        p._sync_menu_bar()
+        self.assertTrue(p._hidden)
+
+    def test_show_the_pill_keeps_it_until_hide(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p._reopen()
+        self.assertTrue(p.pill_wanted)
+        p._sync_menu_bar()
+        self.assertFalse(p._hidden)
+        p.hide_pill()
+        self.assertFalse(p.pill_wanted)
+        self.assertTrue(p._hidden)
+
+    def test_never_outside_flow_app(self):
+        p = TestTheTrayStays.tray_pill(None)
+        p._sync_menu_bar()
+        p.withdraw.assert_not_called()
+        self.assertFalse(p._hidden)
+
+    def test_the_frame_keeps_it_in_step(self):
+        import inspect
+        self.assertIn("self._sync_menu_bar()", inspect.getsource(uc.CompactPill._frame))
 
 class TestNoCliMeansTypeOnly(unittest.TestCase):
     """States.dc.html, first case: with no agent CLI on PATH, Refine and Ask
@@ -2686,11 +2745,11 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad", on_send=on_send)
         problem = p._hand("words", NOTEPAD)
         on_send.assert_not_called()
-        self.assertEqual(problem, "not pasted: Windows would not switch to Notepad"
+        self.assertEqual(problem, f"not pasted: {uc._OS} would not switch to Notepad"
                                   " - click it, then Paste last")
         self.assertEqual(
             p._hand("", NOTEPAD, remove="old"),
-            "not changed: Windows would not switch to Notepad")
+            f"not changed: {uc._OS} would not switch to Notepad")
 
     def test_already_in_the_pinned_window_it_is_an_ordinary_paste(self):
         desk = Desk(NOTEPAD)

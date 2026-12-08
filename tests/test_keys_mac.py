@@ -418,14 +418,14 @@ class TheStartup(unittest.TestCase):
         for line in said:
             line.encode("ascii")
 
-    def test_fn_talks_beside_the_chord_and_names_the_emoji_setting(self):
+    def test_fn_is_not_a_talk_key_unless_chosen(self):
+        # The Windows workflow, ctrl+cmd for ctrl+win, and nothing beside it
+        # (2026-12-08): Fn costs a keyboard setting, so it is a choice, not a default.
         hotkeys, _helper, _h, _f, said = self.run_start()
-        self.assertEqual(hotkeys.fn_chord.describe(), "fn")
-        self.assertEqual(hotkeys.fn_chord.gesture, "hold")
+        self.assertIsNone(hotkeys.fn_chord)
         hotkeys._on_key("d", "fn")
-        self.assertEqual(hotkeys.drain(), ["warm", "talk"])
-        line = next(line for line in said if line.startswith("chord   hold     fn"))
-        self.assertIn("Press fn key to: Do Nothing", line)
+        self.assertEqual(hotkeys.drain(), [])
+        self.assertFalse(any(" fn " in line for line in said))
 
     def test_a_profile_chord_of_fn_is_not_doubled(self):
         profile = self.Profile()

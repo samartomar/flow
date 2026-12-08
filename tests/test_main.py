@@ -192,8 +192,18 @@ class TestNonWindowsRunsLite(unittest.TestCase):
         self.assertIn("Flow on darwin", out)
         self.assertIn("Send pastes", out)
         self.assertNotIn("Windows-only", out)
-        self.assertTrue(pill.call_args.kwargs["lite"])
+        # The compact pill leaves Lite on a Mac that pastes (decisions.md 2026-12-09,
+        # "The Mac leaves Lite"): it has windows to tell apart. The session keeps it.
+        self.assertFalse(pill.call_args.kwargs["lite"])
         self.assertTrue(session.call_args.kwargs["lite"])
+
+    def test_lite_asked_for_on_a_mac_is_still_lite(self):
+        _code, _out, pill, _session = launch("darwin", ["--lite"])
+        self.assertTrue(pill.call_args.kwargs["lite"])
+
+    def test_a_mac_that_cannot_paste_keeps_lite(self):
+        _code, _out, pill, _session = launch("darwin", ["--no-paste"])
+        self.assertTrue(pill.call_args.kwargs["lite"])
 
     def test_it_names_whichever_platform_it_found(self):
         _code, out, _pill, _session = launch("linux")
@@ -928,8 +938,12 @@ class TestTheDesignSwitch(unittest.TestCase):
         first, second = pill.call_args, compact.call_args
         self.assertIs(first.args[0], second.args[0])
         self.assertIs(first.args[0], self.session.return_value)
-        for kw in ("on_send", "hotkeys", "settings_path", "lite"):
+        for kw in ("on_send", "hotkeys", "settings_path"):
             self.assertEqual(first.kwargs[kw], second.kwargs[kw], kw)
+        # `lite` may differ by design: on a Mac that pastes the compact pill leaves Lite
+        # and the shipped one keeps it (`surface_lite`). Elsewhere they agree.
+        if sys.platform != "darwin":
+            self.assertEqual(first.kwargs["lite"], second.kwargs["lite"])
         # Except the one that must not travel: the surface going away paused the
         # microphone, and the new one starts disarmed whatever the last launch asked
         # for. `--arm` is a launch flag, not a standing state.

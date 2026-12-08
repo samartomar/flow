@@ -6,6 +6,115 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-09 — The Mac leaves Lite
+
+**What.** On a Mac that pastes, the compact pill runs the full path (`surface_lite` in
+`flow/__main__.py`): the pin, the tap's per-app landing, the draft and live-voice menu
+rows, History's "went to", Refine's sense of the destination. `flow/windows_mac.py`
+answers what `inject.py` answers on Windows, with the window server's window numbers for
+HWNDs: the front window, whether one is alive, its owner, its title and bringing it
+forward (titles and raising through Accessibility, which Flow.app holds). A paste aimed
+at a window goes to that window's app (`inject_mac._aimed_at`), which a pin needs.
+Flow.app's menu gains Pin to <app you are in> / Unpin <app>, and the icon wears a pin
+while one holds and Flow is quiet.
+
+**Why.** Samar: "Mac lite mode was created earlier when we did not have Mac to test it".
+Lite meant "no paste, no windows"; a Mac has had both since `flow_keys` and Flow.app.
+
+**Kept Lite:** `--lite`, `--no-paste`, the shipped (non-compact) design on a Mac, the
+session's note, and Home's key rows. The Windows hotkey module is still Windows-only.
+
+**First real use (2026-12-09):** the pinned window came forward and nothing was pasted (`landed` `not_pasted`, `no_switch`). The wait for the switch asked `NSWorkspace`, whose answer only moves when Tk's run loop runs, and the wait was on that loop. `windows_mac._front_pid` now asks Accessibility's focused application, live.
+After the fix, a pinned dictation from another app logged `landed` `pasted`, 15 words, `pinned: true`, and Samar confirmed it pasted and went back.
+
+**Reopen if** the pin pastes into the wrong window of a pinned app (the AX frame match
+missed), or bring-forward is refused on a newer macOS.
+
+### 2026-12-08 — Flow.app keeps its permissions across a rebuild
+
+**What.** `scripts/build_mac_app.py` signs Flow.app with a certificate it makes once on
+this Mac (`~/.flow/signing/`, a keychain of its own, nothing added to the login keychain,
+no password prompt), not ad-hoc. And Flow.app, on a new build that lacks a permission,
+clears Flow's own entry for it with `tccutil reset` and runs its setup again.
+
+**Why.** Samar: "we are going down the path where a non tech person will not know". An
+ad-hoc signature is known to macOS by its code hash, so the rebuild for the menu-bar
+icon left the old Input Monitoring switch on, doing nothing, and the fix was removing
+Flow with − and adding it back with +. Measured the same day: `codesign` signs with an
+untrusted self-made certificate and its requirement is `certificate leaf = H"…"`, the
+same for every build; `tccutil reset <service> dev.samartomar.flow` needs no password.
+
+**Still the person's:** switching Flow on for Input Monitoring and Accessibility, once,
+as for any Mac app. Shipping to other Macs wants an Apple Developer ID and notarisation
+for the same reason, and so Gatekeeper opens it without a warning.
+
+**Reopen if** a rebuild signed with Flow's certificate ever comes up without its grants.
+
+### 2026-12-08 — Under Flow.app the menu-bar icon is the pill
+
+**What.** Flow.app's menu-bar icon shows what the pill's colour says on Windows: a
+microphone while the mic is open (`Session.capturing`), a speaker while a reply plays
+(`Session.talking`, which wins), a waveform otherwise. The core reports it as
+`@flow-app state idle|listening|speaking`. The pill stays off screen under Flow.app
+(`CompactPill.menu_bar`) and comes up only while a panel is open (a Refine draft, an
+Ask answer, a held draft) or after the menu's Show the pill, which stays until Hide the
+pill (`@flow-app pill 0|1`, `hide-pill`). Opening Flow again opens Home, not the pill.
+
+**Why.** Samar, after seeing macOS's own microphone light in the menu bar: on a Mac
+the mic and the speaker belong in the menu bar, the Flow menu is already there, so the
+Mac does not need the pill on screen. Talking is the chord (Control+Command) or Fn.
+The pill's gestures are unchanged and one click away (Show the pill); a terminal
+`uv run flow` and Windows are untouched.
+
+**Reopen if** a panel opening from the hidden pill takes the front from the app the
+words were for, or someone misses the pill's hold-to-talk often enough to want it shown
+by default.
+
+### 2026-12-08 — Fn is not a talk key by default after all
+
+**What.** Fn no longer talks beside Control+Command. It is still a talk key for a profile
+that chooses it (`chord: fn`), and Flow.app's menu offers the "Press fn key to: Do
+Nothing" tip only then.
+
+**Why.** Samar, once Flow.app worked: "why do we need the function key here?" The Mac
+keeps the Windows workflow, and Control+Command is Control+Win; that is what the first
+real hands-free dictations through Flow.app used (18:47, pasted 20 and 43 words). A
+default Fn costs a macOS keyboard setting to keep the emoji picker away. This reverses
+the same day's "Fn talks on a Mac" entry below in its default, not its code.
+
+### 2026-12-08 — Cutting the Mac pill to shape is what stopped a held pill
+
+**What.** Phase 0 of `docs/mac-app-plan.md`. `FLOW_MAC_NO_SHAPE=1` (read only on darwin)
+skips `ui.mac_shape`, and every left press and release on the Mac pill now writes a
+`pill` row to `~/.flow/diag.jsonl` (`effect`, `shaped`, and `ms`/`talking` on release).
+
+**Measured** on the M5 Pro, macOS 27.2.1, Tk 9.0.4, with a trackpad click (tap to click
+off), both runs from Terminal:
+
+| Run | Started | `pill` rows | `listening` rows |
+|---|---|---|---|
+| Shaping off | 15:23:54 | press 15:24:01.66, release after 6,726 ms, `talking: true` | 3 |
+| Shaping on (today's pill) | 15:24:41 | none | none |
+
+The right-click menu opened in both runs. So the cut window (non-opaque, clear
+background, `CALayer` mask) is what keeps a left press from Tk, and the press itself and
+the code under it are sound. Why AppKit routes a right press and not a left one to the
+cut window is still unexplained.
+
+**Also seen, not yet looked into:** listening began 1.24 s after the press, where
+`PILL_HOLD_SEC` is 0.30 s; the hold split into three listening stretches; and its `hold`
+row says `silence` (peak −46.8 dB against a −53.9 dB gate) although three finals were
+decoded. Quitting from the right-click menu prints a `TclError` traceback from `_on_menu`.
+
+**Fixed the same day** by telling the cut window outright that it takes mouse events
+(`setIgnoresMouseEvents:NO` in `ui.mac_shape`). Two real holds on the shaped pill at
+16:49 logged a `pill` press each, went to `listening` 0.79 s and 0.36 s after the press,
+and heard 4 and 16 words (`hold` `ok: true`, `reason: words`). Both then logged
+`landed` `not_pasted` / `clipboard`: the paste needs Accessibility, which is Flow.app's
+job (Phase 1 and 2).
+
+**Reopen if** a pill cut to shape stops logging `pill` presses on a Mac.
+
 ### 2026-12-08 — Fn talks on a Mac, beside Control+Command
 
 **What.** On a Mac, holding Fn (Globe) on its own talks and a tap starts hands-free, the
