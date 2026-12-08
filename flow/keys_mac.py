@@ -194,8 +194,11 @@ def check(binary: Path = BINARY) -> tuple[bool | None, bool | None]:
 #: treats as "the OS meant something else" — the same reason ctrl+win+d is safe on
 #: Windows. Control+Option was the alternative and is VoiceOver's modifier.
 #:
-#: Fn/Globe is refused by name. It is macOS's own dictation key (press it twice), and
-#: docs/mac-plan.md asks for that conflict to be avoided rather than raced.
+#: Fn/Globe is a key of its own, never part of a chord. It is the talk key a Mac
+#: dictation app reaches for (FreeFlow ships "hold Fn to talk"), and it needs no click:
+#: a trackpad with tap-to-click cannot hold the pill down (traced 2026-12-08). It is
+#: also macOS's own key (emoji picker, or dictation on a double press), which is why the
+#: startup line names the setting that quiets it rather than Flow racing the system.
 ALIASES = {
     "ctrl": "ctrl", "control": "ctrl", "ctl": "ctrl",
     "alt": "alt", "opt": "alt", "option": "alt",
@@ -205,7 +208,10 @@ ALIASES = {
 
 #: How each name is said on a Mac, in Apple's modifier order (Control, Option, Shift,
 #: Command). ASCII for the reason `__main__.say` gives: a legacy console cannot draw ⌃⌘.
-MAC_NAMES = {"ctrl": "ctrl", "alt": "opt", "shift": "shift", "win": "cmd"}
+MAC_NAMES = {"ctrl": "ctrl", "alt": "opt", "shift": "shift", "win": "cmd", "fn": "fn"}
+
+#: Every key the helper reports by name: the four modifiers, then Fn.
+KEY_NAMES = MOD_NAMES + ("fn",)
 
 
 def parse_chord(text) -> tuple[frozenset | None, str]:
@@ -220,10 +226,12 @@ def parse_chord(text) -> tuple[frozenset | None, str]:
     parts = [p.strip().lower() for p in text.split("+") if p.strip()]
     if not parts:
         return None, "empty"
+    if [p for p in parts if p in ("fn", "globe")]:
+        if len(parts) == 1:
+            return frozenset({"fn"}), ""
+        return None, "fn is a key on its own - it does not join a chord"
     seen = set()
     for part in parts:
-        if part in ("fn", "globe"):
-            return None, f"{part} is macOS's dictation key - Flow leaves it alone"
         name = ALIASES.get(part)
         if name is None:
             return None, f"'{part[:32]}' is not a modifier"
@@ -236,7 +244,7 @@ def parse_chord(text) -> tuple[frozenset | None, str]:
 
 
 def describe_chord(mods) -> str:
-    return "+".join(MAC_NAMES[name] for name in MOD_NAMES if name in mods)
+    return "+".join(MAC_NAMES[name] for name in KEY_NAMES if name in mods)
 
 
 # -- the chord ------------------------------------------------------------------------
@@ -465,7 +473,7 @@ class Helper:
         line = line.rstrip("\n")
         head, _, rest = line.partition(" ")
         if head in ("d", "u"):
-            if rest not in MOD_NAMES:
+            if rest not in KEY_NAMES:
                 return
             if head == "d":
                 self.held.add(rest)
@@ -562,6 +570,8 @@ class MacHotkeys:
         self.helper = helper
         self.presses: queue.Queue[str] = queue.Queue()
         self.chord: MacChord | None = None
+        #: Fn held alone: a second way to talk, beside `chord` (decisions.md 2026-12-08).
+        self.fn_chord: MacChord | None = None
         self.ask_chord: MacChord | None = None
         self.chosen: dict[str, str] = {}
         self.failed: list[str] = []
@@ -570,7 +580,7 @@ class MacHotkeys:
         helper.listeners.append(self._on_key)
 
     def _on_key(self, kind: str, name: str | None) -> None:
-        for chord in (self.chord, self.ask_chord):
+        for chord in (self.chord, self.fn_chord, self.ask_chord):
             if chord is not None:
                 chord.feed(kind, name)
 
@@ -594,6 +604,10 @@ HOLD_LINE = ("chord   {gesture:8s} {keys}  (hold to talk, release to send; "
              "tap for hands-free)")
 TOGGLE_LINE = "chord   {gesture:8s} {keys}  (press to start, again to stop)"
 ASK_LINE = "chord   ask      {keys}  (hold to ask, release to send the question)"
+#: Fn, with the one setting that decides whether it is Flow's alone: macOS gives the key
+#: a job of its own (the emoji picker, or dictation), and only the person can turn it off.
+FN_LINE = ("chord   {gesture:8s} fn  (hold to talk, tap for hands-free) - if fn opens the "
+           "emoji picker, set System Settings > Keyboard > Press fn key to: Do Nothing")
 IGNORED_LINE = "chord   in profile.json ignored: {combo} - {reason}"
 ASK_IGNORED_LINE = "chord   ask_chord in profile.json ignored: {combo} - {reason}"
 
@@ -685,8 +699,16 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
             talk = MacChord(hotkeys.presses, mods, gesture=gesture)
             talk.installed = True
             hotkeys.chord = talk
-            line = HOLD_LINE if talk.gesture == "hold" else TOGGLE_LINE
-            say(line.format(gesture=talk.gesture, keys=talk.describe()))
+            if talk.mods == {"fn"}:
+                say(FN_LINE.format(gesture=talk.gesture))
+            else:
+                line = HOLD_LINE if talk.gesture == "hold" else TOGGLE_LINE
+                say(line.format(gesture=talk.gesture, keys=talk.describe()))
+                # Fn beside the chord, so a Mac has a talk key that is one key down.
+                fn = MacChord(hotkeys.presses, frozenset({"fn"}), gesture=gesture)
+                fn.installed = True
+                hotkeys.fn_chord = fn
+                say(FN_LINE.format(gesture=fn.gesture))
     if isinstance(ask_text, str) and ask_text.strip():
         mods, reason = parse_chord(ask_text)
         if mods is None:
@@ -706,7 +728,7 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
     if hotkeys.chord is None and hotkeys.ask_chord is None:
         return None, helper
     if trace is not None:
-        for chord in (hotkeys.chord, hotkeys.ask_chord):
+        for chord in (hotkeys.chord, hotkeys.fn_chord, hotkeys.ask_chord):
             if chord is not None:
                 chord.trace = trace
     return hotkeys, helper

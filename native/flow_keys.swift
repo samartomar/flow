@@ -92,9 +92,10 @@ let MODS: [(name: String, sided: UInt64, generic: CGEventFlags)] = [
     ("win", DEV_LCMD | DEV_RCMD, .maskCommand),
 ]
 
-/// Fn/Globe and Caps Lock arrive as `flagsChanged` too, and neither is a chord key:
-/// Globe is macOS's own dictation key (docs/mac-plan.md asks for that conflict to be
-/// avoided, so Flow never binds it) and Caps Lock toggles. Both are "something else".
+/// Fn/Globe and Caps Lock arrive as `flagsChanged` too. Fn is reported by name, `d fn` /
+/// `u fn`, because it is Flow's Mac talk key (decisions.md 2026-12-08: FreeFlow's "hold
+/// Fn to talk", and a key needs no click to hold). Caps Lock toggles, so it stays
+/// "something else".
 let KEY_FN: Int64 = 0x3F
 let KEY_GLOBE: Int64 = 0xB3
 let KEY_CAPS: Int64 = 0x39
@@ -162,7 +163,7 @@ final class Keys {
             let code = event.getIntegerValueField(.keyboardEventKeycode)
             if code == KEY_FN || code == KEY_GLOBE {
                 let down = event.flags.contains(.maskSecondaryFn)
-                if down != fnDown { fnDown = down; emit(down ? "k" : "K") }
+                if down != fnDown { fnDown = down; emit(down ? "d fn" : "u fn") }
                 return
             }
             if code == KEY_CAPS { emit("k"); emit("K"); return }

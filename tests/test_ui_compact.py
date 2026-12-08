@@ -3740,6 +3740,14 @@ class TestATapDoesNotChangeTheMode(unittest.TestCase):
             p._keys_line(),
             "hold ctrl+win to talk - ctrl+alt+win to ask - right-click for more")
 
+    def test_a_macs_fn_is_named_first(self):
+        # Fn held alone, beside the chord (decisions.md 2026-12-08).
+        p = self.keyed()
+        p.session.provider = ""
+        p.hotkeys.fn_chord.describe.return_value = "fn"
+        self.assertEqual(p._keys_line(),
+                         "hold fn or ctrl+win to talk - right-click for more")
+
     def test_ask_is_not_offered_when_nothing_can_answer(self):
         p = self.keyed()
         p.session.provider = ""

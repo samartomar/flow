@@ -3340,6 +3340,9 @@ class CompactPill(tk.Tk):
             return said if isinstance(said, str) else ""
 
         talk, ask = keys("chord"), keys("ask_chord")
+        fn = keys("fn_chord")  # a Mac's Fn, held alone beside the chord
+        if fn:
+            talk = f"{fn} or {talk}" if talk else fn
         if not talk:
             return ""
         line = f"hold {talk} to talk"

@@ -28,6 +28,9 @@ While Flow runs from a terminal, each dialog names the terminal: grant it there.
   "chord hold ctrl+cmd". Hold Control+Command, speak, let go: text lands. Tap it:
   hands-free. Ctrl+Cmd+F: full screen, no dictation. Control+Option+Command: Ask.
   Right-hand keys, and a PC keyboard's Win key, too.
+- [ ] **Fn.** Expect a second line, "chord hold fn". Set Keyboard > "Press fn key to" >
+  Do Nothing, then hold Fn, speak, let go: text lands. Tap Fn: hands-free. Fn+an arrow:
+  no dictation.
 - [ ] **Paste.** Grant Terminal Accessibility. Dictate into TextEdit, Safari, Terminal
   and VS Code — by chord, and again after clicking the pill (focus should go back to
   the app you were in; the open question is whether macOS 27 lets a background helper

@@ -6,6 +6,30 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-08 — Fn talks on a Mac, beside Control+Command
+
+**What.** On a Mac, holding Fn (Globe) on its own talks and a tap starts hands-free, the
+same gestures as the chord, which stays. The key helper reports Fn by name (`d fn` /
+`u fn`) instead of as an anonymous key; `fn` is a chord of one in profile.json and never
+joins a chord. The startup line names the one setting that keeps the key Flow's alone:
+Keyboard > "Press fn key to" > Do Nothing.
+
+**Why.** Holding the pill could not start a recording on the first Mac it met: with
+tap-to-click, a finger resting on the trackpad holds no button, and a trace of a real
+session (2026-12-08) logged every short tap elsewhere and not one press on the pill. The
+Mac dictation apps read for this do not ask for an on-screen hold at all: FreeFlow ships
+"hold Fn to talk, Command-Fn to toggle" and tells people to set Fn to Do Nothing rather
+than fighting the emoji picker in code; FluidVoice starts from a key (Right Option) and
+its overlay never starts a recording. Fn is one key, so it is the easiest hold on a
+laptop, and it needs only Input Monitoring because Flow's tap is listen-only.
+
+**What it reverses.** The 2026-12-06 entry refused Fn as "macOS's own dictation key".
+That conflict is real and is now handed to the person, as FreeFlow does, instead of
+avoided by leaving the easiest key unused.
+
+**Reopen if** a Mac with "Press fn key to" left on its default shows the emoji picker or
+starts Apple dictation on a Flow hold often enough that people stop using it.
+
 ### 2026-12-06 — The Mac gets the full set: Parakeet on Metal, a Control+Command chord, `say`
 
 The first day on a real Mac (Apple M5 Pro, 20-core GPU, 48 GB, macOS 27.2.1), and the

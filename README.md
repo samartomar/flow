@@ -98,14 +98,17 @@ you the progress.
 
 Install it with uv, as above. On Apple silicon, Flow runs Parakeet on the GPU through
 Metal (the first run downloads it in the background and uses Whisper until it lands).
-Hold **Control+Command** to talk, tap it for hands-free, and add **Option** for Ask; the
+Hold **Fn** (Globe) or **Control+Command** to talk, tap either for hands-free, and add
+**Option** to Control+Command for Ask; the
 words are pasted into the app you were in, and replies are spoken with the Mac's own
 voices. Building the key helper needs the Xcode Command Line Tools
 (`xcode-select --install`). macOS asks for permissions the first time, and while Flow runs
 from a terminal it names the terminal, not Flow:
 
 - **Microphone**, to hear you.
-- **Input Monitoring**, for the Control+Command hold. Without it, click the pill to talk.
+- **Input Monitoring**, for the Fn and Control+Command holds. Without it, hold the pill
+  down to talk. If Fn opens the emoji picker, set System Settings > Keyboard >
+  "Press fn key to" to **Do Nothing**.
 - **Accessibility**, to paste. Without it, Send copies the text and you press ⌘V.
 
 There's no Mac download yet, so there's no Flow menu-bar icon: right-click the pill for

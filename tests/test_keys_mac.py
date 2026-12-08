@@ -65,11 +65,17 @@ class TheNames(unittest.TestCase):
         self.assertEqual(keys_mac.parse_chord("opt+shift")[0],
                          frozenset({"alt", "shift"}))
 
-    def test_fn_is_refused_by_name_because_it_is_macos_dictation(self):
+    def test_fn_is_a_key_on_its_own(self):
+        # Hold Fn to talk (decisions.md 2026-12-08). Alone it is a chord of one; it
+        # never joins one, because Fn+key is macOS's own (Fn+arrows, Globe+E).
+        for text in ("fn", "Globe", " FN "):
+            with self.subTest(text=text):
+                self.assertEqual(keys_mac.parse_chord(text), (frozenset({"fn"}), ""))
+        self.assertEqual(keys_mac.describe_chord(frozenset({"fn"})), "fn")
         for text in ("fn+ctrl", "globe+cmd"):
             mods, why = keys_mac.parse_chord(text)
             self.assertIsNone(mods)
-            self.assertIn("dictation", why)
+            self.assertIn("on its own", why)
 
     def test_the_counting_rules_are_windows_rules(self):
         self.assertIn("two modifiers", keys_mac.parse_chord("cmd")[1])
@@ -102,6 +108,30 @@ class TheChord(unittest.TestCase):
         c.feed("u", "win")
         self.assertEqual(words(presses), ["talk-end"])
         c.feed("u", "ctrl")
+        self.assertEqual(words(presses), [])
+
+    def test_fn_held_alone_warms_talks_and_sends(self):
+        c, presses = chord(frozenset({"fn"}))
+        c.feed("d", "fn")
+        self.assertEqual(words(presses), ["warm", "talk"])
+        c.clock.now += 1.0
+        c.feed("u", "fn")
+        self.assertEqual(words(presses), ["talk-end"])
+
+    def test_fn_with_another_key_is_macos_meaning_something_else(self):
+        c, presses = chord(frozenset({"fn"}))
+        c.feed("d", "fn")
+        words(presses)
+        c.feed("k")  # Fn+Delete, Fn+an arrow
+        self.assertEqual(words(presses), ["talk-break"])
+
+    def test_fn_does_not_disturb_a_control_command_hold(self):
+        c, presses = chord()
+        c.feed("d", "ctrl")
+        c.feed("d", "win")
+        words(presses)
+        c.feed("d", "fn")
+        c.feed("u", "fn")
         self.assertEqual(words(presses), [])
 
     def test_a_third_key_is_the_os_meaning_something_else(self):
@@ -200,6 +230,16 @@ class TheProtocol(unittest.TestCase):
         self.assertEqual(heard, [("d", "ctrl"), ("d", "win"), ("u", "ctrl"),
                                  ("k", None), ("K", None)])
         self.assertEqual(h.held, {"win"})
+
+    def test_fn_is_reported_by_name(self):
+        h = self.helper()
+        heard = []
+        h.listeners.append(lambda kind, name: heard.append((kind, name)))
+        h._line("d fn\n")
+        self.assertEqual(h.held, {"fn"})
+        h._line("u fn\n")
+        self.assertEqual(heard, [("d", "fn"), ("u", "fn")])
+        self.assertEqual(h.held, set())
 
     def test_a_modifier_flow_does_not_know_is_dropped(self):
         h = self.helper()
@@ -378,6 +418,23 @@ class TheStartup(unittest.TestCase):
         for line in said:
             line.encode("ascii")
 
+    def test_fn_talks_beside_the_chord_and_names_the_emoji_setting(self):
+        hotkeys, _helper, _h, _f, said = self.run_start()
+        self.assertEqual(hotkeys.fn_chord.describe(), "fn")
+        self.assertEqual(hotkeys.fn_chord.gesture, "hold")
+        hotkeys._on_key("d", "fn")
+        self.assertEqual(hotkeys.drain(), ["warm", "talk"])
+        line = next(line for line in said if line.startswith("chord   hold     fn"))
+        self.assertIn("Press fn key to: Do Nothing", line)
+
+    def test_a_profile_chord_of_fn_is_not_doubled(self):
+        profile = self.Profile()
+        profile.chord = "fn"
+        hotkeys, _helper, _h, _f, said = self.run_start(profile=profile)
+        self.assertEqual(hotkeys.chord.describe(), "fn")
+        self.assertIsNone(hotkeys.fn_chord)
+        self.assertEqual(sum(line.startswith("chord   hold     fn") for line in said), 1)
+
     @mock.patch("flow.audio.mac_host_app", return_value="")
     def test_denied_names_input_monitoring_and_keeps_the_helper_for_paste(self, _host):
         hotkeys, helper, _h, _f, said = self.run_start("denied")
@@ -426,7 +483,7 @@ class TheStartup(unittest.TestCase):
         hotkeys, _helper, _h, _f, said = self.run_start(profile=P())
         self.assertIsNone(hotkeys.chord)
         self.assertIsNotNone(hotkeys.ask_chord)
-        self.assertIn("dictation", said[0])
+        self.assertIn("on its own", said[0])
 
     def test_ask_on_the_talk_keys_is_refused(self):
         class P(self.Profile):

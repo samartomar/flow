@@ -49,7 +49,7 @@ timing behaviour around them was measured on Windows, so a native macOS *body* m
 re-taking those measurements rather than swapping a few calls — it waits for Mac users
 asking and Mac hardware to measure on.
 
-**On a Mac, Flow has hands**: a Control+Command chord through a listen-only event tap
+**On a Mac, Flow has hands**: Fn held alone, and a Control+Command chord, through a listen-only event tap
 (Input Monitoring) and a paste into the app you were in (Accessibility). Without either
 grant it falls back to the pill and the clipboard and says which grant is missing.
 **On Linux, Flow starts in Lite** rather than refusing. Everything that does not need
