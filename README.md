@@ -98,21 +98,26 @@ you the progress.
 
 Install it with uv, as above. On Apple silicon, Flow runs Parakeet on the GPU through
 Metal (the first run downloads it in the background and uses Whisper until it lands).
-Hold **Fn** (Globe) or **Control+Command** to talk, tap either for hands-free, and add
-**Option** to Control+Command for Ask; the
+Hold **Control+Command** to talk, tap it for hands-free, and add **Option** for Ask; the
 words are pasted into the app you were in, and replies are spoken with the Mac's own
-voices. Building the key helper needs the Xcode Command Line Tools
-(`xcode-select --install`). macOS asks for permissions the first time, and while Flow runs
-from a terminal it names the terminal, not Flow:
+voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
+
+Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
+into `~/Applications`, and from then on you open Flow from Spotlight or Finder. Its
+menu-bar icon shows a microphone while Flow listens and a speaker while it talks, and
+holds Open Flow, Paste last, Show the pill, Pin to <app>, the mode and Quit. The first
+time, Flow asks for three permissions, each naming Flow:
 
 - **Microphone**, to hear you.
-- **Input Monitoring**, for the Fn and Control+Command holds. Without it, hold the pill
-  down to talk. If Fn opens the emoji picker, set System Settings > Keyboard >
-  "Press fn key to" to **Do Nothing**.
-- **Accessibility**, to paste. Without it, Send copies the text and you press ⌘V.
+- **Input Monitoring**, for the Control+Command holds.
+- **Accessibility**, to paste and to pin. Without it, Send copies the text and you press
+  ⌘V.
 
-There's no Mac download yet, so there's no Flow menu-bar icon: right-click the pill for
-Open Flow and Quit Flow, or click Flow in the Dock.
+Rebuilding Flow.app keeps them. Run from a terminal instead (`uv run flow`), macOS names
+the terminal rather than Flow.
+
+There's no Mac download yet: Flow.app is built on your Mac from this checkout. Run from
+a terminal, there is no menu-bar icon: right-click the pill for Open Flow and Quit Flow.
 
 ### Linux
 

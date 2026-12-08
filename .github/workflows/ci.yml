@@ -155,6 +155,12 @@ jobs:
       - name: compile the macOS keys helper
         run: xcrun swiftc -O -parse-as-library -warnings-as-errors -o /tmp/flow-keys native/flow_keys.swift
 
+      # Flow.app's launcher (`scripts/build_mac_app.py`). Top-level code, so no
+      # `-parse-as-library`; the build script's own flags otherwise. Compiled only: run, it
+      # would start asking for permissions.
+      - name: compile Flow.app's launcher
+        run: xcrun swiftc -O -swift-version 5 -warnings-as-errors -o /tmp/flow-app native/flow_app.swift
+
       # `--check` only *preflights* Input Monitoring and event posting, which never
       # prompts, so a headless runner answers `listen=0 post=0` and exits 0. A link
       # failure or a crash is anything else.

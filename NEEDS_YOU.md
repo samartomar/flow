@@ -28,7 +28,8 @@ While Flow runs from a terminal, each dialog names the terminal: grant it there.
   "chord hold ctrl+cmd". Hold Control+Command, speak, let go: text lands. Tap it:
   hands-free. Ctrl+Cmd+F: full screen, no dictation. Control+Option+Command: Ask.
   Right-hand keys, and a PC keyboard's Win key, too.
-- [ ] **Fn.** Expect a second line, "chord hold fn". Set Keyboard > "Press fn key to" >
+- [ ] **Fn (only if chosen).** Fn is not a talk key by default since 2026-12-08. With
+  `chord: fn` in the profile, expect "chord hold fn". Set Keyboard > "Press fn key to" >
   Do Nothing, then hold Fn, speak, let go: text lands. Tap Fn: hands-free. Fn+an arrow:
   no dictation.
 - [ ] **Paste.** Grant Terminal Accessibility. Dictate into TextEdit, Safari, Terminal

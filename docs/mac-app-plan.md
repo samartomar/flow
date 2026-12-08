@@ -8,66 +8,26 @@ files, and the Windows legs of CI stay green.
 **Everything Windows does, item by item, and which step closes each Mac gap:**
 [mac-parity.md](mac-parity.md). That list sets the order of the work.
 
-**Waiting for the next launcher rebuild** (each rebuild asks for the three permissions
-again, so changes to `native/flow_app.swift` are batched; Samar, 2026-12-08):
-- the menu's Fn tip shows only when Fn is a chosen talk key (in the source, not yet built)
+## Where it stands (2026-12-09)
 
-## Where it stands
+Phases 0, 1 and 2 are done and seen working on the M5 Pro, macOS 27.2.1:
 
-What works on the Mac, checked on the machine:
+- **Flow.app** (`native/flow_app.swift`, built by `scripts/build_mac_app.py`) is how Flow
+  runs on a Mac. It owns the menu-bar icon, asks for Microphone, Input Monitoring and
+  Accessibility once, naming Flow, and runs the Python core as its child.
+- **Talking:** Control+Command holds and taps dictate and paste into the app you were in.
+  Fn talks only for a profile that chooses it (`docs/decisions.md`, 2026-12-08).
+- **The menu bar is the pill.** The icon is a microphone while Flow listens, a speaker
+  while it talks, a pin while pinned and quiet. The pill stays off screen unless a panel
+  needs it or Show the pill is picked.
+- **Permissions survive a rebuild.** Flow.app is signed with a certificate made on this
+  Mac, not ad-hoc. A build that lost a permission the last one had clears Flow's own
+  stale entry and asks again; one the person switched off stays off.
+- **The Mac left Lite** for the compact pill: the pin works (from the menu bar too), and
+  the tap toggle, per-app landing and the draft and live-voice rows are on, unchecked.
 
-- Speech to text on the GPU (Parakeet through Metal). A self-drive run with `say` audio
-  passed dictation, corrections, undo, send, calibrate and learning.
-- The microphone, once macOS allows it. Flow Home > Settings > Check microphone says
-  "Audio detected".
-- The pill draws in the right place without the dark square, and the right-click menu
-  opens above it.
-- The key helper (`native/flow_keys.swift`) builds. On the `mac/parity` branch (not yet
-  committed) Fn is a talk key: hold to talk, tap for hands-free, beside Control+Command.
+What is left is in [mac-parity.md](mac-parity.md), under "Next".
 
-What does not work, so nobody can dictate:
-
-1. **No way to start listening.**
-   - The keys (Fn, Control+Command) need Input Monitoring.
-   - A left press on the pill has not reached Flow since 2026-12-06, when the window was
-     cut to the pill's shape (`flow.ui.mac_shape`: non-opaque `NSWindow`, clear
-     background, `CALayer` mask). Before that change, holds were logged
-     (`~/.flow/diag.jsonl`, two `hold` rows on 2026-12-06).
-   - Since then, a live trace has never seen a left press at the pill's position, even
-     from a thread that reads `NSEvent.pressedMouseButtons`. A right-click on the pill
-     does arrive.
-   - Tap to click is off on that Mac, so tap-to-click is not the explanation. The cause
-     is still unknown. Making the window unmovable by AppKit (`setMovable:NO`) did not
-     help, and was reverted.
-2. **Permissions go to the wrong app, and nothing asks for them.**
-   - macOS charges every permission to the *responsible* app: Terminal, or, inside the
-     Claude desktop app, a hidden `claude` helper under
-     `~/Library/Application Support/Claude/claude-code/<version>/`, whose path changes
-     with every update.
-   - The key helper only preflights (`CGPreflightListenEventAccess`) and by design never
-     calls a request API. So Flow never appears in System Settings by itself, and the
-     person has to add the right app with "+" and restart it.
-   - Measured 2026-12-08: Microphone was on for Terminal and for `claude`; Input
-     Monitoring and Accessibility were off for both.
-3. **The Tk pill fights macOS.**
-   - Tk cannot draw a transparent pixel (hence the `CALayer` mask hack).
-   - Tk cannot make a non-activating panel (`-class nspanel` is ignored), so a click
-     brings Python to the front.
-   - Its click delivery is the open question in (1).
-
-How the Mac apps that work do it (read from their sources 2026-12-08):
-
-- **FreeFlow** (`zachlatta/freeflow`):
-  - A signed `.app`, with "hold Fn to talk, Command-Fn to toggle" read by a
-    `CGEventTap`.
-  - Setup tells people to set Keyboard > "Press fn key to" > Do Nothing.
-  - The overlay is an `NSPanel` (`.borderless, .nonactivatingPanel`, clear and
-    non-opaque, `.screenSaver` level, `.canJoinAllSpaces`) with
-    `ignoresMouseEvents = true` except while a single-click Stop button shows.
-  - Recording never starts from the overlay.
-- **FluidVoice** (`altic-dev/FluidVoice`):
-  - The same panel shape, and Right Option by default.
-  - Its overlay is visible only while recording.
 
 ## Two principles before any code
 
@@ -127,10 +87,10 @@ Either way, Phase 3 replaces this window.
   or `uv run`). A child of an app started by LaunchServices is attributed to that app,
   so every grant names **Flow**. Check that on the machine before building on it.
 - **Signing.**
-  - Ad-hoc signing (`codesign -s -`), built on the Mac itself: free, and enough for
-    Flow to work on that Mac.
-  - TCC ties a grant to the code signature, so rebuilding the launcher can drop the
-    grants. Keep the launcher small and rarely rebuilt, and say so when it happens.
+  - Built on the Mac itself and signed with a certificate made there once
+    (`~/.flow/signing`), free and with no account. It replaced ad-hoc signing on
+    2026-12-09: TCC knows an ad-hoc app by its code hash, so every rebuild dropped the
+    grants; it knows this one by its certificate, so a rebuild keeps them.
   - A Developer ID is only for handing Flow to other people. It is optional and later,
     and never needed here.
 - **Install.** One command copies `Flow.app` to `~/Applications` (or `/Applications`).

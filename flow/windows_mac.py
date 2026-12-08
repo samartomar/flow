@@ -79,6 +79,7 @@ def _load():
         (ax.AXIsProcessTrusted, c_bool, []),
         (ax.AXUIElementCreateSystemWide, c_void_p, []),
         (ax.AXUIElementGetPid, c_int, [c_void_p, POINTER(c_int)]),
+        (ax.AXUIElementSetMessagingTimeout, c_int, [c_void_p, ctypes.c_float]),
     ]
     for fn, res, args in sig:
         fn.restype, fn.argtypes = res, args
@@ -147,6 +148,12 @@ def _windows(option: int, relative: int = 0) -> list[dict]:
     return out
 
 
+def _ordinary(w: dict) -> bool:
+    """A window someone works in: layer 0 (not a menu, the Dock or a panel above
+    everything) and bigger than the 1-point slivers some apps keep on screen."""
+    return w["layer"] == 0 and w["frame"][2] > 1 and w["frame"][3] > 1
+
+
 def _info(wid) -> dict | None:
     """One window by number, on screen or not (minimised, another Space). None if gone."""
     if not wid:
@@ -176,6 +183,9 @@ def _front_pid() -> int:
         system = ax.AXUIElementCreateSystemWide()
         if system:
             try:
+                # This runs every frame. An app that has hung would otherwise hold the
+                # answer, and Tk's thread, for AX's default six seconds.
+                ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
                 app = _ax_copy(system, "AXFocusedApplication")
                 if app:
                     try:
@@ -187,7 +197,7 @@ def _front_pid() -> int:
             finally:
                 cf.CFRelease(system)
     for w in _windows(_ON_SCREEN | _NO_DESKTOP):
-        if w["layer"] == 0 and w["frame"][2] > 1 and w["frame"][3] > 1:
+        if _ordinary(w):
             return w["pid"]
     return 0
 
@@ -199,7 +209,7 @@ def front_window(windows=None, pid: int | None = None) -> int:
     if not pid:
         return 0
     for w in (_windows(_ON_SCREEN | _NO_DESKTOP) if windows is None else windows):
-        if w["pid"] == pid and w["layer"] == 0 and w["frame"][2] > 1 and w["frame"][3] > 1:
+        if w["pid"] == pid and _ordinary(w):
             return w["number"]
     return 0
 
@@ -241,6 +251,12 @@ def owned_by_flow(wid) -> bool:
 
 
 _APPS: dict[int, tuple[str, str, str]] = {}
+#: Apps remembered by pid; past this the memory starts again (invariant 7: everything is
+#: bounded). A pid macOS reuses for another app is rare, and costs one stale name until
+#: the next restart of the cache.
+_APPS_MAX = 64
+#: The longest an Accessibility question to another app may take.
+AX_TIMEOUT_SEC = 0.25
 
 
 def app_names(pid: int) -> tuple[str, str, str]:
@@ -272,9 +288,11 @@ def app_names(pid: int) -> tuple[str, str, str]:
                 exe = text(obj[0](url, sel(b"lastPathComponent")) if url else None)
                 names = (exe, text(obj[0](app, sel(b"bundleIdentifier"))),
                          text(obj[0](app, sel(b"localizedName"))))
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
     if names[0]:
+        if len(_APPS) >= _APPS_MAX:
+            _APPS.clear()
         _APPS[pid] = names
     return names
 
@@ -295,10 +313,13 @@ class Target:
 
 
 def classify(wid):
-    pid = window_pid(wid)
-    if not pid:
+    try:
+        pid = window_pid(wid)
+        if not pid:
+            return Target()
+        return Target(process=app_names(pid)[0], is_flow=pid in _flow_pids())
+    except Exception:  # noqa: BLE001 - runs in the frame loop, where a raise kills the pill
         return Target()
-    return Target(process=app_names(pid)[0], is_flow=pid in _flow_pids())
 
 
 # -- Accessibility: titles and bringing one window forward ------------------------------
@@ -337,20 +358,24 @@ def _ax_window(wid):
     app = ax.AXUIElementCreateApplication(w["pid"])
     if not app:
         return None
-    windows = _ax_copy(app, "AXWindows")
     found = None
-    if windows:
-        try:
-            for i in range(cf.CFArrayGetCount(windows)):
-                win = cf.CFArrayGetValueAtIndex(windows, i)
-                f = _ax_frame(win)
-                if f and all(abs(a - b) <= _FRAME_SLACK for a, b in zip(f, w["frame"])):
-                    found = cf.CFRetain(win)
-                    break
-        finally:
-            cf.CFRelease(windows)
+    try:
+        ax.AXUIElementSetMessagingTimeout(app, AX_TIMEOUT_SEC)
+        windows = _ax_copy(app, "AXWindows")
+        if windows:
+            try:
+                for i in range(cf.CFArrayGetCount(windows)):
+                    win = cf.CFArrayGetValueAtIndex(windows, i)
+                    f = _ax_frame(win)
+                    if f and all(abs(a - b) <= _FRAME_SLACK for a, b in zip(f, w["frame"])):
+                        found = cf.CFRetain(win)
+                        break
+            finally:
+                cf.CFRelease(windows)
+    finally:
+        if found is None:
+            cf.CFRelease(app)
     if found is None:
-        cf.CFRelease(app)
         return None
     return app, found
 
@@ -375,11 +400,12 @@ def window_title(wid) -> str:
         _lib()[0].CFRelease(app)
 
 
-#: How long bring-forward waits for the window server to show the switch by default.
-FORWARD_WAIT_SEC = 0.5
+#: How long bring-forward waits for the switch by default: `inject.FORWARD_WAIT_SEC`'s
+#: value, so both platforms give up on a refused switch at the same moment.
+FORWARD_WAIT_SEC = 0.3
 
 
-def bring_forward(wid, wait: float = 0.0) -> bool:
+def bring_forward(wid, wait: float = FORWARD_WAIT_SEC) -> bool:
     """Bring window `wid` to the front: raise it within its app, then make the app
     frontmost. True once that app is in front.
 
@@ -417,7 +443,7 @@ def bring_forward(wid, wait: float = 0.0) -> bool:
             from .ui import mac_activate  # noqa: PLC0415
 
             mac_activate(pid)
-        deadline = time.monotonic() + max(wait, FORWARD_WAIT_SEC)
+        deadline = time.monotonic() + max(wait, 0.0)
         while _front_pid() != pid and time.monotonic() < deadline:
             time.sleep(0.02)
         return _front_pid() == pid

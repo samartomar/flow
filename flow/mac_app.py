@@ -12,7 +12,8 @@ pipes, the shape `keys_mac` already uses with `flow_keys`:
   `state idle|listening|speaking` (what the menu-bar icon shows: a microphone while the
   mic is open, a speaker while a reply plays) and `pill 0|1` (whether the pill was asked
   for, so the menu offers Show or Hide), `pin <app>` or `pin -` (what is pinned, so the
-  menu offers Unpin and the icon wears a pin). Everything else Flow prints goes to the app's
+  menu offers Unpin and the icon wears a pin), `target <app>` or `target -` (what a pin
+  would take, so the menu names it). Everything else Flow prints goes to the app's
   log, so these are told apart by prefix.
 
 Under Flow.app the pill is off screen unless a panel has something to show or the person
@@ -106,6 +107,20 @@ def pinned_name(surface) -> str:
     return " ".join(name.split()) if isinstance(name, str) and name.strip() else "that window"
 
 
+def target_name(surface) -> str:
+    """The app the pin would take, by the name a Mac shows: the owner of the pill's own
+    `paste_target`, so the menu's "Pin to <app>" names what `pin` pins. "-" for none."""
+    try:
+        from . import windows_mac  # noqa: PLC0415 - darwin only
+
+        pid = windows_mac.window_pid(getattr(surface, "paste_target", 0) or 0)
+        exe, _bundle, shown = windows_mac.app_names(pid)
+        name = " ".join((shown or exe).split())
+        return name or "-"
+    except Exception:  # noqa: BLE001
+        return "-"
+
+
 def fn_talks(hotkeys) -> bool:
     """Whether Fn is one of the talk keys, which only a profile that chose it makes it."""
     for name in ("chord", "fn_chord"):
@@ -167,15 +182,22 @@ class Link:
             pass
 
     def poll(self, surface) -> None:
+        """Drain and report, then come back: the re-schedule is in `finally`, as every
+        loop on Tk's thread keeps it (docs/architecture.md, threads), so one raise cannot
+        stop the menu bar from hearing the core for the rest of the run."""
         if surface is not self.surface:
             return
-        while True:
-            try:
-                self.dispatch(self.commands.get_nowait())
-            except queue.Empty:
-                break
-        self.report()
-        self._schedule(surface)
+        try:
+            while True:
+                try:
+                    self.dispatch(self.commands.get_nowait())
+                except queue.Empty:
+                    break
+            self.report()
+        except Exception:  # noqa: BLE001 - the menu is never worth the core
+            pass
+        finally:
+            self._schedule(surface)
 
     def dispatch(self, line: str) -> bool:
         """Do what one command asks, by the pill's own methods. False when unknown."""
@@ -217,6 +239,7 @@ class Link:
         self._say("state", state_of(session))
         self._say("pill", "1" if getattr(self.surface, "pill_wanted", False) is True else "0")
         self._say("pin", pinned_name(self.surface))
+        self._say("target", target_name(self.surface))
 
     def _say(self, key: str, value: str) -> None:
         if value and self._said.get(key) != value:

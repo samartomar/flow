@@ -173,6 +173,10 @@ which is 34% of the 30 ms the UI thread has to draw in.
 | `home/` | surface | Flow Home: the window for everything that is not talking — a page in an Edge app window, a stdlib server on 127.0.0.1, and an API that reaches the session only through `Session.post` |
 | `hotkey.py` | surface | `RegisterHotKey` on its own message-loop thread |
 | `inject.py` | surface | clipboard + `SendInput`, terminal-safe paste (P7) |
+| `keys_mac.py` | surface | macOS: starts `native/flow_keys.swift` (an event tap) for the chord and the Cmd-V paste, over its stdin/stdout |
+| `inject_mac.py` | surface | macOS: `inject.py`'s paste, through `flow_keys` or `osascript`; a window number aims it at that window's app |
+| `windows_mac.py` | surface | macOS: the window questions `inject.py` answers by HWND (front window, alive, owner, title, bring forward), by window-server number and Accessibility |
+| `mac_app.py` | surface | macOS: the core's end of Flow.app (`native/flow_app.swift`), which owns the menu-bar icon and the permissions: commands in on stdin, state out on stdout |
 | `session.py` | core | the state machine and the pump |
 | `edits.py` | core | routes an utterance, applies the local edits |
 | `phonetic.py` | core | vendored Double Metaphone, span search |
@@ -258,7 +262,7 @@ every literal correction away from it.
 
 ## 3. Threads
 
-Eleven things run concurrently. Getting this wrong is the main way to break the app, so it
+Eleven things run concurrently on Windows, and one more under Flow.app on a Mac. Getting this wrong is the main way to break the app, so it
 is written down.
 
 | Thread | Started by | Does | Rules |
@@ -275,6 +279,7 @@ is written down.
 | `diag` writer | `Diag(background=True)`, in `main()` | takes trace lines off a bounded queue and appends them | The trace is written from the UI thread for every partial, route and state change, and each write was a `stat`, an open and a close on the 30 ms frame — 0.4 ms on a quiet disk, tens under a virus scanner. Bounded at `QUEUE_MAX`; past it a record is counted in `dropped` rather than blocking the frame. `Session.close()` flushes it, bounded, before the process goes. The synchronous default is what the tests use, so a record is on disk when `write()` returns there |
 | `voices`, `startup-lines` | `main()`, after the pill is built | one-shot: list the voices and build the speaker; resolve the decode device and say the model lines | Both used to run *before* the window. Listing the Windows voices is a PowerShell start-up (439 ms), and resolving the device is ctranslate2's import plus the CUDA probe (310 ms). Neither has anything on screen waiting on it — a reply cannot be spoken before a question is asked, and the transcriber resolves the same device on its own — so they run beside the window and `session.speaker` goes from None to a speaker when it is ready. `identity` (the two `--version` process starts) waits ten seconds further, off the model load it used to contend with |
 | `speech` watcher | each `Speaker.say()` | polls the host until it reports `Ready`, then clears `speaking` | Best-effort only. The ceiling that actually bounds `speaking` is enforced by the reader, so a wedged host cannot leave Flow deaf |
+| `flow-app` reader | `mac_app.Link.start()`, only under Flow.app on a Mac | reads Flow.app's commands from stdin into a queue | Never touches Tk: `Link.poll` drains the queue on the UI thread every 100 ms, reports state back on stdout, and re-schedules itself in a `finally`. Ends with stdin, which is when Flow.app goes. On a Mac the foreground poll is `windows_mac`: an Accessibility question with a 0.25 s ceiling and a window-list copy, well under a millisecond each measured from a shell (2026-12-09); not yet timed inside Flow.app |
 | speech host | first spoken reply | a long-lived PowerShell `System.Speech` process | Not a thread but a subprocess, and deliberately long-lived: a subprocess already launched cannot be told to stop talking, and the state protocol needs it responsive. Long-lived until the quit — `Session.close()` calls `speak.close()`, which existed from the beginning with nothing in the app calling it |
 
 Locks: `WhisperTranscriber._lock` (model dict + drop log + confidence), one

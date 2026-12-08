@@ -24,17 +24,20 @@
 //  a line: `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin`,
 //  `mode <dictate|refine|converse>`, `quit`. It answers on stdout with lines that start
 //  `@flow-app ` (`mode <m>`, `last 0|1`, `fn 0|1`, `state idle|listening|speaking`,
-//  `pill 0|1`, `pin <app>|-`, `ready`); everything else goes to ~/.flow/flow-app.log.
+//  `pill 0|1`, `pin <app>|-`, `target <app>|-`, `ready`); everything else goes to
+//  ~/.flow/flow-app.log.
 //
 //  **A rebuild keeps the grants** when `scripts/build_mac_app.py` signs with Flow's own
 //  certificate, because macOS then knows Flow by that certificate and not by its code.
 //  When a build comes up without them anyway (an ad-hoc build, a new certificate), the
 //  old build's switches are still in System Settings, look on and do nothing. So a new
-//  build that lacks a permission clears Flow's own entry for it (`tccutil reset`, which
-//  needs no password and touches no other app) and runs the setup again: the person
-//  only switches Flow on, as for any Mac app (`clearStaleGrants`).
+//  build that lost a permission the last one had clears Flow's own entry for it
+//  (`tccutil reset`, which needs no password and touches no other app) and runs the
+//  setup again: the person only switches Flow on, as for any Mac app
+//  (`clearStaleGrants`). One the person switched off stays off.
 //
-//  Build: `uv run python scripts/build_mac_app.py` (swiftc, codesign -s -, no account).
+//  Build: `uv run python scripts/build_mac_app.py` (swiftc, Flow's own certificate, no
+//  account).
 
 import AVFoundation
 import AppKit
@@ -90,21 +93,36 @@ func buildID() -> String {
     return SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
 }
 
-/// A new build missing a permission: clear Flow's stale entries and ask again. The
-/// same build missing one is the person's own choice, and stays as it is.
+/// The permissions that are on now, by `tccutil`'s names.
+func grantedNow() -> [String] {
+    var on: [String] = []
+    if micAccess() == .on { on.append("Microphone") }
+    if listenAccess() == .on { on.append("ListenEvent") }
+    if axAccess() == .on { on.append("Accessibility") }
+    return on
+}
+
+/// Remember what is on, so a later build knows what it lost (`clearStaleGrants`).
+func noteGranted() { UserDefaults.standard.set(grantedNow(), forKey: "granted") }
+
+/// A new build that lost a permission the last one had: clear Flow's stale entry for it
+/// and ask again. Only what was on before and is off now: one the person switched off
+/// stays off, whatever the build (review, 2026-12-09). A launcher from before this record
+/// (setup ran, no build noted) takes every missing one, once.
 func clearStaleGrants() {
     let defaults = UserDefaults.standard
     let build = buildID()
     let known = defaults.string(forKey: "build")
     defaults.set(build, forKey: "build")
-    // No build recorded but setup has run: a launcher from before this check.
+    defer { noteGranted() }
     guard known != build, known != nil || defaults.bool(forKey: "asked") else { return }
-    var services: [String] = []
-    if micAccess() == .off { services.append("Microphone") }
-    if listenAccess() != .on { services.append("ListenEvent") }
-    if axAccess() != .on { services.append("Accessibility") }
-    guard !services.isEmpty else { return }
-    for service in services {
+    let now = grantedNow()
+    let before = defaults.stringArray(forKey: "granted")
+        ?? ["Microphone", "ListenEvent", "Accessibility"]
+    let lost = before.filter { !now.contains($0) }
+    guard !lost.isEmpty else { return }
+    // A microphone macOS has not asked about yet needs only the asking, not a reset.
+    for service in lost where !(service == "Microphone" && micAccess() == .notAsked) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
         p.arguments = ["reset", service, Bundle.main.bundleIdentifier ?? "dev.samartomar.flow"]
@@ -197,6 +215,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var fnTalks = false
     var pillShown = false
     var pinned = ""
+    var target = ""
     var state = "idle"
     var quitting = false
     var stopped: String?
@@ -251,6 +270,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let rest = String(line.dropFirst("pin".count)).trimmingCharacters(in: .whitespaces)
             pinned = rest == "-" ? "" : rest
             showState(state)
+        case "target":
+            let rest = String(line.dropFirst("target".count)).trimmingCharacters(in: .whitespaces)
+            target = rest == "-" ? "" : rest
         default: break
         }
     }
@@ -299,7 +321,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let start = alert("Set up Flow on this Mac",
                           "macOS will ask you about three things, each naming Flow:\n\n"
                           + "• Microphone, so Flow can hear you.\n"
-                          + "• Input Monitoring, so holding Fn or Control+Command talks.\n"
+                          + "• Input Monitoring, so holding Control+Command talks.\n"
                           + "• Accessibility, so your words are pasted where you were.",
                           ["Continue", "Later"])
         guard start == .alertFirstButtonReturn else { done(); return }
@@ -378,6 +400,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        noteGranted()
         if let stopped {
             add(menu, stopped, nil).isEnabled = false
             add(menu, "Start Flow", #selector(startAgain))
@@ -389,18 +412,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, "Paste last", #selector(pasteLast)).isEnabled = running && canPasteLast
         add(menu, pillShown ? "Hide the pill" : "Show the pill",
             #selector(togglePill)).isEnabled = running
-        // The pill's pin end, from the menu bar: opening this menu does not change the
-        // app in front, so the app named is the one the words are coming from.
+        // The pill's pin end, from the menu bar.
         if !pinned.isEmpty {
             let i = add(menu, "Unpin \(pinned)", #selector(togglePin))
             i.state = .on
             i.isEnabled = running
         } else {
-            let front = NSWorkspace.shared.frontmostApplication
-            let other = front.map { $0.processIdentifier != core.process?.processIdentifier
-                && $0.bundleIdentifier != Bundle.main.bundleIdentifier } ?? false
-            let name = other ? (front?.localizedName ?? "this window") : "this window"
-            add(menu, "Pin to \(name)", #selector(togglePin)).isEnabled = running && other
+            // Named by the core, from the window it would pin (`target`), so the row
+            // cannot name one app and pin another.
+            add(menu, "Pin to \(target.isEmpty ? "this window" : target)",
+                #selector(togglePin)).isEnabled = running && !target.isEmpty
         }
         menu.addItem(.separator())
         for (name, key) in [("Type", "dictate"), ("Refine", "refine"), ("Ask", "converse")] {

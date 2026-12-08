@@ -9,18 +9,18 @@ Status: **Works** means seen working on this Mac. **Unchecked** means the code e
 nobody has watched it run here. **Off** means it is switched off on a Mac. **Missing**
 means there is no Mac code. **Wrong** means it runs and does the wrong thing.
 
-## The root cause of most gaps
+## Why most gaps were there, and what closed them
 
-A Mac runs as **Lite** (`flow/__main__.py`: `lite = args.lite or sys.platform != "win32"`).
-Lite was built for a Flow that cannot paste. A Mac can paste now (`flow_keys`), but
-every `if self.lite` in `flow/ui_compact.py` still turns off what Lite never needed:
-the pin, the tap toggle, per-app tracking, the live-voice row and the Ask eye. On top of
-that, `flow/ui.py` makes `foreground_hwnd`, `window_alive`, `window_pid`,
-`window_title` and `classify` empty stubs off Windows.
+A Mac ran as **Lite**, which was built for a Flow that cannot paste and was a stand-in
+from before anyone could test on a Mac. Since 2026-12-09 the compact pill on a Mac that
+pastes runs the full path (`surface_lite` in `flow/__main__.py`), and
+`flow/windows_mac.py` answers the window questions (`foreground_hwnd`, `window_alive`,
+`window_pid`, `window_title`, `classify`, `bring_forward`) by window-server number and
+Accessibility. Still Lite on a Mac: `--lite`, `--no-paste`, the shipped (non-compact)
+design, and the Windows hotkey module.
 
-**The fix is one change of meaning.** "Lite" goes back to meaning "no paste". A Mac with
-the key helper gets the full path, with the window functions answered by the helper's
-front-app tracking (pid and app name, which need no permission).
+Under Flow.app the pill is off screen by default; its rows below apply once it is shown
+(menu bar > Show the pill).
 
 ## The pill
 
@@ -39,7 +39,7 @@ speaker while it talks. Everything below still applies once it is shown.
 | Menu: Quit Flow (Mac only; Windows quits from the tray) | — | **Fixed**: the traceback on quit is gone. Unchecked by hand | done |
 | Drag | Moves, across every monitor | Unchecked. Clamped to the main screen only | Native pill |
 | The pill never takes focus | `WS_EX_NOACTIVATE` | **Missing**: a click brings Python to the front | Native pill |
-| Strip while listening | "let go to paste", "each pause pastes" | **Wrong**: says "copy" while it pastes (`self.lite or …`) | Out of Lite |
+| Strip while listening | "let go to paste", "each pause pastes" | Says "paste" since the Mac left Lite (2026-12-09). Unchecked by hand | done |
 | Escape closes the card | Global ctrl+alt+Esc | Only while Flow is the front app | Keys |
 | Ask's eye (screen context) | Captures the window you were in | **Missing** (`screen.capture` is Windows-only) | Later, its own phase |
 | Workspace switcher | Type-ahead box | Unchecked. Shows as a dark rectangle (not cut to shape) | Native pill |
@@ -85,10 +85,11 @@ which Flow.app asks for.
 |---|---|---|---|
 | Install, then open from the Start menu | Setup + shortcut | `scripts/build_mac_app.py`, then open Flow from Spotlight or Finder | done |
 | Permissions | None needed | **Works**: Flow.app asks, and all three are Flow's | done |
+| Permissions survive an update | Nothing to survive | **Works**: two rebuilds kept them (Flow's own certificate). A build that lost one asks again by itself | done |
 | First run opens Home's five steps | Yes | Same five steps, **no permissions step** | Flow.app |
 | One Flow at a time; a second launch opens Home | Named mutex | Lock file. Unchecked | Flow.app |
 | Tray icon: Open Flow, Paste last, Show the pill, Quit | Notification area | Flow.app's menu-bar icon has them. Rows unchecked by hand | Flow.app |
-| Tray icon shows listening and speaking | The pill's colour | Flow.app's icon: microphone, speaker, waveform. Unchecked by hand | Flow.app |
+| Tray icon shows listening and speaking | The pill's colour | Flow.app's icon: microphone, speaker, waveform, pin. Microphone seen; speaker unchecked by hand | done |
 | Home in its own window | Edge `--app` window | Only with Chrome, Edge or Brave installed; with Safari alone, a new tab every time | Flow.app |
 | Microphone capture | Yes | **Works** (holds heard 4 and 16 words) | done |
 | Speech to text | CUDA/Vulkan Parakeet | **Works**: Parakeet on Metal, 14.5 errors per 100 words | done |
@@ -96,17 +97,26 @@ which Flow.app asks for.
 | Key helper build | — | Needs Xcode Command Line Tools on first launch | Flow.app ships it built |
 | Start at login | Not on Windows either | Not on the Mac either | later, both |
 
-## Order
+## Next
 
-1. **Flow.app** (docs/mac-app-plan.md Phases 1 and 2): Flow opens like an app, macOS asks
-   about Flow, Home gets the permissions step. Closes paste, the chord and Fn.
-2. **Out of Lite**: the Mac takes the full path, with the front app from the helper.
-   Closes the tap toggle, the pin, per-app landing and styles, the two hidden menu rows,
-   History's "went to" and the "copy" wording.
-3. **Keys and the paste run**: the helper takes the Windows combos and reports keystrokes
-   for the paste run. Closes the eight missing shortcuts, joined holds, corrections,
-   Refine pieces and the terminal and clipboard differences.
-4. **Native pill** (Phase 3): never takes focus, every display, workspace box.
-5. **Menu bar, Home window, Ask's eye**: each its own small phase.
+Done: Flow.app (Phases 1 and 2), the menu bar as the pill, permissions that survive a
+rebuild, and the Mac out of Lite with a working pin (2026-12-09). In order:
+
+1. **Check what leaving Lite switched on**, by hand on this Mac, each a real use in the
+   log: the tap's per-app landing (paste at once / wait as a draft), Hold a draft for
+   this app, Live voice in Ask, History's "went to", the "paste" wording, a speaker icon
+   during a spoken reply. Also time the Mac foreground poll inside Flow.app (it runs
+   every frame; measured only from a shell so far).
+2. **Keys and the paste run**: the helper takes the Windows combos (an active event
+   tap) and reports keystrokes for the paste run. Closes the eight missing shortcuts,
+   joined holds ("there.How"), spoken corrections and undo of a Type paste, Refine
+   pieces, and the terminal and clipboard differences.
+3. **First run**: Home's five steps gain a permissions step, and Home opens in its own
+   window with Safari alone.
+4. **Native pill** (Phase 3): for the panels mostly, since the pill itself is hidden
+   under Flow.app: never takes focus, every display, the workspace box.
+5. **Ask's eye** (a screenshot of the window you are in), its own phase.
+6. **Handing Flow to other people**: an Apple Developer ID and notarisation, so
+   permissions survive updates on their Macs and Gatekeeper opens Flow without a warning.
 
 Each step ends with a real use on this Mac in the log, and every existing test passing.

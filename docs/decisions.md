@@ -6,6 +6,28 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-09 — What the review of `mac/parity` changed before merging
+
+Both review axes (standards, spec) read the branch against `main`. Fixed:
+
+- **Pin to <app> names what it pins.** The menu named the front app as Flow.app saw it
+  and the core pinned its own `paste_target`; the core now reports `target <app>` and the
+  menu shows that.
+- **A rebuild never re-asks for a permission the person switched off.** Flow.app keeps
+  which were on (`granted`) and, on a new build, clears only those it lost.
+- **The menu-bar link cannot stop for good:** `Link.poll` re-schedules in a `finally`.
+- **`windows_mac`:** bring-forward gives up after 0.3 s as on Windows (it waited at least
+  0.5 s whatever was asked); `classify` cannot raise into the frame loop; Accessibility
+  questions have a 0.25 s ceiling, so a hung app cannot stall the frame for AX's six
+  seconds; the app-name cache is bounded; one leak on an error path is closed.
+- The setup no longer says Fn talks; CI compiles `native/flow_app.swift`; architecture,
+  development, the Mac plan, the parity list, README and the guide match the code.
+
+**Left as they are:** the signing keychain's password sits in `~/.flow/signing` (0600):
+it guards a local signing key that only this Mac uses, and a login-keychain item would
+prompt. Small types for window rows and app names, and the private `CompactPill` methods
+`mac_app.Link` calls, are judgement calls left for a later tidy.
+
 ### 2026-12-09 — The Mac leaves Lite
 
 **What.** On a Mac that pastes, the compact pill runs the full path (`surface_lite` in
@@ -62,9 +84,9 @@ pill (`@flow-app pill 0|1`, `hide-pill`). Opening Flow again opens Home, not the
 
 **Why.** Samar, after seeing macOS's own microphone light in the menu bar: on a Mac
 the mic and the speaker belong in the menu bar, the Flow menu is already there, so the
-Mac does not need the pill on screen. Talking is the chord (Control+Command) or Fn.
-The pill's gestures are unchanged and one click away (Show the pill); a terminal
-`uv run flow` and Windows are untouched.
+Mac does not need the pill on screen. Talking is the chord (Control+Command), or Fn
+for a profile that chooses it. The pill's gestures are unchanged and one click away
+(Show the pill); a terminal `uv run flow` and Windows are untouched.
 
 **Reopen if** a panel opening from the hidden pill takes the front from the app the
 words were for, or someone misses the pill's hold-to-talk often enough to want it shown

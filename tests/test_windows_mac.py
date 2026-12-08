@@ -75,6 +75,22 @@ class FlowsOwnWindows(unittest.TestCase):
             self.assertEqual(wm.classify(9).process, "")
 
 
+class ReviewFixes(unittest.TestCase):
+    """The 2026-12-09 review: bounded, never raising in the frame loop, and giving up on
+    a refused switch when Windows does."""
+
+    def test_classify_never_raises(self):
+        with mock.patch.object(wm, "window_pid", side_effect=RuntimeError("ax")):
+            self.assertEqual(wm.classify(9).process, "")
+
+    def test_bring_forward_waits_as_long_as_windows_does(self):
+        import inspect
+
+        self.assertEqual(wm.FORWARD_WAIT_SEC, 0.3)
+        self.assertEqual(inspect.signature(wm.bring_forward).parameters["wait"].default,
+                         wm.FORWARD_WAIT_SEC)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "the window server is a Mac's")
 class OnThisMac(unittest.TestCase):
 

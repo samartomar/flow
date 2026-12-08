@@ -149,7 +149,7 @@ class WhatTheMenuShows(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines(),
                          ["@flow-app ready", "@flow-app mode dictate", "@flow-app last 0",
                           "@flow-app fn 0", "@flow-app state idle", "@flow-app pill 0",
-                          "@flow-app pin -"])
+                          "@flow-app pin -", "@flow-app target -"])
         s.session.mode = "converse"
         s.session.last_handed = "hello"
         lk.report()
@@ -186,9 +186,29 @@ class WhatTheMenuShows(unittest.TestCase):
 
     def test_the_launcher_offers_pin_and_unpin(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
-        for bit in ('"Unpin \\(pinned)"', '"Pin to \\(name)"', 'core.send("pin")',
-                    '"pin.fill"', 'case "pin":'):
+        for bit in ('"Unpin \\(pinned)"', '"Pin to \\(target.isEmpty', 'core.send("pin")',
+                    '"pin.fill"', 'case "pin":', 'case "target":'):
             self.assertIn(bit, swift)
+
+    def test_the_target_is_named_as_a_mac_shows_it(self):
+        wm = mock.Mock()
+        wm.window_pid.return_value = 42
+        wm.app_names.return_value = ("Code", "com.microsoft.VSCode", "Visual Studio Code")
+        import flow
+        with mock.patch.object(flow, "windows_mac", wm, create=True):
+            self.assertEqual(mac_app.target_name(mock.Mock(paste_target=7)),
+                             "Visual Studio Code")
+            wm.app_names.return_value = ("", "", "")
+            self.assertEqual(mac_app.target_name(mock.Mock(paste_target=7)), "-")
+
+    def test_a_raise_while_reporting_never_stops_the_link(self):
+        lk, _out = link()
+        s = FakeSurface()
+        lk.attach(s)
+        before = len(s.scheduled)
+        with mock.patch.object(lk, "report", side_effect=RuntimeError("boom")):
+            lk.poll(s)
+        self.assertEqual(len(s.scheduled), before + 1)
 
     def test_only_a_real_true_lights_the_icon(self):
         self.assertEqual(mac_app.state_of(mock.Mock()), "idle")
@@ -286,9 +306,20 @@ class TheGrantsSurviveARebuild(unittest.TestCase):
         self.assertIn('["reset", service, Bundle.main.bundleIdentifier', body)
         self.assertIn("guard known != build", body)
         self.assertIn('defaults.set(false, forKey: "asked")', body)
-        # Only what is missing: a permission that works is never cleared.
-        for check in ("micAccess() == .off", "listenAccess() != .on", "axAccess() != .on"):
-            self.assertIn(check, body)
+        # Only what the last build had and this one lost: a permission the person
+        # switched off stays off (review, 2026-12-09).
+        self.assertIn('let lost = before.filter { !now.contains($0) }', body)
+        self.assertIn('defaults.stringArray(forKey: "granted")', body)
+
+    def test_what_is_on_is_noted_at_launch_and_at_each_menu_open(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("defer { noteGranted() }", swift)
+        self.assertIn("menu.removeAllItems()\n        noteGranted()", swift)
+
+    def test_the_setup_no_longer_names_fn(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("so holding Control+Command talks", swift)
+        self.assertNotIn("holding Fn or", swift)
 
     def test_it_runs_before_deciding_whether_to_ask(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
