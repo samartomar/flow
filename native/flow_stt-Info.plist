@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Embedded into flow-stt at link time (see flow_stt.swift's header). The usage string is
+     what macOS shows in the Speech Recognition dialog, and without one the Speech framework
+     aborts the process instead of asking. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.samartomar.flow.stt</string>
+	<key>CFBundleName</key>
+	<string>Flow speech helper</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Flow turns what you dictate into text on this Mac, with Apple's on-device recogniser. Audio is not sent anywhere.</string>
+</dict>
+</plist>

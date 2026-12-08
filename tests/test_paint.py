@@ -176,7 +176,10 @@ class TestTheBundledFacesReachGdiPlus(unittest.TestCase):
         for patch in (mock.patch.object(paint, "_gdiplus", self.gdiplus),
                       mock.patch.object(paint, "_start", return_value=1),
                       mock.patch.object(paint, "_collection", None),
-                      mock.patch.object(paint, "_font_files", set())):
+                      mock.patch.object(paint, "_font_files", set()),
+                      # The GDI+ path, on whichever machine runs the suite: a Mac
+                      # registers through CoreText instead (`_load_fonts_mac`).
+                      mock.patch.object(paint, "_MAC", False)):
             patch.start()
             self.addCleanup(patch.stop)
         self.dir = tempfile.TemporaryDirectory()

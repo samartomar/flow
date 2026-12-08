@@ -61,3 +61,42 @@ class TestTheDownloadIsPinned(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAMacNamesItsGpu(unittest.TestCase):
+    """On a Mac the page names the Apple GPU (Parakeet's Metal build runs on it) and gives
+    no "video memory" figure: an Apple GPU shares the machine's memory."""
+
+    IOREG = '''+-o AGXAcceleratorG17X  <class AGXAcceleratorG17X, id 0x1000004d4>
+    {
+      "gpu-core-count" = 20
+      "model" = "Apple M5 Pro"
+      "IOClass" = "AGXAcceleratorG17X"
+    }
+'''
+
+    def ask(self, stdout="", side_effect=None):
+        done = mock.Mock(stdout=stdout)
+        with mock.patch.object(models, "_GPU", None), \
+                mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(models.subprocess, "run",
+                                  return_value=done, side_effect=side_effect) as run:
+            got = models.gpu()
+        return got, run
+
+    def test_the_chip_its_cores_and_metal_and_no_memory_figure(self):
+        got, run = self.ask(self.IOREG)
+        self.assertEqual(got, {"name": "Apple M5 Pro, 20-core GPU, Metal", "memory_mb": None})
+        self.assertEqual(run.call_args[0][0][0], "ioreg")  # never nvidia-smi on a Mac
+
+    def test_an_intel_mac_or_a_failed_query_is_no_gpu(self):
+        self.assertIsNone(self.ask("")[0])
+        self.assertIsNone(self.ask(side_effect=OSError("no ioreg"))[0])
+
+    @unittest.skipUnless(sys.platform == "darwin", "the real registry is a Mac's")
+    def test_this_mac_answers(self):
+        with mock.patch.object(models, "_GPU", None):
+            got = models._apple_gpu()
+        if got:
+            self.assertIn("Metal", got["name"])
+            self.assertIsNone(got["memory_mb"])

@@ -36,7 +36,8 @@ class TestNoInputReachesPowerShellRaw(unittest.TestCase):
     def command(self):
         with mock.patch.object(voices.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 1)) as run, \
-                mock.patch.object(voices, "host", return_value="pwsh"):
+                mock.patch.object(voices, "host", return_value="pwsh"), \
+                mock.patch.object(voices.sys, "platform", "win32"):
             voices.to_wav(self.NAME, self.PATH)
         argv = run.call_args.args[0]
         return argv[argv.index("-Command") + 1]
@@ -61,6 +62,23 @@ class TestNoInputReachesPowerShellRaw(unittest.TestCase):
     def test_and_the_path_decodes_back_to_itself(self):
         b64 = voices._b64(str(self.PATH))
         self.assertEqual(base64.b64decode(b64).decode("utf-8"), str(self.PATH))
+
+
+class TestOnAMacSayGetsArgvAndStdin(unittest.TestCase):
+    """The macOS half has no script at all: each outside value is one argv entry or stdin."""
+
+    def test_the_name_and_path_are_whole_arguments_and_the_sentence_is_stdin(self):
+        name, path = "O'Brien; rm -rf x", Path("/Users/it's me/O'Brien.wav")
+        with mock.patch.object(voices.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 1)) as run, \
+                mock.patch.object(voices.sys, "platform", "darwin"):
+            self.assertFalse(voices.to_wav(name, path))
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], voices.SAY)
+        self.assertEqual(argv[argv.index("-v") + 1], name)
+        self.assertEqual(argv[argv.index("-o") + 1], str(path))
+        self.assertEqual(run.call_args.kwargs["input"], voices.SAMPLE)
+        self.assertNotIn("-Command", argv)
 
 
 class TestTheFileNameIsPlain(unittest.TestCase):

@@ -16,7 +16,9 @@ somebody's everyday browser can read every page it opens (decisions.md 2026-11-0
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import webbrowser
@@ -37,6 +39,11 @@ SHARED = "browser"
 #: What the person is told when only `SHARED` was possible. The pill shows it.
 SHARED_NOTICE = ("Flow Home opened in your default browser - its extensions can see the "
                  "page. Install Edge or Chrome to keep it in a window of its own.")
+if sys.platform == "darwin":
+    # Safari is the Mac's default and has no app mode, so the remedy is Chrome first:
+    # Edge is the Windows default and the less likely of the two to be on a Mac.
+    SHARED_NOTICE = ("Flow Home opened in your default browser - its extensions can see "
+                     "the page. Install Chrome or Edge to keep it in a window of its own.")
 
 #: The other Chromium browsers, after Edge, by the name their profile folder takes and
 #: where each puts itself. Chromium because `--app`, `--user-data-dir` and
@@ -129,8 +136,14 @@ def _other_candidates() -> list[tuple[str, str]]:
             for apps in (Path("/Applications"), Path.home() / "Applications"):
                 found.append((name, str(apps / rel)))
     else:
+        # The agent CLIs' widened PATH (`refine.search_path`): a desktop launcher's PATH
+        # is not the shell's. It is `base` unchanged off a Mac, so this is a no-op here
+        # today; the Mac branch above needs no PATH, its browsers live at fixed bundles.
+        from ..refine import search_path
+
+        wide = search_path()
         for name, commands in _LINUX.items():
-            found += [(name, path) for c in commands if (path := shutil.which(c))]
+            found += [(name, path) for c in commands if (path := shutil.which(c, path=wide))]
     return found
 
 
@@ -188,6 +201,7 @@ def launch(url: str, *, app_url: str | None = None) -> str:
             subprocess.Popen(edge_args(path, app_url or url, profile), close_fds=True,
                              creationflags=flags, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _launched.add(str(profile))
             return ISOLATED
         except OSError:
             pass
@@ -197,6 +211,61 @@ def launch(url: str, *, app_url: str | None = None) -> str:
         return SHARED if webbrowser.open(url) else ""
     except Exception:
         return ""
+
+
+#: The profile folders `launch` opened a browser on, in this process. The Mac has no
+#: window caption to find Home by without Screen Recording, so it finds the *browser*:
+#: the one started with Home's own `--user-data-dir`, which nothing but Flow starts.
+_launched: set[str] = set()
+
+
+def _mac_browser_pids() -> list[int]:
+    """The main process of each browser this process opened Home in, on a Mac.
+
+    `pgrep -o` is the oldest match, which for Chromium is the browser process — its
+    helpers inherit the flag and start after it. A profile no longer running answers
+    nothing, which is how a window closed by hand stops being "open"."""
+    pids: list[int] = []
+    for profile in sorted(_launched):
+        try:
+            # `pgrep -f` reads an extended regex: a home folder with `+` or `(` in its
+            # name would otherwise never match (review 2026-12-06).
+            pattern = re.sub(r"([.\[\]()*+?{}|^$\\])", r"\\\1", f"--user-data-dir={profile}")
+            out = subprocess.run(["pgrep", "-o", "-f", "--", pattern],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if out.isdigit():
+            pids.append(int(out))
+    return pids
+
+
+def _mac_activate(pid: int) -> bool:
+    """Bring app `pid` to the front: `NSRunningApplication activateWithOptions:`, through
+    the Objective-C runtime with ctypes (no dependency, R16). Asks for no permission —
+    activating another app is what any app may do while it is itself in front, and Flow
+    is: somebody has just used its menu."""
+    import ctypes
+
+    try:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                ctypes.c_int)(("objc_msgSend", objc))
+        activate = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_ulong)(("objc_msgSend", objc))
+        app = send(objc.objc_getClass(b"NSRunningApplication"),
+                   objc.sel_registerName(b"runningApplicationWithProcessIdentifier:"), pid)
+        if not app:
+            return False
+        # NSApplicationActivateAllWindows (1 << 0): its window, not only its menu bar.
+        return bool(activate(app, objc.sel_registerName(b"activateWithOptions:"), 1))
+    except (AttributeError, OSError):
+        return False
 
 
 def _home_windows(expected_title: str) -> list[int]:
@@ -234,6 +303,11 @@ def focus(title: str) -> bool:
     process the user did not just click — the window then flashes in the taskbar, which
     is the OS's own answer to "somebody wants your attention".
     """
+    if sys.platform == "darwin":
+        # Without this a second "Open Flow" opened a second window every time: the
+        # caption search below is Win32, so `focus` answered False and `Home.open`
+        # launched again — into the running browser, which obliges with another one.
+        return any(_mac_activate(pid) for pid in _mac_browser_pids())
     found = _home_windows(title)
     if not found:
         return False
@@ -256,6 +330,19 @@ def close_all(title: str) -> int:
     is posted, not sent, so a busy browser cannot hold Flow's exit, and it is the
     graceful close: the browser still saves where the window was.
     """
+    if sys.platform == "darwin":
+        # The owner's report, on the platform it was not fixed on: the browser was left
+        # showing a Flow that had quit. SIGTERM is Chromium's orderly shutdown on a Mac —
+        # the same "save and close" `WM_CLOSE` is below — and the process is one Flow
+        # started on a profile nothing else uses, so nothing of the person's goes with it.
+        pids = _mac_browser_pids()
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        _launched.clear()
+        return len(pids)
     found = _home_windows(title)
     if not found:
         return 0

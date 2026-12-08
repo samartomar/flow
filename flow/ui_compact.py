@@ -36,6 +36,7 @@ reads the panel's click-outside poll needs are declared on ui.py's own
 from __future__ import annotations
 
 import ctypes
+import os
 import queue
 import sys
 import time
@@ -107,6 +108,8 @@ from .ui import (
     _user32,
     _virtual_desktop,
     bring_forward,
+    mac_activate,
+    mac_front_pid,
     scaled_font,
     classify,
     foreground_hwnd,
@@ -118,7 +121,7 @@ from .ui import (
     window_pid,
     window_title,
 )
-from .ui import PANEL_BOTTOM_OFFSET, bottom_centre
+from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_shape
 from .ui import RING as SEAM
 from . import kinds
 from . import live
@@ -144,6 +147,9 @@ if sys.platform == "win32":
     _user32.GetAsyncKeyState.restype = ctypes.c_short
     _user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
     _user32.GetCursorPos.restype = ctypes.c_int
+
+#: What the pin's refusals call the system that would not switch windows.
+_OS = "macOS" if sys.platform == "darwin" else "Windows"
 
 #: The left mouse button, for the click-outside poll's edge detector.
 _VK_LBUTTON = 0x01
@@ -197,14 +203,20 @@ RECOVER_FRAMES = 300
 #: height in the window, and how long it stays (~3 s).
 NOTICE_H = 18
 COPIED_FRAMES = 100
-COPIED_TEXT = "copied — press Ctrl+V"
+#: The keys the strip tells somebody to press, by the platform's own name for
+#: them: on a Mac the paste is Command-V, and "Ctrl+V" there is a keystroke
+#: that does nothing in most apps — the one instruction this strip gives,
+#: wrong. `⌘` rather than "Cmd" because it is what the Mac's own menus print.
+PASTE_KEYS = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
+COPIED_TEXT = f"copied — press {PASTE_KEYS}"
 #: The same line for the enter-variant of the spoken trigger, on ui.py's
 #: `COPIED_ENTER` argument (flow/ui.py:1085): "enter boom" collapses to a copy
 #: here like every other send, and the Enter it asked for is the one step the
 #: clipboard cannot take for you. Said rather than dropped — a suffix that
 #: sometimes does something with no signal either way is how somebody learns
 #: to distrust the one that does.
-COPIED_ENTER_TEXT = "copied — press Ctrl+V, then Enter"
+COPIED_ENTER_TEXT = f"copied — press {PASTE_KEYS}, then Return" if sys.platform == "darwin" \
+    else "copied — press Ctrl+V, then Enter"
 #: Air either side of a notice's words. The strip is as wide as it needs
 #: to be and never narrower than the pill.
 NOTICE_PAD = 14
@@ -255,6 +267,48 @@ HEARD_NOTHING_SEC = 0.7
 
 #: What that hold is told. It names the one thing worth checking and where.
 HEARD_NOTHING = "Heard nothing · Check microphone →"
+
+#: The same hold on a Mac whose microphone macOS is withholding: the cause is known, and
+#: "check microphone" would send somebody to a device that is working.
+MIC_BLOCKED = "Mic blocked by macOS · Privacy & Security → Microphone"
+
+
+#: The Microphone pane of macOS's Privacy & Security settings.
+MAC_MIC_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+
+
+def _open_mac_mic_settings() -> None:
+    """A click on `MIC_BLOCKED` goes where the switch is, as the Windows strip goes to
+    Flow's own microphone setting. `open` with a fixed URL: nothing of the user's in it."""
+    import subprocess
+
+    try:
+        subprocess.Popen(["open", MAC_MIC_SETTINGS])
+    except OSError:
+        pass
+
+
+#: Set to 1 to leave the pill's window uncut on a Mac (docs/mac-app-plan.md, Phase 0).
+#: A left press on the pill has not reached Flow since the window was cut to shape on
+#: 2026-12-06, while a right-click still does; this switch runs the same pill with and
+#: without the cut so a person's hold can say which. Read only on darwin.
+MAC_NO_SHAPE_ENV = "FLOW_MAC_NO_SHAPE"
+
+
+def _mac_shaping() -> bool:
+    """Whether the pill's window is cut to shape on this Mac: yes unless the switch is 1."""
+    return os.environ.get(MAC_NO_SHAPE_ENV, "") != "1"
+
+
+def _heard_nothing() -> str:
+    """`HEARD_NOTHING`, or `MIC_BLOCKED` on a Mac that has not been given the mic."""
+    if sys.platform == "darwin":
+        from .audio import mac_mic_permission
+
+        if mac_mic_permission() in ("denied", "restricted", "undetermined"):
+            return MIC_BLOCKED
+    return HEARD_NOTHING
+
 
 #: And a hold that heard *something* the decoder made no words of, where the session
 #: has not already said why.
@@ -942,6 +996,10 @@ class CompactPill(tk.Tk):
     #: bare fixture has to find it here. True: a fixture that drives `_frame`
     #: directly is alive by definition.
     _alive = True
+    #: The Mac's front-app record (`_mac_give_back`): class defaults, so a fixture
+    #: built with `__new__` finds real values instead of recursing through Tk.
+    mac_last_front = 0
+    _gave_back = False
     #: Which of `profile.DESIGNS` this class *is* — ui.py:2492's field, and the
     #: same two readers: the menu's `(current)` marker and `switch_design`'s
     #: refusal to rebuild the surface already on screen. Uppercase because
@@ -1152,6 +1210,11 @@ class CompactPill(tk.Tk):
     #: Where the window was when it was hidden, so `show_from_tray` puts it
     #: back rather than where the window manager feels like.
     _home = None
+    #: Under Flow.app on a Mac (`mac_app.Link.attach` sets it): the menu-bar icon shows
+    #: listening and speaking, so the pill stays off screen until a panel has something
+    #: to show, or the person picks Show the pill (`pill_wanted`). Samar, 2026-12-08.
+    menu_bar = False
+    pill_wanted = False
     #: The standalone box (the workspace palette) and its state: None when
     #: closed — which is all a fixture ever sees. `_palette` holds the
     #: palette's logic while its box is open; `_box_kind` says which box.
@@ -1212,8 +1275,20 @@ class CompactPill(tk.Tk):
         self, session: Session, on_send=None, hotkeys=None, arm=False,
         settings_path=None, lite=False,
     ) -> None:
+        # Asked before Tk exists, because Tk's start is what takes it: measured on
+        # a Mac (Tk 9.0.4, 2026-12-06), the app in front before `Tk()` was the one
+        # the person launched Flow from, and after it was "python" — Aqua
+        # activates a new Tk app as it starts. `_mac_give_back` returns it.
+        self.mac_last_front = mac_front_pid() if sys.platform == "darwin" else 0
         super().__init__()
         set_icon(self)
+        if sys.platform == "darwin":
+            # The `osascript` paste route (no Swift toolchain, so no key helper) reads
+            # this to hand the front back after a click on the pill. Only when the module
+            # is already loaded: the pill does not decide whether Flow pastes.
+            injector = sys.modules.get("flow.inject_mac")
+            if injector is not None:
+                injector.last_front = lambda: self.mac_last_front
         self.session = session
         # The session asks this pill for the front window's title when Refine is
         # about to write (`Session.kind_here`); see `_front_title`.
@@ -1274,6 +1349,8 @@ class CompactPill(tk.Tk):
         self._tray_events = queue.Queue()
         self._hidden = False
         self._home = None
+        self.menu_bar = False
+        self.pill_wanted = False
         self._box = None
         self._box_canvas = None
         self._box_kind = ""
@@ -1303,10 +1380,22 @@ class CompactPill(tk.Tk):
         x, y = bottom_centre(self.dev(PILL_W), self.dev(PILL_H),
                              self.full, self.work,
                              round(PANEL_BOTTOM_OFFSET * self.k))
-        self.geometry(f"{self.dev(PILL_W)}x{self.dev(PILL_H)}+{x}+{y}")
+        place = f"{self.dev(PILL_W)}x{self.dev(PILL_H)}+{x}+{y}"
+        self.geometry(place)
         self._shell_xy = (x, y)
         self._capsule_y = y
         bg = _shell_window(self, lite, PILL_ALPHA)
+        # Asked again, after the frame came off, because on Aqua the frame
+        # coming off forgets it. Measured on a Mac (Tk 9.0.4, 2026-12-06):
+        # `geometry` then `-stylemask ""` left the root at Tk's default
+        # 200x200 in the top-left cascade slot — the pill was a square in the
+        # corner — while the other order kept 120x34 at bottom centre. A
+        # Toplevel loses less but still loses: it slides down by the 28 px
+        # title bar it no longer has. Every other window here is given its
+        # geometry after `_shell_window` already; this one is placed first
+        # because the monitor it is placed on has to be asked of a window. On
+        # Windows it is the same geometry twice, which changes nothing.
+        self.geometry(place)
         self.configure(bg=bg)
         self.canvas = tk.Canvas(
             self, width=self.dev(PILL_W), height=self.dev(PILL_H), bg=bg,
@@ -1327,6 +1416,10 @@ class CompactPill(tk.Tk):
                                        PILL_ALPHA, self.k)
         if getattr(self.paint, "antialiased", False):
             _unkey(self)
+        # Once the window is on screen: the NSWindow is found by its frame, and an
+        # unmapped window has none yet.
+        if sys.platform == "darwin":
+            self.after(50, self._mac_reshape)
 
         # Three gestures on one button (README: "Tap (< PILL_HOLD_SEC) cycles
         # the mode; hold talks; right-click is the only menu"). The hold is
@@ -1338,6 +1431,16 @@ class CompactPill(tk.Tk):
         self.canvas.bind("<B1-Motion>", self._on_motion)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Button-3>", self._on_menu)
+        if sys.platform == "darwin":
+            # A Mac's other right-click. Tk 9 on Aqua reports the secondary button
+            # as Button-3, as everywhere (its tk.tcl: `<<ContextMenu>> <Button-3>`),
+            # but a trackpad with secondary click switched off — or a one-button
+            # mouse — has only Control-click, which Tk delivers as a plain
+            # Control-Button-1. Bound, it is the menu; unbound, it fell through to
+            # `<ButtonPress-1>` and was a tap or a hold. The more specific binding
+            # wins the press; the release that follows finds no press and is a
+            # no-op (`_on_release`).
+            self.canvas.bind("<Control-ButtonPress-1>", self._on_menu)
         # The panel's Esc (README: "Send / Esc / click-outside closes"). The
         # window is out of the activation chain, so this only ever fires where
         # the style cannot take (Lite, a Mac); everywhere else Esc is the
@@ -1373,6 +1476,9 @@ class CompactPill(tk.Tk):
         # way out — see `_start_tray`. A machine with no notification area
         # says so by returning False, and nothing here depends on it.
         self._start_tray()
+        self._mac_app_hooks()
+        if sys.platform == "darwin":
+            self.after(400, self._mac_give_back)
 
         self.after(30, self._tick)
 
@@ -1599,6 +1705,7 @@ class CompactPill(tk.Tk):
             return
         self._pump_side()
         self._drain_tray()
+        self._sync_menu_bar()
         self._sync_monitor()
         self._track_target()
         self._sync_outline()
@@ -1915,7 +2022,10 @@ class CompactPill(tk.Tk):
             does = kinds.describe(kind, app if isinstance(app, str) else "")
             if self.panel_flows:
                 return f"Refine - {does}, then you press Send"
-            return (f"Refine - {does} and copies it" if self.lite
+            # "Copies" where the words stop at the clipboard: Lite *with no injector*.
+            # A Mac is Lite and pastes (`inject_mac`, wired as `on_send`), and said
+            # "copies" for a paste it was about to make.
+            return (f"Refine - {does} and copies it" if self.lite and not self.on_send
                     else f"Refine - {does} and pastes it")
         if mode == CONVERSE:
             who = getattr(session, "provider", "")
@@ -1924,7 +2034,7 @@ class CompactPill(tk.Tk):
             who = who if isinstance(who, str) and who else "your agent CLI"
             return (f"Ask - {who} answers, about {leaf}" if leaf
                     else f"Ask - {who} answers")
-        return ("Type - copies what you say" if self.lite
+        return ("Type - copies what you say" if self.lite and not self.on_send
                 else "Type - pastes what you say")
 
     def _choose_mode(self, to: str | None) -> None:
@@ -2551,7 +2661,7 @@ class CompactPill(tk.Tk):
             hook.touched = False
             self._touched_at = None
             hook.own_key = True
-            if not modifiers_held():
+            if not modifiers_held(self.hotkeys):
                 hook.own_key = False
         rewrite()
 
@@ -2559,7 +2669,7 @@ class CompactPill(tk.Tk):
         """Whether a key Flow did not send has gone down since the last paste, and
         long enough ago to be believed (`TOUCH_GRACE_SEC`). `now` skips the wait:
         a paste about to go in has to know this frame, not the next."""
-        if getattr(hook, "own_key", False) is True and not modifiers_held():
+        if getattr(hook, "own_key", False) is True and not modifiers_held(self.hotkeys):
             # Belt for `_rewrite_last`'s set-then-check: no modifier is down, so no
             # shortcut is. A frame at most, and never while anything is held.
             hook.own_key = False
@@ -2630,7 +2740,7 @@ class CompactPill(tk.Tk):
             # The clock starts at the release: a change said mid-hold waits for it.
             self._retype_wait = time.perf_counter()
             return
-        held = modifiers_held()
+        held = modifiers_held(self.hotkeys)
         if held and time.perf_counter() - since < PASTE_LAST_WAIT_SEC:
             return
         self._retype_wait = None
@@ -2698,7 +2808,7 @@ class CompactPill(tk.Tk):
             if back:
                 _user32.SetForegroundWindow(back)
             return
-        held = modifiers_held()
+        held = modifiers_held(self.hotkeys)
         if held and time.perf_counter() - since < PASTE_LAST_WAIT_SEC:
             return
         self._paste_last_wait = None
@@ -2984,7 +3094,7 @@ class CompactPill(tk.Tk):
                 and held >= HEARD_NOTHING_SEC and self._strip_is_free()):
             self.last_silent_blocks = (audio["blocks"] + audio["deaf"]
                                        if isinstance(audio, dict) else None)
-            self._say(HEARD_NOTHING, ERROR_FRAMES)
+            self._say(_heard_nothing(), ERROR_FRAMES)
         if send and words:
             self._send_since = time.perf_counter()
             if self.session.mode == DICTATE:
@@ -3115,6 +3225,10 @@ class CompactPill(tk.Tk):
                 and self.design(e.y) >= self._shell_h - NOTICE_H):
             self._open_home("settings")
             return
+        if (e is not None and self._notice and self._notice_text == MIC_BLOCKED
+                and self.design(e.y) >= self._shell_h - NOTICE_H):
+            _open_mac_mic_settings()
+            return
         if (self._panel_open and e is not None
                 and self.design(getattr(e, "y", self.dev(PILL_H)))
                 < self._panel_h()):
@@ -3131,6 +3245,7 @@ class CompactPill(tk.Tk):
         self._drag = (getattr(e, "x", 0), getattr(e, "y", 0))
         self._press_moved = False
         self._press_talking = False
+        self._mac_trace_press("press")
 
     def _on_motion(self, e=None) -> None:
         """A press that travels past the slop drags the window.
@@ -3207,6 +3322,7 @@ class CompactPill(tk.Tk):
         """
         if self._press_at is None:
             return
+        self._mac_trace_press("release", time.perf_counter() - self._press_at)
         talking = self._press_talking
         moved = self._press_moved
         self._press_at = None
@@ -3249,6 +3365,9 @@ class CompactPill(tk.Tk):
             return said if isinstance(said, str) else ""
 
         talk, ask = keys("chord"), keys("ask_chord")
+        fn = keys("fn_chord")  # a Mac's Fn, held alone beside the chord
+        if fn:
+            talk = f"{fn} or {talk}" if talk else fn
         if not talk:
             return ""
         line = f"hold {talk} to talk"
@@ -3337,8 +3456,8 @@ class CompactPill(tk.Tk):
         back = foreground_hwnd()
         if back != pinned and not bring_forward(pinned):
             if extra.get("remove"):
-                return f"{verb}: Windows would not switch to {self.pinned_name}"
-            return (f"{verb}: Windows would not switch to {self.pinned_name}"
+                return f"{verb}: {_OS} would not switch to {self.pinned_name}"
+            return (f"{verb}: {_OS} would not switch to {self.pinned_name}"
                     " - click it, then Paste last")
         try:
             return self.on_send(text, window, **extra) or ""
@@ -3424,6 +3543,21 @@ class CompactPill(tk.Tk):
 
         m.add_command(label="models, microphone, shortcuts, settings",
                       state="disabled")
+        if not tray.available():
+            # Quit lives on the tray icon (`_start_tray`) — where there is one. A
+            # Mac has none (tray.py says why), and no `quit` hotkey either, since
+            # off Windows nothing registers one: without this row the only ways
+            # out were Command-Q while Flow happened to be the front app, and
+            # Ctrl-C in the terminal it was started from. Invariant 4's
+            # problem, the way out you cannot find. The row the tray would
+            # have carried comes back here, and only here.
+            m.add_separator()
+            # After the menu has closed, not inside it: on a Mac `tk_popup` runs the
+            # menu's own loop, and a quit from in there destroyed Tk under it, so
+            # `_on_menu`'s `grab_release` raised a TclError on every Quit (seen on a
+            # Mac, 2026-12-08).
+            m.add_command(label="Quit Flow",
+                          command=lambda: self.after_idle(self.quit_app))
 
     def _add_live_row(self, m) -> None:
         """The live voice in Ask, ticked (`flow.live`). Only where it can run - the
@@ -3522,8 +3656,11 @@ class CompactPill(tk.Tk):
         previous = foreground_hwnd() if self.no_activate else 0
         if self.no_activate:
             _user32.SetForegroundWindow(toplevel_hwnd(self))
+        x, y = e.x_root, e.y_root
+        if sys.platform == "darwin":
+            x, y = self._mac_menu_origin(x)
         try:
-            self._menu.tk_popup(e.x_root, e.y_root)
+            self._menu.tk_popup(x, y)
         finally:
             self._menu.grab_release()  # the documented idiom; cheap insurance
             if previous:
@@ -3553,6 +3690,78 @@ class CompactPill(tk.Tk):
                                    self._tray_events)
         return self._tray.start()
 
+    def _mac_app_hooks(self) -> None:
+        """What a Mac has instead of a tray icon: the Dock icon and the app menu.
+
+        A Tk process on Aqua is an ordinary app — a Dock icon, a menu bar with
+        Quit in it, Command-Q — and Tk hands two of those to Tcl procedures by
+        name (`tk::mac::ReopenApplication`, `tk::mac::Quit`; Tk's own aqua
+        docs). Left undefined, Command-Q and the Dock's Quit ended the process
+        without `quit_app`: no `session.close()`, so a capture or a Home server
+        was torn down by exit rather than closed. Defined, they are the
+        tray's Quit, and a click on the Dock icon is its Show — a pill hidden
+        or dragged somewhere unreachable comes back where the person can see
+        it, which is the escape hatch the tray was kept for (2026-09-03).
+
+        A native `NSStatusItem` would be the true equivalent and is not built:
+        only a native process can own one, and a menu-bar item driven over
+        ctypes from Tk's thread is the fragile shape docs/mac-plan.md's Phase 2
+        refuses. If the keys helper lands, it can host one and send picks back
+        over its pipe. Until then the pill's menu (Open Flow, Quit Flow) and
+        Flow Home cover everything the tray did.
+        """
+        if sys.platform != "darwin":
+            return
+        try:
+            self.createcommand("::tk::mac::Quit", self.quit_app)
+            self.createcommand("::tk::mac::ReopenApplication", self._reopen)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _mac_give_back(self) -> None:
+        """Hand the front back to the app Flow's start took it from, then keep
+        track of the last app in front that was not Flow.
+
+        The pill is a window to talk *at* while working in something else, and
+        a launch that leaves Python in front means the first thing anybody does
+        is click back where they were. Measured: front was the launching app
+        before `Tk()`, "python" after; with this, the launching app again.
+
+        The record kept afterwards (`mac_last_front`, a pid) is what a paste on
+        a Mac needs and has not had: Tk on Aqua cannot build a non-activating
+        window (`-class nspanel` is accepted and ignored, measured), so a click
+        on the pill may bring Flow forward, and the app the words were for is
+        then this pid — `mac_activate(pill.mac_last_front)` before the Cmd-V.
+        Polled at 4 Hz on Tk's own clock: an app switch is a human act.
+        """
+        if not self._alive:
+            return
+        mine = os.getpid()
+        front = mac_front_pid()
+        if front == mine and self.mac_last_front and self.mac_last_front != mine \
+                and not self._gave_back:
+            mac_activate(self.mac_last_front)
+        self._gave_back = True
+        if front and front != mine:
+            self.mac_last_front = front
+        self.after(250, self._mac_give_back)
+
+    def _reopen(self) -> None:
+        """The Dock icon was clicked: bring the pill back, wherever it was.
+
+        Under Flow.app it is the menu's Show the pill, and it stays until Hide the pill.
+        """
+        if self.menu_bar:
+            self.pill_wanted = True
+        if self._hidden:
+            self.show_from_tray()
+            return
+        try:
+            self.deiconify()
+            self.lift()
+        except tk.TclError:
+            pass
+
     def hide_to_tray(self) -> bool:
         """Park the window behind a notification-area icon. True when it hid.
 
@@ -3570,6 +3779,34 @@ class CompactPill(tk.Tk):
         if not self._start_tray():
             self._flash = FLASH_FRAMES
             return False
+        self._withdraw_home()
+        return True
+
+    def hide_pill(self) -> None:
+        """Flow.app's Hide the pill: back to the menu-bar icon alone. A panel still open
+        stays until it closes (`_sync_menu_bar`)."""
+        self.pill_wanted = False
+        self._sync_menu_bar()
+
+    def _sync_menu_bar(self) -> None:
+        """Under Flow.app, show the window only while it has a panel up or was asked for.
+
+        The menu-bar icon is the way back here, as the tray is on Windows, so a hidden
+        pill is never a Flow nobody can reach (`hide_to_tray`'s invariant). Talking
+        does not need the pill: the chord and Fn are keys. What does need it is a panel -
+        a Refine draft, an Ask answer, a held draft - so the window comes up for those
+        and goes again when they close.
+        """
+        if not self.menu_bar:
+            return
+        want = self.pill_wanted or self._panel_open
+        if want and self._hidden:
+            self.show_from_tray()
+        elif not want and not self._hidden:
+            self._withdraw_home()
+
+    def _withdraw_home(self) -> None:
+        """Take the window off screen, remembering where it was."""
         # The tracked anchor, not `winfo_*`: this is the position the window
         # was last *given*, and `winfo_rootx` lags a `geometry` call by a
         # frame or two — so a hide within a frame of a panel closing recorded
@@ -3577,7 +3814,6 @@ class CompactPill(tk.Tk):
         self._home = self._shell_xy
         self._hidden = True
         self.withdraw()
-        return True
 
     def show_from_tray(self) -> None:
         """Bring the window back where the user left it. The icon stays:
@@ -4319,6 +4555,76 @@ class CompactPill(tk.Tk):
         resize = getattr(self.paint, "resize", None)
         if resize is not None:
             resize(w, h)
+        self._mac_reshape()
+
+    def _mac_pieces(self) -> list[tuple]:
+        """What of the window is the pill, in its own points: the capsule (or the foot,
+        with the band above it) and the notice strip under it. The same arithmetic
+        `_draw`, `_draw_panel` and `_draw_notice` lay those down with."""
+        w, h = self._shell_w, self._shell_h
+        band_h = self._capsule_off
+        pieces = []
+        if self._panel_open and band_h:
+            pieces.append((0, 0, PANEL_W, band_h, 18, "top"))
+            pieces.append((0, band_h, PANEL_W, PILL_H, PILL_H / 2, "bottom"))
+        else:
+            pieces.append((0, band_h, PILL_W, PILL_H, PILL_H / 2, "all"))
+        if self._notice:
+            pieces.append((0, h - NOTICE_H, w, NOTICE_H, NOTICE_H / 2, "bottom"))
+        return pieces
+
+    def _mac_menu_origin(self, x: int) -> tuple[int, int]:
+        """Where the menu's top-left goes on a Mac: its bottom just above the capsule.
+
+        At the pointer, the menu hangs *down* from a pill that stands just above the
+        Dock, and AppKit answers a menu that does not fit by scrolling it rather than
+        moving it - reported from a Mac (2026-12-06): five rows showing, the rest
+        behind a scroll arrow over the Dock. Tk's estimate of the native menu's height
+        is close (307 pt asked, 317 drawn for the same rows, measured), and AppKit
+        pulls a menu that starts above the screen back onto it, so being a little
+        short costs a few points of overlap with the pill and never a scroll arrow."""
+        try:
+            self._menu.update_idletasks()
+            h = int(self._menu.winfo_reqheight())
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return x, getattr(self, "_capsule_y", 0)
+        top = self.work[1] if getattr(self, "work", None) else 0
+        return x, max(top, int(self._capsule_y) - h - 12)
+
+    def _mac_reshape(self) -> None:
+        """On a Mac, cut the window to what is drawn on it (`ui.mac_shape`).
+
+        Without this the pill was a dark rectangle with the capsule painted inside it,
+        and a notice made it a wide dark box (reported from a Mac, 2026-12-06): Tk on
+        Aqua cannot leave a pixel transparent, so the corners Windows keys out were
+        painted in `SHELL`. Re-cut on every resize, since the shape is what changed."""
+        # `self.__dict__`, not `getattr`: a pill built without Tk (the suite's
+        # `__new__` fixtures) has no interpreter, and Tk's `__getattr__` recurses.
+        if sys.platform != "darwin" or "tk" not in self.__dict__:
+            return
+        if not _mac_shaping():
+            return
+        mac_shape(self, self._mac_pieces(), size=(self._shell_w, self._shell_h))
+
+    def _mac_trace_press(self, effect: str, held: float | None = None) -> None:
+        """One `pill` row per left press and release on a Mac (docs/mac-app-plan.md,
+        Phase 0). A hold that starts no recording reads the same in the trace whether
+        the press never arrived or arrived and was taken for a tap; these rows tell the
+        two apart, and `shaped` says which kind of window the press landed on."""
+        if sys.platform != "darwin" or self.trace is None:
+            return
+        fields = {"effect": effect, "shaped": _mac_shaping()}
+        if held is not None:
+            fields["ms"] = round(held * 1000)
+            fields["talking"] = bool(self._press_talking)
+            # A press past the drag slop is a drag, neither a hold nor a tap: a 629 ms
+            # press logged `talking: false` on a Mac (2026-12-08) and only this says
+            # whether that was the reason.
+            fields["moved"] = bool(self._press_moved)
+        try:
+            self.trace("pill", **fields)
+        except Exception:  # noqa: BLE001 - a trace row is never worth the gesture
+            pass
 
     def _say_more(self, was_failed: bool = False) -> bool:
         """Is this hold continuing a Refine rather than starting one (step 5)?
@@ -4468,6 +4774,11 @@ class CompactPill(tk.Tk):
         # not one line, and the buttons below are the discoverable way out.
         box.bind("<Escape>", lambda _e: (self._close_editor(commit=False), "break")[1])
         box.bind("<Control-Return>", lambda _e: (self._close_editor(commit=True), "break")[1])
+        if sys.platform == "darwin":
+            # Command-Return is the Mac's "commit" (Mail, Messages, every sheet); Tk
+            # Aqua names the key Command. Control-Return still works, unadvertised.
+            box.bind("<Command-Return>",
+                     lambda _e: (self._close_editor(commit=True), "break")[1])
         #: Focus goes in at the end, not the start: the correction a person is making is
         #: almost always at the end of the text, and dropping a caret at offset 0 means
         #: they press End first on every single correction.
@@ -4477,7 +4788,9 @@ class CompactPill(tk.Tk):
         # creates it lazily: `toplevel_hwnd` answers 0 until the first update.
         shell.update_idletasks()
         bring_forward(toplevel_hwnd(shell))
-        self._editor_note("Esc leaves it as it was  ·  Ctrl+Enter keeps your edits")
+        self._editor_note("Esc leaves it as it was  ·  "
+                          + ("⌘Return" if sys.platform == "darwin" else "Ctrl+Enter")
+                          + " keeps your edits")
 
     def _editor_note(self, message: str) -> None:
         """The row under the box: Cancel, the message, and Done.
@@ -4992,6 +5305,19 @@ class CompactPill(tk.Tk):
             try:
                 return int(measure(text, spec)[0])
             except Exception:
+                pass
+        # The painter is the plain Tk canvas — a Mac, Lite — and a canvas has no
+        # `measure`, so this used to fall straight to the nominal advance below.
+        # 0.55 em is narrow for Plex Mono, and the strip was sized short of its
+        # own sentence: on a Mac the failure line lost "sk" off its left edge and
+        # the end of its right (2026-12-06, `26-compact-failure-line.png`). Tk
+        # draws these glyphs, so Tk is asked; a fixture with no interpreter
+        # still gets the nominal number.
+        # A Mac only: Windows Lite keeps the nominal width it has always had.
+        if sys.platform == "darwin" and getattr(self, "paint", None) is not None:
+            try:
+                return int(tkfont.Font(font=spec).measure(text))
+            except (tk.TclError, RuntimeError):
                 pass
         return int(len(text) * abs(spec[1]) * 0.55)
 

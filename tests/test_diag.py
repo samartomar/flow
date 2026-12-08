@@ -360,6 +360,26 @@ class TestWhatProducedAMeasurement(Temp):
             self.assertIn(component, got)
             self.assertTrue(got[component], f"{component} recorded empty")
 
+    def test_the_os_is_a_token_that_survives_the_redaction_guard_on_a_mac_too(self):
+        # A Mac's `platform.version()` is the Darwin kernel banner, which `_TOKEN` refuses.
+        from flow.diag import _os_version, chip
+
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch("platform.mac_ver", return_value=("27.2.1", ("", "", ""), "arm64")):
+            self.assertEqual(_os_version(), "macos-27.2.1")
+        if sys.platform == "darwin":
+            got = self.record()
+            self.assertTrue(got["os"].startswith("macos-"), got["os"])
+            # A CI runner's VM may name no chip; then the record carries none.
+            self.assertEqual(got.get("chip") or "", chip())
+            self.assertNotIn("<refused>", got.values())
+
+    def test_no_chip_is_recorded_off_a_mac(self):
+        from flow.diag import chip
+
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertEqual(chip(), "")
+
     def test_the_model_is_recorded_as_a_revision_not_a_name(self):
         # "base.en" names a model, not a build of one. Two runs of that name months
         # apart are not necessarily the same weights.

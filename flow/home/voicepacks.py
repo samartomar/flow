@@ -213,12 +213,26 @@ def installer(spec: str) -> tuple[list[str] | None, str]:
     """
     if getattr(sys, "frozen", False):
         return None, "this download of Flow cannot add packages - it ships both engines"
-    uv = os.environ.get("UV") or shutil.which("uv")
+    uv = os.environ.get("UV") or _which("uv")
     if uv:
         return [uv, "pip", "install", "--python", sys.executable, spec], ""
     if importable("pip"):
         return [sys.executable, "-m", "pip", "install", spec], ""
     return None, f"neither uv nor pip is here to install with - run: uv pip install \"{spec}\""
+
+
+def _which(name: str) -> str | None:
+    """`shutil.which`, on the PATH an agent CLI is looked for on when Flow runs on a Mac.
+
+    A Flow started from Finder has launchd's PATH, and `uv` lives where the agent CLIs do
+    (`~/.local/bin` from its installer, `/opt/homebrew/bin` from Homebrew) - so the same
+    widening `refine.search_path` explains. Unchanged everywhere else.
+    """
+    if sys.platform == "darwin":
+        from ..refine import search_path
+
+        return shutil.which(name, path=search_path())
+    return shutil.which(name)
 
 
 @dataclass

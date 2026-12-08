@@ -53,10 +53,19 @@ from .version import check_update, version
 #: a thing to go and do once and finding out at the moment you needed it to work is the
 #: worst time to be told.
 MAC_LINE = (
-    "Flow on {platform}: Send pastes into whatever app is in front, using System Events "
+    "Flow on {platform}: Send pastes into the app you were working in "
     "- grant your terminal Accessibility in System Settings > Privacy & Security. "
-    "No global hotkeys: hold the pill to talk, let go to send."
+    "{keys}"
 )
+
+#: The second half of `MAC_LINE`. A Mac has a global chord now (`keys_mac`), but only
+#: once the same terminal has Input Monitoring too — so the banner says which permission
+#: and points at the `chord` line that reports whether it took, rather than promising a
+#: key that may be about to be refused. With the keys off by flag it says what it always
+#: said.
+MAC_KEYS = ("Global keys also need Input Monitoring for that terminal - the chord line "
+            "below says whether they are on; the pill works either way.")
+MAC_NO_KEYS = "No global hotkeys: hold the pill to talk, let go to send."
 
 LITE_LINE = (
     "Flow Lite on {platform}: Send copies the draft and you paste it - no injection, "
@@ -248,6 +257,31 @@ def _trace_gesture(hotkeys, diag):
             chord.trace = write
 
 
+def _mac_hands(profile, keys: bool, paste: bool, diag):
+    """Start the Mac's chord and paste helper, and hand the helper to `inject_mac`.
+
+    Returns `(hotkeys, helper)`: `hotkeys` is a `keys_mac.MacHotkeys` the pill drains
+    exactly as it drains `Hotkeys`, or None when there is no chord to hold; `helper` is
+    what `on_send` pastes through, or None, and then `inject_mac` uses `osascript` as it
+    did before the helper existed. Every line about it is `keys_mac.start`'s, in the
+    `chord` block where a Windows launch prints its own.
+
+    Imported late for `_native_transcriber`'s reason: a Windows launch never touches it.
+    """
+    from . import keys_mac
+    from .profile import ASK_CHORD_DEFAULT, CHORD_DEFAULT
+
+    hotkeys, helper = keys_mac.start(
+        profile, say, keys=keys, paste=paste, chord_default=CHORD_DEFAULT,
+        ask_default=ASK_CHORD_DEFAULT,
+        trace=getattr(diag, "write", None) if diag is not None else None)
+    if paste and helper is not None:
+        from . import inject_mac
+
+        inject_mac.use_helper(helper)
+    return hotkeys, helper
+
+
 def _native_transcriber():
     """Import late, so a Windows launch never touches the macOS-only module."""
     from .native import NativeTranscriber
@@ -323,8 +357,9 @@ def _saved_parakeet_engine(variant: str | None = None) -> tuple[str, str]:
     if not parakeet.model_present(key):
         if key == "gpu" and parakeet.model_present(key, parakeet.variant_dir(key)):
             backend, _ = parakeet.gpu_backend()
-            label = "CUDA" if backend == "cuda" else "Vulkan"
-            say(f"Parakeet's model files are already on this PC. The {label} helper "
+            label = parakeet.BACKEND_LABEL.get(backend, "GPU")
+            here = "this Mac" if sys.platform == "darwin" else "this PC"
+            say(f"Parakeet's model files are already on {here}. The {label} helper "
                 f"is missing - Flow Home > Models downloads it; using whisper this time")
             return "whisper", ""
         say(f"Parakeet was chosen on the Models page but its {key} model is not on this PC "
@@ -394,8 +429,12 @@ def _engine(args, partial_name: str, final_name: str,
     for a non-Whisper engine), one quality tier where Whisper has two, no hotword biasing -
     so on a Mac `auto` still reaches for it in exactly one situation: the Whisper models are
     not on the machine and cannot be fetched, a network that blocks huggingface.co, where
-    the alternative is not a worse engine but no dictation at all. A Mac has no GPU backend
-    for Parakeet yet (`parakeet.gpu_backend`), so nothing above applies there. The ONNX
+    the alternative is not a worse engine but no dictation at all. On Apple silicon the GPU
+    backend is Metal (`parakeet.gpu_backend`), so everything above applies there too: auto
+    is Parakeet's GPU build, fetched in the background on first run with Whisper until it
+    lands. Measured on an M5 Pro (macOS 27.2.1, 2026-12-06, 300 EdAcc clips): 14.5 errors
+    per 100 words at 0.010 real-time factor, against `small.en` on the CPU at 19.3 and
+    0.187 - CTranslate2 has no Metal. An Intel Mac has no backend and keeps Whisper. The ONNX
     builds of Parakeet (`fp32`, `int8`) are never picked by `auto`: they ask for the
     `[parakeet]` add-on and are chosen by name.
 
@@ -698,10 +737,18 @@ def main(argv: list[str] | None = None) -> int:
             say(line)
         return 0 if counted else 1
 
+    # One Flow per user on both platforms: a second launch opens Home in the first. The
+    # Mac's guard is a lock file under ~/.flow (`PosixDesktopLaunch`), since there is no
+    # named mutex; without it a second `flow` started a second pill and a second helper.
+    # `os.name` as well as `sys.platform`, as before: a test that pretends to be one OS
+    # must not reach the other's guard (Win32's needs `ctypes.WinDLL`).
+    guard = None
     if os.name == "nt" and sys.platform == "win32":
-        from .desktop_launch import DesktopLaunch
-
-        with DesktopLaunch() as launch:
+        from .desktop_launch import DesktopLaunch as guard
+    elif os.name == "posix" and sys.platform == "darwin":
+        from .desktop_launch import PosixDesktopLaunch as guard
+    if guard is not None:
+        with guard() as launch:
             if not launch.primary:
                 launch_args = sys.argv[1:] if argv is None else argv
                 if any(arg != "--home" for arg in launch_args):
@@ -709,6 +756,10 @@ def main(argv: list[str] | None = None) -> int:
                     return 2
                 if launch.reopen():
                     say("Flow is already running - opening Flow Home")
+                    from . import mac_app
+
+                    if mac_app.active():
+                        mac_app.say_already_running()
                     return 0
             return _run_app(args, launch)
     return _run_app(args)
@@ -737,9 +788,21 @@ def _run_app(args, desktop_launch=None) -> int:
     #: with and falls back to the clipboard, which is what `--no-paste` and every
     #: platform without an injector get.
     paste = take_warnings = None
+    #: Whether this launch will ask a Mac for the chord (`keys_mac`). `--lite` keeps its
+    #: meaning on a Mac — the pill is the gesture — and so do the two flags that turn the
+    #: keys off on Windows.
+    mac_keys = (sys.platform == "darwin" and not args.lite and not args.no_hotkeys
+                and not args.no_chord)
     if lite:
-        say((MAC_LINE if sys.platform == "darwin" and not args.no_paste
-             else LITE_LINE).format(platform=sys.platform))
+        banner = (MAC_LINE if sys.platform == "darwin" and not args.no_paste
+                  else LITE_LINE).format(platform=sys.platform,
+                                         keys=MAC_KEYS if mac_keys else MAC_NO_KEYS)
+        if sys.platform == "darwin":
+            from .audio import mac_host_app
+            from .keys_mac import name_host
+
+            banner = name_host(banner, mac_host_app())
+        say(banner)
         if args.no_paste:
             # Accepted rather than refused: a launcher shared between two machines should
             # not fail on a flag that has simply run out of things to suppress.
@@ -993,7 +1056,9 @@ def _run_app(args, desktop_launch=None) -> int:
         Every line of this used to run before the pill existed, and the first line is
         a PowerShell start-up: 439 ms measured to list the Windows voices, plus the
         Piper and Edge imports, plus the speech host's own process start in
-        `available`. Nothing on screen depends on any of it — a reply cannot be spoken
+        `available`. On a Mac the same step is `say -v '?'`: 0.39 s measured to list
+        the voices (macOS 27.2, Apple silicon), and `say` takes about 0.6 s to first
+        audio. Nothing on screen depends on any of it — a reply cannot be spoken
         before a question has been asked — so it runs beside the window rather than
         in front of it, and `session.speaker` goes from None to a speaker when it is
         ready. The voice icon on the pill row appears at the same moment.
@@ -1056,6 +1121,18 @@ def _run_app(args, desktop_launch=None) -> int:
             say(f"microphone: {profile.mic_device} is not connected - using the system default")
         else:
             say(f"microphone: {profile.mic_device}")
+    # A Mac's microphone is a permission charged to the app Flow runs in, and a refusal
+    # arrives as silence, not an error (`audio.mac_mic_permission`). Said at launch,
+    # and an undecided one is asked now rather than in the middle of the first hold.
+    if sys.platform == "darwin":
+        from .audio import mac_ask_for_mic, mac_host_app, mac_mic_line, mac_mic_permission
+
+        mic_status = mac_mic_permission()
+        mic_line = mac_mic_line(mic_status, mac_host_app())
+        if mic_line:
+            say(mic_line)
+        if mic_status == "undetermined":
+            mac_ask_for_mic()
 
     session = Session(
         # The asked-for names, or None: the transcriber resolves a None to the tier
@@ -1222,6 +1299,13 @@ def _run_app(args, desktop_launch=None) -> int:
                 _ask_chord(profile, hotkeys, Chord, parse_chord, _echo,
                            ASK_CHORD_DEFAULT)
                 _trace_gesture(hotkeys, diag)
+    #: The Mac's key helper (`keys_mac.Helper`), when one is running. It is both the
+    #: chord's source and Send's hands, so it can outlive a refused chord: without Input
+    #: Monitoring there is no tap, and the helper still pastes into the app that was in
+    #: front before the pill was clicked.
+    mac_helper = None
+    if sys.platform == "darwin" and (mac_keys or paste is not None):
+        hotkeys, mac_helper = _mac_hands(profile, mac_keys, paste is not None, diag)
     # Assigned rather than passed: the session is built before `RegisterHotKey` has been
     # asked for anything, and what the session needs is the answer, not the request. It
     # reads this only to say what still works when voice stops working.
@@ -1357,6 +1441,27 @@ def _run_app(args, desktop_launch=None) -> int:
     # (or about to be) and not a Whisper pair that would be fetched as well.
     home.gpu_auto = _gpu_auto(args, saved_engine, saved_variant, whisper_asked)
 
+    # Started by Flow.app on a Mac (docs/mac-app-plan.md): its menu-bar icon sends the
+    # pill's own menu commands down stdin and shows what this core reports back. None
+    # everywhere else, a terminal `uv run flow` on a Mac included.
+    from . import mac_app
+    app_link = mac_app.Link() if mac_app.active() else None
+    if app_link is not None:
+        app_link.start()
+
+    def surface_lite(name: str) -> bool:
+        """Lite for the pill: Lite, except the compact pill on a Mac that pastes.
+
+        Lite on a Mac was a stand-in from before anyone could test on one (Samar,
+        2026-12-09). A Mac that pastes has windows to tell apart (`flow.windows_mac`), so
+        its compact pill takes the full path: the pin, the tap's per-app landing, the
+        live-voice and draft rows, History's "went to". `lite` itself stays as it was
+        for what really is Windows-only: the Windows hotkey module, Home's key rows.
+        `--lite` keeps its meaning. The shipped design keeps Lite on a Mac: nobody has
+        run it there without."""
+        return lite and not (sys.platform == "darwin" and paste is not None
+                             and not args.lite and name == "compact")
+
     def build(name: str, arm: bool = False):
         """The surface `name` draws, over the session that is already running.
 
@@ -1382,7 +1487,7 @@ def _run_app(args, desktop_launch=None) -> int:
             session, on_send=on_send if paste is not None else None,
             hotkeys=hotkeys, arm=arm,
             settings_path=DEFAULT_PATH if args.no_lexicon else lexicon.path,
-            lite=lite,
+            lite=surface_lite(name),
         )
         # Home's Settings page talks to the pill that is on screen (the panel-flow
         # switch applies at once), so Home is told which object that is, every time.
@@ -1391,6 +1496,9 @@ def _run_app(args, desktop_launch=None) -> int:
         # trace belongs to the run, and `build` is the one place that knows what the run
         # turned out to be. Re-run on a design switch, so both designs trace alike.
         surface.trace = diag.write if diag is not None else None
+        if app_link is not None:
+            app_link.attach(surface)
+            mac_app.hide_from_dock()
         return surface
 
     say_gesture(design, args.arm)
@@ -1508,6 +1616,12 @@ def _run_app(args, desktop_launch=None) -> int:
         # `quit_app` still owns its own calls, because it is reachable from the menu and
         # the chord and must not depend on this block ever being reached.
         session.close()
+        # The Mac's helper, for the hook's reason: `quit_app` stops it through
+        # `hotkeys.stop()` when there is a chord, and when there is none nothing else
+        # would. (It would exit on its own when this process's pipe closed; this is the
+        # orderly half.)
+        if mac_helper is not None:
+            mac_helper.stop()
         # Close this run's Home window and server. Shared browser tabs can report
         # that Flow has quit at their next poll.
         home.close()

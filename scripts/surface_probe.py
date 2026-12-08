@@ -18,6 +18,7 @@ Exit status is the number of failed checks, so it can stand in a list of checks.
 
 import sys
 import time
+import tkinter as tk
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -68,7 +69,15 @@ class Probe(FakeSession):
 
 
 def up(win) -> bool:
-    return bool(win.winfo_exists() and win.state() != "withdrawn")
+    """Whether the surface is on screen. The bubble and the card were Toplevels when this
+    was written, and `state()` was their window's own; they are `Frame`s inside the pill's
+    window now (flow/ui.py), and a Frame has no `state` — the probe died on its first
+    check, on every platform. A frame is up when it is mapped."""
+    if not win.winfo_exists():
+        return False
+    if isinstance(win, (tk.Tk, tk.Toplevel)):
+        return win.state() != "withdrawn"
+    return bool(win.winfo_ismapped())
 
 
 def main() -> int:

@@ -34,8 +34,8 @@ stream", which is cheaper, needs no framing protocol, and cannot leave a process
 
 **Absent by default, and that is a supported state.** Most machines have neither the
 package nor a model, so every entry point here returns empty or False rather than raising,
-and `speak.Speaker` falls back to SAPI. Flow gains a better voice when one is installed
-and behaves exactly as before when one is not.
+and `speak.Speaker` falls back to the native engine (SAPI, or `say` on a Mac). Flow gains
+a better voice when one is installed and behaves exactly as before when one is not.
 """
 
 from __future__ import annotations
@@ -137,7 +137,8 @@ def _gender(dataset: str, sidecar: dict) -> str:
     else, and it would be doing it silently inside a menu.
 
     The cost is bounded and worth naming: `--voice female` cannot select such a voice, so
-    it stays on the Windows voices. Asking by name always works, which is how `pick`
+    it stays on the Windows voices (a Mac's `say` voices state none either, so there it
+    reaches the system default). Asking by name always works, which is how `pick`
     already treats every voice it cannot classify.
     """
     stated = str(sidecar.get("gender") or "").strip().lower()

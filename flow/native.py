@@ -22,6 +22,7 @@ terminal, because this is not a signed bundle.
 
 from __future__ import annotations
 
+import hashlib
 import struct
 import subprocess
 import sys
@@ -34,8 +35,16 @@ import numpy as np
 #: than into the checkout: a repo on a read-only share still has to work, and a binary
 #: in a source tree is a thing that gets committed by accident.
 SOURCE = Path(__file__).resolve().parent.parent / "native" / "flow_stt.swift"
+#: Embedded into the binary at link time: the usage string macOS requires before it will
+#: show the Speech Recognition dialog to a command-line tool (see the Swift header).
+PLIST = SOURCE.with_name("flow_stt-Info.plist")
 BUILD_DIR = Path.home() / ".flow" / "bin"
 BINARY = BUILD_DIR / "flow-stt"
+#: The SHA-256 of the source and plist the binary was built from. **A binary is rebuilt
+#: when its source changes**, which it was not before: `build()` used to stop at "the
+#: file exists", so a helper compiled by an older Flow ran forever after the Swift beside
+#: it was fixed - here, without `--status` and without the usage string.
+STAMP = BUILD_DIR / "flow-stt.source-sha256"
 
 #: How long a build may take before it is called a failure. `swiftc` on a cold toolchain
 #: is slow; a launch is not the place to find out how slow.
@@ -59,6 +68,33 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
                           check=False)
 
 
+def _source_digest() -> str:
+    digest = hashlib.sha256()
+    for path in (SOURCE, PLIST):
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"absent")
+    return digest.hexdigest()
+
+
+def _up_to_date() -> bool:
+    """Whether the built binary came from the source and plist that are here now."""
+    try:
+        return STAMP.read_text(encoding="utf-8").strip() == _source_digest()
+    except OSError:
+        return False
+
+
+def _compile_argv() -> list[str]:
+    """`swiftc`'s arguments: the plist is linked in as `__TEXT,__info_plist` when present."""
+    argv = ["xcrun", "swiftc", "-O", "-parse-as-library", "-o", str(BINARY), str(SOURCE)]
+    if PLIST.exists():
+        argv += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                 "-Xlinker", str(PLIST)]
+    return argv
+
+
 def build(force: bool = False) -> Path:
     """Compile the helper if it is not already built. Returns the binary's path.
 
@@ -70,7 +106,7 @@ def build(force: bool = False) -> Path:
     """
     if sys.platform != "darwin":
         raise NotAvailable("the native engine is macOS only")
-    if BINARY.exists() and not force:
+    if BINARY.exists() and not force and _up_to_date():
         return BINARY
     if not SOURCE.exists():
         raise NotAvailable(f"helper source missing: {SOURCE}")
@@ -84,8 +120,8 @@ def build(force: bool = False) -> Path:
     try:
         # `-parse-as-library` is required, not tuning: a single-file executable is
         # parsed as a script, and `@main` cannot coexist with script mode.
-        built = _run(["xcrun", "swiftc", "-O", "-parse-as-library",
-                      "-o", str(BINARY), str(SOURCE)], BUILD_TIMEOUT_SEC)
+        # 25 s measured on an M5 Pro (Swift 6.4.2, warm toolchain), inside the bound.
+        built = _run(_compile_argv(), BUILD_TIMEOUT_SEC)
     except (OSError, subprocess.SubprocessError) as exc:
         raise NotAvailable(f"build failed: {exc}") from exc
     if built.returncode != 0 or not BINARY.exists():
@@ -93,7 +129,39 @@ def build(force: bool = False) -> Path:
         # feature that is missing for no stated reason.
         detail = (built.stderr or built.stdout or "").strip().splitlines()
         raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
+    try:
+        STAMP.write_text(_source_digest() + "\n", encoding="utf-8")
+    except OSError:
+        pass  # the binary works; the next launch rebuilds it, which costs time, not words
     return BINARY
+
+
+def status(binary: Path | None = None, timeout: float = 10.0) -> dict[str, str]:
+    """The helper's `--status`, as a dict, or {} when it cannot say.
+
+    **It asks the user nothing**, which is the point: the authorization as it already
+    stands, whether an en-US recogniser exists and runs on-device, and whether the usage
+    string is embedded - so a launch can tell "denied" and "never asked" apart from
+    "ready" without raising the dialog the probe raises. Measured on an M5 Pro, macOS 27.2:
+    `auth=undetermined recognizer=true available=true on_device=true usage_string=true`
+    on a Mac where Speech Recognition was never requested, exit 0, no dialog.
+    """
+    try:
+        done = _run([str(binary or BINARY), "--status"], timeout)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if done.returncode != 0:
+        return {}
+    return dict(part.split("=", 1) for part in (done.stdout or "").split() if "=" in part)
+
+
+#: What `status()`'s `auth` means for somebody reading the startup line. ASCII, like every
+#: startup line (`say` may write to a cp437 console).
+_AUTH_WHY = {
+    "denied": ("Speech Recognition is switched off for the terminal you started Flow "
+               "from - System Settings > Privacy & Security > Speech Recognition"),
+    "restricted": "Speech Recognition is restricted on this Mac (a device policy)",
+}
 
 
 def available(compile_if_missing: bool = True,
@@ -120,10 +188,25 @@ def available(compile_if_missing: bool = True,
     """
     if not compile_if_missing and sys.platform == "darwin" and not BINARY.exists():
         return False, ("not built yet - run once with --engine native to compile it")
+    if not compile_if_missing and sys.platform == "darwin" and not _up_to_date():
+        return False, ("built by an older Flow - run once with --engine native to "
+                       "rebuild it")
     try:
         binary = build()
     except NotAvailable as exc:
         return False, str(exc)
+    # Asked before the probe, because the probe *asks the user*: a decision already made
+    # is said at once, and a launch never raises a dialog nobody asked it to.
+    known = status(binary, min(timeout, 10.0))
+    auth = known.get("auth", "")
+    if auth in _AUTH_WHY:
+        return False, _AUTH_WHY[auth]
+    if known.get("on_device") == "false":
+        return False, ("on-device recognition unavailable - enable Dictation in System "
+                       "Settings so macOS downloads the offline model")
+    if auth == "undetermined" and not compile_if_missing:
+        return False, ("Speech Recognition has not been granted yet - run once with "
+                       "--engine native to be asked")
     try:
         probe = _run([str(binary), "--probe"], timeout)
     except subprocess.TimeoutExpired:

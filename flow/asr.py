@@ -369,6 +369,14 @@ def _cuda_probe() -> bool:
     # stage a failure stops at is the one still holding the reason — including the
     # `except` below, which cannot see how far it got.
     _cuda_why = "CUDA could not be probed"
+    if sys.platform == "darwin":
+        # Not "no NVIDIA device": that reads as something missing from this machine, and a
+        # Mac is not missing anything - CTranslate2, which runs Whisper, has no Metal
+        # backend, so Whisper is a CPU engine here by construction. The GPU on a Mac is
+        # Parakeet's (`parakeet.gpu_backend`, Metal), and the line says where to find it.
+        _cuda_why = ("Whisper runs on the CPU on a Mac (CTranslate2 has no Metal backend); "
+                     "Parakeet's GPU build uses the Mac's GPU")
+        return _cuda_ok
     try:
         import ctypes
 

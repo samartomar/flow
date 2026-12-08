@@ -49,6 +49,7 @@ process name and a title as plain strings and knows nothing about where they cam
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
 
 PROMPT = "prompt"
@@ -167,6 +168,12 @@ def keys() -> tuple[str, ...]:
 # `inject.EDITOR_HOSTS` are. A missing program costs that program the right guess until
 # somebody sets it in Flow Home; an entry for a program nobody has installed costs
 # nothing. The lists are the common cases on Windows, not a census.
+#
+# Each list also carries the macOS names, which are the app's executable
+# (`CFBundleExecutable`, what System Events calls the frontmost process and what
+# `inject_mac.frontmost` reports): no extension, and not always the name on the Dock -
+# Visual Studio Code is "Code", Ghostty is "ghostty". Read from the bundles on an M5 Pro
+# (2026-12-06) where the app was installed; the rest are each vendor's published name.
 
 #: Terminals. A dictation into a shell is a prompt for the agent CLI running in it - the
 #: product's own first scenario - and never an email. Repeated from `inject` rather than
@@ -178,6 +185,9 @@ _TERMINALS = frozenset({
     "pwsh.exe", "mintty.exe", "bash.exe", "alacritty.exe", "wezterm-gui.exe",
     "kitty.exe", "hyper.exe", "conemu64.exe", "conemu.exe", "cmder.exe", "warp.exe",
     "tabby.exe", "wsl.exe", "ubuntu.exe",
+    # macOS
+    "terminal", "iterm2", "ghostty", "warp", "kitty", "alacritty", "wezterm-gui",
+    "hyper", "tabby",
 })
 
 #: Editors with an agent chat in them, and the AI apps themselves.
@@ -196,6 +206,11 @@ _AI_APPS = frozenset({
     "chatgpt.exe", "claude.exe", "codex.exe", "copilot.exe", "gemini.exe",
     "perplexity.exe", "lm studio.exe", "lmstudio.exe", "msty.exe", "jan.exe",
     "ollama app.exe", "poe.exe", "grok.exe",
+    # macOS
+    "code", "code - insiders", "cursor", "windsurf", "zed", "positron", "kiro",
+    "xcode", "idea", "pycharm", "webstorm", "rider", "goland", "clion", "phpstorm",
+    "rubymine", "rustrover", "datagrip", "fleet", "android studio",
+    "chatgpt", "claude", "codex", "perplexity", "lm studio", "msty", "jan", "ollama",
 })
 
 _MAIL_APPS = frozenset({
@@ -203,6 +218,9 @@ _MAIL_APPS = frozenset({
     "mailspring.exe", "mailbird.exe", "mailclient.exe", "superhuman.exe",
     "spark desktop.exe", "postbox.exe", "protonmail.exe", "proton mail.exe",
     "bluemail.exe", "zohomail.exe",
+    # macOS
+    "mail", "microsoft outlook", "thunderbird", "spark desktop", "superhuman",
+    "mimestream", "airmail", "canary mail", "proton mail",
 })
 
 _CHAT_APPS = frozenset({
@@ -212,6 +230,9 @@ _CHAT_APPS = frozenset({
     "rocket.chat.exe", "wechat.exe", "weixin.exe", "line.exe", "viber.exe",
     "skype.exe", "lark.exe", "feishu.exe", "dingtalk.exe", "webex.exe",
     "ciscocollabhost.exe", "beeper.exe", "messenger.exe", "googlechat.exe",
+    # macOS
+    "slack", "microsoft teams", "msteams", "discord", "whatsapp", "telegram", "signal",
+    "messages", "element", "mattermost", "wechat", "beeper", "messenger", "webex",
 })
 
 #: One process for every site, so these are judged by the title instead.
@@ -220,6 +241,9 @@ _BROWSERS = frozenset({
     "opera_gx.exe", "vivaldi.exe", "arc.exe", "zen.exe", "librewolf.exe",
     "waterfox.exe", "chromium.exe", "thorium.exe", "floorp.exe", "dia.exe",
     "comet.exe", "duckduckgo.exe", "iexplore.exe", "safari.exe",
+    # macOS
+    "google chrome", "safari", "firefox", "microsoft edge", "brave browser", "arc",
+    "opera", "vivaldi", "orion", "chromium", "zen", "dia", "comet", "duckduckgo",
 })
 
 #: Site names as they appear as a *whole segment* of a window title.
@@ -334,7 +358,15 @@ def _site(title: str) -> str | None:
 #: What Flow says beside a rewrite it cannot take back by voice, in a window that has an
 #: undo of its own. Not said in a terminal, where Ctrl+Z is not undo: in a shell it
 #: suspends whatever is running.
-UNDO_HINT = "Ctrl+Z there undoes it"
+#:
+#: On a Mac the window's undo is Command-Z, and Ctrl+Z there is nothing at all in most
+#: apps, so the hint names the key that works. "⌘Z" is not cp437, which is fine: that is
+#: the Windows console's code page, and only the Windows spelling is ever printed there.
+def undo_hint(platform: str) -> str:
+    return "\u2318Z there undoes it" if platform == "darwin" else "Ctrl+Z there undoes it"
+
+
+UNDO_HINT = undo_hint(sys.platform)
 
 
 def is_terminal(app: str) -> bool:

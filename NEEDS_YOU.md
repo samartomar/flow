@@ -15,6 +15,40 @@ surface, and which one" and took out the eight desk checks that existed only for
 Classic pill's window; the retirement and what is left of it are in decisions.md,
 "One surface".
 
+## On the Mac — what needs your hands (2026-12-06)
+
+Built and green on this Mac without anyone at the keyboard (decisions.md, 2026-12-06).
+Everything below is behind a macOS permission dialog or a real voice, so it is yours.
+While Flow runs from a terminal, each dialog names the terminal: grant it there.
+
+- [ ] **First launch.** `uv run flow` from Terminal. Expect the helper compile line once,
+  then "chord unavailable: macOS has not granted Input Monitoring…" with the System
+  Settings path, and the Parakeet Metal download starting in the background.
+- [ ] **The chord.** Grant Terminal Input Monitoring, quit and relaunch. Expect
+  "chord hold ctrl+cmd". Hold Control+Command, speak, let go: text lands. Tap it:
+  hands-free. Ctrl+Cmd+F: full screen, no dictation. Control+Option+Command: Ask.
+  Right-hand keys, and a PC keyboard's Win key, too.
+- [ ] **Fn (only if chosen).** Fn is not a talk key by default since 2026-12-08. With
+  `chord: fn` in the profile, expect "chord hold fn". Set Keyboard > "Press fn key to" >
+  Do Nothing, then hold Fn, speak, let go: text lands. Tap Fn: hands-free. Fn+an arrow:
+  no dictation.
+- [ ] **Paste.** Grant Terminal Accessibility. Dictate into TextEdit, Safari, Terminal
+  and VS Code — by chord, and again after clicking the pill (focus should go back to
+  the app you were in; the open question is whether macOS 27 lets a background helper
+  activate it). A multi-line dictation into Terminal is refused; something you copy
+  within 8 s of a paste is kept. Note the release-to-paste latency.
+- [ ] **The pill by hand.** Click-and-hold it with TextEdit in front and see which app
+  is frontmost; Ctrl-click and two-finger click open the menu; the Dock icon brings it
+  back; ⌘Q quits cleanly.
+- [ ] **Apple's recogniser.** `uv run flow --engine native` once and answer the Speech
+  Recognition dialog; it has never heard real speech or been scored on EdAcc.
+- [ ] **A live session on Parakeet Metal**: real microphone, a final landing.
+- [ ] **Spoken replies.** A `say` reply stops at once when you talk over it, and ~0.6 s to
+  first audio feels right in Ask.
+- [ ] **Yours to decide: a Mac download.** A signed, notarised `.app` (Apple Developer
+  ID, $99/yr) is what makes the dialogs name Flow, gives Flow a menu-bar icon and lets
+  Finder launch it — docs/mac-plan.md Phase 5.
+
 ## From the 2026-11-22 round — what only you can do, decide or see
 
 The round is in [docs/decisions.md](docs/decisions.md) under 2026-11-22. These are its

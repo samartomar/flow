@@ -120,6 +120,23 @@ class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):
         self.assertIsNone(cmd)
         self.assertIn('uv pip install "edge-tts>=7.2"', why)
 
+    def test_a_mac_started_from_finder_looks_where_uv_installs_itself(self):
+        # launchd's PATH has no ~/.local/bin or /opt/homebrew/bin, which is where uv is.
+        seen = {}
+
+        def which(name, *a, path=None, **k):
+            seen["path"] = path
+            return "/Users/me/.local/bin/uv" if path and "/wide" in path else None
+
+        with mock.patch.dict("os.environ", {"PATH": "/usr/bin:/bin"}, clear=True), \
+                mock.patch.object(vp.sys, "platform", "darwin"), \
+                mock.patch.object(vp.sys, "frozen", False, create=True), \
+                mock.patch.object(vp.shutil, "which", which), \
+                mock.patch("flow.refine.search_path", return_value="/usr/bin:/bin:/wide"):
+            cmd, _why = vp.installer("edge-tts>=7.2")
+        self.assertEqual(cmd[0], "/Users/me/.local/bin/uv")
+        self.assertEqual(seen["path"], "/usr/bin:/bin:/wide")
+
     def test_the_windows_download_installs_nothing(self):
         with mock.patch.object(vp.sys, "frozen", True, create=True):
             cmd, why = vp.installer("piper-tts>=1.6")

@@ -1,5 +1,14 @@
 # Flow on macOS — the full set
 
+**Update 2026-12-06, the first day on a Mac** (M5 Pro, macOS 27.2.1): Phases 1–4 are
+built and the suite is green on it; numbers and choices are in decisions.md under
+2026-12-06. Done without a person at the keyboard: Parakeet Metal as `auto` (measured),
+the `flow_keys` chord and paste helper (compiled, preflight checked), focus handed back
+after a pill click, the pill drawn and photographed in every state (`compact_shots.py`,
+`shots.py`, `surface_probe.py`, Home pages), `say` replies, one Flow per user. Still open:
+everything behind a TCC grant (Phase 0 items 3–5 as a person does them), Apple's
+recogniser on real speech, a menu-bar icon, and Phase 5's signed `.app`.
+
 **Status:** plan, 2026-10-05. Nothing here has run on a Mac yet. Every line that says
 "measure" is a number this repository does not have, and the plan is ordered so that
 those numbers arrive before the code that would depend on them.

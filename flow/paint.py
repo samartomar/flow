@@ -227,6 +227,8 @@ def load_fonts(paths) -> int:
     already substitutes like for like for whatever did not arrive.
     """
     global _collection
+    if _MAC:
+        return _load_fonts_mac(paths)
     if _start() is None:
         return 0
     added = 0
@@ -248,6 +250,59 @@ def load_fonts(paths) -> int:
             continue
         _font_files.add(path)
         added += 1
+    return added
+
+
+#: `kCTFontManagerScopeProcess`: the Mac's `FR_PRIVATE` — this process only, nothing
+#: installed, nothing to uninstall, gone when the process is.
+_CT_SCOPE_PROCESS = 1
+#: Read once, and a name of its own so the GDI+ tests can pin the Windows path on a Mac.
+_MAC = sys.platform == "darwin"
+
+
+def _load_fonts_mac(paths) -> int:
+    """The bundled files registered with CoreText for this process. How many went in.
+
+    **Measured on a Mac (Tk 9.0.4, macOS 27, 2026-12-06):** with nothing registered,
+    every Flow font spec came back `.AppleSystemUIFont` — the whole surface in San
+    Francisco where the design says Plex. `CTFontManagerRegisterFontsForURL` at process
+    scope fixes it, and works whether it runs before or after the first Tk window:
+    `font actual` answered "IBM Plex Sans" and "IBM Plex Mono" both ways. Through ctypes
+    into two system frameworks, no dependency (R16), and every failure is a skipped
+    file, the rule `load_fonts` keeps on Windows.
+
+    Weight is not a family here the way it is under GDI: Tk on Aqua matches
+    "IBM Plex Sans Medm" to the "IBM Plex Sans" family at its regular weight (measured,
+    same run), which is the nearest thing Tk's two-weight vocabulary can ask for.
+    """
+    try:
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        ct = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
+        make_url = cf.CFURLCreateFromFileSystemRepresentation
+        make_url.restype = ctypes.c_void_p
+        make_url.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
+        register = ct.CTFontManagerRegisterFontsForURL
+        register.restype = ctypes.c_bool
+        register.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+    except (AttributeError, OSError):
+        return 0
+    added = 0
+    for path in paths:
+        path = str(path)
+        if path in _font_files or not os.path.isfile(path):
+            continue
+        raw = os.fsencode(path)
+        url = make_url(None, raw, len(raw), False)
+        if not url:
+            continue
+        try:
+            ok = register(url, _CT_SCOPE_PROCESS, None)
+        finally:
+            cf.CFRelease(url)
+        if ok:
+            _font_files.add(path)
+            added += 1
     return added
 
 

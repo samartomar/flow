@@ -5,9 +5,11 @@ for somebody: the room, the voice, and the words.
 """
 
 import json
+import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -878,6 +880,17 @@ class TestTheWorkspaceRecents(unittest.TestCase):
         self.assertEqual(path_key(r"D:\dev\X"), path_key("D:/DEV/x/"))
         self.assertIsNone(path_key(None))
         self.assertIsNone(path_key(""))
+
+
+class TestAMacFoldsWorkspaceCase(unittest.TestCase):
+    def test_two_spellings_of_one_folder_are_one_workspace_on_a_mac(self):
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(path_key("/Users/me/Dev/Flow/"), path_key("/Users/me/dev/flow"))
+
+    def test_linux_keeps_case(self):
+        with mock.patch.object(sys, "platform", "linux"):
+            if os.path.normcase("A") == "A":  # a POSIX normcase, i.e. not running on Windows
+                self.assertNotEqual(path_key("/home/me/Dev"), path_key("/home/me/dev"))
 
 
 def written(**fields) -> Profile:

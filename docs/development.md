@@ -24,6 +24,10 @@ flow/
   ui.py        the pill, the draft bubble and the hand editor (tkinter), DPI-aware
   inject.py    clipboard + SendInput, and terminal-safe paste (ctypes, P7)
   hotkey.py    RegisterHotKey on its own message-loop thread (ctypes)
+  keys_mac.py, inject_mac.py, windows_mac.py, mac_app.py
+               the Mac's hands, paste, window questions and Flow.app link
+native/       Swift compiled on a Mac: flow_keys (event tap, paste), flow_stt
+               (on-device decoder), flow_app (Flow.app: menu bar and permissions)
   diag.py      the wordless trace, and the identity block every benchmark records
 scripts/       benchmarks, probes, the soak test and the self-drive harness
 tests/         ~3,100 tests: routing, state machine, filters, phonetics, resilience
@@ -109,6 +113,8 @@ anywhere, and Send reporting success. After: 18 of 18.
 | `tk_probe.py` | the window attributes the pill depends on |
 | `ui_probe.py` | render the pill and bubble against a fake session that walks every state — `--hold STATE` pins one, `--bare` drops the draft, `--sent` presses Send so the card it leaves behind can be looked at |
 | `slim.py` | trim the unreachable dependencies |
+| `build_mac_app.py` | build, sign with Flow's own certificate (`~/.flow/signing`) and install Flow.app on a Mac; rebuilds only when the launcher changed |
+| `mac_capture.py` | the visual checks (`compact_shots`, `shots`, `surface_probe`, Home pages) on macOS |
 
 Every benchmark writes an `identity` block into its result file — the date, the
 `faster-whisper` and `ctranslate2` versions, and the cache revision of each model tier

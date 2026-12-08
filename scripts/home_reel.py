@@ -26,6 +26,10 @@ file rather than the demo's temporary folder, which has the user name in it.
 
     uv run --no-sync --with pillow --with playwright python scripts/home_reel.py
     uv run --no-sync --with pillow --with playwright python scripts/home_reel.py --frames out/
+    uv run --no-sync --with pillow --with playwright python scripts/home_reel.py --pages out/
+
+`--pages` is the half a Mac can run: each page as its own PNG, in Chrome (or Edge) found
+in /Applications, with no pill and no reel.
 
 Playwright drives the Edge that Windows ships (`channel="msedge"`), so it downloads no
 browser of its own. After a new take, `scripts/social_card.py` rebuilds the repo's social
@@ -365,11 +369,59 @@ def warm(page) -> None:
         page.wait_for_timeout(1500 if name == "models" else 800)
 
 
+def _channel() -> str:
+    """The installed browser Playwright drives, so it downloads none of its own: the Edge
+    Windows ships, or on a Mac whichever of Chrome and Edge is in /Applications (Chrome
+    first, as `flow.home.window` prefers it there)."""
+    if sys.platform != "darwin":
+        return "msedge"
+    for channel, app in (("chrome", "Google Chrome.app"), ("msedge", "Microsoft Edge.app")):
+        if (Path("/Applications") / app).is_dir() or (Path.home() / "Applications" / app).is_dir():
+            return channel
+    return "chrome"
+
+
+#: The pages `--pages` photographs, in the rail's order, and the name each PNG takes.
+PAGES = ("home", "history", "voice", "styles", "ask", "lenses", "models", "settings", "start")
+
+
+def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list[Path]:
+    """Every Flow Home page, one PNG each, at `scale` (2 is a Retina Mac's).
+
+    The reel's half that needs no pill: the pill's frames come from the bitmaps it hands
+    Windows (`compact_reel.Tap`), which a Mac does not have, but the page is the same
+    page in any Chromium. `tall` photographs the whole scroll height, so a clipped card
+    at the bottom of Settings is in the picture rather than below it.
+    """
+    from playwright.sync_api import sync_playwright
+
+    out.mkdir(parents=True, exist_ok=True)
+    taken = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel=_channel(), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": VIEW[0], "height": VIEW[1]},
+                                    device_scale_factor=scale)
+            page.goto(home.url("home"))
+            page.wait_for_selector(NAV.format("home"))
+            warm(page)
+            for i, name in enumerate(PAGES):
+                page.evaluate(f"location.hash = '#/{name}'")
+                page.wait_for_timeout(1500 if name == "models" else 900)
+                path = out / f"{i + 1:02d}-home-{name}.png"
+                page.screenshot(path=str(path), full_page=tall)
+                taken.append(path)
+                print(f"  {path.name}", flush=True)
+        finally:
+            browser.close()
+    return taken
+
+
 def record_home(home, session) -> Director:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="msedge", headless=True)
+        browser = p.chromium.launch(channel=_channel(), headless=True)
         try:
             page = browser.new_page(viewport={"width": VIEW[0], "height": VIEW[1]},
                                     device_scale_factor=1)
@@ -705,10 +757,20 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=REPO / "docs" / "flow.gif")
     ap.add_argument("--frames", type=Path, default=None,
                     help="also write every output frame as a PNG here, to look at")
+    ap.add_argument("--pages", type=Path, default=None,
+                    help="photograph every Flow Home page into this folder and stop - no "
+                         "pill, no reel; what a Mac can run")
     args = ap.parse_args()
 
     shift_clock()
     home, session = build_home()
+    if args.pages:
+        try:
+            print(f"photographing Flow Home in a headless {_channel()}...", flush=True)
+            photograph_pages(home, args.pages)
+        finally:
+            home.close()
+        return
     try:
         print("recording Flow Home in a headless Edge...", flush=True)
         director = record_home(home, session)

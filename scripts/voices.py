@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow.speak import Speaker, host, installed_voices  # noqa: E402
+from flow.speak import SAY, Speaker, host, installed_voices  # noqa: E402
 
 #: Long enough to hear prosody rather than just timbre, and it is a real answer of the
 #: kind converse mode produces — a voice that handles an acronym and a number badly is
@@ -63,6 +63,8 @@ def to_wav(name: str, path: Path) -> bool:
     The path was spliced raw once, inside `'...'`: a checkout under a folder with an
     apostrophe in its name would end the string and run the rest as a command.
     """
+    if sys.platform == "darwin":
+        return _say_to_wav(name, path)
     b64 = _b64(SAMPLE)
     nb64 = _b64(name)
     pb64 = _b64(str(path))
@@ -84,6 +86,24 @@ def to_wav(name: str, path: Path) -> bool:
     done = subprocess.run(
         [host(), "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True, text=True,
+    )
+    return done.returncode == 0 and path.exists()
+
+
+def _say_to_wav(name: str, path: Path) -> bool:
+    """The macOS half of `to_wav`: `say` renders straight to a file, no speakers.
+
+    An argument list and stdin rather than a script, so the voice name, the path and the
+    sentence are each one argv entry or the input stream and never code. WAVE at 16-bit
+    little-endian so the file is the same kind of `.wav` the Windows half writes; `say`'s
+    own default is AIFF. A name `say` does not know silently falls back to the system
+    voice (measured on macOS 27.2), so success here means "a file was written", not
+    "that voice was used" - the listing above is the check that the name is real.
+    """
+    done = subprocess.run(
+        [SAY, "-v", name, "-o", str(path), "--file-format=WAVE",
+         "--data-format=LEI16@22050", "-f", "-"],
+        input=SAMPLE, capture_output=True, text=True,
     )
     return done.returncode == 0 and path.exists()
 

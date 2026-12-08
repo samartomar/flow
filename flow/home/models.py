@@ -157,7 +157,16 @@ PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU)
 #: 0.016 (63x real time, p50 88 ms) on parakeet.cpp v0.6.1, 2026-11-08 - it was 0.020 (p50
 #: 107 ms) on v0.5.0, with the same 14.5 errors. Vulkan 0.036 (27x, p50 211 ms) is still
 #: v0.5.0's: not re-measured on v0.6.1, so if anything it understates the speed.
-GPU_RTF = {"cuda": 0.016, "vulkan": 0.036}
+#:
+#: Metal is not the GTX 1070, so it carries its own basis (`GPU_BASIS`): 0.010 (103x real
+#: time, p50 53 ms, p95 112 ms, load 0.4 s warm) on an Apple M5 Pro (20-core GPU, macOS
+#: 27.2), parakeet.cpp v0.6.1, 2026-12-06, same 300 clips, **14.5 errors per 100 words** -
+#: the same model file, and level with CUDA's 14.5 to a tenth.
+GPU_RTF = {"cuda": 0.016, "vulkan": 0.036, "metal": 0.010}
+
+#: What a backend's `GPU_RTF` was measured on, when it is not `MEASURED_ON`'s GTX 1070 -
+#: said beside the speed as the ONNX rows' "CPU" is.
+GPU_BASIS = {"metal": "an M5 Pro"}
 
 #: Every row the page lists. `BY_NAME` stays Whisper-only on purpose — see the docstring.
 SPECS = {**BY_NAME, **{spec.name: spec for spec in PARAKEET_SPECS}}
@@ -260,7 +269,8 @@ _GPU: dict | None = None
 
 
 def gpu() -> dict | None:
-    """{"name", "memory_mb"} for the first NVIDIA card, from `nvidia-smi`, or None.
+    """{"name", "memory_mb"} for the first NVIDIA card, from `nvidia-smi`, or None. On a
+    Mac, the Apple GPU instead (`_apple_gpu`).
 
     Asked once per process: the card does not change mid-session, and the query is a
     process start. CTranslate2 reports whether CUDA works but not what the card is
@@ -271,6 +281,9 @@ def gpu() -> dict | None:
     if _GPU is not None:
         return _GPU or None
     _GPU = {}
+    if sys.platform == "darwin":
+        _GPU = _apple_gpu()
+        return _GPU or None
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         out = subprocess.run(
@@ -283,6 +296,33 @@ def gpu() -> dict | None:
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return _GPU or None
+
+
+def _apple_gpu() -> dict:
+    """{"name", "memory_mb": None} for an Apple silicon GPU, or {} on an Intel Mac.
+
+    The name is the chip's ("Apple M5 Pro, 20-core GPU, Metal"), from the GPU driver's own
+    registry entry - `ioreg`, 23 ms measured on an M5 Pro, where `system_profiler` takes
+    most of a second. **No memory figure**, deliberately: the page writes "N GB video
+    memory" after it, and an Apple GPU has no memory of its own - it shares the Mac's, so
+    any number there would be the machine's RAM under a label that says otherwise.
+    """
+    try:
+        out = subprocess.run(["ioreg", "-rc", "AGXAccelerator", "-d1"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    fields = {}
+    for line in out.splitlines():
+        key, sep, value = line.strip().partition(" = ")
+        if sep and key.strip('"') in ("model", "gpu-core-count"):
+            fields.setdefault(key.strip('"'), value.strip().strip('"'))
+    model = fields.get("model", "")
+    if not model:
+        return {}
+    cores = fields.get("gpu-core-count", "")
+    name = f"{model}, {cores}-core GPU, Metal" if cores.isdigit() else f"{model} GPU, Metal"
+    return {"name": name, "memory_mb": None}
 
 
 def compute_types(device: str) -> list[str]:
@@ -606,7 +646,8 @@ class ModelManager:
                 # What the speed was measured on when it was not the GPU the page's
                 # footnote names: "" for the Whisper rows and the GPU build, "CPU" for the
                 # two ONNX builds.
-                "speed_basis": spec.basis,
+                "speed_basis": (GPU_BASIS.get(backend, spec.basis) if spec.variant == "gpu"
+                                else spec.basis),
                 # Which GPU backend the speed is for ("CUDA" or "Vulkan"), for the GPU row.
                 "backend": parakeet.BACKEND_LABEL.get(backend, "") if spec.variant == "gpu" else "",
                 "note": spec.note,
@@ -643,7 +684,9 @@ class ModelManager:
         unlisted_bytes = sum(size for _spec, size in unlisted)
         cached = (sum(sizes.get(s.repo, 0) for s in (*CATALOG, *RETIRED))
                   + sum(parakeet.installed_bytes(s.variant) for s in PARAKEET_SPECS))
-        info = gpu() if device == "cuda" or sys.platform == "win32" else None
+        # A Mac is asked too: Whisper never runs on its GPU (CTranslate2 has no Metal), but
+        # Parakeet's GPU build does, and the page names the GPU it would run on.
+        info = gpu() if device == "cuda" or sys.platform in ("win32", "darwin") else None
         asked = getattr(asr, "asked", (None, None)) if asr is not None else (None, None)
         if not (isinstance(asked, tuple) and len(asked) == 2):
             asked = (None, None)

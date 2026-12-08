@@ -57,6 +57,13 @@ def synth(text: str, name: str) -> Path:
     path = CACHE / f"{name}.wav"
     if path.exists():
         return path
+    if sys.platform == "darwin":
+        # macOS's `say` in place of SAPI: the same 16 kHz mono 16-bit WAV, the text on
+        # stdin so nothing in it is an argument.
+        subprocess.run(["/usr/bin/say", "-o", str(path), "--file-format=WAVE",
+                        "--data-format=LEI16@16000", "-f", "-"],
+                       input=text, text=True, check=True, capture_output=True)
+        return path
     safe = text.replace("'", "''")
     script = (
         "Add-Type -AssemblyName System.Speech; "

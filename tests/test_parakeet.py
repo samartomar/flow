@@ -732,9 +732,19 @@ class TestAutoPicksTheGpuBuild(unittest.TestCase):
         self.assertEqual(self.pick(variant="auto")[0][0], "parakeet")
         self.assertEqual(self.pick(variant="gpu")[0][0], "parakeet")
 
-    def test_a_mac_has_no_gpu_backend_so_its_native_path_is_untouched(self):
-        # The real answer on a Mac, not a patched one: `_detect_backend` says Windows-only.
-        with mock.patch.object(sys, "platform", "darwin"):
+    def test_an_apple_silicon_mac_has_metal_so_auto_picks_the_gpu_build_there_too(self):
+        # The real detection on a Mac, with only the chip question answered: Metal, and with
+        # it the same `auto` as a PC with a GPU backend (decisions.md 2026-12-06).
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(parakeet, "_apple_silicon", return_value=True):
+            self.assertEqual(parakeet._detect_backend()[0], "metal")
+        (engine, why), _s, _f = self.pick(backend="metal", platform="darwin")
+        self.assertEqual(engine, "parakeet")
+        self.assertIn("GPU", why)
+
+    def test_an_intel_mac_has_no_gpu_backend_so_its_native_path_is_untouched(self):
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(parakeet, "_apple_silicon", return_value=False):
             self.assertEqual(parakeet._detect_backend()[0], "")
 
 

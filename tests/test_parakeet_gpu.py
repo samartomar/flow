@@ -250,7 +250,9 @@ class TestTheHelperProcess(_Case):
         helper, _ = self.helper(mode="oom")
         with self.assertRaises(parakeet.NotAvailable) as raised:
             helper.start(timeout=20)
-        self.assertIn("not enough video memory", str(raised.exception))
+        # A Mac's GPU shares the machine's memory, so it is not called "video memory" there.
+        self.assertIn("not enough free memory" if sys.platform == "darwin"
+                      else "not enough video memory", str(raised.exception))
 
     def test_any_other_crash_carries_the_exit_code_and_its_last_words(self):
         helper, _ = self.helper(mode="crash")
@@ -555,12 +557,30 @@ class TestTheBackendChoice(unittest.TestCase):
         self.assertEqual(backend, "")
         self.assertIn("no GPU", why)
 
-    def test_windows_only_for_now(self):
-        for platform in ("linux", "darwin"):
-            with self.subTest(platform=platform):
-                backend, why = self.detect(platform=platform)
-                self.assertEqual(backend, "")
-                self.assertIn("Windows", why)
+    def test_linux_has_no_gpu_build_yet(self):
+        backend, why = self.detect(platform="linux")
+        self.assertEqual(backend, "")
+        self.assertIn("Windows", why)
+
+    def test_apple_silicon_is_metal_whatever_the_windows_probes_say(self):
+        with mock.patch.object(parakeet, "_apple_silicon", return_value=True):
+            self.assertEqual(self.detect(platform="darwin"), ("metal", ""))
+
+    def test_an_intel_mac_has_none_and_says_why(self):
+        with mock.patch.object(parakeet, "_apple_silicon", return_value=False):
+            backend, why = self.detect(platform="darwin")
+        self.assertEqual(backend, "")
+        self.assertIn("Apple silicon", why)
+
+    def test_rosetta_python_on_apple_silicon_still_finds_metal(self):
+        # An x86_64 interpreter on an arm64 Mac: the kernel's answer decides, not Python's.
+        done = subprocess.CompletedProcess([], 0, stdout="1\n")
+        with mock.patch("platform.machine", return_value="x86_64"), \
+                mock.patch.object(parakeet.subprocess, "run", return_value=done):
+            self.assertTrue(parakeet._apple_silicon())
+        with mock.patch("platform.machine", return_value="x86_64"), \
+                mock.patch.object(parakeet.subprocess, "run", side_effect=OSError):
+            self.assertFalse(parakeet._apple_silicon())
 
     def test_the_answer_is_remembered(self):
         with mock.patch.object(parakeet, "_backend_cache", None), \
@@ -895,7 +915,8 @@ class TestTheMainPathKnowsTheGpuBuild(unittest.TestCase):
                 mock.patch("flow.__main__.say") as say:
             self.assertEqual(_saved_parakeet_engine("gpu")[0], "whisper")
         self.assertIn("Vulkan helper", say.call_args.args[0])
-        self.assertIn("model files are already on this PC", say.call_args.args[0])
+        here = "this Mac" if sys.platform == "darwin" else "this PC"
+        self.assertIn(f"model files are already on {here}", say.call_args.args[0])
         fetching.assert_not_called()
 
     def test_the_flag_downloads_the_gpu_build_saying_both_sources_and_the_total(self):
@@ -970,3 +991,174 @@ class TestEachBuildSaysWhatItIs(unittest.TestCase):
                   parakeet.ParakeetGpuTranscriber(backend="vulkan")):
             for component, version in t.identity():
                 self.assertRegex(version, _TOKEN, f"{component}={version!r}")
+
+
+class TestTheMetalBuild(_Case):
+    """The macOS release: a `.tar.gz`, an executable with no extension and mode bits to
+    set, and no Job Object - so the clean-up after a hard kill happens at the next start."""
+
+    def make_tar(self, exe=None, extra=None) -> bytes:
+        import tarfile
+
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tf:
+            def add(name, data, kind=tarfile.REGTYPE, link=""):
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname, info.size = kind, link, len(data)
+                info.mode = 0o644
+                tf.addfile(info, io.BytesIO(data) if kind == tarfile.REGTYPE else None)
+            base = "parakeet-v0.6.1-bin-macos-metal-arm64/"
+            add(base + "parakeet-server", exe if exe is not None else self.exe_bytes)
+            add(base + "LICENSE", b"MIT\n")
+            add(base + "README.md", b"readme")
+            add(base + "parakeet-cli", b"cli")
+            for name, (data, kind, link) in (extra or {}).items():
+                add(name, data, kind, link)
+        return out.getvalue()
+
+    def metal(self, tar_bytes):
+        runtime = parakeet.Runtime(
+            "metal", parakeet.File("release-metal.tar.gz", len(tar_bytes), _sha(tar_bytes)),
+            _sha(self.exe_bytes), len(self.exe_bytes), exe="parakeet-server")
+        serve = self.tmp / "serve"
+        serve.mkdir(exist_ok=True)
+        (serve / runtime.zip.name).write_bytes(tar_bytes)
+        (serve / "m.gguf").write_bytes(self.model_bytes)
+        url = lambda name: (serve / name).as_uri()  # noqa: E731
+        patches = (mock.patch.dict(parakeet.RUNTIMES, {"metal": runtime}),
+                   mock.patch.object(parakeet, "gpu_backend", return_value=("metal", "")))
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return url
+
+    def test_the_tarball_lands_with_only_the_server_and_its_licence(self):
+        url = self.metal(self.make_tar())
+        parakeet.fetch("gpu", backend="metal", url_for=url, runtime_url_for=url)
+        root = parakeet.runtime_dir("metal")
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["LICENSE", "parakeet-server"])
+        self.assertTrue(parakeet.runtime_present("metal"))
+        self.assertTrue(parakeet.model_present("gpu"))
+        self.assertEqual(parakeet.verify_runtime("metal"), root / "parakeet-server")
+
+    @unittest.skipIf(sys.platform == "win32", "mode bits are a POSIX question")
+    def test_the_server_is_executable_after_it_is_unpacked(self):
+        url = self.metal(self.make_tar())
+        parakeet.fetch("gpu", backend="metal", url_for=url, runtime_url_for=url)
+        exe = parakeet.runtime_dir("metal") / "parakeet-server"
+        self.assertTrue(os.access(exe, os.X_OK))  # 0644 in the tar: a PermissionError at Popen
+
+    def test_a_symlink_or_a_climbing_member_is_never_what_is_taken(self):
+        import tarfile
+
+        url = self.metal(self.make_tar(extra={
+            "parakeet-server": (b"", tarfile.SYMTYPE, "/bin/sh"),
+            "../parakeet-server": (b"evil", tarfile.REGTYPE, ""),
+        }))
+        parakeet.fetch("gpu", backend="metal", url_for=url, runtime_url_for=url)
+        exe = parakeet.runtime_dir("metal") / "parakeet-server"
+        self.assertFalse(exe.is_symlink())
+        self.assertEqual(exe.read_bytes(), self.exe_bytes)
+        self.assertFalse((self.tmp / "parakeet-server").exists())
+
+    def test_a_tarball_with_an_unpinned_server_is_refused(self):
+        url = self.metal(self.make_tar(exe=b"\xcf\xfa\xed\xfe some other server"))
+        with self.assertRaises(parakeet.NotAvailable) as raised:
+            parakeet.fetch("gpu", backend="metal", url_for=url, runtime_url_for=url)
+        self.assertIn("not the one this Flow pins", str(raised.exception))
+        self.assertFalse(parakeet.runtime_dir("metal").exists())
+
+    def test_a_corrupt_tarball_is_a_reason_not_a_crash(self):
+        url = self.metal(b"\x1f\x8b not really gzip at all")
+        with self.assertRaises(parakeet.NotAvailable) as raised:
+            parakeet.fetch("gpu", backend="metal", url_for=url, runtime_url_for=url)
+        self.assertIn("could not unpack", str(raised.exception))
+
+
+class TestTheShippedMetalPin(unittest.TestCase):
+    def test_the_pin_is_the_published_macos_arm64_release(self):
+        # Downloaded and hashed on an M5 Pro, 2026-12-06; the archive digest is GitHub's own.
+        metal = parakeet.RUNTIMES["metal"]
+        self.assertEqual(metal.zip.name, "parakeet-v0.6.1-bin-macos-metal-arm64.tar.gz")
+        self.assertEqual(metal.zip.size, 2_587_801)
+        self.assertEqual(metal.zip.sha256,
+                         "bc97b5e6253e928d1127f48f08242324317495ef8708e31db1e09b9537d1bb74")
+        self.assertEqual((metal.exe, metal.exe_bytes), ("parakeet-server", 3_508_784))
+        self.assertEqual(metal.exe_sha256,
+                         "868881f3da9bc9c5e72e57fe0d9e8a66bb84199cb374b7814e159d4f5917c6ba")
+        self.assertEqual(metal.dirname, "parakeet-cpp-v0.6.1-metal")
+        self.assertEqual(parakeet.BACKEND_LABEL["metal"], "Metal")
+
+    def test_the_windows_helpers_keep_their_exe_name(self):
+        for backend in ("cuda", "vulkan"):
+            self.assertEqual(parakeet.RUNTIMES[backend].exe, parakeet.SERVER_EXE)
+
+    def test_the_trace_names_the_metal_helper_too(self):
+        from flow.diag import _TOKEN
+
+        got = dict(parakeet.ParakeetGpuTranscriber(backend="metal").identity())
+        self.assertEqual(got["parakeet.cpp"], f"{parakeet.CPP_VERSION}-metal")
+        self.assertEqual(got["parakeet-server"], parakeet.RUNTIMES["metal"].exe_sha256[:16])
+        for component, version in got.items():
+            self.assertRegex(version, _TOKEN, f"{component}={version!r}")
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows has the Job Object instead")
+class TestAHelperAHardKillLeftBehindIsStoppedNextTime(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.exe = self.dir / "parakeet-server"
+
+    def record(self, helper: int, owner: int) -> Path:
+        path = self.dir / f"{parakeet._OWNER_PREFIX}{helper}"
+        path.write_text(f"{owner}\n")
+        return path
+
+    def test_an_orphan_of_this_executable_is_stopped_and_its_record_cleared(self):
+        record = self.record(4242, 999_999)  # an owner pid that is not running
+        with mock.patch.object(parakeet, "_alive", side_effect=lambda pid: pid == 4242), \
+                mock.patch.object(parakeet, "_command_of", return_value=str(self.exe)), \
+                mock.patch.object(parakeet.os, "kill") as kill:
+            self.assertEqual(parakeet._reap_orphans(self.exe), 1)
+        kill.assert_called_once()
+        self.assertEqual(kill.call_args[0][0], 4242)
+        self.assertFalse(record.exists())
+
+    def test_a_helper_whose_flow_is_still_running_is_left_alone(self):
+        record = self.record(4242, os.getpid())
+        self.assertTrue(parakeet._alive(os.getpid()))
+        with mock.patch.object(parakeet, "_command_of", return_value=str(self.exe)), \
+                mock.patch.object(parakeet, "_alive", side_effect=lambda pid: True) as alive:
+            self.assertEqual(parakeet._reap_orphans(self.exe), 0)
+        alive.assert_called_once_with(os.getpid())  # asked about the owner, and stopped there
+        self.assertTrue(record.exists())
+
+    def test_a_reused_pid_running_something_else_is_never_killed(self):
+        record = self.record(4242, 999_999)
+        with mock.patch.object(parakeet, "_alive", side_effect=lambda pid: pid == 4242), \
+                mock.patch.object(parakeet, "_command_of", return_value="/usr/bin/login"), \
+                mock.patch.object(parakeet.os, "kill") as kill:
+            self.assertEqual(parakeet._reap_orphans(self.exe), 0)
+        kill.assert_not_called()
+        self.assertFalse(record.exists())  # the record is stale either way
+
+    def test_a_real_orphan_is_really_stopped(self):
+        # A real process standing in for the helper, whose recorded owner is long gone.
+        sleeper = self.dir / "parakeet-server"
+        os.symlink("/bin/sleep", sleeper)
+        child = subprocess.Popen([str(sleeper), "60"])
+        self.addCleanup(child.kill)
+        owner = subprocess.Popen([sys.executable, "-c", "pass"])
+        owner.wait()
+        self.record(child.pid, owner.pid)
+        with mock.patch.object(parakeet, "_command_of", return_value=str(sleeper)):
+            self.assertEqual(parakeet._reap_orphans(sleeper), 1)
+        self.assertIsNotNone(child.wait(timeout=10))
+
+    def test_a_clean_stop_removes_its_record(self):
+        helper = parakeet._Helper(self.exe, self.dir / "m.gguf")
+        helper._record = self.record(4242, os.getpid())
+        helper.stop()
+        self.assertEqual(list(self.dir.glob(parakeet._OWNER_PREFIX + "*")), [])

@@ -181,10 +181,26 @@ class TestTheUpdateCheckSaysExactlyOneThing(unittest.TestCase):
     """
 
     def test_a_newer_release_is_named_along_with_the_page_it_is_on(self):
-        code, line = check(released("v0.6.0"))
+        with mock.patch.object(sys, "platform", "win32"):
+            code, line = check(released("v0.6.0"))
         self.assertEqual(code, 0)
         self.assertEqual(line, "flow 0.6.0 is out (you have 0.5.1) - "
                                "https://github.com/samartomar/flow/releases")
+
+    def test_a_mac_checkout_is_not_sent_to_windows_downloads(self):
+        # Every asset on the releases page is a Windows build; a Mac runs from a checkout.
+        with mock.patch.object(sys, "platform", "darwin"):
+            code, line = check(released("v0.6.0"))
+        self.assertEqual(code, 0)
+        self.assertEqual(line, "flow 0.6.0 is out (you have 0.5.1) - "
+                               "on a Mac, update the checkout: git pull, then uv sync")
+        line.encode("ascii")  # a startup line, like every other
+
+    def test_a_frozen_mac_build_is_sent_to_the_releases_page(self):
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(sys, "frozen", True, create=True):
+            _code, line = check(released("v0.6.0"))
+        self.assertTrue(line.endswith("https://github.com/samartomar/flow/releases"))
 
     def test_the_same_number_back_is_the_end_of_it(self):
         code, line = check(released("v0.5.1"))

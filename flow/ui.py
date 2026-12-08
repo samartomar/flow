@@ -234,6 +234,20 @@ else:
     def bring_forward(_hwnd, _wait: float = 0.0) -> bool:
         return False
 
+    if sys.platform == "darwin":
+        # A Mac has windows to tell apart after all (decisions.md 2026-12-09, "The Mac
+        # leaves Lite"): the window server's numbers stand in for HWNDs, and
+        # Accessibility, which Flow.app holds for the paste, raises one.
+        from .windows_mac import (  # noqa: F811 - the stubs above are Linux's
+            bring_forward,
+            classify,
+            foreground_hwnd,
+            owned_by_flow,
+            window_alive,
+            window_pid,
+            window_title,
+        )
+
     _user32 = _NoHands()
 
     def _get_style(*_a, **_kw) -> int:
@@ -267,6 +281,167 @@ def toplevel_hwnd(win) -> int:
     precisely to catch a call that did nothing agreed that it had worked.
     """
     return _user32.GetParent(win.winfo_id()) or 0
+
+
+def _objc_send(restype, *argtypes):
+    """`objc_msgSend` with a declared signature, or None off a Mac. Declared per call
+    shape because on arm64 the variadic trampoline must be called through the exact
+    prototype; ctypes' argtypes is that prototype."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(
+            ("objc_msgSend", objc))
+        return fn, objc.objc_getClass, objc.sel_registerName
+    except (AttributeError, OSError):
+        return None
+
+
+def mac_front_pid() -> int:
+    """The pid of the app in front on a Mac (`NSWorkspace.frontmostApplication`), 0
+    when it cannot be had or this is not a Mac. Asks for no permission: which app is
+    in front is public, only its windows' contents are not."""
+    got = _objc_send(ctypes.c_void_p)
+    pid_of = _objc_send(ctypes.c_int)
+    if got is None or pid_of is None:
+        return 0
+    send, cls, sel = got
+    try:
+        ws = send(cls(b"NSWorkspace"), sel(b"sharedWorkspace"))
+        app = send(ws, sel(b"frontmostApplication")) if ws else None
+        return int(pid_of[0](app, sel(b"processIdentifier"))) if app else 0
+    except (OSError, ValueError):
+        return 0
+
+
+class _CGRect(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double),
+                ("w", ctypes.c_double), ("h", ctypes.c_double)]
+
+
+#: `maskedCorners` bits (CACornerMask), named for a layer whose y runs upward, which
+#: is what a mask on Tk's content view gets (measured: `geometryFlipped` is NO there).
+_MIN_X_MIN_Y, _MAX_X_MIN_Y, _MIN_X_MAX_Y, _MAX_X_MAX_Y = 1, 2, 4, 8
+#: Which corners each named shape rounds, in a window's own top-down terms.
+_CORNERS = {
+    "all": _MIN_X_MIN_Y | _MAX_X_MIN_Y | _MIN_X_MAX_Y | _MAX_X_MAX_Y,
+    "top": _MIN_X_MAX_Y | _MAX_X_MAX_Y,
+    "bottom": _MIN_X_MIN_Y | _MAX_X_MIN_Y,
+    "none": 0,
+}
+
+
+def _ns_window_of(win, size=None):
+    """The NSWindow behind Tk window `win`, found by its frame: Tk exposes no handle
+    to it, and the size plus left edge in points is unique among Flow's windows.
+    `size` is the size just asked of `geometry`, which `winfo_*` may not report yet."""
+    got = _objc_send(ctypes.c_void_p)
+    count = _objc_send(ctypes.c_ulong)
+    at = _objc_send(ctypes.c_void_p, ctypes.c_ulong)
+    frame_of = _objc_send(_CGRect)
+    if None in (got, count, at, frame_of):
+        return None
+    send, cls, sel = got
+    w, h = size or (win.winfo_width(), win.winfo_height())
+    x = win.winfo_rootx()
+    app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
+    windows = send(app, sel(b"windows")) if app else None
+    if not windows:
+        return None
+    best = None
+    for i in range(count[0](windows, sel(b"count"))):
+        ns = at[0](windows, sel(b"objectAtIndex:"), i)
+        f = frame_of[0](ns, sel(b"frame"))
+        if round(f.w) == w and round(f.h) == h:
+            if round(f.x) == x:
+                return ns
+            best = best or ns
+    return best
+
+
+def mac_shape(win, pieces, size=None) -> bool:
+    """Cut a Tk window on a Mac to the union of rounded rectangles.
+
+    Why: Tk on Aqua cannot draw a transparent pixel. `-transparent` with
+    `systemTransparent` paints black on Tk 9.0.4 (measured 2026-12-06), so the pill was
+    a dark box with the capsule drawn inside it. Core Animation can: the window is made
+    non-opaque with a clear background, and its content view gets a mask whose pieces
+    are rounded rectangles - the capsule, the panel band, the notice strip. Outside
+    them nothing is drawn; the window still takes every press inside its rectangle.
+
+    `pieces` are `(x, y, w, h, radius, corners)` in the window's own points with y
+    running down, `corners` one of `_CORNERS`. No permission is involved. False off a
+    Mac or when anything in the chain is missing, and the window is then left as it was.
+    """
+    if sys.platform != "darwin":
+        return False
+    got = _objc_send(ctypes.c_void_p)
+    set_bool = _objc_send(None, ctypes.c_bool)
+    set_obj = _objc_send(None, ctypes.c_void_p)
+    set_dbl = _objc_send(None, ctypes.c_double)
+    set_ulong = _objc_send(None, ctypes.c_ulong)
+    set_rect = _objc_send(None, _CGRect)
+    if None in (got, set_bool, set_obj, set_dbl, set_ulong, set_rect):
+        return False
+    send, cls, sel = got
+    try:
+        win.update_idletasks()
+        ns = _ns_window_of(win, size)
+        if not ns:
+            return False
+        view = send(ns, sel(b"contentView"))
+        if not view:
+            return False
+        set_bool[0](ns, sel(b"setOpaque:"), False)
+        set_obj[0](ns, sel(b"setBackgroundColor:"),
+                   send(cls(b"NSColor"), sel(b"clearColor")))
+        # Said outright, not left to AppKit. Until it is set, a non-opaque window lets
+        # the window server decide per pixel whether a press is its own, and the cut
+        # pill lost every left press that way (decisions.md 2026-12-08: no `pill` row
+        # with the cut, a press and a hold without it). The cost is the transparent
+        # corners around the capsule taking a click meant for the app behind.
+        set_bool[0](ns, sel(b"setIgnoresMouseEvents:"), False)
+        set_bool[0](view, sel(b"setWantsLayer:"), True)
+        layer = send(view, sel(b"layer"))
+        if not layer:
+            return False
+        width, height = map(float, size or (win.winfo_width(), win.winfo_height()))
+        mask = send(cls(b"CALayer"), sel(b"layer"))
+        set_rect[0](mask, sel(b"setFrame:"), _CGRect(0, 0, width, height))
+        black = send(send(cls(b"NSColor"), sel(b"blackColor")), sel(b"CGColor"))
+        for x, y, w, h, radius, corners in pieces:
+            piece = send(cls(b"CALayer"), sel(b"layer"))
+            set_rect[0](piece, sel(b"setFrame:"), _CGRect(x, height - y - h, w, h))
+            set_obj[0](piece, sel(b"setBackgroundColor:"), black)
+            set_dbl[0](piece, sel(b"setCornerRadius:"), float(radius))
+            set_ulong[0](piece, sel(b"setMaskedCorners:"), _CORNERS[corners])
+            set_obj[0](mask, sel(b"addSublayer:"), piece)
+        set_obj[0](layer, sel(b"setMask:"), mask)
+        return True
+    except (OSError, ValueError, KeyError, tk.TclError):
+        return False
+
+
+def mac_activate(pid: int) -> bool:
+    """Bring app `pid` forward on a Mac. Works while Flow is itself in front, which is
+    the only moment it is asked: macOS lets the active app hand activation on."""
+    find = _objc_send(ctypes.c_void_p, ctypes.c_int)
+    act = _objc_send(ctypes.c_bool, ctypes.c_ulong)
+    if not pid or find is None or act is None:
+        return False
+    send, cls, sel = find
+    try:
+        app = send(cls(b"NSRunningApplication"),
+                   sel(b"runningApplicationWithProcessIdentifier:"), pid)
+        return bool(app) and bool(act[0](app, sel(b"activateWithOptions:"), 1))
+    except (OSError, ValueError):
+        return False
 
 
 def set_icon(root) -> None:
@@ -877,6 +1052,11 @@ def _load_fonts() -> None:
     behind on every path but process exit. `_loaded_fonts` non-empty means the process
     already has them, and only `_unload_fonts` empties it.
     """
+    if sys.platform == "darwin":
+        # CoreText, process scope: `paint.load_fonts` holds the Mac half, idempotent,
+        # and nothing to unload — the registration ends with the process.
+        paint.load_fonts(str(_FONT_DIR / name) for name in _FONT_FILES)
+        return
     if sys.platform != "win32" or _loaded_fonts:
         return
     try:
@@ -1009,6 +1189,11 @@ FONT_BODY = (FONT_SANS, -13)  # draft text, the answer, the hand editor
 FONT_NOTE = (FONT_SANS, -11)
 FONT_CHIP = (FONT_SANS_MEDIUM, -12)  # secondary chip label
 FONT_CHIP_PRIMARY = (FONT_SANS_SEMIBOLD, -12)  # Send / Ask / Done / Bring it back
+if sys.platform == "darwin":
+    # Aqua has no family per weight: "IBM Plex Sans SmBld" resolves to the Regular face
+    # (measured, `paint._load_fonts_mac`). `bold` is Tk's only heavier word, and with
+    # SemiBold the heaviest Plex Sans registered, it is SemiBold that answers it.
+    FONT_CHIP_PRIMARY = (FONT_SANS, -12, "bold")
 #: Trace/code text and the pill's bar label (§02, `Bar label · Plex Mono 11 · +.1em`).
 #: The editor's key hints and `Pill._bar_label` are the two things drawn in it.
 FONT_TRACE = (FONT_MONO, -11)
@@ -2474,14 +2659,28 @@ PASTE_LAST_WAIT_SEC = 3.0
 _MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)
 
 
-def modifiers_held() -> bool:
+def modifiers_held(hotkeys=None) -> bool:
     """True while a modifier key is physically down. False where there are no hands.
 
     Paste last is a shortcut, and `RegisterHotKey` fires on the key going *down* — with
     Ctrl and Alt still held. A Ctrl-V sent then arrives as Ctrl-Alt-V, which Word and
     Excel read as Paste Special and many keyboard layouts read as AltGr-V, so the paste
     waits for the hand to come off the keys.
+
+    **On a Mac the answer is the keys helper's** (`flow.keys_mac`): `GetAsyncKeyState`
+    does not exist there, and the CGEventTap helper that sees the chord also knows which
+    modifiers are down (`hotkeys.helper.held_now()`). Without it this answered False on
+    every Mac, and a Cmd-V sent under a still-held chord arrived as Ctrl-Cmd-V. No helper
+    (no chord this launch) is still False: nothing is waiting on a key.
     """
+    if sys.platform == "darwin":
+        held_now = getattr(getattr(hotkeys, "helper", None), "held_now", None)
+        if not callable(held_now):
+            return False
+        try:
+            return bool(held_now())
+        except Exception:
+            return False
     try:
         return any(_user32.GetAsyncKeyState(vk) & 0x8000 for vk in _MODIFIER_VKS)
     except Exception:
@@ -3956,7 +4155,7 @@ class Pill(tk.Tk):
             if self.paste_target:
                 _user32.SetForegroundWindow(self.paste_target)
             return
-        held = modifiers_held()
+        held = modifiers_held(getattr(self, "hotkeys", None))
         if held and time.perf_counter() - since < PASTE_LAST_WAIT_SEC:
             return
         self._paste_last_wait = None
@@ -7132,7 +7331,9 @@ class Bubble(tk.Frame):
         """Esc cancels, Ctrl+Enter keeps — as small mono tokens beside plain words."""
         c = self.canvas
         x = PAD
-        for token, word in (("Esc", "cancel"), ("Ctrl+↵", "keep")):
+        # ⌘↵ on a Mac, where Command-Return is bound beside Control-Return (`_edit`).
+        keep = "⌘↵" if sys.platform == "darwin" else "Ctrl+↵"
+        for token, word in (("Esc", "cancel"), (keep, "keep")):
             c.create_text(x, y, anchor="nw", text=token, fill=CODE,
                           font=FONT_TRACE, tags="body")
             x += 8 + 7 * len(token)
@@ -7840,6 +8041,8 @@ class Bubble(tk.Frame):
         # prompt is not a single line and the chips are the discoverable way out anyway.
         box.bind("<Escape>", lambda _e: (self._cancel_edit(), "break")[1])
         box.bind("<Control-Return>", lambda _e: (self._commit_edit(), "break")[1])
+        if sys.platform == "darwin":
+            box.bind("<Command-Return>", lambda _e: (self._commit_edit(), "break")[1])
         # The wheel over the box, and a repaint after every key, so the bar and the
         # count beside it follow the cursor instead of describing where it used to be.
         box.bind("<MouseWheel>", self._wheel_edit)

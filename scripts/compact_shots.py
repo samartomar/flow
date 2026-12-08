@@ -114,11 +114,17 @@ def box_shot(pill, name: str, margin: int = 26) -> None:
 
 
 def main() -> None:
+    # `--out DIR`, as shots.py takes it: where the PNGs land (default `.shots`).
+    if "--out" in sys.argv:
+        shots.OUT = Path(sys.argv[sys.argv.index("--out") + 1]).resolve()
     sess = shots.FakeSession()
     pill = CompactPill(sess)
 
     back = tk.Toplevel(pill)
-    back.overrideredirect(True)
+    # On Aqua `overrideredirect` is the window that goes behind whatever app
+    # comes forward (ui._bare_window's finding), and the backdrop did: shots
+    # came out over the terminal. `_bare_window` is the frameless that stays.
+    ui._bare_window(back)
     back.configure(bg="#23262b")
     back.geometry(f"{pill.winfo_screenwidth()}x{pill.winfo_screenheight()}+0+0")
     ui._no_activate(back)
@@ -131,7 +137,9 @@ def main() -> None:
     # walk then photographs, or worse, a window the synthetic click reaches first.
     from ctypes import wintypes
     import ctypes
-    user32 = ctypes.windll.user32
+    # `shots.user32` is Win32 on Windows and the do-nothing stand-in on a Mac, where
+    # the pointer is the person's and nothing in this walk clicks (mac_capture.py).
+    user32 = shots.user32
     home = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(home))
     sw, sh = pill.winfo_screenwidth(), pill.winfo_screenheight()
@@ -242,6 +250,10 @@ def main() -> None:
         return fn
 
     def menu():
+        if sys.platform == "darwin":
+            return shots.mac_capture.menu_walk(
+                pill, pill, ["06-compact-menu"],
+                lambda name, bbox: shots._grab(bbox, name))
         pill.lift()
         pill.update_idletasks()
         x, y = pill.winfo_rootx(), pill.winfo_rooty()

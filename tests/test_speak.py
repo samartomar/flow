@@ -17,6 +17,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -100,12 +102,288 @@ class TestNoPlantedPowerShellIsEverTheHost(unittest.TestCase):
     """
 
     def test_the_resolved_host_is_absolute_in_a_planted_workspace(self):
-        out = in_planted_workspace("from flow import speak\nprint(speak.host())",
+        # `native_host`, the executable the native engine actually starts, and not
+        # `host()`: on a Mac there is no PowerShell to resolve, `host()` fell back to the
+        # bare name `powershell`, and this failed on the macOS CI leg for asserting a
+        # property of an executable nothing there runs. The intent is the same on both:
+        # whatever speaks is named by a path, and not one in the workspace.
+        out = in_planted_workspace("from flow import speak\nprint(speak.native_host())",
                                    guarded=False)
         self.assertNotIn(".\\pwsh", out)
         self.assertNotIn("planted-", out)
         self.assertTrue(os.path.isabs(out), out)
+        if sys.platform == "darwin":
+            # Addressed, like Windows' own PowerShell: /usr/bin is the sealed system
+            # volume, so nothing a repository holds can answer to this.
+            self.assertEqual(out, speak.SAY)
+        elif sys.platform == "win32":
+            self.assertTrue(out.lower().endswith(("pwsh.exe", "powershell.exe")), out)
+
+
+#: `say -v '?'` as macOS 27.2 printed it here, cut down: a plain name, a name with
+#: parentheses inside it, a non-English voice, a novelty voice listed before a real one,
+#: and the duplicate row that machine really printed for Samantha.
+SAY_LIST = (
+    "Albert              en_US    # Hello! My name is Albert.\n"
+    "Amélie              fr_CA    # Bonjour, je m’appelle Amélie.\n"
+    "Daniel              en_GB    # Hello! My name is Daniel.\n"
+    "Eddy (English (UK)) en_GB    # Hello! My name is Eddy.\n"
+    "Samantha (English (US)) en_US    # Hello! My name is Samantha.\n"
+    "Samantha (English (US)) en_US    # Hello! My name is Samantha.\n"
+    "Ava (Premium)       en_US    # Hello! My name is Ava.\n"
+    "garbage line with no locale\n"
+)
+
+
+class FakeSay:
+    """A `say` process: alive until it is ended or `finish()`ed, and records its input."""
+
+    def __init__(self, argv, **kwargs) -> None:
+        self.argv = argv
+        self.kwargs = kwargs
+        self.written = []
+        self.returncode = None
+        self.terminated = False
+        self._done = threading.Event()
+        fake = self
+
+        class Stdin:
+            def write(self, text):
+                fake.written.append(text)
+
+            def close(self):
+                pass
+
+        self.stdin = Stdin()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self._done.wait(timeout)
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+        self.finish(-15)
+
+    def finish(self, code=0):
+        self.returncode = code
+        self._done.set()
+
+
+class TestMacSay(unittest.TestCase):
+    """The macOS engine, `MacSay`, against a fake `say` (docs/mac-plan.md Phase 4).
+
+    Run on both CI legs: nothing here starts a real process, so the routing and the mic
+    gate are pinned on Windows too, where a regression would otherwise go unseen.
+    """
+
+    def setUp(self) -> None:
+        self.started: list[FakeSay] = []
+
+        def popen(argv, **kwargs):
+            proc = FakeSay(argv, **kwargs)
+            self.started.append(proc)
+            return proc
+
+        patcher = mock.patch("flow.speak.subprocess.Popen", side_effect=popen)
+        self.popen = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _until(self, predicate, timeout=2.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if predicate():
+                return True
+            time.sleep(0.005)
+        return predicate()
+
+    def _synth(self, path=""):
+        return speak.MacSay(speak.Voice(path or "", "NotSet", "en-US", engine="say",
+                                        path=path), rate=1)
+
+    def test_the_voices_come_from_say_and_are_english_named_once_and_real_first(self):
+        done = mock.Mock(stdout=SAY_LIST)
+        with mock.patch("flow.speak.subprocess.run", return_value=done) as run:
+            found = speak._say_voices()
+        self.assertEqual(run.call_args.args[0], [speak.SAY, "-v", "?"])
+        self.assertEqual([v.name for v in found],
+                         ["Daniel", "Eddy (English (UK))", "Samantha (English (US))",
+                          "Ava (Premium)", "Albert"])
+        eddy = found[1]
+        self.assertEqual((eddy.engine, eddy.culture, eddy.path, eddy.gender),
+                         ("say", "en-GB", "Eddy (English (UK))", "NotSet"))
+
+    def test_no_say_is_no_voices_and_not_a_crash(self):
+        with mock.patch("flow.speak.subprocess.run", side_effect=OSError("gone")):
+            self.assertEqual(speak._say_voices(), [])
+
+    def test_a_partial_request_prefers_a_premium_voice_and_never_a_novelty(self):
+        voices = [speak.Voice("Whisper", "NotSet", "en-US", engine="say", path="Whisper"),
+                  speak.Voice("Ava", "NotSet", "en-US", engine="say", path="Ava"),
+                  speak.Voice("Ava (Premium)", "NotSet", "en-US", engine="say",
+                              path="Ava (Premium)")]
+        self.assertEqual(speak.pick("av", voices), "Ava (Premium)")
+        self.assertEqual(speak.pick("is", voices[:2]), "Whisper")  # only when asked for
+
+    def test_the_rate_follows_the_step_the_other_engines_take(self):
+        self.assertEqual(speak.say_wpm(0), speak.SAY_WPM)
+        self.assertEqual(speak.say_wpm(1), 193)
+        self.assertEqual(speak.say_wpm(-10), 90)
+        self.assertEqual(speak.say_wpm(10), 350)
+        self.assertEqual(speak.say_wpm(50), 360)
+
+    def test_a_voice_is_named_only_when_one_was_chosen(self):
+        self.assertEqual(self._synth().argv(), [speak.SAY, "-r", "193"])
+        self.assertEqual(self._synth("Daniel").argv(),
+                         [speak.SAY, "-v", "Daniel", "-r", "193"])
+
+    def test_the_text_goes_on_stdin_and_the_mic_is_gated_until_say_exits(self):
+        synth = self._synth()
+        self.assertTrue(synth.say("-n is a flag, not a voice"))
+        self.assertTrue(synth.speaking, "gated from the moment say() returns")
+        proc = self.started[0]
+        self.assertNotIn("-n is a flag, not a voice", proc.argv)
+        self.assertTrue(self._until(lambda: proc.written))
+        self.assertEqual(proc.written, ["-n is a flag, not a voice"])
+        self.assertTrue(synth.speaking)
+        proc.finish()
+        self.assertTrue(self._until(lambda: not synth.speaking))
+
+    def test_embedded_speech_commands_are_read_as_text(self):
+        synth = self._synth()
+        synth.say("if [[ -f x ]]; then [[volm 0]] quiet")
+        proc = self.started[0]
+        self.assertTrue(self._until(lambda: proc.written))
+        self.assertNotIn("[[", proc.written[0])
+        proc.finish()
+
+    def test_stop_ends_the_process_and_opens_the_mic(self):
+        synth = self._synth()
+        synth.say("a long answer")
+        proc = self.started[0]
+        self.assertTrue(synth.stop())
+        self.assertTrue(proc.terminated)
+        self.assertFalse(synth.speaking)
+
+    def test_a_new_reply_cuts_off_the_last_and_its_end_does_not_ungate_the_next(self):
+        synth = self._synth()
+        synth.say("first")
+        synth.say("second")
+        first, second = self.started
+        self.assertTrue(first.terminated)
+        self.assertTrue(self._until(lambda: second.written))
+        time.sleep(0.05)  # the first reply's watcher has seen its process end
+        self.assertTrue(synth.speaking, "the cut-off reply must not open the mic")
+        second.finish()
+        self.assertTrue(self._until(lambda: not synth.speaking))
+
+    def test_a_wedged_say_cannot_hold_the_mic_past_the_ceiling(self):
+        synth = self._synth()
+        synth.say("two words")
+        with mock.patch("flow.speak.time.monotonic", return_value=time.monotonic() + 3600):
+            self.assertFalse(synth.speaking)
+        synth.stop()
+
+    def test_say_that_will_not_start_is_silent_and_ungated(self):
+        self.popen.side_effect = OSError("no say")
+        synth = self._synth()
+        self.assertFalse(synth.say("hello"))
+        self.assertFalse(synth.speaking)
+
+    def test_nothing_to_say_starts_nothing(self):
+        self.assertFalse(self._synth().say("   "))
+        self.assertEqual(self.started, [])
+
+
+class TestTheMacIsRoutedToSay(unittest.TestCase):
+    """`Speaker` on a Mac: `say` for the native voices and for no voice, never PowerShell."""
+
+    SAY_VOICES = [speak.Voice("Daniel", "NotSet", "en-GB", engine="say", path="Daniel")]
+    PIPER = [speak.Voice("Piper en_GB-cori-high", "NotSet", "en-GB", engine="piper",
+                         path="/v/c.onnx", sample_rate=22050)]
+
+    def setUp(self) -> None:
+        for patch in (mock.patch("flow.speak.NATIVE", "say"),
+                      mock.patch("flow.speak._CACHE", None),
+                      mock.patch("flow.speak._ALL", None),
+                      mock.patch("flow.edge.voices", return_value=[]),
+                      mock.patch("flow.speak._say_voices", return_value=self.SAY_VOICES),
+                      mock.patch("flow.speak._sapi_voices",
+                                 side_effect=AssertionError("no PowerShell on a Mac")),
+                      # The Windows CI legs have no /usr/bin/say; the routing is under test.
+                      mock.patch.object(speak.MacSay, "ready", True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.popen = mock.patch("flow.speak.subprocess.Popen",
+                                side_effect=lambda argv, **k: FakeSay(argv, **k))
+        self.popen.start()
+        self.addCleanup(self.popen.stop)
+
+    def _piper(self, voices=()):
+        p = mock.patch("flow.piper.voices", return_value=list(voices))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_no_voice_chosen_speaks_in_the_system_settings_voice(self):
+        self._piper()
+        speaker = speak.Speaker(voice=None)
+        self.assertTrue(speaker.available)
+        self.assertIsInstance(speaker._synth, speak.MacSay)
+        self.assertEqual(speaker._synth.argv()[:2], [speak.SAY, "-r"])
+        self.assertTrue(speaker.say("hello"))
+        self.assertTrue(speaker.speaking)
+        speaker.close()
+        self.assertFalse(speaker.speaking)
+
+    def test_a_mac_voice_is_selected_by_name(self):
+        self._piper()
+        speaker = speak.Speaker(voice="Daniel")
+        speaker.say("hello")
+        self.assertIn("Daniel", speaker._synth.argv())
+        speaker.close()
+
+    def test_a_windows_voice_from_an_old_profile_still_speaks(self):
+        self._piper()
+        speaker = speak.Speaker(voice="Microsoft Zira")
+        self.assertTrue(speaker.say("hello"))
+        self.assertNotIn("-v", speaker._synth.argv())
+        speaker.close()
+
+    def test_switching_voice_swaps_the_synth_and_stop_never_starts_powershell(self):
+        self._piper()
+        speaker = speak.Speaker(voice=None)
+        speaker.say("one")
+        self.assertTrue(speaker.use("Daniel"))
+        self.assertEqual(speaker._synth.voice.name, "Daniel")
+        self.assertTrue(speaker.stop())
+        self.assertIsNone(speaker._ensure())
+        speaker.close()
+
+    def test_refused_speech_is_refused(self):
+        self._piper()
+        self.assertFalse(speak.Speaker(voice=None, enabled=False).available)
+
+    def test_a_piper_model_joins_the_mac_voices_and_does_not_become_the_default(self):
+        # Unlike SAPI's 2013 voices, a Mac's are not hidden by a Piper model: they are
+        # the ones the owner picked, so Mac native stays the default and Piper opt-in.
+        self._piper(self.PIPER)
+        names = [v.name for v in speak.installed_voices(refresh=True)]
+        self.assertEqual(names, ["Piper en_GB-cori-high", "Daniel"])
+        self.assertIsNone(speak.default_voice())
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSayNeverSeesACommand(unittest.TestCase):
+    """`say` runs `[[...]]` as an embedded command; no reply may carry one through."""
+
+    def test_overlapping_brackets_are_all_broken(self):
+        for text in ("[[rate 400]]", "[[[rate 400]]", "[[[[volm 0]]", "if [[ -f x ]]; then"):
+            self.assertNotIn("[[", speak.say_safe(text), text)
+
+    def test_ordinary_text_is_untouched(self):
+        self.assertEqual(speak.say_safe("a [single] bracket"), "a [single] bracket")

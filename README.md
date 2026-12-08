@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/samartomar/flow/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/samartomar/flow"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
-  <a href="#macos-and-linux"><img alt="macOS and Linux: Lite, in progress" src="https://img.shields.io/badge/macOS%20%7C%20Linux-Lite%2C%20in%20progress-e8a33d"></a>
+  <a href="#macos"><img alt="macOS: Apple silicon" src="https://img.shields.io/badge/macOS-Apple%20silicon-e8a33d"></a>
   <a href="https://github.com/samartomar/flow/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/samartomar/flow/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/samartomar/flow"></a>
 </p>
@@ -94,13 +94,36 @@ for the install command and CUDA setup.
 The speech models aren't part of any of these. Flow downloads them on first run and shows
 you the progress.
 
-### macOS and Linux
+### macOS
 
-Flow Lite, the version for macOS and Linux, is still in progress. Install it with uv, as
-above. It has the same recognition, corrections and agent features, but it can't paste into
-other apps or listen for global hotkeys. You hold the pill to talk, and Send copies the
-text for you to paste. The microphone is the only permission it needs. There's no Mac or
-Linux download yet. [More about Lite](docs/product.md#flow-lite--the-portable-body).
+Install it with uv, as above. On Apple silicon, Flow runs Parakeet on the GPU through
+Metal (the first run downloads it in the background and uses Whisper until it lands).
+Hold **Control+Command** to talk, tap it for hands-free, and add **Option** for Ask; the
+words are pasted into the app you were in, and replies are spoken with the Mac's own
+voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
+
+Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
+into `~/Applications`, and from then on you open Flow from Spotlight or Finder. Its
+menu-bar icon shows a microphone while Flow listens and a speaker while it talks, and
+holds Open Flow, Paste last, Show the pill, Pin to <app>, the mode and Quit. The first
+time, Flow asks for three permissions, each naming Flow:
+
+- **Microphone**, to hear you.
+- **Input Monitoring**, for the Control+Command holds.
+- **Accessibility**, to paste and to pin. Without it, Send copies the text and you press
+  ⌘V.
+
+Rebuilding Flow.app keeps them. Run from a terminal instead (`uv run flow`), macOS names
+the terminal rather than Flow.
+
+There's no Mac download yet: Flow.app is built on your Mac from this checkout. Run from
+a terminal, there is no menu-bar icon: right-click the pill for Open Flow and Quit Flow.
+
+### Linux
+
+Flow Lite on Linux is still in progress: the same recognition, corrections and agent
+features, but no paste into other apps and no global hotkeys. You hold the pill to talk,
+and Send copies the text. [More about Lite](docs/product.md#flow-lite--the-portable-body).
 
 ### The agent CLI (optional)
 

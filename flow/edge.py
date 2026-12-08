@@ -34,7 +34,9 @@ stall.
 from __future__ import annotations
 
 import json
+import os
 import queue
+import sys
 import threading
 import time
 from pathlib import Path
@@ -87,6 +89,18 @@ def _system_locale() -> str:
     obvious implementation produced `Engli` after normalising and matched no locale at
     all. `GetUserDefaultLocaleName` returns `en-US`, which is what is wanted.
 
+    On a Mac the answer is CoreFoundation's, for the same kind of reason. The POSIX locale
+    comes from `LANG`, and a Mac sets that only in Terminal: a Flow started from Finder or
+    the Dock has none, and with none set this module's interpreter reported `('C',
+    'UTF-8')` (measured on macOS 27.2) - so a British Mac was ordered like an American one.
+    `CFLocaleCopyCurrent` reads the region from System Settings whatever started the
+    process: `en_US` here, in 2.7 ms, through the framework every Mac has, so no
+    dependency. A region override arrives as `en_US@rg=gbzzzz`; the part before `@` is
+    the tag.
+
+    `locale.getlocale` is the last resort off Windows rather than `getdefaultlocale`,
+    which is deprecated, slated for removal in Python 3.15, and warned so on every call.
+
     Best-effort and never raises: this only decides an ordering, so a wrong answer costs a
     voice from the wrong side of an ocean rather than a failure.
     """
@@ -98,13 +112,66 @@ def _system_locale() -> str:
             return buf.value
     except (AttributeError, OSError, ValueError):
         pass
+    if sys.platform == "darwin":
+        tag = _mac_locale()
+        if tag:
+            return tag
     try:
         import locale as _locale
 
-        tag = _locale.getdefaultlocale()[0] or ""
+        if os.name == "nt" and hasattr(_locale, "getdefaultlocale"):
+            # Windows keeps the call it always made here, for the reason the first
+            # paragraph gives: `getlocale` answers with a display name there. Quietly,
+            # and only while it exists - this is the fallback under a fallback.
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                tag = _locale.getdefaultlocale()[0] or ""
+        else:
+            tag = _locale.getlocale()[0] or ""
     except (ValueError, AttributeError):
         return ""
-    return tag.replace("_", "-")
+    return _tag(tag)
+
+
+def _tag(raw: str) -> str:
+    """`en_GB`, `en_GB.UTF-8` or `en_GB@rg=...` as `en-GB`; "" for no locale at all."""
+    tag = raw.split("@")[0].split(".")[0]
+    return "" if tag in ("", "C", "POSIX") else tag.replace("_", "-")
+
+
+def _mac_locale() -> str:
+    """The System Settings region from CoreFoundation, or "" if it cannot be read."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        path = ctypes.util.find_library("CoreFoundation")
+        if not path:
+            return ""
+        cf = ctypes.cdll.LoadLibrary(path)
+        cf.CFLocaleCopyCurrent.restype = ctypes.c_void_p
+        cf.CFLocaleGetIdentifier.restype = ctypes.c_void_p
+        cf.CFLocaleGetIdentifier.argtypes = [ctypes.c_void_p]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long,
+                                          ctypes.c_uint32]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        current = cf.CFLocaleCopyCurrent()
+        if not current:
+            return ""
+        try:
+            buf = ctypes.create_string_buffer(128)
+            # 0x08000100 is kCFStringEncodingUTF8. The identifier is borrowed from the
+            # locale (a Get, not a Copy), so only the locale is released.
+            ok = cf.CFStringGetCString(cf.CFLocaleGetIdentifier(current), buf, 128,
+                                       0x08000100)
+        finally:
+            cf.CFRelease(current)
+        return _tag(buf.value.decode("utf-8", "replace")) if ok else ""
+    except (AttributeError, OSError, ValueError):
+        return ""
 
 #: How long to wait on the service when listing. Short: a slow network must not hold up
 #: the menu, and there is a cache to fall back to.

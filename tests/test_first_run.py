@@ -365,9 +365,13 @@ class TestHandsFreeIsSaidWhereTheKeysAlreadyAre(unittest.TestCase):
         self.assertIn("(d.send && d.send.word) || \"send\"", self.page())
 
     def test_lite_is_told_to_tap_the_pill_because_it_has_no_hotkeys(self):
-        # Under Lite there is no chord to name, so naming one would be a sentence about a
-        # key this person does not have.
-        self.assertIn('d.lite ? "tap the pill"', self.page())
+        # With no chord there is none to name, so naming one would be a sentence about a
+        # key this person does not have. Decided by the keys and not by `lite` since a
+        # Mac, which is Lite, can have a chord (`flow.keys_mac`). With no chord the words
+        # are Lite's own, unbolded, as they always were on Windows.
+        page = self.page()
+        self.assertIn('const verb = k.dictate ? `tap ${chord}` : "tap the pill";', page)
+        self.assertIn("${d.lite && !k.dictate", page)
 
     def test_the_api_sends_the_word_the_session_will_actually_hear(self):
         # The page reads `d.send.word`, so the payload has to carry it or the sentence

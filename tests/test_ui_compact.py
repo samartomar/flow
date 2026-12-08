@@ -1454,10 +1454,33 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         p.session.workspace = workspace
         p.session.profile = mock.Mock(design=design)
         m = FakeMenu()
+        # A machine with a tray, which is the artboard's machine: the Mac's extra
+        # Quit row is its own test below.
         with mock.patch.object(uc.tk, "StringVar", FakeVar), \
-                mock.patch.object(uc, "_dark_menu", FakeMenu):
+                mock.patch.object(uc, "_dark_menu", FakeMenu), \
+                mock.patch.object(uc.tray, "available", return_value=True):
             p._populate_menu(m)
         return p, m
+
+    def test_with_no_tray_the_menu_carries_quit(self):
+        # A Mac: no tray icon to hold Quit, no `quit` hotkey registered. The row the
+        # tray would have carried comes back, last, and it is the real quit.
+        p = pill()
+        p.session.workspace = "~/dev/products/flow"
+        p.session.profile = mock.Mock(design="compact")
+        m = FakeMenu()
+        with mock.patch.object(uc.tk, "StringVar", FakeVar), \
+                mock.patch.object(uc, "_dark_menu", FakeMenu), \
+                mock.patch.object(uc.tray, "available", return_value=False):
+            p._populate_menu(m)
+        self.assertEqual(m.order[-1], "Quit Flow")
+        p.quit_app = mock.Mock()
+        p.after_idle = mock.Mock()
+        m.commands["Quit Flow"]()
+        # Once the menu's own loop has returned (2026-12-08: a quit from inside it
+        # raised a TclError on a Mac), and then it is the real quit.
+        p.quit_app.assert_not_called()
+        p.after_idle.assert_called_once_with(p.quit_app)
 
     def test_the_structure_in_order(self):
         _p, m = self.build()
@@ -1751,6 +1774,61 @@ class TestTheTrayStays(unittest.TestCase):
         p._tray.stop.assert_called_once_with()
         p.session.close.assert_called_once_with()
 
+
+
+class TestTheMenuBarStandsInForThePill(unittest.TestCase):
+    """Under Flow.app on a Mac (Samar, 2026-12-08): the menu-bar icon shows listening
+    and speaking, so the pill is off screen unless a panel needs it or it was asked for."""
+
+    def menu_pill(self):
+        p = TestTheTrayStays.tray_pill(None)
+        p.menu_bar = True
+        p._panel_open = False
+        return p
+
+    def test_off_screen_with_nothing_to_show(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p.withdraw.assert_called_once_with()
+        self.assertTrue(p._hidden)
+
+    def test_no_tray_is_needed_to_hide(self):
+        p = self.menu_pill()
+        with mock.patch.object(uc.tray, "available", return_value=False):
+            p._sync_menu_bar()
+        self.assertTrue(p._hidden)
+
+    def test_a_panel_brings_it_up_and_its_close_takes_it_away(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p._panel_open = True
+        p._sync_menu_bar()
+        p.deiconify.assert_called_once_with()
+        self.assertFalse(p._hidden)
+        p._panel_open = False
+        p._sync_menu_bar()
+        self.assertTrue(p._hidden)
+
+    def test_show_the_pill_keeps_it_until_hide(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p._reopen()
+        self.assertTrue(p.pill_wanted)
+        p._sync_menu_bar()
+        self.assertFalse(p._hidden)
+        p.hide_pill()
+        self.assertFalse(p.pill_wanted)
+        self.assertTrue(p._hidden)
+
+    def test_never_outside_flow_app(self):
+        p = TestTheTrayStays.tray_pill(None)
+        p._sync_menu_bar()
+        p.withdraw.assert_not_called()
+        self.assertFalse(p._hidden)
+
+    def test_the_frame_keeps_it_in_step(self):
+        import inspect
+        self.assertIn("self._sync_menu_bar()", inspect.getsource(uc.CompactPill._frame))
 
 class TestNoCliMeansTypeOnly(unittest.TestCase):
     """States.dc.html, first case: with no agent CLI on PATH, Refine and Ask
@@ -2054,7 +2132,7 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
     def test_the_notice_draws_the_line_and_counts_down_to_120(self):
         p = panel_pill(x=100, y=400, _notice=2, _shell_h=uc.PILL_H + uc.NOTICE_H)
         p._draw()
-        lines = [t for t in p.canvas.texts if t[1] == "copied — press Ctrl+V"]
+        lines = [t for t in p.canvas.texts if t[1] == uc.COPIED_TEXT]
         self.assertEqual(len(lines), 1)
         # Quiet, and never an error colour. `NOTICE_TEXT` rather than `DIM`
         # since 2026-11-22: the strip carries failures now, and has to be read.
@@ -2658,7 +2736,12 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad",
                              on_send=lambda *_a, **_k: "")
         p._hand("words", NOTEPAD)
-        uc.time.sleep.assert_called_once_with(uc.PIN_SETTLE_SEC)
+        # Counted by its own argument: `time.sleep` is patched for every thread, and on
+        # a macOS runner a poller another test left running (a speech watcher, the
+        # clipboard restorer) spun on it 8,295 times (CI on #31, 2026-12-09).
+        settles = [c for c in uc.time.sleep.call_args_list
+                   if c == mock.call(uc.PIN_SETTLE_SEC)]
+        self.assertEqual(len(settles), 1)
 
     def test_when_windows_will_not_switch_nothing_is_pasted(self):
         desk = Desk(BROWSER, refuse=True)
@@ -2667,11 +2750,11 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad", on_send=on_send)
         problem = p._hand("words", NOTEPAD)
         on_send.assert_not_called()
-        self.assertEqual(problem, "not pasted: Windows would not switch to Notepad"
+        self.assertEqual(problem, f"not pasted: {uc._OS} would not switch to Notepad"
                                   " - click it, then Paste last")
         self.assertEqual(
             p._hand("", NOTEPAD, remove="old"),
-            "not changed: Windows would not switch to Notepad")
+            f"not changed: {uc._OS} would not switch to Notepad")
 
     def test_already_in_the_pinned_window_it_is_an_ordinary_paste(self):
         desk = Desk(NOTEPAD)
@@ -3436,7 +3519,7 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
         p = self.released()
         self.reply(p, self.EMAIL)
         # And the way back, said when it lands: the window's own undo.
-        self.assertEqual(p._notice_text, "written as an email - Ctrl+Z there undoes it")
+        self.assertEqual(p._notice_text, f"written as an email - {kinds.UNDO_HINT}")
         self.assertEqual(p._flash, 0)
 
     def test_in_a_terminal_no_undo_is_promised(self):
@@ -3721,6 +3804,14 @@ class TestATapDoesNotChangeTheMode(unittest.TestCase):
             p._keys_line(),
             "hold ctrl+win to talk - ctrl+alt+win to ask - right-click for more")
 
+    def test_a_macs_fn_is_named_first(self):
+        # Fn held alone, beside the chord (decisions.md 2026-12-08).
+        p = self.keyed()
+        p.session.provider = ""
+        p.hotkeys.fn_chord.describe.return_value = "fn"
+        self.assertEqual(p._keys_line(),
+                         "hold fn or ctrl+win to talk - right-click for more")
+
     def test_ask_is_not_offered_when_nothing_can_answer(self):
         p = self.keyed()
         p.session.provider = ""
@@ -3763,8 +3854,13 @@ class TestATapDoesNotChangeTheMode(unittest.TestCase):
         self.assertEqual(p._mode_line(),
                          "Refine - writes an email for OUTLOOK and pastes it")
         p.lite = True
+        p.on_send = None
         self.assertEqual(p._mode_line(),
                          "Refine - writes an email for OUTLOOK and copies it")
+        # A Mac: Lite, and still pasting through `inject_mac`, so it says so.
+        p.on_send = mock.Mock()
+        self.assertEqual(p._mode_line(),
+                         "Refine - writes an email for OUTLOOK and pastes it")
 
 
 class TestTheProductIsTheDirectFlow(unittest.TestCase):
@@ -3934,6 +4030,13 @@ class TestAHoldAnswersWhileItIsDown(unittest.TestCase):
 class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
     """"Does not respond back, no error." A muted microphone, one turned down, or a
     question the decoder made nothing of all ended in a pill that said nothing."""
+
+    def setUp(self):
+        # The mic these tests mean is a working one, whatever this machine's macOS
+        # has granted; a withheld one is `test_mac_body.TestAMicMacOSWithholdsIsNamed`.
+        patch = mock.patch("flow.audio.mac_mic_permission", return_value="authorized")
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def released(self, secs, *, send=True, mode=DICTATE, pending=False,
                  panel_flows=False):

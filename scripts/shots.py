@@ -102,7 +102,14 @@ ANSWER = (
     "rolling back from, and the prompt stands on its own."
 )
 
-user32 = ctypes.windll.user32
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+else:
+    # A Mac: the screen from CoreGraphics, the cursor left alone, the menus driven from
+    # inside Tk (`scripts/mac_capture.py` says what needs no permission, and why).
+    import mac_capture  # noqa: E402
+
+    user32 = mac_capture.NoUser32()
 
 
 # -- the session stand-in ------------------------------------------------------
@@ -342,6 +349,12 @@ def _ratio(img) -> float:
 
 
 def _grab(bbox, name: str) -> None:
+    if sys.platform == "darwin":
+        size = mac_capture.grab(bbox, OUT / f"{name}.png")
+        if size is not None:
+            _taken.append(name)
+            print(f"  {name}.png  {size[0]}x{size[1]}", flush=True)
+        return
     vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
     vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
     img = ImageGrab.grab(all_screens=True)
@@ -400,7 +413,10 @@ def shot(pill, name: str, margin: int = 26) -> None:
 KEYEVENTF_KEYUP, VK_ESC = 0x0002, 0x1B
 MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
 WM_CANCELMODE = 0x001F
-WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+# Win32 only, like everything in this section: `WINFUNCTYPE` does not exist elsewhere,
+# and a Mac photographs its menus through `mac_capture.menu_walk` instead.
+WNDENUMPROC = (ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+               if sys.platform == "win32" else None)
 
 
 def _menu_rects():
@@ -560,6 +576,13 @@ def build(pill, sess):
         return fn
 
     def menu(names, target):
+        if sys.platform == "darwin":
+            def mac():
+                _front(pill)
+                return mac_capture.menu_walk(pill, target(), names,
+                                             lambda name, bbox: _grab(bbox, name))
+            return mac
+
         def fn():
             w = target()
             _front(pill)          # the click has to reach Flow, not the backdrop
@@ -750,7 +773,10 @@ def main() -> None:
 
     if not args.no_backdrop:
         back = tk.Toplevel(pill)
-        back.overrideredirect(True)
+        # On Aqua `overrideredirect` is the window that goes behind whatever app
+        # comes forward (ui._bare_window's finding), and the backdrop did: shots
+        # came out over the terminal. `_bare_window` is the frameless that stays.
+        ui._bare_window(back)
         back.configure(bg="#23262b")
         back.geometry(f"{pill.winfo_screenwidth()}x{pill.winfo_screenheight()}+0+0")
         ui._no_activate(back)

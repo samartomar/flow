@@ -19,8 +19,19 @@ dependencies:
   once someone has installed the extra *and* chosen one of its voices. See its first
   paragraph, and `docs/architecture.md` §"What leaves the machine".
 
-Everything below is the Windows path. `Speaker` routes between all three on the name of
-the chosen voice, and nothing else in Flow knows there is more than one.
+Everything below is the Windows path, apart from `MacSay`. `Speaker` routes between the
+engines on the name of the chosen voice, and nothing else in Flow knows there is more
+than one.
+
+**On a Mac the native engine is `say`, not PowerShell** (docs/mac-plan.md, Phase 4). There
+is no PowerShell and no `System.Speech` there, and `/usr/bin/say` ships with every macOS,
+speaks the voices the user picked in System Settings > Accessibility > Spoken Content,
+needs no permission and no network, and costs no dependency. It is one process per reply
+rather than a long-lived host, and the two reasons that rule out per-reply PowerShell do
+not hold for it: killing `say` stops the sound (it plays the audio itself, and measured
+here it exits 2 ms after SIGTERM), and its start-up is not PowerShell's — see `MacSay` for
+the time to first audio. `NATIVE` names which of the two this machine has; Piper and the
+natural voices stay the opt-in extras they are on Windows.
 
 **One long-lived host process, not one per reply.** The obvious implementation shells
 out per utterance, and it is wrong twice: PowerShell costs ~700 ms of startup before
@@ -48,8 +59,10 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import NamedTuple
@@ -163,6 +176,40 @@ _LIST = (
 #: fallback is guaranteed to work rather than merely likely.
 HOSTS = ("pwsh", "powershell")
 
+#: The engine that is always there: `say` on a Mac, SAPI everywhere else. Everything that
+#: used to mean "the Windows voices" means "the native voices" now, and this is what says
+#: which. A module constant rather than a check at each use so a test can stand a Mac's
+#: engine up on Windows and the reverse, and both halves are exercised on either CI leg.
+NATIVE = "say" if sys.platform == "darwin" else "sapi"
+
+#: The engines whose voices come with the OS rather than from an extra.
+NATIVE_ENGINES = ("sapi", "say")
+
+#: macOS's speech engine, by its fixed location rather than by name, for the reason
+#: `_stock_host` gives: `/usr/bin` is on the sealed system volume, so this path names
+#: Apple's binary on every Mac and a workspace cannot put anything in its place.
+SAY = "/usr/bin/say"
+
+#: `say`'s own default rate, in words per minute. The man page does not state it, so it
+#: was measured: a 15-word sentence rendered with no `-r` and with `-r 175` came out the
+#: same length to the sample (3.936 s), and 150/200/220 did not. `say_wpm` scales from it.
+SAY_WPM = 175
+
+#: Apple's novelty voices: sound effects and characters rather than voices to be read to
+#: in. Listed by name because `say -v '?'` prints nothing else that tells them apart (their
+#: identifiers are `com.apple.speech.synthesis.voice.*`, but only the AppKit API returns
+#: those). Kept in the list - somebody may want Zarvox - and sorted below every real voice
+#: so a partial or gendered request never lands on one (`_legacy`).
+SAY_NOVELTY = frozenset({
+    "albert", "bad news", "bahh", "bells", "boing", "bubbles", "cellos", "good news",
+    "jester", "organ", "superstar", "trinoids", "whisper", "wobble", "zarvox",
+})
+
+#: One line of `say -v '?'`: the name, which may hold spaces and parentheses
+#: (`Eddy (English (UK))`), then the locale, then `#` and a sample sentence. Measured on
+#: macOS 27.2: 184 voices, every line this shape.
+_SAY_LINE = re.compile(r"^(?P<name>\S.*?)\s+(?P<locale>[a-z]{2,3}_[A-Za-z0-9]+)\s+#")
+
 #: Resolved once, and used by *both* the enumeration and the speech host. They must be
 #: the same executable: a menu built from voices `pwsh` can see, driving a host running
 #: under 5.1, offers names that `SelectVoice` will refuse — and it refuses quietly, so
@@ -210,6 +257,17 @@ def host() -> str:
     return _HOST
 
 
+def native_host() -> str:
+    """The executable the native engine runs: `say` on a Mac, the PowerShell elsewhere.
+
+    The question `host()` answers, asked of whichever engine this machine has. On a Mac
+    `host()` has nothing true to say - there is no PowerShell to find, and the bare name it
+    fell back to was the one shape the planted-workspace probe exists to refuse - so the
+    answer there is `SAY`, a fixed path.
+    """
+    return SAY if NATIVE == "say" else host()
+
+
 class Voice(NamedTuple):
     """One installed voice, as its engine describes it.
 
@@ -226,8 +284,8 @@ class Voice(NamedTuple):
     name: str
     gender: str  # Male | Female | Neutral | NotSet
     culture: str  # en-US, en-GB, ...
-    engine: str = "sapi"  # sapi | piper
-    path: str = ""  # Piper: the .onnx. SAPI: the engine owns it.
+    engine: str = "sapi"  # sapi | say | piper | edge
+    path: str = ""  # Piper: the .onnx. edge, say: the name the engine takes. SAPI: unused.
     sample_rate: int = 0  # Piper: from the sidecar. SAPI: not ours to know.
 
     def describe(self) -> str:
@@ -303,6 +361,9 @@ def _offered(every: list[Voice]) -> list[Voice]:
     Adding is not choosing, so the natural voices join the list beside Windows' rather
     than in place of them.
     """
+    # Only SAPI's: the rule is about the 2013 generation, and a Mac's voices are not that
+    # - they are the ones its owner picked in System Settings, Siri's and the downloadable
+    # Premium ones among them - so a Piper model joins them rather than replacing them.
     if any(v.engine == "piper" for v in every):
         return [v for v in every if v.engine != "sapi"]
     return list(every)
@@ -324,7 +385,7 @@ def all_voices(refresh: bool = False) -> list[Voice]:
     from . import edge, piper
 
     _ALL = (edge.voices(refresh=refresh) + piper.voices(refresh=refresh)
-            + _sapi_voices())
+            + _native_voices())
     return _ALL
 
 
@@ -345,11 +406,64 @@ def voices_changed(engine: str) -> None:
         piper.voices(refresh=True)
     elif engine == "edge":
         edge.voices(refresh=True)
-    sapi = ([v for v in _ALL if v.engine == "sapi"] if _ALL is not None
-            else _sapi_voices())
-    every = edge.voices() + piper.voices() + sapi
+    native = ([v for v in _ALL if v.engine in NATIVE_ENGINES] if _ALL is not None
+              else _native_voices())
+    every = edge.voices() + piper.voices() + native
     _ALL = every
     _CACHE = _offered(every)
+
+
+def _native_voices() -> list[Voice]:
+    """The voices the OS itself has: `say`'s on a Mac, SAPI's elsewhere."""
+    return _say_voices() if NATIVE == "say" else _sapi_voices()
+
+
+def say_wpm(rate: int) -> int:
+    """`speak`'s -10..10 rate as `say -r` words per minute.
+
+    10% per step from `SAY_WPM`, the same step `edge.rate_percent` takes, so one `rate`
+    drives every engine the same way and `DEFAULT_RATE` is "a touch quick" on each.
+    Clamped so the extremes stay intelligible.
+    """
+    return max(90, min(360, round(SAY_WPM * (1 + 0.1 * rate))))
+
+
+def _say_voices() -> list[Voice]:
+    """What macOS offers, from `say -v '?'`. Empty if it cannot be asked.
+
+    English only, for the reason `edge.LOCALE_PREFIX` gives: `say` lists 184 voices across
+    every language it speaks (macOS 27.2), and Flow produces English to read. The real
+    voices first and the novelty ones last (`SAY_NOVELTY`), each in `say`'s own order.
+
+    No gender: `say` does not print one, and reading it off a name is the guess
+    `piper._gender` refuses. The AppKit API does carry one, but measured here it says
+    `VoiceGenderNeuter` for 33 of the 43 English voices, so it would not have made
+    `--voice female` work either, at the price of an `osascript` start-up (0.5 s).
+    """
+    try:
+        out = subprocess.run(
+            [SAY, "-v", "?"], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=LIST_TIMEOUT_SEC,
+        ).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        out = ""
+    found: list[Voice] = []
+    seen: set[str] = set()
+    for line in (out or "").splitlines():
+        m = _SAY_LINE.match(line.strip())
+        if not m or not m["locale"].startswith("en_"):
+            continue
+        name = m["name"].strip()
+        # Once per name. `say` can list one twice - seen here for `Samantha (English
+        # (US))` - and two rows with one name would make the second unselectable, the
+        # problem `piper._read` names its voices by file stem to avoid.
+        if name in seen:
+            continue
+        seen.add(name)
+        found.append(Voice(name, "NotSet", m["locale"].replace("_", "-"),
+                           engine="say", path=name))
+    found.sort(key=lambda v: v.name.lower() in SAY_NOVELTY)
+    return found
 
 
 def _sapi_voices() -> list[Voice]:
@@ -400,8 +514,11 @@ def default_voice() -> str | None:
     down would turn "the best available voice" into "this specific voice", which would then
     go stale the day a better one is installed.
     """
+    # A Mac's voices are offered beside a Piper model rather than hidden by it
+    # (`_offered`), so on a Mac this is None whatever is installed: `say` speaks in the
+    # voice chosen in System Settings, which is the Mac's own answer to "nothing asked".
     offered = installed_voices()
-    if not offered or any(v.engine == "sapi" for v in offered):
+    if not offered or any(v.engine in NATIVE_ENGINES for v in offered):
         return None
     local = [v for v in offered if v.engine != "edge"]
     return min(local, key=_legacy).name if local else None
@@ -443,6 +560,13 @@ def _legacy(v: Voice) -> int:
         return 0
     if v.engine == "edge":
         return 4
+    if v.engine == "say":
+        # Apple's downloadable voices name their tier, and the tiers are Apple's own
+        # ranking; the novelty voices are last for the reason `SAY_NOVELTY` gives.
+        name = v.name.strip().lower()
+        if name in SAY_NOVELTY:
+            return 3
+        return 1 if "(premium)" in name or "(enhanced)" in name else 2
     return 3 if v.name.strip().lower().endswith("desktop") else 2
 
 
@@ -496,6 +620,149 @@ def pick(want: str | None, voices: list[Voice] | None = None) -> str | None:
     partial = [v for v in voices if wanted in v.name.lower()]
     return min(partial, key=_legacy).name if partial else None
 
+#: `say` reads `[[...]]` in its input as embedded speech commands, not as text: measured
+#: here, `[[rate 400]]` inside a sentence cut its length from 1.88 s to 1.03 s, and
+#: `[[volm 0]]` turns the rest of a reply silent. A reply is the model's text, and
+#: commonly code - `[[ -f x ]]` is ordinary shell - so the pair is broken up and read as
+#: the brackets it is.
+_SAY_COMMAND = "[["
+
+
+def say_safe(text: str) -> str:
+    """`text` with no `[[` left in it. A single `str.replace` is not enough: it does not
+    overlap, so `[[[rate 400]]` became `[ [[rate 400]]` and the command still ran
+    (review 2026-12-06, measured by render time). Every `[` followed by `[` gets a space."""
+    return re.sub(r"\[(?=\[)", "[ ", text)
+
+
+class MacSay:
+    """Speech through macOS's `say`, with the same five verbs `Speaker` exposes.
+
+    **One process per reply.** The PowerShell host is long-lived because a launched
+    PowerShell cannot be told to stop and costs ~700 ms to start; neither holds here. A
+    reply is cut off by ending the process, and the start-up was measured (macOS 27.2,
+    Apple silicon, default voice): `say` to the speakers took 1.35 s for a word whose audio
+    is 0.75 s, so **~0.6 s to first audio**, and rendering the same word to a file took
+    0.56 s. A `say` started early and left waiting on stdin saved ~0.15 s of that (1.21 s
+    to the speakers) - not worth an idle child held for the length of every session, so
+    it is written down rather than built.
+
+    The text goes on stdin, never the argv: a reply can start with `-`, which `say` would
+    read as an option, and stdin has no length limit and leaves the text out of the
+    process listing, which is the reason `refine.Cli.stdin_ok` gives.
+
+    `speaking` is the process being alive, under the same text-sized ceiling every engine
+    here keeps, for the reason `Speaker.speaking` gives. `say` returns when the audio has
+    played rather than when it has been rendered, so its exit is the end of the sound.
+    """
+
+    def __init__(self, voice: Voice, rate: int = DEFAULT_RATE) -> None:
+        self._voice = voice
+        self._rate = rate
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        #: Bumped by every `say` and `stop`, so the watcher of a reply that was cut off
+        #: cannot clear `speaking` for the reply that replaced it.
+        self._epoch = 0
+        self._speaking = False
+        self._deadline = 0.0
+
+    @property
+    def voice(self) -> Voice:
+        return self._voice
+
+    @property
+    def ready(self) -> bool:
+        return os.access(SAY, os.X_OK)
+
+    def argv(self) -> list[str]:
+        """The command for one reply. `-v` only for a voice `say` listed; an empty `path`
+        is the System Settings voice. (A name `say` does not know is not an error to it:
+        measured, `-v Nobody` exits 0 and speaks in the default voice.)"""
+        cmd = [SAY]
+        if self._voice.path:
+            cmd += ["-v", self._voice.path]
+        return cmd + ["-r", str(say_wpm(self._rate))]
+
+    @property
+    def speaking(self) -> bool:
+        with self._lock:
+            if not self._speaking:
+                return False
+            if time.monotonic() >= self._deadline:
+                self._speaking = False
+                return False
+            proc = self._proc
+        # A `say` that has exited is not speaking, whatever the deadline says - the case
+        # `Speaker.speaking` covers for a dead host.
+        if proc is not None and proc.poll() is not None:
+            with self._lock:
+                if self._proc is proc:
+                    self._speaking = False
+            return False
+        return True
+
+    def say(self, text: str) -> bool:
+        """Speak `text`, cutting off whatever is already speaking. False if silent."""
+        if not text.strip():
+            return False
+        self.stop()
+        ceiling = len(text.split()) / WORDS_PER_SEC + CEILING_SLACK_SEC
+        with self._lock:
+            self._epoch += 1
+            epoch = self._epoch
+            # Gated before the process exists, for the reason `Speaker.say` gives: the
+            # first syllable must not be heard as the user's.
+            self._speaking = True
+            self._deadline = time.monotonic() + ceiling
+            try:
+                proc = subprocess.Popen(
+                    self.argv(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                )
+            except (OSError, ValueError):
+                self._speaking = False
+                return False
+            self._proc = proc
+        threading.Thread(target=self._run, args=(proc, text, epoch), daemon=True,
+                         name="say").start()
+        return True
+
+    def _run(self, proc: subprocess.Popen, text: str, epoch: int) -> None:
+        """Hand the text over and wait for the reply to end. Off the caller's thread,
+        because a write larger than the pipe holds would block it."""
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write(say_safe(text))
+                proc.stdin.close()
+        except (OSError, ValueError):
+            pass  # stopped while writing: the process is already ending
+        try:
+            proc.wait()
+        except Exception:
+            pass
+        with self._lock:
+            if epoch == self._epoch:
+                self._speaking = False
+                self._proc = None
+
+    def stop(self) -> bool:
+        """Cut off the current reply. SIGTERM ends `say` and its sound at once."""
+        with self._lock:
+            self._epoch += 1
+            self._speaking = False
+            proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        return True
+
+    def close(self) -> None:
+        self.stop()
+
+
 #: The whole state protocol: one line, one prefix, so a stray line from the host cannot
 #: be mistaken for an answer. `$s.State` is `Speaking` or `Ready` — verified directly
 #: against the engine before this was built on top of it.
@@ -542,7 +809,10 @@ class Speaker:
         # A chosen Piper voice answers for itself and must not drag a PowerShell up to
         # say so — `piper.voices()` only lists a model when the binary to run it exists,
         # so having resolved one is the availability check.
-        if self._backend() is not None:
+        backend = self._backend()
+        if isinstance(backend, MacSay):
+            return backend.ready
+        if backend is not None:
             return True
         return self._ensure() is not None
 
@@ -552,7 +822,8 @@ class Speaker:
         return self._voice
 
     def _backend(self):
-        """The Piper synth for the chosen voice, or None meaning "speak through Windows".
+        """The synth for the chosen voice, or None meaning "speak through the PowerShell
+        host". On a Mac it is never None while speech is on: `MacSay` is the native path.
 
         The routing decision, and it is made by name because a name is all the rest of
         Flow carries: the menu stores `Voice.name`, so does the profile, so does
@@ -562,10 +833,9 @@ class Speaker:
         from a Piper voice to a Windows one does not leave a child process behind.
         """
         name = self._voice
-        with self._lock:
-            synth = self._synth
-            if synth is not None and synth.voice.name == name:
-                return synth
+        live = self._live()
+        if live is not None:
+            return live
         from . import edge, piper
 
         match = None
@@ -575,13 +845,35 @@ class Speaker:
             stale, self._synth = self._synth, None
         if stale is not None:
             stale.close()
-        if match is None or match.engine == "sapi":
-            return None
+        if match is None or match.engine in NATIVE_ENGINES:
+            if NATIVE != "say" or not self._enabled:
+                return None
+            # The Mac's native path is a synth like Piper's rather than the host below.
+            # A name `say` did not list - a Windows voice in a profile carried over, a
+            # voice since removed - speaks in the System Settings voice rather than not
+            # at all, which is what `pick` returning None means everywhere else.
+            if match is None or match.engine != "say":
+                match = Voice(name or "", "NotSet", "", engine="say")
+            synth = MacSay(match, self._rate)
+            with self._lock:
+                self._synth = synth
+            return synth
         module = {"piper": piper, "edge": edge}[match.engine]
         synth = module.Synth(match, self._rate)
         with self._lock:
             self._synth = synth
         return synth
+
+    def _live(self):
+        """The synth already built for the chosen voice, or None. Never builds one.
+
+        `or ""` because the Mac's synth exists for "no voice chosen" too, and holds that
+        as an empty name; Piper's and the natural voices' names are never empty.
+        """
+        synth = self._synth
+        if synth is not None and synth.voice.name == (self._voice or ""):
+            return synth
+        return None
 
     def use(self, name: str | None) -> bool:
         """Switch voice. Takes effect on the next reply, and on this host if it is up.
@@ -616,8 +908,8 @@ class Speaker:
         the microphone polls this property continuously (`Session._pump_audio`), and an
         enumeration on that path would be a PowerShell start-up per poll.
         """
-        synth = self._synth
-        if synth is not None and synth.voice.name == self._voice:
+        synth = self._live()
+        if synth is not None:
             return synth.speaking
         with self._lock:
             if not self._speaking:
@@ -664,7 +956,9 @@ class Speaker:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return self._proc
-            if self._tried or not self._enabled:
+            # The PowerShell host is SAPI's. On a Mac a `pwsh` from Homebrew would be
+            # found and started, and `System.Speech` does not exist on its .NET there.
+            if self._tried or not self._enabled or NATIVE != "sapi":
                 return None
             self._tried = True
             try:
@@ -741,8 +1035,8 @@ class Speaker:
         PC and have no such answer to give, so for them this is "" at once. Reads
         `_synth` directly, as `speaking` does, so asking never starts an engine.
         """
-        synth = self._synth
-        if synth is not None and synth.voice.name == self._voice:
+        synth = self._live()
+        if synth is not None:
             ask = getattr(synth, "trouble", None)
             if ask is not None:
                 return ask(wait)
@@ -756,9 +1050,14 @@ class Speaker:
         PowerShell host — so stopping a Piper reply would launch the engine that is not
         speaking, on a machine that may never use it.
         """
-        synth = self._synth
-        if synth is not None and synth.voice.name == self._voice:
+        synth = self._live()
+        if synth is not None:
             return synth.stop()
+        if NATIVE != "sapi":
+            # No PowerShell host to tell, and `_write` would try to start one.
+            with self._lock:
+                self._speaking = False
+            return True
         with self._lock:
             self._speaking = False
         return self._write(_STOP)

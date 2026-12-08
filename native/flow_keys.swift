@@ -1,0 +1,426 @@
+//  flow_keys.swift — Flow's hands on macOS, as a process Flow talks to over a pipe.
+//
+//  Windows has `RegisterHotKey`, a `WH_KEYBOARD_LL` hook and `SendInput`, all reachable
+//  from stdlib ctypes. The Mac equivalents are a `CGEventTap`, `NSWorkspace` and
+//  `CGEventPost`, and driving a CFRunLoop from Python through ctypes is the fragile path
+//  docs/mac-plan.md rejected: a crash there takes the interpreter with it. So this is
+//  `flow_stt.swift`'s shape again — one small binary, compiled on first use by
+//  `flow/keys_mac.py`, R16 untouched, every Objective-C API on the far side of a pipe
+//  where a crash is an exit code.
+//
+//  Build:
+//      swiftc -O -parse-as-library -o flow-keys native/flow_keys.swift
+//
+//  Two ways to run it:
+//
+//      flow-keys --check     one line, `listen=0|1 post=0|1`, and exit. Asks the OS
+//                            whether Input Monitoring and Accessibility are granted,
+//                            using the *preflight* calls, which never show a prompt.
+//
+//      flow-keys [--no-tap]  serve. Lines out, commands in, until stdin closes.
+//
+//  **What it writes (stdout, one line each).** Facts, never keystrokes:
+//
+//      access listen=1 post=0     what the OS said at start, preflight only
+//      keys ready|denied|refused|off
+//                                 whether the tap is running, and if not, why:
+//                                 `denied` is Input Monitoring not granted (no tap was
+//                                 even attempted, so no prompt), `refused` is a tap the
+//                                 OS would not create, `off` is `--no-tap`
+//      d <mod> / u <mod>          a modifier went down / up: ctrl, alt, shift, win
+//      k / K                      some other key went down / up — never which one
+//      app <pid> <bundle> <name>  an app came to the front (`-` for no bundle id)
+//      ok <id> / no <id> <why>    the answer to a `paste`
+//
+//  **The privacy line is the one `flow/hotkey.py` draws for its hook, drawn in the same
+//  place.** A key that is not a modifier is reported as `k` and nothing else: no key
+//  code, no character, no count. The tap is listen-only (`.listenOnly`), so it cannot
+//  swallow, delay or alter anything — Ctrl and Cmd are real keys with real jobs and
+//  Flow does not get to keep them.
+//
+//  **What it reads (stdin).**
+//
+//      paste <id> <pid> <submit 0|1>
+//                                 bring that app to the front if it is not, wait for
+//                                 hands off the modifiers, post Cmd-V (and Return when
+//                                 asked). The clipboard is already Flow's by then — the
+//                                 Python side writes it, so the terminal guard and the
+//                                 restore stay in one language.
+//
+//  End of input is the way out: Flow closing the pipe, or Flow dying, both end this.
+
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import Foundation
+
+/// What every event this process posts carries in its user-data field — "FLOW" in
+/// ASCII, the same mark `flow/inject.py` puts in `dwExtraInfo` on Windows and for the
+/// same reason: the tap must not mistake Flow's own Cmd-V for a person's key, which
+/// would break a hold that is still forming.
+let INPUT_MARK: Int64 = 0x464C_4F57
+
+/// How long a paste waits for the target to come to the front, and for the hand to come
+/// off the modifiers. Neither is measured on a Mac yet; both are bounds rather than
+/// tuning, chosen so a send that cannot happen says so inside a second.
+let FRONT_WAIT: TimeInterval = 0.8
+let HANDS_WAIT: TimeInterval = 1.0
+
+// The device-dependent modifier bits (IOKit's NX_DEVICE*KEYMASK). The generic
+// `.maskControl` stays set while *either* Control is down, so releasing the left one
+// with the right one held would never read as an `up` — the sided bits are what say
+// which physical key moved.
+let DEV_LCTL: UInt64 = 0x0000_0001
+let DEV_LSHIFT: UInt64 = 0x0000_0002
+let DEV_RSHIFT: UInt64 = 0x0000_0004
+let DEV_LCMD: UInt64 = 0x0000_0008
+let DEV_RCMD: UInt64 = 0x0000_0010
+let DEV_LALT: UInt64 = 0x0000_0020
+let DEV_RALT: UInt64 = 0x0000_0040
+let DEV_RCTL: UInt64 = 0x0000_2000
+let DEV_ALL = DEV_LCTL | DEV_LSHIFT | DEV_RSHIFT | DEV_LCMD | DEV_RCMD | DEV_LALT
+    | DEV_RALT | DEV_RCTL
+
+/// Flow's modifier names, which are Windows' names: `win` is Command and `alt` is
+/// Option. One vocabulary on both sides of the pipe and in profile.json, so a chord
+/// written on one machine means the same two physical keys on the other — Command sits
+/// where Windows keyboards put Win, and macOS maps a PC keyboard's Win key to it.
+let MODS: [(name: String, sided: UInt64, generic: CGEventFlags)] = [
+    ("ctrl", DEV_LCTL | DEV_RCTL, .maskControl),
+    ("alt", DEV_LALT | DEV_RALT, .maskAlternate),
+    ("shift", DEV_LSHIFT | DEV_RSHIFT, .maskShift),
+    ("win", DEV_LCMD | DEV_RCMD, .maskCommand),
+]
+
+/// Fn/Globe and Caps Lock arrive as `flagsChanged` too. Fn is reported by name, `d fn` /
+/// `u fn`, because it is Flow's Mac talk key (decisions.md 2026-12-08: FreeFlow's "hold
+/// Fn to talk", and a key needs no click to hold). Caps Lock toggles, so it stays
+/// "something else".
+let KEY_FN: Int64 = 0x3F
+let KEY_GLOBE: Int64 = 0xB3
+let KEY_CAPS: Int64 = 0x39
+let KEY_RETURN: CGKeyCode = 36
+let KEY_ANSI_V: CGKeyCode = 9
+
+// -- output -------------------------------------------------------------------------
+
+/// Every line goes through here, on the main thread, flushed. The tap callback, the
+/// workspace observer and the paste all run on the main run loop, so one writer needs
+/// no lock — and a line Python waits for must not sit in a stdio buffer.
+func emit(_ line: String) {
+    FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!)
+}
+
+func die(_ message: String, _ code: Int32 = 1) -> Never {
+    FileHandle.standardError.write(("flow-keys: " + message + "\n").data(using: .utf8)!)
+    exit(code)
+}
+
+// -- what the OS has granted, without asking ------------------------------------------
+
+/// Input Monitoring, for a listen-only tap. The preflight call reports and never
+/// prompts — `CGRequestListenEventAccess` is the one that prompts, and nothing here
+/// calls it: a prompt is attributed to the terminal Flow was started from, and Flow
+/// sends people to System Settings with the exact path instead (`keys_mac.DENIED_LINE`).
+func canListen() -> Bool { CGPreflightListenEventAccess() }
+
+/// Accessibility, for posting Cmd-V. `AXIsProcessTrusted` is the no-prompt form;
+/// `CGPreflightPostEventAccess` is the newer question with the same answer on current
+/// systems, and either saying yes is enough.
+func canPost() -> Bool { AXIsProcessTrusted() || CGPreflightPostEventAccess() }
+
+// -- the tap ------------------------------------------------------------------------
+
+final class Keys {
+    var tap: CFMachPort?
+    /// Which of Flow's modifiers are down, by name, as last reported. Compared against
+    /// each `flagsChanged` so one line is written per change and none for a repeat.
+    var held: [String: Bool] = ["ctrl": false, "alt": false, "shift": false, "win": false]
+    var fnDown = false
+
+    func modsFrom(_ flags: CGEventFlags) -> [String: Bool] {
+        let raw = flags.rawValue
+        // An event with no sided bits at all (some synthetic sources leave them out) is
+        // read from the generic ones, so a program's Control counts as Control.
+        let sided = (raw & DEV_ALL) != 0
+        var out: [String: Bool] = [:]
+        for m in MODS {
+            out[m.name] = sided ? (raw & m.sided) != 0 : flags.contains(m.generic)
+        }
+        return out
+    }
+
+    func handle(_ type: CGEventType, _ event: CGEvent) {
+        if event.getIntegerValueField(.eventSourceUserData) == INPUT_MARK { return }
+        switch type {
+        case .keyDown:
+            // A held key repeats; one `k` already said everything Flow may know.
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
+            emit("k")
+        case .keyUp:
+            emit("K")
+        case .flagsChanged:
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            if code == KEY_FN || code == KEY_GLOBE {
+                let down = event.flags.contains(.maskSecondaryFn)
+                if down != fnDown { fnDown = down; emit(down ? "d fn" : "u fn") }
+                return
+            }
+            if code == KEY_CAPS { emit("k"); emit("K"); return }
+            let now = modsFrom(event.flags)
+            for m in MODS {
+                let was = held[m.name] ?? false
+                let isDown = now[m.name] ?? false
+                if was != isDown {
+                    held[m.name] = isDown
+                    emit((isDown ? "d " : "u ") + m.name)
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    /// Install a listen-only tap on the session, or say why there is none.
+    ///
+    /// Not attempted without Input Monitoring: creating a tap the process has no right
+    /// to is what makes macOS raise its own prompt, and that prompt names the terminal
+    /// rather than Flow. Preflight first, and a denial is a line, not a dialog.
+    func start() -> String {
+        guard canListen() else { return "denied" }
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+            | (1 << CGEventType.flagsChanged.rawValue)
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                let keys = Unmanaged<Keys>.fromOpaque(refcon!).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    // The OS turns a tap off when a callback is slow or on secure input
+                    // transitions. Back on at once: a chord that silently stops working
+                    // mid-session is the defect `CHORD_UNAVAILABLE` exists to prevent.
+                    if let t = keys.tap { CGEvent.tapEnable(tap: t, enable: true) }
+                    return Unmanaged.passUnretained(event)
+                }
+                keys.handle(type, event)
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: me)
+        else { return "refused" }
+        self.tap = tap
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        // What is held right now, so a chord already down when Flow starts is known.
+        let now = modsFrom(CGEventSource.flagsState(.hidSystemState))
+        for m in MODS where now[m.name] == true {
+            held[m.name] = true
+            emit("d " + m.name)
+        }
+        return "ready"
+    }
+}
+
+// -- which app is in front ----------------------------------------------------------
+
+func describe(_ app: NSRunningApplication) -> String {
+    // Spaces in a bundle id are impossible and in a name are common; the name goes last
+    // so the Python side can split on the first three spaces and keep the rest whole.
+    let bundle = app.bundleIdentifier ?? "-"
+    // Every control and line-separator character becomes a space, not just "\n": the
+    // Python side reads with universal newlines, so a "\r" in an app's name would end
+    // the line and let the rest pose as a key or paste answer (review 2026-12-06).
+    let name = String((app.localizedName ?? "").unicodeScalars.map { s -> Character in
+        (CharacterSet.controlCharacters.contains(s) || CharacterSet.newlines.contains(s)
+            || s.value == 0x2028 || s.value == 0x2029) ? " " : Character(s)
+    })
+    return "app \(app.processIdentifier) \(bundle) \(name)"
+}
+
+func watchFront() {
+    if let app = NSWorkspace.shared.frontmostApplication { emit(describe(app)) }
+    NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.didActivateApplicationNotification, object: nil,
+        queue: .main
+    ) { note in
+        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey]
+            as? NSRunningApplication {
+            emit(describe(app))
+        }
+    }
+}
+
+// -- the paste ----------------------------------------------------------------------
+
+/// Spin the run loop until `done` says yes or `limit` passes. The run loop rather than
+/// a sleep, because `frontmostApplication` is updated by the same notifications this
+/// process is waiting on, and a blocked main thread would never see the answer.
+func wait(_ limit: TimeInterval, until done: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(limit)
+    while Date() < deadline {
+        if done() { return true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    return done()
+}
+
+func frontPid() -> pid_t { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1 }
+
+/// Any of Command, Control, Option or Shift physically down. A Cmd-V posted while the
+/// hand that just released the chord is still on Control arrives as Ctrl-Cmd-V, which
+/// is not a paste anywhere — `ui.modifiers_held` is the same wait on Windows.
+func handsOnModifiers() -> Bool {
+    let flags = CGEventSource.flagsState(.hidSystemState)
+    return !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        .isEmpty
+}
+
+/// The key that types "v" with Command held, on the layout in use. Keycode 9 is "v"
+/// only on QWERTY-shaped layouts; on Dvorak it is ".", and Cmd-. is "cancel" in half the
+/// apps on a Mac. Asked with Command held because "Dvorak - QWERTY ⌘" exists precisely
+/// to put Command shortcuts back on QWERTY positions, and an unmodified lookup would get
+/// that layout wrong. Falls back to 9 when the layout carries no table (some input
+/// methods do not).
+func keyForV() -> CGKeyCode {
+    guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+          let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+    else { return KEY_ANSI_V }
+    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    return data.withUnsafeBytes { buf -> CGKeyCode in
+        guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self)
+        else { return KEY_ANSI_V }
+        let cmd = UInt32((cmdKey >> 8) & 0xFF)
+        for code in 0..<128 {
+            var dead: UInt32 = 0
+            var length = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            let status = UCKeyTranslate(
+                layout, UInt16(code), UInt16(kUCKeyActionDown), cmd,
+                UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                &dead, chars.count, &length, &chars)
+            if status == noErr && length == 1 && chars[0] == 0x76 { return CGKeyCode(code) }
+        }
+        return KEY_ANSI_V
+    }
+}
+
+func post(_ key: CGKeyCode, command: Bool) -> Bool {
+    guard let source = CGEventSource(stateID: .privateState),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
+    else { return false }
+    // A private source, and flags set outright, so what the target reads is exactly
+    // Cmd (or nothing) rather than whatever the combined session state holds.
+    let flags: CGEventFlags = command ? .maskCommand : []
+    for event in [down, up] {
+        event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: INPUT_MARK)
+    }
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    return true
+}
+
+/// Bring `pid` forward if Flow's own window took the front, then paste into it.
+///
+/// The answer is one word, and `keys_mac.PASTE_REASONS` turns each into the sentence:
+/// `gone` (the app quit), `front` (it would not come forward, or something else did
+/// before the Cmd-V — nothing was pasted), `held` (a modifier stayed down), `access`
+/// (no Accessibility), `submit` (pasted, but the window changed before the Return).
+func paste(pid: pid_t, submit: Bool) -> String? {
+    guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated
+    else { return "gone" }
+    guard canPost() else { return "access" }
+    if frontPid() != pid {
+        // Cooperative activation (macOS 14+) may decline a request from a background
+        // process, which this is. LaunchServices activating an app that is already
+        // running is treated as the user's intent, so it is the second try rather than
+        // a retry of the first.
+        _ = app.activate()
+        if !wait(FRONT_WAIT / 2, until: { frontPid() == pid }), let url = app.bundleURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+        }
+        guard wait(FRONT_WAIT, until: { frontPid() == pid }) else { return "front" }
+    }
+    guard wait(HANDS_WAIT, until: { !handsOnModifiers() }) else { return "held" }
+    // Asked again after the waits, which is where another window could have come
+    // forward: the payload was prepared for this app and must not land in another.
+    guard frontPid() == pid else { return "front" }
+    guard post(keyForV(), command: true) else { return "access" }
+    if submit {
+        // The paste lands first; without the gap both events can arrive in one turn
+        // of the target's run loop and the Return can win.
+        _ = wait(0.05, until: { false })
+        guard frontPid() == pid else { return "submit" }
+        _ = post(KEY_RETURN, command: false)
+    }
+    return nil
+}
+
+// -- commands -----------------------------------------------------------------------
+
+/// True while a paste is being carried out. Main thread only.
+var pasting = false
+
+func command(_ line: String) {
+    let parts = line.split(separator: " ").map(String.init)
+    guard parts.count == 4, parts[0] == "paste", let pid = pid_t(parts[2]) else {
+        if let first = parts.first, first == "paste", parts.count > 1 {
+            emit("no \(parts[1]) usage")
+        }
+        return
+    }
+    // `wait` spins the main run loop, which also runs queued commands: without this a
+    // second paste could start inside the first (review 2026-12-06).
+    if pasting {
+        emit("no \(parts[1]) busy")
+        return
+    }
+    pasting = true
+    defer { pasting = false }
+    if let why = paste(pid: pid, submit: parts[3] == "1") {
+        emit("no \(parts[1]) \(why)")
+    } else {
+        emit("ok \(parts[1])")
+    }
+}
+
+func readCommands() {
+    // Off the main thread, because `readLine` blocks; each command is handed to the main
+    // run loop, where the tap and the observer already live, so all output stays in
+    // order and on one thread.
+    Thread.detachNewThread {
+        while let line = readLine() {
+            DispatchQueue.main.async { command(line.trimmingCharacters(in: .whitespaces)) }
+        }
+        // Flow closed the pipe, or died. Either way there is nobody to talk to.
+        DispatchQueue.main.async { exit(0) }
+    }
+}
+
+@main
+struct FlowKeys {
+    /// Arguments are checked before anything is asked of the OS, for `flow_stt`'s
+    /// reason: a typo must not reach TCC, and CI must be able to run the usage line.
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--check"] {
+            print("listen=\(canListen() ? 1 : 0) post=\(canPost() ? 1 : 0)")
+            return
+        }
+        guard args.isEmpty || args == ["--no-tap"] else {
+            die("usage: flow-keys [--check | --no-tap]", 2)
+        }
+        emit("access listen=\(canListen() ? 1 : 0) post=\(canPost() ? 1 : 0)")
+        let keys = Keys()
+        emit("keys " + (args == ["--no-tap"] ? "off" : keys.start()))
+        watchFront()
+        readCommands()
+        // The keys object is owned by the tap's refcon for as long as the loop runs.
+        withExtendedLifetime(keys) { RunLoop.main.run() }
+    }
+}

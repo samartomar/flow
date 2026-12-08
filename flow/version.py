@@ -112,6 +112,22 @@ def _numbers(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in found.group(0).split(".")) if found else ()
 
 
+def where_to_update() -> str:
+    """Where a newer copy comes from, for this copy.
+
+    The releases page, on Windows and in a frozen build. **Not on a Mac running from a
+    checkout**, which is every Mac today: each asset on that page is a Windows build (a
+    Setup .exe and a portable zip), so a link there sends a Mac user to downloads that
+    cannot run, and the update that can is the checkout's own. When a signed `.app` ships
+    (mac-plan.md, Phase 5) it is frozen, and this answers the releases page again.
+    """
+    import sys
+
+    if sys.platform == "darwin" and not getattr(sys, "frozen", False):
+        return "on a Mac, update the checkout: git pull, then uv sync"
+    return RELEASES_URL
+
+
 def check_update() -> tuple[str, bool]:
     """One line for `--check-update`, and whether the check actually ran.
 
@@ -169,7 +185,7 @@ def check_update() -> tuple[str, bool]:
 
     newest = found.group(1)
     if _numbers(newest) > _numbers(here):
-        return f"flow {newest} is out (you have {here}) - {RELEASES_URL}", True
+        return f"flow {newest} is out (you have {here}) - {where_to_update()}", True
     if _numbers(newest) < _numbers(here):
         # Ahead of the newest tag rather than behind it, which is what a working tree or
         # a bumped-but-untagged build looks like from here. Said plainly instead of
