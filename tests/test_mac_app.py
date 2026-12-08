@@ -281,7 +281,8 @@ class TheGrantsSurviveARebuild(unittest.TestCase):
                 mock.patch.object(build_mac_app.subprocess, "run",
                                   return_value=mock.Mock(returncode=0)):
             self.assertEqual(build_mac_app.sign_args(),
-                             ["--sign", "Flow Local Signing", "--keychain", "/k.keychain-db"])
+                             ["--sign", "Flow Local Signing", "--keychain",
+                              str(Path("/k.keychain-db"))])
 
     def test_ad_hoc_only_when_it_cannot_be_made_and_says_so(self):
         err = io.StringIO()

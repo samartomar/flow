@@ -940,10 +940,11 @@ class TestTheDesignSwitch(unittest.TestCase):
         self.assertIs(first.args[0], self.session.return_value)
         for kw in ("on_send", "hotkeys", "settings_path"):
             self.assertEqual(first.kwargs[kw], second.kwargs[kw], kw)
-        # `lite` may differ by design: on a Mac that pastes the compact pill leaves Lite
-        # and the shipped one keeps it (`surface_lite`). Elsewhere they agree.
-        if sys.platform != "darwin":
-            self.assertEqual(first.kwargs["lite"], second.kwargs["lite"])
+        # `lite` differs by design: this launch is a Mac that pastes (`launch("darwin")`),
+        # where the compact pill leaves Lite and the shipped one keeps it
+        # (`surface_lite`). Read from the launch, not from the machine running the test.
+        self.assertTrue(first.kwargs["lite"])
+        self.assertFalse(second.kwargs["lite"])
         # Except the one that must not travel: the surface going away paused the
         # microphone, and the new one starts disarmed whatever the last launch asked
         # for. `--arm` is a launch flag, not a standing state.

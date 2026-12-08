@@ -2736,7 +2736,12 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad",
                              on_send=lambda *_a, **_k: "")
         p._hand("words", NOTEPAD)
-        uc.time.sleep.assert_called_once_with(uc.PIN_SETTLE_SEC)
+        # Counted by its own argument: `time.sleep` is patched for every thread, and on
+        # a macOS runner a poller another test left running (a speech watcher, the
+        # clipboard restorer) spun on it 8,295 times (CI on #31, 2026-12-09).
+        settles = [c for c in uc.time.sleep.call_args_list
+                   if c == mock.call(uc.PIN_SETTLE_SEC)]
+        self.assertEqual(len(settles), 1)
 
     def test_when_windows_will_not_switch_nothing_is_pasted(self):
         desk = Desk(BROWSER, refuse=True)
