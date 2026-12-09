@@ -241,7 +241,10 @@ class TestTheMacKeysHelperAnswersForTheKeys(unittest.TestCase):
         with mock.patch.object(api.sys, "platform", "darwin"):
             parse = api._hotkey_module("parse_chord")
             self.assertIsNotNone(parse)
-            self.assertIsNone(api._hotkey_module("parse"))
+            # The shortcuts' parser is the shared one since Mac parity slice 2.
+            from flow import shortcuts
+
+            self.assertIs(api._hotkey_module("parse"), shortcuts.parse)
         self.assertIsNotNone(parse("ctrl+cmd")[0])
         self.assertIsNone(parse("fn+ctrl")[0])
 

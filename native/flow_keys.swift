@@ -33,6 +33,9 @@
 //                                 (0 when the window server named none) — never where,
 //                                 never which button
 //      app <pid> <bundle> <name>  an app came to the front (`-` for no bundle id)
+//      h <n>                      shortcut number n was pressed (a Carbon hot key:
+//                                 macOS kept the key, no app received it)
+//      vo 0|1                     VoiceOver is off / on, at start and on every change
 //      ok <id> / no <id> <why>    the answer to a `paste`
 //
 //  **The privacy line is the one `flow/hotkey.py` draws for its hook, drawn in the same
@@ -54,10 +57,24 @@
 //                                 is the front app's front window, then the Cmd-V
 //                                 unless `v` is 0 (a take-back with nothing after it).
 //
+//      hotkey s<n> <mods> <key>   take a shortcut as number n: `mods` are Flow's bits
+//                                 (1 alt, 2 ctrl, 4 shift, 8 win), `key` a name
+//                                 (space, enter, esc, backslash, semicolon, a letter or
+//                                 a digit) found on the layout in use. `ok s<n>`, or
+//                                 `no s<n> taken|key|usage`.
+//      unhotkey s<n>              give shortcut n back. `ok s<n>`.
+//
+//  **Shortcuts are Carbon hot keys** (decisions.md 2026-12-09, "Mac parity, planned"):
+//  `RegisterEventHotKey` takes its key the way Windows' `RegisterHotKey` does, needs no
+//  permission, and leaves the tap above listen-only. Carbon delivers them through the
+//  application event loop, which is why this process runs `NSApplication` (with no Dock
+//  icon) rather than a bare run loop.
+//
 //  End of input is the way out: Flow closing the pipe, or Flow dying, both end this.
 
 import AppKit
 import ApplicationServices
+import Carbon
 import Carbon.HIToolbox
 import Foundation
 
@@ -301,26 +318,111 @@ func handsOnModifiers() -> Bool {
 /// to put Command shortcuts back on QWERTY positions, and an unmodified lookup would get
 /// that layout wrong. Falls back to 9 when the layout carries no table (some input
 /// methods do not).
-func keyForV() -> CGKeyCode {
+func keyForV() -> CGKeyCode { keyFor(0x76, command: true) ?? KEY_ANSI_V }
+
+/// The key that types `char` on the layout in use, with Command held or not; nil when
+/// the layout carries no table or no key types it. `keyForV`'s lookup, for any key.
+func keyFor(_ char: UniChar, command: Bool) -> CGKeyCode? {
     guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
           let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-    else { return KEY_ANSI_V }
+    else { return nil }
     let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-    return data.withUnsafeBytes { buf -> CGKeyCode in
+    return data.withUnsafeBytes { buf -> CGKeyCode? in
         guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self)
-        else { return KEY_ANSI_V }
-        let cmd = UInt32((cmdKey >> 8) & 0xFF)
+        else { return nil }
+        let mods = command ? UInt32((cmdKey >> 8) & 0xFF) : 0
         for code in 0..<128 {
             var dead: UInt32 = 0
             var length = 0
             var chars = [UniChar](repeating: 0, count: 4)
             let status = UCKeyTranslate(
-                layout, UInt16(code), UInt16(kUCKeyActionDown), cmd,
+                layout, UInt16(code), UInt16(kUCKeyActionDown), mods,
                 UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
                 &dead, chars.count, &length, &chars)
-            if status == noErr && length == 1 && chars[0] == 0x76 { return CGKeyCode(code) }
+            if status == noErr && length == 1 && chars[0] == char { return CGKeyCode(code) }
         }
-        return KEY_ANSI_V
+        return nil
+    }
+}
+
+// -- shortcuts ----------------------------------------------------------------------
+
+/// "FLOW", as the signature every hot key of this process carries.
+let HOTKEY_SIGNATURE: OSType = 0x464C_4F57
+var hotKeys: [UInt32: EventHotKeyRef] = [:]
+
+/// The key for one of Flow's key names. Space, Return and Escape are fixed keys on every
+/// layout; the rest are characters, found where the layout in use puts them, the way a
+/// Windows virtual key names a character rather than a position.
+func shortcutKey(_ name: String) -> UInt32? {
+    switch name {
+    case "space": return 49
+    case "enter": return 36
+    case "esc": return 53
+    case "backslash": return keyFor(0x5C, command: false).map { UInt32($0) } ?? 42
+    case "semicolon": return keyFor(0x3B, command: false).map { UInt32($0) } ?? 41
+    default:
+        guard name.count == 1, let c = name.lowercased().utf16.first,
+              (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39)
+        else { return nil }
+        return keyFor(c, command: false).map { UInt32($0) }
+    }
+}
+
+/// Flow's modifier bits (Windows' MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8) as
+/// Carbon's: Alt is Option and Win is Command.
+func carbonMods(_ bits: Int) -> UInt32 {
+    var out: UInt32 = 0
+    if bits & 1 != 0 { out |= UInt32(optionKey) }
+    if bits & 2 != 0 { out |= UInt32(controlKey) }
+    if bits & 4 != 0 { out |= UInt32(shiftKey) }
+    if bits & 8 != 0 { out |= UInt32(cmdKey) }
+    return out
+}
+
+func installHotKeyHandler() {
+    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                             eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetApplicationEventTarget(), { _, event, _ -> OSStatus in
+        var id = EventHotKeyID()
+        let status = GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+            nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+        if status == noErr && id.signature == HOTKEY_SIGNATURE { emit("h \(id.id)") }
+        return noErr
+    }, 1, &spec, nil, nil)
+}
+
+/// `hotkey s<n> <mods> <key>`: nil when it is taken, else the refusal's word.
+func takeHotKey(_ n: UInt32, mods: Int, key: String) -> String? {
+    guard (1...15).contains(mods) else { return "usage" }
+    guard let code = shortcutKey(key) else { return "key" }
+    if let old = hotKeys.removeValue(forKey: n) { UnregisterEventHotKey(old) }
+    var ref: EventHotKeyRef?
+    let status = RegisterEventHotKey(code, carbonMods(mods),
+                                     EventHotKeyID(signature: HOTKEY_SIGNATURE, id: n),
+                                     GetApplicationEventTarget(), 0, &ref)
+    guard status == noErr, let ref else { return "taken" }
+    hotKeys[n] = ref
+    return nil
+}
+
+func giveHotKey(_ n: UInt32) {
+    if let old = hotKeys.removeValue(forKey: n) { UnregisterEventHotKey(old) }
+}
+
+// -- VoiceOver ----------------------------------------------------------------------
+
+/// Kept for as long as the process runs: dropping it ends the observation.
+var voiceOverWatch: NSKeyValueObservation?
+
+/// Control+Option is VoiceOver's own modifier, so Flow gives its ctrl+opt shortcuts up
+/// while VoiceOver runs (decisions.md 2026-12-09). This says when; Python decides what.
+func watchVoiceOver() {
+    voiceOverWatch = NSWorkspace.shared.observe(\.isVoiceOverEnabled,
+                                                options: [.initial, .new]) { ws, _ in
+        let on = ws.isVoiceOverEnabled
+        DispatchQueue.main.async { emit("vo \(on ? 1 : 0)") }
     }
 }
 
@@ -423,6 +525,27 @@ var pasting = false
 
 func command(_ line: String) {
     let parts = line.split(separator: " ").map(String.init)
+    if let verb = parts.first, verb == "hotkey" || verb == "unhotkey" {
+        guard parts.count >= 2 else { return }
+        let ident = parts[1]
+        guard ident.hasPrefix("s"), let n = UInt32(ident.dropFirst()) else {
+            emit("no \(ident) usage")
+            return
+        }
+        if verb == "unhotkey" {
+            giveHotKey(n)
+            emit("ok \(ident)")
+        } else if parts.count == 4, let mods = Int(parts[2]) {
+            if let why = takeHotKey(n, mods: mods, key: parts[3]) {
+                emit("no \(ident) \(why)")
+            } else {
+                emit("ok \(ident)")
+            }
+        } else {
+            emit("no \(ident) usage")
+        }
+        return
+    }
     let long = parts.count == 7
     guard parts.count == 4 || long, parts[0] == "paste", let pid = pid_t(parts[2]),
           !long || (Int(parts[4]).map { (0...BACK_MAX).contains($0) } ?? false
@@ -479,11 +602,17 @@ struct FlowKeys {
             die("usage: flow-keys [--check | --no-tap]", 2)
         }
         emit("access listen=\(canListen() ? 1 : 0) post=\(canPost() ? 1 : 0)")
+        // An application, with no Dock icon and no menu: Carbon delivers hot keys through
+        // the application event loop, which a bare run loop never pumps.
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
         let keys = Keys()
         emit("keys " + (args == ["--no-tap"] ? "off" : keys.start()))
+        installHotKeyHandler()
         watchFront()
+        watchVoiceOver()
         readCommands()
         // The keys object is owned by the tap's refcon for as long as the loop runs.
-        withExtendedLifetime(keys) { RunLoop.main.run() }
+        withExtendedLifetime(keys) { app.run() }
     }
 }

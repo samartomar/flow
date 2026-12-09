@@ -37,6 +37,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import shortcuts
+
 from .hold import (
     BREAK,
     DOUBLE_TAP,
@@ -75,6 +77,9 @@ START_TIMEOUT_SEC = 3.0
 #: to come forward, up to 1 s for the hand to leave the modifiers, then the keys. The
 #: outer bound sits above both so a slow answer is not mistaken for a dead helper.
 PASTE_TIMEOUT_SEC = 4.0
+#: How long taking or giving back one shortcut may take. The helper answers at once; a
+#: bound, so a wedged helper cannot hold startup.
+SHORTCUT_TIMEOUT_SEC = 1.0
 
 
 class NotAvailable(RuntimeError):
@@ -402,6 +407,11 @@ class Helper:
         self.held: set[str] = set()
         #: Called as `listener(kind, name)` for every key line, on the reader thread.
         self.listeners: list = []
+        #: Whether VoiceOver is on, as the helper last said (`vo 0|1`); None before.
+        self.voiceover: bool | None = None
+        #: Two threads may write a line (a paste, a shortcut taken back when VoiceOver
+        #: starts); a line is one write, never two interleaved.
+        self._write_lock = threading.Lock()
         self._ready = threading.Event()
         self._lock = threading.Lock()
         self._pending: dict[str, list] = {}
@@ -483,6 +493,14 @@ class Helper:
             self._tell(head, rest)
         elif head in ("k", "K"):
             self._tell(head, None)
+        elif head == "h":
+            try:
+                self._tell("h", int(rest.strip()))
+            except ValueError:
+                return
+        elif head == "vo":
+            self.voiceover = rest.strip() == "1"
+            self._tell("vo", self.voiceover)
         elif head == "c":
             # A mouse button went down, over this window number. Anything else on the
             # line is a helper this file does not know, and is read as "a window Flow
@@ -523,6 +541,29 @@ class Helper:
         for listener in self.listeners:
             listener(kind, name)
 
+    def ask(self, verb: str, ident: str, *args,
+            timeout: float = SHORTCUT_TIMEOUT_SEC) -> str | None:
+        """One `verb ident args` command, waited for: None for `ok`, else its word.
+        Never on the reader thread, which is the thread that would answer it."""
+        if not self.alive:
+            return "exited"
+        done = threading.Event()
+        slot = [done, "timeout"]
+        with self._lock:
+            self._pending[ident] = slot
+        try:
+            with self._write_lock:
+                self.proc.stdin.write(" ".join([verb, ident, *map(str, args)]) + "\n")
+                self.proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            with self._lock:
+                self._pending.pop(ident, None)
+            return "exited"
+        done.wait(timeout)
+        with self._lock:
+            self._pending.pop(ident, None)
+        return slot[1]
+
     def held_now(self) -> bool:
         """Whether a modifier is down, as far as the tap has said. False without one."""
         return bool(self.held) and self.keys == "ready"
@@ -549,9 +590,10 @@ class Helper:
             try:
                 tail = (f" {int(back)} {int(window)} {1 if v else 0}"
                         if back or not v else "")
-                self.proc.stdin.write(
-                    f"paste {ident} {int(pid)} {1 if submit else 0}{tail}\n")
-                self.proc.stdin.flush()
+                with self._write_lock:
+                    self.proc.stdin.write(
+                        f"paste {ident} {int(pid)} {1 if submit else 0}{tail}\n")
+                    self.proc.stdin.flush()
             except (OSError, ValueError, AttributeError):
                 with self._lock:
                     self._pending.pop(ident, None)
@@ -605,17 +647,148 @@ class MacHook:
             self.clicked = int(value or 0)
 
 
+#: What a shortcut's key is called to the helper: Windows' virtual key, by name.
+def _key_name(vk: int) -> str:
+    return shortcuts._VK_NAMES.get(vk, "").lower()
+
+
+def _ctrl_opt(binding: tuple[int, int]) -> bool:
+    """A combo with both Control and Option in it: VoiceOver's modifier."""
+    mods, _vk = binding
+    return bool(mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT)
+
+
+#: macOS's own Input Sources shortcuts, which a Flow shortcut can collide with: 60
+#: "Select the previous input source" (⌃Space) and 61 "Select next source in Input menu"
+#: (⌃⌥Space, the same keys as hands-free). Read from the user's own preferences.
+SYMBOLIC_INPUT_SOURCES = {"60": "Select the previous input source",
+                          "61": "Select next source in Input menu"}
+SYMBOLIC_PLIST = Path.home() / "Library" / "Preferences" / "com.apple.symbolichotkeys.plist"
+#: Carbon's key codes for Flow's fixed keys, to compare against what macOS stores.
+_FIXED_KEYS = {"space": 49, "enter": 36, "esc": 53}
+#: The modifier bits macOS stores for a symbolic hot key, by Flow's names.
+_SYMBOLIC_MODS = {0x20000: shortcuts.MOD_SHIFT, 0x40000: shortcuts.MOD_CONTROL,
+                  0x80000: shortcuts.MOD_ALT, 0x100000: shortcuts.MOD_WIN}
+
+
+def system_clashes(chosen: dict[str, tuple[int, int]], path: Path | None = None) -> dict:
+    """action -> a sentence, for each chosen shortcut macOS's Input Sources shortcuts
+    also use while switched on. Never raises: no file, or one shaped differently, is no
+    clash anybody can be told about."""
+    import plistlib
+
+    try:
+        with open(path or SYMBOLIC_PLIST, "rb") as f:
+            table = plistlib.load(f).get("AppleSymbolicHotKeys", {})
+    except Exception:
+        return {}
+    out = {}
+    for key, what in SYMBOLIC_INPUT_SOURCES.items():
+        entry = table.get(key)
+        try:
+            if not entry or not entry.get("enabled", False):
+                continue
+            _char, code, bits = entry["value"]["parameters"][:3]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        mods = sum(flow for mac, flow in _SYMBOLIC_MODS.items() if int(bits) & mac)
+        for action, (want_mods, vk) in chosen.items():
+            if want_mods == mods and _FIXED_KEYS.get(_key_name(vk)) == int(code):
+                out[action] = (f"macOS also uses these keys to {what[0].lower()}{what[1:]}"
+                               " - switch it off in System Settings > Keyboard > "
+                               "Keyboard Shortcuts > Input Sources")
+    return out
+
+
+class MacShortcuts:
+    """`hotkey.Hotkeys`' registration on a Mac: the same table, in the same order, taken
+    through the helper's Carbon hot keys.
+
+    `chosen`, `failed` and `ignored` mean what they mean on Windows (`chosen` spelled
+    with the Mac's names). `voiceover` lists the actions given up while VoiceOver runs,
+    and `clashes` the ones macOS's own Input Sources shortcuts also use.
+    """
+
+    def __init__(self, helper: Helper, presses, overrides: dict | None = None) -> None:
+        self.helper = helper
+        self.presses = presses
+        self.bindings, self.ignored = shortcuts.overridden(overrides)
+        self.chosen: dict[str, str] = {}
+        self.taken: dict[str, tuple[int, int]] = {}
+        self.failed: list[str] = []
+        self.voiceover: list[str] = []
+        self.clashes: dict[str, str] = {}
+        self._ids: dict[int, str] = {}
+        self._next = 0
+        self._lock = threading.Lock()
+
+    def register(self, voiceover: bool | None = None) -> None:
+        """Take every action's first free alternative, as `Hotkeys._run` does. With
+        VoiceOver on, an action whose combo would be ctrl+opt is given up instead."""
+        vo = bool(self.helper.voiceover if voiceover is None else voiceover)
+        with self._lock:
+            self._release()
+            for action, alternatives in self.bindings.items():
+                for binding in alternatives:
+                    if vo and _ctrl_opt(binding):
+                        self.voiceover.append(action)
+                        break
+                    name = _key_name(binding[1])
+                    if not name:
+                        continue
+                    self._next += 1
+                    n = self._next
+                    why = self.helper.ask("hotkey", f"s{n}", binding[0], name)
+                    if why is None:
+                        self._ids[n] = action
+                        self.taken[action] = binding
+                        self.chosen[action] = shortcuts.describe(*binding, mac=True)
+                        break
+                else:
+                    self.failed.append(action)
+            self.clashes = system_clashes(self.taken)
+
+    def _release(self) -> None:
+        for n in list(self._ids):
+            self.helper.ask("unhotkey", f"s{n}")
+        self._ids.clear()
+        self.chosen.clear()
+        self.taken.clear()
+        self.failed.clear()
+        self.voiceover.clear()
+        self.clashes = {}
+
+    def pressed(self, n: int) -> None:
+        action = self._ids.get(n)
+        if action:
+            self.presses.put(action)
+
+    def lines(self) -> list[str]:
+        """The startup block's `hotkey` lines, in Windows' shape."""
+        out = list(self.ignored)
+        for action, combo in self.chosen.items():
+            out.append(f"hotkey  {action:8s} {combo}"
+                       + (f"  ({self.clashes[action]})" if action in self.clashes else ""))
+        if self.voiceover:
+            out.append("hotkey  VoiceOver is on, so these wait until it stops (they use "
+                       f"its ctrl+opt keys): {self.voiceover}")
+        if self.failed:
+            out.append(f"hotkeys unavailable (every alternative taken): {self.failed}")
+        return out
+
+
 class MacHotkeys:
     """`hotkey.Hotkeys`' surface — the part the pill, Home and Help read — on a Mac.
 
     `presses`/`drain` carry the same words; `chord` and `ask_chord` are `MacChord`s;
-    `chosen` and `failed` are empty because the Mac registers no combos yet.
+    `chosen` and `failed` are the shortcuts' (`MacShortcuts`), taken through the helper.
 
-    **No combos, on purpose.** `RegisterHotKey` *takes* its key: no app sees
-    ctrl+alt+Q while Flow holds it. A listen-only tap cannot take anything, so a Mac
-    "quit" combo would also reach the app in front — and an active tap that can
-    swallow keys is a larger permission and a larger claim than this file makes. The
-    chords need neither: a modifier-only hold is harmless to pass through.
+    **Shortcuts are Carbon hot keys, not the tap** (decisions.md 2026-12-09).
+    `RegisterHotKey` *takes* its key: no app sees ctrl+alt+Q while Flow holds it. A
+    listen-only tap cannot take anything, and an active tap that swallows keys is a
+    larger claim than this file makes; Carbon's `RegisterEventHotKey` takes the key as
+    Windows does and needs no permission, so the helper holds them and says `h <n>`.
+    The chords stay on the tap: a modifier-only hold is harmless to pass through.
 
     **`hook` is a `MacHook` while the tap runs** (2026-12-09, Mac parity slice 1). On
     Windows it is what a voice correction after a Type paste stands on — whether a key
@@ -633,11 +806,34 @@ class MacHotkeys:
         #: Fn held alone: a second way to talk, beside `chord` (decisions.md 2026-12-08).
         self.fn_chord: MacChord | None = None
         self.ask_chord: MacChord | None = None
-        self.chosen: dict[str, str] = {}
-        self.failed: list[str] = []
+        #: The shortcuts, once `take_shortcuts` has run; None means none were asked for.
+        self.shortcuts: MacShortcuts | None = None
         self.ignored: list[str] = []
         self.altgr_lines: list[str] = []
         helper.listeners.append(self._on_key)
+
+    @property
+    def chosen(self) -> dict[str, str]:
+        return self.shortcuts.chosen if self.shortcuts is not None else {}
+
+    @property
+    def failed(self) -> list[str]:
+        return self.shortcuts.failed if self.shortcuts is not None else []
+
+    def take_shortcuts(self, overrides: dict | None) -> MacShortcuts:
+        """Register the shortcut table through the helper, as `Hotkeys.start` does."""
+        self.shortcuts = MacShortcuts(self.helper, self.presses, overrides)
+        self.ignored = self.shortcuts.ignored
+        self.shortcuts.register()
+        return self.shortcuts
+
+    def _voiceover_changed(self, on: bool) -> None:
+        """Off the reader thread: registering waits for answers that thread reads."""
+        table = self.shortcuts
+        if table is None:
+            return
+        threading.Thread(target=table.register, args=(on,), daemon=True,
+                         name="flow-shortcuts").start()
 
     @property
     def hook(self) -> MacHook | None:
@@ -645,6 +841,13 @@ class MacHotkeys:
         return self._hook if self.helper.keys == "ready" else None
 
     def _on_key(self, kind: str, name) -> None:
+        if kind == "h":
+            if self.shortcuts is not None:
+                self.shortcuts.pressed(name)
+            return
+        if kind == "vo":
+            self._voiceover_changed(bool(name))
+            return
         self._hook.feed(kind, name)
         if kind == "c":
             return
@@ -706,6 +909,22 @@ def _echo(text) -> str:
     return f"'{flat[:29] + '...' if len(flat) > 32 else flat}'"
 
 
+#: `__main__`'s line for a `hotkeys` value that is not a table, said here on a Mac.
+BAD_BLOCK_LINE = shortcuts.BAD_BLOCK_LINE
+
+
+def _take_shortcuts(hotkeys: MacHotkeys, profile, say) -> None:
+    """Register the shortcut table and say the `hotkey` block, as a Windows launch does
+    (`__main__`, "hotkeys"). Carbon hot keys need no permission, so this runs whether
+    or not the tap was granted."""
+    if profile is not None and "hotkeys" in getattr(profile, "faults", ()):
+        say(BAD_BLOCK_LINE)
+    overrides = getattr(profile, "hotkeys", None) if profile is not None else None
+    table = hotkeys.take_shortcuts(overrides if isinstance(overrides, dict) else None)
+    for line in table.lines():
+        say(line)
+
+
 def start(profile, say, *, keys: bool = True, paste: bool = True,
           chord_default: str = "ctrl+win", ask_default: str = "ctrl+alt+win",
           trace=None, helper_factory=Helper, builder=build):
@@ -748,16 +967,18 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
         return None, None
     if not keys:
         return None, helper
+    hotkeys = MacHotkeys(helper)
+    _take_shortcuts(hotkeys, profile, say)
+    shortcuts_only = hotkeys if hotkeys.chosen else None
     if status == "denied":
         from .audio import mac_host_app
 
         say(name_host(DENIED_LINE, mac_host_app()))
-        return None, helper
+        return shortcuts_only, helper
     if status != "ready":
         say(REFUSED_LINE)
-        return None, helper
+        return shortcuts_only, helper
 
-    hotkeys = MacHotkeys(helper)
     talk = None
     if (talk_text or "").strip():
         mods, reason = parse_chord(talk_text)
@@ -785,15 +1006,16 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
             say(ASK_IGNORED_LINE.format(combo=_echo(ask_text),
                                         reason="those are the talk keys"))
         else:
-            # Always a hold, and no tap: `hotkey.ASK_ACTIONS`, spelled here because
-            # that module cannot load on a Mac.
+            # Always a hold, and a tap talks freely with the live voice:
+            # `hotkey.ASK_ACTIONS`, spelled here because that module cannot load on a
+            # Mac (decisions.md 2026-12-04; the Mac's tap since 2026-12-09).
             ask = MacChord(hotkeys.presses, mods, gesture="hold", action="ask",
                            end_action="ask-end", break_action="ask-break",
-                           toggle_action="")
+                           toggle_action="ask-toggle")
             ask.installed = True
             hotkeys.ask_chord = ask
             say(ASK_LINE.format(keys=ask.describe()))
-    if hotkeys.chord is None and hotkeys.ask_chord is None:
+    if hotkeys.chord is None and hotkeys.ask_chord is None and not hotkeys.chosen:
         return None, helper
     if trace is not None:
         for chord in (hotkeys.chord, hotkeys.fn_chord, hotkeys.ask_chord):
