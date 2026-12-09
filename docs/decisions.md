@@ -6,6 +6,40 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-09 — Mac parity, planned: the Windows workflow on native macOS pieces
+
+Settled with Samar in one design session (27 questions). The plan is the "Next" section
+of [mac-parity.md](mac-parity.md): six slices, one branch and one pull request each.
+
+**The rule, sharpened.** "The Mac keeps the Windows workflow exactly; it may add, never
+remap or drop" (2026-12-08) now also says *how*: the same keys and behaviour, built from
+macOS's own pieces (NSPasteboard, Carbon hot keys, WKWebView, NSPanel, ScreenCaptureKit),
+not from Windows habits copied through shell tools. A Mac habit that would *replace* a
+Windows key (⌘-based shortcuts) is a remap and is out; one that adds (⌘Q also quits) is in.
+
+**Shared code may change.** `mac-app-plan.md` kept every Mac step in Mac-only files.
+The paste run, the Shortcuts rows and the first-run steps live in code both platforms
+run (`session.py`, `ui_compact.py`, `home/static/app.js`), and a Mac copy of them would
+drift. So shared code may change when Windows behaves exactly as before and its tests
+stay green. *Reopen if* a Mac change ever alters a Windows behaviour.
+
+**Shortcuts are Carbon hot keys, not an active event tap.** Windows' `RegisterHotKey`
+takes its key so no other app sees it. On a Mac the same thing is Carbon's
+`RegisterEventHotKey`: it takes the key, needs no permission, and leaves the helper's
+event tap listen-only, as its privacy line promises. The alternative, an active tap
+swallowing exact combos, makes the helper a keyboard filter for every key on the
+machine, which is a larger claim for the same result. Carbon is old, and that is the
+surprise this entry exists for: it is still the API macOS apps use for this, and nothing
+newer takes a key system-wide. The letters are Windows', with Alt→Option and Win→Cmd
+(`keys_mac`'s one vocabulary), so Option+Shift+Z and Option+Shift+X stop typing ¸ and ˛
+while Flow holds them. *Reopen if* a macOS release stops delivering Carbon hot keys.
+
+**The one drop: VoiceOver.** Control+Option is VoiceOver's modifier, and ⌃⌥Space its
+main command. While VoiceOver runs, Flow gives up its ctrl+opt shortcuts and Home says
+why; it takes them back when VoiceOver stops. Paste last and Rewrite (opt+shift) stay.
+This is the only place the Mac drops a Windows behaviour, and it drops it so as not to
+take a screen-reader user's keys.
+
 ### 2026-12-09 — What the review of `mac/parity` changed before merging
 
 Both review axes (standards, spec) read the branch against `main`. Fixed:

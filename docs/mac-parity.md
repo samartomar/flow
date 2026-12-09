@@ -37,29 +37,29 @@ speaker while it talks. Everything below still applies once it is shown.
 | Right-click menu | Modes, Refine writes, Ask answers through, Paste last, workspace, Open Flow | **Works** (opens). Rows unchecked | desk check |
 | Menu: Hold a draft for this app; Live voice in Ask | Checkboxes | On (2026-12-09). Unchecked by hand | done |
 | Menu: Quit Flow (Mac only; Windows quits from the tray) | — | **Fixed**: the traceback on quit is gone. Unchecked by hand | done |
-| Drag | Moves, across every monitor | Unchecked. Clamped to the main screen only | Native pill |
-| The pill never takes focus | `WS_EX_NOACTIVATE` | **Missing**: a click brings Python to the front | Native pill |
+| Drag | Moves, across every monitor | Unchecked. Clamped to the main screen only | 5 Native pill |
+| The pill never takes focus | `WS_EX_NOACTIVATE` | **Missing**: a click brings Python to the front | 5 Native pill |
 | Strip while listening | "let go to paste", "each pause pastes" | Says "paste" since the Mac left Lite (2026-12-09). Unchecked by hand | done |
-| Escape closes the card | Global ctrl+alt+Esc | Only while Flow is the front app | Keys |
-| Ask's eye (screen context) | Captures the window you were in | **Missing** (`screen.capture` is Windows-only) | Later, its own phase |
-| Workspace switcher | Type-ahead box | Unchecked. Shows as a dark rectangle (not cut to shape) | Native pill |
+| Escape closes the card | Global ctrl+alt+Esc | Only while Flow is the front app | 2 Shortcuts |
+| Ask's eye (screen context) | Captures the window you were in | **Missing** (`screen.capture` is Windows-only) | 6 Ask's eye |
+| Workspace switcher | Type-ahead box | Unchecked. Shows as a dark rectangle (not cut to shape) | 5 Native pill |
 
 ## Keys
 
 | Key | Windows | Mac today | Closed by |
 |---|---|---|---|
 | Talk chord, hold and tap | ctrl+win | ctrl+cmd. **Works** through Flow.app (18:47: hands-free, pasted twice). Fn only if chosen | done |
-| Third key ends the hold | ctrl+win+d | Same state machine. Unchecked | Flow.app |
-| Ask chord, hold | ctrl+alt+win | ctrl+opt+cmd. Unchecked | Flow.app |
-| Ask chord, tap: live voice | `ask-toggle` | **Missing**: the Mac copy has no tap (`keys_mac.py`) | Keys |
-| Paste last | alt+shift+Z | **Missing** | Keys |
-| Rewrite ("polish that" without speaking) | alt+shift+X | **Missing** | Keys |
-| Hands-free | ctrl+alt+Space | **Missing** (tapping the chord works instead) | Keys |
-| Send a held draft | ctrl+alt+Enter | **Missing** | Keys |
-| Close the card | ctrl+alt+Esc | **Missing** | Keys |
-| Cycle the mode | ctrl+alt+M | **Missing** | Keys |
-| Quit | ctrl+alt+Q | **Missing** (⌘Q only while Flow is in front) | Keys |
-| Home › Shortcuts rows for these | Rebindable | Hidden on a Mac | Keys |
+| Third key ends the hold | ctrl+win+d | Same state machine. Unchecked | desk check |
+| Ask chord, hold | ctrl+alt+win | ctrl+opt+cmd. Unchecked | desk check |
+| Ask chord, tap: live voice | `ask-toggle` | **Missing**: the Mac copy has no tap (`keys_mac.py`) | 2 Shortcuts |
+| Paste last | alt+shift+Z | **Missing** | 2 Shortcuts |
+| Rewrite ("polish that" without speaking) | alt+shift+X | **Missing** | 2 Shortcuts |
+| Hands-free | ctrl+alt+Space | **Missing** (tapping the chord works instead) | 2 Shortcuts |
+| Send a held draft | ctrl+alt+Enter | **Missing** | 2 Shortcuts |
+| Close the card | ctrl+alt+Esc | **Missing** | 2 Shortcuts |
+| Cycle the mode | ctrl+alt+M | **Missing** | 2 Shortcuts |
+| Quit | ctrl+alt+Q | **Missing** (⌘Q only while Flow is in front) | 2 Shortcuts |
+| Home › Shortcuts rows for these | Rebindable | Hidden on a Mac | 2 Shortcuts |
 
 These need the helper's tap to *take* a key, as `RegisterHotKey` does. Today it only
 listens. An active tap needs the same Input Monitoring grant plus Accessibility, both of
@@ -70,14 +70,14 @@ which Flow.app asks for.
 | Behaviour | Windows | Mac today | Closed by |
 |---|---|---|---|
 | Paste into the app you were in | SendInput | **Works** through Flow.app (18:47: `landed pasted`, 20 and 43 words) | done |
-| Consecutive holds join with a space | The paste run | **Wrong**: no paste run, so "there.How are you" | Paste run |
-| Spoken corrections and undo of a Type paste | Keyboard hook + Backspace take-back | **Off** ("that paste can't be changed") | Paste run |
-| Refine piece replaced in place, "done" | Paste run | **Off** | Paste run |
+| Consecutive holds join with a space | The paste run | **Wrong**: no paste run, so "there.How are you" | 1 Paste run |
+| Spoken corrections and undo of a Type paste | Keyboard hook + Backspace take-back | **Off** ("that paste can't be changed") | 1 Paste run |
+| Refine piece replaced in place, "done" | Paste run | **Off** | 1 Paste run |
 | Per-app landing, per-program styles and notes | From the front app | On (2026-12-09): `flow/windows_mac.py` feeds it. Unchecked by hand | done |
 | History "went to" | Front app | The app's executable name (2026-12-09). Unchecked | done |
-| Clipboard put back after a paste | 0.6 s, warns on image or files | 8 s; an image or files on the clipboard is lost without a word | Paste run |
-| Terminal guard: trailing newline | Terminals and editor terminals | Bare terminals only; a newline into a VS Code terminal runs the line | Paste run |
-| Multi-line into a terminal | Refused only where pastes are not bracketed | Refused in every terminal, even iTerm2, Ghostty, kitty and Warp | Paste run |
+| Clipboard put back after a paste | 0.6 s, warns on image or files | 8 s; an image or files on the clipboard is lost without a word | 3 Terminal, clipboard |
+| Terminal guard: trailing newline | Terminals and editor terminals | Bare terminals only; a newline into a VS Code terminal runs the line | 3 Terminal, clipboard |
+| Multi-line into a terminal | Refused only where pastes are not bracketed | Refused in every terminal, even iTerm2, Ghostty, kitty and Warp | 3 Terminal, clipboard |
 
 ## Setup and the app
 
@@ -86,37 +86,46 @@ which Flow.app asks for.
 | Install, then open from the Start menu | Setup + shortcut | `scripts/build_mac_app.py`, then open Flow from Spotlight or Finder | done |
 | Permissions | None needed | **Works**: Flow.app asks, and all three are Flow's | done |
 | Permissions survive an update | Nothing to survive | **Works**: two rebuilds kept them (Flow's own certificate). A build that lost one asks again by itself | done |
-| First run opens Home's five steps | Yes | Same five steps, **no permissions step** | Flow.app |
-| One Flow at a time; a second launch opens Home | Named mutex | Lock file. Unchecked | Flow.app |
-| Tray icon: Open Flow, Paste last, Show the pill, Quit | Notification area | Flow.app's menu-bar icon has them. Rows unchecked by hand | Flow.app |
+| First run opens Home's five steps | Yes | Same five steps, **no permissions step** | 4 First run |
+| One Flow at a time; a second launch opens Home | Named mutex | Lock file. Unchecked | desk check |
+| Tray icon: Open Flow, Paste last, Show the pill, Quit | Notification area | Flow.app's menu-bar icon has them. Rows unchecked by hand | desk check |
 | Tray icon shows listening and speaking | The pill's colour | Flow.app's icon: microphone, speaker, waveform, pin. Microphone seen; speaker unchecked by hand | done |
-| Home in its own window | Edge `--app` window | Only with Chrome, Edge or Brave installed; with Safari alone, a new tab every time | Flow.app |
+| Home in its own window | Edge `--app` window | Only with Chrome, Edge or Brave installed; with Safari alone, a new tab every time | 4 First run |
 | Microphone capture | Yes | **Works** (holds heard 4 and 16 words) | done |
 | Speech to text | CUDA/Vulkan Parakeet | **Works**: Parakeet on Metal, 14.5 errors per 100 words | done |
 | Spoken replies | SAPI | `say`, about 0.6 s to first audio. Barge-in unchecked | desk check |
-| Key helper build | — | Needs Xcode Command Line Tools on first launch | Flow.app ships it built |
+| Key helper build | — | Needs Xcode Command Line Tools on first launch | 3 Terminal, clipboard |
 | Start at login | Not on Windows either | Not on the Mac either | later, both |
 
 ## Next
 
-Done: Flow.app (Phases 1 and 2), the menu bar as the pill, permissions that survive a
-rebuild, and the Mac out of Lite with a working pin (2026-12-09). In order:
+Planned 2026-12-09 (`docs/decisions.md`, "Mac parity, planned"): the same keys and
+behaviour as Windows, built from macOS's own pieces. One branch and one pull request a
+slice, each merged before the next is cut. Each ends with a real use on this Mac in the
+log, new tests for the Mac behaviour, and both CI legs green.
 
-1. **Check what leaving Lite switched on**, by hand on this Mac, each a real use in the
-   log: the tap's per-app landing (paste at once / wait as a draft), Hold a draft for
-   this app, Live voice in Ask, History's "went to", the "paste" wording, a speaker icon
-   during a spoken reply. Also time the Mac foreground poll inside Flow.app (it runs
-   every frame; measured only from a shell so far).
-2. **Keys and the paste run**: the helper takes the Windows combos (an active event
-   tap) and reports keystrokes for the paste run. Closes the eight missing shortcuts,
-   joined holds ("there.How"), spoken corrections and undo of a Type paste, Refine
-   pieces, and the terminal and clipboard differences.
-3. **First run**: Home's five steps gain a permissions step, and Home opens in its own
-   window with Safari alone.
-4. **Native pill** (Phase 3): for the panels mostly, since the pill itself is hidden
-   under Flow.app: never takes focus, every display, the workspace box.
-5. **Ask's eye** (a screenshot of the window you are in), its own phase.
-6. **Handing Flow to other people**: an Apple Developer ID and notarisation, so
-   permissions survive updates on their Macs and Gatekeeper opens Flow without a warning.
+1. **`mac/paste-run`.** The helper's listen-only tap already says *a key was typed*
+   (`k`); it also says *a mouse button went down* (`c`, no position). Those end a run as
+   on Windows. Take-back is Backspaces the helper posts only after checking the same
+   window is still in front, counted by Windows' `inject.backspaces` (refuses when
+   unsure, 800 at most). Closes: joined holds, spoken corrections and undo of a Type
+   paste, Refine pieces in place.
+2. **`mac/shortcuts`.** The eight shortcuts through Carbon `RegisterEventHotKey`, the
+   Windows letters with Alt→Option and Win→Cmd; the Ask chord's tap for live voice; Home
+   › Shortcuts on a Mac, with clashes (⌃⌥Space and the input-source shortcut) and
+   failures shown; ctrl+opt shortcuts given up while VoiceOver runs; Quit closes Flow.app.
+3. **`mac/terminal-clipboard`.** Windows' terminal rules by bundle ID (editors that host a
+   terminal lose the trailing newline; terminals that bracket pastes, each checked here,
+   take multi-line). The clipboard moves into the helper on NSPasteboard: every type kept
+   and put back just after the paste's `ok`, a copy made meanwhile left alone. Flow.app
+   carries the helper built; the `osascript` paste stays only for a terminal run without
+   it.
+4. **`mac/first-run`.** A Mac-only permissions step after Welcome, skipped when all three
+   are on; under Flow.app, Home in a WKWebView window of its own.
+5. **Native pill** (NSPanel, never takes focus, every display, the workspace box). Its own
+   design round first.
+6. **Ask's eye** on ScreenCaptureKit. Screen Recording is asked the first time the eye
+   is armed, never at launch.
 
-Each step ends with a real use on this Mac in the log, and every existing test passing.
+Spoken replies stay on `say`; if barge-in fails its desk check, AVSpeechSynthesizer is a
+fix of its own. A Developer ID and notarisation stay the step for handing Flow to others.

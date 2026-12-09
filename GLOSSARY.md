@@ -16,6 +16,16 @@ _Avoid_: Polish (as a name for the job), rewrite mode
 Putting a question to the agent CLI and getting an answer on Flow's answer card, as a conversation that remembers earlier turns.
 _Avoid_: Converse, chat, query
 
+## Keys
+
+**Chord**:
+Holding or tapping modifier keys alone, with no other key, to dictate or to ask.
+_Avoid_: Hotkey, trigger
+
+**Shortcut**:
+A key combination that does one thing at once, such as Paste last or Quit, and that no other program receives while Flow holds it.
+_Avoid_: Combo, hotkey
+
 ## Where words go
 
 **Target window**:
