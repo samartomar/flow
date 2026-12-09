@@ -6,6 +6,25 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-09 — The Mac pill is Tk's window made a panel, not a rewrite
+
+Slice 5 of Mac parity asked for an NSPanel that never takes focus, on every display, with
+the workspace box cut to shape. A Swift pill would have meant a second copy of the pill's
+drawing and its states, which share one implementation with Windows today. So the Tk
+window is changed instead. Tk 9.0.4 always builds a `TKWindow`: its `MacWindowStyle`
+accepts `nonActivating` and changes nothing (measured on the M5 Pro). The window is told
+directly with `_setPreventsActivation:`, which is the switch an NSPanel's
+non-activating style sets. It also joins every Space and sits beside full-screen apps.
+That selector is private AppKit. It is used only when the window answers to it, and it is
+re-asserted on every re-cut. `FLOW_MAC_NO_PANEL=1` turns it off.
+
+Without the panel the pill still works: the helper remembers the app in front and
+pastes there. Displays come from `NSScreen` (`frame` and `visibleFrame`), the same two
+rectangles as Windows' `GetMonitorInfoW`, so a drag crosses displays.
+
+**Reopen if** a macOS release stops answering to the selector, or a click on the pill is
+seen to bring Python forward in a desk check.
+
 ### 2026-12-09 — Mac parity, planned: the Windows workflow on native macOS pieces
 
 Settled with Samar in one design session (27 questions). The plan is the "Next" section

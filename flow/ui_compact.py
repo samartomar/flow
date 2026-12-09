@@ -121,7 +121,7 @@ from .ui import (
     window_pid,
     window_title,
 )
-from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_shape
+from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_panel, mac_shape
 from .ui import RING as SEAM
 from . import kinds
 from . import live
@@ -293,6 +293,16 @@ def _open_mac_mic_settings() -> None:
 #: 2026-12-06, while a right-click still does; this switch runs the same pill with and
 #: without the cut so a person's hold can say which. Read only on darwin.
 MAC_NO_SHAPE_ENV = "FLOW_MAC_NO_SHAPE"
+
+
+#: Set to 1 to leave the pill an ordinary window on a Mac, one that a click brings
+#: forward (Mac parity slice 5): the switch to tell a panel fault from anything else.
+MAC_NO_PANEL_ENV = "FLOW_MAC_NO_PANEL"
+
+
+def _mac_panelling() -> bool:
+    """Whether the pill's window is made a non-activating panel: yes unless the switch."""
+    return os.environ.get(MAC_NO_PANEL_ENV, "") != "1"
 
 
 def _mac_shaping() -> bool:
@@ -3958,6 +3968,16 @@ class CompactPill(tk.Tk):
         box.focus_force()
         box.update_idletasks()
         self._draw_box()
+        self._mac_shape_box()
+
+    def _mac_shape_box(self) -> None:
+        """On a Mac, cut the box to its drawn rounded rectangle, as the pill is: Tk on
+        Aqua paints the corners in `SHELL` otherwise, the dark rectangle the parity
+        table recorded (Mac parity slice 5). It still takes the keyboard on purpose."""
+        if sys.platform != "darwin" or self._box is None or not _mac_shaping():
+            return
+        h = self._box_height()
+        mac_shape(self._box, [(0, 0, BOX_W, h, 18, "all")], size=(BOX_W, h))
 
     def _close_box(self) -> None:
         """Idempotent, like every close on this surface: Esc, Enter, a click
@@ -3995,6 +4015,7 @@ class CompactPill(tk.Tk):
         if resize is not None:
             resize(BOX_W, h)
         self._draw_box()
+        self._mac_shape_box()
 
     def _on_box_key(self, e) -> None:
         """The palette's keyboard: letters build the query, Backspace edits,
@@ -4614,6 +4635,10 @@ class CompactPill(tk.Tk):
         # `__new__` fixtures) has no interpreter, and Tk's `__getattr__` recurses.
         if sys.platform != "darwin" or "tk" not in self.__dict__:
             return
+        if _mac_panelling():
+            # Said again on each re-cut: Tk rewrites a window's attributes on its own
+            # changes (`-topmost`, a design switch), and the call is cheap.
+            self.mac_panel = mac_panel(self, size=(self._shell_w, self._shell_h))
         if not _mac_shaping():
             return
         mac_shape(self, self._mac_pieces(), size=(self._shell_w, self._shell_h))

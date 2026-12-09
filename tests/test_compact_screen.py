@@ -245,8 +245,10 @@ class TestTheMonitorIsReAsked(unittest.TestCase):
         # `__init__` already accepted through `_pointer_monitor`, and a frame
         # is not a place to handle a Win32 failure.
         p = self.pill(RIGHT, x=2820, y=900)
+        # And no NSScreen either: a Mac answers from it now (Mac parity slice 5).
         with mock.patch.object(uc.ctypes, "windll", ui._NoHands(),
                                create=True), \
+                mock.patch.object(ui, "_mac_screens", return_value=[]), \
                 mock.patch.object(ui, "_tk_work_area",
                                   return_value=(0, 0, 1920, 1032)):
             p._sync_monitor()
@@ -480,7 +482,8 @@ class TestTheMonitorHelperIsSharedRatherThanCopied(unittest.TestCase):
 
     def test_both_still_degrade_rather_than_raise(self):
         with mock.patch.object(ui.ctypes, "windll", ui._NoHands(),
-                               create=True):
+                               create=True), \
+                mock.patch.object(ui, "_mac_screens", return_value=[]):
             for name, rect in (("pointer", ui._pointer_monitor(1280, 720)),
                                ("point", ui._monitor_at(2500, 500, 1280, 720))):
                 with self.subTest(name=name):
