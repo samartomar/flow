@@ -70,6 +70,9 @@ def info_plist(version: str) -> dict:
         "LSUIElement": True,
         "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription": MIC_REASON,
+        # Flow Home is served on 127.0.0.1 and shown in the app's own WKWebView (Mac
+        # parity slice 4): plain HTTP to this machine only, nothing further.
+        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
     }
 
 

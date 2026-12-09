@@ -97,6 +97,16 @@ class Home:
             server = self.server()
         except OSError as exc:
             return f"Flow Home could not start: {exc}"
+        link = _app_link()
+        if link is not None:
+            # Under Flow.app, Home is a window of the app's own (WKWebView), not a
+            # browser: a Mac app's settings live in the app (Mac parity slice 4).
+            if self._opened_window:
+                self._navigate = page
+            url = self.url(page)
+            link.emit("home", url.replace("/#", f"/?{server.window_query}#", 1))
+            self._opened_window = True
+            return ""
         if self._opened_window and window.focus(server.window_title):
             # A minimized browser can pause polling. Use its window to decide
             # whether to reopen, then navigate when polling resumes.
@@ -134,7 +144,10 @@ class Home:
             server, self._server = self._server, None
             opened_window, self._opened_window = self._opened_window, False
         if server is not None:
-            if opened_window:
+            link = _app_link()
+            if opened_window and link is not None:
+                link.emit("home-close")
+            elif opened_window:
                 try:
                     window.close_all(server.window_title)
                 except OSError:
@@ -203,3 +216,10 @@ class Home:
 
 
 __all__ = ["Home", "PAGES"]
+
+
+def _app_link():
+    """Flow.app's link, when this core runs under it (`mac_app.current`)."""
+    from .. import mac_app  # noqa: PLC0415 - a Mac-only module, imported on use
+
+    return mac_app.current

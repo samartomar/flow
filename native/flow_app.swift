@@ -43,6 +43,7 @@ import AVFoundation
 import AppKit
 import ApplicationServices
 import CryptoKit
+import WebKit
 
 let flowHome = NSHomeDirectory() + "/.flow"
 let logPath = flowHome + "/flow-app.log"
@@ -211,6 +212,107 @@ final class Core {
     }
 }
 
+/// The three permissions as one line for the core (`mac_app.Link.heard_access`).
+func accessLine() -> String {
+    func word(_ a: Access) -> String { a == .on ? "on" : a == .off ? "off" : "ask" }
+    return "access \(word(micAccess())) \(word(listenAccess())) \(word(axAccess()))"
+}
+
+/// Flow Home in a window of Flow.app's own (Mac parity slice 4): a Mac app's settings
+/// live in the app, not in a browser tab. Only Home's own origin loads here; any other
+/// link goes to the person's browser.
+final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let window: NSWindow
+    let web: WKWebView
+
+    override init() {
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 780),
+                        configuration: WKWebViewConfiguration())
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.title = "Flow"
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 760, height: 520)
+        window.contentView = web
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        window.center()
+        window.setFrameAutosaveName("FlowHome")
+    }
+
+    /// Open at `url`, or bring the open window forward: the core moves the page itself
+    /// (`take_navigate`), so a window on screen keeps what it shows.
+    func show(_ url: String) {
+        if !window.isVisible || web.url == nil, let u = URL(string: url) {
+            web.load(URLRequest(url: u))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func close() { window.close() }
+
+    static func isHome(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.scheme == "about" || ["127.0.0.1", "localhost"].contains(url.host ?? "")
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if HomeWindow.isHome(action.request.url) { decisionHandler(.allow); return }
+        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = NSAlert()
+        a.messageText = message
+        a.beginSheetModal(for: window) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = NSAlert()
+        a.messageText = message
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        a.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+}
+
+/// The keys a text field expects (Cmd-C, Cmd-V, Cmd-A, Cmd-Z, Cmd-W): an accessory app
+/// shows no menu bar, but its main menu still carries the key equivalents.
+func editMenu() -> NSMenu {
+    let main = NSMenu()
+    let appItem = NSMenuItem()
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    appItem.submenu = appMenu
+    main.addItem(appItem)
+    let editItem = NSMenuItem()
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+    redo.keyEquivalentModifierMask = [.command, .shift]
+    edit.addItem(.separator())
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editItem.submenu = edit
+    main.addItem(editItem)
+    return main
+}
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let core = Core()
     var item: NSStatusItem!
@@ -223,6 +325,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var state = "idle"
     var quitting = false
     var stopped: String?
+    lazy var home = HomeWindow()
+    var saidAccess = ""
+    var accessTimer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -233,6 +338,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         core.onLine = { [weak self] line in self?.heard(line) }
         core.onExit = { [weak self] status in self?.coreEnded(status) }
+        NSApp.mainMenu = editMenu()
+        // The permissions as they change, for Home's first run: a switch flipped in
+        // System Settings shows there without a reload.
+        accessTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            self?.tellAccess()
+        }
         clearStaleGrants()
         if needsAsking() && !UserDefaults.standard.bool(forKey: "asked") {
             setUp { [weak self] in self?.startCore() }
@@ -260,6 +371,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if let why = core.start(repo: repo) { stopped = why }
+        saidAccess = ""
+        tellAccess()
+    }
+
+    func tellAccess() {
+        guard core.running else { return }
+        let line = accessLine()
+        if line != saidAccess {
+            saidAccess = line
+            core.send(line)
+        }
     }
 
     func heard(_ line: String) {
@@ -277,6 +399,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "target":
             let rest = String(line.dropFirst("target".count)).trimmingCharacters(in: .whitespaces)
             target = rest == "-" ? "" : rest
+        case "home": if words.count > 1 { home.show(words[1]) }
+        case "home-close": home.close()
+        case "ask":
+            switch words.count > 1 ? words[1] : "" {
+            case "mic": askMic { [weak self] in self?.tellAccess() }
+            case "listen": askListen(); tellAccess()
+            case "ax": askAX(); tellAccess()
+            default: break
+            }
+        case "relaunch": relaunch()
         default: break
         }
     }

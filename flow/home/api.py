@@ -388,6 +388,7 @@ class Api:
             ("POST", "/api/start/mic"): self.start_mic,
             ("POST", "/api/start/models"): self.start_models,
             ("POST", "/api/start/done"): self.start_done,
+            ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
             ("POST", "/api/settings/gesture"): self.set_gesture,
@@ -1606,10 +1607,42 @@ class Api:
             # getattr off the live session for the same reason `settings()` does - the
             # session carries the resolved pair, the profile only the stored half.
             "send": {"word": self._send_word()},
+            # Under Flow.app: the three Mac permissions, as the app reports them, for the
+            # first run's own step (Mac parity slice 4). None anywhere else.
+            "mac_access": self._mac_access(),
         }
         if self._gpu_first_run():
             page["model"] = self._gpu_model(live, speech)
         return page
+
+    @staticmethod
+    def _mac_link():
+        if sys.platform != "darwin":
+            return None
+        from .. import mac_app  # noqa: PLC0415
+
+        return mac_app.current
+
+    def _mac_access(self) -> dict | None:
+        link = self._mac_link()
+        access = getattr(link, "access", None)
+        return dict(access) if isinstance(access, dict) else None
+
+    def start_access(self, body: dict) -> dict:
+        """Ask Flow.app to ask macOS for one permission, or to relaunch Flow."""
+        from .. import mac_app  # noqa: PLC0415
+
+        which = body.get("which")
+        link = self._mac_link()
+        if link is None:
+            raise ApiError("Only Flow.app asks for Mac permissions")
+        if which == "relaunch":
+            link.emit("relaunch")
+        elif which in mac_app.ACCESS:
+            link.emit("ask", which)
+        else:
+            raise ApiError("Unknown permission")
+        return self.start_page({})
 
     def _send_word(self) -> str:
         """The word that ends a hands-free utterance, defaulting to the shipped one.

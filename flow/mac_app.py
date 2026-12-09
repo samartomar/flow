@@ -6,14 +6,20 @@ pipes, the shape `keys_mac` already uses with `flow_keys`:
 
 - **in, on stdin**, one command a line, each the same thing the pill's own menu does:
   `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin` (pin the window you are in,
-  or let the pin go: the pill's pin end), `mode <dictate|refine|converse>`, `quit`.
+  or let the pin go: the pill's pin end), `mode <dictate|refine|converse>`, `quit`; and
+  `access <mic> <listen> <ax>`, each `on`, `off` or `ask` (not asked yet): the three
+  permissions as Flow.app sees them, sent at start and whenever one changes, which Home's
+  first run draws (Mac parity slice 4). It is kept here, not handed to the pill.
 - **out, on stdout**, lines that start `@flow-app `: `ready`, `mode <m>`, `last 0|1`,
   `fn 0|1` (whether Fn is a talk key, so the menu offers its keyboard tip only then),
   `state idle|listening|speaking` (what the menu-bar icon shows: a microphone while the
   mic is open, a speaker while a reply plays) and `pill 0|1` (whether the pill was asked
   for, so the menu offers Show or Hide), `pin <app>` or `pin -` (what is pinned, so the
   menu offers Unpin and the icon wears a pin), `target <app>` or `target -` (what a pin
-  would take, so the menu names it). Everything else Flow prints goes to the app's
+  would take, so the menu names it); `home <url>` (open Flow Home in the app's own
+  window, or bring it forward), `home-close`, `ask mic|listen|ax` (ask macOS for one
+  permission, with the app's own sentence first) and `relaunch`. Everything else Flow
+  prints goes to the app's
   log, so these are told apart by prefix.
 
 Under Flow.app the pill is off screen unless a panel has something to show or the person
@@ -35,6 +41,13 @@ import threading
 ENV = "FLOW_APP"
 #: What marks a line on stdout as meant for Flow.app rather than for its log.
 PREFIX = "@flow-app "
+#: The permissions Flow.app reports, in the order `access` sends them.
+ACCESS = ("mic", "listen", "ax")
+ACCESS_STATES = ("on", "off", "ask")
+
+#: The Link of this run, once started: Flow Home reaches Flow.app through it.
+current: "Link | None" = None
+
 #: Modes by the names both sides use; the session's own constants.
 MODES = ("dictate", "refine", "converse")
 #: How often the menu-bar side is caught up, in ms. The commands are a person's clicks.
@@ -145,8 +158,12 @@ class Link:
         self.surface = None
         self._said: dict[str, str] = {}
         self._reader: threading.Thread | None = None
+        #: The three permissions as Flow.app last said (`access`), or None before.
+        self.access: dict[str, str] | None = None
 
     def start(self) -> None:
+        global current
+        current = self
         if self._reader is None:
             self._reader = threading.Thread(target=self._read, daemon=True,
                                             name="flow-app")
@@ -156,7 +173,9 @@ class Link:
         try:
             for line in self.stdin:
                 line = line.strip()
-                if line:
+                if line.startswith("access "):
+                    self.heard_access(line)
+                elif line:
                     self.commands.put(line)
         except (OSError, ValueError):
             pass
@@ -245,6 +264,14 @@ class Link:
         if value and self._said.get(key) != value:
             self._said[key] = value
             self.emit(key, value)
+
+    def heard_access(self, line: str) -> bool:
+        """`access <mic> <listen> <ax>` from Flow.app. False when malformed."""
+        words = line.split()[1:]
+        if len(words) != len(ACCESS) or any(w not in ACCESS_STATES for w in words):
+            return False
+        self.access = dict(zip(ACCESS, words))
+        return True
 
     def emit(self, *words: str) -> None:
         try:
