@@ -38,6 +38,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "native" / "flow_app.swift"
+#: The key helper, built into the app so a first launch needs no Swift toolchain
+#: (Mac parity slice 3). Not part of the fingerprint: a helper change must not rebuild,
+#: re-sign and so risk the grants. Flow uses the bundled copy only while its recorded
+#: source hash matches the repo's (`keys_mac.bundled`), and compiles its own otherwise.
+KEYS_SOURCE = REPO / "native" / "flow_keys.swift"
 ICON = REPO / "flow" / "assets" / "flow.ico"
 DEST = Path.home() / "Applications" / "Flow.app"
 CONFIG = Path.home() / ".flow" / "flow-app.json"
@@ -214,6 +219,16 @@ def build(dest: Path, force: bool) -> bool:
             subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-o",
                             str(app / "Contents" / "MacOS" / "Flow"), str(SOURCE)],
                            check=True)
+            keys = subprocess.run(
+                ["xcrun", "swiftc", "-O", "-parse-as-library", "-o",
+                 str(app / "Contents" / "MacOS" / "flow-keys"), str(KEYS_SOURCE)])
+            if keys.returncode == 0:
+                (app / "Contents" / "Resources" / "flow-keys.sha256").write_text(
+                    hashlib.sha256(KEYS_SOURCE.read_bytes()).hexdigest() + "\n",
+                    encoding="utf-8")
+            else:
+                print("The key helper did not build into Flow.app; Flow will compile it "
+                      "on first launch instead.", file=sys.stderr)
             (app / "Contents" / "Info.plist").write_bytes(
                 plistlib.dumps(info_plist(version())))
             icns = make_icns(work)

@@ -279,8 +279,9 @@ class TestATerminalNeverRunsWhatWasDictated(unittest.TestCase):
     def test_multiple_lines_into_a_terminal_are_reported(self):
         # The sentence `paste` refuses with. Still "may": nothing here has measured which
         # macOS terminals bracket pastes, so it does not claim which one this is.
-        _payload, why = inject_mac.prepare("a\nb\n", "iTerm2", "com.googlecode.iterm2")
-        self.assertIn("iTerm2", why)
+        # A terminal Flow does not know brackets pastes (`BRACKETED_IDS`).
+        _payload, why = inject_mac.prepare("a\nb\n", "OldTerm", "com.example.oldterm")
+        self.assertIn("OldTerm", why)
         self.assertIn("each line", why)
 
     def test_one_line_into_a_terminal_says_nothing(self):
@@ -295,7 +296,7 @@ class TestATerminalNeverRunsWhatWasDictated(unittest.TestCase):
         self.assertEqual(ran.copied(), ["ls -la"])
 
     def test_and_the_hazard_reaches_the_user(self):
-        ran = Ran(front="Terminal", bundle="com.apple.Terminal")
+        ran = Ran(front="OldTerm", bundle="com.example.oldterm")
         with mock.patch.object(inject_mac, "_run", ran), \
                 mock.patch.object(inject_mac, "_restore_later"):
             inject_mac.paste("one\ntwo\n")
@@ -323,7 +324,8 @@ class TestAMultiLineDraftIntoATerminalIsRefused(unittest.TestCase):
         self.addCleanup(inject_mac.take_warnings)
 
     def _paste(self, text, **kw):
-        ran = Ran(front="Terminal", bundle="com.apple.Terminal")
+        # Not Terminal.app any more: it brackets pastes (Mac parity slice 3).
+        ran = Ran(front="OldTerm", bundle="com.example.oldterm")
         with mock.patch.object(inject_mac, "_run", ran), \
                 mock.patch.object(inject_mac, "_restore_later") as later:
             ok = inject_mac.paste(text, **kw)
@@ -462,10 +464,25 @@ class FakeHelper:
                  alive=True):
         self.front, self.answer, self.alive = front, answer, alive
         self.pastes: list[tuple[int, bool]] = []
+        #: The helper's NSPasteboard commands, as `(verb, *args)` (Mac parity slice 3).
+        self.clips: list[tuple] = []
 
     def paste(self, pid, submit=False):
         self.pastes.append((pid, submit))
         return self.answer
+
+    def clipboard(self, verb, *args):
+        self.clips.append((verb, *args))
+        return None
+
+    def copied(self) -> list[str]:
+        import base64
+
+        return [base64.b64decode(c[2]).decode("utf-8") for c in self.clips
+                if c[0] == "clip"]
+
+    def verbs(self) -> list[str]:
+        return [c[0] for c in self.clips]
 
 
 class TestTheHelperRoute(unittest.TestCase):
@@ -496,8 +513,13 @@ class TestTheHelperRoute(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(helper.pastes, [(4242, False)])
         self.assertNotIn("osascript", ran.tools)
-        self.assertEqual(ran.copied(), ["hello"])
-        later.assert_called_once_with("old text")
+        # The pasteboard is the helper's now: nothing goes through pbcopy, what was
+        # there is kept whole (`clip ... 1`), and given back after the paste.
+        self.assertEqual(ran.copied(), [])
+        self.assertEqual(helper.copied(), ["hello"])
+        self.assertEqual(helper.verbs(), ["clip", "restore"])
+        self.assertEqual(helper.clips[0][1], 1)
+        later.assert_not_called()
         self.assertEqual(warnings, [])
 
     def test_even_when_flow_is_frontmost(self):
@@ -512,15 +534,9 @@ class TestTheHelperRoute(unittest.TestCase):
         order = []
         helper = FakeHelper()
         helper.paste = lambda pid, submit=False: order.append("keys")
-        ran = Ran()
-
-        def run(argv, stdin=None):
-            if argv[0] == "pbcopy":
-                order.append("copy")
-            return ran(argv, stdin)
-
-        self.run_paste(helper, run)
-        self.assertEqual(order, ["copy", "keys"])
+        helper.clipboard = lambda verb, *args: order.append(verb)
+        self.run_paste(helper)
+        self.assertEqual(order[:2], ["clip", "keys"])
 
     def test_submit_is_passed_through(self):
         helper = FakeHelper()
@@ -528,31 +544,34 @@ class TestTheHelperRoute(unittest.TestCase):
         self.assertEqual(helper.pastes, [(4242, True)])
 
     def test_the_terminal_guard_still_refuses_lines_that_would_run(self):
-        helper = FakeHelper(front=(7, "com.apple.Terminal", "Terminal"))
-        ok, ran, later, warnings = self.run_paste(helper, text="a\nb")
+        helper = FakeHelper(front=(7, "com.example.oldterm", "OldTerm"))
+        ok, _ran, _later, warnings = self.run_paste(helper, text="a\nb")
         self.assertFalse(ok)
         self.assertEqual(helper.pastes, [])
-        self.assertEqual(ran.copied(), ["a\nb"])
-        later.assert_not_called()
+        self.assertEqual(helper.copied(), ["a\nb"])
+        # Kept on the clipboard for the hand's Cmd-V: forgotten, never restored.
+        self.assertEqual(helper.verbs(), ["clip", "forget"])
         self.assertIn("each line", warnings[0])
 
     def test_and_strips_the_trailing_newline_for_one(self):
         helper = FakeHelper(front=(7, "com.apple.Terminal", "Terminal"))
-        _ok, ran, _later, _w = self.run_paste(helper, text="ls -la\n")
-        self.assertEqual(ran.copied(), ["ls -la"])
+        _ok, _ran, _later, _w = self.run_paste(helper, text="ls -la\n")
+        self.assertEqual(helper.copied(), ["ls -la"])
 
     def test_no_accessibility_is_the_permission_note(self):
-        ok, _ran, later, warnings = self.run_paste(FakeHelper(answer="access"))
+        helper = FakeHelper(answer="access")
+        ok, _ran, _later, warnings = self.run_paste(helper)
         self.assertFalse(ok)
-        later.assert_not_called()
+        self.assertNotIn("restore", helper.verbs())
         self.assertEqual(warnings, [inject_mac.permission_note()])
 
     def test_each_refusal_is_a_sentence_with_the_clipboard_in_it(self):
         for why in ("gone", "front", "held", "timeout", "exited", "something new"):
             with self.subTest(why=why):
-                ok, _ran, later, warnings = self.run_paste(FakeHelper(answer=why))
+                helper = FakeHelper(answer=why)
+                ok, _ran, _later, warnings = self.run_paste(helper)
                 self.assertFalse(ok)
-                later.assert_not_called()
+                self.assertEqual(helper.verbs(), ["clip", "forget"])
                 self.assertTrue(warnings[0].startswith("not pasted: "))
                 self.assertIn("Cmd-V puts it in", warnings[0])
                 warnings[0].encode("ascii")
@@ -560,10 +579,10 @@ class TestTheHelperRoute(unittest.TestCase):
         self.assertIn("TextEdit quit", warnings[0])
 
     def test_a_declined_return_still_counts_as_pasted(self):
-        ok, _ran, later, warnings = self.run_paste(FakeHelper(answer="submit"),
-                                                   submit=True)
+        helper = FakeHelper(answer="submit")
+        ok, _ran, _later, warnings = self.run_paste(helper, submit=True)
         self.assertTrue(ok)
-        later.assert_called_once()
+        self.assertIn("restore", helper.verbs())
         self.assertIn("not submitted", warnings[0])
 
     def test_with_no_remembered_app_it_falls_back_to_system_events(self):
@@ -722,7 +741,7 @@ class TestTheBorrowedClipboard(unittest.TestCase):
                 mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.1):
             inject_mac.paste("first")
             with mock.patch.object(inject_mac, "frontmost",
-                                   return_value=("Terminal", "com.apple.Terminal")):
+                                   return_value=("OldTerm", "com.example.oldterm")):
                 self.assertFalse(inject_mac.paste("a\nb"))
             self.settle()
         self.assertEqual(self.board[0], "a\nb")
@@ -778,3 +797,88 @@ class TestTheOsascriptRouteGivesTheFrontBack(unittest.TestCase):
         self.m.last_front = lambda: 4242
         with mock.patch("flow.ui.mac_activate", return_value=False):
             self.assertFalse(self.m._give_back())
+
+
+class TestTerminalsAndEditorsByBundle(unittest.TestCase):
+    """Mac parity slice 3: Windows' `BRACKETED_PASTE` and `EDITOR_HOSTS`, by bundle id."""
+
+    def setUp(self):
+        inject_mac.take_warnings()
+        self.addCleanup(inject_mac.take_warnings)
+        self.addCleanup(inject_mac.use_helper, None)
+
+    def test_a_terminal_that_brackets_pastes_takes_lines(self):
+        for bundle in inject_mac.BRACKETED_IDS:
+            with self.subTest(bundle=bundle):
+                payload, why = inject_mac.prepare("a\nb\n", "Term", bundle)
+                self.assertEqual((payload, why), ("a\nb", ""))
+
+    def test_every_bracketing_terminal_is_a_terminal(self):
+        self.assertLessEqual(inject_mac.BRACKETED_IDS, inject_mac.TERMINAL_IDS)
+
+    def test_an_editor_that_hosts_a_terminal_loses_only_the_trailing_newline(self):
+        for bundle in ("com.microsoft.VSCode", "com.jetbrains.pycharm",
+                       "com.todesktop.230313mzl4w4u92"):
+            with self.subTest(bundle=bundle):
+                self.assertEqual(inject_mac.prepare("a\nb\n", "Code", bundle),
+                                 ("a\nb", ""))
+
+    def test_and_a_multi_line_paste_there_is_never_followed_by_return(self):
+        helper = FakeHelper(front=(9, "com.microsoft.VSCode", "Code"))
+        inject_mac.use_helper(helper)
+        self.assertTrue(inject_mac.paste("a\nb", submit=True))
+        self.assertEqual(helper.pastes, [(9, False)])
+        self.assertIn("not submitted", inject_mac.take_warnings()[0])
+
+    def test_one_line_there_still_submits(self):
+        helper = FakeHelper(front=(9, "com.microsoft.VSCode", "Code"))
+        inject_mac.use_helper(helper)
+        self.assertTrue(inject_mac.paste("make test", submit=True))
+        self.assertEqual(helper.pastes, [(9, True)])
+
+
+class TestTheHelpersPasteboard(unittest.TestCase):
+    """The clipboard is NSPasteboard in the helper: every type kept, change-counted."""
+
+    def setUp(self):
+        inject_mac.take_warnings()
+        self.addCleanup(inject_mac.take_warnings)
+        self.addCleanup(inject_mac.use_helper, None)
+
+    def test_no_restore_asked_for_keeps_nothing(self):
+        helper = FakeHelper()
+        inject_mac.use_helper(helper)
+        inject_mac.paste("hello", restore_clipboard=False)
+        self.assertEqual(helper.clips[0][1], 0)
+        self.assertNotIn("restore", helper.verbs())
+
+    def test_the_restore_is_soon_after_the_paste(self):
+        helper = FakeHelper()
+        inject_mac.use_helper(helper)
+        inject_mac.paste("hello")
+        self.assertEqual(helper.clips[-1], ("restore", inject_mac.HELPER_RESTORE_MS))
+        self.assertLessEqual(inject_mac.HELPER_RESTORE_MS, 1000)
+
+    def test_a_clipboard_the_helper_could_not_take_pastes_nothing(self):
+        helper = FakeHelper()
+        helper.clipboard = lambda verb, *args: "usage"
+        inject_mac.use_helper(helper)
+        self.assertFalse(inject_mac.paste("hello"))
+        self.assertEqual(helper.pastes, [])
+        self.assertIn("could not take the clipboard", inject_mac.take_warnings()[0])
+
+    def test_a_copy_kept_by_the_helper_is_said(self):
+        from flow.keys_mac import Helper
+
+        helper = Helper("/nonexistent", own_pid=1)
+        inject_mac.use_helper(helper)
+        helper._line("kept\n")
+        self.assertIn("kept what you copied", inject_mac.take_warnings()[0])
+
+    def test_the_helper_source_keeps_every_type_and_counts_changes(self):
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "native"
+               / "flow_keys.swift").read_text(encoding="utf-8")
+        self.assertIn("pasteboardItems", src)
+        self.assertIn("changeCount == ourChange", src)

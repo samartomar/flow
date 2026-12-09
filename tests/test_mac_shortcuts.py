@@ -269,3 +269,38 @@ class TheHelperSource(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheBundledHelper(unittest.TestCase):
+    """Mac parity slice 3: Flow.app carries the helper, trusted only by source hash."""
+
+    def make(self, matches=True):
+        import hashlib
+        import os
+
+        root = Path(tempfile.mkdtemp())
+        (root / "MacOS").mkdir()
+        (root / "Resources").mkdir()
+        binary = root / "MacOS" / "flow-keys"
+        binary.write_text("#!/bin/sh\n")
+        os.chmod(binary, 0o755)
+        source = root / "flow_keys.swift"
+        source.write_text("// helper\n")
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        (root / "Resources" / "flow-keys.sha256").write_text(
+            (digest if matches else "0" * 64) + "\n")
+        return binary, source
+
+    def test_the_apps_copy_is_used_when_it_matches(self):
+        binary, source = self.make()
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary)}):
+            self.assertEqual(keys_mac.bundled(source), binary)
+
+    def test_a_stale_copy_is_not(self):
+        binary, source = self.make(matches=False)
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary)}):
+            self.assertIsNone(keys_mac.bundled(source))
+
+    def test_outside_flow_app_there_is_none(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(keys_mac.bundled())

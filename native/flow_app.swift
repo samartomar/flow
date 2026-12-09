@@ -159,6 +159,10 @@ final class Core {
         p.currentDirectoryURL = URL(fileURLWithPath: repo)
         var env = ProcessInfo.processInfo.environment
         env["FLOW_APP"] = "1"
+        // The key helper built into this app (`keys_mac.bundled`): used while it matches
+        // the repo's source, so a first launch needs no Swift toolchain.
+        let keys = Bundle.main.bundlePath + "/Contents/MacOS/flow-keys"
+        if FileManager.default.isExecutableFile(atPath: keys) { env["FLOW_KEYS"] = keys }
         env["PYTHONUNBUFFERED"] = "1"
         p.environment = env
         let stdin = Pipe(), stdout = Pipe()

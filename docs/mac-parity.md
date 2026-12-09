@@ -75,9 +75,9 @@ ctrl+opt ones are given back to it; Paste last and Rewrite stay.
 | Refine piece replaced in place, "done" | Paste run | Paste run (2026-12-09). Unchecked by voice | done (1) |
 | Per-app landing, per-program styles and notes | From the front app | On (2026-12-09): `flow/windows_mac.py` feeds it. Unchecked by hand | done |
 | History "went to" | Front app | The app's executable name (2026-12-09). Unchecked | done |
-| Clipboard put back after a paste | 0.6 s, warns on image or files | 8 s; an image or files on the clipboard is lost without a word | 3 Terminal, clipboard |
-| Terminal guard: trailing newline | Terminals and editor terminals | Bare terminals only; a newline into a VS Code terminal runs the line | 3 Terminal, clipboard |
-| Multi-line into a terminal | Refused only where pastes are not bracketed | Refused in every terminal, even iTerm2, Ghostty, kitty and Warp | 3 Terminal, clipboard |
+| Clipboard put back after a paste | 0.6 s, warns on image or files | 0.5 s after the paste, every type kept (images, files, rich text) through NSPasteboard; a copy made meanwhile is kept (2026-12-09) | done (3) |
+| Terminal guard: trailing newline | Terminals and editor terminals | Terminals, and editors that host one (VS Code and forks, JetBrains, Zed) by bundle id (2026-12-09) | done (3) |
+| Multi-line into a terminal | Refused only where pastes are not bracketed | The same: Terminal, iTerm2, Ghostty, kitty, WezTerm, Alacritty, Hyper, Tabby and Warp take it; others refuse. Not watched by hand | done (3) |
 
 ## Setup and the app
 
@@ -94,7 +94,7 @@ ctrl+opt ones are given back to it; Paste last and Rewrite stay.
 | Microphone capture | Yes | **Works** (holds heard 4 and 16 words) | done |
 | Speech to text | CUDA/Vulkan Parakeet | **Works**: Parakeet on Metal, 14.5 errors per 100 words | done |
 | Spoken replies | SAPI | `say`, about 0.6 s to first audio. Barge-in unchecked | desk check |
-| Key helper build | — | Needs Xcode Command Line Tools on first launch | 3 Terminal, clipboard |
+| Key helper build | — | Built into Flow.app, used while it matches the source; otherwise compiled once (2026-12-09) | done (3) |
 | Start at login | Not on Windows either | Not on the Mac either | later, both |
 
 ## Next

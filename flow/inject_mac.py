@@ -28,6 +28,7 @@ button being broken. So that case is detected by its error number and answered w
 exact path through System Settings, rather than left as a silent no-op (invariant 4).
 """
 
+import base64
 import subprocess
 import threading
 import time
@@ -85,6 +86,50 @@ TERMINAL_IDS = frozenset({
     "com.mitchellh.ghostty",
     "dev.warp.Warp-Stable",
 })
+
+#: The terminals above that hand a multi-line paste to the shell as one block (bracketed
+#: paste), so a draft's interior lines arrive as text rather than as commands: Windows'
+#: `inject.BRACKETED_PASTE`, by bundle id (Mac parity slice 3, 2026-12-09). Each
+#: supports it in its own documentation, and zsh — the Mac's shell since 10.15 — turns
+#: it on by default (zsh 5.9 on the M5 Pro sets `zle_bracketed_paste` to ESC[?2004h /
+#: ESC[?2004l). Not yet watched by hand in a terminal: that is a desk check.
+#: A terminal on the list whose shell has it off would run line one; one missing from
+#: the list costs a refusal and a Cmd-V by hand, which is the safe side.
+BRACKETED_IDS = frozenset({
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "io.alacritty",
+    "net.kovidgoyal.kitty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "org.tabby",
+    "com.mitchellh.ghostty",
+    "dev.warp.Warp-Stable",
+})
+
+#: Editors that host a terminal in the same window: Windows' `inject.EDITOR_HOSTS`, by
+#: bundle id. Flow cannot see whether the caret is in a file or in the integrated
+#: terminal, so these get the half of the terminal rule that costs an editor nothing:
+#: the trailing newline is stripped, and a multi-line paste is never followed by Return.
+EDITOR_HOST_IDS = frozenset({
+    "com.microsoft.VSCode",
+    "com.microsoft.VSCodeInsiders",
+    "com.vscodium",
+    "com.todesktop.230313mzl4w4u92",  # Cursor
+    "com.exafunction.windsurf",
+    "com.trae.app",
+    "co.posit.positron",
+    "dev.zed.Zed",
+    "com.google.android.studio",
+})
+#: JetBrains IDEs share one prefix, and every one of them has a terminal panel.
+EDITOR_HOST_PREFIXES = ("com.jetbrains.",)
+
+#: How long after the helper's paste the pasteboard is put back. The keystroke is posted
+#: when the helper answers `ok`; the target reads the pasteboard as it handles it.
+#: Windows measured its way down to 0.6 s; this is the same order, and a restore is
+#: only ever made while the pasteboard is still Flow's (the helper's change count).
+HELPER_RESTORE_MS = 500
 
 #: Names a frontmost process can have when the thing in front is Flow itself. Flow
 #: pasting into its own draft box is the one outcome that would destroy the text being
@@ -194,6 +239,16 @@ def is_terminal(name: str, bundle: str) -> bool:
     return bundle in TERMINAL_IDS or "term" in (name or "").lower()
 
 
+def brackets_paste(bundle: str) -> bool:
+    """A terminal that hands a multi-line paste to the shell as one block."""
+    return bundle in BRACKETED_IDS
+
+
+def hosts_terminal(bundle: str) -> bool:
+    """An editor whose window may have an integrated terminal focused inside it."""
+    return bundle in EDITOR_HOST_IDS or bundle.startswith(EDITOR_HOST_PREFIXES)
+
+
 def prepare(text: str, name: str, bundle: str) -> tuple[str, str]:
     """`(payload, warning)` for pasting `text` into that app. `inject.prepare`'s rule.
 
@@ -211,10 +266,14 @@ def prepare(text: str, name: str, bundle: str) -> tuple[str, str]:
     is now the reason `paste` declines, after the clipboard write — still worded "may",
     because it still does not claim which behaviour this terminal has.
     """
+    if hosts_terminal(bundle) and not is_terminal(name, bundle):
+        # Windows' rule for an editor that hosts a terminal: the trailing newline goes,
+        # the interior ones stay, so dictating a paragraph into the editor still works.
+        return text.rstrip(chr(13) + chr(10)), ""
     if not is_terminal(name, bundle):
         return text, ""
     payload = text.rstrip(chr(13) + chr(10))
-    if chr(10) in payload:
+    if chr(10) in payload and not brackets_paste(bundle):
         return payload, (
             f"{name or 'this terminal'} may run each line as it arrives, if it does "
             "not bracket pastes"
@@ -391,6 +450,12 @@ def use_helper(helper) -> None:
     """Paste through `helper` from now on (None to go back to `osascript`)."""
     global _helper
     _helper = helper
+    if helper is not None:
+        helper.on_kept = _kept
+
+
+def _kept() -> None:
+    _warn("kept what you copied since - the clipboard Flow borrowed was not put back")
 
 
 def _live_helper(aimed: bool = False):
@@ -481,12 +546,21 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
     text, hazard = prepare(text, name, bundle)
     if not text:
         return False
-    previous = _borrow(restore_clipboard)
-    if not _write(text):
+    if submit and hosts_terminal(bundle) and chr(10) in text:
+        # Windows' `paste`: a terminal may be focused inside the editor, and Return
+        # there would run every line. The paste goes in; the Return is the person's.
+        submit = False
+        _warn(f"pasted, but not submitted: {name or 'that editor'} may have a terminal "
+              "focused, and Return would run every line - press it yourself")
+    # The pasteboard is the helper's (NSPasteboard): every type of what was there is
+    # kept, not only text, and put back only while nobody has copied since.
+    if helper.clipboard("clip", 1 if restore_clipboard else 0,
+                        base64.b64encode(text.encode("utf-8")).decode("ascii")) is not None:
+        _warn(f"{refused}: could not take the clipboard")
         return False
     if hazard:
         _warn(f"{refused}: {hazard} - the text is on the clipboard, so Cmd-V is yours")
-        _release()
+        helper.clipboard("forget")
         return False
     why = (helper.paste(pid, submit=submit, back=back, window=window) if back
            else helper.paste(pid, submit=submit))
@@ -494,9 +568,9 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
         if why == "submit":
             _warn("pasted, but not submitted: the window changed after the paste")
         if restore_clipboard:
-            _restore_later(previous)
+            helper.clipboard("restore", HELPER_RESTORE_MS)
         return True
-    _release()
+    helper.clipboard("forget")
     if why == "access":
         _warn(permission_note())
         return False

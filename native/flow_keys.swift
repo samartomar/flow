@@ -63,6 +63,15 @@
 //                                 a digit) found on the layout in use. `ok s<n>`, or
 //                                 `no s<n> taken|key|usage`.
 //      unhotkey s<n>              give shortcut n back. `ok s<n>`.
+//      clip <id> <save 0|1> <b64> put this UTF-8 text (base64) on the pasteboard.
+//                                 With `save`, what was there first is kept — every
+//                                 item, every type, images and files included — unless
+//                                 a restore is still owed, which it inherits (two quick
+//                                 sends borrow once). `ok <id>`.
+//      restore <id> <ms>          put the kept pasteboard back in `ms`, if nobody has
+//                                 copied since (the change count says). `ok <id>` at
+//                                 once; `kept` later when somebody had copied.
+//      forget <id>                keep nothing: the text stays on purpose. `ok <id>`.
 //
 //  **Shortcuts are Carbon hot keys** (decisions.md 2026-12-09, "Mac parity, planned"):
 //  `RegisterEventHotKey` takes its key the way Windows' `RegisterHotKey` does, needs no
@@ -411,6 +420,61 @@ func giveHotKey(_ n: UInt32) {
     if let old = hotKeys.removeValue(forKey: n) { UnregisterEventHotKey(old) }
 }
 
+// -- the clipboard ------------------------------------------------------------------
+
+/// What the pasteboard held before Flow wrote to it: each item's types and bytes.
+var savedBoard: [[(NSPasteboard.PasteboardType, Data)]]? = nil
+/// The pasteboard's change count right after Flow's own write: anything else means
+/// somebody copied, and what they copied wins.
+var ourChange = -1
+var restoreTimer: Timer? = nil
+
+func snapshot(_ pb: NSPasteboard) -> [[(NSPasteboard.PasteboardType, Data)]] {
+    (pb.pasteboardItems ?? []).map { item in
+        item.types.compactMap { t in item.data(forType: t).map { (t, $0) } }
+    }
+}
+
+func clip(_ text: String, save: Bool) {
+    let pb = NSPasteboard.general
+    restoreTimer?.invalidate()
+    restoreTimer = nil
+    let owed = savedBoard != nil && pb.changeCount == ourChange
+    if !save {
+        savedBoard = nil
+    } else if !owed {
+        savedBoard = snapshot(pb)
+    }
+    pb.clearContents()
+    pb.setString(text, forType: .string)
+    ourChange = pb.changeCount
+}
+
+func restoreClip(after ms: Int) {
+    restoreTimer?.invalidate()
+    restoreTimer = Timer.scheduledTimer(withTimeInterval: Double(ms) / 1000.0,
+                                        repeats: false) { _ in
+        restoreTimer = nil
+        guard let saved = savedBoard else { return }
+        savedBoard = nil
+        let pb = NSPasteboard.general
+        guard pb.changeCount == ourChange else { emit("kept"); return }
+        pb.clearContents()
+        let items = saved.map { pairs -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (t, d) in pairs { item.setData(d, forType: t) }
+            return item
+        }
+        if !items.isEmpty { pb.writeObjects(items) }
+    }
+}
+
+func forgetClip() {
+    restoreTimer?.invalidate()
+    restoreTimer = nil
+    savedBoard = nil
+}
+
 // -- VoiceOver ----------------------------------------------------------------------
 
 /// Kept for as long as the process runs: dropping it ends the observation.
@@ -525,6 +589,26 @@ var pasting = false
 
 func command(_ line: String) {
     let parts = line.split(separator: " ").map(String.init)
+    if let verb = parts.first, ["clip", "restore", "forget"].contains(verb) {
+        guard parts.count >= 2 else { return }
+        let ident = parts[1]
+        switch verb {
+        case "clip":
+            guard parts.count == 4, ["0", "1"].contains(parts[2]),
+                  let data = Data(base64Encoded: parts[3]),
+                  let text = String(data: data, encoding: .utf8)
+            else { emit("no \(ident) usage"); return }
+            clip(text, save: parts[2] == "1")
+        case "restore":
+            guard parts.count == 3, let ms = Int(parts[2]), ms >= 0
+            else { emit("no \(ident) usage"); return }
+            restoreClip(after: ms)
+        default:
+            forgetClip()
+        }
+        emit("ok \(ident)")
+        return
+    }
     if let verb = parts.first, verb == "hotkey" || verb == "unhotkey" {
         guard parts.count >= 2 else { return }
         let ident = parts[1]
