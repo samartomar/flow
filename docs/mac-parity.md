@@ -99,6 +99,11 @@ ctrl+opt ones are given back to it; Paste last and Rewrite stay.
 
 ## Next
 
+**Status, 2026-12-09:** all six slices are built and merged, PRs #32 to #37. What only a
+person at the Mac can confirm (voice, macOS's dialogs, real clicks) is
+[mac-desk-check.md](mac-desk-check.md); a row above that says "not yet watched by hand"
+waits on it.
+
 Planned 2026-12-09 (`docs/decisions.md`, "Mac parity, planned"): the same keys and
 behaviour as Windows, built from macOS's own pieces. One branch and one pull request a
 slice, each merged before the next is cut. Each ends with a real use on this Mac in the
