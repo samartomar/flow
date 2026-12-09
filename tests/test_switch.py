@@ -332,6 +332,7 @@ class TestASecondTkInOneProcess(unittest.TestCase):
         with mock.patch.object(uc.tray, "available", return_value=False), \
                 mock.patch.object(ui.tray, "available", return_value=False):
             win = cls(session, lite=True)
+        _KEPT_INTERPRETERS.append(win.tk)
         win.update_idletasks()
         return win
 
@@ -374,12 +375,14 @@ class TestASecondTkInOneProcess(unittest.TestCase):
         session.draft.set("the words that have to survive the rebuild")
         with mock.patch.object(uc.tray, "available", return_value=False):
             one = uc.CompactPill(session, lite=True)
+        _KEPT_INTERPRETERS.append(one.tk)
         one.update_idletasks()
         self.addCleanup(gc.collect)
         one.detach()
         self.assertFalse(one._alive)
         with mock.patch.object(uc.tray, "available", return_value=False):
             two = uc.CompactPill(session, lite=True)
+        _KEPT_INTERPRETERS.append(two.tk)
         two.update_idletasks()
         self.addCleanup(two.detach)
         self.assertTrue(two.winfo_exists())
@@ -395,6 +398,15 @@ class TestASecondTkInOneProcess(unittest.TestCase):
         before = list(ui._loaded_fonts)
         ui._load_fonts()
         self.assertEqual(ui._loaded_fonts, before)
+
+#: Every Tk interpreter a real pill here was built on, kept until the process ends.
+#: A pill is a web of cycles (its session, its `after` callbacks, its `tk.Variable`s),
+#: and whatever last drops the interpreter frees it on its own thread: a collection
+#: that happens to run on a worker thread later in the suite then aborts the process
+#: with `Tcl_AsyncDelete` and no summary (Windows py3.12, PRs #34 and #37). Kept here,
+#: an interpreter is freed only at exit, on the main thread.
+_KEPT_INTERPRETERS: list = []
+
 
 
 if __name__ == "__main__":
