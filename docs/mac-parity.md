@@ -41,7 +41,7 @@ speaker while it talks. Everything below still applies once it is shown.
 | The pill never takes focus | `WS_EX_NOACTIVATE` | Its window prevents activation as an NSPanel does, on every Space; `FLOW_MAC_NO_PANEL=1` turns it off. Click not yet watched by hand (2026-12-09) | done (5) |
 | Strip while listening | "let go to paste", "each pause pastes" | Says "paste" since the Mac left Lite (2026-12-09). Unchecked by hand | done |
 | Escape closes the card | Global ctrl+alt+Esc | ctrl+opt+Esc from any app (Carbon hot key, 2026-12-09). Unchecked by hand | done (2) |
-| Ask's eye (screen context) | Captures the window you were in | **Missing** (`screen.capture` is Windows-only) | 6 Ask's eye |
+| Ask's eye (screen context) | Captures the window you were in | The same, on ScreenCaptureKit through the key helper, with the violet glow round it; Screen Recording asked the first time the eye is armed (2026-12-09). Not yet seen with a real picture: the screen was locked here | done (6) |
 | Workspace switcher | Type-ahead box | Cut to its rounded shape, and it takes the keyboard on purpose, as on Windows (2026-12-09) | done (5) |
 
 ## Keys

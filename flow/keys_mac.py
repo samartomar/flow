@@ -597,6 +597,21 @@ class Helper:
             self._pending.pop(ident, None)
         return slot[1]
 
+    #: How long a picture of a window may take: ScreenCaptureKit lists the windows,
+    #: then renders one, which is well under a second on an M-series Mac.
+    SHOT_TIMEOUT_SEC = 8.0
+
+    def shot(self, window: int, path: str, edge: int) -> str | None:
+        """Picture window `window` into `path` (Ask's eye): None when written."""
+        import base64
+
+        with self._lock:
+            self._clips += 1
+            ident = f"p{self._clips}"
+        return self.ask("shot", ident, int(window),
+                        base64.b64encode(path.encode("utf-8")).decode("ascii"), int(edge),
+                        timeout=self.SHOT_TIMEOUT_SEC)
+
     def clipboard(self, verb: str, *args) -> str | None:
         """`clip`, `restore` or `forget` (the helper's NSPasteboard), waited for."""
         with self._lock:

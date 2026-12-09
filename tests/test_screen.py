@@ -80,7 +80,9 @@ class TestPicture(unittest.TestCase):
         self.assertTrue(why)
 
     def test_off_windows_it_says_so_rather_than_picturing_the_whole_screen(self):
-        with mock.patch.object(screen.sys, "platform", "darwin"):
+        # A Mac pictures through the helper now (Mac parity slice 6); Linux still has no
+        # window to picture, and says so rather than taking the whole screen.
+        with mock.patch.object(screen.sys, "platform", "linux"):
             got, why = screen.capture(1234)
         self.assertIsNone(got)
         self.assertIn("Windows", why)

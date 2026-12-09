@@ -499,7 +499,7 @@ def _nearest_screen(x: int, y: int, screens) -> tuple[tuple, tuple]:
 _PANEL_BEHAVIOR = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8)
 
 
-def mac_panel(win, size=None) -> bool:
+def mac_panel(win, size=None, *, ignore_mouse: bool = False) -> bool:
     """Make Tk window `win` behave as a non-activating NSPanel on a Mac.
 
     Tk 9 always makes a `TKWindow` — its `MacWindowStyle` takes `nonActivating` and
@@ -530,6 +530,10 @@ def mac_panel(win, size=None) -> bool:
             took = True
         set_ulong[0](ns, sel(b"setCollectionBehavior:"), _PANEL_BEHAVIOR)
         set_bool[0](ns, sel(b"setHidesOnDeactivate:"), False)
+        if ignore_mouse:
+            # Click-through, for the glow round a pictured window: Windows'
+            # `WS_EX_TRANSPARENT`.
+            set_bool[0](ns, sel(b"setIgnoresMouseEvents:"), True)
         return took
     except (OSError, ValueError, AttributeError, tk.TclError):
         return False
