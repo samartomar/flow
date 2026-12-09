@@ -1129,7 +1129,44 @@
   // in. The step lives here; everything a step shows comes from /api/start.
   let startStep = 1;
   let tryText = "";
-  const STEPS = 5;
+  // The steps, settled once per first run: on a Mac under Flow.app with a permission
+  // still off, its own step comes after Welcome (Mac parity slice 4). Settled, so
+  // switching one on does not renumber the steps under the person's feet.
+  let FLOW = null;
+  let STEPS = 5;
+  const accessAllOn = (a) => !!a && a.mic === "on" && a.listen === "on" && a.ax === "on";
+  function settleSteps(d) {
+    if (FLOW) return;
+    FLOW = d.mac_access && !accessAllOn(d.mac_access)
+      ? [stepWelcome, stepAccess, stepMic, stepModel, stepTune, stepFinish]
+      : [stepWelcome, stepMic, stepModel, stepTune, stepFinish];
+    STEPS = FLOW.length;
+  }
+  const onMicStep = (n) => !!FLOW && FLOW[n - 1] === stepMic;
+
+  // What each permission is for, in the words Flow.app's own alerts use.
+  const ACCESS_ROWS = [
+    ["mic", "Microphone", "so Flow can hear you"],
+    ["listen", "Input Monitoring", "so holding your keys talks"],
+    ["ax", "Accessibility", "so your words are pasted where you were"],
+  ];
+
+  function stepAccess(d) {
+    const a = d.mac_access || {};
+    const rows = ACCESS_ROWS.map(([key, name, why]) => {
+      const on = a[key] === "on";
+      const state = on ? `<span class="good">${icon("circlecheck", C.green, 15)} On</span>`
+        : `<button type="button" class="btn sm ${key === "mic" || a.mic === "on" ? "primary" : ""}" data-act="fr-access" data-value="${key}">${a[key] === "ask" ? "Allow" : "Open settings"}</button>`;
+      return `<div class="fr-option ${on ? "on" : ""}"><span class="grow"><b>${name}</b> <span class="note">${why}</span></span>${state}</div>`;
+    }).join("");
+    const keysOn = a.listen === "on" && a.ax === "on";
+    return `
+      <h1 class="fr-title">Three switches, each naming Flow.</h1>
+      <p class="sub">macOS asks before an app may listen, watch your keys or type for you. Flow asks for exactly these, and nothing leaves ${HERE}.</p>
+      <div class="fr-list">${rows}</div>
+      <p class="note">Input Monitoring and Accessibility start working when Flow starts again.${keysOn ? ' <button type="button" class="linkish" data-act="fr-access" data-value="relaunch">Relaunch Flow now</button>' : ""}</p>
+      <p class="fine">${icon("shield", C.soft, 13)} You can change any of these later in System Settings &gt; Privacy &amp; Security, or from Flow's menu-bar icon.</p>`;
+  }
 
   // "ctrl+win" as the keys the page draws, or the pill when there are none this launch.
   const holdKeys = (k) => (k.dictate ? keys(k.dictate) : "<b>the pill</b>");
@@ -1294,7 +1331,8 @@
   }
 
   function renderStart(d) {
-    const body = [stepWelcome, stepMic, stepModel, stepTune, stepFinish][startStep - 1](d);
+    settleSteps(d);
+    const body = FLOW[startStep - 1](d);
     const dots = Array.from({ length: STEPS }, (_, i) => `<span class="fr-dot ${i + 1 === startStep ? "on" : i + 1 < startStep ? "done" : ""}"></span>`).join("");
     const next = startStep === 1 ? "Get started" : startStep === STEPS ? "Open Flow" : "Next";
     const busy = d.tune.state === "listening" || d.tune.state === "measuring";
@@ -1314,8 +1352,8 @@
   async function goStep(n) {
     const from = startStep;
     startStep = Math.max(1, Math.min(STEPS, n));
-    if (from === 2 && startStep !== 2) { try { await api("start/listen", { action: "stop" }); } catch (_) { /* gone */ } }
-    if (startStep === 2) {
+    if (onMicStep(from) && !onMicStep(startStep)) { try { await api("start/listen", { action: "stop" }); } catch (_) { /* gone */ } }
+    if (onMicStep(startStep)) {
       try { data = await api("start/listen", { action: "start" }); } catch (e) { toast(e.message, true); }
     }
     show(true);
@@ -1586,6 +1624,8 @@
       } finally { el.disabled = false; }
     }, "", false),
     "fr-listen": () => run(() => api("start/listen", { action: "start" })),
+    "fr-access": (el) => run(() => api("start/access", { which: el.dataset.value }),
+      el.dataset.value === "relaunch" ? "Relaunching Flow" : "Follow macOS's window, then come back here"),
     "fr-models": (el) => run(() => api("start/models", { action: el.dataset.value }),
       el.dataset.value === "download" ? "Downloading - you can keep going"
         : el.dataset.value === "smaller" ? `Switching to the smaller models` : "Cancelled"),

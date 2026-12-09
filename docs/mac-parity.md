@@ -86,11 +86,11 @@ ctrl+opt ones are given back to it; Paste last and Rewrite stay.
 | Install, then open from the Start menu | Setup + shortcut | `scripts/build_mac_app.py`, then open Flow from Spotlight or Finder | done |
 | Permissions | None needed | **Works**: Flow.app asks, and all three are Flow's | done |
 | Permissions survive an update | Nothing to survive | **Works**: two rebuilds kept them (Flow's own certificate). A build that lost one asks again by itself | done |
-| First run opens Home's five steps | Yes | Same five steps, **no permissions step** | 4 First run |
+| First run opens Home's five steps | Yes | The same steps, plus Microphone, Input Monitoring and Accessibility after Welcome while one is off, each asked through Flow.app (2026-12-09) | done (4) |
 | One Flow at a time; a second launch opens Home | Named mutex | Lock file. Unchecked | desk check |
 | Tray icon: Open Flow, Paste last, Show the pill, Quit | Notification area | Flow.app's menu-bar icon has them. Rows unchecked by hand | desk check |
 | Tray icon shows listening and speaking | The pill's colour | Flow.app's icon: microphone, speaker, waveform, pin. Microphone seen; speaker unchecked by hand | done |
-| Home in its own window | Edge `--app` window | Only with Chrome, Edge or Brave installed; with Safari alone, a new tab every time | 4 First run |
+| Home in its own window | Edge `--app` window | Flow.app's own window (WKWebView), with no browser needed; a terminal run still uses a browser (2026-12-09) | done (4) |
 | Microphone capture | Yes | **Works** (holds heard 4 and 16 words) | done |
 | Speech to text | CUDA/Vulkan Parakeet | **Works**: Parakeet on Metal, 14.5 errors per 100 words | done |
 | Spoken replies | SAPI | `say`, about 0.6 s to first audio. Barge-in unchecked | desk check |
