@@ -428,6 +428,113 @@ def mac_shape(win, pieces, size=None) -> bool:
         return False
 
 
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+def _mac_screens() -> list[tuple[tuple, tuple]]:
+    """`(full, work)` for every display on a Mac (`NSScreen.frame` and `visibleFrame`),
+    in Tk's coordinates: points, y running down from the top of the primary display.
+    Empty off a Mac or when AppKit cannot be asked. Mac parity slice 5: Windows' two
+    rectangles from `GetMonitorInfoW`, which the pill places and clamps against."""
+    if sys.platform != "darwin":
+        return []
+    got = _objc_send(ctypes.c_void_p)
+    count = _objc_send(ctypes.c_ulong)
+    at = _objc_send(ctypes.c_void_p, ctypes.c_ulong)
+    rect = _objc_send(_CGRect)
+    if None in (got, count, at, rect):
+        return []
+    send, cls, sel = got
+    try:
+        screens = send(cls(b"NSScreen"), sel(b"screens"))
+        n = count[0](screens, sel(b"count")) if screens else 0
+        frames = []
+        for i in range(n):
+            screen = at[0](screens, sel(b"objectAtIndex:"), i)
+            frames.append((rect[0](screen, sel(b"frame")),
+                           rect[0](screen, sel(b"visibleFrame"))))
+    except (OSError, ValueError):
+        return []
+    if not frames:
+        return []
+    # The first screen is the one whose bottom-left is Cocoa's origin.
+    top = frames[0][0].y + frames[0][0].h
+
+    def flip(r) -> tuple:
+        return (round(r.x), round(top - r.y - r.h), round(r.x + r.w), round(top - r.y))
+
+    return [(flip(f), flip(v)) for f, v in frames if f.w > 0 and f.h > 0]
+
+
+def _mac_pointer() -> tuple[int, int] | None:
+    """The mouse on a Mac (`NSEvent.mouseLocation`), in Tk's coordinates."""
+    got = _objc_send(ctypes.c_void_p)
+    point = _objc_send(_CGPoint)
+    screens = _mac_screens()
+    if got is None or point is None or not screens:
+        return None
+    send, cls, sel = got
+    try:
+        p = point[0](cls(b"NSEvent"), sel(b"mouseLocation"))
+    except (OSError, ValueError):
+        return None
+    # The primary display's top is Tk's y = 0 and Cocoa's y = its height.
+    return round(p.x), round(screens[0][0][3] - p.y)
+
+
+def _nearest_screen(x: int, y: int, screens) -> tuple[tuple, tuple]:
+    """The display holding `(x, y)`, or the nearest: `MONITOR_DEFAULTTONEAREST`."""
+    def gap(full) -> int:
+        left, top, right, bottom = full
+        dx = max(left - x, 0, x - (right - 1))
+        dy = max(top - y, 0, y - (bottom - 1))
+        return dx * dx + dy * dy
+
+    return min(screens, key=lambda s: gap(s[0]))
+
+
+#: `NSWindowCollectionBehavior`: on every Space, still on a Space switch, out of the
+#: Cmd-` cycle, and beside a full-screen app.
+_PANEL_BEHAVIOR = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8)
+
+
+def mac_panel(win, size=None) -> bool:
+    """Make Tk window `win` behave as a non-activating NSPanel on a Mac.
+
+    Tk 9 always makes a `TKWindow` — its `MacWindowStyle` takes `nonActivating` and
+    changes nothing (measured 2026-12-09) — so the window is told directly:
+    `_setPreventsActivation:`, the switch `NSWindowStyleMaskNonactivatingPanel` sets on
+    an NSPanel, so a click on the pill no longer brings Python forward (Windows'
+    `WS_EX_NOACTIVATE`); on every Space and beside a full-screen app; never hidden when
+    Flow is not the active app. The first is private AppKit, asked for only when the
+    window answers to it; without it the pill works as before, and the helper's
+    remembered front app still takes the paste. False when nothing took."""
+    if sys.platform != "darwin":
+        return False
+    got = _objc_send(ctypes.c_void_p)
+    responds = _objc_send(ctypes.c_bool, ctypes.c_void_p)
+    set_bool = _objc_send(None, ctypes.c_bool)
+    set_ulong = _objc_send(None, ctypes.c_ulong)
+    if None in (got, responds, set_bool, set_ulong):
+        return False
+    send, cls, sel = got
+    try:
+        win.update_idletasks()
+        ns = _ns_window_of(win, size)
+        if not ns:
+            return False
+        took = False
+        if responds[0](ns, sel(b"respondsToSelector:"), sel(b"_setPreventsActivation:")):
+            set_bool[0](ns, sel(b"_setPreventsActivation:"), True)
+            took = True
+        set_ulong[0](ns, sel(b"setCollectionBehavior:"), _PANEL_BEHAVIOR)
+        set_bool[0](ns, sel(b"setHidesOnDeactivate:"), False)
+        return took
+    except (OSError, ValueError, AttributeError, tk.TclError):
+        return False
+
+
 def mac_activate(pid: int) -> bool:
     """Bring app `pid` forward on a Mac. Works while Flow is itself in front, which is
     the only moment it is asked: macOS lets the active app hand activation on."""
@@ -844,6 +951,9 @@ def _monitor_at(x: int, y: int, sw: int, sh: int, win=None) -> tuple[tuple, tupl
                 return full, work
     except (AttributeError, OSError):
         pass
+    screens = _mac_screens()
+    if screens:
+        return _nearest_screen(int(x), int(y), screens)
     return _one_screen(sw, sh, win)
 
 
@@ -868,6 +978,9 @@ def _pointer_monitor(sw: int, sh: int, win=None) -> tuple[tuple, tuple]:
             return _monitor_at(pt.x, pt.y, sw, sh, win)
     except (AttributeError, OSError):
         pass
+    mouse = _mac_pointer()
+    if mouse is not None:
+        return _monitor_at(mouse[0], mouse[1], sw, sh, win)
     return _one_screen(sw, sh, win)
 
 
@@ -896,6 +1009,10 @@ def _virtual_desktop(sw: int, sh: int) -> tuple[int, int, int, int]:
             return x, y, x + w, y + h
     except (AttributeError, OSError):
         pass
+    screens = _mac_screens()
+    if screens:
+        return (min(s[0][0] for s in screens), min(s[0][1] for s in screens),
+                max(s[0][2] for s in screens), max(s[0][3] for s in screens))
     return 0, 0, sw, sh
 
 

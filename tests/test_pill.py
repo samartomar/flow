@@ -580,7 +580,8 @@ class TestWhereThePanelOpens(unittest.TestCase):
         # somewhere drawable rather than at (0, 0) with no size.
         # `create=True` because `ctypes.windll` does not exist off Windows at all, and
         # this test asserts the degradation that matters most *on* those platforms.
-        with mock.patch.object(ui.ctypes, "windll", ui._NoHands(), create=True):
+        with mock.patch.object(ui.ctypes, "windll", ui._NoHands(), create=True), \
+                mock.patch.object(ui, "_mac_screens", return_value=[]):
             full, work = ui._pointer_monitor(1280, 720)
         self.assertEqual(full, work)
         self.assertGreater(full[2], full[0])
@@ -740,7 +741,8 @@ class TestAHiddenPanelIsParkedRatherThanUnmapped(unittest.TestCase):
         self.assertGreater(bottom, top)
 
     def test_it_degrades_to_the_screen_rather_than_raising(self):
-        with mock.patch.object(ui.ctypes, "windll", ui._NoHands(), create=True):
+        with mock.patch.object(ui.ctypes, "windll", ui._NoHands(), create=True), \
+                mock.patch.object(ui, "_mac_screens", return_value=[]):
             self.assertEqual(ui._virtual_desktop(1280, 720), (0, 0, 1280, 720))
 
     def test_parking_moves_the_window_and_never_unmaps_it(self):
