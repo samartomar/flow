@@ -122,6 +122,27 @@ def stale(binary: Path | None = None, source: Path | None = None) -> bool:
         return True
 
 
+def bundled(source: Path | None = None) -> Path | None:
+    """The helper Flow.app carries (`FLOW_KEYS`), when it was built from this source.
+
+    Flow.app is built once and the repo moves on, so the copy inside it is trusted only
+    while the hash `scripts/build_mac_app.py` recorded beside it is the hash of the
+    source here; otherwise the usual compile into `~/.flow/bin` runs."""
+    import hashlib
+
+    path = os.environ.get("FLOW_KEYS", "")
+    if not path:
+        return None
+    binary = Path(path)
+    stamp = binary.parent.parent / "Resources" / "flow-keys.sha256"
+    try:
+        want = stamp.read_text(encoding="utf-8").strip()
+        have = hashlib.sha256((source or SOURCE).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return binary if want == have and os.access(binary, os.X_OK) else None
+
+
 def build(force: bool = False, on_compile=None) -> Path:
     """Compile the helper if it is missing or stale. Returns the binary's path.
 
@@ -134,6 +155,10 @@ def build(force: bool = False, on_compile=None) -> Path:
     """
     if sys.platform != "darwin":
         raise NotAvailable("the key helper is macOS only")
+    if not force:
+        inside = bundled()
+        if inside is not None:
+            return inside
     with _build_lock:
         if not force and not stale():
             return BINARY
@@ -409,6 +434,9 @@ class Helper:
         self.listeners: list = []
         #: Whether VoiceOver is on, as the helper last said (`vo 0|1`); None before.
         self.voiceover: bool | None = None
+        #: Called when a restore found somebody had copied since (`kept`).
+        self.on_kept = lambda: None
+        self._clips = 0
         #: Two threads may write a line (a paste, a shortcut taken back when VoiceOver
         #: starts); a line is one write, never two interleaved.
         self._write_lock = threading.Lock()
@@ -498,6 +526,11 @@ class Helper:
                 self._tell("h", int(rest.strip()))
             except ValueError:
                 return
+        elif head == "kept":
+            try:
+                self.on_kept()
+            except Exception:
+                pass
         elif head == "vo":
             self.voiceover = rest.strip() == "1"
             self._tell("vo", self.voiceover)
@@ -563,6 +596,13 @@ class Helper:
         with self._lock:
             self._pending.pop(ident, None)
         return slot[1]
+
+    def clipboard(self, verb: str, *args) -> str | None:
+        """`clip`, `restore` or `forget` (the helper's NSPasteboard), waited for."""
+        with self._lock:
+            self._clips += 1
+            ident = f"c{self._clips}"
+        return self.ask(verb, ident, *args)
 
     def held_now(self) -> bool:
         """Whether a modifier is down, as far as the tap has said. False without one."""

@@ -658,3 +658,13 @@ class TestLThePageSaysWhyAVoiceIsSilent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def setUpModule() -> None:
+    """Collect on the main thread before this module's threads start. Tk tests earlier
+    in the run leave `tkinter.Variable` cycles behind, and a collection that first runs
+    on a worker thread finalises them there: `Tcl_AsyncDelete`, an abort that ends the
+    whole suite with no summary (Windows py3.12, PR #34). See docs/history/PROGRESS.md."""
+    import gc
+
+    gc.collect()

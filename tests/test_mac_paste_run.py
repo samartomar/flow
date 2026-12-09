@@ -175,6 +175,9 @@ class FakeHelper:
         self.calls.append((pid, submit, kw))
         return self.answer
 
+    def clipboard(self, verb, *args):
+        return None
+
 
 class TakingBack(unittest.TestCase):
     """`inject_mac.paste(remove=...)`, the Mac's half of a spoken correction."""
@@ -200,7 +203,7 @@ class TakingBack(unittest.TestCase):
         ok, helper, write, warnings = self.run_it("Wednesday.", "Tuesday.")
         self.assertTrue(ok, warnings)
         self.assertEqual(helper.calls, [(42, False, {"back": 8, "window": 9001})])
-        write.assert_called_once_with("Wednesday.")
+        write.assert_not_called()  # the helper's pasteboard carries it now
 
     def test_a_take_back_alone_touches_no_clipboard(self):
         ok, helper, write, warnings = self.run_it("", "that")
