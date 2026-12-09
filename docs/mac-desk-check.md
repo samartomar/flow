@@ -15,8 +15,9 @@ line and what you saw; `~/.flow/flow-app.log` has the rest.
 
 ## 1. First run and Home (slice 4)
 
-To see the first run again, start with no profile:
-`mv ~/.flow/profile.json ~/.flow/profile.json.bak`. Put it back afterwards.
+To see the first run again, quit Flow and set the profile aside:
+`mv ~/.flow/profile.json ~/.flow/profile.json.bak`. When you are done, quit Flow and
+move it back: `mv ~/.flow/profile.json.bak ~/.flow/profile.json`.
 
 1. Home opens in a window called **Flow**, with no browser tab. Cmd-C, Cmd-V, Cmd-A
    and Cmd-W work inside it.
@@ -52,8 +53,8 @@ To see the first run again, start with no profile:
    says so.
 3. In Terminal or Ghostty, dictate two lines: they arrive as one block, and nothing
    runs until you press Return.
-4. In VS Code's terminal, dictate a line ending in "enter": the trailing newline is
-   dropped, and nothing runs.
+4. In VS Code (or Cursor, or a JetBrains IDE), dictate two lines and send them: they
+   are pasted, Return is **not** pressed, and Flow says why. One line still sends.
 
 ## 5. The pill (slice 5)
 
