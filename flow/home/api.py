@@ -1805,9 +1805,14 @@ class Api:
         live = self._call(read)
         chosen = getattr(hotkeys, "chosen", {}) if hotkeys is not None else {}
         overrides = getattr(profile, "hotkeys", {}) if profile is not None else {}
+        table = getattr(hotkeys, "shortcuts", None) if hotkeys is not None else None
+        notes = dict(getattr(table, "clashes", {}) or {})
+        for action in getattr(table, "voiceover", ()) or ():
+            notes[action] = ("off while VoiceOver runs: it uses Control+Option, and Flow "
+                             "gives those keys back until it stops")
         rows = [{"action": action, "label": label, "combo": chosen.get(action, ""),
                  "override": overrides.get(action, "") if isinstance(overrides.get(action), str)
-                 else ""}
+                 else "", "note": notes.get(action, "")}
                 for action, label in HOTKEY_LABELS.items()]
         paths = {
             "settings": str(profile.path.parent) if profile is not None else "",
@@ -2379,7 +2384,12 @@ def _hotkey_module(name: str):
     A Mac has a chord too (`flow.keys_mac`, the CGEventTap helper) and its own
     `parse_chord` with the same rules under the Mac's names, so Home judges a typed
     chord there as well; without this every string was saved unchecked and failed
-    only at the next start. Single-key hotkeys have no Mac counterpart: still None."""
+    only at the next start. The shortcuts' `parse` is `flow.shortcuts`', which both
+    platforms share (Mac parity slice 2, 2026-12-09)."""
+    if name == "parse":
+        from .. import shortcuts
+
+        return shortcuts.parse
     if sys.platform == "darwin":
         if name != "parse_chord":
             return None

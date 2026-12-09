@@ -179,13 +179,21 @@ class TheChord(unittest.TestCase):
         c.feed("u", "win")
         self.assertEqual(words(presses), ["toggle"])
 
-    def test_ask_never_taps(self):
-        c, presses = chord(("ctrl", "alt", "win"), gesture="hold", action="ask",
-                           end_action="ask-end", break_action="ask-break",
-                           toggle_action="")
+    def test_ask_taps_to_the_live_voice_as_on_windows(self):
+        """Mac parity slice 2: `hotkey.ASK_ACTIONS` carries `ask-toggle`, and so does
+        the Mac's Ask chord now. A hold still asks."""
+        kw = dict(gesture="hold", action="ask", end_action="ask-end",
+                  break_action="ask-break", toggle_action="ask-toggle")
+        c, presses = chord(("ctrl", "alt", "win"), **kw)
         for name in ("ctrl", "alt", "win"):
             c.feed("d", name)
-        c.clock.now += 0.1
+        c.clock.now += 0.15
+        c.feed("u", "alt")
+        self.assertEqual(words(presses)[-1], "ask-toggle")
+        c, presses = chord(("ctrl", "alt", "win"), **kw)
+        for name in ("ctrl", "alt", "win"):
+            c.feed("d", name)
+        c.clock.now += 2.0
         c.feed("u", "alt")
         self.assertEqual(words(presses), ["warm", "ask", "ask-end"])
 
@@ -396,15 +404,21 @@ class TheStartup(unittest.TestCase):
         gesture = "hold"
 
     def run_start(self, status="ready", profile=None, keys=True, paste=True,
-                  builder=None):
+                  builder=None, shortcut="taken", voiceover=False):
+        """`said` is the chord block; the shortcut block is tested in
+        `test_mac_shortcuts.py`. `shortcut` is what the helper answers every
+        registration with: "taken" by default, so these tests see no shortcuts."""
         said = []
         helper = mock.Mock()
         helper.start.return_value = status
+        helper.voiceover = voiceover
+        helper.ask.return_value = None if shortcut == "ok" else shortcut
         factory = mock.Mock(return_value=helper)
         hotkeys, got = keys_mac.start(
             profile if profile is not None else self.Profile(), said.append,
             keys=keys, paste=paste, helper_factory=factory,
             builder=builder or (lambda on_compile=None: Path("/bin/flow-keys")))
+        said = [line for line in said if not line.startswith("hotkey")]
         return hotkeys, got, helper, factory, said
 
     def test_ready_installs_both_chords_and_names_them(self):

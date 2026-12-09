@@ -40,7 +40,7 @@ speaker while it talks. Everything below still applies once it is shown.
 | Drag | Moves, across every monitor | Unchecked. Clamped to the main screen only | 5 Native pill |
 | The pill never takes focus | `WS_EX_NOACTIVATE` | **Missing**: a click brings Python to the front | 5 Native pill |
 | Strip while listening | "let go to paste", "each pause pastes" | Says "paste" since the Mac left Lite (2026-12-09). Unchecked by hand | done |
-| Escape closes the card | Global ctrl+alt+Esc | Only while Flow is the front app | 2 Shortcuts |
+| Escape closes the card | Global ctrl+alt+Esc | ctrl+opt+Esc from any app (Carbon hot key, 2026-12-09). Unchecked by hand | done (2) |
 | Ask's eye (screen context) | Captures the window you were in | **Missing** (`screen.capture` is Windows-only) | 6 Ask's eye |
 | Workspace switcher | Type-ahead box | Unchecked. Shows as a dark rectangle (not cut to shape) | 5 Native pill |
 
@@ -51,28 +51,28 @@ speaker while it talks. Everything below still applies once it is shown.
 | Talk chord, hold and tap | ctrl+win | ctrl+cmd. **Works** through Flow.app (18:47: hands-free, pasted twice). Fn only if chosen | done |
 | Third key ends the hold | ctrl+win+d | Same state machine. Unchecked | desk check |
 | Ask chord, hold | ctrl+alt+win | ctrl+opt+cmd. Unchecked | desk check |
-| Ask chord, tap: live voice | `ask-toggle` | **Missing**: the Mac copy has no tap (`keys_mac.py`) | 2 Shortcuts |
-| Paste last | alt+shift+Z | **Missing** | 2 Shortcuts |
-| Rewrite ("polish that" without speaking) | alt+shift+X | **Missing** | 2 Shortcuts |
-| Hands-free | ctrl+alt+Space | **Missing** (tapping the chord works instead) | 2 Shortcuts |
-| Send a held draft | ctrl+alt+Enter | **Missing** | 2 Shortcuts |
-| Close the card | ctrl+alt+Esc | **Missing** | 2 Shortcuts |
-| Cycle the mode | ctrl+alt+M | **Missing** | 2 Shortcuts |
-| Quit | ctrl+alt+Q | **Missing** (⌘Q only while Flow is in front) | 2 Shortcuts |
-| Home › Shortcuts rows for these | Rebindable | Hidden on a Mac | 2 Shortcuts |
+| Ask chord, tap: live voice | `ask-toggle` | Same tap, same timing (2026-12-09). Unchecked by hand | done (2) |
+| Paste last | alt+shift+Z | opt+shift+Z (2026-12-09). Unchecked by hand | done (2) |
+| Rewrite ("polish that" without speaking) | alt+shift+X | opt+shift+X (2026-12-09). Unchecked by hand | done (2) |
+| Hands-free | ctrl+alt+Space | ctrl+opt+Space (2026-12-09); Home says when macOS's input-source shortcut also uses it | done (2) |
+| Send a held draft | ctrl+alt+Enter | ctrl+opt+Return (2026-12-09). Unchecked by hand | done (2) |
+| Close the card | ctrl+alt+Esc | ctrl+opt+Esc (2026-12-09). Unchecked by hand | done (2) |
+| Cycle the mode | ctrl+alt+M | ctrl+opt+M (2026-12-09). Unchecked by hand | done (2) |
+| Quit | ctrl+alt+Q | ctrl+opt+Q quits Flow.app too (2026-12-09). Unchecked by hand | done (2) |
+| Home › Shortcuts rows for these | Rebindable | Rebindable, in Windows' or the Mac's names; VoiceOver and clash notes | done (2) |
 
-These need the helper's tap to *take* a key, as `RegisterHotKey` does. Today it only
-listens. An active tap needs the same Input Monitoring grant plus Accessibility, both of
-which Flow.app asks for.
+The shortcuts are Carbon hot keys held by the helper (decisions.md 2026-12-09): they take
+the key as `RegisterHotKey` does and need no permission. While VoiceOver runs, the
+ctrl+opt ones are given back to it; Paste last and Rewrite stay.
 
 ## Where the words land
 
 | Behaviour | Windows | Mac today | Closed by |
 |---|---|---|---|
 | Paste into the app you were in | SendInput | **Works** through Flow.app (18:47: `landed pasted`, 20 and 43 words) | done |
-| Consecutive holds join with a space | The paste run | **Wrong**: no paste run, so "there.How are you" | 1 Paste run |
-| Spoken corrections and undo of a Type paste | Keyboard hook + Backspace take-back | **Off** ("that paste can't be changed") | 1 Paste run |
-| Refine piece replaced in place, "done" | Paste run | **Off** | 1 Paste run |
+| Consecutive holds join with a space | The paste run | The paste run (2026-12-09). Unchecked by voice | done (1) |
+| Spoken corrections and undo of a Type paste | Keyboard hook + Backspace take-back | The helper's `k`/`c` and guarded Backspaces (2026-12-09). Unchecked by voice | done (1) |
+| Refine piece replaced in place, "done" | Paste run | Paste run (2026-12-09). Unchecked by voice | done (1) |
 | Per-app landing, per-program styles and notes | From the front app | On (2026-12-09): `flow/windows_mac.py` feeds it. Unchecked by hand | done |
 | History "went to" | Front app | The app's executable name (2026-12-09). Unchecked | done |
 | Clipboard put back after a paste | 0.6 s, warns on image or files | 8 s; an image or files on the clipboard is lost without a word | 3 Terminal, clipboard |

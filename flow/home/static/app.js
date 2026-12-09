@@ -681,13 +681,14 @@
     const hot = sh.available ? `
       <div class="hotkey"><span class="what">Talk</span>${keys(sh.chord.describe) || '<span class="note">off</span>'}<span class="grow"></span>${seg([["hold", "Hold"], ["toggle", "Toggle"]], sh.chord.gesture, "gesture", "How the talk keys work")}</div>
       <div class="hotkey"><label class="what" for="chord-keys">Talk keys</label><input id="chord-keys" class="input mono grow" value="${esc(sh.chord.keys)}" placeholder="${MAC ? "ctrl+cmd" : "ctrl+win"} - empty turns it off"><button type="button" class="btn sm" data-act="chord">Save</button></div>
-      <div class="hotkey"><span class="what">Ask</span>${keys(sh.ask_chord.describe) || '<span class="note">off</span>'}<span class="grow"></span><span class="note">hold, ask, let go</span></div>
+      <div class="hotkey"><span class="what">Ask</span>${keys(sh.ask_chord.describe) || '<span class="note">off</span>'}<span class="grow"></span><span class="note">hold, ask, let go${MAC ? "; tap for the live voice" : ""}</span></div>
       <div class="hotkey"><label class="what" for="ask-chord-keys">Ask keys</label><input id="ask-chord-keys" class="input mono grow" value="${esc(sh.ask_chord.keys)}" placeholder="${MAC ? "ctrl+opt+cmd" : "ctrl+alt+win"} - empty turns it off"><button type="button" class="btn sm" data-act="ask-chord">Save</button></div>
-      ${(MAC ? [] : sh.hotkeys).map((h) => `
+      ${sh.hotkeys.map((h) => `
       <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.combo ? keys(h.combo) : '<span class="note">not registered</span>'}<span class="grow"></span>
-        <span class="rebind"><input class="input mono" data-hotkey="${esc(h.action)}" value="${esc(h.override)}" placeholder="ctrl+alt+..." aria-label="New keys for ${esc(h.label)}">
-        <button type="button" class="btn sm" data-act="hotkey" data-action="${esc(h.action)}">Save</button></span></div>`).join("")}
-      <p class="fine">Hold and Toggle change now. New keys take effect the next time Flow starts.${MAC ? " On a Mac there are no single-key shortcuts yet: the talk and Ask keys, and the pill, do it all." : ""}</p>`
+        <span class="rebind"><input class="input mono" data-hotkey="${esc(h.action)}" value="${esc(h.override)}" placeholder="${MAC ? "ctrl+opt+..." : "ctrl+alt+..."}" aria-label="New keys for ${esc(h.label)}">
+        <button type="button" class="btn sm" data-act="hotkey" data-action="${esc(h.action)}">Save</button></span></div>${h.note ? `
+      <p class="note">${esc(h.note)}</p>` : ""}`).join("")}
+      <p class="fine">Hold and Toggle change now. New keys take effect the next time Flow starts.${MAC ? " On a Mac, opt is Alt and cmd is Win: a profile means the same keys on both." : ""}</p>`
       : `<p class="note">${sh.lite ? "No global shortcuts in Lite: hold the pill to talk. Nothing to grant but the microphone." : "Global shortcuts are off for this launch."}</p>`;
     const ws = d.workspaces;
     const wsRows = ws.recent.map((p) => `
