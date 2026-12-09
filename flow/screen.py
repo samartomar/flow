@@ -11,8 +11,10 @@ Read tool, which it may only do in a folder it has been granted (`--add-dir`, me
 it, so every picture gets a new, private folder of its own holding that one file and
 nothing else - never the temp directory itself.
 
-Windows only. Lite and the Mac have no target-window awareness, so there is no window
-to picture; `capture` says so rather than taking the whole screen instead.
+Windows and the Mac. On a Mac the window is a window-server number and the picture is
+ScreenCaptureKit's, taken by the key helper (`keys_mac.Helper.shot`, Mac parity slice
+6): Screen Recording is asked for the first time the eye is armed, never at launch.
+Lite has no target window, so `capture` says so rather than taking the whole screen.
 
 Only the standard library and numpy, which R16 already ships: the picture is copied by
 the window manager (`PrintWindow`), shrunk by GDI (`StretchBlt` in HALFTONE mode, which
@@ -129,12 +131,68 @@ def save(rgb: bytes, width: int, height: int, app: str, hwnd: int = 0) -> Shot:
     return Shot(path=path, folder=folder, app=app, width=width, height=height, hwnd=hwnd)
 
 
+#: The helper that takes a Mac's pictures, set by `use_helper` at start.
+_helper = None
+
+
+def use_helper(helper) -> None:
+    """Take a Mac's pictures through `helper` (`keys_mac.Helper`), or None for none."""
+    global _helper
+    _helper = helper
+
+
+#: What the helper's `no` words mean to the person (`native/flow_keys.swift`, `shot`).
+MAC_SHOT_REASONS = {
+    "screen": "Flow needs Screen Recording to picture a window - switch Flow on in System "
+              "Settings > Privacy & Security > Screen Recording, then try again",
+    "gone": "that window is gone - click into the one you mean, then try again",
+    "blank": "that window came back blank - it may block screenshots, or the screen is locked",
+    "write": "could not save the picture of that window",
+    "old": "picturing a window needs macOS 14 or later",
+    "timeout": "picturing that window took too long - try again",
+    "exited": "Flow's key helper stopped - quit Flow and start it again",
+}
+
+
+def _png_size(path: str) -> tuple[int, int] | None:
+    """A PNG's width and height, from its header."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", head[16:24])
+
+
+def _capture_mac(window: int, app: str) -> tuple[Shot | None, str]:
+    helper = _helper
+    if helper is None or not getattr(helper, "alive", False):
+        return None, ("screen context on a Mac needs Flow's key helper - start Flow from "
+                      "Flow.app, or install Xcode's command line tools")
+    folder = tempfile.mkdtemp(prefix="flow-screen-")
+    path = os.path.join(folder, FILE_NAME)
+    why = helper.shot(int(window), path, MAX_EDGE)
+    size = _png_size(path) if why is None else None
+    if size is None or min(size) < 1:
+        shutil.rmtree(folder, ignore_errors=True)
+        return None, MAC_SHOT_REASONS.get(why or "write",
+                                          f"could not picture that window ({why})")
+    return Shot(path=path, folder=folder, app=app, width=size[0], height=size[1],
+                hwnd=int(window)), ""
+
+
 def capture(hwnd: int | None, app: str = "") -> tuple[Shot | None, str]:
     """Picture the window `hwnd`. Returns `(shot, "")`, or `(None, why not)`.
 
     The reason is a sentence for the pill: what the user can do about it, not a Win32
     error number. Nothing is sent and nothing is kept on any failure.
     """
+    if sys.platform == "darwin":
+        if not hwnd:
+            return None, "no window to picture yet - click into the one you mean, then try again"
+        return _capture_mac(int(hwnd), app)
     if sys.platform != "win32":
         return None, "screen context needs the Windows build - there is no window to picture here"
     if not hwnd:
@@ -296,6 +354,8 @@ def frame(hwnd: int | None) -> tuple[int, int, int, int] | None:
     would put the outline floating off the window. None when the window is gone,
     minimised, or there is no Windows to ask.
     """
+    if sys.platform == "darwin" and hwnd:
+        return _frame_mac(int(hwnd))
     if sys.platform != "win32" or not hwnd:
         return None
     import ctypes
@@ -329,3 +389,24 @@ def frame(hwnd: int | None) -> tuple[int, int, int, int] | None:
     if rect.right - rect.left < MIN_EDGE or rect.bottom - rect.top < MIN_EDGE:
         return None
     return rect.left, rect.top, rect.right, rect.bottom
+
+
+def _frame_mac(window: int) -> tuple[int, int, int, int] | None:
+    """The window server's bounds for `window`, in points from the top-left of the
+    main display: the coordinates Tk places the glow in. None when it is gone or not on
+    screen."""
+    from . import windows_mac  # noqa: PLC0415 - a Mac-only module
+
+    try:
+        # On screen only: a minimised window, or one on another Space, has nowhere to
+        # glow, as Windows' `IsIconic` says for its own.
+        info = next((w for w in windows_mac._windows(windows_mac._ON_SCREEN)
+                     if w["number"] == window), None)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not info:
+        return None
+    x, y, w, h = info["frame"]
+    if w < MIN_EDGE or h < MIN_EDGE:
+        return None
+    return round(x), round(y), round(x + w), round(y + h)

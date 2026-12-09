@@ -32,6 +32,15 @@ from flow.asr import WhisperTranscriber  # noqa: E402
 from flow.audio import BLOCK, STALL_SEC  # noqa: E402
 from flow.session import MIC_RETRIES, DICTATE, Event, Session, State  # noqa: E402
 
+#: Every Tk interpreter a real pill here was built on, kept until the process ends.
+#: A pill is a web of cycles (its session, its `after` callbacks, its `tk.Variable`s),
+#: and whatever last drops the interpreter frees it on its own thread: a collection
+#: that happens to run on a worker thread later in the suite then aborts the process
+#: with `Tcl_AsyncDelete` and no summary (Windows py3.12, PRs #34 and #37). Kept here,
+#: an interpreter is freed only at exit, on the main thread.
+_KEPT_INTERPRETERS: list = []
+
+
 
 def tk_available() -> bool:
     try:
@@ -115,6 +124,7 @@ class TestPumpNeverDies(unittest.TestCase):
         from flow.ui import Pill
 
         pill = Pill(session)
+        _KEPT_INTERPRETERS.append(pill.tk)
 
         def teardown() -> None:
             # Cancel pending `after` callbacks first. _tick reschedules itself, so a

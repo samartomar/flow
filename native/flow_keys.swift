@@ -72,6 +72,12 @@
 //                                 copied since (the change count says). `ok <id>` at
 //                                 once; `kept` later when somebody had copied.
 //      forget <id>                keep nothing: the text stays on purpose. `ok <id>`.
+//      shot <id> <window> <b64> <edge>
+//                                 picture window number <window> (ScreenCaptureKit) as a
+//                                 PNG at this path (base64 UTF-8), its long edge at most
+//                                 <edge> pixels. `ok <id>`, or `no <id> screen` (Screen
+//                                 Recording is off: asked for here, the first time, and
+//                                 never at launch), `gone`, `blank`, `write`, `old`.
 //
 //  **Shortcuts are Carbon hot keys** (decisions.md 2026-12-09, "Mac parity, planned"):
 //  `RegisterEventHotKey` takes its key the way Windows' `RegisterHotKey` does, needs no
@@ -86,6 +92,9 @@ import ApplicationServices
 import Carbon
 import Carbon.HIToolbox
 import Foundation
+import ImageIO
+import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 /// What every event this process posts carries in its user-data field — "FLOW" in
 /// ASCII, the same mark `flow/inject.py` puts in `dwExtraInfo` on Windows and for the
@@ -475,6 +484,56 @@ func forgetClip() {
     savedBoard = nil
 }
 
+// -- Ask's eye ----------------------------------------------------------------------
+
+func shot(_ ident: String, window: CGWindowID, path: String, edge: Int) {
+    guard CGPreflightScreenCaptureAccess() else {
+        // The first time, macOS shows its own dialog naming Flow; after that this only
+        // says no, and System Settings is the way back.
+        _ = CGRequestScreenCaptureAccess()
+        emit("no \(ident) screen")
+        return
+    }
+    guard #available(macOS 14.0, *) else { emit("no \(ident) old"); return }
+    Task {
+        let why = await picture(window: window, path: path, edge: edge)
+        DispatchQueue.main.async { emit(why == nil ? "ok \(ident)" : "no \(ident) \(why!)") }
+    }
+}
+
+@available(macOS 14.0, *)
+func picture(window: CGWindowID, path: String, edge: Int) async -> String? {
+    guard let content = try? await SCShareableContent.excludingDesktopWindows(
+              false, onScreenWindowsOnly: false),
+          let target = content.windows.first(where: { $0.windowID == window })
+    else { return "gone" }
+    let filter = SCContentFilter(desktopIndependentWindow: target)
+    let config = SCStreamConfiguration()
+    let scale = Double(filter.pointPixelScale)
+    var w = Double(target.frame.width) * scale
+    var h = Double(target.frame.height) * scale
+    let long = max(w, h)
+    if long > Double(edge) { w *= Double(edge) / long; h *= Double(edge) / long }
+    config.width = max(1, Int(w.rounded()))
+    config.height = max(1, Int(h.rounded()))
+    config.showsCursor = false
+    config.ignoreShadowsSingleWindow = true
+    let image: CGImage
+    do {
+        image = try await SCScreenshotManager.captureImage(contentFilter: filter,
+                                                           configuration: config)
+    } catch {
+        // -3801: the person said no to Screen Recording. Anything else (a locked
+        // screen, a window that blocks capture) is a picture that did not come.
+        return (error as NSError).code == -3801 ? "screen" : "blank"
+    }
+    let url = URL(fileURLWithPath: path)
+    guard let out = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString,
+                                                    1, nil) else { return "write" }
+    CGImageDestinationAddImage(out, image, nil)
+    return CGImageDestinationFinalize(out) ? nil : "write"
+}
+
 // -- VoiceOver ----------------------------------------------------------------------
 
 /// Kept for as long as the process runs: dropping it ends the observation.
@@ -589,6 +648,14 @@ var pasting = false
 
 func command(_ line: String) {
     let parts = line.split(separator: " ").map(String.init)
+    if parts.first == "shot" {
+        guard parts.count == 5, let window = UInt32(parts[2]), let edge = Int(parts[4]),
+              edge > 0, let data = Data(base64Encoded: parts[3]),
+              let path = String(data: data, encoding: .utf8)
+        else { emit("no \(parts.count > 1 ? parts[1] : "?") usage"); return }
+        shot(parts[1], window: window, path: path, edge: edge)
+        return
+    }
     if let verb = parts.first, ["clip", "restore", "forget"].contains(verb) {
         guard parts.count >= 2 else { return }
         let ident = parts[1]

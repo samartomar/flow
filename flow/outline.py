@@ -15,7 +15,9 @@ click-through: the glow never takes the focus or a click from the window it is r
 On a side where the window meets its screen's edge - every side, when it is maximised -
 the rings fade inward instead, since outward there is no screen to draw on.
 
-Windows only; elsewhere every call is a no-op, since there is no window to outline.
+Windows and the Mac (Mac parity slice 6): there each bar is a Tk window at the ring's
+opacity, made click-through and non-activating by `ui.mac_panel`. Elsewhere every call is
+a no-op, since there is no window to outline.
 """
 
 from __future__ import annotations
@@ -89,6 +91,8 @@ class Outline:
         self.colour = colour
         self._bars: list = []
         self._rect: tuple | None = None
+        #: Bars a Mac has made click-through (`show`).
+        self._through: set = set()
 
     @property
     def shown(self) -> tuple | None:
@@ -100,7 +104,7 @@ class Outline:
         if rect is None:
             self.hide()
             return
-        if sys.platform != "win32" or rect == self._rect:
+        if sys.platform not in ("win32", "darwin") or rect == self._rect:
             return
         width = max(1, round(RING_WIDTH * _scale(self.root)))
         pieces = glow(rect, _monitor(rect), RINGS, width)
@@ -113,6 +117,12 @@ class Outline:
             win.geometry(f"{w}x{h}+{x}+{y}")
             win.deiconify()
             win.attributes("-topmost", True)
+            if sys.platform == "darwin" and win not in self._through:
+                # Once a bar has a frame to be found by: the NSWindow is looked up by it.
+                from .ui import mac_panel  # noqa: PLC0415
+
+                if mac_panel(win, (w, h), ignore_mouse=True):
+                    self._through.add(win)
         self._rect = rect
 
     def hide(self) -> None:
@@ -133,6 +143,7 @@ class Outline:
             except tk.TclError:
                 pass
         self._bars = []
+        self._through = set()
 
     def _bar(self, opacity: float = 1.0):
         win = tk.Toplevel(self.root)
@@ -155,6 +166,14 @@ def _scale(root) -> float:
 
 def _monitor(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
     """The bounds of the monitor most of `rect` is on, or None if Windows will not say."""
+    if sys.platform == "darwin":
+        from .ui import _mac_screens, _nearest_screen  # noqa: PLC0415
+
+        screens = _mac_screens()
+        if not screens:
+            return None
+        cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+        return _nearest_screen(cx, cy, screens)[0]
     try:
         import ctypes
         from ctypes import wintypes
@@ -181,6 +200,14 @@ def _monitor(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int] | Non
 def _click_through(win, opacity: float = 1.0) -> None:
     """Make `win` ignore the mouse and never activate, at `opacity`. Best effort: a bar that took a
     click would be a nuisance, not a fault, so a refusal here is not raised."""
+    if sys.platform == "darwin":
+        # Tk's own window alpha; the mouse and activation are `show`'s, once the bar
+        # has a frame the NSWindow can be found by.
+        try:
+            win.attributes("-alpha", max(0.01, min(1.0, opacity)))
+        except tk.TclError:
+            pass
+        return
     try:
         import ctypes
 

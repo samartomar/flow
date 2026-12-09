@@ -279,6 +279,11 @@ def _mac_hands(profile, keys: bool, paste: bool, diag):
         from . import inject_mac
 
         inject_mac.use_helper(helper)
+    if helper is not None:
+        # Ask's eye takes its pictures through the helper (Mac parity slice 6).
+        from . import screen
+
+        screen.use_helper(helper)
     return hotkeys, helper
 
 
