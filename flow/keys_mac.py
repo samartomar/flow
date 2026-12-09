@@ -358,6 +358,7 @@ PASTE_REASONS = {
     "held": "a modifier key stayed down, and Cmd-V would have arrived as something else",
     "access": "",  # `inject_mac.permission_note`, which carries its own path
     "submit": "",  # pasted; only the Return was declined
+    "window": "that window is not in front any more",
     "usage": "the key helper did not understand the request",
     # Not "refused": the helper may still post the Cmd-V after Python stops waiting.
     # The clipboard is left holding Flow's text (`inject_mac._release`), so a late paste
@@ -482,6 +483,15 @@ class Helper:
             self._tell(head, rest)
         elif head in ("k", "K"):
             self._tell(head, None)
+        elif head == "c":
+            # A mouse button went down, over this window number. Anything else on the
+            # line is a helper this file does not know, and is read as "a window Flow
+            # cannot place" rather than dropped: a click it cannot place still counts.
+            try:
+                window = int(rest.strip() or 0)
+            except ValueError:
+                window = 0
+            self._tell("c", window)
         elif head == "app":
             fields = rest.split(" ", 2)
             if len(fields) < 2:
@@ -518,9 +528,15 @@ class Helper:
         return bool(self.held) and self.keys == "ready"
 
     def paste(self, pid: int, submit: bool = False,
-              timeout: float = PASTE_TIMEOUT_SEC) -> str | None:
+              timeout: float = PASTE_TIMEOUT_SEC, *, back: int = 0, window: int = 0,
+              v: bool = True) -> str | None:
         """Ask the helper to bring `pid` forward and press Cmd-V there. None on success,
-        else one word from `PASTE_REASONS`."""
+        else one word from `PASTE_REASONS`.
+
+        `back` Backspaces go in first, and the helper posts them only while window
+        number `window` is the one in front (`window` otherwise); `v` False is a
+        take-back with no paste after it. With neither, the line is the short form every
+        helper since 2026-12-06 understands."""
         if not self.alive:
             return "exited"
         with self._paste_lock:
@@ -531,7 +547,10 @@ class Helper:
                 ident = str(self._next)
                 self._pending[ident] = slot
             try:
-                self.proc.stdin.write(f"paste {ident} {int(pid)} {1 if submit else 0}\n")
+                tail = (f" {int(back)} {int(window)} {1 if v else 0}"
+                        if back or not v else "")
+                self.proc.stdin.write(
+                    f"paste {ident} {int(pid)} {1 if submit else 0}{tail}\n")
                 self.proc.stdin.flush()
             except (OSError, ValueError, AttributeError):
                 with self._lock:
@@ -545,11 +564,52 @@ class Helper:
 
 # -- what the pill and `__main__` hold ------------------------------------------------
 
+class MacHook:
+    """`hotkey.Chord`'s hook as far as a paste run reads it, fed by the helper's tap.
+
+    `touched` is the Windows hook's boolean under the same name: a key Flow did not send
+    went down since the surface last set it False. The helper already drops Flow's own
+    keys (its `INPUT_MARK`) and names no key, so this keeps the same promise Windows'
+    keeps — that a key was typed, never which. `own_key` is Windows' too: while Flow's
+    own shortcut is held, a key going down is not typing, and the first key up ends it.
+
+    `clicked` is the Mac's answer to `GetAsyncKeyState` on the mouse buttons: the
+    window number under the last mouse press since the surface reset `touched`, or None.
+    Windows asks the buttons live every frame; the tap tells of a press once, so here it
+    is kept until read, and resetting `touched` (a paste going in) forgets it too.
+    """
+
+    def __init__(self) -> None:
+        self._touched = False
+        self.own_key = False
+        self.clicked: int | None = None
+
+    @property
+    def touched(self) -> bool:
+        return self._touched
+
+    @touched.setter
+    def touched(self, value: bool) -> None:
+        self._touched = bool(value)
+        if not value:
+            self.clicked = None
+
+    def feed(self, kind: str, value) -> None:
+        if kind == "k":
+            if not self.own_key:
+                self._touched = True
+        elif kind in ("K", "u"):
+            # Windows' rule: anything coming up ends Flow's own shortcut.
+            self.own_key = False
+        elif kind == "c":
+            self.clicked = int(value or 0)
+
+
 class MacHotkeys:
     """`hotkey.Hotkeys`' surface — the part the pill, Home and Help read — on a Mac.
 
     `presses`/`drain` carry the same words; `chord` and `ask_chord` are `MacChord`s;
-    `chosen` and `failed` are empty because the Mac registers no combos.
+    `chosen` and `failed` are empty because the Mac registers no combos yet.
 
     **No combos, on purpose.** `RegisterHotKey` *takes* its key: no app sees
     ctrl+alt+Q while Flow holds it. A listen-only tap cannot take anything, so a Mac
@@ -557,17 +617,17 @@ class MacHotkeys:
     swallow keys is a larger permission and a larger claim than this file makes. The
     chords need neither: a modifier-only hold is harmless to pass through.
 
-    **`hook` is None, on purpose.** On Windows it is what a voice correction after a Type
-    paste stands on (it says whether a key was typed since), and the correction then
-    takes characters back with Backspace. `inject_mac` has no take-back, so a hook here
-    would offer a correction that cannot be made. None says so to every surface that
-    asks (`ui_compact._key_hook`, Home's `corrects`).
+    **`hook` is a `MacHook` while the tap runs** (2026-12-09, Mac parity slice 1). On
+    Windows it is what a voice correction after a Type paste stands on — whether a key
+    was typed since — and the correction takes characters back with Backspace, which
+    the helper now posts (`Helper.paste(back=...)`). With no tap there is nothing to
+    say a key was typed, so there is no hook, and every surface that asks
+    (`ui_compact._key_hook`, Home's `corrects`) hears that a paste can't be changed.
     """
-
-    hook = None
 
     def __init__(self, helper: Helper) -> None:
         self.helper = helper
+        self._hook = MacHook()
         self.presses: queue.Queue[str] = queue.Queue()
         self.chord: MacChord | None = None
         #: Fn held alone: a second way to talk, beside `chord` (decisions.md 2026-12-08).
@@ -579,7 +639,15 @@ class MacHotkeys:
         self.altgr_lines: list[str] = []
         helper.listeners.append(self._on_key)
 
-    def _on_key(self, kind: str, name: str | None) -> None:
+    @property
+    def hook(self) -> MacHook | None:
+        """The paste run's hook, only while the helper's tap is running."""
+        return self._hook if self.helper.keys == "ready" else None
+
+    def _on_key(self, kind: str, name) -> None:
+        self._hook.feed(kind, name)
+        if kind == "c":
+            return
         for chord in (self.chord, self.fn_chord, self.ask_chord):
             if chord is not None:
                 chord.feed(kind, name)

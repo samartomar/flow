@@ -32,7 +32,7 @@ import subprocess
 import threading
 import time
 
-from . import keys_mac
+from . import keys_mac, takeback
 
 #: How long the target app gets to read the clipboard before Flow puts the old contents
 #: back. `inject.py`'s reasoning applies unchanged: the keystroke is queued, not waited
@@ -423,8 +423,46 @@ def _aimed_at(hwnd) -> tuple[int, str, str] | None:
     return pid, bundle, exe
 
 
+def _take_back(text: str, remove: str, hwnd, restore_clipboard: bool,
+               submit: bool) -> bool:
+    """`paste(remove=...)`: Backspaces over `remove`, then `text` if there is any.
+
+    Every refusal says "not changed", `inject.paste`'s word for a correction that did
+    not go in, and comes before the clipboard is touched when it can.
+    """
+    count = takeback.backspaces(remove)
+    if count is None or count > takeback.TAKE_BACK_MAX:
+        _warn("not changed: Flow cannot count its way back over those characters")
+        return False
+    aimed = _aimed_at(hwnd)
+    helper = _live_helper(aimed=True) if aimed is not None else None
+    if helper is None:
+        _warn("not changed: Flow does not know which window that paste went to"
+              if aimed is None else "not changed: the key helper is not running")
+        return False
+    if not text:
+        return _helper_answer(helper.paste(aimed[0], back=count, window=int(hwnd), v=False),
+                              aimed[2], "not changed")
+    return _paste_with_helper(helper, text, restore_clipboard, submit, aimed,
+                              back=count, window=int(hwnd))
+
+
+def _helper_answer(why: str | None, name: str, refused: str) -> bool:
+    """A take-back with no paste after it: no clipboard was borrowed, so the answer is
+    all there is to say."""
+    if why is None:
+        return True
+    if why == "access":
+        _warn(permission_note())
+        return False
+    reason = keys_mac.PASTE_REASONS.get(why) or f"the key helper said {why}"
+    _warn(f"{refused}: {reason.format(name=name or 'that app')}")
+    return False
+
+
 def _paste_with_helper(helper, text: str, restore_clipboard: bool,
-                       submit: bool, front: tuple[int, str, str] | None = None) -> bool:
+                       submit: bool, front: tuple[int, str, str] | None = None,
+                       back: int = 0, window: int = 0) -> bool:
     """The Cmd-V, posted by the helper into the last app that was in front before Flow.
 
     **This is the focus answer docs/mac-plan.md asked for** (Phase 3, option (a)). The
@@ -438,6 +476,7 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
     The terminal guard, the clipboard write-before-keystroke and the refusal sentences
     are the `osascript` route's, so the two cannot disagree about what is safe.
     """
+    refused = "not changed" if back else "not pasted"
     pid, bundle, name = front or helper.front
     text, hazard = prepare(text, name, bundle)
     if not text:
@@ -446,10 +485,11 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
     if not _write(text):
         return False
     if hazard:
-        _warn(f"not pasted: {hazard} - the text is on the clipboard, so Cmd-V is yours")
+        _warn(f"{refused}: {hazard} - the text is on the clipboard, so Cmd-V is yours")
         _release()
         return False
-    why = helper.paste(pid, submit=submit)
+    why = (helper.paste(pid, submit=submit, back=back, window=window) if back
+           else helper.paste(pid, submit=submit))
     if why is None or why == "submit":
         if why == "submit":
             _warn("pasted, but not submitted: the window changed after the paste")
@@ -461,7 +501,7 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
         _warn(permission_note())
         return False
     reason = keys_mac.PASTE_REASONS.get(why) or f"the key helper said {why}"
-    _warn(f"not pasted: {reason.format(name=name or 'that app')}"
+    _warn(f"{refused}: {reason.format(name=name or 'that app')}"
           " - the text is on the clipboard, so Cmd-V puts it in")
     return False
 
@@ -481,17 +521,20 @@ def paste(
     the helper's last non-Flow app when the helper is running, and whatever is frontmost
     when it is not.
 
-    `remove` is accepted so a correction after a Type paste fails with a sentence rather
-    than a TypeError: taking text back needs Backspaces counted against a keyboard hook
-    that has seen nothing typed since, and on a Mac there is neither (`MacHotkeys.hook`).
+    `remove` is a correction after a Type paste (decisions.md 2026-09-23): the tail of
+    Flow's own last paste to take back first, counted by Windows' rule
+    (`takeback.backspaces`), and posted by the helper in the same command as the Cmd-V
+    only while window `hwnd` is the one in front. `text` may then be empty, which takes
+    back and pastes nothing. The caller has already made sure nobody typed or clicked
+    since (`MacHotkeys.hook`); it needs the helper, because only it can post the keys
+    next to the check.
 
     **The clipboard is written before the keystroke is attempted**, deliberately, and it
     is the same decision `inject.py` made: if the keystroke is refused, the text is still
     somewhere the user can reach with their own Cmd-V.
     """
     if remove:
-        _warn("not changed: Flow cannot take back a paste on a Mac yet")
-        return False
+        return _take_back(text, remove, hwnd, restore_clipboard, submit)
     if not text:
         return False
     aimed = _aimed_at(hwnd)

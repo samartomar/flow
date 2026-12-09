@@ -29,6 +29,9 @@
 //                                 OS would not create, `off` is `--no-tap`
 //      d <mod> / u <mod>          a modifier went down / up: ctrl, alt, shift, win
 //      k / K                      some other key went down / up — never which one
+//      c <window>                 a mouse button went down, over that window number
+//                                 (0 when the window server named none) — never where,
+//                                 never which button
 //      app <pid> <bundle> <name>  an app came to the front (`-` for no bundle id)
 //      ok <id> / no <id> <why>    the answer to a `paste`
 //
@@ -40,12 +43,16 @@
 //
 //  **What it reads (stdin).**
 //
-//      paste <id> <pid> <submit 0|1>
+//      paste <id> <pid> <submit 0|1> [<back> <window> <v 0|1>]
 //                                 bring that app to the front if it is not, wait for
 //                                 hands off the modifiers, post Cmd-V (and Return when
 //                                 asked). The clipboard is already Flow's by then — the
 //                                 Python side writes it, so the terminal guard and the
 //                                 restore stay in one language.
+//                                 The long form takes a paste back first: `back`
+//                                 Backspaces, posted only while window number `window`
+//                                 is the front app's front window, then the Cmd-V
+//                                 unless `v` is 0 (a take-back with nothing after it).
 //
 //  End of input is the way out: Flow closing the pipe, or Flow dying, both end this.
 
@@ -100,6 +107,9 @@ let KEY_FN: Int64 = 0x3F
 let KEY_GLOBE: Int64 = 0xB3
 let KEY_CAPS: Int64 = 0x39
 let KEY_RETURN: CGKeyCode = 36
+let KEY_DELETE: CGKeyCode = 51
+/// `inject.TAKE_BACK_MAX`: the most one take-back may post, checked on both sides.
+let BACK_MAX = 800
 let KEY_ANSI_V: CGKeyCode = 9
 
 // -- output -------------------------------------------------------------------------
@@ -159,6 +169,11 @@ final class Keys {
             emit("k")
         case .keyUp:
             emit("K")
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            // A click can move the caret, which is all Flow needs to know: the window it
+            // went to, so a click on Flow's own pill is not mistaken for one elsewhere.
+            // Never the position and never the button.
+            emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
         case .flagsChanged:
             let code = event.getIntegerValueField(.keyboardEventKeycode)
             if code == KEY_FN || code == KEY_GLOBE {
@@ -191,6 +206,9 @@ final class Keys {
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
             | (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.leftMouseDown.rawValue)
+            | (1 << CGEventType.rightMouseDown.rawValue)
+            | (1 << CGEventType.otherMouseDown.rawValue)
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
@@ -306,6 +324,28 @@ func keyForV() -> CGKeyCode {
     }
 }
 
+/// The front app's frontmost ordinary window, by number: `windows_mac.front_window`'s
+/// rule (layer 0, bigger than a sliver), asked here so the check and the Backspaces it
+/// guards happen in the same turn of the run loop. 0 when it has none on screen.
+func frontWindow() -> Int {
+    let pid = frontPid()
+    guard pid > 0,
+          let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                kCGNullWindowID) as? [[String: Any]]
+    else { return 0 }
+    for row in rows {
+        guard (row[kCGWindowOwnerPID as String] as? Int).map({ pid_t($0) }) == pid,
+              (row[kCGWindowLayer as String] as? Int) == 0,
+              let bounds = row[kCGWindowBounds as String] as? [String: Any],
+              let w = bounds["Width"] as? Double, let h = bounds["Height"] as? Double,
+              w > 1, h > 1,
+              let number = row[kCGWindowNumber as String] as? Int
+        else { continue }
+        return number
+    }
+    return 0
+}
+
 func post(_ key: CGKeyCode, command: Bool) -> Bool {
     guard let source = CGEventSource(stateID: .privateState),
           let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
@@ -328,8 +368,16 @@ func post(_ key: CGKeyCode, command: Bool) -> Bool {
 /// The answer is one word, and `keys_mac.PASTE_REASONS` turns each into the sentence:
 /// `gone` (the app quit), `front` (it would not come forward, or something else did
 /// before the Cmd-V — nothing was pasted), `held` (a modifier stayed down), `access`
-/// (no Accessibility), `submit` (pasted, but the window changed before the Return).
-func paste(pid: pid_t, submit: Bool) -> String? {
+/// (no Accessibility), `submit` (pasted, but the window changed before the Return),
+/// `window` (a take-back whose window is no longer the one in front: nothing was
+/// deleted and nothing pasted).
+///
+/// `back` Backspaces go first, and only after the last look at the front window: a
+/// Backspace posted into the wrong window deletes somebody else's words, which is the
+/// worst thing this function could do, so the check is here, next to the keys, and not
+/// in Python a pipe away.
+func paste(pid: pid_t, submit: Bool, back: Int = 0, window: Int = 0,
+           v: Bool = true) -> String? {
     guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated
     else { return "gone" }
     guard canPost() else { return "access" }
@@ -350,6 +398,13 @@ func paste(pid: pid_t, submit: Bool) -> String? {
     // Asked again after the waits, which is where another window could have come
     // forward: the payload was prepared for this app and must not land in another.
     guard frontPid() == pid else { return "front" }
+    if back > 0 {
+        guard window != 0, frontWindow() == window else { return "window" }
+        for _ in 0..<back {
+            guard post(KEY_DELETE, command: false) else { return "access" }
+        }
+    }
+    if !v { return nil }
     guard post(keyForV(), command: true) else { return "access" }
     if submit {
         // The paste lands first; without the gap both events can arrive in one turn
@@ -368,7 +423,11 @@ var pasting = false
 
 func command(_ line: String) {
     let parts = line.split(separator: " ").map(String.init)
-    guard parts.count == 4, parts[0] == "paste", let pid = pid_t(parts[2]) else {
+    let long = parts.count == 7
+    guard parts.count == 4 || long, parts[0] == "paste", let pid = pid_t(parts[2]),
+          !long || (Int(parts[4]).map { (0...BACK_MAX).contains($0) } ?? false
+                    && Int(parts[5]) != nil && ["0", "1"].contains(parts[6]))
+    else {
         if let first = parts.first, first == "paste", parts.count > 1 {
             emit("no \(parts[1]) usage")
         }
@@ -382,7 +441,11 @@ func command(_ line: String) {
     }
     pasting = true
     defer { pasting = false }
-    if let why = paste(pid: pid, submit: parts[3] == "1") {
+    let why = long
+        ? paste(pid: pid, submit: parts[3] == "1", back: Int(parts[4])!,
+                window: Int(parts[5])!, v: parts[6] == "1")
+        : paste(pid: pid, submit: parts[3] == "1")
+    if let why = why {
         emit("no \(parts[1]) \(why)")
     } else {
         emit("ok \(parts[1])")

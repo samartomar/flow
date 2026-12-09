@@ -2627,6 +2627,18 @@ class CompactPill(tk.Tk):
         `_outside_click_now`, for its reasons."""
         if self.lite:
             return False
+        if sys.platform == "darwin":
+            # The helper's tap told of the press once, with the window under it
+            # (`keys_mac.MacHook.clicked`); a press on Flow's own window is the
+            # pill's, as the geometry below says on Windows.
+            hook = self._key_hook()
+            clicked = getattr(hook, "clicked", None)
+            if clicked is None:
+                return False
+            if clicked and owned_by_flow(clicked):
+                hook.clicked = None
+                return False
+            return True
         if not any(_user32.GetAsyncKeyState(vk) & 0x8000 for vk in _MOUSE_BUTTONS):
             return False
         pt = _POINT()
