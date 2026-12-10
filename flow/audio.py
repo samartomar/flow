@@ -228,7 +228,9 @@ class Mic:
 
     @property
     def opening(self) -> bool:
-        return self._open_thread is not None and self._open_thread.is_alive()
+        return self._open_result is not None or (
+            self._open_thread is not None and self._open_thread.is_alive()
+        )
 
     def start(self) -> None:
         self._check_opening()
@@ -248,7 +250,7 @@ class Mic:
         self._open_thread.start()
 
     def _check_opening(self) -> None:
-        if self.opening or self._open_result is not None:
+        if self.opening:
             raise OSError("Windows is still opening the microphone")
 
     def _open_in_background(self, result: Future) -> None:
@@ -495,7 +497,7 @@ class Mic:
         A name that is not connected leaves the old device in place and reopened: a
         failed switch must not be the thing that leaves somebody with no microphone.
         """
-        if self.opening or self._open_result is not None:
+        if self.opening:
             return "Windows is still opening the microphone"
         was_open = self._stream is not None
         if was_open:

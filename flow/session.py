@@ -1555,7 +1555,7 @@ class Session:
         # reply. `getattr` because a fake microphone has no `refresh`, which is exactly
         # what keeps the suite from terminating the real PortAudio 1 800 times.
         if self._mic_open_until:
-            # A tap can release and arm hands-free in the same hotkey drain.
+            # A tap can release and arm hands-free in the same chord event drain.
             # Both gestures can use the same open attempt.
             self._mic_started = True
             return
@@ -1852,6 +1852,10 @@ class Session:
         one-word answer. Whether the words get *pasted* is the caller's decision and a
         different question; whether they are kept is not up for debate (P2).
         """
+        if self._mic_open_until and self._mic_started:
+            self._poll_mic_open()
+            if self.capturing:
+                self._pump_audio()
         pending = bool(self._utter)
         self._holding = False
         self._finalise()
@@ -2159,6 +2163,10 @@ class Session:
         return not (self.talking or self.editing or self._mic_open_until)
 
     @property
+    def opening_mic(self) -> bool:
+        return bool(self._mic_open_until and self._mic_started)
+
+    @property
     def capturing(self) -> bool:
         """Whether the microphone is open right now.
 
@@ -2223,6 +2231,8 @@ class Session:
         # read it as a fault.
         if self.editing:
             return Activity("editing - not listening", False)
+        if self.opening_mic:
+            return Activity("opening the microphone", True)
         if not self.hearing:
             return Activity("speaking - not listening", False)
         if self.state is State.ASKING:

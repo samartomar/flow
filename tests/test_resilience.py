@@ -557,7 +557,7 @@ class TestBackgroundMicrophoneOpen(unittest.TestCase):
     def finish_driver(self) -> None:
         self.allow_open.set()
         self.mic._open_thread.join(2)
-        self.assertFalse(self.mic.opening)
+        self.assertFalse(self.mic._open_thread.is_alive())
 
     def test_release_is_consumed_and_late_stream_is_never_started(self) -> None:
         self.assertTrue(self.session.talk_start())
@@ -572,7 +572,7 @@ class TestBackgroundMicrophoneOpen(unittest.TestCase):
         self.assertFalse(self.stream.active)
         self.assertFalse(self.session.capturing)
 
-    def test_a_toggle_can_take_over_the_open_in_the_same_hotkey_drain(self) -> None:
+    def test_a_toggle_can_take_over_the_open_in_the_same_chord_drain(self) -> None:
         self.session.talk_start()
         self.assertTrue(self.entered.wait(2))
         self.session.talk_end()
@@ -582,6 +582,15 @@ class TestBackgroundMicrophoneOpen(unittest.TestCase):
         self.assertTrue(self.session.capturing)
         self.assertTrue(self.stream.active)
         self.assertEqual(self.sd.terminated, 1)
+
+    def test_release_keeps_audio_from_a_stream_opened_between_frames(self) -> None:
+        self.session.talk_start()
+        self.assertTrue(self.entered.wait(2))
+        self.finish_driver()
+        for _ in range(8):
+            self.mic._callback(LOUD, BLOCK, None, Flags())
+        self.assertTrue(self.session.talk_end())
+        self.assertEqual(self.session.hold_audio()["blocks"], 8)
 
     def test_timeout_reports_the_driver_and_can_open_again(self) -> None:
         self.session.talk_start()
