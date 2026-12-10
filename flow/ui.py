@@ -5980,6 +5980,8 @@ class Pill(tk.Tk):
             return self.MARK_WORDS.get(hover, hover.upper())
         if not self.armed:
             return LABEL_OFF
+        if getattr(self.session, "opening_mic", False) is True:
+            return "OPENING"
         mic = getattr(self.session, "mic", None)
         if mic is not None and not getattr(mic, "active", True):
             return LABEL_NO_INPUT

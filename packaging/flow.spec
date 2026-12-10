@@ -5,7 +5,7 @@ A spec file is a measurement of a dependency tree, not a scratch artifact — ev
 below is something the bundle was observed to need, so it is committed and it explains
 itself. Built with:
 
-    uv run --locked --extra voice --extra edge --group build pyinstaller --noconfirm packaging/flow.spec
+    uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/flow.spec
 
 A dependency group rather than a dependency: PyInstaller is a build tool and never enters
 the venv Flow runs in unless `--group build` asks for it, which is the same argument
@@ -100,6 +100,10 @@ for _pkg in ("piper", "edge_tts"):
 # time against the installed project, so a build environment with no `flow` installed
 # fails here rather than shipping a bundle that cannot name itself.
 datas += copy_metadata("flow")
+for _pkg in ("onnx-asr", "onnxruntime"):
+    datas += copy_metadata(_pkg)
+hiddenimports += collect_submodules("onnx_asr")
+datas += collect_data_files("onnx_asr")  # Mel filter banks loaded on the first model load.
 
 # Files Flow reads off its own package directory at runtime rather than imports: the IBM
 # Plex faces both pills draw with and Flow Home's page serves, and Flow Home's page itself

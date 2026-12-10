@@ -91,8 +91,8 @@ voices and edge-tts for Natural voices. With the Python install, add those engin
 with the `voice` and `edge` extras. See [the guide](docs/guide.md#with-uv--nothing-to-clone)
 for the install command and CUDA setup.
 
-The speech models aren't part of any of these. Flow downloads them on first run and shows
-you the progress.
+On first run, Windows Setup and the portable package download one multilingual Parakeet v3
+build for your hardware. Flow Home shows the download progress.
 
 ### macOS
 

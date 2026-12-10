@@ -243,6 +243,85 @@ class TestSwitching(_Case):
         self.assertFalse(self.session._switching_engine)
 
 
+class TestManagedBuild(_Case):
+    def setUp(self):
+        super().setUp()
+        from flow.home import Home
+
+        self.session.home = Home(self.session, profile=self.profile)
+        self.session.home.build_choices = ("int8",)
+        self.profile.engine = "whisper"
+        self.profile.final_model = "small"
+        self.assertTrue(self.profile.save())
+
+    def test_commit_only_after_loaded_and_the_utterance_finishes(self):
+        self.gate = threading.Event()
+        self.session.home.stage_build("int8")
+        self.assertEqual(reloaded(self.profile.path).speech_build, "")
+        self.assertIs(self.session.asr, self.whisper)
+        self.session._utter = [np.zeros(1)]
+        self.gate.set()
+        self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertTrue(self.whisper.loaded)
+        self.assertEqual(reloaded(self.profile.path).engine, "whisper")
+        self.session._utter.clear()
+        self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        saved = reloaded(self.profile.path)
+        self.assertEqual(saved.speech_build, "int8")
+        self.assertEqual(saved.final_model, "small")
+
+    def test_cancel_while_loading_keeps_the_previous_recognizer_and_preference(self):
+        self.gate = threading.Event()
+        self.session.home.stage_build("int8")
+        self.session.home.cancel_build()
+        self.gate.set()
+        self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertIs(self.session.asr, self.whisper)
+        self.assertTrue(self.whisper.loaded)
+        self.assertFalse(self.built[0].loaded)
+        self.assertEqual(reloaded(self.profile.path).speech_build, "")
+
+    def test_failed_load_can_be_retried_from_the_cache(self):
+        def fail(*_):
+            raise RuntimeError("could not load the weights")
+
+        with mock.patch.object(FakeEngine, "load", fail):
+            self.session.home.stage_build("int8")
+            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+            self.assertEqual(self.session.engine_switch()["state"], "failed")
+            self.assertIs(self.session.asr, self.whisper)
+            self.assertEqual(reloaded(self.profile.path).speech_build, "")
+        with mock.patch.object(parakeet, "fetch") as fetch:
+            self.session.home.stage_build("int8")
+            self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+            self.assertTrue(fetch.call_args.kwargs["repair"])
+        self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
+    def test_a_gpu_start_failure_can_recover_on_cpu_without_a_working_engine(self):
+        gpu = FakeEngine("parakeet", variant="gpu")
+        self.assertTrue(self.session.worker.swap(gpu))
+        self.session.asr = gpu
+        self.session.home.build_choices = ("gpu",)
+        self.session.home.default_build = "gpu"
+        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
+                mock.patch.object(parakeet, "model_present", return_value=True):
+            self.session.home.stage_build("gpu")
+            self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        self.assertEqual(self.session.home.build_choices, parakeet.qualified_builds("cpu"))
+        self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
+    def test_a_saved_build_that_fails_on_first_hold_can_be_repaired(self):
+        saved = FakeEngine("parakeet", variant="int8")
+        self.session.asr = saved
+        self.profile.speech_build = "int8"
+        with mock.patch.object(saved, "load", side_effect=RuntimeError("broken cache")):
+            self.session._preload()
+            self.session.pump_results()
+        self.assertEqual(self.session.home.requested_build, "int8")
+        self.assertEqual(self.session.engine_switch()["state"], "failed")
+        self.assertEqual(self.profile.speech_build, "int8")
+
+
 class TestSwitchingBetweenBuilds(_Case):
     """fp32 and int8 are different transcribers, so a build change is an engine change."""
 

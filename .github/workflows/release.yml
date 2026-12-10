@@ -79,7 +79,7 @@ jobs:
       # Home's Better voices card needs both already inside it (decisions.md 2026-09-23,
       # "Better voices from Flow Home").
       - name: Build the bundle
-        run: uv run --locked --extra voice --extra edge --group build pyinstaller --noconfirm packaging/flow.spec
+        run: uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/flow.spec
 
       # A bundle that builds is not a bundle that runs: a missing DLL is invisible until
       # launch. `--help` is what CI can prove without a microphone or a desktop — it
@@ -91,7 +91,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the bundled exe did not run" }
 
       - name: Include distribution licenses and source locations
-        run: uv run --locked --extra voice --extra edge --group build python packaging/bundle_notices.py dist/flow
+        run: uv run --locked --extra voice --extra edge --extra parakeet --group build python packaging/bundle_notices.py dist/flow
 
       - name: Build Windows Setup
         run: ./packaging/build_windows_installer.ps1

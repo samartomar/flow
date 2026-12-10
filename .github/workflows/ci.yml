@@ -95,7 +95,7 @@ jobs:
       - name: Build Windows Setup
         if: runner.os == 'Windows' && matrix.python == '3.12'
         run: |
-          uv run --locked --extra voice --extra edge --group build pyinstaller --noconfirm packaging/flow.spec
+          uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/flow.spec
           if ($LASTEXITCODE -ne 0) { throw "Could not build Flow" }
           uv run --locked --no-sync python packaging/bundle_notices.py dist/flow
           if ($LASTEXITCODE -ne 0) { throw "Could not bundle license notices" }

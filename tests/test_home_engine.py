@@ -30,7 +30,8 @@ from flow.home import models as models_mod  # noqa: E402
 PK = "parakeet-tdt-0.6b-v3"
 PK8 = "parakeet-tdt-0.6b-v3-int8"
 PKG = "parakeet-tdt-0.6b-v3-gpu"
-PARAKEET_ROWS = (PK, PK8, PKG)
+PKV2 = "parakeet-tdt-0.6b-v2-int8"
+PARAKEET_ROWS = (PK, PK8, PKG, PKV2)
 
 
 class _Case(unittest.TestCase):
@@ -46,7 +47,7 @@ class _Case(unittest.TestCase):
                               side_effect=lambda: self.state["runtime"]),
             mock.patch.object(parakeet, "model_present",
                               side_effect=lambda key, model_dir=None:
-                              self.state["model"] and self.state[key]),
+                              self.state["model"] and self.state.get(key, False)),
             mock.patch.object(parakeet, "gpu_backend",
                               side_effect=lambda: self.state["backend"]),
             mock.patch.object(models_mod, "on_disk", return_value={}),
@@ -122,7 +123,7 @@ class TestThePayload(_Case):
         self.assertEqual(row["speed_basis"], "CPU")
         self.assertNotIn("blind", row)  # no catalog row is marked blind any more
         self.assertEqual(row["size"], parakeet.VARIANTS["fp32"].bytes)  # the download, until here
-        self.assertEqual({n for n, r in rows.items() if r["speed_basis"]}, {PK, PK8})  # the GPU row has none
+        self.assertEqual({n for n, r in rows.items() if r["speed_basis"]}, {PK, PK8, PKV2})  # the GPU row has none
         self.assertEqual(rows["large-v3"]["family"], "Whisper")
 
     def test_a_row_whose_runtime_is_missing_is_not_offered_for_download(self):
@@ -290,6 +291,39 @@ class TestTheRowsDownloadCancelAndDelete(_Case):
             self.wait(lambda: job.state != "running")
         self.assertEqual(job.state, "cancelled")
 
+    def test_immediate_retry_waits_for_cancel_then_starts_its_own_fetch(self):
+        done = []
+        d = models_mod.Downloader(on_done=done.append)
+        started = threading.Event()
+        release = threading.Event()
+
+        def first_fetch(key, progress=None, cancelled=None, **_kw):
+            started.set()
+            self.assertTrue(release.wait(2))
+            self.assertTrue(cancelled())
+            raise parakeet.Cancelled()
+
+        def next_fetch(key, progress=None, cancelled=None, **_kw):
+            self.assertFalse(cancelled())
+            progress(100, 100)
+
+        attempts = iter((first_fetch, next_fetch))
+        with mock.patch.object(parakeet, "fetch", side_effect=lambda *a, **kw: next(attempts)(*a, **kw)):
+            old = d.start(models_mod.PARAKEET, then_use="build")
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(d.cancel(PK))
+                retry = d.start(models_mod.PARAKEET, then_use="build")
+                self.assertIsNot(retry, old)
+                self.assertIs(d.jobs()[PK], retry)
+                self.assertEqual(retry.done, 0)
+            finally:
+                release.set()
+            self.assertTrue(self.wait(lambda: bool(done)))
+        self.assertEqual(old.state, "cancelled")
+        self.assertEqual(retry.state, "done")
+        self.assertEqual(done, [retry])
+
     def test_a_failed_fetch_says_why_in_its_own_words(self):
         d = models_mod.Downloader()
         with mock.patch.object(parakeet, "fetch",
@@ -345,7 +379,7 @@ class TestTheTwoBuilds(_Case):
         entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
         self.assertEqual(entry["variant"], "fp32")
         self.assertEqual([(v["key"], v["label"], v["installed"]) for v in entry["variants"]],
-                         [("fp32", "Accurate", True), ("int8", "Light", True), ("gpu", "GPU", False)])
+                         [("fp32", "Accurate", True), ("int8", "Light", True), ("gpu", "GPU", False), ("v2-int8", "English v2", False)])
 
     def test_a_downloaded_build_switches_and_is_remembered(self):
         status, body = self.h.call("POST", "/api/models/engine",

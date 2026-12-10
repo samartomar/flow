@@ -4158,6 +4158,8 @@ class CompactPill(tk.Tk):
         - but the line under it says it is listening and what the release will do,
         which is also the one place a mode is named at the moment it matters.
         """
+        if getattr(self.session, "opening_mic", False) is True:
+            return "opening the microphone"
         if self._free_talking() and not self._press_talking:
             return self._free_talk_text()
         if not self._capture_wanted() or self.panel_flows:

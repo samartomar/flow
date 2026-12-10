@@ -417,6 +417,9 @@ ENGINE_FAILED_SEC = 30.0
 #: UI keeps drawing at 30 ms and everything else in `tick()` keeps running.
 MIC_RETRY_SEC = 1.0
 
+#: How long a desktop capture attempt waits for the Windows audio driver.
+MIC_OPEN_SEC = 2.0
+
 #: How many reopen attempts, counting the immediate one. Three, and the count is an
 #: argument about what each attempt is for rather than a round number:
 #:
@@ -1050,6 +1053,9 @@ class _AnyOf:
 
 
 class Session:
+    _background_mic = False
+    _mic_open_until = 0.0
+
     def __init__(
         self,
         asr: Transcriber | None = None,
@@ -1063,6 +1069,7 @@ class Session:
         cli_timeout: float = REFINE_TIMEOUT_SEC,
         lite: bool = False,
         history: object | None = None,
+        background_mic: bool = False,
     ) -> None:
         # `mic` and `asr` are injectable so the state machine can be tested without a
         # microphone or a 141 MB model — the routing logic is where the subtle bugs live.
@@ -1078,6 +1085,8 @@ class Session:
         #: hotkeys, no window handles — and it pastes.
         self.pastes = not lite
         self.mic = mic or Mic(device=device)
+        self._background_mic = background_mic
+        self._mic_open_until = 0.0
         self.gate = SpeechGate()
         self.worker = DecodeWorker(self.asr)
         #: How `set_engine` makes a transcriber it has not built yet: `factory(name)`.
@@ -1545,6 +1554,11 @@ class Session:
         # and the guard below covers the other holder of a PortAudio stream, a spoken
         # reply. `getattr` because a fake microphone has no `refresh`, which is exactly
         # what keeps the suite from terminating the real PortAudio 1 800 times.
+        if self._mic_open_until:
+            # A tap can release and arm hands-free in the same chord event drain.
+            # Both gestures can use the same open attempt.
+            self._mic_started = True
+            return
         if self._mic_lingering and not getattr(self.mic, "trouble", ""):
             # A release left this stream open a moment ago (`MIC_LINGER_SEC`). What it
             # captured in between belongs to nobody: drained, and the overflow counter
@@ -1559,7 +1573,10 @@ class Session:
             again = getattr(self.mic, "refresh", None)
             if callable(again) and not self.talking:
                 self._resetting_audio(again)
-            self.mic.start()
+            if self._background_mic:
+                self._open_mic_in_background()
+            else:
+                self.mic.start()
         self._mic_started = True
         # Arming is the fresh start the give-up path promises, so nothing about the last
         # incident survives into this one: a second loss is announced as a second loss,
@@ -1570,9 +1587,44 @@ class Session:
         self._mic_was = ""
         self._mic_cut = 0.0
         self._last_activity = time.perf_counter()
-        self._check_calibrated_device()
+        if not self._mic_open_until:
+            self._check_calibrated_device()
         self._warm()
         self._set_state(State.IDLE)
+
+    def _open_mic_in_background(self) -> None:
+        self.mic.start_in_background()
+        self._mic_open_until = time.perf_counter() + MIC_OPEN_SEC
+
+    def _poll_mic_open(self) -> None:
+        recovering = bool(self._mic_trouble)
+        try:
+            opened = self.mic.finish_start()
+            if opened:
+                reason = self._mic_reason() if recovering else ""
+            elif time.perf_counter() < self._mic_open_until:
+                return
+            else:
+                reason = "Windows did not finish opening the microphone"
+        except Exception as exc:
+            opened, reason = False, plain(str(exc))
+        self._mic_open_until = 0.0
+        if recovering:
+            if not opened:
+                self.mic.stop()
+            self._finish_device_retry(reason)
+            return
+        if opened:
+            self._check_calibrated_device()
+            return
+        self.mic.stop()
+        self._mic_started = False
+        self._ptt_opened = False
+        self._end_free_talk("")
+        self._settle_state()
+        self.diag.write("device", ok=False, reason="open")
+        self._emit("error", f"could not open the microphone - {reason}")
+        self._emit("disarm", "device")
 
     def warm(self) -> None:
         """Start loading the models now, before anybody asks them to decode anything.
@@ -1649,17 +1701,29 @@ class Session:
         )
 
     def _preload(self) -> None:
+        asr = self.asr
         try:
-            self.asr.load()
+            asr.load()
         except Exception as exc:
             # Surfaced through the normal event stream so the UI can show it; a raise
             # on this thread would vanish into stderr.
             self._emit("error", f"model failed to load: {exc}")
+            home = getattr(self, "home", None)
+            key = getattr(asr, "variant", "")
+            if key in getattr(home, "build_choices", ()):
+                reason = str(exc)
+
+                def offer_repair() -> None:
+                    if self.asr is asr and home.requested_build in ("", key):
+                        home.requested_build = key
+                        self._engine_failed("parakeet", key, reason)
+
+                self.post(offer_repair)
             return
         # One silent decode per tier, so the first real one is a decode and not the
         # kernel selection and cuDNN autotuning the build deferred. `getattr` because
         # the Transcriber protocol is one method wide and the fakes stop there.
-        warm = getattr(self.asr, "warmup", None)
+        warm = getattr(asr, "warmup", None)
         if callable(warm):
             warm()
 
@@ -1687,6 +1751,7 @@ class Session:
         would helpfully reopen a mic the user just switched off.
         """
         self.mic.stop()
+        self._mic_open_until = 0.0
         self._mic_started = False
         self._mic_lingering = False
         self._trigger_pending = None
@@ -1773,7 +1838,11 @@ class Session:
             self._ptt_opened = False
             self.warm()
             return True
-        self.start()
+        try:
+            self.start()
+        except Exception:
+            self._holding = False
+            raise
         self._ptt_opened = True
         return True
 
@@ -1795,6 +1864,10 @@ class Session:
         one-word answer. Whether the words get *pasted* is the caller's decision and a
         different question; whether they are kept is not up for debate (P2).
         """
+        if self._mic_open_until and self._mic_started:
+            self._poll_mic_open()
+            if self.capturing:
+                self._pump_audio()
         pending = bool(self._utter)
         self._holding = False
         self._finalise()
@@ -1803,8 +1876,9 @@ class Session:
             # what the reopen cost and why an unread stream is not a recording.
             # `_pump_linger` closes it a minute from now if no hold comes back.
             self._mic_started = False
-            self._mic_lingering = True
-            self._linger_until = time.perf_counter() + MIC_LINGER_SEC
+            if not self._mic_open_until:
+                self._mic_lingering = True
+                self._linger_until = time.perf_counter() + MIC_LINGER_SEC
             # The hygiene `pause()` does either side of the generation bump, minus the
             # bump: a gate left open would resume the next hold mid-utterance with no
             # onset, and blocks captured after the release belong to nobody.
@@ -1861,6 +1935,7 @@ class Session:
             pass
         self._mic_started = False
         self._mic_lingering = False
+        self._mic_open_until = 0.0
         self.free_talk = False
         self._cancel.set()
         self._ask_stop.set()
@@ -2097,7 +2172,11 @@ class Session:
         decoration — "busy, still listening" and "busy, and deaf" are different promises
         to the user, and only the second one means *stop talking*.
         """
-        return not (self.talking or self.editing)
+        return not (self.talking or self.editing or self._mic_open_until)
+
+    @property
+    def opening_mic(self) -> bool:
+        return bool(self._mic_open_until and self._mic_started)
 
     @property
     def capturing(self) -> bool:
@@ -2111,7 +2190,7 @@ class Session:
         at all, which made a muted microphone indistinguishable from a dead
         application. This is the honest answer to "is it on".
         """
-        return self._mic_started
+        return self._mic_started and not self._mic_open_until
 
     @property
     def talking(self) -> bool:
@@ -2164,6 +2243,8 @@ class Session:
         # read it as a fault.
         if self.editing:
             return Activity("editing - not listening", False)
+        if self.opening_mic:
+            return Activity("opening the microphone", True)
         if not self.hearing:
             return Activity("speaking - not listening", False)
         if self.state is State.ASKING:
@@ -2182,6 +2263,11 @@ class Session:
     # -- the pump ----------------------------------------------------------
 
     def tick(self) -> None:
+        if self._mic_open_until and self._mic_started:
+            self._poll_mic_open()
+        if self._mic_open_until:
+            self.pump_results()
+            return
         self._pump_audio()
         self.pump_results()
         # Deliberately in tick() and not in pump_results(): auto-ask needs a live
@@ -2201,6 +2287,11 @@ class Session:
         disarming while waiting is the natural thing to do — especially now that Flow
         goes deaf while it reads a reply aloud.
         """
+        if self._mic_open_until and not self._mic_started:
+            # No replacement hold or toggle wanted the pending stream this frame.
+            self.mic.stop()
+            self._mic_open_until = 0.0
+            self.diag.write("device", ok=False, reason="released while opening")
         self._run_posted()
         # First, so a save owed by *last* frame's decode lands here — after the paste
         # that frame went on to do — rather than in front of this frame's.
@@ -2462,7 +2553,14 @@ class Session:
             # moment the reply ends. Bounded, because `speaking` is: the reader enforces
             # a ceiling on it precisely so a wedged host cannot leave Flow deaf.
             return
-        if time.perf_counter() < self._mic_next_try:
+        now = time.perf_counter()
+        if now < self._mic_next_try:
+            return
+        if self._background_mic and self.mic.opening:
+            # A canceled open can still be inside the driver. Wait a bounded
+            # interval for it to unwind without counting refused calls as reopens.
+            if now >= self._mic_next_try + MIC_OPEN_SEC:
+                self._give_up_on_device("Windows did not release its previous microphone open")
             return
         self._retry_device()
 
@@ -2494,7 +2592,7 @@ class Session:
         """
         self._mic_trouble = reason
         self._mic_tries = 0
-        self._mic_next_try = 0.0  # the first attempt is this frame
+        self._mic_next_try = time.perf_counter()  # the first attempt is this frame
         self._mic_was = plain(getattr(self.mic, "opened_name", "") or "")
         self.diag.write("device", ok=False, reason="lost")
 
@@ -2535,12 +2633,20 @@ class Session:
         """One attempt. Ends the incident, or announces it and schedules the next."""
         self._mic_tries += 1
         try:
+            if self._background_mic:
+                self.mic.stop()
+                self._resetting_audio(self.mic.refresh)
+                self._open_mic_in_background()
+                return
             self._resetting_audio(self.mic.restart)
             # Opened is not the same as working: a stream can be handed back already
             # finished, and a fake that only flips `active` answers here too.
             failed = self._mic_reason()
         except Exception as exc:
             failed = plain(f"{type(exc).__name__}: {exc}")
+        self._finish_device_retry(failed)
+
+    def _finish_device_retry(self, failed: str) -> None:
         if not failed:
             self._device_recovered()
             return
@@ -4620,7 +4726,10 @@ class Session:
         if self._switching_engine:
             self._queue_engine(name, variant, want)
             return True
-        if name == self.engine and want == self.engine_variant:
+        same = name == self.engine and want == self.engine_variant
+        managed = name == "parakeet" and want in getattr(getattr(self, "home", None), "build_choices", ())
+        saved_build = getattr(self.profile, "speech_build", "")
+        if same and (not managed or (saved_build == want and self.asr.loaded)):
             # The engine already running: that is also the way to take back a queued choice.
             self._pending_engine = None
             self._engine_result = None
@@ -4631,7 +4740,7 @@ class Session:
         self._pending_engine = None
         key = self._engine_key(name, want)
         try:
-            new = self._engines.get(key) or self.engine_factory(name, want)
+            new = self.asr if same else self._engines.get(key) or self.engine_factory(name, want)
         except Exception as exc:
             self._engine_failed(name, want, f"could not start {label} - {exc}")
             return False
@@ -4645,6 +4754,11 @@ class Session:
             self._engine_failed(name, want, text)
 
         def finish() -> None:
+            if managed and getattr(self.home, "requested_build", "") != want:
+                self._switching_engine = False
+                if self.asr is not new:
+                    new.unload()
+                return
             if getattr(self, "_closed", False):
                 self._switching_engine = False
                 new.unload()
@@ -4666,8 +4780,11 @@ class Session:
             self._engines[self._engine_key(getattr(old, "engine", "whisper"),
                                            getattr(old, "variant", ""))] = old
             self._engines[key] = new
-            old.unload()
+            if old is not new:
+                old.unload()
             if self.profile is not None:
+                if managed:
+                    self.profile.speech_build = want
                 self.profile.engine = name
                 if variant is not None:
                     self.profile.parakeet_model = variant
@@ -4684,6 +4801,8 @@ class Session:
             self._emit("note", f"speech engine: {label}")
 
         def run() -> None:
+            from .parakeet import GpuStartFailed
+
             try:
                 if isinstance(new, WhisperTranscriber):
                     from .home.models import BY_NAME, BY_RETIRED, complete
@@ -4701,7 +4820,16 @@ class Session:
             except Exception as exc:
                 # Bound now: `exc` is deleted when this block ends, and the lambda runs later.
                 text = f"{label} did not load ({exc})"
-                self.post(lambda: fail(text))
+                if new is not self.asr:
+                    new.unload()
+                recover = managed and isinstance(exc, GpuStartFailed)
+
+                def report_failure() -> None:
+                    fail(text)
+                    if recover:
+                        self.home.recover_on_cpu()
+
+                self.post(report_failure)
                 return
             self.post(finish)
 
@@ -4763,7 +4891,10 @@ class Session:
         result = self._engine_result
         if result is not None:
             ttl = ENGINE_DONE_SEC if result["state"] == "done" else ENGINE_FAILED_SEC
-            if time.monotonic() - result["at"] <= ttl:
+            managed_failure = (result["state"] == "failed" and result["variant"]
+                               and result["variant"] == getattr(
+                                   getattr(self, "home", None), "requested_build", ""))
+            if managed_failure or time.monotonic() - result["at"] <= ttl:
                 return shape(result["state"], result["engine"], result["variant"],
                              result["reason"])
             self._engine_result = None
@@ -4821,6 +4952,8 @@ class Session:
             return f"{self._mic_on_loan} - wait for it to finish"
         if self.talking:
             return "finish the reply first"
+        if self._background_mic and self.mic.opening:
+            return "Windows is still opening the microphone"
         if self._mic_started:
             self.pause()
             # "lent", so a surface that reads the reason does not draw it as a device

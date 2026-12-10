@@ -402,8 +402,19 @@ class TestTheShippedTables(unittest.TestCase):
     def test_the_variant_names_are_the_catalog_names_and_the_choices_include_auto(self):
         self.assertEqual(parakeet.VARIANTS["fp32"].name, "parakeet-tdt-0.6b-v3")
         self.assertEqual(parakeet.VARIANTS["int8"].name, "parakeet-tdt-0.6b-v3-int8")
-        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu"))
+        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu", "v2-int8"))
         self.assertEqual(parakeet.VARIANTS["gpu"].name, "parakeet-tdt-0.6b-v3-gpu")
+
+    def test_english_v2_is_opt_in_on_windows_cpu(self):
+        with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
+                mock.patch.object(parakeet.sys, "platform", "win32"):
+            self.assertLess(parakeet.VARIANTS["v2-int8"].bytes, parakeet.VARIANTS["int8"].bytes)
+            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8", "fp32", "v2-int8"))
+        with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
+                mock.patch.object(parakeet.sys, "platform", "darwin"):
+            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8",))
+            self.assertEqual(parakeet.missing_runtime("v2-int8"),
+                             "English v2 is qualified on Windows CPU")
 
 
 class TestTheVariants(_TempCase):
@@ -500,7 +511,35 @@ class TestTheOldSherpaFolder(_TempCase):
         self.assertFalse(parakeet.remove_legacy())
 
 
+    def test_a_shared_hard_link_does_not_count_as_reclaimable(self):
+        root = self.old()
+        shared = root.parent / "shared.onnx"
+        shared.hardlink_to(root / "encoder.int8.onnx")
+        self.assertEqual(parakeet.legacy_bytes(), 0)
+        self.assertFalse(parakeet.remove_legacy())
+        self.assertEqual(shared.stat().st_size, 100)
+
+    def test_cleanup_leaves_files_outside_the_old_download_manifest(self):
+        root = self.old()
+        notes = root / "notes.txt"
+        notes.write_text("Keep this", encoding="utf-8")
+        self.assertEqual(parakeet.legacy_bytes(), 100)
+        self.assertTrue(parakeet.remove_legacy())
+        self.assertEqual(notes.read_text(encoding="utf-8"), "Keep this")
+
+
 class TestFetch(_TempCase):
+    def test_a_transient_windows_rename_denial_retries_the_verified_download(self):
+        _, url_for = self.source("int8")
+        denied = PermissionError("sharing violation")
+        denied.winerror = 32
+        replace = parakeet.os.replace
+        with mock.patch.object(parakeet.os, "replace", side_effect=[
+                denied, mock.DEFAULT], wraps=replace) as rename:
+            dest = parakeet.fetch("int8", url_for=url_for)
+        self.assertEqual(rename.call_count, 2)
+        self.assertTrue(parakeet.model_present("int8", dest))
+
     """The download, through `file://` URLs — no network."""
 
     def fetch(self, key="int8", **kw):

@@ -72,12 +72,14 @@ def run_main(mod, platform: str, argv=()) -> tuple[int, str]:
 #: 2026-11-23, "One surface"), so that is the class patched.
 def launch(platform: str, argv=(), **patches):
     import flow.asr
+    import flow.parakeet
     import flow.ui_compact
 
     import flow.__main__ as mod
 
     out = io.StringIO()
     with mock.patch.object(sys, "platform", platform), \
+            mock.patch.object(flow.parakeet, "qualified_builds", return_value=()), \
             mock.patch.object(mod, "Session") as session, \
             mock.patch.object(flow.asr, "WhisperTranscriber"), \
             mock.patch.object(flow.ui_compact, "CompactPill") as pill:
@@ -799,6 +801,7 @@ class TestTheDesignSwitch(unittest.TestCase):
         import flow.asr
         import flow.diag
         import flow.paint
+        import flow.parakeet
         import flow.profile
         import flow.ui
         import flow.ui_compact
@@ -816,6 +819,7 @@ class TestTheDesignSwitch(unittest.TestCase):
 
         out = io.StringIO()
         with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(flow.parakeet, "qualified_builds", return_value=()), \
                 mock.patch.object(flow.profile, "DEFAULT_PATH",
                                   self.dir / "profile.json"), \
                 mock.patch.object(flow.diag, "Diag"), \

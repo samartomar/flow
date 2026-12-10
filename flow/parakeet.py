@@ -115,6 +115,7 @@ import importlib.util
 import io
 import os
 import shutil
+import stat
 import socket
 import subprocess
 import sys
@@ -190,6 +191,8 @@ class Variant:
     #: What runs it: "onnx" (onnx-asr, in this process) or "gpu" (parakeet.cpp's server,
     #: a helper process on the GPU).
     runtime: str = "onnx"
+    language: str = "Multilingual v3"
+    precision: str = "int8"
 
     @property
     def bytes(self) -> int:
@@ -204,7 +207,7 @@ VARIANTS: dict[str, Variant] = {
              "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36"),
         File("decoder_joint-model.onnx", 72_520_893,
              "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1"),
-        *_SHARED)),
+        *_SHARED), precision="fp32"),
     "int8": Variant("int8", "parakeet-tdt-0.6b-v3-int8", "int8", (
         File("encoder-model.int8.onnx", 652_183_999,
              "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
@@ -218,14 +221,32 @@ VARIANTS: dict[str, Variant] = {
         File("tdt-0.6b-v3-q8_0.gguf", 940_663_680,
              "4d69a4a6683f4f2d952bad794c1357ca6eb628027695b4699c5a9ad4cd07d757"),),
         repo="mudler/parakeet-cpp-gguf",
-        revision="741158ae71e64ef5c89385862c18f777d07a97a1", runtime="gpu"),
+        revision="741158ae71e64ef5c89385862c18f777d07a97a1", runtime="gpu", precision="Q8_0"),
+    "v2-int8": Variant(
+        "v2-int8", "parakeet-tdt-0.6b-v2-int8", "int8",
+        (
+            File("encoder-model.int8.onnx", 652_184_014,
+                          "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155"),
+            File("decoder_joint-model.int8.onnx", 8_998_286,
+                          "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3"),
+            File("nemo128.onnx", 139_764,
+                          "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
+            File("vocab.txt", 9_384,
+                          "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"),
+            File("config.json", 97,
+                          "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
+        ),
+        repo="istupakov/parakeet-tdt-0.6b-v2-onnx",
+        revision="0bbb45a3365852604aef28b538a8f066f4ccaa85",
+        language="English v2",
+    ),
 }
 
 #: About how long `load()` takes, in seconds, for the page to say "(about 3 s)". Measured
 #: 2026-10-05 on this machine: fp32 4.4-4.9 s, int8 3.2-3.4 s. A promise of the order of
 #: magnitude, not of the second - a colder disk or a smaller CPU takes longer. The GPU
 #: build's depends on the backend, in `GPU_LOAD_SEC`.
-LOAD_SEC = {"fp32": 5, "int8": 3}
+LOAD_SEC = {"fp32": 5, "int8": 3, "v2-int8": 3}
 
 
 def load_seconds(key: str) -> int | None:
@@ -244,6 +265,7 @@ VARIANT_CHOICES = ("auto", *VARIANTS)
 #: What the first Parakeet (sherpa-onnx, int8) left on disk. Not read by this runtime, and
 #: not deleted behind anybody's back: the Models page offers to remove it.
 LEGACY_NAME = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+LEGACY_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
 
 #: Per-socket-operation timeout while downloading. Not a deadline for the whole fetch,
 #: which is gigabytes; a connection that has stopped answering is what this catches.
@@ -266,6 +288,10 @@ class NotAvailable(RuntimeError):
     One exception for every way of not having it — no runtime, no model, a download that
     failed — because each means the same to the caller: use Whisper, and say this sentence.
     """
+
+
+class GpuStartFailed(NotAvailable):
+    """The installed GPU helper could not initialize or decode its warm-up."""
 
 
 class Cancelled(Exception):
@@ -436,12 +462,38 @@ def cuda_dirs() -> list[str]:
 
 
 def _vulkan_loader() -> bool:
-    """Whether the Vulkan loader is on this machine: the GPU driver provides it."""
+    """Whether the loader can open a Vulkan instance with a physical device."""
     try:
         import ctypes
 
-        ctypes.WinDLL("vulkan-1.dll")
-        return True
+        class InstanceInfo(ctypes.Structure):
+            _fields_ = [
+                ("sType", ctypes.c_uint32), ("pNext", ctypes.c_void_p),
+                ("flags", ctypes.c_uint32), ("pApplicationInfo", ctypes.c_void_p),
+                ("enabledLayerCount", ctypes.c_uint32), ("ppEnabledLayerNames", ctypes.c_void_p),
+                ("enabledExtensionCount", ctypes.c_uint32),
+                ("ppEnabledExtensionNames", ctypes.c_void_p),
+            ]
+
+        vulkan = ctypes.WinDLL("vulkan-1.dll")
+        create = vulkan.vkCreateInstance
+        create.argtypes = (
+            ctypes.POINTER(InstanceInfo), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+        enumerate_devices = vulkan.vkEnumeratePhysicalDevices
+        enumerate_devices.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p)
+        destroy = vulkan.vkDestroyInstance
+        destroy.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        destroy.restype = None
+        instance = ctypes.c_void_p()
+        info = InstanceInfo(sType=1)  # VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+        if create(ctypes.byref(info), None, ctypes.byref(instance)) != 0:
+            return False
+        try:
+            count = ctypes.c_uint32()
+            return enumerate_devices(instance, ctypes.byref(count), None) == 0 and count.value > 0
+        finally:
+            destroy(instance, None)
     except (OSError, AttributeError):
         return False
 
@@ -549,6 +601,8 @@ def variant_runtime(key: str | None) -> tuple[bool, str]:
     if key == "gpu":
         backend, why = gpu_backend()
         return bool(backend), why
+    if key == "v2-int8" and sys.platform != "win32":
+        return False, "English v2 is qualified on Windows CPU"
     return runtime_installed()
 
 
@@ -565,7 +619,9 @@ def missing_runtime(key: str | None) -> str:
     ok, why = variant_runtime(key)
     if ok:
         return ""
-    return why if key == "gpu" else ADDON_HINT
+    if key == "gpu" or (key == "v2-int8" and sys.platform != "win32"):
+        return why
+    return ADDON_HINT
 
 
 def download_size(key: str) -> int:
@@ -606,6 +662,34 @@ def model_present(key: str, model_dir: Path | None = None) -> bool:
     # The GPU build is the model *and* the helper for the backend this PC would use.
     backend = gpu_backend()[0]
     return bool(backend) and runtime_present(backend)
+
+
+# A build enters these lists after qualifying on that hardware path. The shipped
+# GPU weights remain the control on each GPU backend.
+QUALIFIED_BUILDS = {
+    "cpu": ("int8",),
+    "cuda": ("gpu",),
+    "vulkan": ("gpu",),
+    "metal": ("gpu",),
+}
+
+
+def qualified_builds(backend: str) -> tuple[str, ...]:
+    """Prefer the smallest multilingual build and collapse equivalent weight choices."""
+    choices = QUALIFIED_BUILDS.get(backend, ())
+    if backend == "cpu" and sys.platform == "win32":
+        choices += ("fp32", "v2-int8")
+    keys = sorted(choices,
+                  key=lambda key: (VARIANTS[key].language != "Multilingual v3", VARIANTS[key].bytes))
+    seen = set()
+    result = []
+    for key in keys:
+        variant = VARIANTS[key]
+        choice = (variant.language, variant.precision)
+        if choice not in seen and not missing_runtime(key):
+            seen.add(choice)
+            result.append(key)
+    return tuple(result)
 
 
 def installed_variants() -> list[str]:
@@ -666,22 +750,51 @@ def legacy_dir() -> Path:
     return MODELS_DIR / LEGACY_NAME
 
 
-def legacy_bytes() -> int:
-    """What the first Parakeet's files still take, or 0 when there are none."""
+def _legacy_files() -> list[tuple[Path, int]]:
+    """Only regular files under Flow's obsolete model directory are eligible."""
     root = legacy_dir()
     try:
-        return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+        for parent in (MODELS_DIR.parent, MODELS_DIR, root):
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return []
+        files = []
+        for name in LEGACY_FILES:
+            child = root / name
+            try:
+                info = child.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                continue
+            files.append((child, info.st_size))
+        return files
     except OSError:
-        return 0
+        return []
+
+
+def legacy_bytes() -> int:
+    """Bytes that can be reclaimed from Flow's original Parakeet download."""
+    return sum(size for _, size in _legacy_files())
 
 
 def remove_legacy() -> bool:
-    """Delete the first Parakeet's files. True when anything was removed."""
-    root = legacy_dir()
-    if not root.exists():
+    """Delete the old download after checking ownership again at the point of use."""
+    files = _legacy_files()
+    if not files:
         return False
-    shutil.rmtree(root, ignore_errors=True)
-    return not root.exists()
+    try:
+        for child, _ in files:
+            child.unlink()
+    except OSError:
+        return False
+    try:
+        legacy_dir().rmdir()
+    except OSError:
+        pass  # Any files outside the old model's manifest stay in the directory.
+    return True
 
 
 # -- getting it ----------------------------------------------------------------
@@ -755,10 +868,16 @@ def _install(scratch: Path, dest: Path, what: str) -> None:
     """Move a finished scratch directory into place, replacing whatever was there."""
     if dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
-    try:
-        os.replace(scratch, dest)
-    except OSError as exc:
-        raise NotAvailable(f"could not install the {what} at {dest}: {exc}") from exc
+    for delay in (0.04, 0.08, 0.16, None):
+        try:
+            os.replace(scratch, dest)
+            return
+        except OSError as exc:
+            # Windows can briefly deny a directory rename while a newly closed file
+            # is being scanned. Keep the verified scratch and allow the handle to close.
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                raise NotAvailable(f"could not install the {what} at {dest}: {exc}") from exc
+            time.sleep(delay)
 
 
 def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
@@ -901,8 +1020,20 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _weights_match(variant: Variant, directory: Path) -> bool:
+    try:
+        for file in variant.files:
+            with (directory / file.name).open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != file.sha256:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
 def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
-          cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None) -> Path:
+          cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None,
+          *, repair: bool = False) -> Path:
     """Download variant `key` into `dest`, atomically. Returns `dest`.
 
     Every file goes into a scratch directory *beside* `dest`, verified as it lands, and the
@@ -925,16 +1056,25 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     variant = VARIANTS[key]
     dest = Path(dest) if dest else variant_dir(key)
     url_for = url_for or (lambda name: hub_url(name, variant.repo, variant.revision))
+
+    weights_match = repair and _weights_match(variant, dest)
     if variant.runtime != "gpu":
+        if weights_match:
+            return dest
         return _fetch_files(variant, dest, url_for, progress, cancelled, 0, variant.bytes)
     backend = backend or gpu_backend()[0]
     if backend not in RUNTIMES:
         raise NotAvailable(gpu_backend()[1] or "no GPU backend for the Parakeet GPU build")
     runtime = RUNTIMES[backend]
     need_runtime = not runtime_present(backend)
+    if repair and not need_runtime:
+        try:
+            verify_runtime(backend)
+        except NotAvailable:
+            need_runtime = True
     # Only what is missing: a model already here is not fetched again for the sake of a
     # helper (a second backend, or a deleted one), nor a helper for the sake of a model.
-    need_model = not model_present("gpu", dest)
+    need_model = not weights_match if repair else not model_present("gpu", dest)
     total = (variant.bytes if need_model else 0) + (runtime.zip.size if need_runtime else 0)
     done = 0
     if need_runtime:
@@ -1304,6 +1444,8 @@ class _Helper:
     dictation session makes.
     """
 
+    ready_message = "listening on"
+
     def __init__(self, exe: Path, model: Path, env_dirs: list[str] | None = None,
                  prefix: list[str] | None = None) -> None:
         self.exe, self.model = Path(exe), Path(model)
@@ -1352,7 +1494,7 @@ class _Helper:
                 pass  # only the clean-up after a hard kill; the helper itself is fine
         deadline = time.monotonic() + timeout
         while True:
-            if "listening on" in self.log_text():
+            if self.ready_message in self.log_text():
                 return
             if self.proc.poll() is not None:
                 raise NotAvailable(self.failure())
@@ -1472,6 +1614,11 @@ def start_helper(backend: str, model_dir: Path | None = None) -> _Helper:
     try:
         helper.start()
         helper.recognise(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    except NotAvailable as exc:
+        helper.stop()
+        if not _weights_match(VARIANTS["gpu"], root):
+            raise NotAvailable("the GPU weights failed verification - retry to repair them") from exc
+        raise GpuStartFailed(str(exc)) from exc
     except BaseException:
         helper.stop()
         raise

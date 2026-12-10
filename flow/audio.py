@@ -19,6 +19,7 @@ import queue
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future, InvalidStateError
 
 import numpy as np
 
@@ -168,6 +169,8 @@ class Mic:
         self.want: str | None = None
         self._q: queue.Queue[np.ndarray] = queue.Queue(maxsize=max_blocks)
         self._stream: sd.InputStream | None = None
+        self._open_result: Future | None = None
+        self._open_thread: threading.Thread | None = None
         self._level = -90.0
         self._lock = threading.Lock()
         self.dropped = 0
@@ -223,7 +226,62 @@ class Mic:
                 pass
             self.dropped += 1
 
+    @property
+    def opening(self) -> bool:
+        return self._open_result is not None or (
+            self._open_thread is not None and self._open_thread.is_alive()
+        )
+
     def start(self) -> None:
+        self._check_opening()
+        stream = self._open_stream()
+        assert stream is not None  # synchronous opens cannot be cancelled
+        self._accept_stream(stream)
+
+    def start_in_background(self) -> None:
+        self._check_opening()
+        # Leave the future cancellable while the driver is opening. If the hold
+        # ends first, the worker owns closing any late stream.
+        self.drain()
+        result = self._open_result = Future()
+        self._open_thread = threading.Thread(
+            target=self._open_in_background, args=(result,), name="mic-open", daemon=True,
+        )
+        self._open_thread.start()
+
+    def _check_opening(self) -> None:
+        if self.opening:
+            raise OSError("Windows is still opening the microphone")
+
+    def _open_in_background(self, result: Future) -> None:
+        try:
+            stream = self._open_stream(result)
+        except Exception as exc:
+            try:
+                result.set_exception(exc)
+            except InvalidStateError:
+                pass  # the hold ended while the driver was opening
+            return
+        if stream is None:
+            return
+        try:
+            result.set_result(stream)
+        except InvalidStateError:
+            stream.close()
+
+    def finish_start(self) -> bool:
+        result = self._open_result
+        if result is None or not result.done():
+            return False
+        self._open_result = None
+        self._accept_stream(result.result())
+        return True
+
+    def _accept_stream(self, stream: sd.InputStream) -> None:
+        self._stream = stream
+        self.opened_name = self.device_name
+
+    def _open_stream(self, result: Future | None = None) -> sd.InputStream | None:
         # A microphone chosen by name is opened by name, every time: indexes are handed
         # out in enumeration order, so once anything is plugged in or pulled out its old
         # one can belong to a different microphone. Not in the list is refused rather
@@ -240,12 +298,7 @@ class Mic:
         # a resampler we do not need.
         self._ended = False
         self._stopping = False
-        # Stamped before the stream exists, so a stream that dies between here and its
-        # first callback goes stale on schedule instead of being eternally fresh. The
-        # first block measured 111-266 ms behind the open on this machine, comfortably
-        # inside `STALL_SEC`.
-        self._last_block = time.monotonic()
-        self._stream = sd.InputStream(
+        stream = sd.InputStream(
             device=self._device,
             channels=1,
             samplerate=SAMPLE_RATE,
@@ -256,8 +309,18 @@ class Mic:
             # host API abandoning a device that has been removed, which raises nowhere.
             finished_callback=self._finished,
         )
-        self._stream.start()
-        self.opened_name = self.device_name
+        if result is not None and result.cancelled():
+            stream.close()
+            return None
+        # Start the liveness clock after the driver returns. It measures delivery
+        # of the first callback, which can take another 111-266 ms.
+        self._last_block = time.monotonic()
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            raise
+        return stream
 
     def _finished(self) -> None:
         """PortAudio's own end-of-stream, delivered on the PortAudio thread.
@@ -271,6 +334,10 @@ class Mic:
             self._ended = True
 
     def stop(self) -> None:
+        result, self._open_result = self._open_result, None
+        if result is not None and not result.cancel() and result.exception() is None:
+            # The worker handed the stream back just before cancellation.
+            self._stream = result.result()
         if self._stream is not None:
             self._stopping = True
             self._stream.stop()
@@ -412,7 +479,7 @@ class Mic:
         microphone simply does not have it and the suite never terminates the real
         PortAudio — the `getattr` idiom `dropped` and `trouble` are read through.
         """
-        return refresh_devices()
+        return not self.opening and refresh_devices()
 
     def use(self, name: str | None) -> str:
         """Capture from the input device called `name`, or the system default for None.
@@ -430,6 +497,8 @@ class Mic:
         A name that is not connected leaves the old device in place and reopened: a
         failed switch must not be the thing that leaves somebody with no microphone.
         """
+        if self.opening:
+            return "Windows is still opening the microphone"
         was_open = self._stream is not None
         if was_open:
             self.stop()

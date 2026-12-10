@@ -144,9 +144,9 @@ Downloads ~244 MB of packages (28 distributions, measured) and installs Flow its
 the venv in editable mode, which is what puts the `flow` command on the path. The two
 models are fetched on first use, not at install. On a PC with no GPU, `base.en` (141 MiB)
 drives the live partials and `small.en` (464 MiB) produces the text that actually gets
-pasted. On a PC with a GPU, Whisper's `small` and `large-v3` start the first run and
-Parakeet's GPU build (about 930 MB) downloads beside them and takes over when it lands —
-see [Parakeet](#parakeet-from-nvidia).
+pasted. Windows Setup downloads one multilingual Parakeet v3 build and shows progress
+in Models. A compatible GPU uses its Parakeet build. A CPU-only setup downloads the int8
+build. See [Parakeet](#parakeet-from-nvidia).
 
 ### The agent CLI is optional, and Flow says which it found
 
@@ -748,44 +748,19 @@ chord   ask      ctrl+alt+win  (hold to ask, release to send the question)
 
 ### Parakeet, from NVIDIA
 
-The most accurate speech model Flow has measured, and **the engine Flow uses on a PC with a
-GPU** (decisions.md, 2026-10-05): `--engine auto` picks its GPU build when a CUDA or Vulkan
-backend is here and the build is installed. On the same 300 accented-English clips: **14.5
-errors per 100 words** for the GPU build, 14.7 for the accurate CPU build, 16.9 for the light
-build, 19.4 for `small.en` and 16.8 for `large-v3` on a GTX 1070. On silence and noise it
-invented text on 0 of 8 clips where `small.en` did on 8 of 8. The two CPU builds are opt-in
-and need the add-on; installing it changes nothing until you choose one.
+Windows Setup includes the CPU runtime. Flow downloads one multilingual v3 build for
+your hardware. For a CPU-only source installation, add the `[parakeet]` extra to install the
+ONNX runtime. Dictate lands speech in its original language. NVIDIA lists the
+[25 supported languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
 
-**The first run on a PC with a GPU** starts on Whisper, so dictation works at once, and
-downloads the GPU build in the background through the same machinery as the Models page's
-**Download** action — the strip shows it, and it takes over when it lands (queued while you are
-talking). The startup line says so, and the first run's "Getting the speech model" step shows
-this build (and the same download) instead of Whisper's pair. A failed download leaves Whisper
-running with the reason in the strip and is retried once at the next launch; **cancelling** it
-is taken as a no and remembered, so it is not fetched again unasked (Models still offers
-Download). None of this happens when you have chosen an engine on the Models page, named
-one with `--engine`, named a Whisper model with a flag, or have no GPU backend.
+An upgrade keeps your working recognizer available while Flow downloads and loads
+Parakeet. Flow switches between utterances and saves the choice after the build loads.
+Cached builds can start offline.
 
-**What Whisper is still for:** Hindi and Hinglish, which `large-v3` and `small` hear and write
-as English (Parakeet's 25 European languages do not include Hindi); any language beyond
-Parakeet's; a mis-heard command, which Whisper retries with the command words as hints and
-Parakeet cannot take; and a PC with no GPU and no add-on, where `small.en` is what a CPU
-can run in time. In Models, browse **Whisper · OpenAI**, download any missing models, then select **Whisper · OpenAI**.
-
-```bash
-uv pip install -e ".[parakeet]"        # onnx-asr, about 7 MB; onnxruntime is already here
-uv run python -m flow --engine parakeet
-```
-
-In **Flow Home > Models**, choose **Parakeet · NVIDIA** or **Whisper · OpenAI** to
-browse the available models. The active engine keeps running. Click **Download** on
-a missing model to see transfer progress and a **Cancel** button. Once the files are
-installed, click **Use this** for a Parakeet build or select **Whisper · OpenAI** to activate Whisper.
-A switch asked
-for while you are mid-sentence, a reply is playing or a decode is running is **queued, not
-refused**: it happens the moment you stop, and the strip has a Cancel for the wait. The choice
-is remembered, and `--engine` on the command line beats it for one launch. Without the
-add-on installed the option is greyed out and says how to get it.
+**Flow Home > Models** shows the active build, its download size and setup progress.
+If Flow offers to remove files from its old Parakeet download, you can keep the files
+or reclaim the listed space. Command-line engine overrides remain available during
+the platform transition.
 
 **On the GPU.** A third version, **GPU**, runs the same model through
 [parakeet.cpp](https://github.com/mudler/parakeet.cpp) in a helper process: **14.5 errors per

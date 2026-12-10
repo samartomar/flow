@@ -528,6 +528,124 @@ class FakeSD:
             self._staged = None
 
 
+
+class TestBackgroundMicrophoneOpen(unittest.TestCase):
+    def setUp(self) -> None:
+        self.entered = threading.Event()
+        self.allow_open = threading.Event()
+        self.stream = FakeStream()
+        self.sd = FakeSD()
+        self.sd.InputStream = self.open_stream
+        self.mic = audio.Mic()
+        self.patch = mock.patch.object(audio, "sd", self.sd)
+        self.patch.start()
+        self.session = Session(asr=SayingAsr(), mic=self.mic, background_mic=True)
+
+    def tearDown(self) -> None:
+        self.allow_open.set()
+        if self.mic._open_thread is not None:
+            self.mic._open_thread.join(2)
+        self.session.close()
+        self.patch.stop()
+
+    def open_stream(self, **kw) -> FakeStream:
+        self.entered.set()
+        if not self.allow_open.wait(2):
+            raise TimeoutError("test never released the driver")
+        return self.stream
+
+    def finish_driver(self) -> None:
+        self.allow_open.set()
+        self.mic._open_thread.join(2)
+        self.assertFalse(self.mic._open_thread.is_alive())
+
+    def test_release_is_consumed_and_late_stream_is_never_started(self) -> None:
+        self.assertTrue(self.session.talk_start())
+        self.assertTrue(self.entered.wait(2))
+        self.assertFalse(self.session.capturing)
+        self.assertFalse(self.session.talk_end())
+        self.session.pump_results()
+        self.assertIn("still opening", self.session.lend_mic("test"))
+        self.assertEqual(self.sd.terminated, 1)
+        self.finish_driver()
+        self.assertTrue(self.stream.closed)
+        self.assertFalse(self.stream.active)
+        self.assertFalse(self.session.capturing)
+
+    def test_a_toggle_can_take_over_the_open_in_the_same_chord_drain(self) -> None:
+        self.session.talk_start()
+        self.assertTrue(self.entered.wait(2))
+        self.session.talk_end()
+        self.session.start()
+        self.finish_driver()
+        self.session.tick()
+        self.assertTrue(self.session.capturing)
+        self.assertTrue(self.stream.active)
+        self.assertEqual(self.sd.terminated, 1)
+
+    def test_release_keeps_audio_from_a_stream_opened_between_frames(self) -> None:
+        self.session.talk_start()
+        self.assertTrue(self.entered.wait(2))
+        self.finish_driver()
+        for _ in range(8):
+            self.mic._callback(LOUD, BLOCK, None, Flags())
+        self.assertTrue(self.session.talk_end())
+        self.assertEqual(self.session.hold_audio()["blocks"], 8)
+
+    def test_timeout_reports_the_driver_and_can_open_again(self) -> None:
+        self.session.talk_start()
+        self.assertTrue(self.entered.wait(2))
+        self.session._mic_open_until = time.perf_counter() - 1
+        self.session.tick()
+        events = self.session.events()
+        self.assertIn("did not finish opening", notes_of(events))
+        self.assertTrue(any(ev.kind == "disarm" for ev in events))
+        self.assertFalse(self.session.capturing)
+        with self.assertRaisesRegex(OSError, "still opening"):
+            self.session.talk_start()
+        self.assertEqual(self.sd.terminated, 1)
+        self.finish_driver()
+        self.assertTrue(self.stream.closed)
+        self.stream = FakeStream()
+        self.assertTrue(self.session.talk_start())
+        self.finish_driver()
+        self.session.tick()
+        self.assertTrue(self.session.capturing)
+
+
+    def test_a_stalled_reopen_can_recover_on_the_next_attempt(self) -> None:
+        self.session.talk_start()
+        self.assertTrue(self.entered.wait(2))
+        self.finish_driver()
+        self.session.tick()
+        self.assertTrue(self.session.capturing)
+        self.stream.active = False
+        self.stream = FakeStream()
+        stalled = self.stream
+        self.entered.clear()
+        self.allow_open.clear()
+        self.session.tick()
+        self.assertTrue(self.entered.wait(2))
+        self.assertTrue(self.session.opening_mic)
+        self.session._mic_open_until = time.perf_counter() - 1
+        self.session.tick()
+        self.assertIn("reopening on the current default", notes_of(self.session.events()))
+        self.assertFalse(self.session.opening_mic)
+        self.session._mic_next_try = time.perf_counter()
+        self.session.tick()
+        self.assertEqual(self.session._mic_tries, 1)
+        self.finish_driver()
+        self.assertTrue(stalled.closed)
+        self.assertFalse(stalled.active)
+        self.stream = FakeStream()
+        self.session._mic_next_try = 0.0
+        self.session.tick()
+        self.finish_driver()
+        self.session.tick()
+        self.assertTrue(self.session.capturing)
+        self.assertIn("listening again", notes_of(self.session.events()))
+
+
 def notes_of(events) -> str:
     return " | ".join(e.text for e in events if e.kind in ("note", "error"))
 

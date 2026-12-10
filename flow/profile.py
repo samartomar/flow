@@ -354,7 +354,7 @@ ENGINES = ("whisper", "parakeet")
 #: Which build of Parakeet: "auto" is the most accurate one that is on this PC (fp32, else
 #: int8), and fp32 to be downloaded when neither is. Kept as a literal here so the profile
 #: never imports the engine; `flow.parakeet.VARIANT_CHOICES` is the same list.
-PARAKEET_MODELS = ("auto", "fp32", "int8", "gpu")
+PARAKEET_MODELS = ("auto", "fp32", "int8", "gpu", "v2-int8")
 
 #: How many model names the settings menu will remember. A ceiling rather than a
 #: judgement: this list is only ever appended to, by hand, one name at a time, and a menu
@@ -668,6 +668,8 @@ class Profile:
         self.engine: str = ""
         #: "auto", "fp32" or "int8" — which Parakeet build, remembered. See PARAKEET_MODELS.
         self.parakeet_model: str = "auto"
+        self.speech_build: str = ""
+        self.speech_cleanup_decided: bool = False
         #: The microphone, by *name* and never by index — see `Mic.device_name` for why
         #: an index stored across launches comes to mean a different device. None follows
         #: the system default, which is also what a name that is not connected falls back
@@ -827,6 +829,8 @@ class Profile:
         if self.engine and self.engine not in ENGINES:
             self.faults.append("engine")
             self.engine = ""
+        self.speech_build = take("speech_build", _text, "")
+        self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
         self.parakeet_model = take("parakeet_model", _text, "auto")
         if self.parakeet_model not in PARAKEET_MODELS:
             self.faults.append("parakeet_model")
@@ -960,6 +964,8 @@ class Profile:
             "decode_device": self.decode_device,
             "engine": self.engine,
             "parakeet_model": self.parakeet_model,
+            "speech_build": self.speech_build,
+            "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
             "cli_timeout": self.cli_timeout,
             "warm": self.warm,
