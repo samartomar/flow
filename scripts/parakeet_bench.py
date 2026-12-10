@@ -20,6 +20,7 @@ this measures what Flow runs, thread count included. It needs the `[parakeet]` e
 
     uv run --extra parakeet python scripts/parakeet_bench.py fp32 [--model-dir DIR]
     uv run --extra parakeet python scripts/parakeet_bench.py int8 --threads 8 --limit 50
+    uv run --extra parakeet python scripts/parakeet_bench.py v2-int8 --model-dir DIR
     uv run python scripts/parakeet_bench.py gpu --backend vulkan --models-dir DIR
 
 The `gpu` variant starts parakeet.cpp's server (`--backend cuda` or `vulkan`) from the

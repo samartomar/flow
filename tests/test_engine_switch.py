@@ -307,7 +307,7 @@ class TestManagedBuild(_Case):
                 mock.patch.object(parakeet, "model_present", return_value=True):
             self.session.home.stage_build("gpu")
             self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
-        self.assertEqual(self.session.home.build_choices, ("int8",))
+        self.assertEqual(self.session.home.build_choices, parakeet.qualified_builds("cpu"))
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
     def test_a_saved_build_that_fails_on_first_hold_can_be_repaired(self):

@@ -1574,8 +1574,7 @@ class Session:
             if callable(again) and not self.talking:
                 self._resetting_audio(again)
             if self._background_mic:
-                self.mic.start_in_background()
-                self._mic_open_until = time.perf_counter() + MIC_OPEN_SEC
+                self._open_mic_in_background()
             else:
                 self.mic.start()
         self._mic_started = True
@@ -1593,19 +1592,32 @@ class Session:
         self._warm()
         self._set_state(State.IDLE)
 
+    def _open_mic_in_background(self) -> None:
+        self.mic.start_in_background()
+        self._mic_open_until = time.perf_counter() + MIC_OPEN_SEC
+
     def _poll_mic_open(self) -> None:
+        recovering = bool(self._mic_trouble)
         try:
-            if self.mic.finish_start():
-                self._mic_open_until = 0.0
-                self._check_calibrated_device()
+            opened = self.mic.finish_start()
+            if opened:
+                reason = self._mic_reason() if recovering else ""
+            elif time.perf_counter() < self._mic_open_until:
                 return
-            if time.perf_counter() < self._mic_open_until:
-                return
-            reason = "Windows did not finish opening the microphone"
+            else:
+                reason = "Windows did not finish opening the microphone"
         except Exception as exc:
-            reason = plain(str(exc))
-        self.mic.stop()
+            opened, reason = False, plain(str(exc))
         self._mic_open_until = 0.0
+        if recovering:
+            if not opened:
+                self.mic.stop()
+            self._finish_device_retry(reason)
+            return
+        if opened:
+            self._check_calibrated_device()
+            return
+        self.mic.stop()
         self._mic_started = False
         self._ptt_opened = False
         self._end_free_talk("")
@@ -2614,12 +2626,20 @@ class Session:
         """One attempt. Ends the incident, or announces it and schedules the next."""
         self._mic_tries += 1
         try:
+            if self._background_mic:
+                self.mic.stop()
+                self._resetting_audio(self.mic.refresh)
+                self._open_mic_in_background()
+                return
             self._resetting_audio(self.mic.restart)
             # Opened is not the same as working: a stream can be handed back already
             # finished, and a fake that only flips `active` answers here too.
             failed = self._mic_reason()
         except Exception as exc:
             failed = plain(f"{type(exc).__name__}: {exc}")
+        self._finish_device_retry(failed)
+
+    def _finish_device_retry(self, failed: str) -> None:
         if not failed:
             self._device_recovered()
             return

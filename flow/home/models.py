@@ -37,7 +37,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .. import parakeet
 from ..asr import WHISPER_PINS, WHISPER_REVISIONS
@@ -151,7 +151,12 @@ PARAKEET_GPU = Spec(
     "parakeet-tdt-0.6b-v3-gpu", parakeet.VARIANTS["gpu"].name, parakeet.VARIANTS["gpu"].bytes,
     14.5, 0.016, engine="parakeet", variant="gpu",
     note="runs on the GPU through parakeet.cpp; 8-bit weights, no accuracy lost")
-PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU)
+PARAKEET_V2_INT8 = Spec(
+    "parakeet-tdt-0.6b-v2-int8", parakeet.VARIANTS["v2-int8"].name,
+    parakeet.VARIANTS["v2-int8"].bytes, 16.0, 0.021, engine="parakeet",
+    basis="Windows CPU", variant="v2-int8",
+    note="an English-only choice with fewer errors overall on the accent suite")
+PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU, PARAKEET_V2_INT8)
 
 #: Real-time factor of the GPU build on the GTX 1070, 300 EdAcc clips, by backend. CUDA
 #: 0.016 (63x real time, p50 88 ms) on parakeet.cpp v0.6.1, 2026-11-08 - it was 0.020 (p50
@@ -358,6 +363,7 @@ class Download:
     then_use: str = ""
     cancel: threading.Event | None = None
     repair: bool = False
+    finished: threading.Event = field(default_factory=threading.Event)
 
     def public(self) -> dict:
         return {"state": self.state, "done": self.done, "total": self.total,
@@ -421,28 +427,36 @@ class Downloader:
     def start(self, spec: Spec, then_use: str = "", *, repair: bool = False) -> Download:
         """Start downloading `spec`, or return the download already running."""
         with self._lock:
-            job = self._jobs.get(spec.name)
-            if job is not None and job.state == "running":
+            previous = self._jobs.get(spec.name)
+            if (previous is not None and previous.state == "running"
+                    and not previous.cancel.is_set()):
                 if then_use:
-                    job.then_use = then_use
-                return job
+                    previous.then_use = then_use
+                return previous
             job = Download(spec.name, total=spec.size, then_use=then_use,
                            cancel=threading.Event(), repair=repair)
             self._jobs[spec.name] = job
-        threading.Thread(target=self._run, args=(spec, job), daemon=True,
+        threading.Thread(target=self._run, args=(spec, job, previous), daemon=True,
                          name=f"download-{spec.name}").start()
         return job
 
     def cancel(self, name: str) -> bool:
         with self._lock:
             job = self._jobs.get(name)
-        if job is None or job.state != "running" or job.cancel is None:
-            return False
-        job.cancel.set()
-        return True
+            if job is None or job.state != "running" or job.cancel is None:
+                return False
+            job.cancel.set()
+            return True
 
-    def _run(self, spec: Spec, job: Download) -> None:
+    def _run(self, spec: Spec, job: Download, previous: Download | None) -> None:
         try:
+            # A retry can arrive before the canceled worker has closed the
+            # response and cleaned up its staging directory. Serialize installs
+            # of the same model even when the UI is already showing its retry.
+            if previous is not None:
+                previous.finished.wait()
+            if job.cancel.is_set():
+                raise Cancelled()
             if spec.engine == "parakeet":
                 self._run_parakeet(spec, job)
             else:
@@ -452,6 +466,8 @@ class Downloader:
                 snapshot_download(spec.repo, revision=spec.revision or None,
                                   allow_patterns=ALLOW_PATTERNS,
                                   tqdm_class=_progress_class(job))
+            if job.cancel.is_set():
+                raise Cancelled()
             job.state = "done"
             if job.total and job.done < job.total:
                 job.done = job.total
@@ -464,6 +480,8 @@ class Downloader:
         except Exception as exc:
             job.state = "failed"
             job.error = _why(exc)
+        finally:
+            job.finished.set()
         if job.state == "done" and self.on_done is not None:
             try:
                 self.on_done(job)
@@ -743,7 +761,8 @@ def engines(variant: str = "fp32") -> list[dict]:
     Parakeet also carries its two builds and which one is chosen.
     """
     variants = [{"key": spec.variant, "name": spec.name,
-                 "label": {"fp32": "Accurate", "int8": "Light", "gpu": "GPU"}[spec.variant],
+                 "label": {"fp32": "Accurate", "int8": "Light", "gpu": "GPU",
+                           "v2-int8": "English v2"}[spec.variant],
                  "installed": parakeet.model_present(spec.variant),
                  "why": parakeet.missing_runtime(spec.variant),
                  "size_text": human(parakeet.download_size(spec.variant)),

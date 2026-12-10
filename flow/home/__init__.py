@@ -220,7 +220,8 @@ class Home:
             key = SPECS[job.name].variant
 
             def activate() -> None:
-                if self.requested_build == key:
+                if (self.requested_build == key
+                        and self.models.downloads.jobs().get(job.name) is job):
                     self.session.set_engine("parakeet", key)
 
             self.session.post(activate)

@@ -402,8 +402,17 @@ class TestTheShippedTables(unittest.TestCase):
     def test_the_variant_names_are_the_catalog_names_and_the_choices_include_auto(self):
         self.assertEqual(parakeet.VARIANTS["fp32"].name, "parakeet-tdt-0.6b-v3")
         self.assertEqual(parakeet.VARIANTS["int8"].name, "parakeet-tdt-0.6b-v3-int8")
-        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu"))
+        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu", "v2-int8"))
         self.assertEqual(parakeet.VARIANTS["gpu"].name, "parakeet-tdt-0.6b-v3-gpu")
+
+    def test_english_v2_is_opt_in_on_windows_cpu(self):
+        with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
+                mock.patch.object(parakeet.sys, "platform", "win32"):
+            self.assertLess(parakeet.VARIANTS["v2-int8"].bytes, parakeet.VARIANTS["int8"].bytes)
+            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8", "v2-int8"))
+        with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
+                mock.patch.object(parakeet.sys, "platform", "darwin"):
+            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8",))
 
 
 class TestTheVariants(_TempCase):

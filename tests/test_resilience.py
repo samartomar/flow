@@ -612,6 +612,37 @@ class TestBackgroundMicrophoneOpen(unittest.TestCase):
         self.session.tick()
         self.assertTrue(self.session.capturing)
 
+
+    def test_a_stalled_reopen_can_recover_on_the_next_attempt(self) -> None:
+        self.session.talk_start()
+        self.assertTrue(self.entered.wait(2))
+        self.finish_driver()
+        self.session.tick()
+        self.assertTrue(self.session.capturing)
+        self.stream.active = False
+        self.stream = FakeStream()
+        stalled = self.stream
+        self.entered.clear()
+        self.allow_open.clear()
+        self.session.tick()
+        self.assertTrue(self.entered.wait(2))
+        self.assertTrue(self.session.opening_mic)
+        self.session._mic_open_until = time.perf_counter() - 1
+        self.session.tick()
+        self.assertIn("reopening on the current default", notes_of(self.session.events()))
+        self.assertFalse(self.session.opening_mic)
+        self.finish_driver()
+        self.assertTrue(stalled.closed)
+        self.assertFalse(stalled.active)
+        self.stream = FakeStream()
+        self.session._mic_next_try = 0.0
+        self.session.tick()
+        self.finish_driver()
+        self.session.tick()
+        self.assertTrue(self.session.capturing)
+        self.assertIn("listening again", notes_of(self.session.events()))
+
+
 def notes_of(events) -> str:
     return " | ".join(e.text for e in events if e.kind in ("note", "error"))
 

@@ -222,13 +222,31 @@ VARIANTS: dict[str, Variant] = {
              "4d69a4a6683f4f2d952bad794c1357ca6eb628027695b4699c5a9ad4cd07d757"),),
         repo="mudler/parakeet-cpp-gguf",
         revision="741158ae71e64ef5c89385862c18f777d07a97a1", runtime="gpu", precision="Q8_0"),
+    "v2-int8": Variant(
+        "v2-int8", "parakeet-tdt-0.6b-v2-int8", "int8",
+        (
+            File("encoder-model.int8.onnx", 652_184_014,
+                          "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155"),
+            File("decoder_joint-model.int8.onnx", 8_998_286,
+                          "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3"),
+            File("nemo128.onnx", 139_764,
+                          "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
+            File("vocab.txt", 9_384,
+                          "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"),
+            File("config.json", 97,
+                          "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
+        ),
+        repo="istupakov/parakeet-tdt-0.6b-v2-onnx",
+        revision="0bbb45a3365852604aef28b538a8f066f4ccaa85",
+        language="English v2",
+    ),
 }
 
 #: About how long `load()` takes, in seconds, for the page to say "(about 3 s)". Measured
 #: 2026-10-05 on this machine: fp32 4.4-4.9 s, int8 3.2-3.4 s. A promise of the order of
 #: magnitude, not of the second - a colder disk or a smaller CPU takes longer. The GPU
 #: build's depends on the backend, in `GPU_LOAD_SEC`.
-LOAD_SEC = {"fp32": 5, "int8": 3}
+LOAD_SEC = {"fp32": 5, "int8": 3, "v2-int8": 3}
 
 
 def load_seconds(key: str) -> int | None:
@@ -583,6 +601,8 @@ def variant_runtime(key: str | None) -> tuple[bool, str]:
     if key == "gpu":
         backend, why = gpu_backend()
         return bool(backend), why
+    if key == "v2-int8" and sys.platform != "win32":
+        return False, "English v2 is qualified on Windows CPU"
     return runtime_installed()
 
 
@@ -645,7 +665,7 @@ def model_present(key: str, model_dir: Path | None = None) -> bool:
 # A build enters these lists after qualifying on that hardware path. The shipped
 # GPU weights remain the control on each GPU backend.
 QUALIFIED_BUILDS = {
-    "cpu": ("int8",),
+    "cpu": ("int8", "v2-int8"),
     "cuda": ("gpu",),
     "vulkan": ("gpu",),
     "metal": ("gpu",),
@@ -654,7 +674,8 @@ QUALIFIED_BUILDS = {
 
 def qualified_builds(backend: str) -> tuple[str, ...]:
     """Prefer the smallest multilingual build and collapse equivalent weight choices."""
-    keys = sorted(QUALIFIED_BUILDS.get(backend, ()), key=lambda key: VARIANTS[key].bytes)
+    keys = sorted(QUALIFIED_BUILDS.get(backend, ()),
+                  key=lambda key: (VARIANTS[key].language != "Multilingual v3", VARIANTS[key].bytes))
     seen = set()
     result = []
     for key in keys:
