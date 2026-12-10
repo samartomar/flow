@@ -518,6 +518,17 @@ class TestTheOldSherpaFolder(_TempCase):
 
 
 class TestFetch(_TempCase):
+    def test_a_transient_windows_rename_denial_retries_the_verified_download(self):
+        _, url_for = self.source("int8")
+        denied = PermissionError("sharing violation")
+        denied.winerror = 32
+        replace = parakeet.os.replace
+        with mock.patch.object(parakeet.os, "replace", side_effect=[
+                denied, mock.DEFAULT], wraps=replace) as rename:
+            dest = parakeet.fetch("int8", url_for=url_for)
+        self.assertEqual(rename.call_count, 2)
+        self.assertTrue(parakeet.model_present("int8", dest))
+
     """The download, through `file://` URLs — no network."""
 
     def fetch(self, key="int8", **kw):

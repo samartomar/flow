@@ -842,10 +842,16 @@ def _install(scratch: Path, dest: Path, what: str) -> None:
     """Move a finished scratch directory into place, replacing whatever was there."""
     if dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
-    try:
-        os.replace(scratch, dest)
-    except OSError as exc:
-        raise NotAvailable(f"could not install the {what} at {dest}: {exc}") from exc
+    for delay in (0.04, 0.08, 0.16, None):
+        try:
+            os.replace(scratch, dest)
+            return
+        except OSError as exc:
+            # Windows can briefly deny a directory rename while a newly closed file
+            # is being scanned. Keep the verified scratch and allow the handle to close.
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                raise NotAvailable(f"could not install the {what} at {dest}: {exc}") from exc
+            time.sleep(delay)
 
 
 def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
