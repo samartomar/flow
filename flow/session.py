@@ -2553,7 +2553,14 @@ class Session:
             # moment the reply ends. Bounded, because `speaking` is: the reader enforces
             # a ceiling on it precisely so a wedged host cannot leave Flow deaf.
             return
-        if time.perf_counter() < self._mic_next_try:
+        now = time.perf_counter()
+        if now < self._mic_next_try:
+            return
+        if self._background_mic and self.mic.opening:
+            # A canceled open can still be inside the driver. Wait a bounded
+            # interval for it to unwind without counting refused calls as reopens.
+            if now >= self._mic_next_try + MIC_OPEN_SEC:
+                self._give_up_on_device("Windows did not release its previous microphone open")
             return
         self._retry_device()
 

@@ -409,10 +409,12 @@ class TestTheShippedTables(unittest.TestCase):
         with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
                 mock.patch.object(parakeet.sys, "platform", "win32"):
             self.assertLess(parakeet.VARIANTS["v2-int8"].bytes, parakeet.VARIANTS["int8"].bytes)
-            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8", "v2-int8"))
+            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8", "fp32", "v2-int8"))
         with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
                 mock.patch.object(parakeet.sys, "platform", "darwin"):
             self.assertEqual(parakeet.qualified_builds("cpu"), ("int8",))
+            self.assertEqual(parakeet.missing_runtime("v2-int8"),
+                             "English v2 is qualified on Windows CPU")
 
 
 class TestTheVariants(_TempCase):

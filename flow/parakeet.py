@@ -619,7 +619,9 @@ def missing_runtime(key: str | None) -> str:
     ok, why = variant_runtime(key)
     if ok:
         return ""
-    return why if key == "gpu" else ADDON_HINT
+    if key == "gpu" or (key == "v2-int8" and sys.platform != "win32"):
+        return why
+    return ADDON_HINT
 
 
 def download_size(key: str) -> int:
@@ -665,7 +667,7 @@ def model_present(key: str, model_dir: Path | None = None) -> bool:
 # A build enters these lists after qualifying on that hardware path. The shipped
 # GPU weights remain the control on each GPU backend.
 QUALIFIED_BUILDS = {
-    "cpu": ("int8", "v2-int8"),
+    "cpu": ("int8",),
     "cuda": ("gpu",),
     "vulkan": ("gpu",),
     "metal": ("gpu",),
@@ -674,7 +676,10 @@ QUALIFIED_BUILDS = {
 
 def qualified_builds(backend: str) -> tuple[str, ...]:
     """Prefer the smallest multilingual build and collapse equivalent weight choices."""
-    keys = sorted(QUALIFIED_BUILDS.get(backend, ()),
+    choices = QUALIFIED_BUILDS.get(backend, ())
+    if backend == "cpu" and sys.platform == "win32":
+        choices += ("fp32", "v2-int8")
+    keys = sorted(choices,
                   key=lambda key: (VARIANTS[key].language != "Multilingual v3", VARIANTS[key].bytes))
     seen = set()
     result = []

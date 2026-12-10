@@ -335,17 +335,32 @@
     return `<div class="strip ${tone}" role="status" aria-live="polite">${body}</div>`;
   }
 
+  function buildChoice(options, key, label, selected) {
+    const values = [...new Set(options.map((build) => build[key]))];
+    if (values.length < 2) return "";
+    return `<label for="build-${key}">${label}<select id="build-${key}" name="${key}" data-change="build-${key}">
+      ${values.map((value) => `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(value)}</option>`).join("")}
+    </select></label>`;
+  }
+
+  function selectedSpeechBuild(builds) {
+    const language = value("build-language");
+    const precision = value("build-precision");
+    if (language || precision) {
+      return builds.options.find((build) => (!language || build.language === language)
+        && (!precision || build.precision === precision));
+    }
+    return builds.options.find((build) => build.key === (builds.requested || builds.default));
+  }
+
+  function buildSizeText(builds, selected) {
+    return selected && selected.key !== builds.active ? `${selected.size_text} download` : "";
+  }
+
   function speechBuildCard(builds) {
     const active = builds.active_build;
-    const selected = builds.options.find((b) => b.key === (builds.requested || builds.active))
-      || builds.options.find((b) => b.key === builds.default);
-    const choice = (key, label) => {
-      const values = [...new Set(builds.options.map((b) => b[key]))];
-      if (values.length < 2) return "";
-      return `<label for="build-${key}">${label}<select id="build-${key}" name="${key}">
-        ${values.map((v) => `<option value="${esc(v)}" ${selected[key] === v ? "selected" : ""}>${esc(v)}</option>`).join("")}
-      </select></label>`;
-    };
+    const selected = builds.options.find((build) => build.key === (builds.requested || builds.active))
+      || builds.options.find((build) => build.key === builds.default);
     const sw = builds.switch;
     const busy = sw && ["downloading", "waiting", "loading"].includes(sw.state);
     const progress = !sw || sw.state === "done" ? "" : sw.state === "downloading"
@@ -353,8 +368,14 @@
         <progress aria-label="Parakeet download" max="${sw.total || 1}" value="${sw.done || 0}"></progress>`
       : `<p>${sw.state === "waiting" ? "Switching after this utterance" : sw.state === "loading"
         ? "Loading Parakeet" : esc(sw.reason)}</p>`;
-    const picker = builds.options.length > 1
-      ? `<div class="choose">${choice("language", "Language")}${choice("precision", "Weights")}</div>` : "";
+    const picker = selected && builds.options.length > 1
+      ? `<div class="choose">
+          ${buildChoice(builds.options, "language", "Language", selected.language)}
+          <div id="build-weight-choice">${buildChoice(
+            builds.options.filter((build) => build.language === selected.language),
+            "precision", "Weights", selected.precision)}</div>
+        </div>
+        <p class="note" id="build-choice-size" role="status">${esc(buildSizeText(builds, selected))}</p>` : "";
     return `<section class="card">
       <h2>Speech recognition</h2>
       ${active ? `<p><b>Parakeet TDT 0.6B · ${esc(active.language)} · ${esc(active.precision)}</b>
@@ -514,7 +535,7 @@
             ? `<p class="note">${sp.whisper_downloads_needed.length ? `Download ${esc(sp.whisper_downloads_needed.join(", "))}, then select Whisper · OpenAI to use it.` : "Select Whisper · OpenAI to use your models."}</p>`
             : '<p class="note">Download a build below, then choose Use this.</p>')
           : engine === "parakeet"
-          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${parakeet.variant === "gpu" ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : parakeet.variant === "gpu" ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.</p>`
+          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${parakeet.variant === "gpu" ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${parakeet.variant === "v2-int8" ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : parakeet.variant === "gpu" ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
           : `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> for the words that get pasted, <span class="mono">${esc(partialNow)}</span> for the live preview.</p>`}
         ${engine === "whisper" && activeEngine === engine && sp.swappable ? `<div class="choose">
           <label>Words that get pasted<select id="final-model">${option("final", sp.chosen.final, sp.automatic.final)}</select></label>
@@ -1617,12 +1638,7 @@
       redraw();
     },
     "build-use": () => {
-      const b = data.speech.builds;
-      const language = document.getElementById("build-language")?.value;
-      const precision = document.getElementById("build-precision")?.value;
-      const chosen = language || precision
-        ? b.options.find((o) => (!language || o.language === language) && (!precision || o.precision === precision))
-        : b.options.find((o) => o.key === (b.requested || b.default));
+      const chosen = selectedSpeechBuild(data.speech.builds);
       if (!chosen) return toast("Choose weights available for that language", true);
       return run(() => api("models/build", { build: chosen.key }));
     },
@@ -1837,7 +1853,21 @@
       }
     },
   };
+  function updateBuildSize() {
+    const builds = data.speech.builds;
+    document.getElementById("build-choice-size").textContent =
+      buildSizeText(builds, selectedSpeechBuild(builds));
+  }
+
   const CHANGE = {
+    "build-language": (select) => {
+      const builds = data.speech.builds;
+      const options = builds.options.filter((build) => build.language === select.value);
+      document.getElementById("build-weight-choice").innerHTML =
+        buildChoice(options, "precision", "Weights", value("build-precision"));
+      updateBuildSize();
+    },
+    "build-precision": updateBuildSize,
     cli: (el) => run(() => api("agent", { cli: el.value }), el.value === "auto" ? "Automatic" : `Pinned to ${el.value}`),
     voice: (el) => run(() => api("replies", { voice: el.value || null }), "Voice changed"),
     mic: (el) => run(async () => {

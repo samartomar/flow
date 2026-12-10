@@ -449,6 +449,7 @@ class Downloader:
             return True
 
     def _run(self, spec: Spec, job: Download, previous: Download | None) -> None:
+        state, error = "failed", ""
         try:
             # A retry can arrive before the canceled worker has closed the
             # response and cleaned up its staging directory. Serialize installs
@@ -466,21 +467,22 @@ class Downloader:
                 snapshot_download(spec.repo, revision=spec.revision or None,
                                   allow_patterns=ALLOW_PATTERNS,
                                   tqdm_class=_progress_class(job))
-            if job.cancel.is_set():
-                raise Cancelled()
-            job.state = "done"
-            if job.total and job.done < job.total:
-                job.done = job.total
+            state = "done"
         except (Cancelled, parakeet.Cancelled):
-            job.state = "cancelled"
+            state = "cancelled"
         except parakeet.NotAvailable as exc:
             # Already said the way somebody can act on it, and not a Hugging Face message.
-            job.state = "failed"
-            job.error = str(exc)[:200]
+            error = str(exc)[:200]
         except Exception as exc:
-            job.state = "failed"
-            job.error = _why(exc)
+            error = _why(exc)
         finally:
+            # Decide completion under the same lock that accepts cancellation.
+            with self._lock:
+                if job.cancel.is_set():
+                    state, error = "cancelled", ""
+                if state == "done" and job.total and job.done < job.total:
+                    job.done = job.total
+                job.state, job.error = state, error
             job.finished.set()
         if job.state == "done" and self.on_done is not None:
             try:
