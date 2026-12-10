@@ -1211,6 +1211,7 @@ def _run_app(args, desktop_launch=None) -> int:
         refine_cwd=workspace,
         lite=lite,
         history=history,
+        background_mic=sys.platform == "win32" and bool(getattr(sys, "frozen", False)),
     )
     def make_engine(name: str, variant: str | None = None):
         """What `Session.set_engine` builds a transcriber from, for the engine it has not run.

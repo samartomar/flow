@@ -417,6 +417,9 @@ ENGINE_FAILED_SEC = 30.0
 #: UI keeps drawing at 30 ms and everything else in `tick()` keeps running.
 MIC_RETRY_SEC = 1.0
 
+#: How long a desktop capture attempt waits for the Windows audio driver.
+MIC_OPEN_SEC = 2.0
+
 #: How many reopen attempts, counting the immediate one. Three, and the count is an
 #: argument about what each attempt is for rather than a round number:
 #:
@@ -1050,6 +1053,9 @@ class _AnyOf:
 
 
 class Session:
+    _background_mic = False
+    _mic_open_until = 0.0
+
     def __init__(
         self,
         asr: Transcriber | None = None,
@@ -1063,6 +1069,7 @@ class Session:
         cli_timeout: float = REFINE_TIMEOUT_SEC,
         lite: bool = False,
         history: object | None = None,
+        background_mic: bool = False,
     ) -> None:
         # `mic` and `asr` are injectable so the state machine can be tested without a
         # microphone or a 141 MB model — the routing logic is where the subtle bugs live.
@@ -1078,6 +1085,8 @@ class Session:
         #: hotkeys, no window handles — and it pastes.
         self.pastes = not lite
         self.mic = mic or Mic(device=device)
+        self._background_mic = background_mic
+        self._mic_open_until = 0.0
         self.gate = SpeechGate()
         self.worker = DecodeWorker(self.asr)
         #: How `set_engine` makes a transcriber it has not built yet: `factory(name)`.
@@ -1545,6 +1554,11 @@ class Session:
         # and the guard below covers the other holder of a PortAudio stream, a spoken
         # reply. `getattr` because a fake microphone has no `refresh`, which is exactly
         # what keeps the suite from terminating the real PortAudio 1 800 times.
+        if self._mic_open_until:
+            # A tap can release and arm hands-free in the same hotkey drain.
+            # Both gestures can use the same open attempt.
+            self._mic_started = True
+            return
         if self._mic_lingering and not getattr(self.mic, "trouble", ""):
             # A release left this stream open a moment ago (`MIC_LINGER_SEC`). What it
             # captured in between belongs to nobody: drained, and the overflow counter
@@ -1559,7 +1573,11 @@ class Session:
             again = getattr(self.mic, "refresh", None)
             if callable(again) and not self.talking:
                 self._resetting_audio(again)
-            self.mic.start()
+            if self._background_mic:
+                self.mic.start_in_background()
+                self._mic_open_until = time.perf_counter() + MIC_OPEN_SEC
+            else:
+                self.mic.start()
         self._mic_started = True
         # Arming is the fresh start the give-up path promises, so nothing about the last
         # incident survives into this one: a second loss is announced as a second loss,
@@ -1570,9 +1588,31 @@ class Session:
         self._mic_was = ""
         self._mic_cut = 0.0
         self._last_activity = time.perf_counter()
-        self._check_calibrated_device()
+        if not self._mic_open_until:
+            self._check_calibrated_device()
         self._warm()
         self._set_state(State.IDLE)
+
+    def _poll_mic_open(self) -> None:
+        try:
+            if self.mic.finish_start():
+                self._mic_open_until = 0.0
+                self._check_calibrated_device()
+                return
+            if time.perf_counter() < self._mic_open_until:
+                return
+            reason = "Windows did not finish opening the microphone"
+        except Exception as exc:
+            reason = plain(str(exc))
+        self.mic.stop()
+        self._mic_open_until = 0.0
+        self._mic_started = False
+        self._ptt_opened = False
+        self._end_free_talk("")
+        self._settle_state()
+        self.diag.write("device", ok=False, reason="open")
+        self._emit("error", f"could not open the microphone - {reason}")
+        self._emit("disarm", "device")
 
     def warm(self) -> None:
         """Start loading the models now, before anybody asks them to decode anything.
@@ -1699,6 +1739,7 @@ class Session:
         would helpfully reopen a mic the user just switched off.
         """
         self.mic.stop()
+        self._mic_open_until = 0.0
         self._mic_started = False
         self._mic_lingering = False
         self._trigger_pending = None
@@ -1785,7 +1826,11 @@ class Session:
             self._ptt_opened = False
             self.warm()
             return True
-        self.start()
+        try:
+            self.start()
+        except Exception:
+            self._holding = False
+            raise
         self._ptt_opened = True
         return True
 
@@ -1815,8 +1860,9 @@ class Session:
             # what the reopen cost and why an unread stream is not a recording.
             # `_pump_linger` closes it a minute from now if no hold comes back.
             self._mic_started = False
-            self._mic_lingering = True
-            self._linger_until = time.perf_counter() + MIC_LINGER_SEC
+            if not self._mic_open_until:
+                self._mic_lingering = True
+                self._linger_until = time.perf_counter() + MIC_LINGER_SEC
             # The hygiene `pause()` does either side of the generation bump, minus the
             # bump: a gate left open would resume the next hold mid-utterance with no
             # onset, and blocks captured after the release belong to nobody.
@@ -1873,6 +1919,7 @@ class Session:
             pass
         self._mic_started = False
         self._mic_lingering = False
+        self._mic_open_until = 0.0
         self.free_talk = False
         self._cancel.set()
         self._ask_stop.set()
@@ -2109,7 +2156,7 @@ class Session:
         decoration — "busy, still listening" and "busy, and deaf" are different promises
         to the user, and only the second one means *stop talking*.
         """
-        return not (self.talking or self.editing)
+        return not (self.talking or self.editing or self._mic_open_until)
 
     @property
     def capturing(self) -> bool:
@@ -2123,7 +2170,7 @@ class Session:
         at all, which made a muted microphone indistinguishable from a dead
         application. This is the honest answer to "is it on".
         """
-        return self._mic_started
+        return self._mic_started and not self._mic_open_until
 
     @property
     def talking(self) -> bool:
@@ -2194,6 +2241,11 @@ class Session:
     # -- the pump ----------------------------------------------------------
 
     def tick(self) -> None:
+        if self._mic_open_until and self._mic_started:
+            self._poll_mic_open()
+        if self._mic_open_until:
+            self.pump_results()
+            return
         self._pump_audio()
         self.pump_results()
         # Deliberately in tick() and not in pump_results(): auto-ask needs a live
@@ -2213,6 +2265,11 @@ class Session:
         disarming while waiting is the natural thing to do — especially now that Flow
         goes deaf while it reads a reply aloud.
         """
+        if self._mic_open_until and not self._mic_started:
+            # No replacement hold or toggle wanted the pending stream this frame.
+            self.mic.stop()
+            self._mic_open_until = 0.0
+            self.diag.write("device", ok=False, reason="released while opening")
         self._run_posted()
         # First, so a save owed by *last* frame's decode lands here — after the paste
         # that frame went on to do — rather than in front of this frame's.
@@ -4858,6 +4915,8 @@ class Session:
             return f"{self._mic_on_loan} - wait for it to finish"
         if self.talking:
             return "finish the reply first"
+        if self._background_mic and self.mic.opening:
+            return "Windows is still opening the microphone"
         if self._mic_started:
             self.pause()
             # "lent", so a surface that reads the reason does not draw it as a device
