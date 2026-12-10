@@ -354,7 +354,8 @@
   }
 
   function buildSizeText(builds, selected) {
-    return selected && selected.key !== builds.active ? `${selected.size_text} download` : "";
+    if (!selected || selected.key === builds.active) return "";
+    return selected.installed ? "Already downloaded" : `${selected.size_text} download`;
   }
 
   function speechBuildCard(builds) {

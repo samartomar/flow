@@ -2592,7 +2592,7 @@ class Session:
         """
         self._mic_trouble = reason
         self._mic_tries = 0
-        self._mic_next_try = 0.0  # the first attempt is this frame
+        self._mic_next_try = time.perf_counter()  # the first attempt is this frame
         self._mic_was = plain(getattr(self.mic, "opened_name", "") or "")
         self.diag.write("device", ok=False, reason="lost")
 
