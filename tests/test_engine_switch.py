@@ -243,6 +243,61 @@ class TestSwitching(_Case):
         self.assertFalse(self.session._switching_engine)
 
 
+class TestManagedBuild(_Case):
+    def setUp(self):
+        super().setUp()
+        from flow.home import Home
+
+        self.session.home = Home(self.session, profile=self.profile)
+        self.session.home.build_choices = ("int8",)
+        self.profile.engine = "whisper"
+        self.profile.final_model = "small"
+        self.assertTrue(self.profile.save())
+
+    def test_commit_only_after_loaded_and_the_utterance_finishes(self):
+        self.gate = threading.Event()
+        self.session.home.stage_build("int8")
+        self.assertEqual(reloaded(self.profile.path).speech_build, "")
+        self.assertIs(self.session.asr, self.whisper)
+        self.session._utter = [np.zeros(1)]
+        self.gate.set()
+        self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertTrue(self.whisper.loaded)
+        self.assertEqual(reloaded(self.profile.path).engine, "whisper")
+        self.session._utter.clear()
+        self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        saved = reloaded(self.profile.path)
+        self.assertEqual(saved.speech_build, "int8")
+        self.assertEqual(saved.final_model, "small")
+
+    def test_cancel_while_loading_keeps_the_previous_recognizer_and_preference(self):
+        self.gate = threading.Event()
+        self.session.home.stage_build("int8")
+        self.session.home.cancel_build()
+        self.gate.set()
+        self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertIs(self.session.asr, self.whisper)
+        self.assertTrue(self.whisper.loaded)
+        self.assertFalse(self.built[0].loaded)
+        self.assertEqual(reloaded(self.profile.path).speech_build, "")
+
+    def test_failed_load_can_be_retried_from_the_cache(self):
+        def fail(*_):
+            raise RuntimeError("could not load the weights")
+
+        factory = self.session.engine_factory
+        with mock.patch.object(FakeEngine, "load", fail):
+            self.session.home.stage_build("int8")
+            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+            self.assertEqual(self.session.engine_switch()["state"], "failed")
+            self.assertIs(self.session.asr, self.whisper)
+            self.assertEqual(reloaded(self.profile.path).speech_build, "")
+        self.assertIs(self.session.engine_factory, factory)
+        self.session.home.stage_build("int8")
+        self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
+
 class TestSwitchingBetweenBuilds(_Case):
     """fp32 and int8 are different transcribers, so a build change is an engine change."""
 

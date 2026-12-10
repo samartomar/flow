@@ -352,6 +352,9 @@ class Api:
             ("POST", "/api/models/delete"): self.model_delete,
             ("POST", "/api/models/use"): self.model_use,
             ("POST", "/api/models/engine"): self.model_engine,
+            ("POST", "/api/models/build"): self.model_build,
+            ("POST", "/api/models/build/cancel"): self.model_build_cancel,
+            ("POST", "/api/models/cleanup"): self.model_cleanup,
             ("POST", "/api/models/engine/cancel"): self.model_engine_cancel,
             ("POST", "/api/agent"): self.agent,
             ("POST", "/api/replies"): self.replies,
@@ -655,6 +658,8 @@ class Api:
 
     def models(self, _body: dict) -> dict:
         speech = self.home.models.snapshot()
+        if getattr(self.home, "build_choices", ()):
+            speech["builds"] = self._call(self._speech_builds)
         s = self.session
 
         def read() -> dict:
@@ -732,6 +737,8 @@ class Api:
         return spec
 
     def model_download(self, body: dict) -> dict:
+        if getattr(self.home, "build_choices", ()):
+            raise ApiError("Choose an available Parakeet build in Models")
         spec = self._spec(body)
         self.home.models.downloads.start(spec)
         return self.models({})
@@ -777,6 +784,8 @@ class Api:
         self._call(remember)
 
     def model_delete(self, body: dict) -> dict:
+        if getattr(self.home, "build_choices", ()):
+            raise ApiError("Use the cleanup offer to remove obsolete Flow downloads")
         if body.get("name") == LEGACY_ROW:
             # What the first Parakeet (sherpa-onnx) left behind: never read by this
             # runtime, never deleted unasked, removed here when somebody asks.
@@ -814,6 +823,8 @@ class Api:
         device = body.get("device")
         from .models import complete
 
+        if getattr(self.home, "build_choices", ()):
+            raise ApiError("Choose an available Parakeet build in Models")
         # A model that left the list is still a model Flow can run, when it is already on
         # this PC: the Models page shows the one the profile names, and a press of "Use
         # these" that changes only the other tier must not be refused for it. Not
@@ -851,6 +862,77 @@ class Api:
             self._call(lambda: self.session.set_models(partial, final, device))
         return self.models({})
 
+    def _speech_builds(self) -> dict:
+        from .. import parakeet
+
+        profile = self.profile
+        active = self.session.engine_variant
+        requested = self.home.requested_build
+        builds = []
+        for key in self.home.build_choices:
+            variant = parakeet.VARIANTS[key]
+            size = variant.bytes
+            if key == "gpu":
+                size += parakeet.RUNTIMES[parakeet.gpu_backend()[0]].zip.size
+            builds.append({"key": key, "language": variant.language,
+                           "precision": variant.precision, "size_text": human(size),
+                           "installed": parakeet.model_present(key)})
+        status = self.session.engine_switch()
+        if requested:
+            job = self.home.models.downloads.jobs().get(BY_VARIANT[requested].name)
+            if job is not None and job.state in ("running", "failed"):
+                status = {**job.public(),
+                          "state": "downloading" if job.state == "running" else "failed",
+                          "engine": "parakeet", "variant": requested, "reason": job.error,
+                          "downloaded": human(job.done), "download_size": human(job.total)}
+        usable = active and parakeet.model_present(active)
+        if requested == active and getattr(profile, "speech_build", "") != active:
+            usable = usable and self.session.asr.loaded
+        cleanup = (parakeet.legacy_bytes() if profile is not None and usable
+                   and profile.speech_build == active and not profile.speech_cleanup_decided else 0)
+        active_build = next((build for build in builds if build["key"] == active), None)
+        if usable and active_build is None:
+            variant = parakeet.VARIANTS[active]
+            active_build = {"language": variant.language, "precision": variant.precision,
+                            "size_text": human(variant.bytes)}
+        return {"options": builds, "active": active if usable else "",
+                "active_build": active_build if usable else None,
+                "engine": self.session.engine, "default": self.home.default_build,
+                "backend": self.session.asr.device if self.session.engine == "parakeet" else "",
+                "requested": requested, "switch": status, "cleanup": human(cleanup) if cleanup else ""}
+
+    def model_build(self, body: dict) -> dict:
+        key = body.get("build")
+        if key not in getattr(self.home, "build_choices", ()):
+            raise ApiError("Choose a Parakeet build available on this computer")
+        self._call(lambda: self.home.stage_build(key))
+        return self.models({})
+
+    def model_build_cancel(self, _body: dict) -> dict:
+        if getattr(self.home, "build_choices", ()):
+            self._call(self.home.cancel_build)
+        return self.models({})
+
+    def model_cleanup(self, body: dict) -> dict:
+        action = body.get("action")
+        if action not in ("remove", "keep"):
+            raise ApiError("Choose whether to keep or remove older Parakeet files")
+
+        def decide() -> None:
+            from .. import parakeet
+
+            if not self.home.build_choices or not self._speech_builds()["cleanup"]:
+                raise ApiError("There are no obsolete Flow model files to remove")
+            if action == "remove" and not parakeet.remove_legacy():
+                raise ApiError("Could not remove the old Parakeet files")
+            self.profile.speech_cleanup_decided = True
+            if not self.profile.save():
+                self.profile.speech_cleanup_decided = False
+                raise ApiError("Could not save the cleanup decision")
+
+        self._call(decide)
+        return self.models({})
+
     def model_engine(self, body: dict) -> dict:
         """Choose the speech engine: Whisper, or Parakeet from NVIDIA.
 
@@ -869,6 +951,8 @@ class Api:
 
         from .. import parakeet
 
+        if getattr(self.home, "build_choices", ()):
+            raise ApiError("Choose an available Parakeet build in Models")
         name = body.get("engine")
         if name not in ENGINES:
             raise ApiError("the engine is " + " or ".join(ENGINES))
@@ -1611,7 +1695,22 @@ class Api:
             # first run's own step (Mac parity slice 4). None anywhere else.
             "mac_access": self._mac_access(),
         }
-        if self._gpu_first_run():
+        if getattr(self.home, "build_choices", ()):
+            key = self.home.default_build
+            row = rows[BY_VARIANT[key].name]
+            loaded = bool(live["loaded"]) and live["engine"] == "parakeet"
+            status = self._call(self._speech_builds)["switch"] or {}
+            single = model(row["name"])
+            page["model"] = {
+                "partial": single, "final": single, "single": True,
+                "ready": row["installed"] and status.get("state") != "failed",
+                "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
+                "downloading": status.get("state") == "downloading", "alternative": None,
+                "device": row["backend"].lower() if key == "gpu" else "cpu",
+                "gpu": speech["gpu"], "measured_on": speech["measured_on"],
+                "switch": status,
+            }
+        elif self._gpu_first_run():
             page["model"] = self._gpu_model(live, speech)
         return page
 
@@ -1744,6 +1843,14 @@ class Api:
         Models page's own route. "cancel" stops what is downloading.
         """
         action = body.get("action")
+        if getattr(self.home, "build_choices", ()):
+            if action == "download":
+                self._call(lambda: self.home.stage_build(self.home.default_build))
+            elif action == "cancel":
+                self._call(self.home.cancel_build)
+            else:
+                raise ApiError("the action is download or cancel")
+            return self.start_page({})
         names = self._call(lambda: getattr(getattr(self.session, "asr", None), "names", None))
         names = names if isinstance(names, tuple) else ()
         from .models import PARAKEET_GPU, complete

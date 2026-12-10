@@ -35,6 +35,7 @@ under `~/.flow/models`. The recorded silence clips are 48 kHz and are resampled 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -95,6 +96,47 @@ def percentile(values: list[float], q: float) -> float | None:
     return float(np.percentile(values, q)) if values else None
 
 
+OFFICIAL_REVISION = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b"
+OFFICIAL_RUNTIME = {
+    "cuda": "bb10ec6dc4bbc0b385a3a8c104ec85e64453a66b55ed1b7634fb978ea3844279",
+    "vulkan": "3427c6c73003fbb68faa6ff1c0a71adabf22a1814688da6bde05ed8a144a91ea",
+}
+OFFICIAL_SHA256 = "e3880d0aaaaf2c308ea2c35016b2b895c423eb3fda924c1b463d1c19b7f4d32e"
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+class OfficialServer(parakeet._Helper):
+    """Benchmark NVIDIA's HTTP adapter without adding it to Flow's build choices."""
+
+    ready_message = "serve session started"
+
+    def __init__(self, exe: Path, model: Path, backend: str):
+        super().__init__(exe, model)
+        self.backend = backend
+
+    def argv(self) -> list[str]:
+        return [str(self.exe), "serve", "--asr-model", str(self.model), "--backend",
+                self.backend, "--host", "127.0.0.1", "--port", str(self.port), "--no-ui"]
+
+
+def start_custom_weights(backend: str, weights: Path):
+    """Use the shipped helper with a separately pinned comparison artifact."""
+    exe = parakeet.verify_runtime(backend)
+    dirs = parakeet.cuda_dirs() if backend == "cuda" else []
+    helper = parakeet._Helper(exe, weights.resolve(), dirs)
+    try:
+        helper.start()
+        helper.recognise(np.zeros(SR, np.float32))
+    except BaseException:
+        helper.stop()
+        raise
+    return helper
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("variant", choices=sorted(parakeet.VARIANTS))
@@ -108,7 +150,18 @@ def main() -> None:
     ap.add_argument("--manifest", default="manifest-edacc.jsonl")
     ap.add_argument("--limit", type=int, default=10**9, help="first N clips (smoke runs)")
     ap.add_argument("--tag", default="", help="suffix for the results file")
+    ap.add_argument("--weights-revision", help="repo@revision for non-control --model-dir weights")
+    ap.add_argument("--weights-sha256", help="expected checksum for non-control weights")
+    ap.add_argument("--official-server", type=Path, help="verified NeMo-Speech.cpp binary")
+    ap.add_argument("--official-weights", type=Path, help="pinned NVIDIA v3 Q8_0 GGUF")
+    ap.add_argument("--runtime-archive", type=Path, help="archive the candidate came from")
+    ap.add_argument("--device-index", type=int, default=0, help="official GPU device index")
     args = ap.parse_args()
+    if args.official_server and (args.variant != "gpu" or not args.backend
+                                 or not args.official_weights or not args.runtime_archive):
+        ap.error("official comparison requires gpu, --backend, --official-weights and --runtime-archive")
+    if args.official_weights and not args.official_server:
+        ap.error("--official-weights requires --official-server")
 
     if args.models_dir:
         parakeet.MODELS_DIR = Path(args.models_dir)
@@ -116,20 +169,56 @@ def main() -> None:
     backend = (args.backend or parakeet.gpu_backend()[0]) if gpu else ""
     label = f"{args.variant}-{backend}" if gpu else args.variant
     threads = args.threads or parakeet.default_threads()
-    t0 = time.perf_counter()
-    model = parakeet.load_model(args.variant, args.model_dir, threads, backend or None)
-    load_s = time.perf_counter() - t0
-    print(f"parakeet {label}: load {load_s:.2f}s"
-          + ("" if gpu else f", {threads} threads"), flush=True)
-
+    model = None
+    identity = {}
+    if gpu and not args.official_server:
+        weights = (Path(args.model_dir) if args.model_dir else parakeet.variant_dir("gpu"))
+        weights /= parakeet.VARIANTS["gpu"].files[0].name
+        digest = sha256(weights)
+        expected = args.weights_sha256 or parakeet.VARIANTS["gpu"].files[0].sha256
+        if digest != expected or bool(args.weights_sha256) != bool(args.weights_revision):
+            ap.error("weights must match the shipped pin or supply a revision and matching SHA-256")
+        identity["weights-sha256"] = digest
     try:
-        run(args, model, label, gpu, backend, threads, load_s)
-    finally:
+        if args.official_server:
+            weights_hash = sha256(args.official_weights)
+            if weights_hash != OFFICIAL_SHA256:
+                ap.error("official GGUF does not match its pin")
+            label += "-official"
+            model = OfficialServer(args.official_server.resolve(), args.official_weights.resolve(),
+                                   f"{backend}:{args.device_index}")
+            archive_hash = sha256(args.runtime_archive)
+            if archive_hash != OFFICIAL_RUNTIME.get(backend):
+                ap.error("official Windows runtime archive does not match the backend pin")
+            identity.update({
+                "runtime_archive_sha256": archive_hash,
+                "server-sha256": sha256(args.official_server),
+                "weights-sha256": weights_hash,
+                "requested_device": model.backend,
+            })
+            t0 = time.perf_counter()
+            model.start()
+        else:
+            t0 = time.perf_counter()
+            if gpu and args.weights_sha256:
+                model = start_custom_weights(backend, weights)
+            else:
+                model = parakeet.load_model(args.variant, args.model_dir, threads, backend or None)
+        load_s = time.perf_counter() - t0
         if gpu:
+            identity["runtime_device_log"] = [
+                line for line in model.log_text().splitlines()
+                if any(key in line.lower() for key in ("gtx", "radeon", "cuda", "vulkan", "metal"))
+            ]
+        print(f"parakeet {label}: load {load_s:.2f}s"
+              + ("" if gpu else f", {threads} threads"), flush=True)
+        run(args, model, label, gpu, backend, threads, load_s, identity)
+    finally:
+        if gpu and model is not None:
             model.stop()
 
 
-def run(args, model, label, gpu, backend, threads, load_s) -> None:
+def run(args, model, label, gpu, backend, threads, load_s, extra_identity) -> None:
     for _ in range(3):  # warm-up: kernel selection and allocator growth, off the clock
         parakeet.decode_full(model, np.zeros(3 * SR, np.float32))
 
@@ -192,6 +281,7 @@ def run(args, model, label, gpu, backend, threads, load_s) -> None:
         "quality_p5": percentile(values, 5),
         "quality_p50": percentile(values, 50),
         "clips_below_threshold": below,
+        "clips_with_quality": len(values),
         "threshold": bar,
         "clips": len(clips),
     }
@@ -200,13 +290,13 @@ def run(args, model, label, gpu, backend, threads, load_s) -> None:
           f"p50={summary['p50_ms']:.0f}ms p95={summary['p95_ms']:.0f}ms load={load_s:.2f}s "
           f"empty={summary['empty_clips']}")
     print(f"{'mean word conf' if gpu else 'mean token log-prob'} over {len(values)} clips: "
-          f"p1={summary['quality_p1']:.2f} p5={summary['quality_p5']:.2f} "
-          f"p50={summary['quality_p50']:.2f}; {below} below {bar}")
+          f"p1={summary['quality_p1']} p5={summary['quality_p5']} "
+          f"p50={summary['quality_p50']}; {below} below {bar}")
     invented = [q for q in quiet if q["expected_empty"] and q["text"]]
     print(f"silence/noise: {len(invented)} of "
           f"{sum(q['expected_empty'] for q in quiet)} empty clips invented text"
           + "".join(f"\n  {q['name']}: {q['text']!r} (quality "
-                    f"{(q['mean_logprob'] if q['mean_logprob'] is not None else q['mean_word_conf']):.2f})"
+                    f"{(q['mean_logprob'] if q['mean_logprob'] is not None else q['mean_word_conf'])})"
                     for q in invented))
 
     out = BENCH / f"results-parakeet-{label}{args.tag}.json"
@@ -222,13 +312,19 @@ def run(args, model, label, gpu, backend, threads, load_s) -> None:
 
     identity = payload["identity"]
     variant = parakeet.VARIANTS[args.variant]
-    if gpu:
+    if args.official_server:
+        identity["runtime"] = "NVIDIA/NeMo-Speech.cpp@v0.3.1"
+    elif gpu:
         identity["parakeet.cpp"] = f"{parakeet.CPP_REPO}@{parakeet.CPP_VERSION}"
         identity["server-sha256"] = parakeet.RUNTIMES[backend].exe_sha256
     else:
         for package in ("onnx-asr", "onnxruntime"):
             identity[package] = md.version(package)
-    identity["models"][f"parakeet-{label}"] = f"{variant.repo}@{variant.revision}"
+    identity.update(extra_identity)
+    identity["models"][f"parakeet-{label}"] = (
+        f"nvidia/parakeet-tdt-0.6b-v3@{OFFICIAL_REVISION}" if args.official_server
+        else args.weights_revision or f"{variant.repo}@{variant.revision}"
+    )
     out.write_text(json.dumps(payload, indent=1), encoding="utf-8")
     print(f"detail -> {out}")
 

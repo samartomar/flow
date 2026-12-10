@@ -335,6 +335,43 @@
     return `<div class="strip ${tone}" role="status" aria-live="polite">${body}</div>`;
   }
 
+  function speechBuildCard(builds) {
+    const active = builds.active_build;
+    const selected = builds.options.find((b) => b.key === (builds.requested || builds.active))
+      || builds.options.find((b) => b.key === builds.default);
+    const choice = (key, label) => {
+      const values = [...new Set(builds.options.map((b) => b[key]))];
+      if (values.length < 2) return "";
+      return `<label for="build-${key}">${label}<select id="build-${key}" name="${key}">
+        ${values.map((v) => `<option value="${esc(v)}" ${selected[key] === v ? "selected" : ""}>${esc(v)}</option>`).join("")}
+      </select></label>`;
+    };
+    const sw = builds.switch;
+    const busy = sw && ["downloading", "waiting", "loading"].includes(sw.state);
+    const progress = !sw || sw.state === "done" ? "" : sw.state === "downloading"
+      ? `<p>Downloading ${esc(sw.downloaded)} of ${esc(sw.download_size)}</p>
+        <progress aria-label="Parakeet download" max="${sw.total || 1}" value="${sw.done || 0}"></progress>`
+      : `<p>${sw.state === "waiting" ? "Switching after this utterance" : sw.state === "loading"
+        ? "Loading Parakeet" : esc(sw.reason)}</p>`;
+    const picker = builds.options.length > 1
+      ? `<div class="choose">${choice("language", "Language")}${choice("precision", "Weights")}</div>` : "";
+    return `<section class="card">
+      <h2>Speech recognition</h2>
+      ${active ? `<p><b>Parakeet TDT 0.6B · ${esc(active.language)} · ${esc(active.precision)}</b>
+        <span class="note"> · ${esc(builds.backend.toUpperCase())} · ${esc(active.size_text)} download</span></p>`
+        : `<p>${builds.engine === "parakeet" ? "Set up Parakeet for Dictate, Refine and Ask."
+          : "Your current recognizer stays available while Parakeet is set up."}</p>`}
+      <div role="status">${progress}</div>
+      ${busy ? `<button type="button" class="btn sm" data-act="build-cancel">Cancel</button>`
+        : `${picker}
+          ${picker || !active || (sw && sw.state === "failed")
+            ? `<button type="button" class="btn primary" data-act="build-use">${sw && sw.state === "failed" ? "Retry" : active ? "Use build" : "Set up Parakeet"}</button>` : ""}`}
+      ${builds.cleanup ? `<div class="row wrap"><p class="note grow">Older Flow Parakeet files use ${esc(builds.cleanup)}.</p>
+        <button type="button" class="btn sm" data-act="build-cleanup" data-value="keep">Keep files</button>
+        <button type="button" class="btn sm" data-act="build-cleanup" data-value="remove">Remove files</button></div>` : ""}
+    </section>`;
+  }
+
   let browsingEngine = "";
   function renderModels(d) {
     const sp = d.speech;
@@ -455,7 +492,7 @@
         `<option value="${esc(v.name)}" ${v.name === vo.current ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</optgroup>`)).join("");
     return `
       <div class="page-head"><div class="grow"><h1>Models</h1><p class="sub">What hears you, what answers you, and what talks back.</p></div></div>
-      <section class="card tight"><div class="row wrap pc">
+      ${sp.builds ? speechBuildCard(sp.builds) : `      <section class="card tight"><div class="row wrap pc">
         ${icon("chip", onGpu ? C.green : C.muted, 22)}
         <div class="col grow">
           <div class="row wrap"><b>${esc(gpu ? gpu.name : (MAC ? "No GPU found" : "No NVIDIA GPU found"))}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
@@ -501,6 +538,7 @@
           ? "Errors per 100 words were measured on 300 clips of accented English (EdAcc), the same clips as the Whisper models; speed is how many times faster than you talk. The Accurate and Light versions were measured on a CPU with 8 threads, so they are not comparable to the Whisper speeds; the GPU version was measured on the same GTX 1070 as the Whisper speeds, through CUDA or Vulkan as marked. They compare the models - your own voice is its own measurement. Parakeet is NVIDIA's model (CC-BY-4.0), run through onnx-asr and parakeet.cpp (MIT)."
           : `Errors per 100 words and speed were measured on ${esc(sp.measured_on)}; speed is how many times faster than you talk. They compare the models - your own voice is its own measurement.`}</p>
       </section>
+`}
       <div class="split">
         <section class="card">
           <div class="row"><h2 class="grow">Ask and Refine</h2><span class="note">${ag.available.length ? "found on " + HERE + "" : ""}</span></div>
@@ -1227,7 +1265,7 @@
     const gpu = m.gpu && m.gpu.name ? m.gpu.name.replace(/^NVIDIA\s+(GeForce\s+)?/i, "") : "";
     const measuredHere = gpu && m.measured_on.includes(gpu);
     const speed = m.final.speed ? Math.round(m.final.speed) : 0;
-    const onGpu = m.device === "cuda" || m.device === "vulkan";
+    const onGpu = ["cuda", "vulkan", "metal"].includes(m.device);
     const why = onGpu && speed
       ? (measuredHere ? `Your ${esc(gpu)} runs it about ${speed} times faster than you talk.`
         : `On a GTX 1070 it runs about ${speed} times faster than speech; ${esc(gpu || "your card")} is likely no slower.`)
@@ -1241,6 +1279,7 @@
       <h1 class="fr-title">Getting the speech model</h1>
       <p class="sub">Recommended for ${HERE}: <b>${esc(m.final.name)}</b>. ${why}</p>
       <div class="col">${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview") : `${modelLine(m.final, "writes the words that get pasted")}${modelLine(m.partial, "draws the live preview")}`}</div>
+      ${m.switch?.state === "failed" ? `<p class="note warn" role="status">${esc(m.switch.reason)}</p>` : ""}
       ${action}
       ${m.alternative && !m.ready ? `<p class="note">Short on space or time? <button type="button" class="linkish" data-act="fr-models" data-value="smaller">Use ${esc(m.alternative.final)} instead${m.alternative.size_text ? " - " + esc(m.alternative.size_text) : ""}</button></p>` : ""}`;
   }
@@ -1577,6 +1616,18 @@
       }
       redraw();
     },
+    "build-use": () => {
+      const b = data.speech.builds;
+      const language = document.getElementById("build-language")?.value;
+      const precision = document.getElementById("build-precision")?.value;
+      const chosen = language || precision
+        ? b.options.find((o) => (!language || o.language === language) && (!precision || o.precision === precision))
+        : b.options.find((o) => o.key === (b.requested || b.default));
+      if (!chosen) return toast("Choose weights available for that language", true);
+      return run(() => api("models/build", { build: chosen.key }));
+    },
+    "build-cancel": () => run(() => api("models/build/cancel", {}), "Cancelled"),
+    "build-cleanup": (el) => run(() => api("models/cleanup", { action: el.dataset.value })),
     "pk-use": (el) => run(() => api("models/engine", { engine: "parakeet", variant: el.dataset.value, installed_only: true }),
       "Choosing that Parakeet"),
     "engine-cancel": () => run(() => api("models/engine/cancel", {}), "Cancelled"),
@@ -1891,7 +1942,7 @@
       // Models refreshes while something is moving on it; Voice while it is listening;
       // Home every few seconds.
       const moving = name === "models" && data && data.speech
-        && (data.speech.loading || data.speech.switch || data.speech.models.some((m) => m.download && m.download.state === "running")
+        && (data.speech.loading || data.speech.builds?.switch || data.speech.switch || data.speech.models.some((m) => m.download && m.download.state === "running")
           || packsBusy(data));
       const listening = voiceBusy(name);
       // Conversations re-reads when the live conversation moved under it: an answer on

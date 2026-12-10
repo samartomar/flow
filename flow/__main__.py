@@ -922,6 +922,8 @@ def _run_app(args, desktop_launch=None) -> int:
         default_partial, default_final = default_models(resolved)
         return asked_partial or default_partial, asked_final or default_final, lines
 
+    from . import parakeet
+
     planned = None
     partial_name = final_name = ""
     if sys.platform == "darwin" and args.engine == "auto":
@@ -931,9 +933,46 @@ def _run_app(args, desktop_launch=None) -> int:
     saved_variant = profile.parakeet_model if profile is not None else None
     # A flag that names a Whisper model is asking for Whisper, whatever `auto` would pick.
     whisper_asked = bool(args.model or args.partial_model or args.final_model)
-    engine, engine_why = _engine(
-        args, partial_name, final_name, saved=saved_engine, variant=saved_variant,
-        whisper_asked=whisper_asked)
+    build_choices = ()
+    selected_build = ""
+    active_variant = saved_variant
+    existing_profile = profile is not None and profile.path.is_file()
+    if args.engine == "auto" and not whisper_asked:
+        backend = "" if args.decode_device == "cpu" else parakeet.gpu_backend()[0]
+        build_choices = parakeet.qualified_builds(backend or "cpu")
+    if build_choices:
+        saved_build = getattr(profile, "speech_build", "")
+        selected_build = (saved_build if saved_build in build_choices else
+                          next(key for key in build_choices
+                               if parakeet.VARIANTS[key].language == "Multilingual v3"))
+        engine, engine_why = "parakeet", ""
+        active_variant = selected_build
+        if existing_profile and (
+                saved_build != selected_build or not parakeet.model_present(selected_build)):
+            # Keep an existing recognizer available while its replacement is staged.
+            old_partial, old_final, _ = planned or decode_plan()
+            previous, why = _engine(
+                args, old_partial, old_final, saved=saved_engine, variant=saved_variant)
+            if previous == "parakeet":
+                active_variant = (parakeet.resolve_variant(saved_variant)
+                                  if saved_engine == "parakeet" else "gpu")
+            elif previous == "native":
+                engine, engine_why = previous, why
+            else:
+                from pathlib import Path
+
+                from .home.models import BY_NAME, BY_RETIRED, complete
+
+                def local_model(name):
+                    spec = BY_NAME.get(name) or BY_RETIRED.get(name)
+                    return complete(spec.repo) if spec else (Path(name) / "model.bin").is_file()
+
+                if all(local_model(name) for name in (old_partial, old_final)):
+                    engine = "whisper"
+    else:
+        engine, engine_why = _engine(
+            args, partial_name, final_name, saved=saved_engine, variant=saved_variant,
+            whisper_asked=whisper_asked)
 
     def say_models() -> None:
         """The device and model lines, from a thread, after the pill is on screen."""
@@ -943,8 +982,7 @@ def _run_app(args, desktop_launch=None) -> int:
             from .parakeet import (BACKEND_LABEL, VARIANTS, default_threads, gpu_backend,
                                    resolve_variant)
 
-            variant = VARIANTS[resolve_variant(
-                profile.parakeet_model if profile is not None else None)]
+            variant = VARIANTS[resolve_variant(active_variant)]
             if variant.name == VARIANTS["gpu"].name:
                 backend = BACKEND_LABEL.get(gpu_backend()[0], "GPU")
                 say(f"engine: Parakeet ({variant.name}, parakeet.cpp) on the GPU via {backend}, "
@@ -1143,8 +1181,7 @@ def _run_app(args, desktop_launch=None) -> int:
         # The asked-for names, or None: the transcriber resolves a None to the tier
         # its device wants, the same answer `decode_plan` reaches for the startup line.
         asr=(_native_transcriber() if engine == "native"
-             else _parakeet_transcriber(
-                 lexicon, profile.parakeet_model if profile is not None else None)
+             else _parakeet_transcriber(lexicon, active_variant)
              if engine == "parakeet"
              else WhisperTranscriber(
                  asked_partial, asked_final, lexicon=lexicon,
@@ -1441,10 +1478,15 @@ def _run_app(args, desktop_launch=None) -> int:
     # The first run on a PC with a GPU backend and no Parakeet GPU build: `_engine` kept
     # Whisper for this launch and said so on the startup line; this is the download that
     # takes over. Through `home` for the reason `_background_gpu_fetch` gives.
-    _background_gpu_fetch(home, args, saved_engine, saved_variant, whisper_asked)
-    # And what the first run's model step reads, so it shows the build this launch is on
-    # (or about to be) and not a Whisper pair that would be fetched as well.
-    home.gpu_auto = _gpu_auto(args, saved_engine, saved_variant, whisper_asked)
+    if build_choices:
+        home.build_choices = build_choices
+        home.default_build = selected_build
+        if (getattr(profile, "speech_build", "") != selected_build
+                or not parakeet.model_present(selected_build)):
+            home.stage_build(selected_build)
+    else:
+        _background_gpu_fetch(home, args, saved_engine, saved_variant, whisper_asked)
+        home.gpu_auto = _gpu_auto(args, saved_engine, saved_variant, whisper_asked)
 
     # Started by Flow.app on a Mac (docs/mac-app-plan.md): its menu-bar icon sends the
     # pill's own menu commands down stdin and shows what this core reports back. None
@@ -1528,7 +1570,11 @@ def _run_app(args, desktop_launch=None) -> int:
     # `--no-profile` has nowhere to remember that it ran, so it never does.
     first_run = profile is not None and not profile.welcomed
     if not args.no_warm and (profile is None or profile.warm):
-        if first_run:
+        staging_current = (build_choices and home.requested_build == active_variant
+                           and engine == "parakeet")
+        if staging_current:
+            pass  # The verified download will load and activate the build.
+        elif first_run:
             # Not a load that is also a silent download. On a new PC the models are not
             # here yet, and warming would start fetching three gigabytes behind the words
             # "loading the model" — the step that shows the download with its progress

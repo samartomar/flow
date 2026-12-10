@@ -500,6 +500,15 @@ class TestTheOldSherpaFolder(_TempCase):
         self.assertFalse(parakeet.remove_legacy())
 
 
+    def test_a_shared_hard_link_does_not_count_as_reclaimable(self):
+        root = self.old()
+        shared = root.parent / "shared.onnx"
+        shared.hardlink_to(root / "encoder.int8.onnx")
+        self.assertEqual(parakeet.legacy_bytes(), 0)
+        self.assertFalse(parakeet.remove_legacy())
+        self.assertEqual(shared.stat().st_size, 100)
+
+
 class TestFetch(_TempCase):
     """The download, through `file://` URLs — no network."""
 

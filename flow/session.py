@@ -4620,7 +4620,10 @@ class Session:
         if self._switching_engine:
             self._queue_engine(name, variant, want)
             return True
-        if name == self.engine and want == self.engine_variant:
+        same = name == self.engine and want == self.engine_variant
+        managed = name == "parakeet" and want in getattr(getattr(self, "home", None), "build_choices", ())
+        saved_build = getattr(self.profile, "speech_build", "")
+        if same and (not managed or (saved_build == want and self.asr.loaded)):
             # The engine already running: that is also the way to take back a queued choice.
             self._pending_engine = None
             self._engine_result = None
@@ -4631,7 +4634,7 @@ class Session:
         self._pending_engine = None
         key = self._engine_key(name, want)
         try:
-            new = self._engines.get(key) or self.engine_factory(name, want)
+            new = self.asr if same else self._engines.get(key) or self.engine_factory(name, want)
         except Exception as exc:
             self._engine_failed(name, want, f"could not start {label} - {exc}")
             return False
@@ -4645,6 +4648,11 @@ class Session:
             self._engine_failed(name, want, text)
 
         def finish() -> None:
+            if managed and getattr(self.home, "requested_build", "") != want:
+                self._switching_engine = False
+                if self.asr is not new:
+                    new.unload()
+                return
             if getattr(self, "_closed", False):
                 self._switching_engine = False
                 new.unload()
@@ -4666,8 +4674,11 @@ class Session:
             self._engines[self._engine_key(getattr(old, "engine", "whisper"),
                                            getattr(old, "variant", ""))] = old
             self._engines[key] = new
-            old.unload()
+            if old is not new:
+                old.unload()
             if self.profile is not None:
+                if managed:
+                    self.profile.speech_build = want
                 self.profile.engine = name
                 if variant is not None:
                     self.profile.parakeet_model = variant
@@ -4701,6 +4712,8 @@ class Session:
             except Exception as exc:
                 # Bound now: `exc` is deleted when this block ends, and the lambda runs later.
                 text = f"{label} did not load ({exc})"
+                if new is not self.asr:
+                    new.unload()
                 self.post(lambda: fail(text))
                 return
             self.post(finish)
@@ -4763,7 +4776,10 @@ class Session:
         result = self._engine_result
         if result is not None:
             ttl = ENGINE_DONE_SEC if result["state"] == "done" else ENGINE_FAILED_SEC
-            if time.monotonic() - result["at"] <= ttl:
+            managed_failure = (result["state"] == "failed" and result["variant"]
+                               and result["variant"] == getattr(
+                                   getattr(self, "home", None), "requested_build", ""))
+            if managed_failure or time.monotonic() - result["at"] <= ttl:
                 return shape(result["state"], result["engine"], result["variant"],
                              result["reason"])
             self._engine_result = None

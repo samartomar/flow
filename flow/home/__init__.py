@@ -51,6 +51,9 @@ class Home:
         #: lands) or "" (not on this path). Set by `__main__` from the same `_gpu_auto`
         #: that chose the engine, so the first run's model step cannot disagree with it.
         self.gpu_auto = ""
+        self.build_choices: tuple[str, ...] = ()
+        self.default_build = ""
+        self.requested_build = ""
         self.bridge = Bridge(session.post)
         self.models = ModelManager(session, on_downloaded=self._downloaded)
         #: What the Voice page's listening tasks open instead of a real microphone, or
@@ -159,6 +162,29 @@ class Home:
 
     # -- downloads that finish after the page asked -------------------------------
 
+    def stage_build(self, key: str) -> None:
+        """Called on the session thread. Only the most recent request can activate."""
+        from .. import parakeet
+        from .models import BY_VARIANT
+
+        previous = self.requested_build
+        if previous and previous != key:
+            self.models.downloads.cancel(BY_VARIANT[previous].name)
+        self.requested_build = key
+        self.session.cancel_engine_switch()
+        if parakeet.model_present(key):
+            self.session.set_engine("parakeet", key)
+        else:
+            self.models.downloads.start(BY_VARIANT[key], then_use="build")
+
+    def cancel_build(self) -> None:
+        from .models import BY_VARIANT
+
+        if self.requested_build:
+            self.models.downloads.cancel(BY_VARIANT[self.requested_build].name)
+        self.requested_build = ""
+        self.session.cancel_engine_switch()
+
     def _downloaded(self, job) -> None:
         """A model somebody chose before it was here has arrived: use it now.
 
@@ -173,6 +199,17 @@ class Home:
             warm = getattr(self.session, "warm", None)
             if callable(warm):
                 self.session.post(warm)
+        if job.then_use == "build":
+            from .models import SPECS
+
+            key = SPECS[job.name].variant
+
+            def activate() -> None:
+                if self.requested_build == key:
+                    self.session.set_engine("parakeet", key)
+
+            self.session.post(activate)
+            return
         if job.then_use == "engine":
             # Parakeet was chosen before its model was here ("downloads first, then
             # takes over", as the tier dropdowns do). Posted, so the session applies it —

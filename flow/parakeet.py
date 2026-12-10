@@ -115,6 +115,7 @@ import importlib.util
 import io
 import os
 import shutil
+import stat
 import socket
 import subprocess
 import sys
@@ -190,6 +191,8 @@ class Variant:
     #: What runs it: "onnx" (onnx-asr, in this process) or "gpu" (parakeet.cpp's server,
     #: a helper process on the GPU).
     runtime: str = "onnx"
+    language: str = "Multilingual v3"
+    precision: str = "int8"
 
     @property
     def bytes(self) -> int:
@@ -204,7 +207,7 @@ VARIANTS: dict[str, Variant] = {
              "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36"),
         File("decoder_joint-model.onnx", 72_520_893,
              "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1"),
-        *_SHARED)),
+        *_SHARED), precision="fp32"),
     "int8": Variant("int8", "parakeet-tdt-0.6b-v3-int8", "int8", (
         File("encoder-model.int8.onnx", 652_183_999,
              "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
@@ -218,7 +221,7 @@ VARIANTS: dict[str, Variant] = {
         File("tdt-0.6b-v3-q8_0.gguf", 940_663_680,
              "4d69a4a6683f4f2d952bad794c1357ca6eb628027695b4699c5a9ad4cd07d757"),),
         repo="mudler/parakeet-cpp-gguf",
-        revision="741158ae71e64ef5c89385862c18f777d07a97a1", runtime="gpu"),
+        revision="741158ae71e64ef5c89385862c18f777d07a97a1", runtime="gpu", precision="Q8_0"),
 }
 
 #: About how long `load()` takes, in seconds, for the page to say "(about 3 s)". Measured
@@ -608,6 +611,30 @@ def model_present(key: str, model_dir: Path | None = None) -> bool:
     return bool(backend) and runtime_present(backend)
 
 
+# A build enters these lists after qualifying on that hardware path. The shipped
+# GPU weights remain the control on each GPU backend.
+QUALIFIED_BUILDS = {
+    "cpu": ("int8",),
+    "cuda": ("gpu",),
+    "vulkan": ("gpu",),
+    "metal": ("gpu",),
+}
+
+
+def qualified_builds(backend: str) -> tuple[str, ...]:
+    """Prefer the smallest multilingual build and collapse equivalent weight choices."""
+    keys = sorted(QUALIFIED_BUILDS.get(backend, ()), key=lambda key: VARIANTS[key].bytes)
+    seen = set()
+    result = []
+    for key in keys:
+        variant = VARIANTS[key]
+        choice = (variant.language, variant.precision)
+        if choice not in seen and not missing_runtime(key):
+            seen.add(choice)
+            result.append(key)
+    return tuple(result)
+
+
 def installed_variants() -> list[str]:
     return [key for key in VARIANTS if model_present(key)]
 
@@ -666,22 +693,44 @@ def legacy_dir() -> Path:
     return MODELS_DIR / LEGACY_NAME
 
 
-def legacy_bytes() -> int:
-    """What the first Parakeet's files still take, or 0 when there are none."""
+def _legacy_files() -> list[tuple[Path, int]]:
+    """Only regular files under Flow's obsolete model directory are eligible."""
     root = legacy_dir()
     try:
-        return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+        for parent in (MODELS_DIR, root):
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return []
+        files = []
+        for child in root.iterdir():
+            info = child.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return []
+            files.append((child, info.st_size))
+        return files
     except OSError:
-        return 0
+        return []
+
+
+def legacy_bytes() -> int:
+    """Bytes that can be reclaimed from Flow's original Parakeet download."""
+    return sum(size for _, size in _legacy_files())
 
 
 def remove_legacy() -> bool:
-    """Delete the first Parakeet's files. True when anything was removed."""
-    root = legacy_dir()
-    if not root.exists():
+    """Delete the old download after checking ownership again at the point of use."""
+    files = _legacy_files()
+    if not files:
         return False
-    shutil.rmtree(root, ignore_errors=True)
-    return not root.exists()
+    try:
+        for child, _ in files:
+            child.unlink()
+        legacy_dir().rmdir()
+    except OSError:
+        return False
+    return True
 
 
 # -- getting it ----------------------------------------------------------------
@@ -1304,6 +1353,8 @@ class _Helper:
     dictation session makes.
     """
 
+    ready_message = "listening on"
+
     def __init__(self, exe: Path, model: Path, env_dirs: list[str] | None = None,
                  prefix: list[str] | None = None) -> None:
         self.exe, self.model = Path(exe), Path(model)
@@ -1352,7 +1403,7 @@ class _Helper:
                 pass  # only the clean-up after a hard kill; the helper itself is fine
         deadline = time.monotonic() + timeout
         while True:
-            if "listening on" in self.log_text():
+            if self.ready_message in self.log_text():
                 return
             if self.proc.poll() is not None:
                 raise NotAvailable(self.failure())
