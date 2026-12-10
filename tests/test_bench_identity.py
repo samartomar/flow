@@ -31,7 +31,8 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 WRITERS = (
     "accent_bench.py", "asr_bench.py", "cold_start.py", "command_bench.py",
     "gate_bench.py", "guardrail_bench.py", "lexicon_bench.py", "live_check.py",
-    "parakeet_bench.py", "polish_check.py", "rescue_bench.py", "trigger_bias_bench.py",
+    "parakeet_bench.py", "parakeet_landing.py", "polish_check.py", "rescue_bench.py",
+    "trigger_bias_bench.py",
 )
 
 #: Deliberately not on that list. These write a manifest of the *data* a benchmark reads
@@ -55,7 +56,11 @@ class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
             with self.subTest(script=name):
                 # `assertTrue`, not `assertRegex`: a failed `assertRegex` prints the
                 # whole haystack, and the haystack here is a 400-line script.
-                self.assertTrue(written.search(body) is not None,
+                shared = name in ("parakeet_bench.py", "parakeet_landing.py")
+                assigned = (f'"{BENCH_KEY}": parakeet_identity(' in body
+                            or ('identity = parakeet_identity(' in body
+                                and f'"{BENCH_KEY}": identity' in body))
+                self.assertTrue(written.search(body) is not None or shared and assigned,
                                 f"{name} writes a result with no provenance in it")
 
     def test_and_imports_it_rather_than_reimplementing_the_resolver(self):
@@ -64,7 +69,11 @@ class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
         for name in WRITERS:
             body = (SCRIPTS / name).read_text(encoding="utf-8")
             with self.subTest(script=name):
-                self.assertRegex(body, r"from flow\.diag import [^\n]*bench_identity")
+                if name == "parakeet_landing.py":
+                    self.assertRegex(body, r"from scripts\.parakeet_bench import \(")
+                    self.assertIn("    parakeet_identity,", body)
+                else:
+                    self.assertRegex(body, r"from flow\.diag import [^\n]*bench_identity")
 
     def test_a_new_json_writer_cannot_slip_in_without_one(self):
         # The check that catches the *next* person: any script writing a json result

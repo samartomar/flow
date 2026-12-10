@@ -285,16 +285,16 @@ class TestManagedBuild(_Case):
         def fail(*_):
             raise RuntimeError("could not load the weights")
 
-        factory = self.session.engine_factory
         with mock.patch.object(FakeEngine, "load", fail):
             self.session.home.stage_build("int8")
             self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
             self.assertEqual(self.session.engine_switch()["state"], "failed")
             self.assertIs(self.session.asr, self.whisper)
             self.assertEqual(reloaded(self.profile.path).speech_build, "")
-        self.assertIs(self.session.engine_factory, factory)
-        self.session.home.stage_build("int8")
-        self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        with mock.patch.object(parakeet, "fetch") as fetch:
+            self.session.home.stage_build("int8")
+            self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+            self.assertTrue(fetch.call_args.kwargs["repair"])
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
 

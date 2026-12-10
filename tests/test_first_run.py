@@ -252,9 +252,10 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
 
-    def launch(self, profile_text=None, ready=True):
+    def launch(self, profile_text=None, ready=True, builds=()):
         import flow.asr
         import flow.diag
+        import flow.parakeet
         import flow.profile
         import flow.ui_compact
 
@@ -268,14 +269,18 @@ class TestTheLaunchOpensIt(unittest.TestCase):
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session") as session, \
                 mock.patch.object(flow.asr, "WhisperTranscriber"), \
+                mock.patch.object(flow.parakeet, "qualified_builds", return_value=builds), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as compact, \
+                mock.patch.object(Home, "stage_build") as stage_build, \
                 mock.patch.object(Home, "models_ready", return_value=ready), \
                 contextlib.redirect_stdout(out):
             compact.return_value.switch_to = None
             code = mod.main(["--no-speak", "--no-lexicon"])
+            if builds:
+                stage_build.assert_called_once_with(builds[0])
             # The warm decision is made on a thread; let it land before reading.
             deadline = time.time() + 3
-            while time.time() < deadline and not (
+            while not builds and time.time() < deadline and not (
                     session.return_value.post.called or "not on this PC yet" in out.getvalue()):
                 time.sleep(0.02)
         self.assertEqual(code, 0)
@@ -310,6 +315,11 @@ class TestTheLaunchOpensIt(unittest.TestCase):
                       "downloads them, with progress", out)
         session.warm.assert_not_called()
         session.post.assert_not_called()
+
+    def test_managed_first_run_stages_the_cpu_build_without_warming_whisper(self):
+        _out, session, _pill = self.launch(builds=("int8",))
+        self.assertEqual(session.home.default_build, "int8")
+        session.warm.assert_not_called()
 
     def test_no_profile_has_no_first_run(self):
         import flow.asr

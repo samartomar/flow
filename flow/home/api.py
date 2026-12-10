@@ -1698,12 +1698,13 @@ class Api:
         if getattr(self.home, "build_choices", ()):
             key = self.home.default_build
             row = rows[BY_VARIANT[key].name]
-            loaded = bool(live["loaded"]) and live["engine"] == "parakeet"
-            status = self._call(self._speech_builds)["switch"] or {}
+            builds = self._call(self._speech_builds)
+            loaded = bool(live["loaded"]) and builds["active"] == key
+            status = builds["switch"] or {}
             single = model(row["name"])
             page["model"] = {
                 "partial": single, "final": single, "single": True,
-                "ready": row["installed"] and status.get("state") != "failed",
+                "ready": row["installed"] and status.get("state") not in ("downloading", "failed"),
                 "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
                 "downloading": status.get("state") == "downloading", "alternative": None,
                 "device": row["backend"].lower() if key == "gpu" else "cpu",

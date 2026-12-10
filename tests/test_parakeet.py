@@ -508,6 +508,14 @@ class TestTheOldSherpaFolder(_TempCase):
         self.assertFalse(parakeet.remove_legacy())
         self.assertEqual(shared.stat().st_size, 100)
 
+    def test_cleanup_leaves_files_outside_the_old_download_manifest(self):
+        root = self.old()
+        notes = root / "notes.txt"
+        notes.write_text("Keep this", encoding="utf-8")
+        self.assertEqual(parakeet.legacy_bytes(), 100)
+        self.assertTrue(parakeet.remove_legacy())
+        self.assertEqual(notes.read_text(encoding="utf-8"), "Keep this")
+
 
 class TestFetch(_TempCase):
     """The download, through `file://` URLs — no network."""

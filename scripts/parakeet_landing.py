@@ -23,10 +23,10 @@ from flow.session import Session
 from flow.ui_compact import CompactPill
 from scripts.accent_bench import BENCH, load_wav, wer_counts
 from scripts.parakeet_bench import (
-    OFFICIAL_RUNTIME,
-    OFFICIAL_SHA256,
     OfficialServer,
     load_resampled,
+    official_identity,
+    parakeet_identity,
     sha256,
     silence_cases,
     start_custom_weights,
@@ -79,6 +79,7 @@ def main():
     parser.add_argument("--models-dir", type=Path)
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--weights-sha256", help="expected hash for comparison GGUF weights")
+    parser.add_argument("--weights-revision", help="repo@revision for comparison GGUF weights")
     parser.add_argument("--official-server", type=Path)
     parser.add_argument("--official-weights", type=Path)
     parser.add_argument("--runtime-archive", type=Path)
@@ -89,11 +90,13 @@ def main():
     args = parser.parse_args()
     if args.models_dir:
         parakeet.MODELS_DIR = args.models_dir
+    identity = {}
     if args.official_server:
         if (args.variant != "gpu" or not args.official_weights or not args.runtime_archive
-                or sha256(args.official_weights) != OFFICIAL_SHA256
-                or sha256(args.runtime_archive) != OFFICIAL_RUNTIME.get(args.backend)):
+                or not args.backend):
             parser.error("an official GPU run requires its pinned weights and runtime archive")
+        identity.update(official_identity(args.backend, args.runtime_archive,
+                                          args.official_server, args.official_weights))
 
         def starter(backend, _model_dir):
             server = OfficialServer(args.official_server.resolve(), args.official_weights.resolve(),
@@ -108,8 +111,11 @@ def main():
         asr = parakeet.ParakeetGpuTranscriber(args.backend, starter=starter)
     elif args.variant == "gpu" and args.weights_sha256:
         file = parakeet.VARIANTS["gpu"].files[0].name
-        if not args.model_dir or not args.backend or sha256(args.model_dir / file) != args.weights_sha256:
-            parser.error("comparison weights require a model directory, backend and matching hash")
+        if (not args.model_dir or not args.backend or not args.weights_revision
+                or sha256(args.model_dir / file) != args.weights_sha256):
+            parser.error("comparison weights require a directory, backend, revision and matching hash")
+        identity.update({"weights-sha256": args.weights_sha256,
+                         "weights-revision": args.weights_revision})
         asr = parakeet.ParakeetGpuTranscriber(
             args.backend, args.model_dir,
             starter=lambda backend, root: start_custom_weights(backend, root / file),
@@ -119,18 +125,25 @@ def main():
     else:
         asr = parakeet.ParakeetTranscriber(args.variant, args.model_dir)
     manifest = BENCH / "manifest-edacc.jsonl"
+    identity["english-manifest-sha256"] = sha256(manifest)
     rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
     groups = sorted({row["group"] for row in rows})
     # Interleave accents so a short run still covers each group.
     rows = [row for batch in zip(*([r for r in rows if r["group"] == g] for g in groups),
                                  strict=True) for row in batch]
-    cases = [(row["wav"], load_wav(BENCH / row["wav"]), row["ref"]) for row in rows[:args.limit]]
-    cases.extend((name, audio, "") for name, (audio, empty) in silence_cases().items() if empty)
+    cases = [(row["wav"], load_wav(BENCH / row["wav"]), row["ref"], "english")
+             for row in rows[:args.limit]]
+    quiet_cases = [(name, audio, "", "quiet") for name, (audio, empty)
+                   in silence_cases().items() if empty]
+    if len(quiet_cases) != 8:
+        parser.error(f"expected eight quiet controls, found {len(quiet_cases)}")
+    cases.extend(quiet_cases)
     if args.non_english:
+        identity["non-english-manifest-sha256"] = sha256(args.non_english)
         for line in args.non_english.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             path = args.non_english.parent / row["wav"]
-            cases.append((row["wav"], load_resampled(path), row["ref"]))
+            cases.append((row["wav"], load_resampled(path), row["ref"], "non-english"))
     trace = DecodeTrace()
     mic = ScriptedMic()
     session = Session(asr=asr, mic=mic, profile=None, diag=trace)
@@ -142,6 +155,7 @@ def main():
         return "" if accepted else "Windows refused the paste"
 
     asr.load()
+    identity = parakeet_identity(args.variant, args.variant, asr.device, identity)
     pill = CompactPill(session, on_send=send)
     target = subprocess.Popen([sys.executable, str(Path(__file__).with_name("send_check.py")),
                                "--target"], creationflags=subprocess.CREATE_NO_WINDOW)
@@ -155,10 +169,11 @@ def main():
             pill.update()
             time.sleep(0.01)
         for run in range(args.repeat):
-            for name, audio, ref in cases:
+            for name, audio, ref, category in cases:
                 row = replay(pill, mic, hwnd, audio, trace, not ref)
-                errors, words = wer_counts(ref, row["landed"])
-                row.update(clip=name, repeat=run + 1, ref=ref, errors=errors, words=words)
+                if category == "english":
+                    row["errors"], row["words"] = wer_counts(ref, row["landed"])
+                row.update(clip=name, repeat=run + 1, ref=ref, category=category)
                 results.append(row)
                 print(f"{name}: {row['release_to_landing_ms']} ms, "
                       f"final {row['final_decode_ms']} ms -> {row['landed']!r}", flush=True)
@@ -167,7 +182,8 @@ def main():
         session.close()
         asr.unload()
         pill.destroy()
-        args.output.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+        payload = {"identity": identity, "clips": results}
+        args.output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

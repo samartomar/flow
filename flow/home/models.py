@@ -357,6 +357,7 @@ class Download:
     #: Swap to this model when the download finishes: "final", "partial" or "".
     then_use: str = ""
     cancel: threading.Event | None = None
+    repair: bool = False
 
     def public(self) -> dict:
         return {"state": self.state, "done": self.done, "total": self.total,
@@ -417,7 +418,7 @@ class Downloader:
         with self._lock:
             return dict(self._jobs)
 
-    def start(self, spec: Spec, then_use: str = "") -> Download:
+    def start(self, spec: Spec, then_use: str = "", *, repair: bool = False) -> Download:
         """Start downloading `spec`, or return the download already running."""
         with self._lock:
             job = self._jobs.get(spec.name)
@@ -426,7 +427,7 @@ class Downloader:
                     job.then_use = then_use
                 return job
             job = Download(spec.name, total=spec.size, then_use=then_use,
-                           cancel=threading.Event())
+                           cancel=threading.Event(), repair=repair)
             self._jobs[spec.name] = job
         threading.Thread(target=self._run, args=(spec, job), daemon=True,
                          name=f"download-{spec.name}").start()
@@ -477,8 +478,9 @@ class Downloader:
             job.done = done
             job.total = total or job.total
 
+        options = {"repair": True} if job.repair else {}
         parakeet.fetch(spec.variant, progress=progress,
-                       cancelled=job.cancel.is_set if job.cancel is not None else None)
+                       cancelled=job.cancel.is_set if job.cancel is not None else None, **options)
 
 
 def _why(exc: Exception) -> str:

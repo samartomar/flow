@@ -6,6 +6,19 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-09 — First-run speech recognition selects Parakeet v3
+
+The [migration spec](https://github.com/samartomar/flow/issues/42) supersedes the
+2026-10-05 first-run policy where a Parakeet runtime is available. Flow provisions one
+multilingual build for the selected backend. It keeps an existing recognizer available
+through download and loads the selected build before committing the preference.
+
+Only choices qualified on that hardware path appear in Models. The
+[cutover checklist](https://github.com/samartomar/flow/issues/43) tracks when the old
+paths can be retired. [Windows](https://github.com/samartomar/flow/issues/41) and
+[Metal](https://github.com/samartomar/flow/issues/39) comparisons govern official
+GGUF adoption independently.
+
 ### 2026-12-09 — The Mac pill is Tk's window made a panel, not a rewrite
 
 Slice 5 of Mac parity asked for an NSPanel that never takes focus, on every display, with

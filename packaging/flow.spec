@@ -103,6 +103,7 @@ datas += copy_metadata("flow")
 for _pkg in ("onnx-asr", "onnxruntime"):
     datas += copy_metadata(_pkg)
 hiddenimports += collect_submodules("onnx_asr")
+datas += collect_data_files("onnx_asr")  # Mel filter banks loaded on the first model load.
 
 # Files Flow reads off its own package directory at runtime rather than imports: the IBM
 # Plex faces both pills draw with and Flow Home's page serves, and Flow Home's page itself

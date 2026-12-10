@@ -37,9 +37,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import platform
+import subprocess
 import sys
 import time
 import wave
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +112,51 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def official_identity(backend: str, archive: Path, exe: Path, weights: Path) -> dict:
+    archive_hash = sha256(archive)
+    if archive_hash != OFFICIAL_RUNTIME.get(backend):
+        raise ValueError("official Windows runtime archive does not match the backend pin")
+    model_hash = sha256(weights)
+    if model_hash != OFFICIAL_SHA256:
+        raise ValueError("official GGUF does not match its pin")
+    binary_hash = sha256(exe)
+    with zipfile.ZipFile(archive) as release:
+        with release.open(f"{archive.stem}/bin/nemo-speech.exe") as binary:
+            if hashlib.file_digest(binary, "sha256").hexdigest() != binary_hash:
+                raise ValueError("official executable does not match the pinned archive")
+    return {"runtime": "NVIDIA/NeMo-Speech.cpp@v0.3.1", "runtime_archive_sha256": archive_hash,
+            "server-sha256": binary_hash, "weights-sha256": model_hash,
+            "weights-revision": f"nvidia/parakeet-tdt-0.6b-v3@{OFFICIAL_REVISION}"}
+
+
+def parakeet_identity(label: str, variant_key: str, backend: str,
+                      overrides: dict | None = None) -> dict:
+    import importlib.metadata as md
+
+    variant = parakeet.VARIANTS[variant_key]
+    model_key = f"parakeet-{label}"
+    result = bench_identity(device=backend)
+    result["flow-revision"] = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent.parent,
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()
+    result["os"] = platform.platform()
+    result["cpu"] = platform.processor()
+    result["models"][model_key] = f"{variant.repo}@{variant.revision}"
+    result["weights-files"] = {file.name: file.sha256 for file in variant.files}
+    if variant_key == "gpu":
+        result["runtime"] = f"{parakeet.CPP_REPO}@{parakeet.CPP_VERSION}"
+        result["server-sha256"] = parakeet.RUNTIMES[backend].exe_sha256
+    else:
+        result.update({name: md.version(name) for name in ("onnx-asr", "onnxruntime")})
+    if overrides:
+        result.update(overrides)
+        if "weights-revision" in overrides:
+            result["models"][model_key] = overrides["weights-revision"]
+            result.pop("weights-files")
+    return result
+
+
 class OfficialServer(parakeet._Helper):
     """Benchmark NVIDIA's HTTP adapter without adding it to Flow's build choices."""
 
@@ -120,7 +168,15 @@ class OfficialServer(parakeet._Helper):
 
     def argv(self) -> list[str]:
         return [str(self.exe), "serve", "--asr-model", str(self.model), "--backend",
-                self.backend, "--host", "127.0.0.1", "--port", str(self.port), "--no-ui"]
+                self.backend, "--host", "127.0.0.1", "--port", str(self.port), "--no-ui",
+                "--verbose"]
+
+    def recognise(self, audio: np.ndarray) -> dict:
+        answer = super().recognise(audio)
+        # NeMo's HTTP API calls this field "confidence". Flow's shipped server calls it "conf".
+        for word in answer.get("words") or ():
+            word["conf"] = word.get("confidence")
+        return answer
 
 
 def start_custom_weights(backend: str, weights: Path):
@@ -181,21 +237,12 @@ def main() -> None:
         identity["weights-sha256"] = digest
     try:
         if args.official_server:
-            weights_hash = sha256(args.official_weights)
-            if weights_hash != OFFICIAL_SHA256:
-                ap.error("official GGUF does not match its pin")
             label += "-official"
+            identity.update(official_identity(backend, args.runtime_archive,
+                                              args.official_server, args.official_weights))
             model = OfficialServer(args.official_server.resolve(), args.official_weights.resolve(),
                                    f"{backend}:{args.device_index}")
-            archive_hash = sha256(args.runtime_archive)
-            if archive_hash != OFFICIAL_RUNTIME.get(backend):
-                ap.error("official Windows runtime archive does not match the backend pin")
-            identity.update({
-                "runtime_archive_sha256": archive_hash,
-                "server-sha256": sha256(args.official_server),
-                "weights-sha256": weights_hash,
-                "requested_device": model.backend,
-            })
+            identity["requested_device"] = model.backend
             t0 = time.perf_counter()
             model.start()
         else:
@@ -300,31 +347,13 @@ def run(args, model, label, gpu, backend, threads, load_s, extra_identity) -> No
                     for q in invented))
 
     out = BENCH / f"results-parakeet-{label}{args.tag}.json"
+    if args.weights_revision:
+        extra_identity["weights-revision"] = args.weights_revision
     payload = {
-        "identity": bench_identity(models=(f"parakeet-{label}",), device=backend or "cpu"),
+        "identity": parakeet_identity(label, args.variant, backend or "cpu", extra_identity),
         "variant": args.variant, "backend": backend, "threads": None if gpu else threads,
         "summary": summary,
         "groups": groups, "silence": quiet, "clips": clips}
-    # `bench_identity` knows faster-whisper and the Hugging Face cache; this model is
-    # neither, so what produced these numbers is added to the block: the runtime versions
-    # and the exact commit of the weights.
-    import importlib.metadata as md
-
-    identity = payload["identity"]
-    variant = parakeet.VARIANTS[args.variant]
-    if args.official_server:
-        identity["runtime"] = "NVIDIA/NeMo-Speech.cpp@v0.3.1"
-    elif gpu:
-        identity["parakeet.cpp"] = f"{parakeet.CPP_REPO}@{parakeet.CPP_VERSION}"
-        identity["server-sha256"] = parakeet.RUNTIMES[backend].exe_sha256
-    else:
-        for package in ("onnx-asr", "onnxruntime"):
-            identity[package] = md.version(package)
-    identity.update(extra_identity)
-    identity["models"][f"parakeet-{label}"] = (
-        f"nvidia/parakeet-tdt-0.6b-v3@{OFFICIAL_REVISION}" if args.official_server
-        else args.weights_revision or f"{variant.repo}@{variant.revision}"
-    )
     out.write_text(json.dumps(payload, indent=1), encoding="utf-8")
     print(f"detail -> {out}")
 

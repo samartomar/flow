@@ -247,6 +247,7 @@ VARIANT_CHOICES = ("auto", *VARIANTS)
 #: What the first Parakeet (sherpa-onnx, int8) left on disk. Not read by this runtime, and
 #: not deleted behind anybody's back: the Models page offers to remove it.
 LEGACY_NAME = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+LEGACY_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
 
 #: Per-socket-operation timeout while downloading. Not a deadline for the whole fetch,
 #: which is gigabytes; a connection that has stopped answering is what this catches.
@@ -439,12 +440,38 @@ def cuda_dirs() -> list[str]:
 
 
 def _vulkan_loader() -> bool:
-    """Whether the Vulkan loader is on this machine: the GPU driver provides it."""
+    """Whether the loader can open a Vulkan instance with a physical device."""
     try:
         import ctypes
 
-        ctypes.WinDLL("vulkan-1.dll")
-        return True
+        class InstanceInfo(ctypes.Structure):
+            _fields_ = [
+                ("sType", ctypes.c_uint32), ("pNext", ctypes.c_void_p),
+                ("flags", ctypes.c_uint32), ("pApplicationInfo", ctypes.c_void_p),
+                ("enabledLayerCount", ctypes.c_uint32), ("ppEnabledLayerNames", ctypes.c_void_p),
+                ("enabledExtensionCount", ctypes.c_uint32),
+                ("ppEnabledExtensionNames", ctypes.c_void_p),
+            ]
+
+        vulkan = ctypes.WinDLL("vulkan-1.dll")
+        create = vulkan.vkCreateInstance
+        create.argtypes = (
+            ctypes.POINTER(InstanceInfo), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+        enumerate_devices = vulkan.vkEnumeratePhysicalDevices
+        enumerate_devices.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p)
+        destroy = vulkan.vkDestroyInstance
+        destroy.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        destroy.restype = None
+        instance = ctypes.c_void_p()
+        info = InstanceInfo(sType=1)  # VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+        if create(ctypes.byref(info), None, ctypes.byref(instance)) != 0:
+            return False
+        try:
+            count = ctypes.c_uint32()
+            return enumerate_devices(instance, ctypes.byref(count), None) == 0 and count.value > 0
+        finally:
+            destroy(instance, None)
     except (OSError, AttributeError):
         return False
 
@@ -697,17 +724,21 @@ def _legacy_files() -> list[tuple[Path, int]]:
     """Only regular files under Flow's obsolete model directory are eligible."""
     root = legacy_dir()
     try:
-        for parent in (MODELS_DIR, root):
+        for parent in (MODELS_DIR.parent, MODELS_DIR, root):
             info = parent.lstat()
             if (not stat.S_ISDIR(info.st_mode)
                     or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 return []
         files = []
-        for child in root.iterdir():
-            info = child.lstat()
+        for name in LEGACY_FILES:
+            child = root / name
+            try:
+                info = child.lstat()
+            except FileNotFoundError:
+                continue
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                return []
+                continue
             files.append((child, info.st_size))
         return files
     except OSError:
@@ -727,9 +758,12 @@ def remove_legacy() -> bool:
     try:
         for child, _ in files:
             child.unlink()
-        legacy_dir().rmdir()
     except OSError:
         return False
+    try:
+        legacy_dir().rmdir()
+    except OSError:
+        pass  # Any files outside the old model's manifest stay in the directory.
     return True
 
 
@@ -951,7 +985,8 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -
 
 
 def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
-          cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None) -> Path:
+          cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None,
+          *, repair: bool = False) -> Path:
     """Download variant `key` into `dest`, atomically. Returns `dest`.
 
     Every file goes into a scratch directory *beside* `dest`, verified as it lands, and the
@@ -974,16 +1009,35 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     variant = VARIANTS[key]
     dest = Path(dest) if dest else variant_dir(key)
     url_for = url_for or (lambda name: hub_url(name, variant.repo, variant.revision))
+
+    def cached_weights_match() -> bool:
+        try:
+            for file in variant.files:
+                with (dest / file.name).open("rb") as source:
+                    if hashlib.file_digest(source, "sha256").hexdigest() != file.sha256:
+                        return False
+            return True
+        except OSError:
+            return False
+
+    weights_match = repair and cached_weights_match()
     if variant.runtime != "gpu":
+        if weights_match:
+            return dest
         return _fetch_files(variant, dest, url_for, progress, cancelled, 0, variant.bytes)
     backend = backend or gpu_backend()[0]
     if backend not in RUNTIMES:
         raise NotAvailable(gpu_backend()[1] or "no GPU backend for the Parakeet GPU build")
     runtime = RUNTIMES[backend]
     need_runtime = not runtime_present(backend)
+    if repair and not need_runtime:
+        try:
+            verify_runtime(backend)
+        except NotAvailable:
+            need_runtime = True
     # Only what is missing: a model already here is not fetched again for the sake of a
     # helper (a second backend, or a deleted one), nor a helper for the sake of a model.
-    need_model = not model_present("gpu", dest)
+    need_model = not weights_match if repair else not model_present("gpu", dest)
     total = (variant.bytes if need_model else 0) + (runtime.zip.size if need_runtime else 0)
     done = 0
     if need_runtime:

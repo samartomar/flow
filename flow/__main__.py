@@ -965,7 +965,17 @@ def _run_app(args, desktop_launch=None) -> int:
 
                 def local_model(name):
                     spec = BY_NAME.get(name) or BY_RETIRED.get(name)
-                    return complete(spec.repo) if spec else (Path(name) / "model.bin").is_file()
+                    if spec:
+                        return complete(spec.repo)
+                    if (Path(name) / "model.bin").is_file():
+                        return True
+                    from faster_whisper.utils import download_model
+
+                    try:
+                        download_model(name, local_files_only=True)
+                    except Exception:
+                        return False
+                    return True
 
                 if all(local_model(name) for name in (old_partial, old_final)):
                     engine = "whisper"

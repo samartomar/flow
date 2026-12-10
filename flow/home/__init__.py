@@ -170,12 +170,14 @@ class Home:
         previous = self.requested_build
         if previous and previous != key:
             self.models.downloads.cancel(BY_VARIANT[previous].name)
+        result = self.session.engine_switch() or {}
+        repair = result.get("state") == "failed" and result.get("variant") == key
         self.requested_build = key
         self.session.cancel_engine_switch()
-        if parakeet.model_present(key):
+        if parakeet.model_present(key) and not repair:
             self.session.set_engine("parakeet", key)
         else:
-            self.models.downloads.start(BY_VARIANT[key], then_use="build")
+            self.models.downloads.start(BY_VARIANT[key], then_use="build", repair=repair)
 
     def cancel_build(self) -> None:
         from .models import BY_VARIANT
