@@ -187,6 +187,19 @@ class Home:
         self.requested_build = ""
         self.session.cancel_engine_switch()
 
+    def recover_on_cpu(self) -> None:
+        """An unusable GPU can fall back to CPU when there is no working recognizer."""
+        from .. import parakeet
+
+        if (self.requested_build != "gpu" or self.default_build != "gpu"
+                or self.session.engine_variant != "gpu" or self.session.asr.loaded):
+            return
+        choices = parakeet.qualified_builds("cpu")
+        if choices:
+            self.build_choices = choices
+            self.default_build = choices[0]
+            self.stage_build(self.default_build)
+
     def _downloaded(self, job) -> None:
         """A model somebody chose before it was here has arrived: use it now.
 

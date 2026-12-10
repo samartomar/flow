@@ -937,11 +937,15 @@ def _run_app(args, desktop_launch=None) -> int:
     selected_build = ""
     active_variant = saved_variant
     existing_profile = profile is not None and profile.path.is_file()
+    saved_build = getattr(profile, "speech_build", "")
     if args.engine == "auto" and not whisper_asked:
         backend = "" if args.decode_device == "cpu" else parakeet.gpu_backend()[0]
-        build_choices = parakeet.qualified_builds(backend or "cpu")
+        cpu_builds = parakeet.qualified_builds("cpu")
+        if not args.decode_device and saved_build in cpu_builds:
+            build_choices = cpu_builds
+        else:
+            build_choices = parakeet.qualified_builds(backend) if backend else cpu_builds
     if build_choices:
-        saved_build = getattr(profile, "speech_build", "")
         selected_build = (saved_build if saved_build in build_choices else
                           next(key for key in build_choices
                                if parakeet.VARIANTS[key].language == "Multilingual v3"))
@@ -1491,8 +1495,9 @@ def _run_app(args, desktop_launch=None) -> int:
     if build_choices:
         home.build_choices = build_choices
         home.default_build = selected_build
-        if (getattr(profile, "speech_build", "") != selected_build
-                or not parakeet.model_present(selected_build)):
+        if (saved_build != selected_build
+                or not parakeet.model_present(selected_build)
+                or not args.no_warm and (profile is None or profile.warm)):
             home.stage_build(selected_build)
     else:
         _background_gpu_fetch(home, args, saved_engine, saved_variant, whisper_asked)

@@ -30,6 +30,7 @@ from scripts.parakeet_bench import (
     sha256,
     silence_cases,
     start_custom_weights,
+    verify_shipped_weights,
 )
 from scripts.selfdrive import ScriptedMic
 from scripts.send_check import EDIT_TITLE, _kill_tree, _u, bring_to_front, edit_text, window_titled
@@ -121,8 +122,10 @@ def main():
             starter=lambda backend, root: start_custom_weights(backend, root / file),
         )
     elif args.variant == "gpu":
+        verify_shipped_weights(args.variant, args.model_dir)
         asr = parakeet.ParakeetGpuTranscriber(args.backend, args.model_dir)
     else:
+        verify_shipped_weights(args.variant, args.model_dir)
         asr = parakeet.ParakeetTranscriber(args.variant, args.model_dir)
     manifest = BENCH / "manifest-edacc.jsonl"
     identity["english-manifest-sha256"] = sha256(manifest)

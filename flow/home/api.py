@@ -886,7 +886,9 @@ class Api:
                           "engine": "parakeet", "variant": requested, "reason": job.error,
                           "downloaded": human(job.done), "download_size": human(job.total)}
         usable = active and parakeet.model_present(active)
-        if requested == active and getattr(profile, "speech_build", "") != active:
+        failed = status and status["state"] == "failed" and status["variant"] == active
+        if active not in self.home.build_choices or (
+                requested == active and (failed or getattr(profile, "speech_build", "") != active)):
             usable = usable and self.session.asr.loaded
         cleanup = (parakeet.legacy_bytes() if profile is not None and usable
                    and profile.speech_build == active and not profile.speech_cleanup_decided else 0)

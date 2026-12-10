@@ -297,6 +297,19 @@ class TestManagedBuild(_Case):
             self.assertTrue(fetch.call_args.kwargs["repair"])
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
+    def test_a_gpu_start_failure_can_recover_on_cpu_without_a_working_engine(self):
+        gpu = FakeEngine("parakeet", variant="gpu")
+        self.assertTrue(self.session.worker.swap(gpu))
+        self.session.asr = gpu
+        self.session.home.build_choices = ("gpu",)
+        self.session.home.default_build = "gpu"
+        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
+                mock.patch.object(parakeet, "model_present", return_value=True):
+            self.session.home.stage_build("gpu")
+            self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        self.assertEqual(self.session.home.build_choices, ("int8",))
+        self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
 
 class TestSwitchingBetweenBuilds(_Case):
     """fp32 and int8 are different transcribers, so a build change is an engine change."""

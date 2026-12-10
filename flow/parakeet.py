@@ -272,6 +272,10 @@ class NotAvailable(RuntimeError):
     """
 
 
+class GpuStartFailed(NotAvailable):
+    """The installed GPU helper could not initialize or decode its warm-up."""
+
+
 class Cancelled(Exception):
     """`fetch(cancelled=...)` was told to stop. Not a failure, so not a `NotAvailable`."""
 
@@ -1577,6 +1581,9 @@ def start_helper(backend: str, model_dir: Path | None = None) -> _Helper:
     try:
         helper.start()
         helper.recognise(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    except NotAvailable as exc:
+        helper.stop()
+        raise GpuStartFailed(str(exc)) from exc
     except BaseException:
         helper.stop()
         raise

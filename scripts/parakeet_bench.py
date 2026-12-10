@@ -112,6 +112,14 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def verify_shipped_weights(key: str, directory: Path | None = None) -> None:
+    directory = directory or parakeet.variant_dir(key)
+    for file in parakeet.VARIANTS[key].files:
+        path = directory / file.name
+        if sha256(path) != file.sha256:
+            raise ValueError(f"{file.name} does not match the shipped {key} control")
+
+
 def official_identity(backend: str, archive: Path, exe: Path, weights: Path) -> dict:
     archive_hash = sha256(archive)
     if archive_hash != OFFICIAL_RUNTIME.get(backend):
@@ -235,6 +243,8 @@ def main() -> None:
         if digest != expected or bool(args.weights_sha256) != bool(args.weights_revision):
             ap.error("weights must match the shipped pin or supply a revision and matching SHA-256")
         identity["weights-sha256"] = digest
+    if not gpu:
+        verify_shipped_weights(args.variant, Path(args.model_dir) if args.model_dir else None)
     try:
         if args.official_server:
             label += "-official"

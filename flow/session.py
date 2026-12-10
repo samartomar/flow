@@ -4695,6 +4695,8 @@ class Session:
             self._emit("note", f"speech engine: {label}")
 
         def run() -> None:
+            from .parakeet import GpuStartFailed
+
             try:
                 if isinstance(new, WhisperTranscriber):
                     from .home.models import BY_NAME, BY_RETIRED, complete
@@ -4714,7 +4716,14 @@ class Session:
                 text = f"{label} did not load ({exc})"
                 if new is not self.asr:
                     new.unload()
-                self.post(lambda: fail(text))
+                recover = managed and isinstance(exc, GpuStartFailed)
+
+                def report_failure() -> None:
+                    fail(text)
+                    if recover:
+                        self.home.recover_on_cpu()
+
+                self.post(report_failure)
                 return
             self.post(finish)
 
