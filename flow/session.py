@@ -1649,17 +1649,29 @@ class Session:
         )
 
     def _preload(self) -> None:
+        asr = self.asr
         try:
-            self.asr.load()
+            asr.load()
         except Exception as exc:
             # Surfaced through the normal event stream so the UI can show it; a raise
             # on this thread would vanish into stderr.
             self._emit("error", f"model failed to load: {exc}")
+            home = getattr(self, "home", None)
+            key = getattr(asr, "variant", "")
+            if key in getattr(home, "build_choices", ()):
+                reason = str(exc)
+
+                def offer_repair() -> None:
+                    if self.asr is asr and home.requested_build in ("", key):
+                        home.requested_build = key
+                        self._engine_failed("parakeet", key, reason)
+
+                self.post(offer_repair)
             return
         # One silent decode per tier, so the first real one is a decode and not the
         # kernel selection and cuDNN autotuning the build deferred. `getattr` because
         # the Transcriber protocol is one method wide and the fakes stop there.
-        warm = getattr(self.asr, "warmup", None)
+        warm = getattr(asr, "warmup", None)
         if callable(warm):
             warm()
 

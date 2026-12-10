@@ -988,6 +988,17 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _weights_match(variant: Variant, directory: Path) -> bool:
+    try:
+        for file in variant.files:
+            with (directory / file.name).open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != file.sha256:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
 def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
           cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None,
           *, repair: bool = False) -> Path:
@@ -1014,17 +1025,7 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     dest = Path(dest) if dest else variant_dir(key)
     url_for = url_for or (lambda name: hub_url(name, variant.repo, variant.revision))
 
-    def cached_weights_match() -> bool:
-        try:
-            for file in variant.files:
-                with (dest / file.name).open("rb") as source:
-                    if hashlib.file_digest(source, "sha256").hexdigest() != file.sha256:
-                        return False
-            return True
-        except OSError:
-            return False
-
-    weights_match = repair and cached_weights_match()
+    weights_match = repair and _weights_match(variant, dest)
     if variant.runtime != "gpu":
         if weights_match:
             return dest
@@ -1583,6 +1584,8 @@ def start_helper(backend: str, model_dir: Path | None = None) -> _Helper:
         helper.recognise(np.zeros(SAMPLE_RATE, dtype=np.float32))
     except NotAvailable as exc:
         helper.stop()
+        if not _weights_match(VARIANTS["gpu"], root):
+            raise NotAvailable("the GPU weights failed verification - retry to repair them") from exc
         raise GpuStartFailed(str(exc)) from exc
     except BaseException:
         helper.stop()

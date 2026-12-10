@@ -310,6 +310,17 @@ class TestManagedBuild(_Case):
         self.assertEqual(self.session.home.build_choices, ("int8",))
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
+    def test_a_saved_build_that_fails_on_first_hold_can_be_repaired(self):
+        saved = FakeEngine("parakeet", variant="int8")
+        self.session.asr = saved
+        self.profile.speech_build = "int8"
+        with mock.patch.object(saved, "load", side_effect=RuntimeError("broken cache")):
+            self.session._preload()
+            self.session.pump_results()
+        self.assertEqual(self.session.home.requested_build, "int8")
+        self.assertEqual(self.session.engine_switch()["state"], "failed")
+        self.assertEqual(self.profile.speech_build, "int8")
+
 
 class TestSwitchingBetweenBuilds(_Case):
     """fp32 and int8 are different transcribers, so a build change is an engine change."""
