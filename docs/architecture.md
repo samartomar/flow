@@ -1024,6 +1024,11 @@ this app starts copying arbitrary strings.
 
 ### The trigger word reaches the decoder, and a near miss says so
 
+*Whisper only.* This section and the next one measured `hotwords`, which Parakeet and
+Apple speech accept and ignore (`parakeet.py`, `native.py`). They stay as the record of
+what was measured on Whisper. The near-miss notice and the whole-utterance rule apply on
+every engine.
+
 Root 5 of the first-contact verdict, and the widest of the five: **the trigger word fails
 every voice but the owner's, silently.** Three mechanisms stacked. The `hotwords`
 parameter has been wired since the lexicon shipped and nothing ever put the send word in
