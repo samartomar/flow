@@ -6,6 +6,15 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-11 — A Mac hold closes the microphone it opened
+
+On the signed M5 Pro build, a sentence played between holds landed in the editor
+during a subsequent digital-silence hold. The 3.86-second hold received 315 audio
+blocks, including 256 retained while the microphone lingered. This meets the
+2026-11-23 condition for giving up linger. A Mac release now closes the stream and
+the next press pays the device-open cost. A hold over an already armed microphone
+leaves capture active. Windows retains its existing stream-reuse policy.
+
 ### 2026-12-09 — First-run speech recognition selects Parakeet v3
 
 The [migration spec](https://github.com/samartomar/flow/issues/42) supersedes the

@@ -108,7 +108,7 @@ class Harness:
         self.mic = FakeMic()
         # `Pill.converse` is a property reading `session.mode`, so the surface follows
         # the session here exactly as it does in the app — there is nothing to set.
-        self.session = Session(asr=FakeAsr(), mic=self.mic)
+        self.session = Session(asr=FakeAsr(), mic=self.mic, linger_mic=True)
         self.pasted: list[tuple[str, bool]] = []
         self.notes: list[str] = []
 

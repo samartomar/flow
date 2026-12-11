@@ -14,6 +14,7 @@ from __future__ import annotations
 import queue
 import re
 import os
+import sys
 import threading
 import time
 import traceback
@@ -1070,6 +1071,7 @@ class Session:
         lite: bool = False,
         history: object | None = None,
         background_mic: bool = False,
+        linger_mic: bool = sys.platform != "darwin",
     ) -> None:
         # `mic` and `asr` are injectable so the state machine can be tested without a
         # microphone or a 141 MB model — the routing logic is where the subtle bugs live.
@@ -1086,6 +1088,7 @@ class Session:
         self.pastes = not lite
         self.mic = mic or Mic(device=device)
         self._background_mic = background_mic
+        self._linger_mic = linger_mic
         self._mic_open_until = 0.0
         self.gate = SpeechGate()
         self.worker = DecodeWorker(self.asr)
@@ -1876,13 +1879,15 @@ class Session:
         self._holding = False
         self._finalise()
         if self._ptt_opened:
-            # The stream stays open and stops being read — see `MIC_LINGER_SEC` for
-            # what the reopen cost and why an unread stream is not a recording.
-            # `_pump_linger` closes it a minute from now if no hold comes back.
+            # On Mac, queued audio from between holds reached a later draft. Close
+            # capture at release. A pending Windows open still has its own teardown.
             self._mic_started = False
             if not self._mic_open_until:
-                self._mic_lingering = True
-                self._linger_until = time.perf_counter() + MIC_LINGER_SEC
+                if self._linger_mic:
+                    self._mic_lingering = True
+                    self._linger_until = time.perf_counter() + MIC_LINGER_SEC
+                else:
+                    self.mic.stop()
             # The hygiene `pause()` does either side of the generation bump, minus the
             # bump: a gate left open would resume the next hold mid-utterance with no
             # onset, and blocks captured after the release belong to nobody.

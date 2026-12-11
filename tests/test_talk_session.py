@@ -75,7 +75,7 @@ class Talk(unittest.TestCase):
 
     def setUp(self) -> None:
         self.mic = FakeMic()
-        self.s = Session(asr=FakeAsr(), mic=self.mic)
+        self.s = Session(asr=FakeAsr(), mic=self.mic, linger_mic=True)
         self.addCleanup(self.s.close)
 
     def press(self) -> None:
@@ -145,6 +145,19 @@ class TestTheHoldOpensAndTheReleaseCloses(Talk):
         self.assertEqual(self.s.hold_audio()["blocks"], 0)
         self.assertEqual(self.s.mic_dropped, 0)
         self.assertFalse(self.s.talk_end())
+
+    def test_release_closes_a_non_lingering_stream_and_preserves_the_final(self):
+        mic = FakeMic()
+        session = Session(asr=FakeAsr(), mic=mic, linger_mic=False)
+        self.addCleanup(session.close)
+        session.talk_start()
+        session._utter = [np.ones(BLOCK, dtype=np.float32)]
+        self.assertTrue(session.talk_end())
+        self.assertFalse(mic.active)
+        self.assertFalse(session._mic_lingering)
+        self.assertEqual(len(session._sent), 1)
+        session.talk_start()
+        self.assertEqual(mic.starts, 2)
 
     def test_the_press_warms_before_it_captures(self):
         # The reason the warm is a separate word: the load overlaps the utterance
