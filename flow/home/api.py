@@ -395,6 +395,7 @@ class Api:
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
+            ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
             ("POST", "/api/settings/read_answers"): self.set_read_answers,
             ("POST", "/api/settings/hotkey"): self.set_hotkey,
@@ -2029,9 +2030,19 @@ class Api:
             "lenses": _lenses(profile),
             "paths": paths,
             "profile": profile is not None,
+            "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self._history_state(),
         }
+
+    def set_theme(self, body: dict) -> dict:
+        theme = body.get("theme")
+        if theme not in ("light", "dark", "system"):
+            raise ApiError("the theme is light, dark or system")
+        profile = self._need_profile()
+        self._call(lambda: setattr(profile, "theme", theme))
+        self._save()
+        return self.settings({})
 
     def set_mic(self, body: dict) -> dict:
         name = body.get("name")

@@ -36,7 +36,9 @@ FONTS = HERE.parent / "assets" / "fonts"
 #: Every path that serves a file, and the file. Nothing else does.
 FILES: dict[str, tuple[Path, str]] = {
     "/": (STATIC / "index.html", "text/html; charset=utf-8"),
+    "/tokens.css": (STATIC / "tokens.css", "text/css; charset=utf-8"),
     "/app.css": (STATIC / "app.css", "text/css; charset=utf-8"),
+    "/theme.js": (STATIC / "theme.js", "text/javascript; charset=utf-8"),
     "/app.js": (STATIC / "app.js", "text/javascript; charset=utf-8"),
     **{f"/fonts/{name}": (FONTS / name, "font/ttf") for name in (
         "IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf",

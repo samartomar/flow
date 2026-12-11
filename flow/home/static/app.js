@@ -58,11 +58,21 @@
   // ------------------------------------------------------------------ small html
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const C = {
-    text: "#E6E8ED", muted: "#A0A6B2", dim: "#656B78", soft: "#8A909C", code: "#C7CBD4",
-    green: "#3ECF8E", blue: "#7AA2F7", red: "#F2584A", amber: "#E8A33D",
-    type: "#E6E8ED", refine: "#E1B75C", ask: "#B48EF5",
-  };
+  const C = {};
+  let STROKE;
+  function refreshColours() {
+    const styles = getComputedStyle(document.documentElement);
+    const role = (name) => styles.getPropertyValue(name).trim();
+    Object.assign(C, {
+      text: role("--ink"), primary: role("--on-primary"), muted: role("--ink-2"), dim: role("--ink-3"),
+      soft: role("--ink-3"), code: role("--ink-2"),
+      green: role("--hearing-text"), blue: role("--waiting-text"),
+      red: role("--wrong-text"), amber: role("--needs-you-text"),
+      type: role("--dictate-mark"), refine: role("--refine-text"), ask: role("--ask-text"),
+    });
+    STROKE = parseFloat(role("--stroke"));
+  }
+  refreshColours();
   const PATHS = {
     home: '<path d="M4 10.5 12 4l8 6.5v9a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/>',
     history: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v3.2h3.2"/><path d="M12 8.2v4.3l2.8 1.8"/>',
@@ -98,11 +108,11 @@
     aside: '<path d="M4 6h16l-6 7.5V19l-4-2v-3.5z"/>',
     send: '<path d="M4.5 12 20 4.5 13.5 20l-2-6.5z"/>',
   };
-  const icon = (name, color = C.muted, size = 18, sw = 1.6) =>
+  const icon = (name, color = C.muted, size = 18, sw = STROKE) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
   // The pill's own mic glyph (design/compact/gen.py), so Home and the pill draw one mark.
   const glyph = (color, k = 1) =>
-    `<svg width="${14 * k}" height="${18 * k}" viewBox="0 0 14 18" fill="none" stroke="${color}" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="4.3" y="1.2" width="5.4" height="9.6" rx="2.7"/><path d="M1.8 8.4a5.2 5.2 0 0 0 10.4 0"/><path d="M7 13.6V16.4"/></svg>`;
+    `<svg width="${14 * k}" height="${18 * k}" viewBox="0 0 14 18" fill="none" stroke="${color}" stroke-width="${STROKE}" stroke-linecap="round" aria-hidden="true"><rect x="4.3" y="1.2" width="5.4" height="9.6" rx="2.7"/><path d="M1.8 8.4a5.2 5.2 0 0 0 10.4 0"/><path d="M7 13.6V16.4"/></svg>`;
   const keys = (combo) => {
     if (!combo) return "";
     const parts = String(combo).split("+").map((k) => k.trim()).filter(Boolean)
@@ -464,7 +474,7 @@
       if (e.installed) return "";
       if (running(e.job)) return `<p class="note"><span class="dot blue"></span> Adding ${esc(label.replace("Add ", ""))} - ${esc(e.size_text)}, usually a minute.</p>`;
       if (!e.can) return `<p class="note warn">${esc(e.why)}</p>`;
-      return `<div class="row wrap"><button type="button" class="btn ${name === "piper" ? "primary" : ""}" data-act="pack-add" data-engine="${name}">${icon("download", name === "piper" ? "#15171C" : C.text, 15)}${esc(label)}</button><span class="note">${esc(e.size_text)}</span></div>`
+      return `<div class="row wrap"><button type="button" class="btn ${name === "piper" ? "primary" : ""}" data-act="pack-add" data-engine="${name}">${icon("download", name === "piper" ? C.primary : C.text, 15)}${esc(label)}</button><span class="note">${esc(e.size_text)}</span></div>`
         + (e.job && e.job.state === "failed" ? `<p class="note warn">${esc(e.job.error)}</p>` : "");
     };
     // An engine that is here but older than the oldest copy that works (`outdated`,
@@ -474,7 +484,7 @@
       if (running(e.job)) return `<p class="note"><span class="dot blue"></span> Updating ${esc(label)} - usually under a minute.</p>`;
       const said = `<p class="note warn">${esc(e.old)}</p>`;
       if (!e.can) return `${said}<p class="note">This download of Flow cannot update them itself. A newer Flow carries the fix; until then, choose ${MAC ? "a built-in" : "a Windows"} or Piper voice.</p>`;
-      return `${said}<div class="row wrap"><button type="button" class="btn primary" data-act="pack-update" data-engine="${name}">${icon("download", "#15171C", 15)}Update ${esc(label)}</button><span class="note">a small download</span></div>`
+      return `${said}<div class="row wrap"><button type="button" class="btn primary" data-act="pack-update" data-engine="${name}">${icon("download", C.primary, 15)}Update ${esc(label)}</button><span class="note">a small download</span></div>`
         + (e.job && e.job.state === "failed" ? `<p class="note warn">${esc(e.job.error)}</p>` : "");
     };
     const piperRow = (v) => {
@@ -738,6 +748,8 @@
   }
 
   function renderSettings(d) {
+    window.flowTheme.apply(d.theme);
+    refreshColours();
     const mic = d.mic;
     const sh = d.shortcuts;
     const devices = [`<option value="" ${mic.chosen ? "" : "selected"}>The system default${!mic.chosen && mic.current ? " (" + esc(mic.current) + ")" : ""}</option>`]
@@ -800,6 +812,10 @@
           <section class="card">
             <h2>Ask</h2>
             <p class="note">Which lens Ask answers through, and whether answers are read aloud, are on <a href="#/lenses">Lenses</a>.</p>
+          </section>
+          <section class="card">
+            <h2>Appearance</h2>
+            <div class="setting"><div class="text"><b>Home theme</b><span class="note">Light, dark, or the same as ${OS}. The pill always stays dark.</span></div>${seg([["light", "Light"], ["dark", "Dark"], ["system", "System"]], d.theme, "theme", "Home theme")}</div>
           </section>
           <section class="card">
             <h2>The pill</h2>
@@ -867,7 +883,7 @@
           : '<p class="note">Flow is using settings measured on someone else\'s microphone. One minute of reading measures yours: how quiet your room is, how loud you speak, and how clearly Flow hears you.</p>'}
         ${t.state === "done" ? '<p class="note good">Saved. Flow is listening with these now.</p>' : ""}
         ${t.state === "failed" ? `<p class="note warn">${esc(t.error)}</p>` : ""}
-        <div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : "#15171C", 15)}${last ? "Tune again" : "Tune Flow to your voice"}</button>
+        <div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : C.primary, 15)}${last ? "Tune again" : "Tune Flow to your voice"}</button>
           <p class="note">${t.profile ? "Read one paragraph aloud, about 45 seconds. Nothing leaves " + HERE + "." : "Started with --no-profile: a tuning has nowhere to be saved."}</p></div>
       </section>`;
   }
@@ -884,7 +900,7 @@
             ? `<div class="row">${bars(14, "live")}<span class="note grow">Listening - it stops when you do.</span><button type="button" class="btn" data-act="check-stop">Stop</button></div>`
             : c.state === "decoding"
               ? '<div class="row"><span class="badge"><span class="dot blue"></span>checking what Flow heard</span></div>'
-              : `<div class="row"><button type="button" class="btn primary" data-act="check-record">${icon("mic", "#15171C", 15)}Read it</button><span class="note grow">${esc(c.note || "Press, read the sentence as you normally would, then pause.")}</span><button type="button" class="btn ghost" data-act="check-cancel">Cancel</button></div>`}
+              : `<div class="row"><button type="button" class="btn primary" data-act="check-record">${icon("mic", C.primary, 15)}Read it</button><span class="note grow">${esc(c.note || "Press, read the sentence as you normally would, then pause.")}</span><button type="button" class="btn ghost" data-act="check-cancel">Cancel</button></div>`}
           ${last ? `<p class="heard"><span class="label">last one</span> ${diff(last.steps)}</p>` : ""}
         </section>`;
     }
@@ -899,7 +915,7 @@
             <div class="col">${c.scores.map((s) => `<p class="heard">${diff(s.steps)}</p>`).join("")}</div></details>`
           : '<p class="note">Read five short sentences. Flow shows exactly which words it got wrong, and offers the names it missed for the dictionary.</p>'}
         ${c.state === "failed" ? `<p class="note warn">${esc(c.error)}</p>` : ""}
-        <div class="row"><button type="button" class="btn ${done ? "" : "primary"}" data-act="check-start">${icon("refresh", done ? C.text : "#15171C", 15)}${done ? "Check again" : "Start the check"}</button>
+        <div class="row"><button type="button" class="btn ${done ? "" : "primary"}" data-act="check-start">${icon("refresh", done ? C.text : C.primary, 15)}${done ? "Check again" : "Start the check"}</button>
           <p class="note">About a minute. The pill waits until it is done.</p></div>
       </section>`;
   }
@@ -1012,7 +1028,7 @@
         ${icon("arrow", C.soft, 14)}
         <label class="note" for="fix-said">you said</label><input id="fix-said" class="input mono" value="${esc(f.right)}" maxlength="40" aria-label="What you said" data-fix="right">
         <button type="button" class="btn sm" data-act="history-fix-here" data-id="${esc(e.id)}">Fix it here</button>
-        ${lexicon ? `<button type="button" class="btn sm primary" data-act="history-fix-always" data-id="${esc(e.id)}">${icon("check", "#15171C", 14)}Always fix it</button>` : ""}
+        ${lexicon ? `<button type="button" class="btn sm primary" data-act="history-fix-always" data-id="${esc(e.id)}">${icon("check", C.primary, 14)}Always fix it</button>` : ""}
         <button type="button" class="btn ghost sm" data-act="history-fix-cancel">Cancel</button>
         <p class="fine grow-line">${lexicon ? "Always fix it adds a correction to Voice, so it stops coming out wrong." : "The dictionary is off this launch, so the fix stays in this entry."}</p>
       </div>`;
@@ -1301,7 +1317,7 @@
       ? `<p class="note good">${icon("circlecheck", C.green, 15)} ${m.loaded ? "Ready." : m.loading ? "On " + HERE + " - loading it now." : "On " + HERE + "."}</p>`
       : m.downloading
         ? '<div class="row"><p class="note grow">You can keep going while it downloads. Models in Flow Home can swap it later.</p><button type="button" class="btn ghost sm" data-act="fr-models" data-value="cancel">Cancel</button></div>'
-        : `<div class="row"><button type="button" class="btn primary" data-act="fr-models" data-value="download">${icon("download", "#15171C", 15)}Download</button><p class="note grow">You can keep going while it downloads.</p></div>`;
+        : `<div class="row"><button type="button" class="btn primary" data-act="fr-models" data-value="download">${icon("download", C.primary, 15)}Download</button><p class="note grow">You can keep going while it downloads.</p></div>`;
     return `
       <h1 class="fr-title">Getting the speech model</h1>
       <p class="sub">Recommended for ${HERE}: <b>${esc(m.final.name)}</b>. ${why}</p>
@@ -1332,7 +1348,7 @@
       ${t.state === "done" ? `<p class="note good">${icon("circlecheck", C.green, 15)} Saved. Flow is listening with these now.</p>` : ""}
       ${t.state === "failed" ? `<p class="note warn">${esc(t.error)}</p>` : ""}
       ${last && t.state !== "done" ? `<p class="note">Already tuned: the room at ${esc(last.floor_db)} dB, your voice at ${esc(last.speech_db)} dB.</p>` : ""}
-      ${ready ? `<div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : "#15171C", 15)}${last || t.state === "done" ? "Tune again" : "Start reading"}</button>
+      ${ready ? `<div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : C.primary, 15)}${last || t.state === "done" ? "Tune again" : "Start reading"}</button>
           <span class="note">Nothing leaves ${HERE}. Or skip it - Voice in Flow Home does it any time.</span></div>`
         : `<p class="note">${icon("download", C.soft, 14)} Tuning listens through the speech model, which is still ${d.model.downloading ? "downloading" : "not on " + HERE + ""}. Skip it for now - Voice in Flow Home does it any time.</p>`}`;
   }
@@ -1774,6 +1790,16 @@
     learned: (el) => run(() => api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }),
       el.dataset.action === "fix" ? "Fixed every time from now on" : el.dataset.action === "never" ? "Flow will not ask again" : "Forgotten"),
     gesture: (el) => run(() => api("settings/gesture", { gesture: el.dataset.value }), "Changed"),
+    theme: (el) => {
+      const previous = window.flowTheme.current();
+      const choice = el.dataset.value;
+      const apply = (theme) => { window.flowTheme.apply(theme); refreshColours(); renderNav(); };
+      apply(choice);
+      run(async () => {
+        try { return await api("settings/theme", { theme: choice }); }
+        catch (error) { apply(previous); throw error; }
+      }, "Theme changed");
+    },
     chord: () => run(() => api("settings/chord", { keys: value("chord-keys") || "" }), "Saved - applies when Flow next starts"),
     "ask-chord": () => run(() => api("settings/ask_chord", { keys: value("ask-chord-keys") || "" }), "Saved - applies when Flow next starts"),
     hotkey: (el) => {
@@ -2030,6 +2056,15 @@
     return ["listening", "measuring"].includes(data.tune.state)
       || ["recording", "decoding"].includes(data.check.state);
   }
+
+  const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+  systemTheme.addEventListener("change", () => {
+    if (window.flowTheme.current() === "system") {
+      refreshColours();
+      renderNav();
+      draw(current(), false);
+    }
+  });
 
   renderNav();
   renderStatus();

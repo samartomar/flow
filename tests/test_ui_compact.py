@@ -139,7 +139,7 @@ def pill(state=State.IDLE, *, armed=True, mode=DICTATE, **attrs):
 def rings(p) -> list[str]:
     """The state ring's colour, or [] at rest: the only items that may wear a
     state hue are the ring's two cap arcs and two straight runs."""
-    hues = (uc.HEARING, uc.WAITING, uc.ERROR)
+    hues = (uc.HEARING, uc.WAITING, uc.ERROR, uc.RECOVER)
     colours = {outline for _a, _f, outline, *_r in p.canvas.arcs
                if outline in hues}
     colours |= {fill for _a, fill, _w in p.canvas.lines if fill in hues}
@@ -148,7 +148,7 @@ def rings(p) -> list[str]:
 
 def ring_items(p) -> list:
     """Every arc and line wearing a state hue, for the 1 px assertions."""
-    hues = (uc.HEARING, uc.WAITING, uc.ERROR)
+    hues = (uc.HEARING, uc.WAITING, uc.ERROR, uc.RECOVER)
     items = [(outline, w) for _a, _f, outline, _s, w, *_r in p.canvas.arcs
              if outline in hues]
     items += [(fill, w) for _a, fill, w in p.canvas.lines if fill in hues]
@@ -328,6 +328,20 @@ class TestTheRingCarriesTheState(unittest.TestCase):
         p._draw()
         self.assertTrue(ring_items(p))
         self.assertTrue(all(w == 1 for _c, w in ring_items(p)))
+
+    def test_needs_you_is_orange_with_its_dimmed_meter(self):
+        p = pill(State.IDLE, armed=False, _recover=2)
+        p._draw()
+        self.assertEqual(rings(p), ["#F68C36"])
+        self.assertTrue(meter_bars(p, "#4D3324"))
+        self.assertEqual(uc.DIMBAR[uc.RECOVER], "#4D3324")
+
+    def test_rest_keeps_the_decided_geometry(self):
+        self.assertEqual((uc.PILL_W, uc.PILL_H), (120, 34))
+        p = pill(State.IDLE, armed=False)
+        p._draw()
+        self.assertEqual(rings(p), [])
+        self.assertTrue(meter_bars(p, uc.DIM))
 
     def test_rest_is_no_ring(self):
         for state in (State.IDLE, State.DRAFT):
@@ -2051,9 +2065,9 @@ class TestRefineFailed(unittest.TestCase):
 
 
 class TestTheWorkspaceIsGone(unittest.TestCase):
-    """States.dc.html, fifth case: amber once, at launch, then no workspace."""
+    """States.dc.html, fifth case: needs-you orange once, then no workspace."""
 
-    def test_a_stored_path_that_is_gone_arms_the_amber_notice(self):
+    def test_a_stored_path_that_is_gone_arms_the_needs_you_notice(self):
         p = pill()
         p.session.profile.workspace = "~/work/definitely-not-here-7e3f9a"
         p._check_workspace_gone()
@@ -2065,9 +2079,9 @@ class TestTheWorkspaceIsGone(unittest.TestCase):
         p._check_workspace_gone()
         self.assertEqual(p._recover, 0)
 
-    def test_the_amber_ring_shows_once_and_counts_down(self):
+    def test_the_needs_you_ring_shows_once_and_counts_down(self):
         p = pill(State.IDLE, armed=False, _recover=2)
-        self.assertEqual(p._ring_colour(), "#E8A33D")
+        self.assertEqual(p._ring_colour(), "#F68C36")
         p._frame()
         self.assertEqual(p._recover, 1)
         p._frame()

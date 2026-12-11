@@ -185,7 +185,7 @@ failed.**
 | Mic blocked or unplugged | Slashed mic glyph, red ring. The one gesture the pill refuses outright. |
 | Held, nothing said | Straight back to grey. No panel, no toast. |
 | Refine failed or timed out | Panel opens holding the raw dictation. The CLI's own last line is the message. Send still works — unrefined text beats no text. |
-| Workspace moved or deleted | Amber `RECOVER` `#E8A33D` once, at launch. Falls back to no workspace. |
+| Workspace moved or deleted | Needs-you orange `RECOVER` `#F68C36` once, at launch, with dim meter `#4D3324`. Falls back to no workspace. |
 | Cannot type into the window (Lite) | Clipboard, plus a line under the pill: `copied — press Ctrl+V`. Not an error state. |
 
 `RECOVER` is a fourth ring colour the scaffold's `RING` map does not have. Add

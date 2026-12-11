@@ -154,7 +154,8 @@ class TestTheServerAnswersOnlyItsOwnWindow(unittest.TestCase):
         self.assertEqual(self.calls, [("POST", "/api/settings/send", {"word": "tango"})])
 
     def test_the_page_and_its_files_are_served_with_the_policy(self):
-        for path in ("/", "/app.css", "/app.js", "/fonts/IBMPlexSans-Regular.ttf"):
+        for path in ("/", "/tokens.css", "/app.css", "/theme.js", "/app.js",
+                     "/fonts/IBMPlexSans-Regular.ttf"):
             with self.subTest(path=path):
                 status, headers, body = self.request(path)
                 self.assertEqual(status, 200)
@@ -192,8 +193,35 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 1)
+        self.assertEqual(html.count("<script"), 2)
+        self.assertIn('<script src="/theme.js"></script>', html)
         self.assertIn('<script src="/app.js" defer></script>', html)
+
+    def test_the_saved_theme_is_applied_before_styles_and_the_first_draw(self):
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        self.assertLess(html.index('<script src="/theme.js"></script>'),
+                        html.index('<link rel="stylesheet" href="/tokens.css">'))
+        bootstrap = (STATIC / "theme.js").read_text(encoding="utf-8")
+        self.assertIn("document.documentElement.dataset.theme", bootstrap)
+        self.assertIn('localStorage.getItem("flow-theme")', bootstrap)
+        self.assertIn('"light"', bootstrap)
+
+    def test_system_theme_changes_recolour_the_svg_icons_without_a_restart(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('matchMedia("(prefers-color-scheme: dark)")', js)
+        self.assertIn('addEventListener("change"', js)
+        self.assertIn('window.flowTheme.current() === "system"', js)
+
+    def test_home_has_no_hand_copied_palette_or_icon_stroke(self):
+        import re
+
+        for name in ("app.css", "app.js"):
+            with self.subTest(name=name):
+                text = (STATIC / name).read_text(encoding="utf-8")
+                self.assertNotRegex(text, re.compile(r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])"))
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("sw = STROKE", js)
+        self.assertNotIn("sw = 1.6", js)
 
     def test_the_token_is_sent_as_a_header_and_never_as_a_query(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
@@ -524,6 +552,23 @@ class TestTheSettingsPage(unittest.TestCase):
                      "Classic panel"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, js)
+
+    def test_the_home_theme_changes_now_and_survives_in_the_profile(self):
+        h = Pumped(self)
+        with mock.patch.object(audio, "input_devices", return_value=[]):
+            _status, page = h.call("GET", "/api/settings")
+            self.assertEqual(page["theme"], "light")
+            for choice in ("dark", "system", "light"):
+                with self.subTest(choice=choice):
+                    status, page = h.call("POST", "/api/settings/theme", {"theme": choice})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(page["theme"], choice)
+                    self.assertEqual(h.profile.theme, choice)
+                    self.assertEqual(Profile(h.profile.path).theme, choice)
+            status, body = h.call("POST", "/api/settings/theme", {"theme": "blue"})
+        self.assertEqual(status, 400)
+        self.assertIn("light, dark or system", body["error"])
+        self.assertEqual(h.profile.theme, "light")
 
     def test_the_microphone_is_chosen_by_name(self):
         h = Pumped(self)

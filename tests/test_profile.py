@@ -129,6 +129,27 @@ class TestTheDesignField(unittest.TestCase):
         self.assertIn("design", again.faults)
 
 
+class TestTheThemeField(unittest.TestCase):
+    def test_home_is_light_by_default_and_the_choice_round_trips(self):
+        p = tmp_profile()
+        self.assertEqual(p.theme, "light")
+        for choice in ("light", "dark", "system"):
+            with self.subTest(choice=choice):
+                p.theme = choice
+                self.assertTrue(p.save())
+                again = Profile(p.path)
+                self.assertEqual(again.theme, choice)
+                self.assertNotIn("theme", again.faults)
+
+    def test_an_unknown_theme_degrades_to_light_and_is_named(self):
+        p = tmp_profile()
+        p.path.parent.mkdir(parents=True, exist_ok=True)
+        p.path.write_text(json.dumps({"schema": 1, "theme": "blue"}), encoding="utf-8")
+        again = Profile(p.path)
+        self.assertEqual(again.theme, "light")
+        self.assertIn("theme", again.faults)
+
+
 class TestLearnedWords(unittest.TestCase):
     def test_one_correction_is_not_yet_a_pattern(self):
         # A single "change X to Y" is as likely to be a change of mind as a mishearing.

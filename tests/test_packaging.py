@@ -413,6 +413,13 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
             with self.subTest(needed=needed):
                 self.assertTrue(self.carried(needed), f"{needed} was excluded")
 
+    def test_the_generated_theme_and_home_assets_ship(self):
+        for needed in ("/flow/theme.py", "/flow/home/static/tokens.css",
+                       "/flow/home/static/theme.js", "/flow/home/static/app.css",
+                       "/flow/assets/fonts/IBMPlexSans-Regular.ttf"):
+            with self.subTest(needed=needed):
+                self.assertTrue(self.carried(needed), f"{needed} was excluded")
+
     def test_it_is_small_enough_that_nobody_has_to_think_about_it(self):
         size = self.tarball.stat().st_size
         self.assertLess(size, SDIST_MAX_BYTES, f"{size:,} B")

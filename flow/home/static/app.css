@@ -1,25 +1,23 @@
-/* Flow Home. The compact canvas's palette and IBM Plex (design/compact/gen.py),
-   extended to a window. Dark only, like the pill it belongs to. */
+/* Flow Home's existing pages, restyled only through the generated token roles. */
 
-@font-face { font-family: "IBM Plex Sans"; src: url(/fonts/IBMPlexSans-Regular.ttf); font-weight: 400; }
-@font-face { font-family: "IBM Plex Sans"; src: url(/fonts/IBMPlexSans-Medium.ttf); font-weight: 500; }
-@font-face { font-family: "IBM Plex Sans"; src: url(/fonts/IBMPlexSans-SemiBold.ttf); font-weight: 600; }
-@font-face { font-family: "IBM Plex Mono"; src: url(/fonts/IBMPlexMono-Regular.ttf); font-weight: 400; }
 @font-face { font-family: "IBM Plex Mono"; src: url(/fonts/IBMPlexMono-Medium.ttf); font-weight: 500; }
 
 :root {
-  color-scheme: dark;
-  --bg: #16181D; --shell: #1A1D23; --rail: #121418; --line: #262A32;
-  --text: #E6E8ED; --muted: #A0A6B2; --dim: #656B78; --code: #C7CBD4; --soft: #8A909C;
-  --chip: #22262E; --chip-hi: #262B34; --ring: #2E323B; --ring-top: #3A404B;
-  --hearing: #3ECF8E; --waiting: #7AA2F7; --error: #F2584A; --recover: #E8A33D;
-  --type: #E6E8ED; --refine: #E1B75C; --ask: #B48EF5;
-  --primary-bg: #EAECF1; --primary-fg: #15171C;
-  --green-bg: #16271F; --green-line: #1F3A2C;
-  --violet-bg: #2B2440; --violet-line: #3D3358; --violet-text: #D9C7FB;
-  --amber-text: #F2C27A; --red-text: #F4B5AE; --red-bg: #3A2221;
-  --sans: "IBM Plex Sans", system-ui, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  /* Compatibility names for the existing pages. New work uses the roles directly. */
+  --bg: var(--canvas); --shell: var(--sheet); --rail: var(--sheet-sunken);
+  --text: var(--ink); --muted: var(--ink-2); --dim: var(--ink-3);
+  --code: var(--ink-2); --soft: var(--ink-3);
+  --chip: var(--sheet-sunken); --chip-hi: var(--hover);
+  --ring: var(--control-edge); --ring-top: var(--line);
+  --hearing: var(--hearing-text); --waiting: var(--waiting-text);
+  --error: var(--wrong-text); --recover: var(--needs-you-text);
+  --type: var(--dictate-mark); --refine: var(--refine-text); --ask: var(--ask-text);
+  --primary-bg: var(--primary); --primary-fg: var(--on-primary);
+  --green-bg: var(--hearing-tint); --green-line: var(--hearing-tint-line);
+  --violet-bg: var(--ask-tint); --violet-line: var(--ask-tint-line);
+  --violet-text: var(--ask-text); --amber-text: var(--needs-you-text);
+  --red-text: var(--wrong-text); --red-bg: var(--wrong-tint);
+  --sans: var(--font-ui); --mono: var(--font-code);
 }
 
 * { box-sizing: border-box; }
@@ -30,7 +28,7 @@ body {
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--waiting); }
-a:hover { color: #a8c1fa; }
+a:hover { color: var(--waiting-text); }
 :focus-visible { outline: 2px solid var(--waiting); outline-offset: 2px; }
 [hidden] { display: none !important; }
 
@@ -54,7 +52,7 @@ a:hover { color: #a8c1fa; }
   display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 10px;
   border-radius: 8px; text-decoration: none; color: var(--muted); font-weight: 500; font-size: 13.5px;
 }
-.nav a:hover { background: #1B1E24; color: var(--text); }
+.nav a:hover { background: var(--hover); color: var(--text); }
 .nav a[aria-current="page"] { background: var(--chip); color: var(--text); font-weight: 600; }
 .nav a svg { flex-shrink: 0; }
 
@@ -109,11 +107,11 @@ p { margin: 0; }
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   cursor: pointer; white-space: nowrap; flex-shrink: 0; text-decoration: none;
 }
-.btn:hover { background: #2A2F38; }
+.btn:hover { background: var(--hover); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.sm { height: 28px; padding: 0 12px; border-radius: 14px; font-size: 12.5px; }
 .btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 600; }
-.btn.primary:hover { background: #fff; }
+.btn.primary:hover { background: var(--primary-hover); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { background: var(--chip); color: var(--text); }
 .btn.violet { background: var(--violet-bg); border-color: var(--violet-line); color: var(--violet-text); font-weight: 600; }
@@ -137,7 +135,7 @@ p { margin: 0; }
 }
 .switch span { display: block; width: 16px; height: 16px; border-radius: 8px; background: var(--muted); }
 .switch[aria-checked="true"] { background: var(--hearing); justify-content: flex-end; }
-.switch[aria-checked="true"] span { background: #0F1A14; }
+.switch[aria-checked="true"] span { background: var(--sheet); }
 
 .seg {
   display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--chip);
@@ -147,7 +145,7 @@ p { margin: 0; }
   height: 26px; padding: 0 12px; border-radius: 6px; border: 0; background: transparent;
   color: var(--muted); font-weight: 500; font-size: 12.5px; cursor: pointer; white-space: nowrap;
 }
-.seg button[aria-pressed="true"] { background: #30353F; color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
 .seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* What the speech engine is doing: downloading, waiting for you to stop talking, loading,
@@ -158,7 +156,7 @@ p { margin: 0; }
 }
 .strip .progress { width: 160px; }
 .strip.done { background: var(--green-bg); border-color: var(--green-line); }
-.strip.failed { background: var(--red-bg); border-color: #4A2F2D; color: var(--red-text); }
+.strip.failed { background: var(--red-bg); border-color: var(--wrong-tint-line); color: var(--red-text); }
 .table-head { margin-top: 4px; }
 
 select, .input {
@@ -166,9 +164,7 @@ select, .input {
   color: var(--text); font-size: 13px; padding: 0 10px; min-width: 0;
 }
 select {
-  appearance: none; padding-right: 30px; cursor: pointer;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23A0A6B2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 8px center;
+  padding-right: 8px; cursor: pointer;
 }
 .input { outline: none; }
 .input:focus, select:focus { border-color: var(--waiting); }
@@ -182,9 +178,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--hearing); marg
   font-size: 11.5px; font-weight: 500; white-space: nowrap; flex-shrink: 0;
 }
 .badge.green { background: var(--green-bg); border-color: var(--green-line); color: var(--hearing); }
-.badge.amber { background: #2C2515; border-color: #3F331C; color: var(--amber-text); }
+.badge.amber { background: var(--needs-you-tint); border-color: var(--needs-you-tint-line); color: var(--amber-text); }
 .badge.violet { background: var(--violet-bg); border-color: var(--violet-line); color: var(--violet-text); }
-.badge.red { background: var(--red-bg); border-color: #4A2F2D; color: var(--red-text); }
+.badge.red { background: var(--red-bg); border-color: var(--wrong-tint-line); color: var(--red-text); }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--dim); flex-shrink: 0; display: inline-block; }
 .dot.green { background: var(--hearing); }
 .dot.blue { background: var(--waiting); }
@@ -292,12 +288,12 @@ details .col { gap: 6px; }
   text-align: left; border: 1px solid var(--ring); background: var(--bg); border-radius: 12px;
   padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; color: var(--text);
 }
-.choice:hover { border-color: var(--ring-top); background: #1D2027; }
+.choice:hover { border-color: var(--ring-top); background: var(--hover); }
 .choice:disabled { opacity: .5; cursor: default; }
 .choice b { font-size: 15px; font-weight: 600; margin-top: 4px; }
-.banner { background: #221E14; border-color: #3F331C; }
-.banner.bad { background: var(--red-bg); border-color: #4A2F2D; }
-.banner.violet { background: #1F1B2C; border-color: var(--violet-line); }
+.banner { background: var(--needs-you-tint); border-color: var(--needs-you-tint-line); }
+.banner.bad { background: var(--red-bg); border-color: var(--wrong-tint-line); }
+.banner.violet { background: var(--violet-bg); border-color: var(--violet-line); }
 .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .toolbar .right { text-align: right; flex: 1 0 auto; }
 .search {
@@ -337,7 +333,7 @@ details .col { gap: 6px; }
   display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border-radius: 10px; width: 100%;
   border: 1px solid transparent; background: transparent; text-align: left; cursor: pointer; color: var(--text);
 }
-.convo-list .item:hover { background: #1B1E24; }
+.convo-list .item:hover { background: var(--hover); }
 .convo-list .item[aria-current="true"] { background: var(--chip); border-color: var(--ring); }
 .convo-list .item .t { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .convo-list .item .w { font-size: 11.5px; color: var(--soft); }
@@ -366,7 +362,7 @@ details .col { gap: 6px; }
   border-radius: 5px; padding: 0 4px;
 }
 pre.code {
-  margin: 0; background: #111317; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  margin: 0; background: var(--sheet-sunken); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
   overflow-x: auto; font: 400 12.5px/19px var(--mono); color: var(--code); position: relative; white-space: pre;
 }
 pre.code.doc { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto; }
@@ -474,10 +470,10 @@ body.first .page { align-items: center; padding: 32px 24px 40px; }
 /* ---------------------------------------------------------------- toast, gone */
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 560px;
-  background: #23272F; border: 1px solid var(--ring-top); border-radius: 12px; padding: 10px 16px;
+  background: var(--raised); border: 1px solid var(--ring-top); border-radius: 12px; padding: 10px 16px;
   box-shadow: 0 10px 30px rgba(0,0,0,.45); font-size: 13px; color: var(--text);
 }
-.toast.bad { border-color: #5A3431; color: var(--red-text); }
+.toast.bad { border-color: var(--wrong-tint-line); color: var(--red-text); }
 .gone {
   position: fixed; inset: 0; background: rgba(12, 13, 16, .92); display: flex;
   align-items: center; justify-content: center; padding: 24px;
