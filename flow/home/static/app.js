@@ -120,6 +120,10 @@
   const human = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
   // What the rail's footer and the Models page call an engine that has no tier names.
   const ENGINE_WORD = { parakeet: "Parakeet", native: "Apple speech" };
+  // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
+  // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
+  const wordsSteer = () => !live || live.engine === "whisper";
+  const wordAdded = (term) => wordsSteer() ? `Flow listens for ${term} now` : `Added ${term}: only a Whisper model listens for it`;
   const SIDE_TINT = { dictate: C.type, refine: C.refine, ask: C.ask };
   const MODE_WORD = { dictate: "Dictate", refine: "Refine", ask: "Ask" };
 
@@ -890,7 +894,7 @@
         <div class="row"><h2 class="grow">How well Flow hears you</h2>${done ? '<span class="note">checked just now</span>' : ""}</div>
         ${done ? `
           <div class="row top"><span class="big">${c.per_hundred}</span><div class="col"><b>errors in 100 words, your voice</b><span class="note">The Models page's numbers are other people's voices. This one is yours.</span></div></div>
-          ${c.offers.length ? `<div class="row wrap"><span class="note">Missed</span>${c.offers.map(addWord).join("")}<span class="fine">add a name to the dictionary so Flow listens for it</span></div>` : '<p class="note good">No names or terms missed.</p>'}
+          ${c.offers.length ? `<div class="row wrap"><span class="note">Missed</span>${c.offers.map(addWord).join("")}<span class="fine">${wordsSteer() ? "add a name to the dictionary so Flow listens for it" : `${esc(ENGINE_WORD[live.engine] || "This speech model")} can't listen for added words: fix the name where it lands, and after the second fix Flow offers a correction`}</span></div>` : '<p class="note good">No names or terms missed.</p>'}
           <details><summary class="note">What it heard, sentence by sentence</summary>
             <div class="col">${c.scores.map((s) => `<p class="heard">${diff(s.steps)}</p>`).join("")}</div></details>`
           : '<p class="note">Read five short sentences. Flow shows exactly which words it got wrong, and offers the names it missed for the dictionary.</p>'}
@@ -910,8 +914,8 @@
         <span class="note grow">you fixed this ${l.times} times</span>
         ${l.status === "offer" ? `<button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("check", C.text, 14)}Always fix</button>
           <button type="button" class="btn ghost sm" data-act="learned" data-action="never" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">Never</button>`
-          : l.status === "fixed" ? '<span class="badge green">fixed every time</span>' : '<span class="badge">listened for, not fixed</span>'}
-        <button type="button" class="icon-btn" aria-label="Forget ${esc(l.wrong)} to ${esc(l.right)}" title="Forget it: Flow stops listening for it" data-act="learned" data-action="forget" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("x", C.soft, 14)}</button>
+          : l.status === "fixed" ? '<span class="badge green">fixed every time</span>' : `<span class="badge">${wordsSteer() ? "listened for, not fixed" : "not fixed"}</span>`}
+        <button type="button" class="icon-btn" aria-label="Forget ${esc(l.wrong)} to ${esc(l.right)}" title="Forget it: Flow stops fixing it${wordsSteer() ? " and listening for it" : ""}" data-act="learned" data-action="forget" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("x", C.soft, 14)}</button>
       </div>`).join("");
     const corrections = d.corrections.map((c) => `
       <div class="pair"><span class="mono wrong">${esc(c.wrong)}</span>${icon("arrow", C.soft, 14)}<span class="mono right">${esc(c.right)}</span><span class="grow"></span>
@@ -923,7 +927,7 @@
           <button type="button" class="btn ghost sm" data-act="open" data-what="lexicon">${icon("folder", C.muted, 14)}The file</button></div>
         <div class="col">
           <div class="row"><span class="dot amber"></span><span class="label amber">Learned from your fixes</span></div>
-          ${learned || '<p class="fine">When you correct the same word twice, it shows up here, and Flow starts listening for the right spelling.</p>'}
+          ${learned || '<p class="fine">When you correct the same word twice, it shows up here, and Flow offers to fix it every time.</p>'}
         </div>
         <hr class="rule">
         <div class="col">
@@ -937,7 +941,8 @@
           <span class="label">Words to listen for</span>
           <div class="row wrap">${words || '<span class="fine">None yet.</span>'}</div>
           <div class="row"><input id="word-new" class="input grow" placeholder="a name, a tool, a repo" aria-label="New word" maxlength="40"><button type="button" class="btn sm" data-act="word-add">Add</button></div>
-          <p class="fine">Each word helps when you say it and costs a little accuracy when you don't. Add the ones you say often.</p>
+          <p class="fine">${wordsSteer() ? "Each word helps when you say it and costs a little accuracy when you don't. Add the ones you say often."
+            : `Only a Whisper model listens for these. ${esc(ENGINE_WORD[live.engine] || "This speech model")}, which writes your words now, can't, so they change nothing until you switch. A correction above works with every model.`}</p>
         </div>
       </section>`;
   }
@@ -1755,10 +1760,10 @@
     }),
     "wrapped-copy": () => { if (wrapped) copy(wrapped.doc); },
     "wrapped-close": () => { wrapped = null; redraw(); },
-    "dict-add": (el) => run(() => api("voice/word", { term: el.dataset.term }), `Flow listens for ${el.dataset.term} now`),
+    "dict-add": (el) => run(() => api("voice/word", { term: el.dataset.term }), wordAdded(el.dataset.term)),
     "word-add": () => {
       const term = (value("word-new") || "").trim();
-      if (term) run(() => api("voice/word", { term }), `Flow listens for ${term} now`);
+      if (term) run(() => api("voice/word", { term }), wordAdded(term));
     },
     "word-remove": (el) => run(() => api("voice/word/remove", { term: el.dataset.term }), "Removed"),
     "correction-add": () => {

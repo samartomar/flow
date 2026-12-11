@@ -5,7 +5,7 @@
 <h1 align="center">Flow</h1>
 
 <p align="center">
-  Local English dictation with a talk-to-it refine loop
+  Local dictation with a talk-to-it refine loop
 </p>
 
 <p align="center">
@@ -216,12 +216,21 @@ doc.
 
 ## Known limits
 
-- Flow does English only.
+- Flow's default speech model, Parakeet v3, hears 25 European languages, detected as you
+  speak, and writes the language you spoke. Spoken commands (*"scratch that"*,
+  *"change X to Y"*, *"boom"*) are English.
+- Hindi isn't one of the 25. Today the Whisper GPU models (`large-v3` and `small`) hear
+  Hindi and Hinglish and write them as English. That path goes when Whisper is retired,
+  and after that Hindi speech isn't supported. English with an Indian accent is, and it's
+  measured on the accent benchmark.
 - Corrections have to be phrased as commands. *"delete the bit about the standup"* works;
   *"I feel it should not contain the summary"* gets typed as words.
-- Your personal word list cuts both ways. It recovers 27–34% of the rare words the model
-  missed, but raises the error rate by 14–38% on speech that doesn't contain them
-  (measured on EdAcc with `small.en`). Add the words you say often, not every word you know.
+- With Parakeet, a word added on its own doesn't change what Flow hears. Corrections do:
+  "when Flow writes this, write that", and Flow offers one when you fix the same word
+  twice. On a Whisper model the word list still steers recognition, and cuts both ways: it
+  recovers 27–34% of the rare words the model missed, but raises the error rate by 14–38%
+  on speech that doesn't contain them (measured on EdAcc with `small.en`), so add the
+  words you say often, not every word you know.
 - The live preview refreshes about once a second and is shown dimmed. The final text
   always replaces it.
 - How accurate it is depends on your voice. Flow Home ▸ Voice ▸ **How well Flow hears you**
@@ -261,7 +270,7 @@ Flow's own code is MIT licensed. The Windows zip includes Piper for offline spee
 edge-tts, and FFmpeg with additional codecs. Their licenses and source locations ship
 beside `flow.exe`. [Third-party notices](packaging/THIRD-PARTY-NOTICES.md)
 
-The Parakeet engine, which Flow uses on a PC with a GPU, runs NVIDIA's
+The Parakeet engine Flow recognises speech with runs NVIDIA's
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC-BY-4.0,
 converted and quantised copies by [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
 and [mudler](https://huggingface.co/mudler/parakeet-cpp-gguf)) through

@@ -1140,7 +1140,7 @@ grows a setting; Flow Home holds every one ([decisions.md](decisions.md), 2026-0
 | **Settings** | The microphone, chosen by name and switched now; the talk keys and whether they are hold or toggle (the gesture changes now, new keys at the next start); the Ask keys; the other seven shortcuts, Paste last and Rewrite among them; the send word, from the tested list; workspaces — add a folder, choose one, forget one; whether a panel shows while you refine and ask; whether the model loads at startup; the update check; and what leaves this PC. Where Refine's style and Ask's lens are chosen, it points to Styles and Lenses |
 | **Styles** | How Refine writes ([What Refine writes](#what-refine-writes)): the selected style; your name for emails; every style with its instructions, where it is used and when it last was, each with Edit and, for a built-in one you changed, **Back to the original**; a style of your own; and the programs that have their own style |
 | **Lenses** | Under Ask in the rail. The viewpoint Ask answers from ([Lenses](#lenses-the-viewpoint-ask-answers-from)): the selected lens; **Read answers aloud**; every lens with its instructions, each with Edit and **Back to the original** for a built-in one you changed; and a lens of your own |
-| **Voice** | Tune Flow to your room and your voice ([Calibration](#calibration-p8)), applied at once; check how well Flow hears you, in five sentences scored word by word; the dictionary — what Flow learned from your fixes, your corrections, your words to listen for — each with Add, Remove, Always fix, Never and Forget ([Vocabulary](#vocabulary-p4)); and everything you can say |
+| **Voice** | Tune Flow to your room and your voice ([Calibration](#calibration-p8)), applied at once; check how well Flow hears you, in five sentences scored word by word; the dictionary — what Flow learned from your fixes, your corrections, your words to listen for (used only by a Whisper model) — each with Add, Remove, Always fix, Never and Forget ([Vocabulary](#vocabulary-p4)); and everything you can say |
 | **History** | Only if you choose to keep one: what you dictated, the program it went to, whether it pasted, what the agent CLI made of a Refine and what it was made from, and anything the speech filter set aside — by day, searchable, each with Copy, Fix a word and Delete ([History and Paste last](#history-and-paste-last)) |
 | **Conversations** | The Ask conversation on screen, with a box to type the next question into; answers with their code blocks, Copy, Keep note and Read aloud; Wrap up for the kept notes; and, if you keep a history, earlier conversations by workspace, which you can open and carry on ([Conversations in Flow Home](#conversations-in-flow-home)) |
 
@@ -1510,8 +1510,9 @@ the model explaining itself instead of revising.
 
 If a command gets typed into your draft as text, say **"that was a command"** (or press
 the **Was a command** chip). Flow withdraws the append, re-reads those words as an
-instruction, and if they still are not one, re-decodes the stored audio biased toward the
-command vocabulary and your draft's own words. If nothing works the words go back exactly
+instruction, and if they still are not one, re-decodes the stored audio (on a Whisper
+model, biased toward the command vocabulary and your draft's own words). If nothing works
+the words go back exactly
 where they were — dictation is never the price of a failed guess.
 
 ### After a Type paste
@@ -2198,6 +2199,13 @@ ignores a stored one and learns nothing that session.
 
 ## Vocabulary (P4)
 
+**Which of this applies depends on the speech model.** Parakeet, which the first run
+selects since 2026-12-09, and Apple speech take no word list: a plain term, and a word
+Flow learned from your fixes, change nothing they hear. With them, only the corrections
+change the text: `wrong -> right` lines in the file, and learned pairs you accepted with
+**Always fix**. Everything below about biasing is about a Whisper model, which still
+takes the list until Whisper is retired (decisions.md 2026-12-10 and 2026-12-11).
+
 Whisper decodes toward what it has seen most, so a name, a repo or a piece of in-house
 jargon loses to whatever common word sounds nearest — and it loses harder in an accent.
 Two sources bias it back:
@@ -2211,8 +2219,9 @@ case-insensitive, right side verbatim — and biases nothing, because a correcti
 had to declare is one biasing already failed on.
 
 **What Flow learned from you** — a spoken correction is a confusion pair you labelled
-yourself: the model wrote X, you wanted Y. Say the same fix **twice** and Y joins the
-decode bias, live, with no file to edit and no restart. Only Y: the wrong reading is what
+yourself: the model wrote X, you wanted Y. Say the same fix **twice** and, on a Whisper
+model, Y joins the decode bias, live, with no file to edit and no restart. Only Y: the
+wrong reading is what
 the model already produces unaided, so feeding it back would bias toward the mistake.
 These live in the profile, not in your file — the file stays something you typed and own.
 
@@ -2266,8 +2275,8 @@ strictly. Beyond the two rules above, it deliberately teaches nothing from:
   The pair has to be phonetically close, at the same bar the correction router uses to
   find the word you just named.
 
-Every one of those refusals is the same trade as the file itself: a learned word biases
-the decoder, and biasing is measured to cut both ways
+Every one of those refusals is the same trade as the file itself: on a Whisper model a
+learned word biases the decoder, and biasing is measured to cut both ways
 ([Known limitations](#known-limitations)). A pair harvested from a rewrite would not
 just fail to help — it would spend the cost and buy nothing.
 
@@ -2289,7 +2298,9 @@ without unlearning the bias, which never needed consent because it rewrites noth
 your fixes — how many times you made each fix, and whether it is fixed every time,
 declined, or still on offer — with **Always fix**, **Never** and **Forget** (which also
 unlearns the bias). Below that, your corrections and your words to listen for, each with
-Add and Remove. **Flow writes to the file only when you act, and only what you acted on**:
+Add and Remove. The page says when the model in use can't listen for words, and then a
+correction is the way to fix a name. **Flow writes to the file only when you act, and only
+what you acted on**:
 an Add appends one line at the end, a Remove takes out that entry's lines — and every
 other byte of the file comes back exactly as it was, comments and all. (The one other
 write is creating the file from a template of comments when it does not exist yet.)
@@ -2304,7 +2315,7 @@ dictation. It is **reported**, never applied automatically: changing the alias t
 changes what a word means for every future utterance, and "this was a command twice"
 cannot establish "this is never dictation".
 
-**Biasing cuts both ways, and the measurement says so loudly.** See
+**On a Whisper model, biasing cuts both ways, and the measurement says so loudly.** See
 [Known limitations](#known-limitations).
 
 ## The numbers
@@ -2370,7 +2381,7 @@ figure — along with everything else in there.
 
 | Path | Written by | Contents |
 |---|---|---|
-| `~/.flow/lexicon.txt` | you, by hand — and by Flow only when you act: creating it from a template of comments when it is missing, appending one line when you tap an offered correction or press Add on Flow Home's Voice page, and taking out one entry's lines when you press Remove there | terms to bias toward, and `wrong -> right` corrections to apply. The template is comments only, so the opt-in is typing a line that is not a comment. Flow never edits, reorders or reformats a line — everything you did not ask to change comes back byte for byte |
+| `~/.flow/lexicon.txt` | you, by hand — and by Flow only when you act: creating it from a template of comments when it is missing, appending one line when you tap an offered correction or press Add on Flow Home's Voice page, and taking out one entry's lines when you press Remove there | terms to bias toward (used only by a Whisper model), and `wrong -> right` corrections to apply. The template is comments only, so the opt-in is typing a line that is not a comment. Flow never edits, reorders or reformats a line — everything you did not ask to change comes back byte for byte |
 | `~/.flow/profile.json` | `--calibrate`, every Send, every dictated utterance, choosing a voice, a style or a lens, every Refine and Ask (when the style or lens was last used), and switching **Read answers aloud** — and by you, for the two fields nothing else can set | measured room/voice/confidence and the microphone name the room was measured through, learned confusion pairs, misroute signatures, the chosen voice, whether answers are read aloud (`read_answers`), the two spoken send words, the `workspace` a converse question is asked from, an optional `hotkeys` table rebinding the six global combos ([Changing them](#changing-them)), what [Flow Home](#flow-home) chose — the speech models and where they run, the microphone by name, the CLI's wait, whether the model loads at startup, the selected style (`refine_kind`), your styles and your changes to the built-in ones (`styles`, `style_edits`, `style_used`), the programs with their own style (`kinds`), the selected lens and your lenses (`lens`, `lenses`, `lens_edits`, `lens_used`), and whether to keep a history and for how long (`history`, `history_days`: absent means not chosen, which keeps nothing) — and two running totals — words dictated and the milliseconds of speech behind them ([The numbers](#the-numbers)). Plain JSON, readable and deletable by hand; an older profile loads with the shipped defaults for anything it lacks, and a field Flow cannot use is dropped on its own without costing the rest of the file |
 | `~/.flow/models/` | `--engine parakeet`, and Flow Home's Models page | the Parakeet models, as plain files (not the Hugging Face cache, which onnxruntime cannot read external weights through): `parakeet-tdt-0.6b-v3` at 2.4 GB and `parakeet-tdt-0.6b-v3-int8` at 640 MB. Models lists them with their sizes and deletes the one you do not use |
 | `~/.cache/huggingface/hub/` | first decode, and Flow Home's Models page | the models. `base.en` 141 MiB, `small.en` 464 MiB, `large-v3` 2.9 GiB; Models lists them with their sizes and deletes the ones you do not use, and offers to remove the ones an earlier Flow listed (`large-v2`, `medium.en`, `distil-large-v3`, `distil-large-v3.5`, `large-v3-turbo`) |
@@ -2446,8 +2457,10 @@ tracked at all, and which parts of it are deliberately not.
   saying it would have, so the route that works for you is also the one that improves
   ([Vocabulary](#vocabulary-p4)). See
   [docs/roadmap.md](roadmap.md#the-first-anchor-group-recording-and-what-it-found-2026-08-01).
-- **A personal lexicon cuts both ways.** `~/.flow/lexicon.txt` biases decoding toward your
-  names and jargon. Measured on EdAcc with `small.en`: it recovers **27-34%** of the rare
+- **A personal lexicon cuts both ways, on a Whisper model.** Parakeet and Apple speech
+  ignore its plain terms and use only its `wrong -> right` corrections. On Whisper,
+  `~/.flow/lexicon.txt` biases decoding toward your names and jargon. Measured on EdAcc
+  with `small.en`: it recovers **27-34%** of the rare
   words the model otherwise missed *when they are actually spoken*, and makes WER
   **14-38% relatively worse** on speech containing none of the terms — 0.201 to 0.278 with
   only eight irrelevant terms. The harm did not scale down with size, so there is no safe
