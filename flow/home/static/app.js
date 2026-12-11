@@ -164,6 +164,43 @@
   }
 
   let live = null;
+  let recoveryMode = false;
+  let failureSignature = "";
+  const HEALTH_WORD = {
+    ready: "Ready", listening: "Listening", working: "Working",
+    needs_you: "Needs you", stopped: "Stopped",
+  };
+
+  function failureBanners() {
+    if (!live || !live.failures) return "";
+    const banners = live.failures.filter((f) => f.level >= 3).map((f) => `
+      <section class="card tight banner failure-banner ${f.code === "core_crashed" ? "bad" : ""}" data-failure="${esc(f.code)}">
+        <div class="row wrap">${icon(f.code === "core_crashed" ? "stop" : "warn", f.code === "core_crashed" ? C.red : C.amber, 18)}
+          <strong>${esc(HEALTH_WORD[live.health] || "Needs you")}</strong><span class="note grow">${esc(f.sentence)}</span>
+          ${f.code === "core_crashed" ? '<button type="button" class="btn ghost sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}
+          <button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(f.fix.action)}">${esc(f.fix.label)}</button>
+        </div>
+      </section>`).join("");
+    return banners ? `<div class="failure-banners">${banners}</div>` : "";
+  }
+
+  window.flowCoreStopped = function () {
+    recoveryMode = true;
+    live = {
+      health: "stopped", mode: "dictate", capturing: false, level_db: -90,
+      mic: {name: "", level: 0}, models: null, engine: "whisper", cli: "",
+      activity: "", lent: "", failures: [{
+        code: "core_crashed", level: 4,
+        sentence: "Dictation has stopped. Restart it before your next hold.",
+        fix: {label: "Restart dictation", action: "restart_dictation"},
+      }],
+    };
+    document.getElementById("gone").hidden = true;
+    renderStatus();
+    const pageEl = document.getElementById("page");
+    if (data) draw(current(), false, true);
+    else pageEl.innerHTML = failureBanners();
+  };
 
   function renderStatus() {
     const el = document.getElementById("status");
@@ -173,7 +210,8 @@
       : live.models ? `${live.models[1]} for your words`
         : ENGINE_WORD[live.engine] ? `${ENGINE_WORD[live.engine]} for your words` : "speech model not loaded yet";
     el.innerHTML = `
-      <div class="row">${icon("mic", heard, 15)}<span class="grow ellipsis">${esc(live.mic || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
+      <div class="row health-${esc(live.health)}">${icon(live.health === "stopped" ? "stop" : live.health === "needs_you" ? "warn" : "wave", live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong></div>
+      <div class="row">${icon("mic", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
       <div class="row">${icon("layers", C.muted, 15)}<span class="grow ellipsis">${esc(model)}</span></div>
       <div class="row">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(live.cli || "no agent CLI")}</span></div>
       <hr class="rule">
@@ -1528,7 +1566,7 @@
     const caret = active && HELD.has(active.id) ? [active.selectionStart, active.selectionEnd] : null;
     const top = pageEl.scrollTop;
     const bottom = pageEl.scrollHeight - pageEl.clientHeight - top < 40;
-    pageEl.innerHTML = DRAW[name](data);
+    pageEl.innerHTML = failureBanners() + DRAW[name](data);
     sizes(pageEl);
     // A conversation reads downward: a page that was at its end stays at its end when an
     // answer lands, so the answer is what is on screen.
@@ -1645,6 +1683,14 @@
   }
 
   const ACT = {
+    "failure-fix": (el) => {
+      if (recoveryMode) {
+        location.href = el.dataset.action === "report_crash"
+          ? "flow-action://report" : "flow-action://restart";
+        return;
+      }
+      run(() => api("failure/fix", {action: el.dataset.action}), null, false)
+    },
     download: (el) => run(() => api("models/download", { name: el.dataset.name }), `Downloading ${el.dataset.name}`),
     cancel: (el) => run(() => api("models/cancel", { name: el.dataset.name }), "Cancelled"),
     delete: (el) => {
@@ -1972,9 +2018,17 @@
   // ------------------------------------------------------------------ the poll
   let polls = 0;
   async function poll() {
+    if (recoveryMode) { setTimeout(poll, 1000); return; }
     try {
       live = await api("state");
       renderStatus();
+      const failuresNow = JSON.stringify(live.failures || []);
+      if (failuresNow !== failureSignature) {
+        failureSignature = failuresNow;
+        const pageEl = document.getElementById("page");
+        if (data) draw(current(), false);
+        else pageEl.innerHTML = failureBanners();
+      }
       if (live.navigate && live.navigate !== current()) location.hash = "#/" + live.navigate;
       const name = current();
       if (name === "settings") {
@@ -2031,7 +2085,8 @@
     } catch (e) {
       if (e instanceof Gone) { gone(e.message); return; }
     }
-    setTimeout(poll, current() === "settings" || voiceBusy(current()) || startBusy() ? 250 : 1000);
+    setTimeout(poll, current() === "settings" || voiceBusy(current()) || startBusy()
+      || live.health === "listening" || live.health === "working" ? 250 : 1000);
   }
 
   // An engine being added or a Piper voice downloading: Models re-reads until it lands.

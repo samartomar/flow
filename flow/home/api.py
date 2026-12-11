@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import webbrowser
 from pathlib import Path
 
 from .. import kinds, lenses, stats
@@ -42,6 +43,7 @@ from ..history import DAYS as HISTORY_DAYS
 from ..profile import SCREEN_DEFAULT, SCREEN_MODES, STYLES_MAX
 from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, available, named, style_text
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
+from ..snapshot import build_snapshot
 from ..version import check_update, version
 from .bridge import Busy
 from .models import BY_NAME, BY_RETIRED, BY_VARIANT, PARAKEET_SPECS, SPECS, human
@@ -346,6 +348,7 @@ class Api:
         self.home = home
         self.routes = {
             ("GET", "/api/state"): self.state,
+            ("POST", "/api/failure/fix"): self.failure_fix,
             ("GET", "/api/home"): self.home_page,
             ("GET", "/api/models"): self.models,
             ("POST", "/api/models/download"): self.model_download,
@@ -524,12 +527,56 @@ class Api:
             }
 
         data = self._call(read)
+        from .. import mac_app
+
+        link = mac_app.current if mac_app.active() else None
+        data.update(build_snapshot(s, self.home.surface,
+                                   access=link.access if link is not None else None))
         data["mic_check"] = self.home.voice.listen.public()
         data["last_silent_blocks"] = getattr(self.home.surface, "last_silent_blocks", None)
         data["navigate"] = self.home.take_navigate()
         data["version"] = version()
         data["lite"] = bool(self.home.lite)
         return data
+
+    def failure_fix(self, body: dict) -> dict:
+        action = body.get("action", "")
+        surface = self.home.surface
+        pages = {
+            "check_microphone": "settings", "choose_microphone": "settings",
+            "open_agent_settings": "models", "download_model": "models",
+            "continue_download": "models",
+        }
+        if action in pages and surface is not None:
+            self._call(lambda: surface._open_home(pages[action]))
+        elif action == "paste_last" and surface is not None:
+            self._call(surface._paste_last)
+        elif action == "open_permissions":
+            from .. import mac_app
+
+            link = mac_app.current
+            if link is not None:
+                for name, state in (link.access or {}).items():
+                    if state == "off":
+                        link.emit("ask", name)
+            elif surface is not None:
+                self._call(lambda: surface._open_home("start"))
+        elif action == "restart_dictation":
+            from .. import mac_app
+
+            if mac_app.current is not None:
+                mac_app.current.emit("relaunch")
+            elif callable(getattr(surface, "_restart_dictation", None)):
+                self._call(surface._restart_dictation)
+            else:
+                raise ApiError("Restart Flow from its launcher")
+        elif action == "secure_input_help":
+            webbrowser.open("https://support.apple.com/guide/mac-help/secure-keyboard-entry-mchlp1031/mac")
+        elif action == "report_crash":
+            webbrowser.open("https://github.com/samartomar/flow/issues/new")
+        else:
+            raise ApiError("that fix is not available")
+        return {"ok": True}
 
     # -- Home -----------------------------------------------------------------
 

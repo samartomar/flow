@@ -34,7 +34,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow import audio, kinds, stats  # noqa: E402
+from flow import audio, kinds, mac_app, stats  # noqa: E402
 from flow.asr import WhisperTranscriber  # noqa: E402
 from flow.home import Home  # noqa: E402
 from flow.home import api as api_mod  # noqa: E402
@@ -266,7 +266,7 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
                             == ["ok"]):
                         acks.add(node.name)
         called = {route for route, name in routes.items() if name in acks}
-        self.assertEqual(called, {"open", "replies/preview"})
+        self.assertEqual(called, {"open", "replies/preview", "failure/fix"})
         for route in called:
             with self.subTest(route=route):
                 calls = re.findall(r'run\(\(\) => api\("%s"[^\n]*' % re.escape(route), js)
@@ -322,9 +322,68 @@ class TestTheLiveStrip(unittest.TestCase):
         status, state = h.call("GET", "/api/state")
         self.assertEqual(status, 200)
         self.assertEqual(state["mode"], "dictate")
-        self.assertEqual(state["mic"], "Yeti Nano")
+        self.assertEqual(state["mic"]["name"], "Yeti Nano")
         self.assertEqual(state["cli"], "claude")
         self.assertIsNone(state["navigate"])
+
+    def test_state_is_the_full_snapshot_shared_by_home_pill_and_flow_app(self):
+        h = Pumped(self)
+        h.home.surface = SimpleNamespace(
+            pill_wanted=True, _hidden=False, pinned=7,
+            pinned_name="Terminal", paste_target=7,
+        )
+        h.session.failures = [{"code": "permission_off"}]
+        status, state = h.call("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertLessEqual(
+            {"health", "mode", "mic", "model", "agent", "pill", "draft", "failures"},
+            set(state),
+        )
+        self.assertEqual(state["health"], "needs_you")
+        self.assertEqual(state["mic"], {"name": "Yeti Nano", "level": 0.24})
+        self.assertEqual(state["model"]["state"], "ready")
+        self.assertEqual(state["agent"], {"name": "claude", "state": "ready"})
+        self.assertEqual(state["pill"],
+                         {"shown": True, "pinned": True, "target": "Terminal"})
+        self.assertEqual(state["draft"], "")
+        self.assertEqual(state["failures"], [{
+            "code": "permission_off",
+            "sentence": "A macOS permission is off. Your next hold cannot finish.",
+            "level": 3,
+            "fix": {"label": "Open privacy settings", "action": "open_permissions"},
+        }])
+
+    def test_a_missing_agent_is_degraded_not_a_standing_health_failure(self):
+        h = Pumped(self)
+        h.session.provider = ""
+        h.session.failures = [{"code": "cli_missing", "agent_used": True}]
+        state = h.call("GET", "/api/state")[1]
+        self.assertEqual(state["health"], "listening")
+        self.assertEqual(state["agent"]["state"], "missing")
+        self.assertEqual(state["failures"][0]["level"], 2)
+
+    def test_a_stopped_core_is_named_stopped_in_the_snapshot(self):
+        h = Pumped(self)
+        h.session.failures = [{"code": "core_crashed"}]
+        state = h.call("GET", "/api/state")[1]
+        self.assertEqual(state["health"], "stopped")
+
+    def test_a_banner_fix_invokes_the_surfaces_own_action(self):
+        h = Pumped(self)
+        h.home.surface = mock.Mock()
+        status, answer = h.call("POST", "/api/failure/fix",
+                                {"action": "choose_microphone"})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        h.home.surface._open_home.assert_called_once_with("settings")
+
+    def test_restart_dictation_uses_the_surface_when_no_mac_link_is_present(self):
+        h = Pumped(self)
+        h.home.surface = mock.Mock()
+        with mock.patch.object(mac_app, "current", None):
+            status, answer = h.call("POST", "/api/failure/fix",
+                                    {"action": "restart_dictation"})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        h.home.surface._restart_dictation.assert_called_once_with()
 
     def test_a_page_to_move_to_is_handed_over_once(self):
         h = Pumped(self)
@@ -335,6 +394,31 @@ class TestTheLiveStrip(unittest.TestCase):
     def test_an_unknown_route_is_404(self):
         h = Pumped(self)
         self.assertEqual(h.call("GET", "/api/nope")[0], 404)
+
+
+class TestHomeFailureBanners(unittest.TestCase):
+    def test_every_level_three_failure_has_a_banner_with_its_one_primary_fix(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function failureBanners", js)
+        self.assertIn('f.level >= 3', js)
+        self.assertIn('data-act="failure-fix"', js)
+        self.assertIn('data-action="${esc(f.fix.action)}"', js)
+        self.assertIn('class="btn sm primary"', js)
+        self.assertIn('class="failure-banners"', js)
+
+    def test_a_crash_also_offers_the_decided_report_action(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('f.code === "core_crashed"', js)
+        self.assertIn('data-action="report_crash"', js)
+        self.assertIn("Report the crash…", js)
+
+    def test_health_is_in_words_and_busy_polling_stays_at_250_ms(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        for word in ("Ready", "Listening", "Working", "Needs you", "Stopped"):
+            self.assertIn(f'"{word}"', js)
+        self.assertIn('live.health === "listening" || live.health === "working"', js)
+        self.assertNotIn("EventSource", js)
+        self.assertNotIn("WebSocket", js)
 
 
 class TestTheHomePage(unittest.TestCase):
