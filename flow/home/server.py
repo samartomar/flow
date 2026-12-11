@@ -77,7 +77,7 @@ class HomeServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, handle, token: str | None = None) -> None:
+    def __init__(self, handle, token: str | None = None, port: int = 0) -> None:
         self.handle_api = handle
         self.token = token or secrets.token_urlsafe(32)
         # The native caption identifies this launch without displaying its API token.
@@ -85,7 +85,7 @@ class HomeServer(ThreadingHTTPServer):
         #: Monotonic time of the last authenticated API call: a Home window polls every
         #: second or so, so a recent one means a window is open. See `connected`.
         self.last_seen = 0.0
-        super().__init__(("127.0.0.1", 0), _Handler)
+        super().__init__(("127.0.0.1", port), _Handler)
         self._thread: threading.Thread | None = None
 
     @property
