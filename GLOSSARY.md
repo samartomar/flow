@@ -55,3 +55,45 @@ _Avoid_: Kind, refinement prompt, template, mode
 **Lens**:
 A named viewpoint Ask answers from, with instructions you can read and change, such as an architecture lens or a business lens.
 _Avoid_: Persona, role, perspective, mode
+
+## Surfaces
+
+**Pill**:
+The small dark capsule that floats over every app, shows what Flow is doing, and starts a hold when clicked.
+_Avoid_: Bar, overlay, widget, HUD
+
+**Capsule**:
+One mode's part of the pill when you point at it: Dictate, Refine or Ask, icon only, with Refine's and Ask's menu chevron inside their own capsule.
+_Avoid_: Segment, tab, button group
+
+**Strip**:
+The one short line under the pill that says what is happening now, in words.
+_Avoid_: Toast, notice line, status bar
+
+**Card**:
+A small panel above the pill that appears when a hold needs your choice, with one fixing action and Dismiss.
+_Avoid_: Popup, dialog, answer card (retired)
+
+**Flow window**:
+The small window beside your work, opened with Alt/Option+Shift+S, whose tabs are notes and conversations; it never takes the focus until clicked.
+_Avoid_: Scratchpad window, panel, drawer
+
+**Note**:
+Writing kept in the Flow window before it lands anywhere, with a version for each change and who made it.
+_Avoid_: Scratch, memo, kept answer
+
+**Conversation**:
+One Ask thread in the Flow window, with its answers' actions: Use as prompt, To a note, Keep, Read aloud, Again as.
+_Avoid_: Chat, session, thread
+
+**Health light**:
+Flow's state in the Mac menu bar or the Windows notification area: Ready, Listening, Working, Needs you or Stopped, always in words as well as shape.
+_Avoid_: Status dot, indicator
+
+**Ladder level**:
+How loudly a failure is shown, from a strip line to a card, the health light with a Home banner, and an OS notification; never quieter than what it broke.
+_Avoid_: Severity, priority
+
+**What Flow heard**:
+A History row opened to show the words as heard, what Flow's own fixes changed, and what landed, with unsure words marked.
+_Avoid_: Debug view, transcript details

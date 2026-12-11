@@ -6,6 +6,244 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-12 — The redesign's open questions, decided by Claude on Samar's behalf
+
+Samar handed these over ("take the decision for me and record them so if anything need
+re-work we can work on it"). Each is numbered so it can be reopened alone. Not yet
+built. The drawings are in [design/redesign/](../design/redesign/README.md).
+
+**Rework rule.** Any of R1–R16 is reopened by Samar's word alone, without new
+evidence. The change then follows through to the screens that item names, and to its
+ticket if one exists.
+
+**R1 · One snapshot.** `GET /api/state` grows into the single snapshot that the pill,
+Home and Flow.app read. It holds:
+- `health`: ready, listening, working, needs_you or stopped;
+- `mode`;
+- `mic`: name and level;
+- `model`: build, state and progress;
+- `agent`: name and state;
+- `pill`: shown, pinned and target;
+- `draft`;
+- `failures`: a list of `{code, sentence, level, fix: {label, action}}`.
+
+It is still polled, as Home polls it today (1 s, or 250 ms while busy). There is no
+SSE: polling already works in the threaded server, and nothing measured needs a
+push. Codes: `permission_off`, `mic_silent`, `mic_gone`, `secure_input`,
+`key_helper_exited`, `core_crashed`, `cli_missing`, `model_missing`,
+`not_pasted`, `download_stalled`.
+
+Slice 1 is the tokens and theme alone. Slice 2 is this snapshot with its codes.
+*Reopen if* a desk check shows the health light more than a second behind the pill.
+
+**R2 · The Flow.app link** stays the stdin/stdout `@flow-app` line protocol
+(`flow/mac_app.py`). Changes:
+- A command may end in `#<id>`, and the core answers `ok <id>` or `fail <id> <code>`.
+- New lines `health <state>` and `failure <code>` feed the menu-bar light from R1's
+  codes.
+
+There is no new channel: Flow.app owns the process and its pipes already work.
+*Reopen if* a second client needs to reach the core.
+
+**R3 · The failure ladder (P2).** Four levels:
+1. A strip line, for what clears itself: silence during a hold, still starting,
+   retrying.
+2. A card, for a hold that failed and needs a choice: `not_pasted`, `secure_input`,
+   `mic_gone` during a hold, and `cli_missing` when Refine or Ask is used.
+3. The health light or tray, plus a Home banner, for a standing state that breaks the
+   next hold: `permission_off`, `key_helper_exited`, `mic_gone` at rest,
+   `model_missing`, and `core_crashed` after R4's restart has failed.
+4. An OS notification, only for a level-3 cause while the pill is hidden or off
+   screen. It is sent once per cause, has one fix action, never includes dictated
+   text, and is withdrawn when the check passes.
+
+`cli_missing` never turns the health light red. Dictation still works, so Home marks
+Refine and Ask as off instead (screen `home/no-agent`). *Reopen if* a failure of any
+kind is seen going unnoticed in desk checks.
+
+**R4 · A crash.** The supervisor restarts the core once, silently, if it exits non-zero
+after running for at least 30 s. Flow.app is the supervisor on a Mac, and the Windows
+launcher gains the same role.
+- A second crash within 10 minutes stops it: the health is Stopped, one notification
+  is sent, and Home's banner offers "Restart dictation" and "Report the crash…".
+- A crash in the first 30 s is never restarted, so a broken start can't loop.
+
+*Reopen if* real crashes cluster just outside either window.
+
+**R5 · Sounds** are off by default on both OSes, with one Settings row to turn them on.
+Windows has none today, and the Mac keeps the Windows workflow. The sound files are
+made for Flow, not taken from elsewhere. *Reopen if* people with the pill hidden miss
+that a hold started.
+
+**R6 · The split, built.**
+- Hover opens it after 150 ms, and leaving closes it after 300 ms, so moving between
+  capsules never collapses it.
+- It is drawn as one window cut to shape. The gaps between capsules are keyed-out
+  pixels: `-transparentcolor` on Windows, and the existing cut on a Mac. Hovering
+  never crosses windows.
+- A click on Refine or Ask takes one utterance. It ends at the same pause that ends a
+  hands-free utterance, at a second click, or at Esc, which cancels.
+- The drag hint is a second tooltip line, "Drag to move", shown on the first hover
+  only.
+
+*Reopen if* 150 ms reads as lag in desk checks.
+
+**R7 · Menu labels and key refusals.**
+- The right-click, menu-bar and tray menus say "Hide the pill for an hour". The keys
+  keep working, because a paused Flow would look idle, which breaks "a failure is
+  never quieter".
+- The shortcut recorder refuses:
+  - Flow's own keys;
+  - the OS's reserved keys;
+  - Ctrl+Alt on Windows (AltGr);
+  - Ctrl+Option on a Mac (VoiceOver);
+  - any key without a modifier.
+
+  It keeps no list of other apps' shortcuts. A recorded key shows Undo, and a clash is
+  fixed by recording again.
+
+*Reopen if* clashes with other apps are reported.
+
+**R8 · The Flow window** is built in Tk on both OSes, in the core process like the
+pill.
+- It adds no dependency (R16), and it floats without taking the focus the way the
+  pill already does.
+- Answers are drawn with Tk text tags: headings, lists, code and links.
+- Each note is a Markdown file in `~/.flow/notes/`, with a sidecar list of its
+  versions. Writing a note is an explicit act, so notes are kept whether or not
+  History is on.
+- Conversations outlive the session only while History is on (2026-09-23).
+
+*Reopen if* Tk can't render answers legibly at 200% zoom.
+
+**R9 · Its key stays Alt/Option+Shift+S**, in the Paste last family. The recorder can
+change it. Send and Use as prompt run the same landing checks as a hold: target
+app, secure input, and not pasted.
+
+**R10 · There is no separate "Kept" view.** Kept answers are notes, and their version
+labels say where each came from (screen `flowwin/8-versions`).
+
+**R11 · Day one.**
+- The "not tried yet" tips and the checklist read a local `~/.flow/firstrun.json` of
+  steps and counts. It holds no text.
+- The model download is called slow after 15 s with no bytes, or when the projected
+  time passes 10 minutes. It then offers Keep going, Pause, and a smaller validated
+  build if one exists. It resumes where it stopped.
+
+**R12 · Corrections.**
+- The cap stays at 64 lines (`flow/lexicon.py`) while Whisper ships. Lifting it
+  belongs to Whisper's removal (#46).
+- A fix made by hand is offered back on the pill as "Always write X as Y?" (ask
+  first, 2026-08-01).
+- Teaching Refine by voice (area 16) is not in this redesign.
+
+**R13 · Languages.** The measurement of whether Parakeet v3 can be held to the chosen
+languages comes before the picker slice. Until then the picker records the answer and
+says it doesn't narrow detection yet (2026-12-11).
+
+**R14 · Records.** `firstrun.json` (R11) holds:
+- step outcomes and times;
+- the OS and Flow versions;
+- the mic's name;
+- the model build.
+
+"Copy a setup report" adds the permission states, the key helper's state, the model's
+load time and the last 20 failure codes with their times. It never holds dictated text
+or History, and home paths are shown as `~`. A preview dialog shows the full text
+before Copy.
+
+**R15 · "Flow isn't in the list"** gets the help panel as drawn, not a native drag-in
+window. Signed distribution stays out of scope. The first run says "open Flow", which
+holds either way. *Reopen if* the first-run records show people leaving at the
+permissions step.
+
+**R16 · Scope.**
+- In:
+  - keeping dictation out of clipboard history. It is small, private by default, and
+    gets one Privacy line.
+  - the not-pasted card, for the cases the OS can tell (no focused editable field).
+- Out:
+  - Snippets;
+  - an Insights page (the numbers stay on Today);
+  - keeping audio for a retry (the cards use only the last utterance, still in memory);
+  - Refine on text Flow didn't paste (2026-09-23 stands);
+  - "Write like me";
+  - a quiet-speech line before a measurement backs it.
+
+### 2026-12-12 — The redesign: light Home, one token source, and the split as capsules
+
+Decided by Samar at the design gates of 11–12 December, as answers to the questions
+put to Samar. Not yet built. The drawings, the design system and the builders that
+generate them are in [design/redesign/](../design/redesign/README.md).
+
+**What.**
+- **Home goes light** (C1). This supersedes, for Flow Home only, 2026-11-22's line that
+  Home is to be left alone. The resting pill stays bound by `design/compact/README.md`.
+- **The pill stays dark in every theme** (C2). Rest is `gen.py` exactly, and its cards,
+  strip and menus are dark as parts of it. Home and the Flow window are light by
+  default, with dark as a remap of the same roles. The menu-bar icon and the tray
+  follow the OS.
+- **Per-style keys** (C3). Each style can carry a key, unbound by default and recorded
+  by pressing (suggested family: Alt/Option+Shift+letter). It is a one-off Refine as
+  that style, which changes nothing that lasts. It is shown on the style, in Settings ›
+  Shortcuts, in the Refine menu, and on the strip after it lands.
+- **The white mode is called Dictate** (C5) everywhere, never Type.
+- **Both language rules hold** (C6). "Which languages do you speak?" is always asked.
+  The Parakeet build selector shows only when two or more builds are validated
+  (2026-12-10).
+- **1.4 px stroke everywhere** (C7). This supersedes 2026-09-04's 1.5:
+  `flow/glyphs.py` `STROKE` becomes 1.4, and the pill is re-photographed at 100% and
+  300%.
+- **The needs-you ring is orange** `#F68C36` (C8), with dimmed meter `#4D3324`. It was
+  amber `#E8A33D`, which sat too close to Refine's gold. `gen.py`'s `RECOVER` follows.
+  Rest doesn't change.
+- **Eight additions go in:**
+  - What Flow heard: the heard, fixed and landed layers, with unsure words underlined
+    from Parakeet's word scores (`flow/clean.py`).
+  - The failure ladder.
+  - Refine shows its changes, with My words back.
+  - Test the whole chain.
+  - A privacy receipt: what left this Mac today.
+  - Your accent in numbers.
+  - The pill names its target during a hold, which settles `docs/one-surface.md`'s
+    open question.
+  - Flow in this app.
+- **One design system** (`design/redesign/system/`). `tokens.py` is the single palette
+  source for Home's CSS, the Tk pill's constants and `gen.py`.
+  - Ramps are derived in OKLCH from the pill's anchors.
+  - Type is IBM Plex (bundled): six sizes (12, 14, 16, 20, 28, 40) and a 34em measure.
+    Mono is for code and keys only.
+  - Flow's own 55 icons, at 1.4 px.
+  - The meaning colours are kept, and the ring keeps at most five meanings
+    (2026-09-04).
+- **Home's rail** is Today, History, Notes, Dictate, Refine, Ask, the status card, then
+  Settings.
+  - Corrections and Voice live in Dictate, Styles in Refine, and Conversations and
+    Lenses in Ask.
+  - Speech model moves into Settings.
+  - This narrows 2026-12-11's "Corrections lives in the Dictate group" to inside the
+    Dictate page.
+- **The split is separate capsules** (refines 2026-12-11). On hover the pill becomes
+  one icon-only capsule per mode, each in the pill's own shell.
+  - Refine's and Ask's chevrons sit inside their capsule as a second hit area.
+  - The name shows in a rounded tooltip above.
+  - In the capsules, Dictate is a mic, Refine a pen and Ask a speech bubble (Flow's
+    glyphs). Rest and the talking states keep the mic in the mode's tint.
+- **The first run gets a style step** after Languages: one sentence, shown as each
+  style would write it. That makes 8 steps.
+- **A mouse side or middle button, or a headset's call button, can be the Dictate or Ask
+  hold.** The left and right buttons are refused, as is any button already in use.
+- **No Mac "dash".** The small window seen under the pill on a Mac is not a rest form.
+  Find it and remove it.
+
+**Why.** Samar reviewed each screen as a photograph against the bar "would this be
+chosen on looks and on use". The design reasons and the review rounds are in each
+area's `notes.md`.
+
+**Reopen if** Samar says so for any item, or a photograph of the built UI can't match its
+drawing on Tk/GDI+ or on a Mac (the limits are listed in
+`design/redesign/system/README.md`).
+
 ### 2026-12-11 — Corrections only, languages you speak, and Hindi said plainly
 
 Decided by Samar in the same design review as the two entries below. Not yet built.

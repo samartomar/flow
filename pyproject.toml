@@ -191,6 +191,10 @@ exclude = [
     # when the Parakeet engine's source took the sdist 3,811 B over the guard. It is shown
     # by GitHub from the repository, and nothing an installing machine runs reads it.
     "docs/flow.gif",
+    # The redesign's drawings: the design system and every screen as generated HTML, the
+    # visual target for building the UI, not something an install runs. Adding them put
+    # the sdist at 2,095,395 B, over the guard, on 2026-12-12.
+    "design/redesign/",
 ]
 
 [tool.uv]
