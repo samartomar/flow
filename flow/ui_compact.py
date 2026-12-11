@@ -44,6 +44,7 @@ import math
 import tkinter as tk
 import tkinter.font as tkfont
 import traceback
+import webbrowser
 from pathlib import Path
 from typing import NamedTuple
 
@@ -129,6 +130,8 @@ from .theme import (
 )
 from . import kinds
 from . import live
+from .snapshot import build_snapshot
+from .notifications import Notifications
 
 # The same five files `ui._load_fonts` registers, handed to GDI+ as well.
 # `AddFontResourceExW(FR_PRIVATE)` is a GDI registration, and GDI+ keeps its
@@ -605,6 +608,7 @@ RESULT_LINES_MAX = 12
 #: waiting for their window, with Send. Not a mode - Type and Refine both hold drafts for
 #: an app that asks for one - so it has a key of its own in `PANEL_SPEC`.
 DRAFTING = "drafting"
+FAILURE = "failure"
 
 PANEL_SPEC = {
     REFINE: {
@@ -642,6 +646,15 @@ PANEL_SPEC = {
         # thing most often done with an answer.
         "insert": True,
     },
+}
+
+PANEL_SPEC[FAILURE] = {
+    "heard_tag": None,
+    "heard_fill": TEXT,
+    "result_tag": None,
+    "result_accent": RECOVER,
+    "hint": "",
+    "send": True,
 }
 
 PANEL_SPEC[DRAFTING] = {
@@ -1267,6 +1280,12 @@ class CompactPill(tk.Tk):
     #: fixture is the honest answer: nothing has been composited at all.
     _drawn_key = None
     last_silent_blocks: int | None = None
+    _snapshot = None
+    _failure_card = None
+    _failure_dismissed = ""
+    _failure_strip_code = ""
+    _notifications = None
+    _health_sent = None
 
     def __init__(
         self, session: Session, on_send=None, hotkeys=None, arm=False,
@@ -1719,6 +1738,7 @@ class CompactPill(tk.Tk):
             self.session.pump_results()
             self._meter_level = self._eased(0.0)
         self._pump_events()
+        self._sync_failures()
         # Immediately after the drain, and never before it: the words a wait is
         # waiting for arrive as a `draft` event, and `_pump_send` reads the
         # draft the event has just settled.
@@ -1766,6 +1786,44 @@ class CompactPill(tk.Tk):
         if key != self._drawn_key:
             self._drawn_key = key
             self._draw()
+
+    def _sync_failures(self) -> None:
+        """Render the core snapshot's strip and card, adding no rules of our own."""
+        snap = build_snapshot(self.session, self)
+        self._snapshot = snap
+        failures = snap["failures"]
+        if self._tray is not None:
+            standing = next((f for f in failures if f["level"] >= 3), None)
+            marker = (snap["health"], standing["code"] if standing else "")
+            if marker != self._health_sent:
+                self._tray.set_health(snap["health"], standing)
+                self._health_sent = marker
+            if self._notifications is None or self._notifications.backend is not self._tray:
+                self._notifications = Notifications(self._tray)
+            self._notifications.sync(snap)
+        strip = next((f for f in failures if f["level"] == 1), None)
+        if strip is not None:
+            self._failure_strip_code = strip["code"]
+            self._say(strip["sentence"], frames=2)
+        elif self._failure_strip_code:
+            self._failure_strip_code = ""
+            self._notice = 0
+        card = next((f for f in failures if f["level"] == 2), None)
+        code = card["code"] if card is not None else ""
+        if code != self._failure_dismissed:
+            self._failure_dismissed = ""
+        if card is not None and code != self._failure_dismissed:
+            if not self._panel_open or self._panel_mode == FAILURE:
+                self._failure_card = card
+                self._panel_mode = FAILURE
+                self._panel_heard = card["sentence"]
+                self._panel_heard_final = True
+                self._panel_result = ""
+                self._panel_failed = False
+                self._open_panel()
+        elif card is None and self._panel_mode == FAILURE:
+            self._failure_card = None
+            self._close_panel()
 
     def _sync_monitor(self) -> None:
         """Which monitor the *window* is on, re-asked every fourth frame.
@@ -3870,6 +3928,31 @@ class CompactPill(tk.Tk):
                 self._open_home()
             elif event == tray.PASTE_LAST:
                 self._paste_last(restore=True)
+            elif event == tray.RESTART:
+                self._restart_dictation()
+            elif event == tray.REPORT:
+                webbrowser.open("https://github.com/samartomar/flow/issues/new")
+            elif event.startswith("fix:"):
+                action = event[4:]
+                if action == "paste_last":
+                    self._paste_last(restore=True)
+                elif action in {"choose_microphone", "check_microphone", "secure_input_help"}:
+                    self._open_home("settings")
+                elif action in {"open_agent_settings", "download_model", "continue_download"}:
+                    self._open_home("models")
+                elif action == "open_permissions":
+                    self._open_home("start")
+                elif action == "restart_dictation":
+                    self._restart_dictation()
+
+    def _restart_dictation(self) -> None:
+        profile = getattr(self.session, "profile", None)
+        path = getattr(profile, "path", None)
+        if path is None:
+            return
+        request = Path(path).parent / "restart.request"
+        request.write_text("restart\n", encoding="utf-8")
+        self.quit_app()
 
     # -- the standalone box --------------------------------------------------
 
@@ -4101,7 +4184,7 @@ class CompactPill(tk.Tk):
         Every read is checked for its type, for `_draw_key`'s reason: a fixture
         that can be drawn has to be able to answer this.
         """
-        if not self._panel_open or self._panel_failed:
+        if not self._panel_open or self._panel_failed or self._panel_mode == FAILURE:
             # A failure standing in the result block is the answer to the call
             # that just ended. Nothing is out, whatever a state that has not
             # caught up yet says, and "writing that" over the CLI's last line
@@ -4500,6 +4583,9 @@ class CompactPill(tk.Tk):
         """
         if not self._panel_open:
             return
+        if self._panel_mode == FAILURE and self._failure_card is not None:
+            self._failure_dismissed = self._failure_card["code"]
+            self._failure_card = None
         self._panel_open = False
         self._ask_pending = False
         # The one door, so the one place the session is told a Refine result has gone
@@ -4700,7 +4786,10 @@ class CompactPill(tk.Tk):
         elif eye is not None and _hit(self._eye_rect(layout, eye[1]), x, y):
             self._click_eye()
         elif _hit(layout.copy, x, y):
-            self._copy_result()
+            if self._panel_mode == FAILURE:
+                self._close_panel()
+            else:
+                self._copy_result()
         elif self._can_edit() and layout.edit and _hit(layout.edit, x, y):
             self._open_editor()
         elif self._spec()["send"] and _hit(layout.send, x, y):
@@ -4730,7 +4819,8 @@ class CompactPill(tk.Tk):
         Keyed off `send` so "the modes holding one prompt worth correcting" stays a
         single fact rather than a mode list that can drift from `PANEL_SPEC`.
         """
-        return (bool(self._spec()["send"]) and self._panel_mode not in (DRAFTING, JOB)
+        return (bool(self._spec()["send"])
+                and self._panel_mode not in (DRAFTING, JOB, FAILURE)
                 and not self._busy_shown())
 
     def _draw_edit_chip(self, layout: _Layout) -> None:
@@ -5013,6 +5103,8 @@ class CompactPill(tk.Tk):
     def _send_label(self) -> str:
         if self._panel_mode == JOB:
             return GO_LABEL
+        if self._panel_mode == FAILURE and self._failure_card is not None:
+            return self._failure_card["fix"]["label"]
         return SIDE_LABEL if self._busy_shown() else "Send"
 
     def _decline_label(self) -> str:
@@ -5051,6 +5143,17 @@ class CompactPill(tk.Tk):
         the raw dictation goes, because unrefined text beats no text. Ask's
         footer has no Send (Ask.dc.html), and Type never opens the panel.
         """
+        if self._panel_mode == FAILURE:
+            card = self._failure_card
+            action = card["fix"]["action"] if card is not None else ""
+            if action == "paste_last":
+                self._paste_last()
+            elif action in {"choose_microphone", "check_microphone", "secure_input_help"}:
+                self._open_home("settings")
+            elif action in {"open_agent_settings", "download_model", "continue_download"}:
+                self._open_home("models")
+            self._close_panel()
+            return
         if self._panel_mode == DRAFTING:
             self._send_draft()
             return
@@ -5549,8 +5652,11 @@ class CompactPill(tk.Tk):
         # row with its 6 px gap does. `glyphs.copy` is the same drawing the
         # shipped panel's Copy mark makes, at gen.py's own 13 px.
         gx, gy = x1 + 11, (y1 + y2) // 2
-        glyphs.copy(c, x1 + 6, gy - 6.5, MUTED, size=13)
-        c.create_text(gx + 13, gy, anchor="w", text="Copy",
+        if self._panel_mode != FAILURE:
+            glyphs.copy(c, x1 + 6, gy - 6.5, MUTED, size=13)
+        c.create_text(gx + 13 if self._panel_mode != FAILURE else (x1 + x2) // 2,
+                      gy, anchor="w" if self._panel_mode != FAILURE else "center",
+                      text="Dismiss" if self._panel_mode == FAILURE else "Copy",
                       font=FONT_CHIP, fill=CODE)
         if spec.get("insert"):
             x1, y1, x2, y2 = self._insert_bounds(layout.footer_y)

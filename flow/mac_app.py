@@ -12,13 +12,11 @@ pipes, the shape `keys_mac` already uses with `flow_keys`:
   first run draws (Mac parity slice 4). It is kept here, not handed to the pill.
 - **out, on stdout**, lines that start `@flow-app `: `ready`, `mode <m>`, `last 0|1`,
   `fn 0|1` (whether Fn is a talk key, so the menu offers its keyboard tip only then),
-  `state idle|listening|speaking` (what the menu-bar icon shows: a microphone while the
-  mic is open, a speaker while a reply plays) and `pill 0|1` (whether the pill was asked
-  for, so the menu offers Show or Hide), `pin <app>` or `pin -` (what is pinned, so the
-  menu offers Unpin and the icon wears a pin), `target <app>` or `target -` (what a pin
-  would take, so the menu names it); `home <url>` (open Flow Home in the app's own
-  window, or bring it forward), `home-close`, `ask mic|listen|ax` (ask macOS for one
-  permission, with the app's own sentence first) and `relaunch`. Everything else Flow
+  `state idle|listening|speaking` (the legacy activity line), `health <state>` and
+  `failure <code>` / `fixed <code>` (the shared snapshot), and `pill 0|1` (whether the
+  pill was asked for), `pin <app>` or `pin -`, `target <app>` or `target -`. A command
+  may end in `#<id>`, answered by `ok <id>` or `fail <id> <code>`. Other lines are
+  `home <url>`, `home-close`, `ask mic|listen|ax` and `relaunch`. Everything else Flow
   prints goes to the app's
   log, so these are told apart by prefix.
 
@@ -219,14 +217,23 @@ class Link:
             self._schedule(surface)
 
     def dispatch(self, line: str) -> bool:
-        """Do what one command asks, by the pill's own methods. False when unknown."""
+        """Do one command and acknowledge its optional trailing request id."""
+        command, marker, request = line.rpartition("#")
+        if not marker:
+            command, request = line, ""
         s = self.surface
+
+        def reply(ok: bool, code: str = "") -> bool:
+            if request:
+                self.emit("ok", request) if ok else self.emit("fail", request, code)
+            return ok
+
         if s is None:
-            return False
-        word, _, arg = line.partition(" ")
+            return reply(False, "no_surface")
+        word, _, arg = command.partition(" ")
         try:
             if word == "open-home":
-                s._open_home()
+                s._open_home(arg or "home")
             elif word == "paste-last":
                 s._paste_last()
             elif word == "show-pill":
@@ -240,10 +247,10 @@ class Link:
             elif word == "quit":
                 s.quit_app()
             else:
-                return False
+                return reply(False, "unknown_command")
         except Exception:  # noqa: BLE001 - a menu click never takes the core down
-            return False
-        return True
+            return reply(False, "command_failed")
+        return reply(True)
 
     def report(self) -> None:
         """Tell Flow.app what its menu shows, when it changed."""
@@ -259,6 +266,19 @@ class Link:
         self._say("pill", "1" if getattr(self.surface, "pill_wanted", False) is True else "0")
         self._say("pin", pinned_name(self.surface))
         self._say("target", target_name(self.surface))
+        from .snapshot import build_snapshot
+
+        snap = build_snapshot(session, self.surface, access=self.access)
+        self._say("health", snap["health"])
+        failures = ",".join(f["code"] for f in snap["failures"])
+        if self._said.get("failures") != failures:
+            previous = set(self._said.get("failures", "").split(",")) - {""}
+            current = {f["code"] for f in snap["failures"]}
+            for code in sorted(current - previous):
+                self.emit("failure", code)
+            for code in sorted(previous - current):
+                self.emit("fixed", code)
+            self._said["failures"] = failures
 
     def _say(self, key: str, value: str) -> None:
         if value and self._said.get(key) != value:
