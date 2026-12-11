@@ -126,9 +126,11 @@ class TestProductMdKnowsThereAreTwoBodies(unittest.TestCase):
 
     def test_the_non_goals_are_untouched(self):
         # Lite subtracts a body, not a scope. If a non-goal moved while this section was
-        # being written, it moved for the wrong reason.
+        # being written, it moved for the wrong reason. "Multilingual output" became
+        # "Translation" on purpose: Parakeet v3 writes the language spoken (decisions.md
+        # 2026-12-10 and 2026-12-11), so "English text, full stop" stopped being true.
         goals = section(self.body, "Non-goals")
-        for lead in ("Multilingual output", "Cloud ASR or any API key",
+        for lead in ("Translation", "Cloud ASR or any API key",
                      "Writing code by voice", "General voice control",
                      "Being an AI itself"):
             self.assertIn(lead, goals)

@@ -338,6 +338,35 @@ class TestTheHomePage(unittest.TestCase):
         self.assertEqual(Path(kwargs["profile"]), h.profile.path)
         self.assertEqual(Path(kwargs["trace"]), h.folder / "diag.jsonl")
 
+    def _words_step(self, h, engine_cls, lines):
+        from flow.home.demo import FakeParakeet, FakeTranscriber
+        from flow.lexicon import Lexicon
+        path = h.folder / "lexicon.txt"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        asr = {"parakeet": FakeParakeet, "whisper": FakeTranscriber}[engine_cls]()
+        asr.lexicon = Lexicon(path)
+        h.session.asr = asr
+        return {s["id"]: s for s in h.call("GET", "/api/home")[1]["setup"]}["words"]
+
+    def test_on_whisper_the_words_step_asks_for_words(self):
+        # Whisper takes the word list as a bias, so a plain word does help there.
+        step = self._words_step(Pumped(self), "whisper", ["kubectl"])
+        self.assertEqual(step["title"], "Add the words you say")
+        self.assertTrue(step["done"])
+
+    def test_on_parakeet_a_plain_word_does_not_finish_the_words_step(self):
+        # Parakeet ignores the word list (decisions.md 2026-12-11), so the step asks for a
+        # correction and a plain word cannot mark it done.
+        step = self._words_step(Pumped(self), "parakeet", ["kubectl"])
+        self.assertEqual(step["title"], "Fix the names Flow mishears")
+        self.assertFalse(step["done"])
+        self.assertIn("change X to Y", step["detail"])
+
+    def test_on_parakeet_a_correction_finishes_the_words_step(self):
+        step = self._words_step(Pumped(self), "parakeet", ["cube cuttle -> kubectl"])
+        self.assertTrue(step["done"])
+        self.assertEqual(step["detail"], "1 correction")
+
     def test_a_workspace_marks_its_step_done(self):
         h = Pumped(self)
         h.session.workspace = str(h.folder)

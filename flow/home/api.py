@@ -541,8 +541,9 @@ class Api:
             lexicon = getattr(asr, "lexicon", None)
             try:
                 terms = len(lexicon.terms()) if lexicon is not None else 0
+                corrections = len(lexicon.pairs()) if lexicon is not None else 0
             except Exception:
-                terms = 0
+                terms = corrections = 0
             names = getattr(asr, "names", None)
             engine = getattr(asr, "engine", "whisper")
             return {
@@ -563,6 +564,7 @@ class Api:
                 "engine": engine,
                 "device": getattr(asr, "device", "") if asr is not None else "",
                 "terms": terms,
+                "corrections": corrections,
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
             }
 
@@ -588,9 +590,17 @@ class Api:
             {"id": "voice", "title": "Tune Flow to your voice", "done": calibrated,
              "detail": f"tuned {tuned}" if tuned else "60 seconds of reading aloud",
              "page": "voice"},
+            # Only Whisper takes the word list as a bias. Parakeet and Apple speech
+            # ignore it (decisions.md 2026-12-11), so there the step is a correction.
             {"id": "words", "title": "Add the words you say", "done": live["terms"] > 0,
              "detail": (f"{live['terms']} words and corrections" if live["terms"]
                         else "names, tools, repos"),
+             "page": "voice"} if live["engine"] == "whisper" else
+            {"id": "words", "title": "Fix the names Flow mishears",
+             "done": live["corrections"] > 0,
+             "detail": (f"{live['corrections']} correction"
+                        + ("" if live["corrections"] == 1 else "s") if live["corrections"]
+                        else 'say "change X to Y", or add a correction on Voice'),
              "page": "voice"},
         ]
         # Both paths passed, never defaulted: the files this session actually uses, which
