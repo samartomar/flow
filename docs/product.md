@@ -74,7 +74,7 @@ speech wrong sometimes, and the loop is what makes wrong recoverable instead of 
 | P1 | **Understands accented English.** The default configuration works for the four anchor accent groups, not just for clean US speech. | Per-accent WER ≤ 12% on every anchor group of the accent benchmark (`scripts/accent_bench.py`) — the floor, not the average, is the metric. |
 | P2 | **Never loses words silently.** A filter or gate may reject audio, but the user can always find out that it happened and recover the text. | False-reject rate < 1% on real accented speech; every dropped segment logged; recovery affordance visible in the UI. |
 | P3 | **Voice corrections work in an accent.** The command grammar tolerates the mis-transcriptions the target accents actually produce, in both the trigger verb and the target words. | ≥ 95% command recognition on the accented command set; command-misheard-as-dictation (silent append) ≈ 0. |
-| P4 | **Knows the developer's vocabulary.** Identifiers, repo names, library names, and the user's own names/terms transcribe correctly because Flow biases recognition toward them. | ≥ 90% accuracy on a personal-lexicon entity test; lexicon grows from the user's own corrections without manual curation. |
+| P4 | **Knows the developer's vocabulary.** Identifiers, repo names, library names, and the user's own names/terms come out right because Flow corrects what it mishears. Parakeet, the default engine, takes no word list, so this rests on correction pairs ("when Flow writes X, write Y") learned from the user's own fixes and offered before they are kept (decisions.md 2026-08-01, "Inferred pairs: never silent"). A Whisper model still takes the word list as a bias. | ≥ 90% accuracy on a personal-lexicon entity test; lexicon grows from the user's own corrections without manual curation. |
 | P5 | **Polishes prompts on request.** "Make this a proper prompt" turns rambling dictation into a crisp, structured prompt via the already-authenticated agent CLI — the R9 path, doing the thing it is best at. One-shot and in place: the draft goes out and a better draft comes back, which is what separates it from P9's workshop, where the prompt is talked about across several turns before anything replaces it. **Widened 2026-11-22: it writes what the window calls for.** A prompt is one kind of text, and it was the only kind this pass knew, so a dictated email came back as a prompt asking somebody to write the email. The same one-shot pass now produces a prompt for an agent, an email for mail, a message for chat and clean prose anywhere else, chosen by the window the words are headed for - which is what "prompts, messages, docs, commit messages" under Non-goals always said Flow was for. | A polish request produces a prompt a reviewer judges stronger than the raw dictation; latency within the existing ~7 s CLI budget; draft never lost on failure. A dictated email refined in a mail program comes back as that email, greeting to sign-off, with every fact as said, and the same words in a terminal come back as a prompt. A wrong guess is corrected in one spoken sentence and never costs more than clean prose where structure was wanted. The window's title, read to decide, is never stored or sent. |
 | P6 | **Conversation continuity.** Sent prompts form a thread, like a ChatGPT conversation — Send does not erase history. The next utterance can be a follow-up; the previous prompt can be recalled, and rewrites can use the thread as context. | After Send, "follow up:" dictation and "bring back my last prompt" both work; the CLI rewrite path can see the thread tail (bounded, local, R11-sized). |
 | P7 | **Safe into a terminal.** Pasting into a terminal must never execute prematurely: multi-line drafts use bracketed paste or trailing-newline suppression per target. | A multi-line draft pasted into a shell arrives whole, unexecuted. |
@@ -87,11 +87,17 @@ minimal dependencies (R16), long sessions without drift (R8).
 
 ## Non-goals
 
-- **Multilingual output.** Flow produces English text, full stop. Accented *input* is the
-  whole point; Hindi/Spanish/Japanese *output* is out of scope. The one obligation to
-  code-switched speech: a stray L1 word must never trigger a destructive edit.
+- **Translation.** Flow writes the language that was spoken. Since 2026-12-09 the first
+  run selects Parakeet v3, which hears 25 European languages and detects which one is
+  spoken; Dictate does not translate between them. The spoken commands are English.
+  Hindi is not among the 25: today Whisper's GPU models write Hindi and Hinglish as
+  English, and that path retires with the one-recognizer plan (2026-12-10). After that,
+  Hindi speech is not supported, and Flow is to say so where languages are shown, while
+  English with an Indian accent stays supported and measured (decisions.md 2026-12-11).
+  Accented English remains the design centre. The one obligation to code-switched speech
+  stands: a stray L1 word must never trigger a destructive edit.
 - **Cloud ASR or any API key.** Non-negotiable, inherited from R9. Accuracy improvements
-  come from model choice, decoding, biasing and personalisation — never from egress. This
+  come from model choice, decoding, corrections and personalisation — never from egress. This
   is about what Flow *hears*, and it is unchanged: no key is read anywhere, and audio
   never leaves. Since 2026-08-06 one **output** path can leave — the optional `[edge]`
   speech engine sends the text of a spoken reply to Microsoft to be voiced, because the

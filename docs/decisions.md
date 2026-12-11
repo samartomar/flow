@@ -6,6 +6,149 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-11 — Corrections only, languages you speak, and Hindi said plainly
+
+Decided by Samar in the same design review as the two entries below. Not yet built.
+
+**Corrections only.** Parakeet ignores hotwords (`flow/parakeet.py`: "`hotwords` is
+accepted and ignored"), so on Parakeet a word added on its own changes nothing Flow
+hears. Only "when Flow writes X, write Y" pairs work. So:
+- Flow Home's dictionary becomes **Corrections**, with pairs only, on a page of its own in
+  the Dictate group. "Words to listen for" (`flow/home/static/app.js`) goes.
+- A plain word already in `lexicon.txt` stays in the file, and a Whisper model still uses
+  it as a bias until Whisper retires (2026-12-10). On Parakeet it is offered back as a
+  pair the first time Flow is seen writing it wrong and the person fixing it, with the
+  same ask-first rule as learned pairs (2026-08-01, "Inferred pairs: never silent").
+- Names from the workspace are offered the same way, only once Flow has seen them
+  misheard, never as a list up front.
+
+P4 in `docs/product.md` now says the vocabulary is reached through corrections on
+Parakeet, until a way to steer Parakeet is measured.
+
+**Languages you speak.** Since 2026-12-09 the first run selects Parakeet v3, which hears
+25 European languages and lands the one spoken. The first run and Settings will ask
+"Which languages do you speak?", with all 25 chosen by default. The answer is meant to
+narrow detection, so a short English phrase stays English. Neither runtime is given a
+language today (`flow/parakeet.py`), so whether Parakeet v3 can be held to chosen
+languages is measured before the picker is built; if it cannot, the picker only records
+the answer and says so. `README.md`, `pyproject.toml`'s description and
+`docs/product.md`'s non-goal are rewritten to say what Flow hears and writes.
+
+**Hindi said plainly.** Hindi is not one of the 25. Today Whisper's GPU models (`large-v3`
+and `small`) write Hindi and Hinglish as English (`flow/asr.py`, `TASK = "translate"`).
+That path retires with the one-recognizer plan (2026-12-10), and Flow does not keep
+Whisper for it. From then on the languages picker and the Models page say: Hindi and
+Hinglish speech is not supported; English with an Indian accent is, and is measured on
+the accent benchmark.
+
+**Why.** Samar, choosing among options: say what the engine does now, rather than offer
+a list Parakeet ignores; let the speaker say which languages they use; and tell Hindi
+speakers the truth rather than leave them to find out.
+
+**Reopen if** a way to steer Parakeet with plain words measures better than corrections
+alone, a short phrase is still landed in the wrong language with the languages narrowed,
+or a Parakeet build that hears Hindi qualifies on the accent benchmark.
+
+### 2026-12-11 — The Flow window: Scratchpad notes and Ask conversations beside the work
+
+Decided by Samar in the same design review as the entry below. Not yet built.
+
+**What.**
+- **One small window** floats beside the app it was opened from, on Windows and on a Mac.
+  It never takes the focus until it is clicked, and it minimises to its tab strip. Each
+  tab is either a **Scratchpad note** or an **Ask conversation**.
+- **A note** is writing before it lands. You dictate and type into it freely, rewrite it
+  in a style, and **Send** it back to the app it came from. Send is a landing like any
+  other: the same checks before the paste, safe into a terminal, and no Enter. Each
+  version says who made it (dictated, typed, or rewritten by a style), and any version
+  can be restored. A note has an **Ask drawer** for questions about it, and an answer can
+  be added straight into the note. A note is not a **Piece**: a Piece is still the text
+  one Refine builds over several holds.
+- **A conversation** is Ask kept going. **Every Ask lands in a conversation**: after the
+  Ask hold ends, the window comes up beside the work with the question and the answer
+  arriving, and the next Ask hold replies in the same conversation. New conversation
+  starts fresh. The composer takes voice (a mic button) and typing, offers suggested
+  questions, and lists lenses on `/`. Each answer shows the workspace files it drew on,
+  and offers Use as prompt (paste into the app you came from), To a note, Keep, Read
+  aloud, and Again as another lens.
+- **Ways in:** the Ask keys and the pill's Ask button for a conversation; a shortcut for
+  Scratchpad (Alt+Shift+S on Windows, Option+Shift+S on a Mac, proposed beside Paste last
+  and Rewrite; not yet checked against other apps); Scratchpad and Conversations in Flow
+  Home, which open their items back in this window; and **Expand** on the held-draft
+  card, which moves that draft into a note still aimed at the same app.
+- **Kept:** notes as plain files on the machine until deleted. Conversations with
+  History, if History is kept.
+- **The held draft stays** for quick drafts in one app.
+
+**What it reverses or departs from.**
+- Ask's answer no longer lands on the pill's answer card (2026-11-22, "an answer is a
+  card that stays"; streamed there since 2026-12-04). It lands in a conversation in this
+  window. Conversations in Flow Home becomes a list that opens them here, rather than
+  the place the conversation happens.
+- 2026-11-22 also removed a window that "rose over the work while you were still
+  talking". This window comes up only after the hold ends, and beside the work rather
+  than over where people type.
+- The design review first proposed growing the held-draft card (2026-12-04, Companions)
+  instead of adding a window, so that words keep landing where the person was. Samar
+  chose the window. Send and Use as prompt, which go back to the app the window was
+  opened from, are what keep words landing there.
+- History is kept only when chosen (2026-09-23). Scratchpad notes are deliberate writing
+  and are kept whatever History says, until deleted from the Scratchpad page.
+- `GLOSSARY.md` defines Ask's answer as appearing on "Flow's answer card" and lists
+  "chat" as a word to avoid. The definition is to follow this entry once it is built;
+  "conversation" is used here for that reason.
+
+**Why.** Samar: a prompt spoken over several breaths needs a place to be written, one
+key away and beside the work. Ask should be a conversation you can keep going there, as
+a chat sits beside a note, rather than one answer on a card or a page inside Flow Home.
+
+**Reopen if** notes pile up unsent, which would say the held draft covers the real use;
+Send or Use as prompt lands somewhere other than the app the window was opened from; or
+the window coming up for every Ask is felt as taking over the screen.
+
+### 2026-12-11 — The pill splits by mode, a tap starts and never switches, and a Mac shows it
+
+Decided by Samar while reviewing a design vision for Flow's surfaces. Not yet built.
+
+**What.**
+- **Pointing at the pill splits it into one button per mode**: Type, Refine and Ask, each
+  in its own hue. At rest the pill stays wordless.
+- **A click on a mode button starts that mode once.** On Type it starts hands-free
+  dictation, as a tap of the chord does. On Refine or Ask it listens for one utterance,
+  as a hold would, ended by a pause or the stop mark; hands-free stays dictation only
+  (2026-11-24, item 7). A stop mark keeps what was heard and × drops it. The mode the
+  chord uses does not change. A job waiting for an answer still takes a click first.
+- **A tap or click on the pill never changes anything that lasts.** Lasting choices are
+  made only in menus, named as choices: a small menu beside Refine (its style, and "Hold
+  a draft for *app*") and one beside Ask (its lens, workspace and open agent session).
+  These are the choices the right-click menu already holds, moved beside the mode they
+  belong to, so the pill grows no new setting (2026-09-22). The per-app draft switch
+  (`Profile.landing`) leaves the tap. The pill shows a draft mark in an app that holds
+  drafts.
+- **On a Mac the resting pill is on screen by default**, at the bottom of the screen and
+  draggable across displays, as on Windows. The menu-bar icon keeps its job as status.
+  A choice in Flow Home's Settings, "Show the pill at all times", sets the default; the
+  menu-bar menu's Show/Hide the pill still works on top of it.
+
+**What it reverses.** Two accepted entries, in part:
+- 2026-12-08, "Under Flow.app the menu-bar icon is the pill": its default (pill off
+  screen) is reversed, and the icon stays as status. This is Samar's call on a new
+  reason, not that entry's reopen bar (missing the pill's hold-to-talk) being met.
+- 2026-12-04, Companions: "one tap apart" for drafts. Drafts stay per app; the tap no
+  longer switches them.
+
+It extends 2026-11-22, which took mode cycling off the tap because a stray click
+silently changed where the next words went. The same reasoning now covers the draft
+switch, which a stray tap also changed and saved.
+
+**Why.** Samar: the pill should separate each function clearly, the way a bar with one
+button per job does, rather than show none of its gestures. A pill that is off screen
+cannot show them, so a Mac needs it on screen to have them at all.
+
+**Reopen if** the resting pill on a Mac is seen to take focus or cover the app's own
+controls in a desk check, or a click on a mode button starts listening when it was meant
+as a drag.
+
 ### 2026-12-11 — A Mac hold closes the microphone it opened
 
 On the signed M5 Pro build, a sentence played between holds landed in the editor
