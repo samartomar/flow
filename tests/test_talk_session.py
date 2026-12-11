@@ -15,6 +15,7 @@ with the Classic dispatch replaced by the session call that dispatch made.
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -158,6 +159,21 @@ class TestTheHoldOpensAndTheReleaseCloses(Talk):
         self.assertEqual(len(session._sent), 1)
         session.talk_start()
         self.assertEqual(mic.starts, 2)
+
+    def test_device_failure_on_release_still_closes_the_stream_and_disarms(self):
+        from flow.audio import Mic
+
+        mic = Mic()
+        stream = mock.Mock()
+        stream.stop.side_effect = OSError("device disappeared")
+        mic._stream = stream
+        session = Session(asr=FakeAsr(), mic=mic, linger_mic=False)
+        self.addCleanup(session.close)
+        session._ptt_opened = session._mic_started = True
+        session.talk_end()
+        stream.close.assert_called_once()
+        self.assertFalse(session._ptt_opened)
+        self.assertTrue(any(event.kind == "disarm" for event in session.events()))
 
     def test_the_press_warms_before_it_captures(self):
         # The reason the warm is a separate word: the load overlaps the utterance

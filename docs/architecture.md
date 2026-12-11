@@ -433,19 +433,15 @@ boxes. Then the utterance is spent: no final, the gate reset, the trigger routed
 as the final would have routed it. Anything that ends the utterance first — the
 hangover, a release, a pause — clears the memory, and the final decides as it always did.
 
-### The release stops reading, not the stream
+### Microphone lifetime after chord release
 
-Under push-to-talk the release used to `mic.stop()` and the next press used to
-`refresh()` and `start()`: `Pa_Terminate`, `Pa_Initialize`, a new `InputStream`, all on
-the UI thread, and then 111–266 ms before the first block arrived — in front of the first
-word, whose quiet head is what opens the gate. Now `talk_end` leaves the stream open and
-stops reading it (`_mic_started` false, `_mic_lingering` true), and the next `start()`
-inside `MIC_LINGER_SEC` drains what arrived unread, rebases the overflow counter so the
-blocks the full queue threw away are not announced as lost, and captures from that
-moment. `_pump_linger`, in `pump_results` so it runs armed or not, closes the stream a
-minute after the last release. An open, unread stream is the posture the idle unload has
-taken with the toggle gesture since the beginning — a device handle, not a recording —
-and `tests/test_talk.py` pins both halves: the stream reuse and the close.
+On macOS, releasing a push-to-talk hold closes the microphone stream that hold
+opened. The next hold opens a new stream. This keeps audio captured outside a hold
+out of the next draft. A hold over an already armed microphone preserves that capture.
+
+On Windows the stream stays open for up to a minute to save the cost of reopening
+the device. Flow discards queued audio and rebases its overflow counter when reusing
+the stream or closing it at expiry.
 
 ### States
 

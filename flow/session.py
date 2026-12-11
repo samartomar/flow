@@ -1730,13 +1730,16 @@ class Session:
         if callable(warm):
             warm()
 
+    def _stop_released_mic(self) -> None:
+        try:
+            self.mic.stop()
+        except Exception as exc:
+            self._emit("note", f"could not stop the microphone cleanly: {exc}")
+
     def _end_linger(self) -> None:
         """Close the stream a release left open. Safe against a device already gone."""
         self._mic_lingering = False
-        try:
-            self.mic.stop()
-        except Exception:
-            pass
+        self._stop_released_mic()
         # The callback kept filling the queue while disarmed. Discard those blocks
         # after closing the stream, before a later hold can read them.
         self.mic.drain()
@@ -1887,7 +1890,7 @@ class Session:
                     self._mic_lingering = True
                     self._linger_until = time.perf_counter() + MIC_LINGER_SEC
                 else:
-                    self.mic.stop()
+                    self._stop_released_mic()
             # The hygiene `pause()` does either side of the generation bump, minus the
             # bump: a gate left open would resume the next hold mid-utterance with no
             # onset, and blocks captured after the release belong to nobody.
