@@ -490,6 +490,7 @@ source = { editable = "." }
 dependencies = [
     { name = "faster-whisper" },
     { name = "numpy" },
+    { name = "onnx-asr", extra = ["cpu"], marker = "sys_platform == 'darwin'" },
     { name = "sounddevice" },
 ]
 
@@ -526,6 +527,7 @@ requires-dist = [
     { name = "nvidia-cublas-cu12", marker = "extra == 'cuda'", specifier = ">=12" },
     { name = "nvidia-cuda-runtime-cu12", marker = "extra == 'cuda'", specifier = ">=12" },
     { name = "nvidia-cudnn-cu12", marker = "extra == 'cuda'", specifier = ">=9" },
+    { name = "onnx-asr", extras = ["cpu"], marker = "sys_platform == 'darwin'", specifier = ">=0.12" },
     { name = "onnx-asr", extras = ["cpu"], marker = "extra == 'parakeet'", specifier = ">=0.12" },
     { name = "piper-tts", marker = "extra == 'voice'", specifier = ">=1.6" },
     { name = "sounddevice", specifier = ">=0.4.7" },

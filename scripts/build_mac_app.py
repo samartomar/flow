@@ -9,7 +9,7 @@ The native bundle uses what macOS already has: `swiftc` from the Command Line To
 `codesign` (free, no Apple account). The app goes to ~/Applications/Flow.app and the
 repository's path to ~/.flow/flow-app.json, outside the bundle, so moving the checkout
 does not change the app. The launcher uses the checkout's Python environment.
-The build installs the locked Parakeet CPU extra there if it is missing.
+The build syncs the locked Mac requirements there if CPU recognition is missing.
 
 **A rebuild keeps the permissions.** macOS knows an app by its signature's designated
 requirement. An ad-hoc signature's is the code hash, so every rebuild was a new app and
@@ -271,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
          "raise SystemExit(not runtime_installed()[0])"], cwd=REPO,
     ).returncode:
         subprocess.run(
-            [os.environ.get("UV") or "uv", "sync", "--locked", "--inexact", "--extra", "parakeet"],
+            [os.environ.get("UV") or "uv", "sync", "--locked", "--inexact"],
             cwd=REPO, env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(env_dir)}, check=True,
         )
     build(args.dest, args.force)

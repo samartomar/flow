@@ -887,7 +887,7 @@ class TestTheMainPathKnowsTheGpuBuild(unittest.TestCase):
                 mock.patch.object(parakeet, "fetch") as fetching, \
                 mock.patch.object(parakeet, "download_size", return_value=976_492_004), \
                 mock.patch("flow.__main__.say", said.append):
-            got = _engine(mock.Mock(engine=engine), "base.en", "small.en", saved=saved,
+            got = _engine(mock.Mock(engine=engine), saved=saved,
                           variant=variant)
         return got, said, fetching
 

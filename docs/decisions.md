@@ -3964,3 +3964,17 @@ spoken switch it replaced, measured by how often he opens the menu to change it 
 two Refines; (2) a piece rewritten as a whole drifts from what he said in an earlier
 hold — then a piece keeps its earlier holds' text fixed and only the new part is
 rewritten.
+
+### 2026-12-11 — Keep the previous Mac recognizer only for an in-place migration
+
+The installed Mac launcher starts Python in the checkout that `git pull` updates.
+An existing profile can skip the release that introduced staged Parakeet setup.
+Until the first Parakeet load succeeds, that profile can use cached Whisper models
+or its already granted Apple Speech helper while the new build downloads or retries.
+A fresh profile records that it started on Parakeet, including when saved partway
+through setup. A saved speech build ends legacy selection for that profile, including
+during cached model repair. The Mac CLI leaves hardware and weight selection to Flow.
+
+The default Mac Python environment includes the CPU runtime so that a subsequent
+`uv sync` preserves cached offline dictation. Whisper dependencies continue to serve
+in-place migration and the Windows fallback. The Windows physical check is deferred.

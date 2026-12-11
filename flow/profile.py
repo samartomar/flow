@@ -669,6 +669,7 @@ class Profile:
         #: "auto", "fp32" or "int8" — which Parakeet build, remembered. See PARAKEET_MODELS.
         self.parakeet_model: str = "auto"
         self.speech_build: str = ""
+        self.mac_speech_migration = False
         self.speech_cleanup_decided: bool = False
         #: The microphone, by *name* and never by index — see `Mic.device_name` for why
         #: an index stored across launches comes to mean a different device. None follows
@@ -830,6 +831,10 @@ class Profile:
             self.faults.append("engine")
             self.engine = ""
         self.speech_build = take("speech_build", _text, "")
+        # A new profile can be saved while its first download is still pending.
+        # Only a pre-cutover profile can use its previous recognizer on a retry.
+        self.mac_speech_migration = (not self.speech_build and
+                                     take("mac_speech_migration", _flag, True))
         self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
         self.parakeet_model = take("parakeet_model", _text, "auto")
         if self.parakeet_model not in PARAKEET_MODELS:
@@ -965,6 +970,7 @@ class Profile:
             "engine": self.engine,
             "parakeet_model": self.parakeet_model,
             "speech_build": self.speech_build,
+            "mac_speech_migration": self.mac_speech_migration and not self.speech_build,
             "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
             "cli_timeout": self.cli_timeout,

@@ -275,7 +275,7 @@ class TheBundle(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertIn("--locked", args[0])
         self.assertIn("--inexact", args[0])  # keep installed Live and voice extras
-        self.assertEqual(args[0][-2:], ["--extra", "parakeet"])
+        self.assertNotIn("--extra", args[0])  # CPU recognition is a Mac requirement
         self.assertEqual(kwargs["cwd"], ROOT)
         self.assertEqual(kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(ROOT / ".venv"))
         self.assertTrue(kwargs["check"])

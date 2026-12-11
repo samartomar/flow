@@ -4638,6 +4638,8 @@ class Session:
 
     def whisper_model_names(self):
         """The tiers a switch back to Whisper would load, including launch overrides."""
+        if sys.platform == "darwin" and getattr(getattr(self, "home", None), "build_choices", ()):
+            return None
         whisper = self._engines.get("whisper")
         if whisper is None and self.engine_factory is not None:
             whisper = self.engine_factory("whisper", "")
@@ -4653,6 +4655,9 @@ class Session:
         """
         from .profile import ENGINES
 
+        if (name != "parakeet" and sys.platform == "darwin"
+                and getattr(getattr(self, "home", None), "build_choices", ())):
+            return "Mac recognition uses Parakeet"
         if name not in ENGINES:
             return "Flow does not know that speech engine"
         if getattr(self, "_closed", False):
@@ -4789,14 +4794,16 @@ class Session:
                                    "reason": "", "at": time.monotonic()}
             self.asr = new
             self._model_request = self._ready_whisper = None
-            self._engines[self._engine_key(getattr(old, "engine", "whisper"),
-                                           getattr(old, "variant", ""))] = old
+            old_engine = getattr(old, "engine", "whisper")
+            if not (managed and sys.platform == "darwin" and old_engine != "parakeet"):
+                self._engines[self._engine_key(old_engine, getattr(old, "variant", ""))] = old
             self._engines[key] = new
             if old is not new:
                 old.unload()
             if self.profile is not None:
                 if managed:
                     self.profile.speech_build = want
+                    self.profile.mac_speech_migration = False
                 self.profile.engine = name
                 if variant is not None:
                     self.profile.parakeet_model = variant
@@ -4854,6 +4861,9 @@ class Session:
         self._engine_result = None
         label = f"{name} ({want})" if want else name
         self._emit("note", f"speech engine: will switch to {label} as soon as you are not talking")
+
+    def fail_build(self, variant: str, reason: str) -> None:
+        self._engine_failed("parakeet", variant, reason)
 
     def _engine_failed(self, name: str, want: str, text: str) -> None:
         self._engine_result = {"state": "failed", "engine": name, "variant": want,

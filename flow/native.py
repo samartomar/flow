@@ -174,23 +174,14 @@ def available(compile_if_missing: bool = True,
     user has granted the permission. Anything less is a guess that fails later, in the
     middle of somebody's first sentence.
 
-    **`compile_if_missing=False` is what `--engine auto` uses, and it is not a
-    micro-optimisation.** Measured in CI: with this asked unconditionally at startup, the
-    macOS suite went from 35 seconds to 643. Every launch on a Mac without Whisper models
-    was compiling Swift and then sitting on `--probe` until the timeout, because the
-    probe waits for an authorization dialog that a headless machine never answers — and a
-    user's first launch would have done exactly the same thing, for a full minute, before
-    showing a pill.
-
-    So the rule is: **`auto` uses what is ready, and asking for the engine by name is
-    what builds it.** Once `--engine native` has been run once the binary is there, and
-    `auto` finds it from then on.
+    During migration Flow probes only a previously compiled helper. Prompting for
+    access or compiling a new recognizer would interrupt the Parakeet setup.
     """
     if not compile_if_missing and sys.platform == "darwin" and not BINARY.exists():
-        return False, ("not built yet - run once with --engine native to compile it")
+        return False, "no existing helper for migration"
     if not compile_if_missing and sys.platform == "darwin" and not _up_to_date():
-        return False, ("built by an older Flow - run once with --engine native to "
-                       "rebuild it")
+        return False, ("existing helper is incompatible with migration - "
+                       "use Parakeet setup")
     try:
         binary = build()
     except NotAvailable as exc:
@@ -205,8 +196,8 @@ def available(compile_if_missing: bool = True,
         return False, ("on-device recognition unavailable - enable Dictation in System "
                        "Settings so macOS downloads the offline model")
     if auth == "undetermined" and not compile_if_missing:
-        return False, ("Speech Recognition has not been granted yet - run once with "
-                       "--engine native to be asked")
+        return False, ("Speech Recognition has not been granted for migration - "
+                       "use Parakeet setup")
     try:
         probe = _run([str(binary), "--probe"], timeout)
     except subprocess.TimeoutExpired:

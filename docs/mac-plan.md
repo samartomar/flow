@@ -55,9 +55,8 @@ answers a question this repository has carried open.
    exactly this. Treat it as the most likely blocker on the body side.
 4. **Paste.** Grant Accessibility to the terminal, dictate into TextEdit, a browser,
    Terminal and VS Code. Record the result and the latency of each `osascript` round trip.
-5. **Apple native engine end to end.** Enable Dictation, grant Speech Recognition, run
-   `flow --engine native --file` on `.bench` clips. It has only ever been compiled, never
-   used, so this is its first real test.
+5. **Packaged recognition.** Shipped Metal and CPU completed the signed-app editor checks.
+   [Qualification on the M5 Pro](https://github.com/samartomar/flow/issues/42#issuecomment-7605466941)
 6. **Engine bench on Apple silicon.** Run the accent bench and silence probe for every
    candidate below. These numbers choose the Mac default.
 

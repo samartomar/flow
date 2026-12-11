@@ -1,23 +1,4 @@
-"""The macOS on-device decoder, and the rule that decides when Flow reaches for it.
-
-The engine decides what Flow can *hear*, so the interesting tests here are not about
-Swift — none of this compiles a helper — they are about the choice. Two properties carry
-it:
-
-  **`auto` never switches a working machine.** Apple's recogniser is a different engine,
-  not a spare one: no `no_speech_prob`, so `clean.py` falls to the narrow filler check it
-  documents for exactly that; one quality tier where Whisper has two; no hotword biasing
-  for the rescue path. Reaching for it on a machine where Whisper was fine would change
-  what Flow hears for a reason nobody asked about.
-
-  **Every refusal says why.** "Not available" is four different sentences — wrong
-  platform, no toolchain, a build that failed, a permission declined — and a user who
-  cannot see which one has a feature that is missing for no stated reason.
-
-The subprocess is faked at `Popen`, so the framing this file cares about — a
-length-prefixed block of float32 out, one line of text back — is asserted against the
-bytes actually written rather than against a Mac nobody in CI has.
-"""
+"""Migration-only Mac recognizers and the existing Apple Speech helper protocol."""
 
 import struct
 import subprocess
@@ -31,11 +12,43 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import flow.native as native  # noqa: E402
-from flow.__main__ import _engine, _models_present  # noqa: E402
 
+class TestMacRecognitionMigration(unittest.TestCase):
+    def test_first_setup_and_cached_repair_never_consult_legacy_models(self):
+        from flow.__main__ import _mac_starting_engine
+        from flow.profile import Profile
+        from tempfile import TemporaryDirectory
 
-def args(engine="auto"):
-    return mock.Mock(engine=engine)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            profile = Profile(path)
+            plan = mock.Mock(side_effect=AssertionError("legacy engine selection"))
+            for saved in ("", "gpu"):
+                profile.speech_build = saved
+                profile.save()
+                restarted = Profile(path)
+                self.assertFalse(restarted.mac_speech_migration)
+                self.assertEqual(_mac_starting_engine(restarted, "gpu", plan), ("parakeet", "gpu"))
+
+    def test_only_an_unmigrated_profile_uses_an_existing_local_recognizer(self):
+        from flow.__main__ import _mac_starting_engine
+        from flow.profile import Profile
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            path.write_text('{"schema":1,"engine":"whisper"}', encoding="utf-8")
+            profile = Profile(path)
+            plan = lambda: ("base", "small", [])
+            with mock.patch("flow.__main__._cached_whisper_model", return_value=True), \
+                    mock.patch.object(native, "available") as probe:
+                self.assertEqual(_mac_starting_engine(profile, "gpu", plan), ("whisper", ""))
+                probe.assert_not_called()
+            profile.save()
+            with mock.patch("flow.__main__._cached_whisper_model", return_value=False), \
+                    mock.patch.object(native, "available", return_value=(True, "")) as probe:
+                self.assertEqual(_mac_starting_engine(Profile(path), "gpu", plan), ("native", ""))
+                probe.assert_called_once_with(compile_if_missing=False, timeout=10.0)
 
 
 def _only(present):
@@ -49,150 +62,7 @@ def _only(present):
     return lambda self: self == present
 
 
-class _NoGpuBackend(unittest.TestCase):
-    """These tests are about Whisper-or-native, which is what `auto` decides on a PC with
-    no GPU backend for Parakeet. Whether *this* machine has one must not decide them -
-    `auto` picks Parakeet's GPU build where there is one (decisions.md 2026-10-05), and
-    that rule's own tests are in `test_parakeet.TestAutoPicksTheGpuBuild`."""
-
-    def setUp(self):
-        patch = mock.patch("flow.parakeet.gpu_backend", return_value=("", "no GPU"))
-        patch.start()
-        self.addCleanup(patch.stop)
-
-
-class TestTheEngineChoice(_NoGpuBackend):
-    """`_engine`, which is the whole feature — the rest is plumbing."""
-
-    def test_asking_for_whisper_gets_whisper_and_asks_nothing(self):
-        # No probe, no build, no subprocess: somebody who named the engine has already
-        # answered the question this function exists to ask.
-        with mock.patch.object(native, "available") as probe:
-            self.assertEqual(_engine(args("whisper"), "base.en", "small.en"),
-                             ("whisper", ""))
-        probe.assert_not_called()
-
-    def test_auto_keeps_whisper_when_the_models_are_on_the_machine(self):
-        # The property that matters most. A working machine is never switched.
-        with mock.patch("flow.__main__._models_present", return_value=True), \
-                mock.patch.object(native, "available") as probe:
-            self.assertEqual(_engine(args(), "base.en", "small.en"), ("whisper", ""))
-        probe.assert_not_called()
-
-    def test_auto_reaches_for_native_only_when_whisper_has_nothing_to_run(self):
-        # The situation this was written for: a network that blocks huggingface.co,
-        # where the alternative is not a worse engine but no dictation at all.
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("flow.__main__._models_present", return_value=False), \
-                mock.patch.object(native, "available", return_value=(True, "")):
-            engine, why = _engine(args(), "base.en", "small.en")
-        self.assertEqual(engine, "native")
-        self.assertIn("models not found", why)
-
-    def test_and_says_so_on_the_startup_line(self):
-        # A silent engine change would be the one thing nobody could check.
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("flow.__main__._models_present", return_value=False), \
-                mock.patch.object(native, "available", return_value=(True, "")):
-            _engine, why = _engine_result()
-        self.assertTrue(why.strip())
-
-    def test_neither_engine_available_still_returns_whisper_and_names_the_reason(self):
-        # Whisper will fail its own way, with its own message. What this must not do is
-        # return an engine that is not there, or fail silently between the two.
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("flow.__main__._models_present", return_value=False), \
-                mock.patch.object(native, "available",
-                                  return_value=(False, "Dictation is off")):
-            engine, why = _engine(args(), "base.en", "small.en")
-        self.assertEqual(engine, "whisper")
-        self.assertIn("Dictation is off", why)
-
-    def test_asking_for_native_off_a_mac_is_refused_out_loud(self):
-        said = []
-        with mock.patch.object(sys, "platform", "win32"), \
-                mock.patch("flow.__main__.say", said.append):
-            self.assertEqual(_engine(args("native"), "base.en", "small.en"),
-                             ("whisper", ""))
-        self.assertIn("macOS only", " ".join(said))
-
-    def test_asking_for_native_on_a_mac_that_cannot_reports_the_reason(self):
-        said = []
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("flow.__main__.say", said.append), \
-                mock.patch.object(native, "available",
-                                  return_value=(False, "no Swift toolchain")):
-            self.assertEqual(_engine(args("native"), "base.en", "small.en"),
-                             ("whisper", ""))
-        self.assertIn("no Swift toolchain", " ".join(said))
-
-
-def _engine_result():
-    return _engine(args(), "base.en", "small.en")
-
-
-class TestAutoNeverPaysForAnEngineItMayNotUse(_NoGpuBackend):
-    """The regression CI found, pinned so it cannot come back.
-
-    Asking `available()` unconditionally at startup took the macOS CI leg from **35
-    seconds to 643**. Every launch on a Mac without Whisper models was compiling Swift
-    and then sitting on `--probe` until it timed out, because the probe waits for an
-    authorization dialog a headless machine never answers.
-
-    A user's first launch would have done the same thing: a full minute of nothing
-    before a pill appeared, on a machine that had asked for none of it. So `auto` uses
-    what is *ready*, and naming the engine is what builds it.
-    """
-
-    def test_auto_will_not_compile_anything(self):
-        seen = {}
-
-        def fake(compile_if_missing=True, timeout=60.0):
-            seen["compile"] = compile_if_missing
-            seen["timeout"] = timeout
-            return False, "not built yet"
-
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("flow.__main__._models_present", return_value=False), \
-                mock.patch.object(native, "available", fake):
-            _engine(args(), "base.en", "small.en")
-        self.assertFalse(seen["compile"])
-
-    def test_and_will_not_wait_a_minute_on_a_permission_dialog(self):
-        seen = {}
-
-        def fake(compile_if_missing=True, timeout=60.0):
-            seen["timeout"] = timeout
-            return False, "not built yet"
-
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("flow.__main__._models_present", return_value=False), \
-                mock.patch.object(native, "available", fake):
-            _engine(args(), "base.en", "small.en")
-        self.assertLessEqual(seen["timeout"], 15.0)
-
-    def test_naming_the_engine_is_what_builds_it(self):
-        # The other half of the rule. Somebody who typed `--engine native` has asked for
-        # the compile and is willing to wait for it.
-        seen = {}
-
-        def fake(compile_if_missing=True, timeout=60.0):
-            seen["compile"] = compile_if_missing
-            return True, ""
-
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch.object(native, "available", fake):
-            self.assertEqual(_engine(args("native"), "base.en", "small.en")[0],
-                             "native")
-        self.assertTrue(seen["compile"])
-
-    def test_an_unbuilt_helper_says_how_to_build_it(self):
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch.object(Path, "exists", return_value=False):
-            ok, why = native.available(compile_if_missing=False)
-        self.assertFalse(ok)
-        self.assertIn("--engine native", why)
-
+class TestMigrationProbe(unittest.TestCase):
     def test_a_probe_that_hangs_is_named_as_the_dialog_it_is(self):
         # "probe failed: TimeoutExpired" is true and useless. The fix is a click, and
         # the sentence should say so.
@@ -222,53 +92,6 @@ class TestAutoNeverPaysForAnEngineItMayNotUse(_NoGpuBackend):
             for chunk in line.split('"')[1::2]:
                 with self.subTest(chunk=chunk[:40]):
                     chunk.encode("cp437")
-
-
-class TestTheModelPresenceCheckNeverDownloads(unittest.TestCase):
-    """It is asked *because* the network may be unusable; it must not use it."""
-
-    def test_a_directory_holding_a_model_counts_without_asking_the_hub(self):
-        # What `--model /some/path` gives. Nothing to look up.
-        with mock.patch.object(Path, "exists", return_value=True):
-            with mock.patch.dict(sys.modules, {"huggingface_hub": None}):
-                self.assertTrue(_models_present("/somewhere/base.en"))
-
-    def test_a_hub_lookup_is_made_offline(self):
-        seen = {}
-        fake = mock.Mock()
-
-        def snapshot(repo, local_files_only=False):
-            import os
-            seen["offline"] = os.environ.get("HF_HUB_OFFLINE")
-            seen["local_only"] = local_files_only
-            return "/cache"
-
-        fake.snapshot_download = snapshot
-        with mock.patch.object(Path, "exists", return_value=False), \
-                mock.patch.dict(sys.modules, {"huggingface_hub": fake}):
-            self.assertTrue(_models_present("base.en"))
-        self.assertEqual(seen["offline"], "1")
-        self.assertTrue(seen["local_only"])
-
-    def test_a_missing_model_is_absent_rather_than_an_exception(self):
-        fake = mock.Mock()
-        fake.snapshot_download = mock.Mock(side_effect=OSError("not cached"))
-        with mock.patch.object(Path, "exists", return_value=False), \
-                mock.patch.dict(sys.modules, {"huggingface_hub": fake}):
-            self.assertFalse(_models_present("base.en"))
-
-    def test_the_environment_is_left_as_it_was_found(self):
-        # It sets HF_HUB_OFFLINE to ask its question. A launch that then downloaded
-        # nothing for the rest of the session would be this function's fault.
-        import os
-
-        fake = mock.Mock()
-        fake.snapshot_download = mock.Mock(return_value="/cache")
-        was = os.environ.get("HF_HUB_OFFLINE")
-        with mock.patch.object(Path, "exists", return_value=False), \
-                mock.patch.dict(sys.modules, {"huggingface_hub": fake}):
-            _models_present("base.en")
-        self.assertEqual(os.environ.get("HF_HUB_OFFLINE"), was)
 
 
 class TestItRefusesOffAMacWithAReason(unittest.TestCase):
@@ -487,7 +310,7 @@ class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
         with mock.patch.object(sys, "platform", "darwin"):
             ok, why = native.available(compile_if_missing=False)
         self.assertFalse(ok)
-        self.assertIn("--engine native", why)
+        self.assertIn("migration", why)
 
     def test_the_plist_is_linked_into_the_binary(self):
         argv = native._compile_argv()
@@ -549,7 +372,7 @@ class TestTheStatusIsAskedBeforeTheProbe(unittest.TestCase):
         line = self.READY.replace("authorized", "undetermined")
         (ok, why), calls = self.available(line, compile_if_missing=False)
         self.assertFalse(ok)
-        self.assertIn("--engine native", why)
+        self.assertIn("migration", why)
         self.assertNotIn(["--probe"], calls)
 
     def test_asking_by_name_does_raise_it(self):

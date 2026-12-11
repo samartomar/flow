@@ -10,15 +10,16 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Samar Tomar" }]
-# R16: keep this list at three. GUI, global hotkeys and text injection all come
-# from the stdlib (tkinter, ctypes) precisely so this table does not grow.
+# The Mac launcher uses this environment across ordinary checkout updates. Its
+# CPU recognizer must survive a plain uv sync, including on an offline restart.
 dependencies = [
     "faster-whisper>=1.1",
+    "onnx-asr[cpu]>=0.12; sys_platform == 'darwin'",
     "sounddevice>=0.4.7",
     "numpy>=2",
 ]
 
-# R16 holds: a default install still fetches three packages and runs on the CPU. This is
+# On Windows the default declares three packages and runs on the CPU. This is
 # the CUDA 12 runtime CTranslate2 links against at *decode* time, and it is an extra
 # because it is roughly a gigabyte of DLLs that a machine without an NVIDIA GPU has no
 # use for. With it, `asr.cuda_ready()` finds the libraries under `site-packages/nvidia`
@@ -74,8 +75,8 @@ voice = [
 live = [
     "aiortc>=1.14",
 ]
-# `parakeet` is the opt-in second speech engine, and an extra by the same reading of R16: a
-# default install still fetches three packages. `onnx-asr` is ~7 MB and the `cpu` extra of it
+# Outside macOS, `parakeet` adds the CPU runtime to a source install. On macOS it
+# is already a required dependency. `onnx-asr` is ~7 MB and its `cpu` extra
 # is what pulls `onnxruntime` (with the version exclusions onnx-asr itself knows about) —
 # no torch. The GPU build of Parakeet needs none of it: it runs parakeet.cpp's server as a
 # helper process (Flow downloads and checks the helper itself), and needs only the `[cuda]`
@@ -83,8 +84,7 @@ live = [
 # commit, that the Models page (or `flow --engine parakeet`) fetches into `~/.flow/models`:
 # `fp32` at 2.4 GB and `int8` at 640 MB. What it buys is measured in `flow/parakeet.py`:
 # 14.7 errors per 100 words on the accent slice for fp32 against 19.5 for `small.en` and
-# 16.8 for `large-v3` on a GPU, at about 14x real time on a CPU. It is never selected by
-# `--engine auto`, so installing this changes nothing until it is asked for by name.
+# 16.8 for `large-v3` on a GPU, at about 14x real time on a CPU.
 #
 #     uv pip install -e ".[parakeet]"
 #     flow --engine parakeet

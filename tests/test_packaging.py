@@ -218,16 +218,15 @@ class TestTheFlagTableIsTheFlags(unittest.TestCase):
         import importlib
         import io as _io
 
-        # The parser is built inside `main()`, so `--help` is how it is reached without a
-        # desktop. Its text is the same on every platform: nothing above argparse branches
-        # on `sys.platform` any more.
         with contextlib.redirect_stdout(_io.StringIO()) as out:
             with contextlib.suppress(SystemExit):
                 importlib.import_module("flow.__main__").main(["--help"])
         cls.parsed = set(re.findall(r"^\s+(--[a-z0-9-]+)", out.getvalue(), re.M))
         cls.parsed.discard("--help")
-        cls.table = set(re.findall(r"^\| `(--[a-z0-9-]+)", GUIDE.read_text(
-            encoding="utf-8"), re.M))
+        guide = GUIDE.read_text(encoding="utf-8")
+        if sys.platform == "darwin":
+            guide = "\n".join(line for line in guide.splitlines() if "| Outside macOS." not in line)
+        cls.table = set(re.findall(r"^\| `(--[a-z0-9-]+)", guide, re.M))
         assert cls.parsed, "no flags came back from --help"
 
     def test_every_flag_the_parser_takes_is_written_down(self):

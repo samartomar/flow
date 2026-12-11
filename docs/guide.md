@@ -331,11 +331,11 @@ hold the pill or ctrl+win to talk | hold ctrl+alt+win to ask | tap ctrl+win for 
 | Flag | Effect |
 |---|---|
 | `--home` | open [Flow Home](#flow-home) as soon as the pill is up |
-| `--partial-model X` | fast model for live partials (default `base.en` on a CPU, `small` on a GPU). Flow Home's Models page chooses it too, and remembers; the flag wins for one launch |
-| `--final-model X` | stronger model for the pasted text (default `small.en` on a CPU, `large-v3` on a GPU). Same as above: Models remembers it, the flag wins for one launch |
-| `--model X` | pin BOTH tiers to one model, for a low-memory machine |
-| `--decode-device {auto,cuda,cpu}` | where decoding runs (default `auto`: the GPU when there is a working one). Models remembers a choice; the flag wins for one launch |
-| `--engine {auto,whisper,native,parakeet}` | which decoder. `whisper` is faster-whisper and needs model files; `native` is macOS on-device speech, which needs no download at all; `parakeet` is NVIDIA Parakeet through onnx-asr (extra `[parakeet]`, a model of 640 MB or 2.4 GB fetched once from huggingface.co into `~/.flow/models`, or the GPU build: a 940 MB model and a helper from github.com, no add-on) — see [Parakeet](#parakeet-from-nvidia). Flow Home's Models page chooses it too, and remembers; the flag wins for one launch. Default `auto`: **Parakeet's GPU build on a PC with a GPU** (downloaded in the background on the first run, with Whisper running until it lands); otherwise whisper, unless its models are not on the machine and the native engine is ready — see [Without HuggingFace](#without-huggingface). A saved choice on the Models page, or a `--model`/`--partial-model`/`--final-model` flag, keeps `auto` out of it |
+| `--partial-model X` | Outside macOS. Fast model for live partials (default `base.en` on a CPU, `small` on a GPU). Flow Home's Models page chooses it too, and remembers; the flag wins for one launch |
+| `--final-model X` | Outside macOS. Stronger model for the pasted text (default `small.en` on a CPU, `large-v3` on a GPU). Same as above: Models remembers it, the flag wins for one launch |
+| `--model X` | Outside macOS. Pin BOTH tiers to one model, for a low-memory machine |
+| `--decode-device {auto,cuda,cpu}` | Outside macOS. Where decoding runs (default `auto`: the GPU when there is a working one). Models remembers a choice; the flag wins for one launch |
+| `--engine {auto,whisper,native,parakeet}` | Outside macOS. Choose Whisper or Parakeet on platforms with the legacy picker. On Mac, Flow selects a qualified build automatically. |
 | `--lexicon PATH` | personal terms file (default `~/.flow/lexicon.txt`) |
 | `--no-lexicon` | ignore that file without deleting it |
 | `--device N` | input device index; list them with `scripts/devices.py`. **Pinned**: if it goes away mid-session Flow retries *this* index and never substitutes another — see [When the microphone goes away](#if-the-microphone-goes-away-mid-session). Flow Home's Settings chooses a microphone by name instead, which is what most people want |
@@ -778,8 +778,7 @@ to choose between; it cannot be steered toward command words (a mis-heard comman
 retried with a hint); and its guard against words it invented rests on a threshold measured
 on only three examples, which `flow/clean.py` says. The models come from huggingface.co at
 one pinned commit, each file checked against its published SHA-256, into
-`~/.flow/models/` — so **this engine does not avoid huggingface.co**; `--engine native` is
-still the answer for a network that blocks it. An earlier Flow kept a differently-built copy
+`~/.flow/models/`. Once downloaded, the active build can restart offline. An earlier Flow kept a differently-built copy
 under `~/.flow/models/sherpa-onnx-…`; this version does not use it, and Models offers to
 remove it. `uv run python scripts/parakeet_bench.py fp32` reproduces every number.
 
@@ -815,28 +814,10 @@ them:
 cp -RL ~/.cache/huggingface/hub/models--Systran--faster-whisper-base.en <somewhere>
 ```
 
-**The macOS engine, which needs no model files at all.**
-
-```bash
-uv run python -m flow --engine native
-```
-
-macOS has an on-device recogniser with models the OS downloads through **System Settings
-▸ Keyboard ▸ Dictation** — enable it once and there is nothing else to fetch, ever. Flow
-talks to it through a small Swift helper it compiles on first use, which needs Xcode
-Command Line Tools (`xcode-select --install`) and one grant under **Privacy & Security ▸
-Speech Recognition**.
-
-**On a Mac, `--engine auto` will not switch a machine that is working.** (On a PC with a GPU
-it picks Parakeet's GPU build; a Mac has no GPU backend for Parakeet yet, so none of that
-applies here.) It reaches for the native engine in exactly one case: the Whisper models are
-not on the machine and cannot be fetched. That is deliberate — Apple's recogniser is a *different* engine rather
-than a spare one. It reports no `no_speech_prob`, so Flow's hallucination filter falls
-back to a much narrower check; it has one quality tier where Whisper has two; and it
-cannot be biased toward your lexicon, so the re-listen that rescues a mis-heard command
-comes back unbiased. Those are real differences, and changing what Flow hears without
-being asked would be the wrong default. The startup line always says which engine you
-got and why.
+**On macOS**, Flow stages multilingual Parakeet automatically. An in-place upgrade can
+continue with its existing recognizer during the download. Once Parakeet loads and the
+active hold finishes, Flow saves the new build. A cached build can restart offline.
+An interrupted first install resumes from Flow Home.
 
 **When something looks wrong on a Mac**, one command answers it:
 
