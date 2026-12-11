@@ -265,6 +265,21 @@ class TheBundle(unittest.TestCase):
         self.assertIsNotNone(png)
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
 
+    def test_packaging_syncs_cpu_support_into_the_launchers_environment(self):
+        with mock.patch.object(build_mac_app.sys, "platform", "darwin"), \
+                mock.patch.object(build_mac_app.subprocess, "run") as run, \
+                mock.patch.object(build_mac_app, "build"):
+            run.return_value.returncode = 1
+            self.assertEqual(build_mac_app.main([]), 0)
+
+        args, kwargs = run.call_args
+        self.assertIn("--locked", args[0])
+        self.assertIn("--inexact", args[0])  # keep installed Live and voice extras
+        self.assertEqual(args[0][-2:], ["--extra", "parakeet"])
+        self.assertEqual(kwargs["cwd"], ROOT)
+        self.assertEqual(kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(ROOT / ".venv"))
+        self.assertTrue(kwargs["check"])
+
     def test_it_says_so_off_a_mac(self):
         with mock.patch.object(build_mac_app.sys, "platform", "win32"), \
                 mock.patch("sys.stderr", io.StringIO()):

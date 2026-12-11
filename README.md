@@ -103,7 +103,8 @@ words are pasted into the app you were in, and replies are spoken with the Mac's
 voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
 
 Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
-into `~/Applications`, and from then on you open Flow from Spotlight or Finder. Its
+into `~/Applications` and installs the CPU recognition runtime in the checkout when needed.
+Flow downloads the multilingual int8 weights when it selects CPU. Open the app from Spotlight or Finder. Its
 menu-bar icon shows a microphone while Flow listens and a speaker while it talks, and
 holds Open Flow, Paste last, Show the pill, Pin to <app>, the mode and Quit. The first
 time, Flow asks for three permissions, each naming Flow:
