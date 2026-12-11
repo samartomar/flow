@@ -465,6 +465,16 @@ class TestTheGpuTranscriber(_Case):
         with mock.patch.object(t, "load"), mock.patch.object(t, "_recognise", side_effect=answers):
             self.assertEqual(t.text(self.audio() * 0.01, final=True), "Wait.")
 
+    def test_malformed_replay_is_not_evidence_of_silence(self):
+        first = _answer("Wait.", [0.4632])
+        for invalid in (None, {}, {"text": None}, {"text": "", "words": ["bad"]}):
+            with self.subTest(replay=invalid):
+                t = parakeet.ParakeetGpuTranscriber("metal")
+                t._model = mock.Mock(alive=True)
+                t._model.recognise.side_effect = [first, invalid]
+                self.assertEqual(t.text(self.audio() * 0.01, final=True), "Wait.")
+                self.assertEqual(t.take_drops(), [])
+
     def test_a_low_confidence_decode_is_dropped_with_its_evidence(self):
         t, _, _ = self.make(answer=_answer("Ha ha", [0.3, 0.3]))
         self.assertEqual(t.text(self.audio(), final=True), "")

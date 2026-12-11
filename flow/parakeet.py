@@ -1230,8 +1230,8 @@ class ParakeetTranscriber:
              hotwords: str = "") -> str:
         """Transcribe mono float32 at 16 kHz.
 
-        `final` and `hotwords` are accepted and ignored — see the module docstring: one
-        tier, and no biasing. A decode the model itself doubts (`clean.TOKEN_LOGPROB_MIN`)
+        One model handles both tiers without hotword biasing. Metal can confirm a
+        borderline final word with a louder replay. A decode the model itself doubts (`clean.TOKEN_LOGPROB_MIN`)
         is returned as "" and recorded in `take_drops()` with the evidence, so the refusal
         is never silent (P2).
         """
@@ -1731,7 +1731,13 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
             raise NotAvailable(helper.failure() if helper is not None
                                else "the Parakeet GPU helper is not running")
         answer = helper.recognise(block)
-        return (answer.get("text") or "").strip(), None, mean_word_conf(answer.get("words"))
+        if not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
+            raise NotAvailable("the GPU helper returned no transcript field")
+        words = answer.get("words")
+        if words is not None and (not isinstance(words, list)
+                                  or any(not isinstance(w, dict) for w in words)):
+            raise NotAvailable("the GPU helper returned invalid word metadata")
+        return answer["text"].strip(), None, mean_word_conf(words)
 
 
 def make_transcriber(variant: str | None, lexicon: Lexicon | None = None) -> ParakeetTranscriber:

@@ -491,7 +491,7 @@ _REASON_WORDS = {
     # probability to be "quiet" against: it is the model's own doubt about the words.
     "unconfident-tokens": "that was too unclear to be sure of",
     "unconfident-words": "that was too unclear to be sure of",
-    "unconfirmed-quiet-word": "the quiet word disappeared on a louder replay",
+    "unconfirmed-quiet-word": "the recording did not confirm the quiet word",
 }
 
 
