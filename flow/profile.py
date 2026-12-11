@@ -324,6 +324,8 @@ GESTURE_DEFAULT = "hold"
 #: Classic pill stays one choice away on Flow Home's Settings page for a release.
 DESIGN_DEFAULT = "compact"
 DESIGNS = ("current", "compact")
+THEME_DEFAULT = "light"
+THEMES = ("light", "dark", "system")
 
 #: When Ask may carry a picture of your window (decisions.md 2026-12-04). "click": the
 #: eye in the Ask panel, one question at a time - the default, because the user chooses
@@ -620,6 +622,8 @@ class Profile:
         #: in the same press (`switch_design`, 2026-09-04), so this is the preference
         #: the next launch starts from rather than the only way the switch happens.
         self.design: str = DESIGN_DEFAULT
+        #: Home's appearance. The pill never reads this: it stays dark in every theme.
+        self.theme: str = THEME_DEFAULT
         #: Which model to ask the agent CLI for, "" meaning whatever it defaults to, and
         #: how hard to let it think. Both apply to whichever CLI answers - `refine.tuned`
         #: drops either for a CLI not measured to accept it.
@@ -805,6 +809,10 @@ class Profile:
         self.design = take("design", _text, DESIGN_DEFAULT)
         if self.design not in DESIGNS:
             self.design = DESIGN_DEFAULT
+        self.theme = take("theme", _text, THEME_DEFAULT)
+        if self.theme not in THEMES:
+            self.faults.append("theme")
+            self.theme = THEME_DEFAULT
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
@@ -957,6 +965,7 @@ class Profile:
             "mic_at": _pair(self.mic_at),
             "gesture": self.gesture,
             "design": self.design,
+            "theme": self.theme if self.theme in THEMES else THEME_DEFAULT,
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
             "acp": self.acp,
