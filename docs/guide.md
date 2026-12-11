@@ -748,9 +748,9 @@ chord   ask      ctrl+alt+win  (hold to ask, release to send the question)
 
 ### Parakeet, from NVIDIA
 
-Windows Setup includes the CPU runtime. Flow downloads one multilingual v3 build for
-your hardware. For a CPU-only source installation, add the `[parakeet]` extra to install the
-ONNX runtime. Dictate lands speech in its original language. NVIDIA lists the
+Windows Setup and the Mac checkout include the CPU runtime. Flow downloads one
+multilingual v3 build for your hardware. Outside macOS, CPU-only source installations
+can add the `[parakeet]` extra. Dictate lands speech in its original language. NVIDIA lists the
 [25 supported languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
 
 An upgrade keeps your working recognizer available while Flow downloads and loads
@@ -759,7 +759,7 @@ Cached builds can start offline.
 
 **Flow Home > Models** shows the active build, its download size and setup progress.
 If Flow offers to remove files from its old Parakeet download, you can keep the files
-or reclaim the listed space. Command-line engine overrides remain available during
+or reclaim the listed space. Outside macOS, command-line engine overrides remain available during
 the platform transition.
 
 **On the GPU.** A third version, **GPU**, runs the same model through
@@ -769,7 +769,7 @@ on a GTX 1070 through CUDA (28x through Vulkan), against 14x for the CPU builds.
 add-on: it is a 940 MB model plus a 36 MB (Vulkan) or 313 MB (CUDA) helper that Flow
 downloads, checks and keeps under `~/.flow/models/`. Flow uses CUDA when the `[cuda]` wheels
 are installed and an NVIDIA GPU is present, and Vulkan otherwise (any Vulkan GPU; the driver
-provides it). Windows only for now. The first CUDA load on an older card takes about half a
+provides it). Apple silicon uses the shipped Metal helper. The first CUDA load on an older card takes about half a
 minute while the driver compiles the kernels, and the strip says so; every load after is
 about a second. Switching away stops the helper and returns its video memory.
 
@@ -794,7 +794,7 @@ SYSTRAN's GitHub ships the library, not the weights. On a network that blocks
 export HF_ENDPOINT=https://<your-org-proxy>/huggingface
 ```
 
-**Any local directory.** `--model`, `--partial-model` and `--final-model` take a path as
+**Local Whisper models outside macOS.** `--model`, `--partial-model` and `--final-model` take a path as
 happily as a name, so a folder holding `config.json`, `model.bin`, `tokenizer.json` and
 `vocabulary.txt` is all Flow needs:
 
@@ -828,19 +828,12 @@ uv run --with pillow python scripts/mac_report.py
 It drives the real windows, screenshots them against a neutral backdrop, renders the
 numbers beside them, and writes a single `~/flow-mac-report.png` — platform and Tk build,
 what each work-area method answers, where the stack is therefore placed and by how much
-it misses centre, and whether the native engine is ready. One file, and the geometry in
+it misses centre, and the saved Parakeet build. One file, and the geometry in
 it is exact rather than a photo of a screen.
 
 macOS asks for **Screen Recording** the first time, because that is the permission a
 screenshot of other windows needs. The report says so out loud if the capture came back
 black, rather than leaving you with an empty picture.
-
-Before wiring it into anything, you can judge it on your own voice:
-
-```bash
-swiftc -O -parse-as-library -o flow-stt native/flow_stt.swift
-./flow-stt --file some-recording.wav
-```
 
 ### Where the panels open
 

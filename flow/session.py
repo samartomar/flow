@@ -4700,7 +4700,7 @@ class Session:
         """
         if self.talking:
             return "finish the reply first - switching engines would cut it off"
-        if self.gate.speaking or self._utter:
+        if self._holding or self.gate.speaking or self._utter:
             return "waiting for you to finish talking"
         if self.worker.busy:
             return "waiting for the words being decoded to land"

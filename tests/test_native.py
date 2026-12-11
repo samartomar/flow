@@ -30,6 +30,18 @@ class TestMacRecognitionMigration(unittest.TestCase):
                 self.assertFalse(restarted.mac_speech_migration)
                 self.assertEqual(_mac_starting_engine(restarted, "gpu", plan), ("parakeet", "gpu"))
 
+    def test_invalid_migration_marker_cannot_enable_a_legacy_recognizer(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from flow.profile import Profile
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            for invalid in (None, "false", 0, 1):
+                with self.subTest(invalid=invalid):
+                    path.write_text(json.dumps({"schema": 1, "mac_speech_migration": invalid}))
+                    self.assertFalse(Profile(path).mac_speech_migration)
+
     def test_only_an_unmigrated_profile_uses_an_existing_local_recognizer(self):
         from flow.__main__ import _mac_starting_engine
         from flow.profile import Profile

@@ -834,7 +834,7 @@ class Profile:
         # A new profile can be saved while its first download is still pending.
         # Only a pre-cutover profile can use its previous recognizer on a retry.
         self.mac_speech_migration = (not self.speech_build and
-                                     take("mac_speech_migration", _flag, True))
+                                     take("mac_speech_migration", _flag, "mac_speech_migration" not in raw))
         self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
         self.parakeet_model = take("parakeet_model", _text, "auto")
         if self.parakeet_model not in PARAKEET_MODELS:
