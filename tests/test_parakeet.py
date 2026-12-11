@@ -669,25 +669,17 @@ class TestAutoNeverChoosesTheOnnxBuilds(unittest.TestCase):
                 mock.patch.object(parakeet, "gpu_backend", return_value=("", "no GPU")),
                 mock.patch.object(parakeet, "fetch"))
 
-    def test_auto_keeps_whisper_on_every_platform_with_the_onnx_builds_fully_ready(self):
-        for platform in ("win32", "linux", "darwin"):
-            for whisper_here in (True, False):
-                with self.subTest(platform=platform, whisper_here=whisper_here):
-                    a, b, c, d, fetch = self.everything_ready()
-                    with a, b, c, d, fetch as fetching, \
-                            mock.patch.object(sys, "platform", platform), \
-                            mock.patch("flow.__main__._models_present",
-                                       return_value=whisper_here), \
-                            mock.patch("flow.native.available",
-                                       return_value=(False, "no")):
-                        engine, _why = _engine(_args("auto"), "base.en", "small.en")
-                    self.assertNotEqual(engine, "parakeet")
-                    fetching.assert_not_called()
+    def test_legacy_auto_does_not_download_an_onnx_build(self):
+        a, b, c, d, fetch = self.everything_ready()
+        with a, b, c, d, fetch as fetching:
+            engine, _ = _engine(_args("auto"))
+        self.assertEqual(engine, "whisper")
+        fetching.assert_not_called()
 
     def test_whisper_by_name_never_looks_at_parakeet(self):
         with mock.patch.object(parakeet, "runtime_installed") as probe, \
                 mock.patch.object(parakeet, "gpu_backend") as backend:
-            self.assertEqual(_engine(_args("whisper"), "base.en", "small.en"),
+            self.assertEqual(_engine(_args("whisper")),
                              ("whisper", ""))
         probe.assert_not_called()
         backend.assert_not_called()
@@ -699,7 +691,7 @@ class TestAutoPicksTheGpuBuild(unittest.TestCase):
     Whisper for this launch plus a background download that takes over."""
 
     def pick(self, engine="auto", saved="", variant=None, backend="cuda", present=True,
-             whisper_asked=False, platform="win32", whisper_here=True, native=(False, "no")):
+             whisper_asked=False, platform="win32"):
         said = []
         with mock.patch.object(parakeet, "gpu_backend",
                                return_value=(backend, "" if backend else "no GPU")), \
@@ -708,10 +700,8 @@ class TestAutoPicksTheGpuBuild(unittest.TestCase):
                 mock.patch.object(parakeet, "runtime_installed", return_value=(False, "no")), \
                 mock.patch.object(parakeet, "fetch") as fetching, \
                 mock.patch.object(sys, "platform", platform), \
-                mock.patch("flow.__main__.say", said.append), \
-                mock.patch("flow.__main__._models_present", return_value=whisper_here), \
-                mock.patch("flow.native.available", return_value=native):
-            got = _engine(_args(engine), "base.en", "small.en", saved=saved, variant=variant,
+                mock.patch("flow.__main__.say", said.append):
+            got = _engine(_args(engine), saved=saved, variant=variant,
                           whisper_asked=whisper_asked)
         return got, said, fetching
 
@@ -739,10 +729,6 @@ class TestAutoPicksTheGpuBuild(unittest.TestCase):
 
     def test_no_gpu_backend_leaves_auto_exactly_as_it_was(self):
         self.assertEqual(self.pick(backend="")[0], ("whisper", ""))
-        (engine, why), _s, _f = self.pick(backend="", platform="darwin", whisper_here=False,
-                                          native=(True, ""))
-        self.assertEqual(engine, "native")
-        self.assertIn("models not found", why)
 
     def test_a_saved_choice_is_never_overridden_either_way(self):
         # A saved whisper is a choice: no Parakeet even with the build installed...
@@ -864,7 +850,7 @@ class TestAskingForParakeet(unittest.TestCase):
                                   side_effect=lambda key, model_dir=None: present and key != "gpu"), \
                 mock.patch.object(parakeet, "fetch", fetch or mock.Mock()) as fetching, \
                 mock.patch("flow.__main__.say", said.append):
-            got = _engine(_args("parakeet"), "base.en", "small.en", variant=variant)
+            got = _engine(_args("parakeet"), variant=variant)
         return got, said, fetching
 
     def test_ready_means_parakeet_and_the_startup_line_can_say_why(self):
@@ -918,8 +904,7 @@ class TestThePrecedenceOfFlagProfileAndAuto(unittest.TestCase):
     """`--engine` beats the Models page's remembered choice; `auto` honours it; and with no
     remembered Parakeet everything is exactly as it was — native on a Mac included."""
 
-    def pick(self, engine, saved, runtime=(True, ""), model=True, platform="win32",
-             whisper_here=True, native=(False, "no"), variant=None):
+    def pick(self, engine, saved, runtime=(True, ""), model=True, platform="win32", variant=None):
         said = []
         with mock.patch.object(parakeet, "runtime_installed", return_value=runtime), \
                 mock.patch.object(parakeet, "gpu_backend", return_value=("", "none")), \
@@ -927,10 +912,8 @@ class TestThePrecedenceOfFlagProfileAndAuto(unittest.TestCase):
                                   side_effect=lambda key, model_dir=None: model and key != "gpu"), \
                 mock.patch.object(parakeet, "fetch") as fetching, \
                 mock.patch.object(sys, "platform", platform), \
-                mock.patch("flow.__main__.say", said.append), \
-                mock.patch("flow.__main__._models_present", return_value=whisper_here), \
-                mock.patch("flow.native.available", return_value=native):
-            got = _engine(_args(engine), "base.en", "small.en", saved=saved,
+                mock.patch("flow.__main__.say", said.append):
+            got = _engine(_args(engine), saved=saved,
                           variant=variant)
         return got, said, fetching
 
@@ -940,11 +923,6 @@ class TestThePrecedenceOfFlagProfileAndAuto(unittest.TestCase):
         self.assertIn("Models page", why)
         fetching.assert_not_called()
 
-    def test_auto_with_a_saved_parakeet_wins_over_native_on_a_mac(self):
-        (engine, _why), _said, _f = self.pick("auto", "parakeet", platform="darwin",
-                                              whisper_here=False, native=(True, ""))
-        self.assertEqual(engine, "parakeet")
-
     def test_the_flag_beats_the_saved_choice_both_ways(self):
         self.assertEqual(self.pick("whisper", "parakeet")[0], ("whisper", ""))
         self.assertEqual(self.pick("parakeet", "whisper")[0][0], "parakeet")
@@ -953,10 +931,6 @@ class TestThePrecedenceOfFlagProfileAndAuto(unittest.TestCase):
         for saved in ("whisper", ""):
             with self.subTest(saved=saved):
                 self.assertEqual(self.pick("auto", saved)[0], ("whisper", ""))
-        (engine, why), _s, _f = self.pick("auto", "whisper", platform="darwin",
-                                          whisper_here=False, native=(True, ""))
-        self.assertEqual(engine, "native")
-        self.assertIn("models not found", why)
 
     def test_a_saved_parakeet_whose_runtime_is_gone_falls_back_and_says_why(self):
         (engine, _w), said, fetching = self.pick(
@@ -991,9 +965,14 @@ class TestTheEngineFlag(unittest.TestCase):
                              cwd=Path(__file__).resolve().parent.parent,
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
         flat = " ".join(out.split())
-        self.assertIn("{auto,whisper,native,parakeet}", flat)
-        self.assertIn("Default auto: Parakeet's GPU build", flat)
-        self.assertIn("onnx-asr", flat)
+        if sys.platform == "darwin":
+            for option in ("--engine", "--partial-model", "--final-model", "--decode-device"):
+                self.assertNotIn(option, flat)
+            self.assertNotRegex(flat, r"--model[ =]")
+        else:
+            self.assertIn("{auto,whisper,native,parakeet}", flat)
+            self.assertIn("Default auto: Parakeet's GPU build", flat)
+            self.assertIn("onnx-asr", flat)
 
 
 _HAS_RUNTIME = parakeet.runtime_installed()[0]

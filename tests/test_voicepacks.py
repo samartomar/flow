@@ -89,10 +89,12 @@ class TestAEnginesAreTheExtrasOwn(unittest.TestCase):
                 self.assertGreaterEqual(tuple(map(int, version.split("."))),
                                         tuple(map(int, floor.split("."))))
 
-    def test_the_default_install_still_declares_three(self):
+    def test_default_install_keeps_cpu_recognition_and_optional_voices(self):
         deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
             "project"]["dependencies"]
-        self.assertEqual(len(deps), 3)
+        self.assertIn("onnx-asr[cpu]>=0.12; sys_platform == 'darwin'", deps)
+        self.assertEqual({dep for dep in deps if ";" not in dep},
+                         {"faster-whisper>=1.1", "sounddevice>=0.4.7", "numpy>=2"})
 
 
 class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):

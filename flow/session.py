@@ -14,6 +14,7 @@ from __future__ import annotations
 import queue
 import re
 import os
+import sys
 import threading
 import time
 import traceback
@@ -1070,6 +1071,7 @@ class Session:
         lite: bool = False,
         history: object | None = None,
         background_mic: bool = False,
+        linger_mic: bool = sys.platform != "darwin",
     ) -> None:
         # `mic` and `asr` are injectable so the state machine can be tested without a
         # microphone or a 141 MB model — the routing logic is where the subtle bugs live.
@@ -1086,6 +1088,7 @@ class Session:
         self.pastes = not lite
         self.mic = mic or Mic(device=device)
         self._background_mic = background_mic
+        self._linger_mic = linger_mic
         self._mic_open_until = 0.0
         self.gate = SpeechGate()
         self.worker = DecodeWorker(self.asr)
@@ -1727,13 +1730,20 @@ class Session:
         if callable(warm):
             warm()
 
+    def _stop_released_mic(self) -> None:
+        try:
+            self.mic.stop()
+        except Exception as exc:
+            self._emit("note", f"could not stop the microphone cleanly: {exc}")
+
     def _end_linger(self) -> None:
         """Close the stream a release left open. Safe against a device already gone."""
         self._mic_lingering = False
-        try:
-            self.mic.stop()
-        except Exception:
-            pass
+        self._stop_released_mic()
+        # The callback kept filling the queue while disarmed. Discard those blocks
+        # after closing the stream, before a later hold can read them.
+        self.mic.drain()
+        self._last_mic_dropped = getattr(self.mic, "dropped", 0)
 
     def _pump_linger(self) -> None:
         if (
@@ -1872,13 +1882,15 @@ class Session:
         self._holding = False
         self._finalise()
         if self._ptt_opened:
-            # The stream stays open and stops being read — see `MIC_LINGER_SEC` for
-            # what the reopen cost and why an unread stream is not a recording.
-            # `_pump_linger` closes it a minute from now if no hold comes back.
+            # On Mac, queued audio from between holds reached a later draft. Close
+            # capture at release. A pending Windows open still has its own teardown.
             self._mic_started = False
             if not self._mic_open_until:
-                self._mic_lingering = True
-                self._linger_until = time.perf_counter() + MIC_LINGER_SEC
+                if self._linger_mic:
+                    self._mic_lingering = True
+                    self._linger_until = time.perf_counter() + MIC_LINGER_SEC
+                else:
+                    self._stop_released_mic()
             # The hygiene `pause()` does either side of the generation bump, minus the
             # bump: a gate left open would resume the next hold mid-utterance with no
             # onset, and blocks captured after the release belong to nobody.
@@ -4626,6 +4638,8 @@ class Session:
 
     def whisper_model_names(self):
         """The tiers a switch back to Whisper would load, including launch overrides."""
+        if sys.platform == "darwin" and getattr(getattr(self, "home", None), "build_choices", ()):
+            return None
         whisper = self._engines.get("whisper")
         if whisper is None and self.engine_factory is not None:
             whisper = self.engine_factory("whisper", "")
@@ -4641,6 +4655,9 @@ class Session:
         """
         from .profile import ENGINES
 
+        if (name != "parakeet" and sys.platform == "darwin"
+                and getattr(getattr(self, "home", None), "build_choices", ())):
+            return "Mac recognition uses Parakeet"
         if name not in ENGINES:
             return "Flow does not know that speech engine"
         if getattr(self, "_closed", False):
@@ -4683,7 +4700,7 @@ class Session:
         """
         if self.talking:
             return "finish the reply first - switching engines would cut it off"
-        if self.gate.speaking or self._utter:
+        if self._holding or self.gate.speaking or self._utter:
             return "waiting for you to finish talking"
         if self.worker.busy:
             return "waiting for the words being decoded to land"
@@ -4777,14 +4794,16 @@ class Session:
                                    "reason": "", "at": time.monotonic()}
             self.asr = new
             self._model_request = self._ready_whisper = None
-            self._engines[self._engine_key(getattr(old, "engine", "whisper"),
-                                           getattr(old, "variant", ""))] = old
+            old_engine = getattr(old, "engine", "whisper")
+            if not (managed and sys.platform == "darwin" and old_engine != "parakeet"):
+                self._engines[self._engine_key(old_engine, getattr(old, "variant", ""))] = old
             self._engines[key] = new
             if old is not new:
                 old.unload()
             if self.profile is not None:
                 if managed:
                     self.profile.speech_build = want
+                    self.profile.mac_speech_migration = False
                 self.profile.engine = name
                 if variant is not None:
                     self.profile.parakeet_model = variant
@@ -4842,6 +4861,9 @@ class Session:
         self._engine_result = None
         label = f"{name} ({want})" if want else name
         self._emit("note", f"speech engine: will switch to {label} as soon as you are not talking")
+
+    def fail_build(self, variant: str, reason: str) -> None:
+        self._engine_failed("parakeet", variant, reason)
 
     def _engine_failed(self, name: str, want: str, text: str) -> None:
         self._engine_result = {"state": "failed", "engine": name, "variant": want,

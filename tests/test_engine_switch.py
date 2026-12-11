@@ -270,6 +270,18 @@ class TestManagedBuild(_Case):
         self.assertEqual(saved.speech_build, "int8")
         self.assertEqual(saved.final_model, "small")
 
+    def test_ready_build_waits_for_release_even_when_the_held_gate_is_quiet(self):
+        self.gate = threading.Event()
+        self.session.home.stage_build("int8")
+        self.session._holding = True
+        self.gate.set()
+        self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertIs(self.session.asr, self.whisper)
+        self.assertEqual(reloaded(self.profile.path).speech_build, "")
+        self.session._holding = False
+        self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
+        self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
     def test_cancel_while_loading_keeps_the_previous_recognizer_and_preference(self):
         self.gate = threading.Event()
         self.session.home.stage_build("int8")

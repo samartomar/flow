@@ -97,13 +97,15 @@ build for your hardware. Flow Home shows the download progress.
 ### macOS
 
 Install it with uv, as above. On Apple silicon, Flow runs Parakeet on the GPU through
-Metal (the first run downloads it in the background and uses Whisper until it lands).
+Metal. Flow Home shows progress while the first run downloads the model.
 Hold **Control+Command** to talk, tap it for hands-free, and add **Option** for Ask; the
 words are pasted into the app you were in, and replies are spoken with the Mac's own
 voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
 
 Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
-into `~/Applications`, and from then on you open Flow from Spotlight or Finder. Its
+into `~/Applications`. The Mac selects the qualified multilingual v3 build for its hardware.
+A normal `uv sync` includes the CPU runtime. Flow downloads the int8 weights when it
+selects CPU. Open the app from Spotlight or Finder. Its
 menu-bar icon shows a microphone while Flow listens and a speaker while it talks, and
 holds Open Flow, Paste last, Show the pill, Pin to <app>, the mode and Quit. The first
 time, Flow asks for three permissions, each naming Flow:

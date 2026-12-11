@@ -338,15 +338,15 @@ class Mic:
         if result is not None and not result.cancel() and result.exception() is None:
             # The worker handed the stream back just before cancellation.
             self._stream = result.result()
-        if self._stream is not None:
-            self._stopping = True
-            self._stream.stop()
-            self._stream.close()
-            self._stream = None
-        # Cleared here rather than in `start()` alone, so a Mic that is stopped and left
-        # stopped does not keep reporting the last device it had as though it were open.
         self._ended = False
         self.opened_name = ""
+        if self._stream is not None:
+            self._stopping = True
+            stream, self._stream = self._stream, None
+            try:
+                stream.stop()
+            finally:
+                stream.close()
 
     def __enter__(self) -> "Mic":
         self.start()

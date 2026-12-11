@@ -4,11 +4,12 @@
     uv run python scripts/build_mac_app.py --open     # and open it
     uv run python scripts/build_mac_app.py --force    # rebuild even if unchanged
 
-Only what macOS already has: `swiftc` from the Command Line Tools, `sips` and
+The native bundle uses what macOS already has: `swiftc` from the Command Line Tools, `sips` and
 `iconutil` for the icon, `/usr/bin/openssl` and `security` for the certificate, and
 `codesign` (free, no Apple account). The app goes to ~/Applications/Flow.app and the
 repository's path to ~/.flow/flow-app.json, outside the bundle, so moving the checkout
-does not change the app.
+does not change the app. The launcher uses the checkout's Python environment.
+The build syncs the locked Mac requirements there if CPU recognition is missing.
 
 **A rebuild keeps the permissions.** macOS knows an app by its signature's designated
 requirement. An ad-hoc signature's is the code hash, so every rebuild was a new app and
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import plistlib
 import shutil
 import struct
@@ -261,6 +263,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--open", action="store_true", help="open Flow.app when done")
     ap.add_argument("--dest", type=Path, default=DEST, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    # Flow.app always launches this interpreter, even if a different Python built it.
+    env_dir = REPO / ".venv"
+    python = env_dir / "bin" / "python"
+    if not python.is_file() or subprocess.run(
+        [str(python), "-c", "from flow.parakeet import runtime_installed; "
+         "raise SystemExit(not runtime_installed()[0])"], cwd=REPO,
+    ).returncode:
+        subprocess.run(
+            [os.environ.get("UV") or "uv", "sync", "--locked", "--inexact"],
+            cwd=REPO, env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(env_dir)}, check=True,
+        )
     build(args.dest, args.force)
     if args.open:
         subprocess.run(["open", str(args.dest)], check=False)

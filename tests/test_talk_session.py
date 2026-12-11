@@ -15,6 +15,7 @@ with the Classic dispatch replaced by the session call that dispatch made.
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -75,7 +76,7 @@ class Talk(unittest.TestCase):
 
     def setUp(self) -> None:
         self.mic = FakeMic()
-        self.s = Session(asr=FakeAsr(), mic=self.mic)
+        self.s = Session(asr=FakeAsr(), mic=self.mic, linger_mic=True)
         self.addCleanup(self.s.close)
 
     def press(self) -> None:
@@ -132,6 +133,47 @@ class TestTheHoldOpensAndTheReleaseCloses(Talk):
         self.assertEqual(self.mic._blocks, [])
         self.s.tick()
         self.assertFalse(any("overflowed" in n for n in self.notes()))
+
+    def test_audio_from_an_expired_linger_does_not_reach_the_next_hold(self):
+        self.press()
+        self.s.talk_end()
+        self.mic._blocks = [np.ones(BLOCK, dtype=np.float32)] * 5
+        self.mic.dropped = 40
+        let_linger_expire(self.s)
+
+        self.press()
+        self.s.tick()
+        self.assertEqual(self.s.hold_audio()["blocks"], 0)
+        self.assertEqual(self.s.mic_dropped, 0)
+        self.assertFalse(self.s.talk_end())
+
+    def test_release_closes_a_non_lingering_stream_and_preserves_the_final(self):
+        mic = FakeMic()
+        session = Session(asr=FakeAsr(), mic=mic, linger_mic=False)
+        self.addCleanup(session.close)
+        session.talk_start()
+        session._utter = [np.ones(BLOCK, dtype=np.float32)]
+        self.assertTrue(session.talk_end())
+        self.assertFalse(mic.active)
+        self.assertFalse(session._mic_lingering)
+        self.assertEqual(len(session._sent), 1)
+        session.talk_start()
+        self.assertEqual(mic.starts, 2)
+
+    def test_device_failure_on_release_still_closes_the_stream_and_disarms(self):
+        from flow.audio import Mic
+
+        mic = Mic()
+        stream = mock.Mock()
+        stream.stop.side_effect = OSError("device disappeared")
+        mic._stream = stream
+        session = Session(asr=FakeAsr(), mic=mic, linger_mic=False)
+        self.addCleanup(session.close)
+        session._ptt_opened = session._mic_started = True
+        session.talk_end()
+        stream.close.assert_called_once()
+        self.assertFalse(session._ptt_opened)
+        self.assertTrue(any(event.kind == "disarm" for event in session.events()))
 
     def test_the_press_warms_before_it_captures(self):
         # The reason the warm is a separate word: the load overlaps the utterance

@@ -31,3 +31,8 @@ def isolate_desktop():
     keys = mock.patch("flow.keys_mac.start", return_value=(None, None))
     keys.start()
     unittest.addModuleCleanup(keys.stop)
+    # These wiring tests use fake sessions but real Home objects. A mock launch
+    # must not fetch a production model into the developer's cache.
+    downloads = mock.patch("flow.home.models.Downloader.start")
+    downloads.start()
+    unittest.addModuleCleanup(downloads.stop)

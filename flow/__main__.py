@@ -394,58 +394,9 @@ def _gpu_auto(args, saved: str, variant: str | None, whisper_asked: bool) -> str
     return "use" if parakeet.model_present("gpu") else "fetch"
 
 
-def _engine(args, partial_name: str, final_name: str,
-            saved: str = "", variant: str | None = None,
+def _engine(args, *, saved: str = "", variant: str | None = None,
             whisper_asked: bool = False) -> tuple[str, str]:
-    """Which decoder this launch gets, and the clause explaining why.
-
-    **Precedence:** an explicit `--engine` wins; then the engine the Models page saved
-    (`saved`, "" when nobody has chosen - the profile's default); then `auto`, whose rule is
-    below. `--engine auto` with a saved "parakeet" **is** that choice being honoured, and a
-    saved "whisper" is a choice too: it is why `profile.engine` has no default of "whisper".
-
-    **`auto` is Parakeet on the GPU when this PC has a GPU backend and the build is
-    installed** (decisions.md 2026-10-05, which reverses "auto never selects Parakeet").
-    The reason is measured, on 300 clips of accented English on a GTX 1070: 14.5 errors per
-    100 words against 16.8 for `large-v3` (the best Whisper that guards against invention),
-    at a real-time factor of 0.020 against 0.190, so a final lands in ~70 ms where
-    Whisper-era finals on the owner's own log had a median of 790 ms (p95 1,516). Silence is
-    the other half: Parakeet invented text on 0 of 8 silence and noise clips, `small.en` on
-    8 of 8, caught only by `no_speech_prob`. More accurate, ten times faster, and no
-    safety net to maintain.
-
-    **First run, GPU backend, no Parakeet GPU build yet:** Whisper runs this launch, so
-    dictation works at once, and `_background_gpu_fetch` downloads the build through Flow
-    Home's own download-then-switch path, which takes over (queued while you are talking)
-    when it lands. Gigabytes behind a first launch are not new - Whisper's 2.9 GB arrives
-    the same way - and a failed download leaves Whisper running with the reason in the
-    Models page's status strip. The startup line says so.
-
-    **What still makes Whisper the right engine, so `auto` leaves it alone there:** a PC
-    with no GPU backend and no add-on (the default install), where `small.en` is what a
-    CPU can run in time; Hindi and Hinglish, which Whisper hears and writes as English
-    (`asr.TASK`) and Parakeet's 25 European languages do not include; any language beyond
-    those; and a mis-heard command, which Whisper retries with the command words as
-    hotwords and Parakeet cannot take. Those are choices a person makes on the Models page
-    or with `--engine whisper`, remembered in the profile.
-
-    **Everything else is as it was.** Apple's recogniser is a real engine but a different
-    one - no `no_speech_prob` (so `clean.py` drops to the narrow filler check it documents
-    for a non-Whisper engine), one quality tier where Whisper has two, no hotword biasing -
-    so on a Mac `auto` still reaches for it in exactly one situation: the Whisper models are
-    not on the machine and cannot be fetched, a network that blocks huggingface.co, where
-    the alternative is not a worse engine but no dictation at all. On Apple silicon the GPU
-    backend is Metal (`parakeet.gpu_backend`), so everything above applies there too: auto
-    is Parakeet's GPU build, fetched in the background on first run with Whisper until it
-    lands. Measured on an M5 Pro (macOS 27.2.1, 2026-12-06, 300 EdAcc clips): 14.5 errors
-    per 100 words at 0.010 real-time factor, against `small.en` on the CPU at 19.3 and
-    0.187 - CTranslate2 has no Metal. An Intel Mac has no backend and keeps Whisper. The ONNX
-    builds of Parakeet (`fp32`, `int8`) are never picked by `auto`: they ask for the
-    `[parakeet]` add-on and are chosen by name.
-
-    Every path returns a clause for the startup line, because the engine decides what
-    Flow can hear and a silent choice would be the one thing nobody could check.
-    """
+    """Compatibility selection for platforms still supporting the legacy CLI."""
     if args.engine == "whisper":
         return "whisper", ""
     if args.engine == "parakeet":
@@ -462,30 +413,9 @@ def _engine(args, partial_name: str, final_name: str,
                            f"{parakeet.download_size('gpu') / 1024 ** 2:.0f} MB, is downloading "
                            "in the background; Flow switches to it when it lands - Flow Home > "
                            "Models shows it)")
-    if sys.platform != "darwin":
-        if args.engine == "native":
-            say("--engine native is macOS only; using whisper")
-        return "whisper", ""
-
-    from .native import available as native_available
-
     if args.engine == "native":
-        ok, why = native_available()
-        if ok:
-            return "native", ""
-        say(f"--engine native unavailable: {why}")
-        return "whisper", ""
-
-    # auto. Ask the cheap question first: are the models here?
-    if _models_present(partial_name, final_name):
-        return "whisper", ""
-    # `compile_if_missing=False`, and a short probe. A launch is not the place to
-    # discover how slow `swiftc` is, and the probe blocks on a permission dialog that
-    # nobody has been shown yet - measured at a full minute per launch before this.
-    ok, why = native_available(compile_if_missing=False, timeout=10.0)
-    if ok:
-        return "native", " (whisper models not found on this machine)"
-    return "whisper", f" (not found locally, and no native engine: {why})"
+        say("Apple speech is available only during an existing Mac migration; using whisper")
+    return "whisper", ""
 
 
 def _background_gpu_fetch(home, args, saved: str, variant: str | None,
@@ -511,53 +441,55 @@ def _background_gpu_fetch(home, args, saved: str, variant: str | None,
     return True
 
 
-def _models_present(*names: str) -> bool:
-    """Whether every named model is already on disk, without reaching the network.
-
-    A directory holding `model.bin` is what `--model /some/path` gives, and a name like
-    `base.en` is present when huggingface_hub has it cached. Asked with the hub in
-    offline mode so this cannot become the download it is testing for.
-    """
-    import os
+def _cached_whisper_model(name: str) -> bool:
     from pathlib import Path
 
-    for name in names:
-        path = Path(name)
-        if (path / "model.bin").exists():
-            continue
-        was = os.environ.get("HF_HUB_OFFLINE")
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        try:
-            from huggingface_hub import snapshot_download
+    from .home.models import BY_NAME, BY_RETIRED, complete
 
-            snapshot_download(f"Systran/faster-whisper-{name}", local_files_only=True)
-        except Exception:
-            return False
-        finally:
-            if was is None:
-                os.environ.pop("HF_HUB_OFFLINE", None)
-            else:
-                os.environ["HF_HUB_OFFLINE"] = was
+    spec = BY_NAME.get(name) or BY_RETIRED.get(name)
+    if spec:
+        return complete(spec.repo)
+    if (Path(name) / "model.bin").is_file():
+        return True
+    from faster_whisper.utils import download_model
+
+    try:
+        download_model(name, local_files_only=True)
+    except Exception:
+        return False
     return True
 
 
-def main(argv: list[str] | None = None) -> int:
-    # First, before anything resolves anything. Windows searches the current directory
-    # ahead of PATH for a bare executable name, and Flow is launched *inside* project
-    # directories by design — the workshop is the product — so a repository carrying
-    # `codex.EXE` or `pwsh.EXE` supplies them. One variable closes that search for
-    # `shutil.which` *and* for `CreateProcess`, which is what makes it worth a line here
-    # rather than a check at each of the four call sites: it is inherited, so the `node`
-    # that `codex` starts is covered too, and nothing in this process can reach a
-    # resolver before argparse has even been built.
-    #
-    # `setdefault` rather than assignment: an owner who set this deliberately — including
-    # to `0`, wanting the old order for a build script — has said something, and
-    # overriding it would be a second surprise rather than a fix. The belt under this is
-    # `refine.trusted`, which needs no environment at all.
-    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+def _mac_starting_engine(profile, selected: str, decode_plan) -> tuple[str, str]:
+    """Use an already working recognizer only while its replacement is being staged."""
+    from . import parakeet
 
-    ap = argparse.ArgumentParser(prog="flow", description=__doc__)
+    saved = getattr(profile, "speech_build", "")
+    if saved and saved != selected and saved in parakeet.VARIANTS:
+        if not parakeet.missing_runtime(saved) and parakeet.model_present(saved):
+            return "parakeet", saved
+    if saved or not getattr(profile, "mac_speech_migration", False):
+        return "parakeet", selected
+    if profile.engine == "parakeet":
+        previous = parakeet.resolve_variant(profile.parakeet_model)
+        if not parakeet.missing_runtime(previous) and parakeet.model_present(previous):
+            return "parakeet", previous
+    partial, final, _ = decode_plan()
+    if all(_cached_whisper_model(name) for name in {partial, final}):
+        return "whisper", ""
+    from .native import available
+
+    if available(compile_if_missing=False, timeout=10.0)[0]:
+        return "native", ""
+    return "parakeet", selected
+
+
+def _recognition_options(ap: argparse.ArgumentParser) -> None:
+    """Mac chooses the qualified build for its hardware. Other platforms keep their CLI."""
+    if sys.platform == "darwin":
+        ap.set_defaults(engine="auto", partial_model=None, final_model=None, model=None,
+                        decode_device=None)
+        return
     ap.add_argument(
         "--partial-model", default=None,
         help=f"fast model for live partials (latency-bound, R4; default "
@@ -581,14 +513,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--engine", default="auto", choices=("auto", "whisper", "native", "parakeet"),
-        help="which decoder: whisper (faster-whisper, needs model files), native "
-             "(macOS on-device speech, no download at all) or parakeet (NVIDIA Parakeet: "
+        help="which decoder: whisper (faster-whisper) or parakeet (NVIDIA Parakeet: "
              "the GPU build through parakeet.cpp, or onnx-asr on the CPU with the "
              "[parakeet] extra). Default auto: Parakeet's GPU build on a PC with a GPU "
              "backend (downloaded in the background on the first run, Whisper until it "
-             "lands), else whisper unless its models are missing and the native engine is "
-             "ready. A saved choice on Flow Home's Models page, or a --model flag, wins",
+             "lands), else whisper. A saved choice in Models or a --model flag wins",
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    # First, before anything resolves anything. Windows searches the current directory
+    # ahead of PATH for a bare executable name, and Flow is launched *inside* project
+    # directories by design — the workshop is the product — so a repository carrying
+    # `codex.EXE` or `pwsh.EXE` supplies them. One variable closes that search for
+    # `shutil.which` *and* for `CreateProcess`, which is what makes it worth a line here
+    # rather than a check at each of the four call sites: it is inherited, so the `node`
+    # that `codex` starts is covered too, and nothing in this process can reach a
+    # resolver before argparse has even been built.
+    #
+    # `setdefault` rather than assignment: an owner who set this deliberately — including
+    # to `0`, wanting the old order for a build script — has said something, and
+    # overriding it would be a second surprise rather than a fix. The belt under this is
+    # `refine.trusted`, which needs no environment at all.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
+    ap = argparse.ArgumentParser(prog="flow", description=__doc__)
+    _recognition_options(ap)
     ap.add_argument(
         "--lexicon", default=None,
         help=f"personal terms to bias decoding toward (default {DEFAULT_PATH})",
@@ -924,11 +874,6 @@ def _run_app(args, desktop_launch=None) -> int:
 
     from . import parakeet
 
-    planned = None
-    partial_name = final_name = ""
-    if sys.platform == "darwin" and args.engine == "auto":
-        planned = decode_plan()
-        partial_name, final_name, _lines = planned
     saved_engine = profile.engine if profile is not None else ""
     saved_variant = profile.parakeet_model if profile is not None else None
     # A flag that names a Whisper model is asking for Whisper, whatever `auto` would pick.
@@ -945,47 +890,34 @@ def _run_app(args, desktop_launch=None) -> int:
             build_choices = cpu_builds
         else:
             build_choices = parakeet.qualified_builds(backend) if backend else cpu_builds
+    if sys.platform == "darwin" and not build_choices:
+        # Even a damaged environment must not reopen the legacy model picker. An
+        # upgrading user can keep dictating while they restore their CPU runtime.
+        say("Mac CPU recognition needs its runtime. Run uv sync in the Flow checkout.")
+        build_choices = ("int8",)
     if build_choices:
         selected_build = (saved_build if saved_build in build_choices else
                           next(key for key in build_choices
                                if parakeet.VARIANTS[key].language == "Multilingual v3"))
         engine, engine_why = "parakeet", ""
         active_variant = selected_build
-        if existing_profile and (
+        if sys.platform == "darwin":
+            engine, active_variant = _mac_starting_engine(profile, selected_build, decode_plan)
+        elif existing_profile and (
                 saved_build != selected_build or not parakeet.model_present(selected_build)):
             # Keep an existing recognizer available while its replacement is staged.
-            old_partial, old_final, _ = planned or decode_plan()
-            previous, why = _engine(
-                args, old_partial, old_final, saved=saved_engine, variant=saved_variant)
+            old_partial, old_final, _ = decode_plan()
+            previous, _ = _engine(
+                args, saved=saved_engine, variant=saved_variant)
             if previous == "parakeet":
                 active_variant = (parakeet.resolve_variant(saved_variant)
                                   if saved_engine == "parakeet" else "gpu")
-            elif previous == "native":
-                engine, engine_why = previous, why
             else:
-                from pathlib import Path
-
-                from .home.models import BY_NAME, BY_RETIRED, complete
-
-                def local_model(name):
-                    spec = BY_NAME.get(name) or BY_RETIRED.get(name)
-                    if spec:
-                        return complete(spec.repo)
-                    if (Path(name) / "model.bin").is_file():
-                        return True
-                    from faster_whisper.utils import download_model
-
-                    try:
-                        download_model(name, local_files_only=True)
-                    except Exception:
-                        return False
-                    return True
-
-                if all(local_model(name) for name in (old_partial, old_final)):
+                if all(_cached_whisper_model(name) for name in (old_partial, old_final)):
                     engine = "whisper"
     else:
         engine, engine_why = _engine(
-            args, partial_name, final_name, saved=saved_engine, variant=saved_variant,
+            args, saved=saved_engine, variant=saved_variant,
             whisper_asked=whisper_asked)
 
     def say_models() -> None:
@@ -1006,7 +938,7 @@ def _run_app(args, desktop_launch=None) -> int:
                 f"{default_threads()} threads, for partials and finals both{engine_why}")
             return
         try:
-            partial, final, lines = planned or decode_plan()
+            partial, final, lines = decode_plan()
         except Exception as exc:
             say(f"decoding on: could not be resolved ({exc})")
             return

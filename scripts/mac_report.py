@@ -120,20 +120,13 @@ def facts(pill) -> list[tuple[str, str, tuple]]:
         GOOD if centred < 4 else BAD)
     row("", "")
 
-    row("engine", "macOS on-device speech" if _native_ready()[0] else "whisper")
-    ok, why = _native_ready()
-    row("native available", "yes" if ok else f"no - {why}", GOOD if ok else DIM)
-    row("chord", "none off Windows; hold the pill instead", DIM)
+    from flow.parakeet import VARIANTS
+    from flow.profile import Profile
+
+    profile = Profile()
+    build = VARIANTS.get(profile.speech_build)
+    row("saved speech build", build.name if build else "awaiting Parakeet setup")
     return rows
-
-
-def _native_ready() -> tuple[bool, str]:
-    try:
-        from flow.native import available
-
-        return available(compile_if_missing=False, timeout=10.0)
-    except Exception as exc:  # pragma: no cover - a report must not die reporting
-        return False, f"{type(exc).__name__}: {exc}"
 
 
 def panel(rows, width: int):

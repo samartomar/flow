@@ -1230,8 +1230,8 @@ class ParakeetTranscriber:
              hotwords: str = "") -> str:
         """Transcribe mono float32 at 16 kHz.
 
-        `final` and `hotwords` are accepted and ignored — see the module docstring: one
-        tier, and no biasing. A decode the model itself doubts (`clean.TOKEN_LOGPROB_MIN`)
+        One model handles both tiers without hotword biasing. Metal can confirm a
+        borderline final word with a louder replay. A decode the model itself doubts (`clean.TOKEN_LOGPROB_MIN`)
         is returned as "" and recorded in `take_drops()` with the evidence, so the refusal
         is never silent (P2).
         """
@@ -1241,18 +1241,37 @@ class ParakeetTranscriber:
         self.load()
         with self._lock:
             raw, lp, conf = self._recognise(block)
-        if not raw:
-            # What the model does with silence: nothing to say and nothing to record. A
-            # drop here would announce "I did not catch 0 words".
-            return ""
-        reason = invented_reason(raw, None, None, None, mean_token_logprob=lp,
-                                 mean_word_conf=conf)
+            if not raw:
+                return ""
+            reason = invented_reason(raw, None, None, None, mean_token_logprob=lp,
+                                     mean_word_conf=conf)
+            if (final and reason is None and self.device == "metal"
+                    and conf is not None and conf < 0.5 and len(raw.split()) == 1):
+                # On shipped Metal a room recording produced a single word at 0.4632.
+                # At normal input level the same recording decoded empty. The paired
+                # 300-clip control had no accepted single word below 0.5. Keep the
+                # original whenever the louder replay still finds speech.
+                if self._quiet_replay_empty(block):
+                    reason = "unconfirmed-quiet-word"
         if reason is not None:
             with self._drops_lock:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
         return self.lexicon.apply(normalise(raw))
+
+    def _quiet_replay_empty(self, block: np.ndarray) -> bool:
+        """Confirm silence at -20 dBFS peak, under the same model lock as the first pass."""
+        peak = float(np.max(np.abs(block)))
+        if peak == 0:
+            return True
+        if peak >= 0.1:
+            return False
+        try:
+            raw, _, _ = self._recognise(block / peak * 0.1)
+        except NotAvailable:
+            return False  # A failed replay supplies no evidence to discard the first result.
+        return not raw
 
     def _recognise(self, block: np.ndarray) -> tuple[str, float | None, float | None]:
         """`(text, mean token log-prob, mean word confidence)` - one of the two numbers,
@@ -1712,7 +1731,13 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
             raise NotAvailable(helper.failure() if helper is not None
                                else "the Parakeet GPU helper is not running")
         answer = helper.recognise(block)
-        return (answer.get("text") or "").strip(), None, mean_word_conf(answer.get("words"))
+        if not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
+            raise NotAvailable("the GPU helper returned no transcript field")
+        words = answer.get("words")
+        if words is not None and (not isinstance(words, list)
+                                  or any(not isinstance(w, dict) for w in words)):
+            raise NotAvailable("the GPU helper returned invalid word metadata")
+        return answer["text"].strip(), None, mean_word_conf(words)
 
 
 def make_transcriber(variant: str | None, lexicon: Lexicon | None = None) -> ParakeetTranscriber:

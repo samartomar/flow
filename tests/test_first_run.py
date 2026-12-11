@@ -264,7 +264,7 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         if profile_text is not None:
             (self.dir / "profile.json").write_text(profile_text, encoding="utf-8")
         out = io.StringIO()
-        with mock.patch.object(sys, "platform", "darwin"), \
+        with mock.patch.object(sys, "platform", "darwin" if builds else "linux"), \
                 mock.patch.object(flow.profile, "DEFAULT_PATH", self.dir / "profile.json"), \
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session") as session, \

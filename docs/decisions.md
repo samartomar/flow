@@ -6,6 +6,15 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-11 — A Mac hold closes the microphone it opened
+
+On the signed M5 Pro build, a sentence played between holds landed in the editor
+during a subsequent digital-silence hold. The 3.86-second hold received 315 audio
+blocks, including 256 retained while the microphone lingered. This meets the
+2026-11-23 condition for giving up linger. A Mac release now closes the stream and
+the next press pays the device-open cost. A hold over an already armed microphone
+leaves capture active. Windows retains its existing stream-reuse policy.
+
 ### 2026-12-09 — First-run speech recognition selects Parakeet v3
 
 The [migration spec](https://github.com/samartomar/flow/issues/42) supersedes the
@@ -3955,3 +3964,17 @@ spoken switch it replaced, measured by how often he opens the menu to change it 
 two Refines; (2) a piece rewritten as a whole drifts from what he said in an earlier
 hold — then a piece keeps its earlier holds' text fixed and only the new part is
 rewritten.
+
+### 2026-12-11 — Keep the previous Mac recognizer only for an in-place migration
+
+The installed Mac launcher starts Python in the checkout that `git pull` updates.
+An existing profile can skip the release that introduced staged Parakeet setup.
+Until the first Parakeet load succeeds, that profile can use cached Whisper models
+or its already granted Apple Speech helper while the new build downloads or retries.
+A fresh profile records that it started on Parakeet, including when saved partway
+through setup. A saved speech build ends legacy selection for that profile, including
+during cached model repair. The Mac CLI leaves hardware and weight selection to Flow.
+
+The default Mac Python environment includes the CPU runtime so that a subsequent
+`uv sync` preserves cached offline dictation. Whisper dependencies continue to serve
+in-place migration and the Windows fallback. The Windows physical check is deferred.

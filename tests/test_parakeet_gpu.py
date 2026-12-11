@@ -434,6 +434,47 @@ class TestTheGpuTranscriber(_Case):
         t, _, _ = self.make(answer=_answer("hello", [0.9]))
         self.assertEqual(t.text(self.audio(), final=True, hotwords="Kubernetes"), "hello")
 
+    def test_quiet_metal_final_keeps_a_borderline_word_unless_gain_replay_is_empty(self):
+        audio = np.full(1600, 0.005, dtype=np.float32)
+        first = ("Wait.", None, 0.4632)
+        for replay, expected in (("", ""), ("Wait.", "Wait."), ("Weight.", "Wait.")):
+            with self.subTest(replay=replay):
+                t = parakeet.ParakeetGpuTranscriber("metal")
+                with mock.patch.object(t, "load"), mock.patch.object(
+                        t, "_recognise", side_effect=[first, (replay, None, 0.8)]) as decode:
+                    self.assertEqual(t.text(audio, final=True), expected)
+                self.assertEqual(decode.call_count, 2)
+                self.assertAlmostEqual(float(np.max(decode.call_args.args[0])), 0.1)
+                self.assertEqual([d.reason for d in t.take_drops()],
+                                 [] if expected else ["unconfirmed-quiet-word"])
+
+    def test_confirming_quiet_input_does_not_change_other_decodes(self):
+        cases = [("metal", True, "Wait.", 0.50), ("metal", False, "Wait.", 0.46),
+                 ("metal", True, "Wait here.", 0.46), ("vulkan", True, "Wait.", 0.46)]
+        for backend, final, text, confidence in cases:
+            with self.subTest(backend=backend, final=final, text=text, confidence=confidence):
+                t = parakeet.ParakeetGpuTranscriber(backend)
+                with mock.patch.object(t, "load"), mock.patch.object(
+                        t, "_recognise", return_value=(text, None, confidence)) as decode:
+                    self.assertEqual(t.text(self.audio() * 0.01, final=final), text)
+                decode.assert_called_once()
+
+    def test_a_failed_quiet_replay_preserves_the_first_result(self):
+        t = parakeet.ParakeetGpuTranscriber("metal")
+        answers = [("Wait.", None, 0.46), parakeet.NotAvailable("helper stopped")]
+        with mock.patch.object(t, "load"), mock.patch.object(t, "_recognise", side_effect=answers):
+            self.assertEqual(t.text(self.audio() * 0.01, final=True), "Wait.")
+
+    def test_malformed_replay_is_not_evidence_of_silence(self):
+        first = _answer("Wait.", [0.4632])
+        for invalid in (None, {}, {"text": None}, {"text": "", "words": ["bad"]}):
+            with self.subTest(replay=invalid):
+                t = parakeet.ParakeetGpuTranscriber("metal")
+                t._model = mock.Mock(alive=True)
+                t._model.recognise.side_effect = [first, invalid]
+                self.assertEqual(t.text(self.audio() * 0.01, final=True), "Wait.")
+                self.assertEqual(t.take_drops(), [])
+
     def test_a_low_confidence_decode_is_dropped_with_its_evidence(self):
         t, _, _ = self.make(answer=_answer("Ha ha", [0.3, 0.3]))
         self.assertEqual(t.text(self.audio(), final=True), "")
@@ -887,7 +928,7 @@ class TestTheMainPathKnowsTheGpuBuild(unittest.TestCase):
                 mock.patch.object(parakeet, "fetch") as fetching, \
                 mock.patch.object(parakeet, "download_size", return_value=976_492_004), \
                 mock.patch("flow.__main__.say", said.append):
-            got = _engine(mock.Mock(engine=engine), "base.en", "small.en", saved=saved,
+            got = _engine(mock.Mock(engine=engine), saved=saved,
                           variant=variant)
         return got, said, fetching
 

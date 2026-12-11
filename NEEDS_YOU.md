@@ -40,9 +40,8 @@ While Flow runs from a terminal, each dialog names the terminal: grant it there.
 - [ ] **The pill by hand.** Click-and-hold it with TextEdit in front and see which app
   is frontmost; Ctrl-click and two-finger click open the menu; the Dock icon brings it
   back; ⌘Q quits cleanly.
-- [ ] **Apple's recogniser.** `uv run flow --engine native` once and answer the Speech
-  Recognition dialog; it has never heard real speech or been scored on EdAcc.
-- [ ] **A live session on Parakeet Metal**: real microphone, a final landing.
+- [x] **Parakeet Metal.** The signed Mac app captured the built-in microphone and pasted
+  English and Spanish into a separate editor. [Cutover results](https://github.com/samartomar/flow/issues/42#issuecomment-7605466941)
 - [ ] **Spoken replies.** A `say` reply stops at once when you talk over it, and ~0.6 s to
   first audio feels right in Ask.
 - [ ] **Yours to decide: a Mac download.** A signed, notarised `.app` (Apple Developer

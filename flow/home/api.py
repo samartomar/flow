@@ -168,6 +168,7 @@ SET_ASIDE_WHY = {
     "unconfident": "Flow was not sure these were words",
     "unconfident-tokens": "Flow was not sure these were words",
     "unconfident-words": "Flow was not sure these were words",
+    "unconfirmed-quiet-word": "The recording did not confirm the quiet word",
     "empty": "nothing but noise",
 }
 
