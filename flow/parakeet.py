@@ -1241,18 +1241,37 @@ class ParakeetTranscriber:
         self.load()
         with self._lock:
             raw, lp, conf = self._recognise(block)
-        if not raw:
-            # What the model does with silence: nothing to say and nothing to record. A
-            # drop here would announce "I did not catch 0 words".
-            return ""
-        reason = invented_reason(raw, None, None, None, mean_token_logprob=lp,
-                                 mean_word_conf=conf)
+            if not raw:
+                return ""
+            reason = invented_reason(raw, None, None, None, mean_token_logprob=lp,
+                                     mean_word_conf=conf)
+            if (final and reason is None and self.device == "metal"
+                    and conf is not None and conf < 0.5 and len(raw.split()) == 1):
+                # On shipped Metal a room recording produced a single word at 0.4632.
+                # At normal input level the same recording decoded empty. The paired
+                # 300-clip control had no accepted single word below 0.5. Keep the
+                # original whenever the louder replay still finds speech.
+                if self._quiet_replay_empty(block):
+                    reason = "unconfirmed-quiet-word"
         if reason is not None:
             with self._drops_lock:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
         return self.lexicon.apply(normalise(raw))
+
+    def _quiet_replay_empty(self, block: np.ndarray) -> bool:
+        """Confirm silence at -20 dBFS peak, under the same model lock as the first pass."""
+        peak = float(np.max(np.abs(block)))
+        if peak == 0:
+            return True
+        if peak >= 0.1:
+            return False
+        try:
+            raw, _, _ = self._recognise(block / peak * 0.1)
+        except NotAvailable:
+            return False  # A failed replay supplies no evidence to discard the first result.
+        return not raw
 
     def _recognise(self, block: np.ndarray) -> tuple[str, float | None, float | None]:
         """`(text, mean token log-prob, mean word confidence)` - one of the two numbers,
