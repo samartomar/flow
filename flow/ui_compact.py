@@ -123,6 +123,10 @@ from .ui import (
 )
 from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_panel, mac_shape
 from .ui import RING as SEAM
+from .theme import (
+    BAR_GAP, BAR_W, BARS, DIMBAR, DIMBAR_RECOVER, PANEL_W, PILL_H, PILL_W,
+    RECOVER, STRIP, REFINE as REFINE_TINT,
+)
 from . import kinds
 from . import live
 
@@ -159,16 +163,11 @@ _VK_LBUTTON = 0x01
 #: the pill ends what a spoken correction could change (`_watch_paste_run`).
 _MOUSE_BUTTONS = (0x01, 0x02, 0x04, 0x05, 0x06)
 
-#: The capsule, from Main.dc.html's `.pill`: 120 × 34, radius half the height.
+#: The generated capsule anchors: 120 × 34, radius half the height.
 #: Nothing on it is text — that is the design's first decision, not an omission.
-PILL_W = 120
-PILL_H = 34
 PILL_ALPHA = 0.94
 
-#: Refine's gold (README, and ui.py's Refine chip at flow/ui.py:2200). Declared
-#: once, ahead of the mode itself, and aliased into the two maps that wear it:
-#: a colour written down twice is a colour that drifts.
-REFINE_GOLD = "#E1B75C"
+REFINE_GOLD = REFINE_TINT
 
 #: Mic glyph tint per mode (README: "white Type … violet Ask") — all three,
 #: now that the session has all three.
@@ -190,11 +189,9 @@ RING = {
     State.ASKING: WAITING,  # the same wait from the user's side, as in ui.py
 }
 
-#: The fourth ring colour (States.dc.html): amber, once, at launch, when the
-#: workspace the profile remembers is gone. Not a session state — a launch
-#: notice — so it is not in `RING`; `_recover` counts it down.
-RECOVER = "#E8A33D"
-#: Frames the amber notice stays up (~9 s at the 30 ms frame), and the one
+#: The fourth ring colour is the generated needs-you orange. Not a session
+#: state — a launch notice — so it is not in `RING`; `_recover` counts it down.
+#: Frames the needs-you notice stays up (~9 s at the 30 ms frame), and the one
 #: thing that ends it early: a hold — the user is back, and has seen it.
 RECOVER_FRAMES = 300
 
@@ -415,9 +412,6 @@ MIC_Y = (PILL_H - 18) // 2
 #: at rest, in a 14 px band, blooming around the centre line. It starts after
 #: the padding, the glyph and the 9 px gap the flex row gives them.
 METER_X = MIC_X + 14 + 9
-BARS = 15
-BAR_W = 2
-BAR_GAP = 2
 BAR_MAX_HALF = 7.0  # half-height at full level — 14 px of travel inside 34
 
 #: The pin (2026-09-24): a pushpin in the room the meter leaves at the capsule's right
@@ -447,18 +441,11 @@ PIN_SETTLE_SEC = 0.12
 #: with their text and this band now does too (`_panel_layout`); 200 is what
 #: the resting proportions were drawn at, so a panel whose blocks are short
 #: still photographs as the artboard did.
-PANEL_W = 400
 PANEL_H = 200
 
 #: The foot's meter, gen.py's `pill(foot=True, n=40)`: the same 2 px bars on
 #: the same 2 px gap, more of them for the wider band.
 BARS_FOOT = 40
-
-#: The workspace strip's background (gen.py `.strip`). The one hue this palette
-#: adds — ui.py's v2 ramp has no step this side of `SHELL`, and a colour
-#: written down twice is a colour that drifts, so it is written down once,
-#: here.
-STRIP = "#15181D"
 
 #: The strip's tag labels ("heard", the workspace note), gen.py's `.tag`:
 #: mono, 10 px, grey. Tk has no letterspacing; the size carries the read.
@@ -670,7 +657,7 @@ PANEL_SPEC[DRAFTING] = {
 
 #: A hand-off job's card ("go do it", decisions.md 2026-12-04, "Companions";
 #: `flow/jobs.py`): which job and where it stands in the heard block, the plan or the
-#: request in the result block on an amber bar - amber is "needs you" on this pill -
+#: request in the result block on an orange bar - orange is "needs you" on this pill -
 #: and, while it waits for you, Go ahead where Send sits and Not this beside Copy.
 JOB = "job"
 GO_LABEL, NOT_LABEL = "Go ahead", "Not this"
@@ -1241,7 +1228,7 @@ class CompactPill(tk.Tk):
     #: behind them (States.dc.html). `_mic_gone` is the persistent one: the
     #: mic is blocked or unplugged, so the glyph wears a slash and the ring
     #: stays red until a capture answers — the one gesture the pill refuses
-    #: outright. `_recover` is the amber launch notice's countdown. `_copied`
+    #: outright. `_recover` is the orange launch notice's countdown. `_copied`
     #: is Lite's clipboard notice's countdown. All zero/False on a fixture,
     #: which is a healthy pill.
     _mic_gone = False
@@ -1479,7 +1466,7 @@ class CompactPill(tk.Tk):
             else:
                 self.armed = True
 
-        # States.dc.html's amber case, detected once, at launch.
+        # States.dc.html's orange case, detected once, at launch.
         self._check_workspace_gone()
 
         # The icon goes up now, because the pill's menu no longer carries a
@@ -1969,11 +1956,11 @@ class CompactPill(tk.Tk):
             self.after(FAST_TICK_MS, self._fast_tick)
 
     def _check_workspace_gone(self) -> None:
-        """States.dc.html's amber case: the workspace the profile remembers is
+        """States.dc.html's orange case: the workspace the profile remembers is
         gone. `resolve_workspace` has already dropped it and said so on the
         console (flow/profile.py:289-291) — the fallback to no workspace is
         done; the pill's half is to say it the one way this surface can,
-        once, in amber. A hold or the countdown ends the notice."""
+        once, in orange. A hold or the countdown ends the notice."""
         stored = getattr(getattr(self.session, "profile", None),
                          "workspace", None)
         if stored and not Path(stored).is_dir():
@@ -3369,7 +3356,7 @@ class CompactPill(tk.Tk):
         """
         waiting = self._jobs_waiting()
         if waiting:
-            # A job that needs you comes first: the amber mark on the pill is the
+            # A job that needs you comes first: the orange mark on the pill is the
             # question, and a tap is the answer to "what does it want".
             self._show_job(waiting[0])
         elif self.panel_flows or not self._keys_line():
@@ -5118,7 +5105,7 @@ class CompactPill(tk.Tk):
         The flash outranks the state, because an error is true regardless of
         which state raised it — the same layering ui.py's `accent` gives. The
         two fallbacks that are not session states come next (States.dc.html):
-        the mic's persistent red, then the launch notice's one amber. A
+        the mic's persistent red, then the launch notice's one orange. A
         disarmed pill is at rest whatever the session thinks: capture is off,
         and a ring would claim otherwise.
         """
@@ -5156,7 +5143,7 @@ class CompactPill(tk.Tk):
             return WAITING
         if self._jobs_waiting():
             # A hand-off job is waiting for you (`flow/jobs.py`): the launch notice's
-            # amber, which on this pill has always meant "look at me", and a tap opens
+            # orange, which on this pill has always meant "look at me", and a tap opens
             # what it wants. Below everything live, so a hold still shows as a hold.
             return RECOVER
         # A disarmed pill is at rest whatever the session thinks: capture is
@@ -5291,7 +5278,7 @@ class CompactPill(tk.Tk):
         # a horizontal inset line can sit on.
         c.create_line(hi + PILL_H // 2, hi, PILL_W - hi - PILL_H // 2, hi,
                       fill=RING_TOP)
-        self._draw_face(c, 0, BARS)
+        self._draw_face(c, 0, BARS, dim=DIMBAR_RECOVER if ring == RECOVER else DIM)
         if self._notice:
             self._draw_notice(c)
         self._present()
@@ -5402,9 +5389,10 @@ class CompactPill(tk.Tk):
         _capsule_ring(c, inset, y0 + inset, PANEL_W - inset,
                       y0 + PILL_H - inset, RING_OUTER,
                       square_top=True, top=False)
-        self._draw_face(c, y0, BARS_FOOT, PANEL_W)
+        self._draw_face(c, y0, BARS_FOOT, PANEL_W,
+                        dim=DIMBAR_RECOVER if ring == RECOVER else DIM)
 
-    def _draw_face(self, c, y0: int, bars: int, w: int = PILL_W) -> None:
+    def _draw_face(self, c, y0: int, bars: int, w: int = PILL_W, dim: str = DIM) -> None:
         """The mic, the meter and the pin, shared by the capsule (y0=0, 15
         bars, 120 wide) and the foot (y0=PANEL_H, 40 bars, 400 wide): one
         face, two window sizes. The pin keeps its place at the right end of
@@ -5424,7 +5412,7 @@ class CompactPill(tk.Tk):
         # claims no state — the mode's tint is earned by an actual level.
         mid = y0 + PILL_H // 2
         lvl = self._meter_level
-        shade = tint if lvl > 0.04 else DIM
+        shade = tint if lvl > 0.04 else dim
         centre = (bars - 1) / 2
         for i in range(bars):
             envelope = 1.0 - 0.6 * abs(i - centre) / centre
@@ -5452,7 +5440,7 @@ class CompactPill(tk.Tk):
             jobs = self._jobs()
             if jobs is not None and jobs.working():
                 # Hand-off jobs at work in the background: a dot by the pin, in the
-                # waiting blue. Needing you is the amber ring instead (`_ring_colour`).
+                # waiting blue. Needing you is the orange ring instead (`_ring_colour`).
                 x, y = w - PILL_W + PIN_X - 4, y0 + 7
                 c.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=WAITING, outline="")
 

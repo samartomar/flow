@@ -184,6 +184,12 @@ class TestEveryGlyphObeysTheLanguage(unittest.TestCase):
                     self.assertGreaterEqual(min(coords[1::2]), y1 - 1e-9)
                     self.assertLessEqual(max(coords[1::2]), y2 + 1e-9)
 
+    def test_the_decided_stroke_is_one_point_four_pixels(self):
+        from flow import theme
+
+        self.assertEqual(glyphs.STROKE, 1.4)
+        self.assertIs(glyphs.STROKE, theme.STROKE)
+
     def test_one_stroke_weight_unless_the_call_site_says_otherwise(self):
         for name, c, _box in self.each():
             for kind, _coords, kw in c.items:
@@ -220,7 +226,7 @@ class TestEveryGlyphObeysTheLanguage(unittest.TestCase):
         panel's. Doubling the box doubles every offset from the anchor.
 
         Except the dots, which are the size of the *stroke* and not of the box:
-        a 32 px agent with a 1.5 px stroke has 1.5 px eyes, because the rule
+        a 32 px agent with a 1.4 px stroke has 1.4 px eyes, because the rule
         they live under is "no bigger than the stroke" and a dot that grew with
         the box would be a filled circle with a case for itself.
         """

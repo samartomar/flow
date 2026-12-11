@@ -1,13 +1,15 @@
 """Generate the Flow, compact artboards. Pill/foot markup is shared so every frame agrees."""
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent
+from theme import (
+    ASK, BG, BAR_GAP, BAR_W, BARS, CHIP, CODE, DIM, DIMBAR, ERROR, HEARING, HEARING_HIT,
+    METER_REST_H, METER_UNLIT, MUTED, PANEL_W, PILL_GAP, PILL_H, PILL_PAD_X,
+    PILL_RADIUS, PILL_W, PLACEHOLDER, PRIMARY_FILL, PRIMARY_TEXT, REFINE,
+    RING, RING_OUTER, RING_TOP, SHELL, TEXT, TYPE, WAITING, RECOVER, STRIP,
+    STROKE,
+)
 
-BG, SHELL, TEXT, MUTED, DIM = "#16181D", "#1A1D23", "#E6E8ED", "#949AA6", "#656B78"
-CHIP, RING, RING_TOP, RING_OUTER, CODE, PLACEHOLDER = "#22262E", "#2E323B", "#3A404B", "#0B0D10", "#C7CBD4", "#7E8590"
-HEARING, WAITING, ERROR, RECOVER = "#3ECF8E", "#7AA2F7", "#F2584A", "#E8A33D"
-TYPE, REFINE, ASK = "#E6E8ED", "#E1B75C", "#B48EF5"
-DIMBAR = {HEARING: HEARING, WAITING: WAITING, ERROR: "#4A2F2D", RECOVER: "#4A3C26", None: DIM}
+OUT = Path(__file__).resolve().parent
 
 HEAD = """<!doctype html>
 <html>
@@ -18,10 +20,13 @@ HEAD = """<!doctype html>
 <body>
 <x-dc>
 <helmet>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
   <style>
+    @font-face { font-family: "IBM Plex Sans"; src: url(../../flow/assets/fonts/IBMPlexSans-Regular.ttf); font-weight: 400; }
+    @font-face { font-family: "IBM Plex Sans"; src: url(../../flow/assets/fonts/IBMPlexSans-Medium.ttf); font-weight: 500; }
+    @font-face { font-family: "IBM Plex Sans"; src: url(../../flow/assets/fonts/IBMPlexSans-SemiBold.ttf); font-weight: 600; }
+    @font-face { font-family: "IBM Plex Mono"; src: url(../../flow/assets/fonts/IBMPlexMono-Regular.ttf); font-weight: 400; }
     body { margin: 0; background: %(BG)s; font-family: "IBM Plex Sans", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-    a { color: %(WAITING)s; } a:hover { color: #a8c1fa; }
+    a { color: %(WAITING)s; } a:hover { color: %(WAITING)s; }
     .h { font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; color: %(DIM)s; font-family: "IBM Plex Mono", ui-monospace, monospace; margin: 0; }
     .cap { font-size: 12px; line-height: 16px; color: %(MUTED)s; margin: 0; text-wrap: pretty; }
     .lead { font-size: 15px; line-height: 21px; color: %(TEXT)s; margin: 0; text-wrap: pretty; }
@@ -33,23 +38,26 @@ HEAD = """<!doctype html>
     .rule { height: 1px; background: %(RING)s; }
     .sw { width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; }
     .chip { height: 26px; padding: 0 12px; border-radius: 13px; background: %(CHIP)s; color: %(CODE)s; font-size: 12px; display: flex; align-items: center; gap: 6px; }
-    .send { height: 26px; padding: 0 14px; border-radius: 13px; background: #EAECF1; color: #15171C; font-size: 12px; font-weight: 600; letter-spacing: .2px; display: flex; align-items: center; }
+    .send { height: 26px; padding: 0 14px; border-radius: 13px; background: %(PRIMARY_FILL)s; color: %(PRIMARY_TEXT)s; font-size: 12px; font-weight: 600; letter-spacing: .2px; display: flex; align-items: center; }
     /* the pill: one window, colour-keyed, no alpha - three hairlines instead of a shadow */
-    .pill { height: 34px; width: 120px; box-sizing: border-box; border-radius: 17px; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s;
-            box-shadow: inset 0 1px 0 %(RING_TOP)s; display: flex; align-items: center; padding: 0 12px; gap: 9px; flex-shrink: 0; }
+    .pill { height: %(PILL_H)spx; width: %(PILL_W)spx; box-sizing: border-box; border-radius: %(PILL_RADIUS)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s;
+            box-shadow: inset 0 1px 0 %(RING_TOP)s; display: flex; align-items: center; padding: 0 %(PILL_PAD_X)spx; gap: %(PILL_GAP)spx; flex-shrink: 0; }
     /* docked under a panel: the top corners square off and the seam is one line, drawn by the panel */
-    .foot { width: 100%%; border-radius: 0 0 17px 17px; border-top: 0; box-shadow: none; }
-    .meter { display: flex; align-items: center; gap: 2px; height: 14px; flex-grow: 1; }
-    .meter i { display: block; width: 2px; height: 3px; border-radius: 1px; background: %(DIM)s; }
-    .shell { width: 400px; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s; border-radius: 18px 18px 0 0; border-bottom: 1px solid %(RING)s; }
-    .strip { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid %(RING)s; background: #15181D; border-radius: 17px 17px 0 0; }
+    .foot { width: 100%%; border-radius: 0 0 %(PILL_RADIUS)spx %(PILL_RADIUS)spx; border-top: 0; box-shadow: none; }
+    .meter { display: flex; align-items: center; gap: %(BAR_GAP)spx; height: 14px; flex-grow: 1; }
+    .meter i { display: block; width: %(BAR_W)spx; height: %(METER_REST_H)spx; border-radius: 1px; background: %(DIM)s; }
+    .shell { width: %(PANEL_W)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s; border-radius: 18px 18px 0 0; border-bottom: 1px solid %(RING)s; }
+    .strip { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid %(RING)s; background: %(STRIP)s; border-radius: %(PILL_RADIUS)spx %(PILL_RADIUS)spx 0 0; }
     .wsname { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 11px; color: %(CODE)s; letter-spacing: .2px; }
     .wsnote { font-size: 11px; color: %(DIM)s; margin-left: auto; }
-    .stack { width: 400px; display: flex; flex-direction: column; }
+    .stack { width: %(PANEL_W)spx; display: flex; flex-direction: column; }
   </style>
 </helmet>
 """ % dict(BG=BG, SHELL=SHELL, TEXT=TEXT, MUTED=MUTED, DIM=DIM, CHIP=CHIP, RING=RING, RING_TOP=RING_TOP,
-           RING_OUTER=RING_OUTER, CODE=CODE, PLACEHOLDER=PLACEHOLDER, WAITING=WAITING)
+           RING_OUTER=RING_OUTER, CODE=CODE, PLACEHOLDER=PLACEHOLDER, WAITING=WAITING,
+           PRIMARY_FILL=PRIMARY_FILL, PRIMARY_TEXT=PRIMARY_TEXT, PILL_H=PILL_H, PILL_W=PILL_W,
+           PILL_RADIUS=PILL_RADIUS, PILL_PAD_X=PILL_PAD_X, PILL_GAP=PILL_GAP,
+           BAR_GAP=BAR_GAP, BAR_W=BAR_W, METER_REST_H=METER_REST_H, PANEL_W=PANEL_W, STRIP=STRIP)
 
 TAIL = """</x-dc>
 </body>
@@ -62,27 +70,27 @@ HEAR = [5, 9, 14, 8, 12, 6, 11, 14, 7, 10, 4, 8, 13, 6, 3]
 def mic(color, size=1.0, slash=False):
     w, h = round(14 * size, 1), round(18 * size, 1)
     s = '<path d="M1.6 1.8 12.4 16.2"></path>' if slash else ""
-    return (f'<svg width="{w}" height="{h}" viewBox="0 0 14 18" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round">'
+    return (f'<svg width="{w}" height="{h}" viewBox="0 0 14 18" fill="none" stroke="{color}" stroke-width="{STROKE}" stroke-linecap="round">'
             f'<rect x="4.3" y="1.2" width="5.4" height="9.6" rx="2.7"></rect>'
             f'<path d="M1.8 8.4a5.2 5.2 0 0 0 10.4 0"></path><path d="M7 13.6V16.4"></path>{s}</svg>')
 
 
-def bars(state=None, heights=None, n=15, lit=None):
+def bars(state=None, heights=None, n=BARS, lit=None):
     """`lit` = how many leading bars carry the state colour (the blue left-to-right run)."""
     out = []
     for i in range(n):
-        h = heights[i % len(heights)] if heights else 3
+        h = heights[i % len(heights)] if heights else METER_REST_H
         if state is None:
             c = DIM
         elif lit is not None:
-            c = state if i < lit else "#333B49"
+            c = state if i < lit else METER_UNLIT
         else:
             c = DIMBAR[state]
         out.append(f'<i style="height:{h}px; background:{c}"></i>')
     return "".join(out)
 
 
-def pill(mode=TYPE, state=None, heights=None, foot=False, n=15, lit=None, slash=False, extra=""):
+def pill(mode=TYPE, state=None, heights=None, foot=False, n=BARS, lit=None, slash=False, extra=""):
     ring = f"box-shadow: inset 0 1px 0 {RING_TOP}, 0 0 0 1px {state}" if state and not foot else ""
     if foot and state:
         ring = f"box-shadow: 0 0 0 1px {state}"
@@ -93,22 +101,22 @@ def pill(mode=TYPE, state=None, heights=None, foot=False, n=15, lit=None, slash=
 
 def strip(ws="~/dev/products/flow", note="on mic-view", color=HEARING, empty=False):
     if empty:
-        icon = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+        icon = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
                 '<circle cx="8" cy="8" r="5.8"></circle><path d="M8 5.4v2.8M8 10.6h.01"></path></svg>')
         name = f'<span class="wsname" style="color: {PLACEHOLDER}">{ws}</span>'
     else:
-        icon = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+        icon = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{color}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
                 '<path d="M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.4 1.7h4.2a1.4 1.4 0 0 1 1.4 1.4v6.3a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z"></path></svg>')
         name = f'<span class="wsname">{ws}</span>'
-    close = (f'<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="1.4" stroke-linecap="round">'
+    close = (f'<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="{STROKE}" stroke-linecap="round">'
              '<path d="M4 4l8 8M12 4l-8 8"></path></svg>')
     return f'<div class="strip">{icon}{name}<span class="wsnote">{note}</span>{close}</div>'
 
 
-COPY_ICON = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+COPY_ICON = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
              '<rect x="5.5" y="5.5" width="8.2" height="8.2" rx="1.8"></rect>'
              '<path d="M10.5 5.5V4a1.6 1.6 0 0 0-1.6-1.6H3.9A1.6 1.6 0 0 0 2.3 4v5a1.6 1.6 0 0 0 1.6 1.6h1.6"></path></svg>')
-FOLDER = lambda c: (f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{c}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+FOLDER = lambda c: (f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{c}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
                     '<path d="M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.4 1.7h4.2a1.4 1.4 0 0 1 1.4 1.4v6.3a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z"></path></svg>')
 
 
@@ -141,9 +149,9 @@ main = page(
 
     section("Which of the three &mdash; the glyph",
         '<div style="display: flex; flex-direction: column; gap: 16px">'
-        + row(pill(TYPE), legend(TYPE, "<b style=\"color:#E6E8ED; font-weight:500\">Type</b>&nbsp; lands in the window you were in. No panel, no CLI."))
-        + row(pill(REFINE), legend(REFINE, "<b style=\"color:#E6E8ED; font-weight:500\">Refine</b>&nbsp; comes back shaped for the repo, in a panel, for you to send."))
-        + row(pill(ASK), legend(ASK, "<b style=\"color:#E6E8ED; font-weight:500\">Ask</b>&nbsp; comes back to you as an answer."))
+        + row(pill(TYPE), legend(TYPE, f"<b style=\"color:{TEXT}; font-weight:500\">Type</b>&nbsp; lands in the window you were in. No panel, no CLI."))
+        + row(pill(REFINE), legend(REFINE, f"<b style=\"color:{TEXT}; font-weight:500\">Refine</b>&nbsp; comes back shaped for the repo, in a panel, for you to send."))
+        + row(pill(ASK), legend(ASK, f"<b style=\"color:{TEXT}; font-weight:500\">Ask</b>&nbsp; comes back to you as an answer."))
         + '</div>',
         '<div style="display: flex; align-items: center; gap: 8px">'
         '<span class="kbd">tap</span><p class="cap">cycles Type &rarr; Refine &rarr; Ask.</p>'
@@ -267,7 +275,7 @@ ask = page(
 )
 
 # ---------------------------------------------------------------- Workspace (right-click)
-check = (f'<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="{HEARING}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+check = (f'<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="{HEARING}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
          '<path d="M3 8.4 6.6 12 13 4.8"></path></svg>')
 blank = '<span style="width: 12px; height: 12px; display: block"></span>'
 
@@ -288,7 +296,7 @@ menu = (
     + mrow(FOLDER(HEARING), "Switch workspace")
     + '<div class="msub">~/dev/products/flow</div>'
     '<div class="sep"></div>'
-    + mrow((f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+    + mrow((f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
             '<path d="M2.6 11.8 8 6.4l1.6 1.6 3.8-3.8"></path><path d="M2.6 13.6h10.8"></path></svg>'), "Workbench setup")
     + '<div class="msub">mic, CLI, where it pastes</div>'
     '</div>'
@@ -307,7 +315,7 @@ MENU_CSS = f"""<style>
     .caret {{ width: 1px; height: 14px; background: {HEARING}; }}
     .row {{ display: flex; align-items: center; gap: 10px; padding: 9px 14px; }}
     .name {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; color: {CODE}; }}
-    .hit {{ color: {TEXT}; background: rgba(62, 207, 142, .16); border-radius: 3px; }}
+    .hit {{ color: {TEXT}; background: {HEARING_HIT}; border-radius: 3px; }}
     .when {{ font-size: 11px; color: {DIM}; margin-left: auto; }}
   </style>"""
 
@@ -315,7 +323,7 @@ MENU_CSS = f"""<style>
 def wsrow(name_html, when, color=DIM, bg="", empty=False):
     style = f' style="background: {bg}"' if bg else ""
     if empty:
-        icon = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+        icon = (f'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
                 '<circle cx="8" cy="8" r="5.8"></circle><path d="M8 5.4v2.8M8 10.6h.01"></path></svg>')
     else:
         icon = FOLDER(color).replace('width="14" height="14"', 'width="13" height="13"')
@@ -323,7 +331,7 @@ def wsrow(name_html, when, color=DIM, bg="", empty=False):
     return f'<div class="row"{style}>{icon}<span class="name">{name_html}</span>{w}</div>'
 
 
-search_icon = (f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="1.4" stroke-linecap="round">'
+search_icon = (f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{DIM}" stroke-width="{STROKE}" stroke-linecap="round">'
                '<circle cx="7.2" cy="7.2" r="4.6"></circle><path d="M10.6 10.6 13.6 13.6"></path></svg>')
 
 workspace = page(
@@ -353,13 +361,13 @@ workspace = page(
     section("Workbench setup",
         '<div class="box">'
         f'<div class="row" style="border-bottom: 1px solid {RING}; padding: 12px 14px">'
-        f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{HEARING}" stroke-width="1.4" stroke-linecap="round"><rect x="5" y="1.6" width="6" height="9" rx="3"></rect><path d="M2.4 8.2a5.6 5.6 0 0 0 11.2 0"></path></svg>'
+        f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{HEARING}" stroke-width="{STROKE}" stroke-linecap="round"><rect x="5" y="1.6" width="6" height="9" rx="3"></rect><path d="M2.4 8.2a5.6 5.6 0 0 0 11.2 0"></path></svg>'
         f'<span class="mtxt">Microphone</span><span class="when" style="color: {MUTED}">Yeti Nano</span></div>'
         f'<div class="row" style="border-bottom: 1px solid {RING}; padding: 12px 14px">'
-        f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{HEARING}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.6 6.8 8 4 10.4M8.6 10.8h3.4"></path><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"></rect></svg>'
+        f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{HEARING}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.6 6.8 8 4 10.4M8.6 10.8h3.4"></path><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"></rect></svg>'
         f'<span class="mtxt">Agent CLI</span><span class="when" style="color: {MUTED}">claude</span></div>'
         '<div class="row" style="padding: 12px 14px">'
-        f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v8M4.6 7.2 8 10.6l3.4-3.4"></path><path d="M2.6 13.4h10.8"></path></svg>'
+        f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v8M4.6 7.2 8 10.6l3.4-3.4"></path><path d="M2.6 13.4h10.8"></path></svg>'
         f'<span class="mtxt">On release</span><span class="when" style="color: {MUTED}">paste into last window</span></div>'
         '</div>',
         '<p class="cap">Three lines, each already answered by what Flow found on the machine. Open it when something is wrong; otherwise never.</p>'),
@@ -403,7 +411,7 @@ states = page(
            "The panel opens holding the raw dictation, exactly as heard.",
            "The CLI's own last line is the message, not a generic failure. Send is still there: unrefined text beats no text.", "Try again")
     + case("Workspace moved or deleted", pill(TYPE, RECOVER),
-           'Amber once, at launch: <span class="mono">~/work/riverflow</span> is gone.',
+           'Needs-you orange once, at launch: <span class="mono">~/work/riverflow</span> is gone.',
            "It falls back to no workspace rather than refining against a path that no longer exists.", "Pick another")
     + case("Cannot type into the window (Lite, macOS and Linux)", pill(TYPE, HEARING, [8, 12, 6, 10, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]),
            'The text lands on the clipboard and a line under the pill says <span class="mono">copied &mdash; press Ctrl+V</span>.',

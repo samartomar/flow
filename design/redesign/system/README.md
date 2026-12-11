@@ -8,14 +8,18 @@ Use the Light/Dark switch, or add `#dark` to the URL.
 |---|---|---|
 | `tokens.py` | **the one source**: the pill anchors (gen.py's values), derived OKLCH ramps, light and dark roles, type, space, radius, motion, stroke | yes |
 | `tokens.css` | generated: layer 1 ramps (`--base-*`), layer 2 roles (light default; `[data-theme=dark]` and `[data-theme=system]` remap), layer 3 components (`--btn-*`, `--row-*`, `--pill-*`), with measured ratios as comments | no |
-| `flow_palette.py` | generated: the pill's constants (same names as gen.py:6–10) + LIGHT/DARK roles + motion ms, for Tk and gen.py | no |
+| `flow_palette.py` | generated design-time Python palette + LIGHT/DARK roles + motion ms | no |
+| `flow/home/static/tokens.css` | generated Home variables, with `/fonts/...` URLs | no |
+| `flow/theme.py` | generated runtime palette and geometry for the Tk surfaces | no |
+| `design/compact/theme.py` | generated constants consumed by `design/compact/gen.py` | no |
 | `contrast.md` | generated: every meaning colour on its real background, measured. **Failures: none** | no |
 | `icons.py` → `icons.svg`, `icons.md` | 55 icons in the pill mic's language: 16 box, 1.4 stroke (C7), round caps, no fills; Flow's own drawing, so no third-party licence | `icons.py` |
 | `components.css` | every component, from tokens only; plain CSS, no build | yes |
 | `build_index.py` → `index.html` | the system page | `build_index.py` |
 | fonts | IBM Plex Sans 400/500/600 and Mono 400, loaded from the repo's `flow/assets/fonts/` (OFL, `LICENSE.txt` there); no copy | — |
 
-Rebuild: `python3 -I tokens.py && python3 -I icons.py && python3 build_index.py`.
+Rebuild: `python3 -I tokens.py && python3 -I icons.py && python3 build_index.py`. The first
+command also refreshes Home's `tokens.css`, `flow/theme.py`, and `design/compact/theme.py`.
 
 ## Decisions this system carries
 - Light by default for Home and the Flow window; dark is a remap of the same roles (Gate 1, C1).
@@ -32,7 +36,7 @@ Rebuild: `python3 -I tokens.py && python3 -I icons.py && python3 build_index.py`
 2. **The Tk pill** (`flow/ui_compact.py` and the shared constants it imports from `flow/ui.py`): `from flow.theme import *`, where `flow/theme.py` is `flow_palette.py` (one-surface.md already named `flow/theme.py` as this module's home). The hand-typed hex values in the pill code are replaced by names.
 3. **gen.py** (`design/compact/gen.py:6–10`): its constant lines become `from flow.theme import BG, SHELL, …`. Its artboards stop fetching Plex from Google Fonts (gen.py:21) and point at `flow/assets/fonts`.
 
-`tokens.py` lives once, at `design/tokens.py` or `flow/theme_source.py` (spec decision), and a test asserts that the generated files match it. Nobody edits a generated file.
+`tokens.py` lives once, here at `design/redesign/system/tokens.py`; tests assert that every generated consumer matches it. Nobody edits a generated file.
 
 ## What each platform can't draw, said now
 | thing | Home / Flow window (WebView2, WKWebView) | Pill on Windows (Tk + GDI+ layered window) | Pill on Mac (NSPanel) |

@@ -109,6 +109,15 @@
   --base-pill-dimbar-error: #4A2F2D;
   --base-pill-dimbar-recover: #4D3324;
   --base-pill-meter-unlit: #333B49;
+  --base-pill-strip: #15181D;
+  --base-pill-primary-fill: #EAECF1;
+  --base-pill-primary-text: #15171C;
+  --base-pill-disabled: #5C6270;
+  --base-pill-voice: #43D5DC;
+  --base-pill-mode: #F19FD6;
+  --base-pill-send: #7BD88F;
+  --base-pill-command: #A4CD79;
+  --base-pill-hearing-hit: rgba(62, 207, 142, .16);
   --text-caption: 400 12px/16px var(--font-ui);
   --size-caption: 12px;
   --text-body: 400 14px/20px var(--font-ui);
