@@ -1734,6 +1734,10 @@ class Session:
             self.mic.stop()
         except Exception:
             pass
+        # The callback kept filling the queue while disarmed. Discard those blocks
+        # after closing the stream, before a later hold can read them.
+        self.mic.drain()
+        self._last_mic_dropped = getattr(self.mic, "dropped", 0)
 
     def _pump_linger(self) -> None:
         if (

@@ -133,6 +133,19 @@ class TestTheHoldOpensAndTheReleaseCloses(Talk):
         self.s.tick()
         self.assertFalse(any("overflowed" in n for n in self.notes()))
 
+    def test_audio_from_an_expired_linger_does_not_reach_the_next_hold(self):
+        self.press()
+        self.s.talk_end()
+        self.mic._blocks = [np.ones(BLOCK, dtype=np.float32)] * 5
+        self.mic.dropped = 40
+        let_linger_expire(self.s)
+
+        self.press()
+        self.s.tick()
+        self.assertEqual(self.s.hold_audio()["blocks"], 0)
+        self.assertEqual(self.s.mic_dropped, 0)
+        self.assertFalse(self.s.talk_end())
+
     def test_the_press_warms_before_it_captures(self):
         # The reason the warm is a separate word: the load overlaps the utterance
         # instead of following it.
