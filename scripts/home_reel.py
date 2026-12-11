@@ -28,8 +28,9 @@ file rather than the demo's temporary folder, which has the user name in it.
     uv run --no-sync --with pillow --with playwright python scripts/home_reel.py --frames out/
     uv run --no-sync --with pillow --with playwright python scripts/home_reel.py --pages out/
 
-`--pages` is the half a Mac can run: each page as its own PNG, in Chrome (or Edge) found
-in /Applications, with no pill and no reel.
+`--pages` is the half a Mac can run: each page as its own PNG, plus Home in light and
+dark at 1100×620 and 1440×900, in Chrome (or Edge) found in /Applications, with no
+pill and no reel.
 
 Playwright drives the Edge that Windows ships (`channel="msedge"`), so it downloads no
 browser of its own. After a new take, `scripts/social_card.py` rebuilds the repo's social
@@ -60,7 +61,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 # process the moment a window exists, and the pill is recorded later in this one.
 import compact_reel as reel  # noqa: E402
 import shots  # noqa: E402  — the fake session the pill runs against
-from flow import stats  # noqa: E402
+from flow import stats, theme as flow_theme  # noqa: E402
 from flow.diag import Diag  # noqa: E402
 from flow.history import ANSWERED, ASKED, DICTATED, KEEP, REFINED, SET_ASIDE, make_entry, new_id  # noqa: E402
 from flow.home import demo  # noqa: E402
@@ -85,11 +86,10 @@ DESK, EDGE = reel.DESK, reel.EDGE
 #: Where History says its file is. The demo keeps one in a temporary folder whose path
 #: has the user name in it; this is where a real one lives, for somebody called "you".
 HISTORY_SHOWN = r"C:\Users\you\.flow\history.jsonl"
-#: The page's own colours, for the palette to keep exact (`app.css`, `:root`).
-TOKENS = ("#16181D", "#1A1D23", "#121418", "#262A32", "#E6E8ED", "#A0A6B2", "#656B78",
-          "#C7CBD4", "#8A909C", "#22262E", "#262B34", "#2E323B", "#3A404B", "#3ECF8E",
-          "#7AA2F7", "#F2584A", "#E8A33D", "#E1B75C", "#B48EF5", "#EAECF1", "#15171C",
-          "#16271F", "#1F3A2C", "#2B2440", "#3D3358", "#D9C7FB", "#F2C27A", "#30353F")
+#: The generated page and pill colours, for the GIF palette to keep exact.
+TOKENS = tuple(dict.fromkeys((*flow_theme.LIGHT.values(), *flow_theme.DARK.values(),
+                              flow_theme.SHELL, flow_theme.HEARING, flow_theme.WAITING,
+                              flow_theme.RECOVER, flow_theme.REFINE, flow_theme.ASK)))
 #: A GIF's whole palette: the page has more colours than the pill alone.
 COLOURS = 256
 
@@ -412,6 +412,36 @@ def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list
                 page.screenshot(path=str(path), full_page=tall)
                 taken.append(path)
                 print(f"  {path.name}", flush=True)
+            for theme in ("light", "dark"):
+                page.evaluate("location.hash = '#/settings'")
+                page.wait_for_selector(f'[data-act="theme"][data-value="{theme}"]')
+                page.click(f'[data-act="theme"][data-value="{theme}"]')
+                page.wait_for_timeout(3200)
+                page.evaluate("location.hash = '#/home'")
+                page.wait_for_timeout(900)
+                for width, height in (VIEW, (1440, 900)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.wait_for_timeout(250)
+                    path = out / f"home-{theme}-{width}x{height}.png"
+                    page.screenshot(path=str(path), full_page=False)
+                    taken.append(path)
+                    print(f"  {path.name}", flush=True)
+            page.emulate_media(color_scheme="dark")
+            page.evaluate("location.hash = '#/settings'")
+            page.wait_for_selector('[data-act="theme"][data-value="system"]')
+            page.click('[data-act="theme"][data-value="system"]')
+            page.wait_for_timeout(3200)
+            page.evaluate("location.hash = '#/home'")
+            page.wait_for_timeout(500)
+            canvas = page.evaluate("getComputedStyle(document.body).backgroundColor")
+            expected = flow_theme.DARK["canvas"]
+            rgb = tuple(int(expected[i:i + 2], 16) for i in (1, 3, 5))
+            assert canvas == f"rgb{rgb}", (canvas, rgb)
+            page.set_viewport_size({"width": VIEW[0], "height": VIEW[1]})
+            path = out / "home-system-dark-1100x620.png"
+            page.screenshot(path=str(path), full_page=False)
+            taken.append(path)
+            print(f"  {path.name}", flush=True)
         finally:
             browser.close()
     return taken

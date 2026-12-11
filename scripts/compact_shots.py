@@ -5,7 +5,7 @@ second one. The real `CompactPill` drives against `shots.FakeSession` — no
 microphone, no model, no CLI, no hotkeys — and each state the pill has a colour
 for is captured as a PNG, so "it renders" is a set of pictures and not a claim:
 
-  rest      disarmed: no ring, the mode's glyph, a flat meter
+  rest      disarmed: no ring, the mode's glyph, a flat meter (plus a 300% detail)
   hearing   armed + LISTENING: green ring, live bars
   waiting   armed + REFINING: blue ring
   error     a flash frame: red ring, whatever the state
@@ -23,7 +23,7 @@ for is captured as a PNG, so "it renders" is a set of pictures and not a claim:
   mic-gone  States.dc.html 2: slashed glyph, persistent red ring
   silence   States.dc.html 3: held, nothing said — straight back to grey
   refine-failed  States.dc.html 4: the raw dictation, the CLI's last line
-  recover   States.dc.html 5: the workspace is gone — amber, once
+  recover   States.dc.html 5: the workspace is gone — needs-you orange, once
   copied    States.dc.html 6: Lite — `copied — press Ctrl+V` under the pill
   menu      the right-click, the only menu the design allows
   email     Refine in a mail window: the dictation, and the email it became
@@ -66,7 +66,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
-from PIL import ImageGrab  # noqa: E402
+from PIL import Image, ImageGrab  # noqa: E402
 
 from flow import kinds, paint  # noqa: E402
 
@@ -100,6 +100,16 @@ def shot(pill, name: str, margin: int = 26) -> None:
         return
     shots._grab((x - margin, y - margin,
                  x + w + margin, y + h + margin), name)
+
+
+def detail_300(name: str) -> None:
+    """A 300% inspection image enlarged from the real capture, without smoothing."""
+    source = shots.OUT / f"{name}.png"
+    if not source.is_file():
+        return
+    with Image.open(source) as image:
+        image.resize((image.width * 3, image.height * 3), Image.Resampling.NEAREST).save(
+            shots.OUT / f"{name}-300.png")
 
 
 def box_shot(pill, name: str, margin: int = 26) -> None:
@@ -451,13 +461,13 @@ def main() -> None:
 
     def recover():
         # States.dc.html 5: the workspace the profile remembers is gone —
-        # amber, once. Type mode, as the artboard has it.
+        # needs-you orange, once. Type mode, as the artboard has it.
         sess.mode = DICTATE
         pill._recover = RECOVER_FRAMES
 
     def copied():
         # States.dc.html 6: Lite — the clipboard, and the line under the pill.
-        # Its own clean shot: the amber notice from the case before is done.
+        # Its own clean shot: the needs-you orange notice from the case before is done.
         #
         # Through `_say`, which is what raises the strip. This set `_copied`,
         # an attribute the `_say`/`_notice` rework of 2026-09-04 removed — and
@@ -488,6 +498,7 @@ def main() -> None:
         (0, flow(True)),
         (900, state(State.IDLE, armed=False)),
         (600, lambda: shot(pill, "01-compact-rest")),
+        (0, lambda: detail_300("01-compact-rest")),
         (0, state(State.LISTENING)),
         (900, lambda: shot(pill, "02-compact-hearing")),
         (0, state(State.REFINING)),
@@ -529,6 +540,7 @@ def main() -> None:
         (0, lambda: pill._close_panel()),
         (0, recover),
         (500, lambda: shot(pill, "18-compact-recover")),
+        (0, lambda: detail_300("18-compact-recover")),
         (0, copied),
         (500, lambda: shot(pill, "19-compact-copied")),
         (0, reset_fallbacks),
