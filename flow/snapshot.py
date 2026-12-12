@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from .failure import ladder
 from .session import CONVERSE, DICTATE, REFINE
 
@@ -66,6 +68,14 @@ def build_snapshot(session, surface=None, *, access: dict | None = None) -> dict
             failures.append(failure)
             seen.add(failure["code"])
     codes = {f["code"] for f in failures}
+    previous_value = getattr(session, "_snapshot_failure_codes", set())
+    previous = previous_value if isinstance(previous_value, (set, frozenset)) else set()
+    history_value = getattr(session, "failure_history", [])
+    history = list(history_value) if isinstance(history_value, (list, tuple)) else []
+    now = time.time()
+    history.extend({"code": code, "at": now} for code in sorted(codes - previous))
+    session.failure_history = history[-20:]
+    session._snapshot_failure_codes = set(codes)
     if "core_crashed" in codes or getattr(session, "stopped", False) is True:
         health = "stopped"
     elif any(f["level"] >= 3 for f in failures):

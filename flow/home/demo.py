@@ -234,6 +234,7 @@ class FakeSession:
         self.cli_model = ""
         self.cli_effort = "low"
         self.cli_timeout = 20.0
+        self.one_off_styles: list[str] = []
         #: What the session would have said in its bubble, for the suite to read.
         self.said: list[str] = []
         #: The kept notes, the real store: Wrap up renders them the real way.
@@ -494,6 +495,9 @@ class FakeSession:
         if self.profile is not None and path:
             self.profile.note_workspace(path)
         return True
+
+    def rewrite_last(self, style=None) -> None:
+        self.one_off_styles.append(style or "auto")
 
     def toggle_mode(self, to=None) -> str:
         self.mode = to or (CONVERSE if self.mode == DICTATE else DICTATE)

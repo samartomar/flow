@@ -148,6 +148,7 @@ class Home:
         self.voice.tune.cancel()
         self.voice.check.cancel()
         self.voice.listen.stop()
+        self.voice.chain.cancel()
         with self._lock:
             server, self._server = self._server, None
             opened_window, self._opened_window = self._opened_window, False

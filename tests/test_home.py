@@ -397,7 +397,7 @@ class TestTheLiveStrip(unittest.TestCase):
 
 
 class TestTheRedesignedRail(unittest.TestCase):
-    def test_the_order_is_decided_and_unbuilt_destinations_keep_existing_pages(self):
+    def test_the_order_is_decided_and_each_destination_uses_its_page_payload(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         nav = js[js.index("const NAV = ["):js.index("function renderNav")]
         labels = ['label: "Today"', 'label: "History"', 'label: "Notes"',
@@ -407,8 +407,8 @@ class TestTheRedesignedRail(unittest.TestCase):
         for page in ("home", "history", "notes", "dictate", "refine", "ask", "settings"):
             self.assertIn(page, PAGES)
         self.assertIn('notes: "ask"', js)
-        self.assertIn('dictate: "voice"', js)
-        self.assertIn('refine: "settings"', js)
+        self.assertIn('dictate: "dictate"', js)
+        self.assertIn('refine: "refine"', js)
 
 
 class TestTodayAndHistorySurface(unittest.TestCase):
