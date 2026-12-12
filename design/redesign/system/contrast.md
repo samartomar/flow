@@ -48,6 +48,13 @@ need 3:1 (1.4.11). The strong line is a decorative edge measured for information
 | light · ask-mark on canvas | `#8E68CB` | `#F5F2EE` | 3.77:1 | 3.0:1 | pass |
 | light · ask-text on its tint | `#7350A8` | `#FBF9FE` | 5.84:1 | 4.5:1 | pass |
 | light · primary button label | `#FFFFFF` | `#24211C` | 16.04:1 | 4.5:1 | pass |
+| light · primary hover button label | `#FFFFFF` | `#383530` | 12.21:1 | 4.5:1 | pass |
+| light · destructive solid label | `#FFFFFF` | `#B52B23` | 6.30:1 | 4.5:1 | pass |
+| light · secondary button label | `#24211C` | `#FFFFFF` | 16.04:1 | 4.5:1 | pass |
+| light · quiet button label | `#504C47` | `#FFFFFF` | 8.52:1 | 4.5:1 | pass |
+| light · tooltip text | `#FFFFFF` | `#24211C` | 16.04:1 | 4.5:1 | pass |
+| light · lit keycap text | `#027A4D` | `#EFFFF5` | 5.21:1 | 4.5:1 | pass |
+| light · switch knob | `#FFFFFF` | `#24211C` | 16.04:1 | 3.0:1 | pass |
 | light · focus ring on sheet | `#577DCF` | `#FFFFFF` | 4.01:1 | 3.0:1 | pass |
 | light · control edge on sheet | `#847F7A` | `#FFFFFF` | 3.96:1 | 3.0:1 | pass |
 | light · control edge on canvas | `#847F7A` | `#F5F2EE` | 3.55:1 | 3.0:1 | pass |
@@ -95,6 +102,13 @@ need 3:1 (1.4.11). The strong line is a decorative edge measured for information
 | dark · ask-mark on canvas | `#C3A5FA` | `#24211C` | 7.70:1 | 3.0:1 | pass |
 | dark · ask-text on its tint | `#DAC8FE` | `#2E2A36` | 9.11:1 | 4.5:1 | pass |
 | dark · primary button label | `#24211C` | `#FDFAF6` | 15.41:1 | 4.5:1 | pass |
+| dark · primary hover button label | `#24211C` | `#E9E6E2` | 12.89:1 | 4.5:1 | pass |
+| dark · destructive solid label | `#24211C` | `#FEC2B8` | 10.40:1 | 4.5:1 | pass |
+| dark · secondary button label | `#FDFAF6` | `#292622` | 14.47:1 | 4.5:1 | pass |
+| dark · quiet button label | `#D6D2CC` | `#292622` | 10.00:1 | 4.5:1 | pass |
+| dark · tooltip text | `#292622` | `#FDFAF6` | 14.47:1 | 4.5:1 | pass |
+| dark · lit keycap text | `#9FE5BE` | `#233029` | 9.45:1 | 4.5:1 | pass |
+| dark · switch knob | `#24211C` | `#FDFAF6` | 15.41:1 | 3.0:1 | pass |
 | dark · focus ring on sheet | `#BDD3FE` | `#292622` | 9.98:1 | 3.0:1 | pass |
 | dark · control edge on sheet | `#898581` | `#292622` | 4.11:1 | 3.0:1 | pass |
 | dark · control edge on canvas | `#898581` | `#24211C` | 4.38:1 | 3.0:1 | pass |
@@ -104,6 +118,8 @@ need 3:1 (1.4.11). The strong line is a decorative edge measured for information
 | pill · CODE text on SHELL | `#C7CBD4` | `#1A1D23` | 10.39:1 | 4.5:1 | pass |
 | pill · PLACEHOLDER text on SHELL | `#7E8590` | `#1A1D23` | 4.54:1 | 4.5:1 | pass |
 | pill · DIM (rest meter, non-text) on SHELL | `#656B78` | `#1A1D23` | 3.16:1 | 3.0:1 | pass |
+| pill · primary button label | `#15171C` | `#EAECF1` | 15.17:1 | 4.5:1 | pass |
+| pill · secondary button label | `#C7CBD4` | `#22262E` | 9.33:1 | 4.5:1 | pass |
 | pill · HEARING ring/glyph on SHELL (non-text) | `#3ECF8E` | `#1A1D23` | 8.46:1 | 3.0:1 | pass |
 | pill · HEARING ring against the hairline RING_OUTER | `#3ECF8E` | `#0B0D10` | 9.75:1 | 3.0:1 | pass |
 | pill · WAITING ring/glyph on SHELL (non-text) | `#7AA2F7` | `#1A1D23` | 6.70:1 | 3.0:1 | pass |

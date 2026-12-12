@@ -118,6 +118,10 @@
   --base-pill-send: #7BD88F;
   --base-pill-command: #A4CD79;
   --base-pill-hearing-hit: rgba(62, 207, 142, .16);
+  --base-pill-stage-dark: #2B2E34;
+  --base-pill-stage-light: #ECE9E4;
+  --base-pill-tooltip: #0E1013;
+  --base-pill-stage-caption: #A5A9B2;
   --text-caption: 400 12px/16px var(--font-ui);
   --size-caption: 12px;
   --text-body: 400 14px/20px var(--font-ui);

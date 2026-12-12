@@ -88,16 +88,23 @@ def buttons():
     st = [("Rest", ""), ("Hover", "is-hover"), ("Pressed", "is-pressed"), ("Focus", "is-focus"), ("Disabled", "is-disabled"), ("Loading", "is-loading")]
     rows = []
     for k, label in kinds:
-        cells = "".join(f'<td><button class="btn btn-{k} {c}">{label}</button></td>' for _, c in st)
+        cells = "".join(
+            f'<td><button class="btn btn-{k} {c}"'
+            f'{" disabled" if c == "is-disabled" else ""}{" aria-busy=true" if c == "is-loading" else ""}>{label}</button></td>'
+            for _, c in st)
         rows.append(f'<tr><th>{k.capitalize()}</th>{cells}</tr>')
     head = "".join(f"<th>{l}</th>" for l, _ in st)
-    ib = "".join(f'<td><button class="icon-btn {c}" aria-label="Copy">{I("copy")}</button></td>' for _, c in st[:5]) + "<td></td>"
+    ib = "".join(
+        f'<td><button class="icon-btn {c}" aria-label="Copy"'
+        f'{" disabled" if c == "is-disabled" else ""}>{I("copy")}</button></td>'
+        for _, c in st[:5]) + "<td></td>"
     return (f'<div class="matrix-wrap"><table class="matrix"><tr><th></th>{head}</tr>{"".join(rows)}<tr><th>Icon button</th>{ib}</tr></table></div>'
             '<p class="t-caption">One primary per view. Destructive actions are never plain text; a confirm in the page follows.</p>')
 
 def inputs():
     f = lambda cls, val="", ph="A name, a tool, a repo", help_="", err=False: (
-        f'<div class="field"><label>When Flow writes</label><input class="input {cls}" value="{val}" placeholder="{ph}">'
+        f'<div class="field"><label>When Flow writes</label><input class="input {cls}" value="{val}" placeholder="{ph}"'
+        f'{" disabled" if "is-disabled" in cls else ""}>'
         + (f'<span class="help error">{I("error")} {help_}</span>' if err else (f'<span class="help">{help_}</span>' if help_ else "")) + "</div>")
     return states(
         ("Empty", f("", help_="Say the word now and it fills this box.")),
@@ -108,7 +115,9 @@ def inputs():
     )
 
 def selects():
-    s = lambda cls: f'<div class="select {cls}">MacBook Pro Microphone</div>'
+    s = lambda cls: (f'<select class="select {cls}" aria-label="Microphone"'
+                     f'{" disabled" if "is-disabled" in cls else ""}>'
+                     '<option>MacBook Pro Microphone</option><option>AirPods Pro</option></select>')
     return states(("Rest", s("")), ("Hover", s("is-hover")), ("Focus", s("is-focus")), ("Disabled", s("is-disabled")))
 
 def switches():
@@ -118,7 +127,8 @@ def switches():
 
 def segmented():
     seg = lambda on, cls="": ('<div class="seg ' + cls + '">' + "".join(
-        f'<button class="{"on" if l==on else ""}">{l} <span class="count">{n}</span></button>'
+        f'<button class="{"on" if l==on else ""}" aria-pressed="{str(l==on).lower()}"'
+        f'{" disabled" if "is-disabled" in cls else ""}>{l} <span class="count">{n}</span></button>'
         for l, n in (("All", 128), ("Dictated", 96), ("Refined", 21), ("Asked", 11))) + "</div>")
     hov = '<div class="seg"><button class="on">Hold</button><button class="is-hover">Tap to toggle</button></div>'
     foc = '<div class="seg"><button class="on is-focus">Hold</button><button>Tap to toggle</button></div>'
@@ -148,7 +158,7 @@ def value_rows():
         '<div class="row is-hover"><span class="name">Microphone</span><span class="value">MacBook Pro Microphone <span class="meter live">' + "".join(f'<i style="height:{h}px"></i>' for h in [4,8,12,7,10,5,3,3,3,3,3,3,3,3,3]) + '</span><span class="sub">Prefers AirPods Pro when connected</span></span><button class="btn btn-secondary sm is-focus">Change</button></div>'
         '<div class="row"><span class="name">Languages</span><span class="value">English, Español<span class="sub">Hindi and Hinglish speech isn’t supported. English in an Indian accent is.</span></span><button class="btn btn-secondary sm">Change</button></div>'
         '<div class="row"><span class="name">Show the pill</span><span class="value">At all times</span><span class="switch-row"><span class="switch on"></span><span class="state">On</span></span></div>'
-        '<div class="row"><span class="name">History</span><span class="value">Kept 30 days, in a file on this Mac</span><button class="btn btn-secondary sm is-disabled">Change</button></div>'
+        '<div class="row"><span class="name">History</span><span class="value">Kept 30 days, in a file on this Mac</span><button class="btn btn-secondary sm is-disabled" disabled>Change</button></div>'
         '</div>')
 
 def list_rows():
@@ -256,7 +266,7 @@ def the_pill():
              f'<div class="sep"></div><div class="mi">{I("folder")}About ~/work/billing<span class="hint">{I("chevron-right")}</span></div>'
              f'<div class="mi">{I("terminal")}claude · session idle</div></div>')
     return (f'<div class="pill-stage">{cells}</div>'
-            f'<style>{page_css} .trio-pop .ptip {{ border-radius:999px; padding:7px 14px; font:500 13px/18px var(--font-ui); background:#0E1013; color:#E6E8ED; display:flex; gap:8px; }} .ink {{ color:#A5A9B2; }}</style>'
+            f'<style>{page_css} .trio-pop .ptip {{ border-radius:999px; padding:7px 14px; font:500 var(--size-caption)/16px var(--font-ui); background:var(--base-pill-tooltip); color:var(--base-pill-text); display:flex; gap:8px; }} .ink {{ color:var(--base-pill-stage-caption); }}</style>'
             f'<div class="pill-stage" style="margin-top:16px"><figure>{split}<figcaption>Pointing at it · one capsule per mode (Gate 4)</figcaption></figure>'
             f'<figure>{pmenu}<figcaption>Ask ▲ menu</figcaption></figure></div>'
             f'<div class="pill-stage" style="margin-top:16px">{stack_html}</div>'
@@ -285,7 +295,7 @@ section h2 { margin: 0; }
 .states { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-end; }
 figure { margin: 0; display: grid; gap: 8px; justify-items: start; }
 figcaption { font: var(--text-caption); color: var(--ink-3); }
-.pill-stage figcaption { color: #A5A9B2; }
+.pill-stage figcaption { color: var(--base-pill-stage-caption); }
 .matrix { border-collapse: separate; border-spacing: 12px 10px; margin: -10px -12px; }
 .matrix th { font: var(--text-caption); color: var(--ink-3); text-align: left; font-weight: 400; }
 .ramp { display: grid; grid-template-columns: 96px repeat(11, minmax(0, 1fr)); gap: 4px; align-items: center; }
@@ -333,8 +343,8 @@ figcaption { font: var(--text-caption); color: var(--ink-3); }
 @media (max-width: 1100px) { .roles { grid-template-columns: repeat(3, 1fr); } .toasts, .grid2 { grid-template-columns: 1fr; } }
 """
 
-def build():
-    sprite = (OUT / "icons.svg").read_text(encoding="utf-8")
+def render():
+    sprite = icons.render_sprite()
     secs = [
         ("colour", "Colour", "Ramps are derived in OKLCH from one hue per meaning; each meaning’s hue is the pill’s own. Measured ratios are in contrast.md and in tokens.css.",
          ramps() + '<h3 class="t-lead" style="margin:16px 0 0">Roles</h3>' + roles()),
@@ -390,6 +400,11 @@ if (location.hash === '#dark') document.querySelector('[data-t=dark]').click();
 </script>
 </body></html>
 """
+    return html
+
+
+def build():
+    html = render()
     (OUT / "index.html").write_text(html, encoding="utf-8")
     print("index.html", len(html))
 

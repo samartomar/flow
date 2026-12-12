@@ -5,7 +5,7 @@ Run `python3 tokens.py` to write:
   flow_palette.py            the design system's Python palette
   contrast.md                every meaning colour on its real background
   flow/home/static/tokens.css  Home's stylesheet variables and bundled font paths
-  flow/home/static/app.css     Home's generated layout, using home.css + HOME_PX
+  flow/home/static/app.css     Home's generated components and layout (components.css, home.css, HOME_PX)
   flow/theme.py              the Tk pill's generated palette
   design/compact/theme.py    the compact design generator's generated constants
 
@@ -102,6 +102,7 @@ PILL_EXTRA = {
     "STRIP": "#15181D", "PRIMARY_FILL": "#EAECF1", "PRIMARY_TEXT": "#15171C",
     "DISABLED": "#5C6270", "VOICE": "#43D5DC", "MODE": "#F19FD6",
     "SEND": "#7BD88F", "COMMAND": "#A4CD79", "HEARING_HIT": "rgba(62, 207, 142, .16)",
+    "STAGE_DARK": "#2B2E34", "STAGE_LIGHT": "#ECE9E4", "TOOLTIP": "#0E1013", "STAGE_CAPTION": "#A5A9B2",
 }
 PILL_GEOMETRY = {
     "PILL_W": 120, "PILL_H": 34, "PILL_RADIUS": 17, "PILL_PAD_X": 12, "PILL_GAP": 9,
@@ -358,7 +359,9 @@ def render_home_css() -> str:
             raise ValueError(f"Home size {name}px is not in HOME_PX")
         return f"{name}px"
 
-    return re.sub(r"\{\{px:([0-9.]+)\}\}", replace, template)
+    home = re.sub(r"\{\{px:([0-9.]+)\}\}", replace, template)
+    components = (OUT / "components.css").read_text(encoding="utf-8")
+    return home + "\n" + components
 
 
 def _python_pill() -> list[str]:
@@ -435,6 +438,13 @@ def render_contrast() -> tuple[str, list[str]]:
                 check(f"{theme} · {m}-mark on {bg}", T[f"{m}-mark"], T[bg], 3.0)
                 check(f"{theme} · {m}-text on its tint", T[f"{m}-text"], T[f"{m}-tint"], 4.5)
         check(f"{theme} · primary button label", T["on-primary"], T["primary"], 4.5)
+        check(f"{theme} · primary hover button label", T["on-primary"], T["primary-hover"], 4.5)
+        check(f"{theme} · destructive solid label", T["on-primary"], T["destructive"], 4.5)
+        check(f"{theme} · secondary button label", T["ink"], T["sheet"], 4.5)
+        check(f"{theme} · quiet button label", T["ink-2"], T["sheet"], 4.5)
+        check(f"{theme} · tooltip text", T["sheet"], T["ink"], 4.5)
+        check(f"{theme} · lit keycap text", T["hearing-text"], T["hearing-tint"], 4.5)
+        check(f"{theme} · switch knob", T["on-primary"], T["primary"], 3.0)
         check(f"{theme} · focus ring on sheet", T["focus"], T["sheet"], 3.0)
         check(f"{theme} · control edge on sheet", T["control-edge"], T["sheet"], 3.0)
         check(f"{theme} · control edge on canvas", T["control-edge"], T["canvas"], 3.0)
@@ -443,6 +453,8 @@ def render_contrast() -> tuple[str, list[str]]:
     for key in ("TEXT", "MUTED", "CODE", "PLACEHOLDER"):
         check(f"pill · {key} text on SHELL", PILL[key], PILL["SHELL"], 4.5)
     check("pill · DIM (rest meter, non-text) on SHELL", PILL["DIM"], PILL["SHELL"], 3.0)
+    check("pill · primary button label", PILL_EXTRA["PRIMARY_TEXT"], PILL_EXTRA["PRIMARY_FILL"], 4.5)
+    check("pill · secondary button label", PILL["CODE"], PILL["CHIP"], 4.5)
     for key in ("HEARING", "WAITING", "ERROR", "RECOVER", "REFINE", "ASK", "DICTATE"):
         check(f"pill · {key} ring/glyph on SHELL (non-text)", PILL[key], PILL["SHELL"], 3.0)
         check(f"pill · {key} ring against the hairline RING_OUTER", PILL[key], PILL["RING_OUTER"], 3.0)
