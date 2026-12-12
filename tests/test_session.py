@@ -207,7 +207,7 @@ class TestDecodeScheduling(unittest.TestCase):
         w.close()
         # Losing a final would lose the user's words, so these are a FIFO.
         self.assertEqual(len(results), 6)
-        self.assertEqual([t for _k, t, _s, _c, _u in results],
+        self.assertEqual([t for _k, t, _s, _c, _u, *_ in results],
                          [f"final:{i}" for i in range(6)])
 
     def test_a_final_submitted_without_a_record_carries_none(self):
@@ -236,7 +236,25 @@ class TestDecodeScheduling(unittest.TestCase):
             time.sleep(0.01)
         out = w.results()
         w.close()
-        self.assertEqual([u.id for _k, _t, _s, _c, u in out], [0, 1, 2])
+        self.assertEqual([u.id for _k, _t, _s, _c, u, *_ in out], [0, 1, 2])
+
+    def test_decode_metadata_rides_beside_its_own_final(self):
+        class DetailedAsr(SlowTranscriber):
+            def take_decode(self):
+                return {"heard": "cube control", "corrected": "kubectl",
+                        "word_scores": [{"word": "cube", "score": -1.0, "scale": "token"}]}
+
+        w = DecodeWorker(DetailedAsr(delay=0.0))
+        w.submit_final(np.full(8, 1.0, dtype=np.float32))
+        deadline = time.perf_counter() + 5.0
+        out = []
+        while not out and time.perf_counter() < deadline:
+            out = w.results()
+        w.close()
+        self.assertEqual(out[0][5], {
+            "heard": "cube control", "corrected": "kubectl",
+            "word_scores": [{"word": "cube", "score": -1.0, "scale": "token"}],
+        })
 
     def test_a_transcriber_with_no_confidence_to_report_still_decodes(self):
         # `SlowTranscriber`, like every other fake here, predates `take_confidence`.
@@ -249,7 +267,7 @@ class TestDecodeScheduling(unittest.TestCase):
         while not out and time.perf_counter() < deadline:
             out = w.results()
         w.close()
-        self.assertEqual([(k, c) for k, _t, _s, c, _u in out], [("final", None)])
+        self.assertEqual([(k, c) for k, _t, _s, c, _u, *_ in out], [("final", None)])
 
 
 if __name__ == "__main__":

@@ -407,6 +407,17 @@ class TestTheGpuTranscriber(_Case):
         self.assertEqual(t.text(self.audio()), "hello world")
         self.assertEqual(t.take_drops(), [])
 
+    def test_the_helpers_per_word_scores_survive_with_the_raw_and_fixed_layers(self):
+        t, _, _ = self.make(answer=_answer("hello world", [0.95, 0.4]))
+        self.assertEqual(t.text(self.audio()), "hello world")
+        self.assertEqual(t.take_decode(), {
+            "heard": "hello world", "corrected": "hello world",
+            "word_scores": [
+                {"word": "hello", "score": 0.95, "scale": "word"},
+                {"word": "world", "score": 0.4, "scale": "word"},
+            ],
+        })
+
     def test_loading_starts_the_process_once_and_unloading_ends_it(self):
         t, made, _ = self.make(answer=_answer("a", [0.9]))
         self.assertFalse(t.loaded)
