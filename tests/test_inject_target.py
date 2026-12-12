@@ -397,13 +397,14 @@ class TestTheClipboardIsGivenBackOnlyIfNobodyElseTookIt(unittest.TestCase):
         """Paste and let the restore run. `sequences` are the counter's readings:
         the first when Flow's text lands, the second after the pause."""
         take_warnings()
-        writes: list[str] = []
+        writes: list[tuple[str, bool]] = []
         with mock.patch("flow.inject.resolve", return_value=EDITOR), \
              mock.patch("flow.inject.RESTORE_DELAY_SEC", 0.0), \
              mock.patch("flow.inject.clipboard_sequence", side_effect=sequences), \
              mock.patch("flow.inject.get_clipboard_text", return_value=previous), \
              mock.patch("flow.inject.set_clipboard_text",
-                        side_effect=lambda t: (writes.append(t), True)[1]), \
+                        side_effect=lambda t, *, exclude_history=True: (
+                            writes.append((t, exclude_history)), True)[1]), \
              mock.patch("flow.inject._send", side_effect=all_inserted):
             from flow.inject import paste
 
@@ -417,12 +418,13 @@ class TestTheClipboardIsGivenBackOnlyIfNobodyElseTookIt(unittest.TestCase):
 
     def test_an_untouched_clipboard_is_put_back(self):
         writes, warnings = self._paste([7, 7])
-        self.assertEqual(writes, ["deploy it", "what the user had"])
+        self.assertEqual(writes, [("deploy it", True), ("what the user had", False)])
         self.assertEqual(warnings, [])
 
     def test_something_copied_during_the_pause_is_kept(self):
         writes, _warnings = self._paste([7, 8])
-        self.assertEqual(writes, ["deploy it"], "the user's newer clipboard was erased")
+        self.assertEqual(writes, [("deploy it", True)],
+                         "the user's newer clipboard was erased")
 
     def test_and_the_skip_is_said_out_loud(self):
         _writes, warnings = self._paste([7, 8])
@@ -433,12 +435,12 @@ class TestTheClipboardIsGivenBackOnlyIfNobodyElseTookIt(unittest.TestCase):
         # Zero means the OS declined to say, not that nothing happened. Refusing to
         # restore on the absence of evidence would lose the clipboard it exists to save.
         writes, warnings = self._paste([0, 0])
-        self.assertEqual(writes, ["deploy it", "what the user had"])
+        self.assertEqual(writes, [("deploy it", True), ("what the user had", False)])
         self.assertEqual(warnings, [])
 
     def test_an_empty_clipboard_starts_no_restore_at_all(self):
         writes, warnings = self._paste([7, 7], previous=None)
-        self.assertEqual(writes, ["deploy it"])
+        self.assertEqual(writes, [("deploy it", True)])
         self.assertEqual(warnings, [])
 
     def test_the_counter_never_raises(self):
@@ -770,14 +772,16 @@ class FakeClipboard:
         self.text = text
         self.seq = 1
         self.writes: list[str] = []
+        self.exclusions: list[bool] = []
 
     def get(self):
         return self.text
 
-    def put(self, text):
+    def put(self, text, *, exclude_history=True):
         self.text = text
         self.seq += 1
         self.writes.append(text)
+        self.exclusions.append(exclude_history)
         return True
 
     def sequence(self):
@@ -834,6 +838,7 @@ class TestTwoSendsAreOneClipboardTransaction(unittest.TestCase):
         clip = self._send_twice()
         self.assertEqual(clip.text, "what the user had")
         self.assertNotIn("send A text", clip.writes[-1:])
+        self.assertEqual(clip.exclusions, [True, True, False])
 
     def test_flows_own_payload_is_never_restored(self):
         # The sharp assertion, and the one that fails loudest against the old code: the
