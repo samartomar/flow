@@ -37,9 +37,9 @@ WRITERS = (
 
 #: Deliberately not on that list. These write a manifest of the *data* a benchmark reads
 #: — which clips were downloaded, which recordings were ingested — and a manifest is an
-#: input, not a result. Nothing in either is a number a model produced, so there is
-#: nothing for a model revision to explain.
-MANIFESTS = ("fetch_accent_data.py", "ingest_recordings.py")
+#: input, not a result. Capture plans/runs likewise record visual evidence and review
+#: status rather than a number a model produced, so there is no model revision to explain.
+MANIFESTS = ("fetch_accent_data.py", "ingest_recordings.py", "reference_shots.py")
 
 #: Not a result either: `build_mac_app.py` writes ~/.flow/flow-app.json, where Flow.app
 #: finds the repository (docs/mac-app-plan.md). Configuration, with no number in it.
