@@ -195,6 +195,10 @@ exclude = [
     # visual target for building the UI, not something an install runs. Adding them put
     # the sdist at 2,095,395 B, over the guard, on 2026-12-12.
     "design/redesign/",
+    # The browser/pill photograph recorder is development evidence tooling, not something
+    # an install runs. Keeping it in the repository but out of the sdist also holds the
+    # package under its 2 MB guard as the first-run UI grows.
+    "scripts/home_reel.py",
 ]
 
 [tool.uv]

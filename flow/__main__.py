@@ -1552,7 +1552,7 @@ def _run_app(args, desktop_launch=None) -> int:
     # identity record below: all four are about the *process* starting, not about a
     # window appearing, and a design switch does not restart the process.
     # The first run (decisions.md 2026-09-23, "The first run"): a profile that has never
-    # finished or skipped it opens Flow Home at its five steps, which replace the Classic
+    # finished or skipped it opens Flow Home at its eight steps, which replace the Classic
     # pill's welcome card and give the compact pill the welcome it never had.
     # `--no-profile` has nowhere to remember that it ran, so it never does.
     first_run = profile is not None and not profile.welcomed

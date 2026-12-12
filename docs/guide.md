@@ -293,8 +293,8 @@ uv run python -m flow        # identical, and works without installing anything
 Both are supported and do the same thing. `uv sync` installs the project into the venv in
 editable mode, so an edit to `flow/*.py` takes effect on the next run with no reinstall.
 
-The first time, Flow Home opens at [the first run](#the-first-run): five steps, all of
-them skippable. After that, Flow starts as the pill alone.
+The first time, Flow Home opens at [the first run](#the-first-run): eight ordered proofs,
+with **Skip setup** available throughout. After that, Flow starts as the pill alone.
 
 Startup prints exactly what it found — which version this is, which agent CLI, which
 models, whether a profile and lexicon exist, whether a history is kept, which mode Send is
@@ -487,12 +487,13 @@ nothing is worse than no shortcut. It is a global hotkey now, like the rest.
 
 #### Changing them
 
-There is no shortcut editor and there is not going to be one — the same reason there is
-no settings dialog for anything else here. The combos are a field in the profile, so you
-change them the way you change anything else Flow keeps: by editing
-`~/.flow/profile.json` and relaunching. **Right-click ▸ Settings ▸ Open settings folder**
-is the quickest way to it; the file is written the first time Flow saves anything, and the
-`"hotkeys": {}` already sitting in it is the empty version of this.
+Open **Settings › Shortcuts** with Ctrl/Cmd+comma and choose **Change** beside an action.
+Press the key combination, a mouse side or middle button, or a headset call button instead
+of typing its name. Flow says why a refused key cannot be used — a Flow or system key,
+AltGr-unsafe on Windows, VoiceOver's keys on a Mac, no modifier, or a primary mouse button —
+and a successful recording offers **Undo**. Changes apply now; per-style keys are unbound
+until you record one. The `hotkeys` field in `~/.flow/profile.json` remains the plain-file
+form of the same choices.
 
 ```json
 {
@@ -1135,14 +1136,13 @@ grows a setting; Flow Home holds every one ([decisions.md](decisions.md), 2026-0
 
 | Page | What is on it |
 |---|---|
-| **Home** | The two sides — Dictate and Ask — with the keys each answers to; how much you have dictated today and the typing time that saved; what is left to set up, each with a way to do it; what you said this session (in memory only, gone when Flow quits) |
-| **Models** | This PC's GPU and whether speech runs on it. Every speech model Flow can run, with its size, its **errors per 100 words** and its **speed**, both measured on 300 clips of accented English on the development machine's GTX 1070 — a comparison between models, not a promise about your voice. Download with progress, cancel, delete, and choose which model writes the words that get pasted and which draws the live preview: **applied now**, not at the next launch, and download missing models explicitly before applying your choice. The Whisper list is four models — `large-v3` and `small` (the GPU pair, which also write Hindi as English), `small.en` and `base.en` (the CPU pair); the engine control reads **Parakeet · NVIDIA** then **Whisper · OpenAI**. A model Flow stopped listing but that is still on this PC is offered for removal, by name and size, with one press; nothing is removed unasked. Below: the agent CLI (automatic or pinned), the model it is asked for, its effort and how long to wait; the voice that reads answers aloud, with the same **Read answers aloud** switch as Lenses; and **Better voices** — add Piper or the Microsoft natural voices with a press, and download Piper's voices ([A better voice](#a-better-voice-if-you-want-one)) |
-| **Settings** | The microphone, chosen by name and switched now; the talk keys and whether they are hold or toggle (the gesture changes now, new keys at the next start); the Ask keys; the other seven shortcuts, Paste last and Rewrite among them; the send word, from the tested list; workspaces — add a folder, choose one, forget one; whether a panel shows while you refine and ask; whether the model loads at startup; the update check; and what leaves this PC. Where Refine's style and Ask's lens are chosen, it points to Styles and Lenses |
-| **Styles** | How Refine writes ([What Refine writes](#what-refine-writes)): the selected style; your name for emails; every style with its instructions, where it is used and when it last was, each with Edit and, for a built-in one you changed, **Back to the original**; a style of your own; and the programs that have their own style |
-| **Lenses** | Under Ask in the rail. The viewpoint Ask answers from ([Lenses](#lenses-the-viewpoint-ask-answers-from)): the selected lens; **Read answers aloud**; every lens with its instructions, each with Edit and **Back to the original** for a built-in one you changed; and a lens of your own |
-| **Voice** | Tune Flow to your room and your voice ([Calibration](#calibration-p8)), applied at once; check how well Flow hears you, in five sentences scored word by word; the dictionary — what Flow learned from your fixes, your corrections, your words to listen for (used only by a Whisper model) — each with Add, Remove, Always fix, Never and Forget ([Vocabulary](#vocabulary-p4)); and everything you can say |
-| **History** | Only if you choose to keep one: what you dictated, the program it went to, whether it pasted, what the agent CLI made of a Refine and what it was made from, and anything the speech filter set aside — by day, searchable, each with Copy, Fix a word and Delete ([History and Paste last](#history-and-paste-last)) |
-| **Conversations** | The Ask conversation on screen, with a box to type the next question into; answers with their code blocks, Copy, Keep note and Read aloud; Wrap up for the kept notes; and, if you keep a history, earlier conversations by workspace, which you can open and carry on ([Conversations in Flow Home](#conversations-in-flow-home)) |
+| **Today** | What you said today and where it landed, each row's outcome and recovery actions, your accuracy and trend, and a privacy receipt for anything sent to an agent |
+| **History** | Only if you choose to keep one: searchable past dictations and conversations, with **What Flow heard**, corrections, Copy, Paste again and Delete ([History and Paste last](#history-and-paste-last)) |
+| **Notes** | Notes and Ask conversations open in the floating Flow window beside your work; notes stay plain Markdown with restorable versions |
+| **Dictate** | Corrections as “when Flow writes X, write Y” pairs, the spoken-command grammar, your accuracy history, room tuning and a test of the whole mic → hearing → corrections → landing chain |
+| **Refine** | One sentence shown as each style writes it, style editing and per-app choices, plus an optional recorded key for each style |
+| **Ask** | Conversations and lenses; answers and their actions open in the Flow window |
+| **Settings** | A dialog opened with Ctrl/Cmd+comma. Value + Change rows for the theme, microphone and live levels, languages, recorded shortcuts, speech model and downloads, agent and projects, this-Mac options, a fully previewed setup report and updates |
 
 A setting made here is remembered in `profile.json`, and a flag given at launch still wins
 for that launch — `--final-model` over the Models page, `--device` over the microphone.
@@ -1159,24 +1159,32 @@ refused before it reaches anything. Nothing it serves leaves your machine.
 
 ### The first run
 
-A new profile opens Flow Home at five steps, before anything else
-([decisions.md](decisions.md), 2026-09-23, "The first run"):
+A new profile opens Flow Home at eight ordered steps, before anything else:
 
-1. **The two sides** — Dictate and Ask — and the keys each answers to.
-2. **Which microphone.** A live meter under the one in use, and "Hearing you clearly"
-   once you have said something into it. Choosing another switches the pill's too.
-3. **The speech model** this PC will use, whether it is here yet, and its download with
-   progress. Keep going while it downloads. Short on space? The smaller pair is one press.
-4. **Tuning** — read a paragraph aloud, about 45 seconds — the Voice page's own.
-5. **Keep a history?** Two answers, neither picked for you; and a box to try your first
-   dictation in.
+1. **Welcome** — Dictate, Refine and Ask, with recognition on this machine.
+2. **Permissions** — Microphone, Input Monitoring and Accessibility tick live on a Mac;
+   “Flow isn’t in the list” has the Add/relaunch help. Other platforms continue without
+   Mac-only switches.
+3. **Keys** — hold the talk keys for this OS and see each one light.
+4. **Microphone** — live bars prove audio arrives; no device, a busy device and silence
+   are named separately. Choosing another microphone switches the pill's too.
+5. **Languages** — answer “Which languages do you speak?” All 25 start selected. The
+   answer is saved but does not narrow detection yet; Hindi and Hinglish are plainly
+   unsupported while accented English is supported.
+6. **Style** — choose by seeing one sentence written each way, including a style for the
+   app you use most.
+7. **Practice** — dictate into an agent-shaped prompt, then Refine it through the real
+   capture → decode → corrections → landing chain.
+8. **History** — choose whether to keep 30 days or keep nothing; neither is chosen for you.
 
-Any step can be skipped, and **Skip setup** ends it from anywhere; everything in it is on
-Flow Home's other pages afterwards. It is shown once: finishing or skipping it is
-remembered in `profile.json`. `--no-profile` never shows it, because it could not
-remember having done so. On a first launch the speech model is not loaded behind your
-back — if it is not on this PC, the model step is where it downloads, where you can see
-it.
+A send-off shows the speech model and its progress. A download is called slow after 15
+seconds with no bytes or when its projection exceeds ten minutes; **Keep going**, **Pause**,
+resume from the saved bytes, and a smaller validated build when available offer a way on.
+**Skip setup** ends the first run from anywhere, and practice can be skipped alone. The
+content-free `~/.flow/firstrun.json` records outcomes and times, OS and Flow versions, mic
+name and model build — never dictated or practice text. Finishing or skipping is remembered
+in `profile.json`; `--no-profile` never shows the first run. On a first launch the speech
+model is not loaded behind your back.
 
 ### History and Paste last
 
@@ -2294,13 +2302,12 @@ One tap appends the line to `~/.flow/lexicon.txt`, and it applies to the very ne
 utterance. A pair already in the file stops being offered; **Never offer** drops one
 without unlearning the bias, which never needed consent because it rewrites nothing.
 
-**Flow Home's Voice page is the whole dictionary.** It lists everything Flow learned from
+**Flow Home's Dictate page holds Corrections.** It lists everything Flow learned from
 your fixes — how many times you made each fix, and whether it is fixed every time,
-declined, or still on offer — with **Always fix**, **Never** and **Forget** (which also
-unlearns the bias). Below that, your corrections and your words to listen for, each with
-Add and Remove. The page says when the model in use can't listen for words, and then a
-correction is the way to fix a name. **Flow writes to the file only when you act, and only
-what you acted on**:
+declined, or still on offer — with **Always fix**, **Never** and **Forget**. Corrections
+are “when Flow writes X, write Y” pairs, added by example. Plain legacy lines stay in the
+file for Whisper compatibility, but are not advertised as a working Parakeet feature.
+**Flow writes to the file only when you act, and only what you acted on**:
 an Add appends one line at the end, a Remove takes out that entry's lines — and every
 other byte of the file comes back exactly as it was, comments and all. (The one other
 write is creating the file from a template of comments when it does not exist yet.)

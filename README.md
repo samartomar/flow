@@ -148,8 +148,9 @@ spoken corrections work without either. [The guide](docs/guide.md#install) has t
 6. For hands-free dictation, tap <kbd>Ctrl</kbd>+<kbd>Win</kbd> once. Speak and pause
    to paste each phrase. Tap again to stop.
 
-The first run walks you through the microphone, the model download, a 45-second tuning to
-your voice, and whether to keep a history. You can skip any step.
+The first run proves eight steps in order: welcome, permissions, keys, microphone,
+languages, style, practice and History, then a send-off with the model download. You can
+skip setup.
 
 ## Type, Refine, Ask
 
@@ -204,8 +205,7 @@ A few things do go out, and only when you use them:
   record of the call and to leave your hooks out of it; `kiro-cli` has no switch for
   keeping no record. Flow uses the foreground program locally to apply any style you
   assigned to it. Window titles are never stored or sent.
-- Pasting puts the text on the Windows clipboard for a moment, where clipboard managers
-  and cloud sync can see it.
+- Dictation that uses the clipboard is marked to be excluded from OS clipboard history on Windows and macOS.
 - If you choose one of Microsoft's natural voices to read answers, the text of each answer
   is sent to Microsoft. Every other voice runs locally.
 
