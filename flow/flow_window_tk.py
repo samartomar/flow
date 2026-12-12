@@ -17,6 +17,53 @@ from .ui import (
 )
 
 
+class ConversationTranscript:
+    def __init__(self, parent, palette) -> None:
+        self.palette = palette
+        self.frame = tk.Frame(parent, bg=palette["sheet"])
+        scrollbar = tk.Scrollbar(self.frame, orient="vertical")
+        self.text = tk.Text(
+            self.frame, wrap="word", font=("IBM Plex Sans", 13),
+            bg=palette["sheet"], fg=palette["ink"], insertbackground=palette["ink"],
+            relief="flat", bd=0, highlightthickness=0, padx=8, pady=8,
+            yscrollcommand=scrollbar.set,
+        )
+        scrollbar.configure(command=self.text.yview)
+        self.text.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.text.tag_config(
+            "question", justify="right", background=palette["sheet-sunken"],
+            foreground=palette["ink"], lmargin1=100, lmargin2=100, rmargin=8,
+            spacing1=4, spacing3=12,
+        )
+        self.text.tag_config(
+            "question-meta", justify="right", foreground=palette["ink-3"],
+            font=("IBM Plex Sans", 10), spacing1=8,
+        )
+        self.text.tag_config(
+            "answer-meta", foreground=palette["ink-3"],
+            font=("IBM Plex Sans", 10), spacing1=8, spacing3=4,
+        )
+
+    def render(self, window) -> None:
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        for entry in window.current_exchanges:
+            if entry.get("kind") == ASKED:
+                self.text.insert("end", "You said\n", ("question-meta",))
+                self.text.insert("end", entry.get("text", "") + "\n\n", ("question",))
+            elif entry.get("kind") == ANSWERED:
+                self.text.insert("end", "Flow\n", ("answer-meta",))
+                render_answer(self.text, entry.get("text", ""), clear=False,
+                              palette=self.palette)
+                self.text.insert("end", "\n")
+        if window.streaming:
+            self.text.insert("end", "Flow\n", ("answer-meta",))
+            render_answer(self.text, window.streaming, clear=False, palette=self.palette)
+        self.text.configure(state="disabled")
+        self.text.see("end")
+
+
 class TkFlowWindow:
     def __init__(self, window, root) -> None:
         self.window = window
@@ -54,13 +101,29 @@ class TkFlowWindow:
     def _palette(self):
         return self.window.palette
 
+    def _sync_palette(self) -> bool:
+        palette = self._palette()
+        if palette is self.palette:
+            return False
+        self.palette = palette
+        self.tk.configure(bg=palette["sheet"])
+        self.header.configure(bg=palette["canvas"])
+        for frame in (self.content, self.head, self.body, self.composer):
+            frame.configure(bg=palette["sheet"])
+        return True
+
     def _tick(self) -> None:
         self.window.pump_events()
         if self.tk.winfo_exists():
+            if self._sync_palette():
+                self.refresh()
             self.tk.after(50, self._tick)
 
     def hide(self) -> None:
+        self._flush_editor()
         self.window.visible = False
+        self.window.activated = False
+        self.window.minimised = False
         self.tk.withdraw()
 
     def activate(self) -> None:
@@ -97,9 +160,13 @@ class TkFlowWindow:
     def _chrome_click(self, event) -> None:
         self.window.activate()
         if event.x >= WINDOW_W - 48:
-            self.window.minimise()
+            self._flush_editor()
+            self.window.close()
             return
         if event.x >= WINDOW_W - 96:
+            self.window.minimise()
+            return
+        if event.x >= WINDOW_W - 144:
             self._flush_editor()
             self.window.new_note()
             return
@@ -111,6 +178,7 @@ class TkFlowWindow:
     def refresh(self) -> None:
         if not self.tk.winfo_exists():
             return
+        self._sync_palette()
         self._place()
         height = STRIP_H if self.window.minimised else WINDOW_H
         x, y = self._spot
@@ -163,20 +231,38 @@ class TkFlowWindow:
 
     def _button(self, parent, text, command, *, primary=False, quiet=False):
         bg = self.palette["primary"] if primary else parent["bg"]
-        fg = self.palette["on-primary"] if primary else self.palette["ink"]
-        button = tk.Button(
-            parent, text=text, command=command, font=("IBM Plex Sans", 11, "bold" if primary else "normal"),
-            bg=bg, fg=fg, activebackground=self.palette["pressed"],
-            activeforeground=fg, relief="flat", bd=0, highlightthickness=0,
-            padx=10 if not quiet else 5, pady=5, cursor="hand2",
+        fg = self.palette["on-primary"] if primary else self.palette["ink-2" if quiet else "ink"]
+        button = tk.Label(
+            parent, text=text, font=("IBM Plex Sans", 11, "bold" if primary else "normal"),
+            bg=bg, fg=fg, disabledforeground=self.palette["ink-disabled"],
+            relief="flat", bd=0, highlightthickness=1,
+            highlightbackground=bg if primary else self.palette["control-edge"],
+            padx=10 if not quiet else 5, pady=5, cursor="hand2", takefocus=True,
         )
+
+        def invoke(_event=None):
+            if button["state"] != "disabled":
+                command()
+
+        def hover(_event=None):
+            if button["state"] != "disabled":
+                button.configure(bg=self.palette["primary-hover" if primary else "hover"])
+
+        def leave(_event=None):
+            button.configure(bg=bg)
+
+        button.bind("<Button-1>", invoke)
+        button.bind("<Return>", invoke)
+        button.bind("<space>", invoke)
+        button.bind("<Enter>", hover)
+        button.bind("<Leave>", leave)
         return button
 
-    def _text(self, parent, *, disabled=False, dark=False):
+    def _text(self, parent, *, disabled=False, dark=False, size=13):
         bg = self.palette["preview-bg"] if dark else self.palette["sheet"]
         fg = self.palette["preview-ink"] if dark else self.palette["ink"]
         text = tk.Text(
-            parent, wrap="word", undo=not disabled, font=("IBM Plex Sans", 13),
+            parent, wrap="word", undo=not disabled, font=("IBM Plex Sans", size),
             bg=bg, fg=fg, insertbackground=fg, relief="flat", bd=0,
             highlightthickness=0, padx=8, pady=8,
         )
@@ -203,17 +289,21 @@ class TkFlowWindow:
 
     def _show_note(self, tab: FlowTab) -> None:
         note = self.window.current_note
-        self._label(self.head, note.title, size=15, bold=True).pack(anchor="w")
+        heading = tk.Frame(self.head, bg=self.palette["sheet"])
+        heading.pack(fill="x")
+        titles = tk.Frame(heading, bg=self.palette["sheet"])
+        titles.pack(side="left", fill="x", expand=True)
+        self._label(titles, note.title, size=15, bold=True).pack(anchor="w")
         subtitle = f"Sends to {tab.target_app}" if tab.target_app else "Choose where it lands"
-        self._label(self.head, subtitle, size=11, role="ink-3").pack(anchor="w")
+        self._label(titles, subtitle, size=11, role="ink-3").pack(anchor="w")
         send = self.window.send_note if self.window.previewing else self.window.preview_send
-        self._button(self.head, "Send" if not self.window.previewing else "Send now", send,
-                     primary=True).place(relx=1, rely=0, anchor="ne")
+        self._button(heading, "Send" if not self.window.previewing else "Send now", send,
+                     primary=True).pack(side="right", padx=(12, 0))
         tools = tk.Frame(self.body, bg=self.palette["sheet"])
         tools.pack(fill="x", pady=(0, 8))
         latest = note.versions[-1]
         self._button(tools, f"{latest.label}  ▾", self.window.show_versions, quiet=True).pack(side="left")
-        self._button(tools, "Refine as a prompt", self.window.refine_current_note,
+        self._button(tools, "Refine", self.window.refine_current_note,
                      quiet=True).pack(side="right")
         if self.window.previewing:
             app = tab.target_app or "the target window"
@@ -227,7 +317,7 @@ class TkFlowWindow:
             self._button(self.body, "Back to editing", self.window.back_to_editing,
                          quiet=True).pack(anchor="w")
         else:
-            self._editor = self._text(self.body)
+            self._editor = self._text(self.body, size=15)
             self._editor.pack(fill="both", expand=True)
             self._editor.insert("1.0", note.text)
             self._editor.edit_modified(False)
@@ -259,22 +349,9 @@ class TkFlowWindow:
             self._button(self.body, "Choose an agent", self._choose_agent, primary=True).pack(anchor="w")
             self._make_composer("Ask again once an agent is chosen", enabled=False)
             return
-        answer_text = self._text(self.body, disabled=True)
-        answer_text.pack(fill="both", expand=True)
-        answer_text.configure(state="normal")
-        answer_text.tag_config("question", font=("IBM Plex Sans", 13, "bold"),
-                               foreground=self.palette["ink-2"], spacing1=8, spacing3=5)
-        for entry in self.window.current_exchanges:
-            if entry.get("kind") == ASKED:
-                answer_text.insert("end", "You said\n" + entry.get("text", "") + "\n\n",
-                                   ("question",))
-            elif entry.get("kind") == ANSWERED:
-                render_answer(answer_text, entry.get("text", ""), clear=False,
-                              palette=self.palette)
-        if self.window.streaming:
-            render_answer(answer_text, self.window.streaming, clear=False,
-                          palette=self.palette)
-        answer_text.configure(state="disabled")
+        transcript = ConversationTranscript(self.body, self.palette)
+        transcript.frame.pack(fill="both", expand=True)
+        transcript.render(self.window)
         for job in self.window.job_rows:
             self._job_card(job)
         answer = self.window.current_answer
@@ -311,15 +388,19 @@ class TkFlowWindow:
         box = tk.Frame(self.composer, bg=self.palette["sheet-sunken"], padx=8, pady=6)
         box.pack(fill="x")
         self._entry = tk.Entry(
-            box, font=("IBM Plex Sans", 12), bg=box["bg"], fg=self.palette["ink"],
+            box, font=("IBM Plex Sans", 12), bg=box["bg"], fg=self.palette["ink-3"],
             insertbackground=self.palette["ink"], relief="flat", bd=0,
         )
         self._entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self._entry.insert(0, "")
+        self._last_placeholder = placeholder
+        self._entry_placeholder = placeholder
+        self._entry.insert(0, placeholder)
         self._entry.configure(
             state="normal" if enabled else "disabled",
             disabledforeground=self.palette["ink-3"], disabledbackground=box["bg"],
         )
+        self._entry.bind("<FocusIn>", self._edit_entry)
+        self._entry.bind("<FocusOut>", self._restore_entry_placeholder)
         self._entry.bind("<Return>", lambda _event: self._ask_entry(placeholder))
         mic = self._button(box, "Mic", lambda: None, quiet=True)
         mic.pack(side="left", padx=2)
@@ -328,6 +409,22 @@ class TkFlowWindow:
         self._button(box, "Ask", lambda: self._ask_entry(placeholder)).pack(side="left")
         if not enabled:
             mic.configure(state="disabled")
+
+    def _edit_entry(self, _event=None) -> None:
+        if self._entry is None or not self._entry_placeholder:
+            return
+        self._entry_placeholder = ""
+        self._entry.delete(0, "end")
+        self._entry.configure(fg=self.palette["ink"])
+
+    def _restore_entry_placeholder(self, _event=None) -> None:
+        if self._entry is None or self._entry.get().strip():
+            return
+        placeholder = getattr(self, "_last_placeholder", "Ask a follow-up")
+        self._entry_placeholder = placeholder
+        self._entry.delete(0, "end")
+        self._entry.insert(0, placeholder)
+        self._entry.configure(fg=self.palette["ink-3"])
 
     def _start_mic(self, _event=None) -> None:
         if self.window.current is not None and self.window.current.kind == "note":
@@ -341,10 +438,12 @@ class TkFlowWindow:
         else:
             self.window.stop_conversation_dictation()
 
-    def _ask_entry(self, placeholder: str) -> None:
-        if self._entry is None:
-            return
-        question = self._entry.get().strip() or placeholder
+    def _ask_entry(self, placeholder: str) -> str:
+        if self._entry is None or self._entry_placeholder:
+            return ""
+        question = self._entry.get().strip()
+        if not question:
+            return ""
         if self.window.current is None:
             self.window.open_conversation()
         if self.window.current.kind == "note":
@@ -353,6 +452,7 @@ class TkFlowWindow:
             why = self.window.ask(question)
         if not why and self._entry.winfo_exists():
             self._entry.delete(0, "end")
+        return why
 
     def _edited(self, _event=None) -> None:
         if self._save_after is not None:

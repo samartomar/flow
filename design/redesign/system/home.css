@@ -68,8 +68,12 @@ a:hover { color: var(--waiting-text); }
   flex: 1; min-width: 0; overflow-y: auto; padding: {{px:28}} {{px:40}} {{px:40}};
   display: flex; flex-direction: column; gap: {{px:20}}; outline: none;
 }
-.page-head { display: flex; align-items: flex-end; gap: {{px:16}}; }
+.page-head { display: flex; align-items: flex-end; gap: {{px:16}}; padding-right: {{px:150}}; }
 .page-head .grow { flex: 1; min-width: 0; }
+.appearance { position: fixed; top: {{px:28}}; right: {{px:40}}; z-index: 40; }
+.appearance-toggle { display: flex; align-items: center; gap: {{px:6}}; background: var(--sheet); }
+.appearance-list { top: {{px:36}}; min-width: {{px:150}}; z-index: 41; }
+.appearance-list button { display: flex; align-items: center; gap: {{px:8}}; color: var(--text); }
 h1 { margin: 0; font: 600 {{px:22}}/{{px:28}} var(--sans); letter-spacing: -{{px:0.2}}; }
 h2 { margin: 0; font: 600 {{px:15}}/{{px:21}} var(--sans); }
 h3 { margin: 0; font: 600 {{px:13.5}}/{{px:19}} var(--sans); }
@@ -529,6 +533,9 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
   .brand { padding: {{px:4}} {{px:6}} {{px:12}}; }
   .nav a { justify-content: center; padding: 0; }
   .page { padding: {{px:20}} {{px:18}} {{px:32}}; }
+  .page-head { padding-right: {{px:48}}; }
+  .appearance { top: {{px:20}}; right: {{px:18}}; }
+  .appearance-toggle span { display: none; }
   .hotkey { flex-wrap: wrap; }
   .hotkey .what { width: 100%; }
   .app-row { grid-template-columns: minmax(0, 1fr); }
