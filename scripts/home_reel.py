@@ -175,6 +175,13 @@ def build_home():
     profile.note_workspace(WORKSPACE)
     profile.history = KEEP
     profile.save()
+    home.lexicon_path.write_text("cloud code -> Claude Code\nkubernetis -> Kubernetes\n",
+                                 encoding="utf-8")
+    profile.pairs["cloud code -> Claude Code"] = 22
+    profile.pairs["kubernetis -> Kubernetes"] = 14
+    (profile.path.parent / "accuracy.json").write_text(
+        '[{"at": 1762900000, "errors_per_hundred": 9},'
+        ' {"at": 1765500000, "errors_per_hundred": 6.1}]', encoding="utf-8")
     # The conversation `demo.seed` always puts on screen is the one this reel asks.
     session.new_conversation()
     session.answer_sec = ANSWER_SEC
@@ -208,6 +215,7 @@ def build_home():
     finally:
         time.time = shifted
     session._recent = [(RECENT_SAID, TODAY[0][2])]
+    home.update_ready = "0.9.0"
     shown_path(home)
     return home, session
 
@@ -364,7 +372,7 @@ class Director:
 def warm(page) -> None:
     """Every page once before the take, so none opens on its first fetch: Models scans
     the speech-model cache, and each page's first draw loads its fonts."""
-    for name in ("history", "voice", "ask", "models", "settings", "home"):
+    for name in ("history", "dictate", "refine", "ask", "settings", "home"):
         page.evaluate(f"location.hash = '#/{name}'")
         page.wait_for_timeout(1500 if name == "models" else 800)
 
@@ -382,7 +390,7 @@ def _channel() -> str:
 
 
 #: The pages `--pages` photographs, in the rail's order, and the name each PNG takes.
-PAGES = ("home", "history", "voice", "styles", "ask", "lenses", "models", "settings", "start")
+PAGES = ("home", "history", "dictate", "refine", "ask", "settings")
 
 
 def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list[Path]:
@@ -400,7 +408,7 @@ def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list
     with sync_playwright() as p:
         browser = p.chromium.launch(channel=_channel(), headless=True)
         try:
-            page = browser.new_page(viewport={"width": VIEW[0], "height": VIEW[1]},
+            page = browser.new_page(viewport={"width": VIEW[0], "height": 900},
                                     device_scale_factor=scale)
             page.goto(home.url("home"))
             page.wait_for_selector(NAV.format("home"))
@@ -412,8 +420,64 @@ def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list
                 page.screenshot(path=str(path), full_page=tall)
                 taken.append(path)
                 print(f"  {path.name}", flush=True)
+            for tab in ("corrections", "say", "voice"):
+                page.evaluate("location.hash = '#/dictate'")
+                page.wait_for_timeout(500)
+                page.click(f'[data-act="dictate-tab"][data-value="{tab}"]')
+                page.wait_for_timeout(350)
+                path = out / f"page-dictate-{tab}.png"
+                page.screenshot(path=str(path), full_page=tall)
+                taken.append(path)
+                print(f"  {path.name}", flush=True)
+            sections = ("everyday", "microphone", "languages", "shortcuts", "speech",
+                        "agent", "mac", "data", "updates")
+            for section in sections:
+                page.evaluate("location.hash = '#/settings'")
+                page.wait_for_timeout(500)
+                if section != "everyday":
+                    page.click('[data-act="settings-section"][data-value="everyday"]')
+                page.click(f'[data-act="settings-section"][data-value="{section}"]')
+                page.wait_for_timeout(350)
+                if section == "microphone":
+                    page.click('[data-act="mic-check"]')
+                    page.wait_for_timeout(1800)
+                if section == "data":
+                    page.click('[data-act="report-preview"]')
+                    page.wait_for_timeout(350)
+                path = out / f"settings-{section}.png"
+                page.screenshot(path=str(path), full_page=False)
+                taken.append(path)
+                print(f"  {path.name}", flush=True)
+            page.click('[data-act="settings-section"][data-value="shortcuts"]')
+            page.click('[data-act="recorder-start"][data-action="style:email"]')
+            page.keyboard.press("x")
+            page.wait_for_timeout(400)
+            path = out / "settings-recorder-refused.png"
+            page.screenshot(path=str(path), full_page=False)
+            taken.append(path)
+            print(f"  {path.name}", flush=True)
+            page.keyboard.press("Escape")
+            page.click('[data-act="recorder-start"][data-action="style:email"]')
+            page.keyboard.press("Alt+Shift+E")
+            page.wait_for_timeout(500)
+            path = out / "settings-recorder-undo.png"
+            page.screenshot(path=str(path), full_page=False)
+            taken.append(path)
+            print(f"  {path.name}", flush=True)
+            page.click('[data-act="settings-section"][data-value="everyday"]')
+            for name in ("dictate", "refine", "ask", "settings"):
+                page.set_viewport_size({"width": 1024, "height": 768})
+                page.evaluate(f"location.hash = '#/{name}'")
+                page.wait_for_timeout(500)
+                path = out / f"{name}-1024.png"
+                page.screenshot(path=str(path), full_page=False)
+                taken.append(path)
+                print(f"  {path.name}", flush=True)
+            page.set_viewport_size({"width": VIEW[0], "height": 900})
             for theme in ("light", "dark"):
                 page.evaluate("location.hash = '#/settings'")
+                page.click('[data-act="settings-section"][data-value="everyday"]')
+                page.click('[data-act="settings-section"][data-value="theme"]')
                 page.wait_for_selector(f'[data-act="theme"][data-value="{theme}"]')
                 page.click(f'[data-act="theme"][data-value="{theme}"]')
                 page.wait_for_timeout(3200)
@@ -428,6 +492,8 @@ def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list
                     print(f"  {path.name}", flush=True)
             page.emulate_media(color_scheme="dark")
             page.evaluate("location.hash = '#/settings'")
+            page.click('[data-act="settings-section"][data-value="everyday"]')
+            page.click('[data-act="settings-section"][data-value="theme"]')
             page.wait_for_selector('[data-act="theme"][data-value="system"]')
             page.click('[data-act="theme"][data-value="system"]')
             page.wait_for_timeout(3200)

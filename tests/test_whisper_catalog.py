@@ -316,8 +316,10 @@ class TestTheOfferToRemoveWhatLeft(_Case):
         self.assertIn('engine !== "parakeet" && sp.unlisted && sp.unlisted.names.length', js)
         self.assertIn('data-act="unlisted-delete"', js)
         self.assertIn("no longer lists", js)
-        block = js[js.index('"unlisted-delete": (el) => {'):]
-        self.assertLess(block.index("confirm("), block.index('"unlisted-whisper"'))
+        block = js[js.index('"unlisted-delete": (el) =>'):]
+        self.assertLess(block.index("askConfirm("), block.index('"unlisted-whisper"'))
+        self.assertIn("pendingConfirm", block)
+        self.assertNotIn("confirm(", block)
 
 
 class TestAFailedBackgroundDownloadIsInTheStrip(_Case):

@@ -159,6 +159,17 @@ def _chord(profile, hotkeys, Chord, parse_chord, echo, ignored_line,
     # deleted `chord` would reappear as the default and the setting would look ignored.
     if not (wanted or "").strip():
         return None
+    from .recorder import BUTTONS
+
+    if wanted in BUTTONS:
+        from .buttons import ButtonHold
+
+        chord = ButtonHold(hotkeys.presses, wanted)
+        chord.start()
+        hotkeys.button_hook.listeners.append(chord)
+        hotkeys.chord = chord
+        say(f"chord   {'hold':8s} {chord.describe()}  (hold to talk, release to send)")
+        return chord
     mods, reason = parse_chord(wanted)
     if mods is None:
         say(ignored_line.format(combo=echo(wanted), reason=reason))
@@ -210,6 +221,19 @@ def _ask_chord(profile, hotkeys, Chord, parse_chord, echo, default):
     wanted = getattr(profile, "ask_chord", default) if profile is not None else default
     if not isinstance(wanted, str) or not wanted.strip():
         return None
+    from .recorder import BUTTONS
+
+    if wanted in BUTTONS:
+        from .buttons import ButtonHold
+
+        chord = ButtonHold(hotkeys.presses, wanted, action=ASK_ACTIONS["action"],
+                           end_action=ASK_ACTIONS["end_action"],
+                           break_action=ASK_ACTIONS["break_action"])
+        chord.start()
+        hotkeys.button_hook.listeners.append(chord)
+        hotkeys.ask_chord = chord
+        say(ASK_CHORD_LINE.format(keys=chord.describe()))
+        return chord
     mods, reason = parse_chord(wanted)
     if mods is None:
         say(ASK_CHORD_IGNORED_LINE.format(combo=echo(wanted), reason=reason))
@@ -1265,8 +1289,11 @@ def _run_app(args, desktop_launch=None) -> int:
         # misspelled an action name has the five real ones on the next five lines.
         if profile is not None and "hotkeys" in profile.faults:
             say(BAD_BLOCK_LINE)
-        hotkeys = Hotkeys(DEFAULT_BINDINGS,
-                          profile.hotkeys if profile is not None else None)
+        from .shortcuts import with_style_keys
+
+        hotkeys = Hotkeys(with_style_keys(
+            DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {})),
+            profile.hotkeys if profile is not None else None)
         for line in hotkeys.ignored:
             say(line)
         if hotkeys.start():

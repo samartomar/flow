@@ -204,11 +204,21 @@ final class Keys {
             emit("k")
         case .keyUp:
             emit("K")
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            // A click can move the caret, which is all Flow needs to know: the window it
-            // went to, so a click on Flow's own pill is not mistaken for one elsewhere.
-            // Never the position and never the button.
+        case .leftMouseDown, .rightMouseDown:
+            // An ordinary click can move the caret. Its window is all Flow may know.
             emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
+        case .otherMouseDown, .otherMouseUp:
+            let button = event.getIntegerValueField(.mouseEventButtonNumber)
+            let names: [Int64: String] = [2: "mouse3", 3: "mouse4", 4: "mouse5"]
+            if let name = names[button] {
+                if type == .otherMouseDown {
+                    emit("b \(name) \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
+                } else {
+                    emit("B \(name)")
+                }
+            } else if type == .otherMouseDown {
+                emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
+            }
         case .flagsChanged:
             let code = event.getIntegerValueField(.keyboardEventKeycode)
             if code == KEY_FN || code == KEY_GLOBE {
@@ -244,6 +254,7 @@ final class Keys {
             | (1 << CGEventType.leftMouseDown.rawValue)
             | (1 << CGEventType.rightMouseDown.rawValue)
             | (1 << CGEventType.otherMouseDown.rawValue)
+            | (1 << CGEventType.otherMouseUp.rawValue)
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,

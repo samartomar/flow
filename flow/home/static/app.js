@@ -133,7 +133,6 @@
   // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
   // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
   const wordsSteer = () => !live || live.engine === "whisper";
-  const wordAdded = (term) => wordsSteer() ? `Flow listens for ${term} now` : `Added ${term}: only a Whisper model listens for it`;
   const SIDE_TINT = { dictate: C.type, refine: C.refine, ask: C.ask };
   const MODE_WORD = { dictate: "Dictate", refine: "Refine", ask: "Ask" };
 
@@ -230,9 +229,9 @@
   }
 
   function sizes(root) {
-    if (data && data.mic && data.mic.listen && data.tune) {
+    if (data && data.mic && data.mic.listen) {
       level(root, data.mic.listen.state === "listening" ? data.mic.listen.level_db
-        : data.tune.state === "listening" ? data.tune.level_db : -90);
+        : data.tune && data.tune.state === "listening" ? data.tune.level_db : -90);
     }
     root.querySelectorAll("[data-w]").forEach((el) => { el.style.width = `${el.dataset.w}%`; });
     root.querySelectorAll("[data-x]").forEach((el) => { el.style.left = `${el.dataset.x}%`; });
@@ -955,7 +954,7 @@
   }
 
   function checkCard(c, dict) {
-    const addWord = (w) => `<button type="button" class="badge red" data-act="dict-add" data-term="${esc(w)}" title="Add ${esc(w)} to the dictionary">${icon("plus", C.red, 12)}${esc(w)}</button>`;
+    const addWord = (w) => `<button type="button" class="badge red" data-act="offer-correction" data-term="${esc(w)}" title="Add a correction for ${esc(w)}">${icon("plus", C.red, 12)}${esc(w)}</button>`;
     if (c.state === "ready" || c.state === "recording" || c.state === "decoding") {
       const last = c.scores.length ? c.scores[c.scores.length - 1] : null;
       return `
@@ -976,7 +975,7 @@
         <div class="row"><h2 class="grow">How well Flow hears you</h2>${done ? '<span class="note">checked just now</span>' : ""}</div>
         ${done ? `
           <div class="row top"><span class="big">${c.per_hundred}</span><div class="col"><b>errors in 100 words, your voice</b><span class="note">The Models page's numbers are other people's voices. This one is yours.</span></div></div>
-          ${c.offers.length ? `<div class="row wrap"><span class="note">Missed</span>${c.offers.map(addWord).join("")}<span class="fine">${wordsSteer() ? "add a name to the dictionary so Flow listens for it" : `${esc(ENGINE_WORD[live.engine] || "This speech model")} can't listen for added words: fix the name where it lands, and after the second fix Flow offers a correction`}</span></div>` : '<p class="note good">No names or terms missed.</p>'}
+          ${c.offers.length ? `<div class="row wrap"><span class="note">Missed</span>${c.offers.map(addWord).join("")}<span class="fine">Add a correction by example. After the second fix of the same name, Flow offers one too.</span></div>` : '<p class="note good">No names or terms missed.</p>'}
           <details><summary class="note">What it heard, sentence by sentence</summary>
             <div class="col">${c.scores.map((s) => `<p class="heard">${diff(s.steps)}</p>`).join("")}</div></details>`
           : '<p class="note">Read five short sentences. Flow shows exactly which words it got wrong, and offers the names it missed for the dictionary.</p>'}
@@ -1002,7 +1001,6 @@
     const corrections = d.corrections.map((c) => `
       <div class="pair"><span class="mono wrong">${esc(c.wrong)}</span>${icon("arrow", C.soft, 14)}<span class="mono right">${esc(c.right)}</span><span class="grow"></span>
         <button type="button" class="icon-btn" aria-label="Remove the correction for ${esc(c.wrong)}" data-act="correction-remove" data-wrong="${esc(c.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
-    const words = d.terms.map((t) => `<span class="badge word">${esc(t)}<button type="button" class="chip-x" aria-label="Remove ${esc(t)}" data-act="word-remove" data-term="${esc(t)}">${icon("x", C.soft, 11)}</button></span>`).join("");
     return `
       <section class="card">
         <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} of ${d.cap} lines</span>
@@ -1017,14 +1015,6 @@
           ${corrections || '<p class="fine">None yet.</p>'}
           <div class="row"><input id="fix-wrong" class="input mono" placeholder="what Flow writes" aria-label="What Flow writes" maxlength="40">${icon("arrow", C.soft, 14)}
             <input id="fix-right" class="input mono" placeholder="what it should" aria-label="What it should write" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add</button></div>
-        </div>
-        <hr class="rule">
-        <div class="col">
-          <span class="label">Words to listen for</span>
-          <div class="row wrap">${words || '<span class="fine">None yet.</span>'}</div>
-          <div class="row"><input id="word-new" class="input grow" placeholder="a name, a tool, a repo" aria-label="New word" maxlength="40"><button type="button" class="btn sm" data-act="word-add">Add</button></div>
-          <p class="fine">${wordsSteer() ? "Each word helps when you say it and costs a little accuracy when you don't. Add the ones you say often."
-            : `Only a Whisper model listens for these. ${esc(ENGINE_WORD[live.engine] || "This speech model")}, which writes your words now, can't, so they change nothing until you switch. A correction above works with every model.`}</p>
         </div>
       </section>`;
   }
@@ -1101,6 +1091,9 @@
   }
 
   function confirmationCard() {
+    if (pendingConfirm) {
+      return `<section class="card correction-confirm" role="alert"><div class="row wrap"><strong class="grow">${esc(pendingConfirm.text)}</strong><button type="button" class="btn sm primary" data-act="confirm-yes">Confirm</button><button type="button" class="btn sm" data-act="confirm-no">Cancel</button></div></section>`;
+    }
     if (!correctionConfirm) return "";
     return `<section class="card correction-confirm" role="alert"><div class="row wrap"><strong class="grow">Always write ${esc(correctionConfirm.wrong)} as ${esc(correctionConfirm.right)}?</strong>
       <button type="button" class="btn sm primary" data-act="correction-yes">Yes, always</button><button type="button" class="btn sm" data-act="correction-no">Not now</button></div></section>`;
@@ -1510,9 +1503,111 @@
     location.hash = "#/home";
   }
 
+  // ------------------------------------------------------- redesigned pages and Settings
+  let dictateTab = "corrections";
+  let settingsSection = "everyday";
+  let recorderState = null;
+  let reportPreview = null;
+  let pendingConfirm = null;
+  let styleComposer = false;
+  let lensComposer = false;
+  let appComposer = false;
+
+  function askConfirm(text, yes) {
+    pendingConfirm = { text, yes };
+    redraw();
+  }
+
+  function renderDictatePage(d) {
+    const c = d.corrections;
+    const pairs = c.pairs.map((p) => `<div class="correction-pair"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">${esc(p.source)}</span><span class="note">${p.used ? `${p.used} times` : "Not yet"}</span><button type="button" class="icon-btn" aria-label="Remove ${esc(p.wrong)}" data-act="correction-remove" data-wrong="${esc(p.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
+    const learned = c.learned.filter((p) => p.status === "offer").map((p) => `<div class="correction-pair offer"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">Fixed ${p.times} times</span><button type="button" class="btn sm" data-act="learned" data-action="never" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Not this one</button><button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Keep</button></div>`).join("");
+    const corrections = `<div class="toolbar"><span class="note grow">${c.used} of ${c.cap} lines${c.legacy_lines ? `, including ${c.legacy_lines} kept for Whisper` : ""}</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
+      <section class="card correction-form"><div class="row wrap"><input id="fix-wrong" class="input grow" placeholder="When Flow writes this" aria-label="When Flow writes this" maxlength="40">${icon("arrow", C.soft, 15)}<input id="fix-right" class="input grow" placeholder="Write this instead" aria-label="Write this instead" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add by example</button></div></section>
+      <section class="card flush">${pairs || '<p class="note pad">No corrections yet. Add one by example.</p>'}${learned}</section>`;
+    const say = `<section class="card"><h2>Things you can say</h2><div class="commands-grid">${d.commands.map((row) => `<div class="command"><strong>&ldquo;${esc(row.say)}&rdquo;</strong><span class="note">${esc(row.does)}</span></div>`).join("")}</div></section>`;
+    const v = d.voice;
+    const history = v.history.length ? `<div class="accuracy-history">${v.history.map((m) => `<span><strong>${Math.round(100 - m.errors_per_hundred)}%</strong><span class="note">${new Date(m.at * 1000).toLocaleDateString()}</span></span>`).join("")}</div>` : '<p class="note">No accuracy measurements yet.</p>';
+    const chain = `<section class="card"><div class="row"><h2 class="grow">Test the whole chain</h2><button type="button" class="btn sm ${d.chain.state === "done" ? "" : "primary"}" data-act="chain-start" ${["listening", "decoding"].includes(d.chain.state) ? "disabled" : ""}>${icon("refresh", C.text, 14)}${d.chain.state === "done" ? "Test again" : "Test the whole chain"}</button></div><div class="chain-steps">${d.chain.steps.map((s) => `<div class="chain-step ${esc(s.state)}"><strong>${esc(s.name)}</strong><span class="note">${esc(s.detail || s.state)}</span></div>`).join("")}</div>${d.chain.error ? `<p class="note warn">${esc(d.chain.error)}</p>` : ""}</section>`;
+    const voice = `${chain}<section class="card"><div class="row"><h2 class="grow">Your voice</h2><button type="button" class="btn sm" data-act="check-start">${icon("wave", C.text, 14)}Measure again</button></div>${v.accuracy.percent == null ? "" : `<p class="accuracy-number">${v.accuracy.percent}% <span class="note">of your words come out right the first time</span></p>`}${history}</section>${tuneCard(v.tune)}${checkCard(v.check, { terms: [], learned: [] })}`;
+    const body = dictateTab === "say" ? say : dictateTab === "voice" ? voice : corrections;
+    return `<div class="page-head"><div class="grow"><h1>Dictate</h1><p class="sub">What Flow writes when you talk, and how well it hears you.</p></div></div>
+      <div class="tabsline">${[["corrections", "Corrections"], ["say", "Things you can say"], ["voice", "Your voice"]].map(([id, label]) => `<button type="button" class="tab ${dictateTab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>${body}`;
+  }
+
+  function refineStyleEditor(s) {
+    if (!s) return "";
+    return `<section class="card"><div class="row"><h2 class="grow">Edit ${esc(s.label)}</h2><button type="button" class="icon-btn" data-act="style-close" aria-label="Close">${icon("x", C.soft, 14)}</button></div>${s.builtin ? "" : `<input id="style-name" class="input" value="${esc(s.label)}" aria-label="Style name">`}<textarea id="style-text" class="input" rows="7" aria-label="Style instructions">${esc(s.instructions)}</textarea><div class="row wrap"><button type="button" class="btn sm primary" data-act="style-save" data-key="${esc(s.key)}">Save</button>${s.builtin && s.edited ? `<button type="button" class="btn sm" data-act="style-reset" data-key="${esc(s.key)}">Back to the original</button>` : ""}${s.builtin ? "" : `<button type="button" class="btn ghost sm danger" data-act="style-delete" data-key="${esc(s.key)}">Delete</button>`}</div></section>`;
+  }
+
+  function renderRefinePage(d) {
+    return `<div class="page-head"><div class="grow"><h1>Refine</h1><p class="sub">One thing you said, written each way. Choose by the result.</p></div><button type="button" class="btn" data-act="style-new-focus">${icon("plus", C.text, 14)}New style</button></div>
+      ${styleComposer ? '<section class="card"><h2>A style of your own</h2><input id="style-new-name" class="input" placeholder="Name" aria-label="Name of the new style"><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style"></textarea><button type="button" class="btn sm primary" data-act="style-new">Add style</button></section>' : ""}
+      <div class="said"><span class="label">You said, once</span>${esc(d.sample)}</div>
+      <div class="style-grid">${d.styles.map((s) => `<article class="style-card ${d.selected === s.key ? "on" : ""}"><div class="row"><h2 class="grow">${esc(s.label)}</h2>${d.selected === s.key ? '<span class="badge">Default</span>' : ""}<button type="button" class="btn ghost sm" data-act="style-select" data-key="${esc(s.key)}">Use</button></div><p class="style-result">${esc(s.result)}</p><div class="row"><span class="note grow">${s.shortcut ? keys(s.shortcut) : "No key"}</span><button type="button" class="btn ghost sm" data-act="style-key" data-key="${esc(s.key)}">${s.shortcut ? "Change key" : "Add a key"}</button><button type="button" class="btn ghost sm" data-act="style-open" data-key="${esc(s.key)}">Edit</button></div></article>`).join("")}</div>${refineStyleEditor(d.styles.find((s) => s.key === styleOpen))}
+      <section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn sm" data-act="app-add-focus">${icon("plus", C.text, 13)}Add an app</button></div><div class="rows">${d.apps.map((a) => `<div class="row"><span class="name">${esc(a.exe)}</span><select data-change="app-kind" data-exe="${esc(a.exe)}" aria-label="Style for ${esc(a.exe)}">${d.kinds.map((k) => `<option value="${esc(k.key)}" ${a.kind === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="app-remove" data-exe="${esc(a.exe)}">Remove</button></div>`).join("") || '<p class="note">Everywhere uses your default style.</p>'}<div class="row"><span class="name">Everywhere else</span><span class="value">${esc(d.kinds.find((k) => k.key === d.selected)?.label || "Prompt")}</span><button type="button" class="btn sm" data-act="style-default-change">Change</button></div></div>${appComposer ? `<div class="row"><input id="app-exe" class="input grow" placeholder="App.exe" aria-label="App file name"><select id="app-kind" aria-label="Style">${d.kinds.map((k) => `<option value="${esc(k.key)}">${esc(k.label)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="app-add">Add</button></div>` : ""}</section>`;
+  }
+
+  function renderAskHome(d) {
+    const current = d.conversations.current;
+    const past = d.conversations.past;
+    return `<div class="page-head"><div class="grow"><h1>Ask</h1><p class="sub">Conversations and lenses. Answers open in the Flow window.</p></div><button type="button" class="btn" data-act="ask-new">${icon("plus", C.text, 14)}New conversation</button></div>
+      ${lensComposer ? '<section class="card"><h2>A lens of your own</h2><input id="lens-new-name" class="input" placeholder="Name" aria-label="Name of the new lens"><textarea id="lens-new-text" class="input" rows="5" placeholder="Answer as…" aria-label="Instructions for the new lens"></textarea><button type="button" class="btn sm primary" data-act="lens-new">Add lens</button></section>' : ""}
+      <div class="rows"><div class="row"><span class="name">Ask is about</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.project.recent.map((p) => `<option value="${esc(p)}" ${d.project.current === p ? "selected" : ""}>${esc(p.split(/[\\/]/).pop())}</option>`).join("")}</select><button type="button" class="btn sm" data-act="project-change">Change</button></div></div>
+      <section><div class="section-head"><h2>Conversations</h2><span class="note">Kept while History is on</span></div><div class="card flush conversation-list">${[current, ...past].map((c) => `<button type="button" class="conversation-row" data-act="conv-open" data-conv="${esc(c.conv || "")}"><strong>${esc(c.title || "New conversation")}</strong><span class="note">${c.exchanges ? `${c.exchanges.length} turns` : `${c.asked || 0} turns`} · ${esc(c.ws_leaf || "No project")}</span></button>`).join("")}</div></section>
+      <section><div class="section-head"><h2>Lenses</h2><button type="button" class="btn sm" data-act="lens-new-focus">${icon("plus", C.text, 13)}New lens</button></div><div class="lens-grid">${d.lenses.lenses.map((l) => `<article class="style-card ${d.lenses.selected === l.key ? "on" : ""}"><div class="row"><h3 class="grow">${esc(l.label)}</h3><button type="button" class="btn ghost sm" data-act="lens-select" data-key="${esc(l.key)}">${d.lenses.selected === l.key ? "Default" : "Use"}</button></div><p class="note">${esc(l.instructions || "Short and direct.")}</p></article>`).join("")}</div></section>`;
+  }
+
+  const settingRow = (name, value, section) => `<div class="row setting-row"><span class="name">${esc(name)}</span><span class="value">${value || "None"}</span><button type="button" class="btn sm" data-act="settings-section" data-value="${section}">Change</button></div>`;
+
+  function settingsBody(d) {
+    if (settingsSection === "microphone") {
+      return `<h3>Microphone</h3><p class="sub">Say something. The meter beside the microphone in use moves live.</p><div class="device-list">${d.mic.devices.map((dev, i) => `<div class="device-row"><label><input type="radio" name="settings-mic" value="${esc(dev.name)}" data-change="mic" ${d.mic.current === dev.name ? "checked" : ""}>${esc(dev.name)}</label>${bars(8, dev.listening ? "live" : "")}<span class="row"><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} up" data-act="mic-order" data-index="${i}" data-direction="-1">↑</button><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} down" data-act="mic-order" data-index="${i}" data-direction="1">↓</button></span></div>`).join("") || '<p class="note">No microphones found.</p>'}</div><div class="row"><button type="button" class="btn sm" data-act="mic-check">${settingsMicTest ? "Stop test" : "Test microphone"}</button><span id="mic-check-status" class="note"></span></div>`;
+    }
+    if (settingsSection === "languages") {
+      return `<h3>Which languages do you speak?</h3><div class="language-grid">${d.languages.choices.map((l) => `<label class="language-row"><input type="checkbox" data-change="language" value="${l.code}" ${l.selected ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div><p class="note">${esc(d.languages.note)}</p><p class="note">${esc(d.languages.unsupported)}</p><button type="button" class="btn sm" data-act="languages-all">Choose all 25</button>`;
+    }
+    if (settingsSection === "shortcuts") {
+      const recorder = recorderState ? `<section class="recorder-box ${recorderState.result && !recorderState.result.accepted ? "warn" : ""}"><h4>Recording ${esc(recorderState.action)}</h4><p class="note">Press the keys, mouse side or middle button, or headset call button now. Esc cancels.</p>${recorderState.result ? `<p class="note">${esc(recorderState.result.reason || recorderState.result.binding || "Recorded")}</p>` : ""}<button type="button" class="btn ghost sm" data-act="recorder-cancel">Cancel</button></section>` : "";
+      const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, combo]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(combo || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
+      const fixed = d.shortcuts.hotkeys.map((h) => `<div class="row setting-row"><span class="name">${esc(h.label)}</span><span class="value">${esc(h.combo || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${h.action}">Change</button></div>`).join("");
+      const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Refine as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
+      return `<h3>Shortcuts</h3>${recorder}<div class="rows">${holds}${fixed}${styles}</div>${d.recorder.undo ? '<button type="button" class="btn sm" data-act="recorder-undo">Undo the last recording</button>' : ""}`;
+    }
+    if (settingsSection === "speech") {
+      const m = d.speech_model;
+      return `<h3>Speech</h3><section class="build-card"><div class="row"><h4 class="grow">${esc(m.active)}</h4><span class="badge">${esc(m.state)}</span></div><p class="note">${esc(m.size_text || "On this computer")}</p>${m.show_selector ? `<div class="row"><select id="settings-build" aria-label="Speech build">${m.choices.map((b) => `<option value="${b}" ${m.active === b ? "selected" : ""}>${b}</option>`).join("")}</select><button type="button" class="btn sm" data-act="settings-build">Change build</button></div>` : ""}</section><p class="note">Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</p>`;
+    }
+    if (settingsSection === "agent") {
+      return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${["auto", "claude", "codex", "kimi"].map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : a}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
+    }
+    if (settingsSection === "mac") {
+      return `<h3>This Mac</h3><div class="rows"><div class="row setting-row"><span class="name">Apps Flow ignores</span><span class="value">${esc(d.this_mac.ignored_apps.join(", ") || "None")}</span><button type="button" class="btn sm" data-act="ignored-apps">Change</button></div><div class="row setting-row"><span class="name">Pause media</span><span class="value">${d.this_mac.pause_media ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="pause-media" aria-checked="${d.this_mac.pause_media}">Change</button></div><div class="row setting-row"><span class="name">Sounds</span><span class="value">${d.this_mac.sounds ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="sounds" aria-checked="${d.this_mac.sounds}">Change</button></div></div><input id="ignored-apps" class="input" value="${esc(d.this_mac.ignored_apps.join(", "))}" aria-label="Apps Flow ignores" placeholder="Music.exe, Browser.exe">`;
+    }
+    if (settingsSection === "data") {
+      return `<h3>Your data</h3><p class="note">Your audio never leaves this computer. Dictated text and History are never in the setup report.</p><button type="button" class="btn sm" data-act="report-preview">Preview the setup report</button>${reportPreview ? `<pre class="report-preview" tabindex="0">${esc(reportPreview)}</pre><button type="button" class="btn sm" data-act="report-copy">${icon("copy", C.text, 14)}Copy the previewed report</button>` : ""}`;
+    }
+    if (settingsSection === "theme") {
+      return `<h3>Appearance</h3><div class="rows"><div class="row setting-row"><span class="name">Theme</span><span class="value">${esc(d.theme)}</span><button type="button" class="btn sm" data-act="settings-section" data-value="everyday">Change</button></div></div>${seg([["light", "Light"], ["dark", "Dark"], ["system", "Follow the system"]], d.theme, "theme", "Theme")}`;
+    }
+    if (settingsSection === "updates") {
+      return `<h3>Updates</h3><div class="rows"><div class="row setting-row"><span class="name">Flow</span><span class="value">${esc(d.updates.version)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>${d.updates.ready ? `<div class="row setting-row"><span class="name">Update ready</span><span class="value">${esc(d.updates.ready)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>` : ""}</div><p id="update-line" class="note"></p>`;
+    }
+    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", `${d.languages.selected.length} of 25`, "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow("This Mac", d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
+  }
+
+  function settingsDialog(d) {
+    const sections = [["everyday", "Every day"], ["shortcuts", "Shortcuts"], ["speech", "Speech"], ["agent", "Agent and projects"], ["mac", "This Mac"], ["data", "Your data"], ["updates", "Updates"]];
+    return `<div class="settings-scrim"><section class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings"><nav class="settings-nav"><h2>Settings</h2>${sections.map(([id, label]) => `<button type="button" class="settings-nav-row ${settingsSection === id || (id === "everyday" && ["microphone", "languages"].includes(settingsSection)) ? "on" : ""}" data-act="settings-section" data-value="${id}">${label}</button>`).join("")}</nav><div class="settings-main"><div class="settings-head">${["microphone", "languages"].includes(settingsSection) ? '<button type="button" class="btn ghost sm" data-act="settings-section" data-value="everyday">Every day</button>' : ""}<button type="button" class="icon-btn" aria-label="Close Settings" data-act="settings-close">${icon("x", C.soft, 17)}</button></div><div class="settings-body">${settingsBody(d)}</div></div></section></div>`;
+  }
+
+  function renderSettingsDialog(d) {
+    return `<div class="page-head"><div class="grow"><h1>Settings</h1></div></div>${settingsDialog(d)}`;
+  }
+
   // ------------------------------------------------------------------ showing a page
-  const LOAD = { home: "home", history: "history", notes: "ask", dictate: "voice", refine: "settings", voice: "voice", styles: "settings", ask: "ask", lenses: "settings", models: "models", settings: "settings", start: "start" };
-  const DRAW = { home: renderHome, history: renderHistory, notes: renderAsk, dictate: renderVoice, refine: renderStyles, voice: renderVoice, styles: renderStyles, ask: renderAsk, lenses: renderLenses, models: renderModels, settings: renderSettings, start: renderStart };
+  const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", voice: "voice", styles: "settings", ask: "ask", lenses: "settings", models: "models", settings: "settings", start: "start" };
+  const DRAW = { home: renderHome, history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, lenses: renderLenses, models: renderModels, settings: renderSettingsDialog, start: renderStart };
   let data = null;
   let shown = "";
 
@@ -1607,8 +1702,8 @@
     sizes(pageEl);
     // A conversation reads downward: a page that was at its end stays at its end when an
     // answer lands, so the answer is what is on screen.
-    pageEl.scrollTop = fresh ? (name === "ask" ? pageEl.scrollHeight : 0)
-      : name === "ask" && bottom ? pageEl.scrollHeight : top;
+    pageEl.scrollTop = fresh ? 0
+      : name === "notes" && bottom ? pageEl.scrollHeight : top;
     if (fresh && name !== "ask") {
       pageEl.focus({ preventScroll: true });
     } else if (key) {
@@ -1730,12 +1825,53 @@
       }
       run(() => api("failure/fix", {action: el.dataset.action}), null, false)
     },
+    "confirm-yes": () => {
+      const pending = pendingConfirm;
+      pendingConfirm = null;
+      redraw();
+      if (pending && typeof pending.yes === "function") pending.yes();
+    },
+    "confirm-no": () => { pendingConfirm = null; redraw(); },
+    "settings-section": (el) => { settingsSection = el.dataset.value; recorderState = null; redraw(); },
+    "settings-close": () => { location.hash = "#/home"; },
+    "dictate-tab": (el) => { dictateTab = el.dataset.value; redraw(); },
+    "correction-focus": () => { const box = document.getElementById("fix-wrong"); if (box) box.focus(); },
+    "chain-start": () => run(() => api("dictate/chain", {action: "start"})),
+    "style-new-focus": () => { styleComposer = !styleComposer; redraw(); },
+    "lens-new-focus": () => { lensComposer = !lensComposer; redraw(); },
+    "app-add-focus": () => { appComposer = !appComposer; redraw(); },
+    "style-key": (el) => {
+      settingsSection = "shortcuts";
+      recorderState = {action: `style:${el.dataset.key}`, result: null};
+      location.hash = "#/settings";
+    },
+    "style-default-change": () => { settingsSection = "shortcuts"; location.hash = "#/settings"; },
+    "project-change": () => { const select = document.querySelector('[data-change="ws"]'); if (select) select.focus(); },
+    "agent-change": () => { const select = document.querySelector('[data-change="settings-agent"]'); if (select) select.focus(); },
+    "settings-build": () => run(() => api("settings/build", {build: value("settings-build")}), "Build changed"),
+    "ignored-apps": () => run(() => api("settings/this-mac", {ignored_apps: (value("ignored-apps") || "").split(",").map((s) => s.trim()).filter(Boolean)}), "Saved"),
+    "pause-media": () => run(() => api("settings/this-mac", {pause_media: !data.this_mac.pause_media}), "Saved"),
+    sounds: () => run(() => api("settings/this-mac", {sounds: !data.this_mac.sounds}), "Saved"),
+    "report-preview": async () => {
+      try { reportPreview = (await api("settings/report-preview", {})).text; redraw(); }
+      catch (e) { toast(e.message, true); }
+    },
+    "report-copy": () => { if (reportPreview) copy(reportPreview, "Previewed report copied"); },
+    "languages-all": () => run(() => api("settings/languages", {selected: data.languages.choices.map((l) => l.code)}), "All 25 saved"),
+    "mic-order": (el) => {
+      const names = data.mic.devices.map((d) => d.name);
+      const from = Number(el.dataset.index), to = from + Number(el.dataset.direction);
+      if (to < 0 || to >= names.length) return;
+      [names[from], names[to]] = [names[to], names[from]];
+      run(() => api("settings/mic-order", {names}), "Microphone order saved");
+    },
+    "recorder-start": (el) => { recorderState = {action: el.dataset.action, result: null}; redraw(); },
+    "recorder-cancel": () => { recorderState = null; redraw(); },
+    "recorder-undo": () => run(() => api("settings/recorder", {undo: data.recorder.undo}), "Recording undone"),
     download: (el) => run(() => api("models/download", { name: el.dataset.name }), `Downloading ${el.dataset.name}`),
     cancel: (el) => run(() => api("models/cancel", { name: el.dataset.name }), "Cancelled"),
-    delete: (el) => {
-      if (!confirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`)) return;
-      run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`);
-    },
+    delete: (el) => askConfirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`,
+      () => run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`)),
     engine: (el) => {
       browsingEngine = el.dataset.value;
       const sp = data.speech;
@@ -1754,14 +1890,10 @@
     "pk-use": (el) => run(() => api("models/engine", { engine: "parakeet", variant: el.dataset.value, installed_only: true }),
       "Choosing that Parakeet"),
     "engine-cancel": () => run(() => api("models/engine/cancel", {}), "Cancelled"),
-    "unlisted-delete": (el) => {
-      if (!confirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? Flow no longer lists them; you can download any of them again by naming it with --final-model.`)) return;
-      run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed");
-    },
-    "legacy-delete": () => {
-      if (!confirm("Remove the old Parakeet files? This version does not use them.")) return;
-      run(() => api("models/delete", { name: "sherpa-onnx-legacy" }), "Removed");
-    },
+    "unlisted-delete": (el) => askConfirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? You can download any of them again.`,
+      () => run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed")),
+    "legacy-delete": () => askConfirm("Remove the old Parakeet files? This version does not use them.",
+      () => run(() => api("models/delete", { name: "sherpa-onnx-legacy" }), "Removed")),
     "use-models": () => run(() => api("models/use", {
       installed_only: true,
       final: value("final-model") || null, partial: value("partial-model") || null,
@@ -1809,11 +1941,11 @@
       if (current() === "home") {
         location.hash = "#/dictate";
         show(true).then(() => run(() => api("voice/check", { action: "start" })));
-      } else run(() => api("voice/check", { action: "start" }));
+      } else run(() => here(api("voice/check", { action: "start" })));
     },
-    "check-record": () => run(() => api("voice/check", { action: "record" })),
-    "check-stop": () => run(() => api("voice/check", { action: "stop" })),
-    "check-cancel": () => run(() => api("voice/check", { action: "cancel" })),
+    "check-record": () => run(() => here(api("voice/check", { action: "record" }))),
+    "check-stop": () => run(() => here(api("voice/check", { action: "stop" }))),
+    "check-cancel": () => run(() => here(api("voice/check", { action: "cancel" }))),
     "row-expand": (el) => {
       const key = el.dataset.rowKey;
       if (expandedRows.has(key)) expandedRows.delete(key); else expandedRows.add(key);
@@ -1853,10 +1985,8 @@
     "correction-no": () => { correctionConfirm = null; redraw(); },
     "history-keep": () => run(() => api("history/choice", { choice: "keep" }), "History is on, on " + HERE + " only"),
     "history-decline": () => run(() => api("history/choice", { choice: "off" }), "Nothing you say will be kept"),
-    "history-off": () => {
-      if (!confirm("Stop keeping history? This deletes everything kept so far - dictation and conversations.")) return;
-      run(() => api("history/choice", { choice: "off" }), "History is off, and what was kept is deleted");
-    },
+    "history-off": () => askConfirm("Stop keeping history? This deletes everything kept so far - dictation and conversations.",
+      () => run(() => api("history/choice", { choice: "off" }), "History is off, and what was kept is deleted")),
     "history-kind": (el) => { historyView.kind = el.dataset.value; fixing = null; refresh(); },
     "history-pause": () => run(() => api("history/pause", { paused: true, ...historyView }), "Paused - nothing is kept until you resume"),
     "history-resume": () => run(() => api("history/pause", { paused: false, ...historyView }), "Keeping again"),
@@ -1881,10 +2011,8 @@
       heardView = null;
       return fetchPage(current());
     }, "Deleted"),
-    "history-clear": () => {
-      if (!confirm("Delete every dictation entry kept so far? Conversations stay.")) return;
-      run(() => api("history/clear", historyView), "Cleared");
-    },
+    "history-clear": () => askConfirm("Delete every dictation entry kept so far? Conversations stay.",
+      () => run(() => api("history/clear", historyView), "Cleared")),
     ask: () => sendQuestion(),
     "ask-new": () => { askView.conv = ""; wrapped = null; run(() => api("ask/new", {})); },
     "conv-open": (el) => { askView.conv = el.dataset.conv || ""; wrapped = null; show(true); },
@@ -1893,14 +2021,11 @@
       askView.conv = "";
       return out;
     }, "Carried on - ask the next question here or on the pill"),
-    "conv-delete": (el) => {
-      if (!confirm("Delete this conversation from History?")) return;
-      run(async () => {
-        const out = await api("ask/delete", { conv: el.dataset.conv });
-        askView.conv = "";
-        return out;
-      }, "Deleted");
-    },
+    "conv-delete": (el) => askConfirm("Delete this conversation from History?", () => run(async () => {
+      const out = await api("ask/delete", { conv: el.dataset.conv });
+      askView.conv = "";
+      return out;
+    }, "Deleted")),
     "answer-copy": (el) => { const e = findEntry(el.dataset.id); if (e) copy(e.text); },
     "answer-note": (el) => run(() => api("ask/note", { id: el.dataset.id, conv: el.dataset.conv }), "Kept as a note - Wrap up puts them in one file"),
     "answer-say": (el) => run(() => api("ask/say", { id: el.dataset.id, conv: el.dataset.conv })),
@@ -1911,18 +2036,18 @@
     }),
     "wrapped-copy": () => { if (wrapped) copy(wrapped.doc); },
     "wrapped-close": () => { wrapped = null; redraw(); },
-    "dict-add": (el) => run(() => api("voice/word", { term: el.dataset.term }), wordAdded(el.dataset.term)),
-    "word-add": () => {
-      const term = (value("word-new") || "").trim();
-      if (term) run(() => api("voice/word", { term }), wordAdded(term));
+    "offer-correction": (el) => {
+      dictateTab = "corrections";
+      redraw();
+      const wrong = document.getElementById("fix-wrong");
+      if (wrong) { wrong.value = el.dataset.term; document.getElementById("fix-right").focus(); }
     },
-    "word-remove": (el) => run(() => api("voice/word/remove", { term: el.dataset.term }), "Removed"),
     "correction-add": () => {
       const wrong = (value("fix-wrong") || "").trim(), right = (value("fix-right") || "").trim();
-      if (wrong && right) run(() => api("voice/correction", { wrong, right }), `${wrong} becomes ${right} from now on`);
+      if (wrong && right) run(async () => { await api(current() === "dictate" ? "dictate/correction" : "voice/correction", { wrong, right }); return fetchPage(current()); }, `${wrong} becomes ${right} from now on`);
     },
-    "correction-remove": (el) => run(() => api("voice/correction/remove", { wrong: el.dataset.wrong }), "Removed"),
-    learned: (el) => run(() => api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }),
+    "correction-remove": (el) => run(async () => { await api("voice/correction/remove", { wrong: el.dataset.wrong }); return fetchPage(current()); }, "Removed"),
+    learned: (el) => run(async () => { await api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }); return fetchPage(current()); },
       el.dataset.action === "fix" ? "Fixed every time from now on" : el.dataset.action === "never" ? "Flow will not ask again" : "Forgotten"),
     gesture: (el) => run(() => api("settings/gesture", { gesture: el.dataset.value }), "Changed"),
     theme: (el) => {
@@ -1960,9 +2085,9 @@
       // decisions.md 2026-11-24: a program gets a style, and nothing else - the
       // instructions belong to the style.
       const exe = (value("app-exe") || "").trim(), kind = value("app-kind");
-      if (exe && kind) run(() => api("settings/apps", { exe, kind }), "Saved");
+      if (exe && kind) run(async () => { await api("settings/apps", { exe, kind }); appComposer = false; return fetchPage(current()); }, "Saved");
     },
-    "lens-select": (el) => run(() => api("settings/lens", { key: el.dataset.key, select: true }), "Selected"),
+    "lens-select": (el) => run(async () => { await api("settings/lens", { key: el.dataset.key, select: true }); return fetchPage(current()); }, "Selected"),
     "lens-open": (el) => { lensOpen = el.dataset.key; draw(current(), false, true); },
     "lens-close": () => { lensOpen = null; draw(current(), false, true); },
     "lens-save": (el) => {
@@ -1972,41 +2097,37 @@
       run(async () => { const out = await api("settings/lens", body); lensOpen = null; return out; }, "Saved");
     },
     "lens-reset": (el) => run(() => api("settings/lens", { key: el.dataset.key, reset: true }), "Back to the original"),
-    "lens-delete": (el) => {
-      if (confirm("Delete this lens? If it is selected, Ask goes back to the plain answer.")) {
-        run(() => api("settings/lens", { key: el.dataset.key, delete: true }), "Deleted");
-      }
-    },
+    "lens-delete": (el) => askConfirm("Delete this lens? If it is selected, Ask goes back to the plain answer.",
+      () => run(async () => { await api("settings/lens", { key: el.dataset.key, delete: true }); return fetchPage(current()); }, "Deleted")),
     "lens-new": () => run(async () => {
       const out = await api("settings/lens/new", { name: value("lens-new-name") || "", instructions: value("lens-new-text") || "" });
       const box = document.getElementById("lens-new-name"), text = document.getElementById("lens-new-text");
       if (box) box.value = "";
       if (text) text.value = "";
-      return out;
+      lensComposer = false;
+      return fetchPage(current());
     }, "Added"),
-    "style-select": (el) => run(() => api("settings/writing", { default: el.dataset.key }), "Selected"),
+    "style-select": (el) => run(async () => { await api("settings/writing", { default: el.dataset.key }); return fetchPage(current()); }, "Selected"),
     "style-open": (el) => { styleOpen = el.dataset.key; draw(current(), false, true); },
     "style-close": () => { styleOpen = null; draw(current(), false, true); },
     "style-save": (el) => {
       const body = { key: el.dataset.key, instructions: value("style-text") || "" };
       const name = value("style-name");
       if (name !== undefined) body.name = name;
-      run(async () => { const out = await api("settings/style", body); styleOpen = null; return out; }, "Saved");
+      run(async () => { await api("settings/style", body); styleOpen = null; return fetchPage(current()); }, "Saved");
     },
-    "style-reset": (el) => run(() => api("settings/style", { key: el.dataset.key, reset: true }), "Back to the original"),
-    "style-delete": (el) => {
-      if (confirm("Delete this style? Programs that use it go back to the selected style.")) {
-        run(() => api("settings/style", { key: el.dataset.key, delete: true }), "Deleted");
-      }
-    },
+    "style-reset": (el) => run(async () => { await api("settings/style", { key: el.dataset.key, reset: true }); return fetchPage(current()); }, "Back to the original"),
+    "style-delete": (el) => askConfirm("Delete this style? Programs that use it go back to the selected style.",
+      () => run(async () => { await api("settings/style", { key: el.dataset.key, delete: true }); styleOpen = null; return fetchPage(current()); }, "Deleted")),
     "style-new": () => run(async () => {
       const out = await api("settings/style/new", { name: value("style-new-name") || "", instructions: value("style-new-text") || "" });
       const box = document.getElementById("style-new-name"), text = document.getElementById("style-new-text");
       if (box) box.value = "";
       if (text) text.value = "";
-      return out;
+      styleComposer = false;
+      return fetchPage(current());
     }, "Added"),
-    "app-remove": (el) => run(() => api("settings/apps", { exe: el.dataset.exe, kind: "" })),
+    "app-remove": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: "" }); return fetchPage(current()); }),
     "name-save": () => run(() => api("settings/writing", { name: (value("writing-name") || "").trim() }), "Saved"),
     open: (el) => run(() => api("open", { what: el.dataset.what }), null, false),
     update: async () => {
@@ -2043,13 +2164,48 @@
       return api("settings");
     }, "Microphone changed"),
     send: (el) => run(() => api("settings/send", { word: el.value }), `Say "${el.value}" to send`),
-    ws: (el) => run(() => api("settings/workspace", { path: el.value || null }), "Workspace changed"),
+    ws: (el) => run(async () => { await api("settings/workspace", { path: el.value || null }); return fetchPage(current()); }, "Workspace changed"),
+    language: (el) => {
+      const selected = data.languages.selected.filter((code) => code !== el.value);
+      if (el.checked) selected.push(el.value);
+      if (!selected.length) { el.checked = true; return toast("Choose at least one language", true); }
+      run(() => api("settings/languages", {selected}), "Languages saved");
+    },
+    "settings-agent": (el) => run(async () => { await api("agent", {cli: el.value}); return api("settings"); }, "Agent changed"),
     "refine-kind": (el) => run(() => api("settings/writing", { default: el.value }), "Saved"),
     "lens-pick": (el) => run(() => api("settings/lens", { key: el.value, select: true }), "Saved"),
-    "app-kind": (el) => run(() => api("settings/apps", { exe: el.dataset.exe, kind: el.value }), "Saved"),
+    "app-kind": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: el.value }); return fetchPage(current()); }, "Saved"),
     "history-days": (el) => run(() => api("history/days", { days: Number(el.value), ...historyView }), `Kept for ${el.value} days`),
     "fr-mic": (el) => run(() => api("start/mic", { name: el.value || null }), "Microphone changed"),
   };
+
+  async function recordCombo(combo) {
+    if (!recorderState) return;
+    try {
+      const action = recorderState.action;
+      const result = await api("settings/recorder/validate", {action, combo, platform: MAC ? "darwin" : "win32"});
+      if (!result.accepted) {
+        recorderState.result = result;
+        redraw();
+        return;
+      }
+      const out = await api("settings/recorder", {action, combo});
+      data = out;
+      recorderState.result = {accepted: true, binding: out.recorder.binding || combo};
+      redraw();
+    } catch (e) { recorderState.result = {accepted: false, reason: e.message}; redraw(); }
+  }
+
+  function recorderKey(ev) {
+    const mods = [];
+    if (ev.ctrlKey) mods.push("ctrl");
+    if (ev.altKey) mods.push("alt");
+    if (ev.shiftKey) mods.push("shift");
+    if (ev.metaKey) mods.push("win");
+    const named = { " ": "space", Spacebar: "space", Enter: "enter", Escape: "esc", "\\": "backslash" };
+    const key = named[ev.key] || ev.key.toLowerCase();
+    return { mods, key, modifier: ["control", "alt", "shift", "meta", "os"].includes(key) };
+  }
 
   // Words being typed into a field a re-draw can happen under are kept here as they
   // are typed, and the search asks again a moment after the typing stops.
@@ -2082,6 +2238,25 @@
     if (fn) fn(el);
   });
   document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      if (recorderState) { recorderState = null; redraw(); }
+      else if (pendingConfirm) { pendingConfirm = null; redraw(); }
+      else if (current() === "settings") location.hash = "#/home";
+      return;
+    }
+    if (recorderState) {
+      ev.preventDefault();
+      const captured = recorderKey(ev);
+      recorderState.mods = captured.mods;
+      if (!captured.modifier) recordCombo([...captured.mods, captured.key].join("+"));
+      return;
+    }
+    if (ev.key === "," && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      settingsSection = "everyday";
+      location.hash = "#/settings";
+      return;
+    }
     if (ev.key !== "Enter" && ev.keyCode !== 13) return;
     const el = ev.target;
     if (el.id === "ask-text") {
@@ -2099,8 +2274,22 @@
     else if (el.id === "cli-model") ACT["cli-model"]();
     else if (el.id === "chord-keys") ACT.chord();
     else if (el.id === "ask-chord-keys") ACT["ask-chord"]();
-    else if (el.id === "word-new") ACT["word-add"]();
     else if (el.id === "fix-right") ACT["correction-add"]();
+  });
+  document.addEventListener("keyup", (ev) => {
+    if (!recorderState || !["dictate", "ask"].includes(recorderState.action)) return;
+    const captured = recorderKey(ev);
+    if (captured.modifier && (recorderState.mods || []).length >= 2) {
+      ev.preventDefault();
+      recordCombo(recorderState.mods.join("+"));
+    }
+  });
+  document.addEventListener("mousedown", (ev) => {
+    const box = ev.target.closest(".recorder-box");
+    if (!box || ev.target.closest("button")) return;
+    if (![0, 1, 2, 3, 4].includes(ev.button)) return;
+    ev.preventDefault();
+    recordCombo({0: "mouse1", 1: "mouse3", 2: "mouse2", 3: "mouse4", 4: "mouse5"}[ev.button]);
   });
   window.addEventListener("hashchange", () => show(true));
 
@@ -2193,12 +2382,15 @@
 
   // A page reached from the first run gets the first run back, not the page its route
   // was written for: the tuning and history routes answer with Voice and History.
-  const here = (promise) => promise.then((out) => (current() === "start" ? api("start") : out));
+  const here = (promise) => promise.then(() => (current() === "start" ? api("start") : fetchPage(current())));
 
   function voiceBusy(name) {
-    if (!["voice", "dictate"].includes(name) || !data || !data.tune || !data.check) return false;
-    return ["listening", "measuring"].includes(data.tune.state)
-      || ["recording", "decoding"].includes(data.check.state);
+    if (!["voice", "dictate"].includes(name) || !data) return false;
+    const v = name === "dictate" ? data.voice : data;
+    if (!v || !v.tune || !v.check) return false;
+    return ["listening", "measuring"].includes(v.tune.state)
+      || ["recording", "decoding"].includes(v.check.state)
+      || (name === "dictate" && data.chain && ["listening", "decoding"].includes(data.chain.state));
   }
 
   const systemTheme = matchMedia("(prefers-color-scheme: dark)");

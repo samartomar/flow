@@ -276,7 +276,7 @@ uv run python -m flow --cli-model gpt-5.6-luna
 After that it is a click, under **Model** in the same menu, alongside every other name
 you have used and **The CLI's own default**. It has to arrive by flag once because no CLI
 will list its models — `codex exec --help` says `-m, --model <MODEL>` and stops — and
-Flow has no text field to type one into. Settings is a menu, not a dialog.
+Flow has no text field to type one into. Settings is a dialog, opened with Ctrl/Cmd+comma.
 
 Both apply to whichever CLI answers, including a fallback: a walk that reverted to the
 CLI's own defaults the moment the first candidate failed would be slowest exactly when

@@ -39,6 +39,7 @@ from . import edits, kinds, lenses
 from .history import CHOICES as HISTORY_CHOICES
 from .history import DAYS as HISTORY_DAYS
 from .history import DAYS_DEFAULT as HISTORY_DAYS_DEFAULT
+from .languages import CODES as LANGUAGE_CODES
 from .refine import EFFORT_DEFAULT, EFFORTS, MAX_TIMEOUT_SEC
 
 
@@ -571,6 +572,7 @@ class Profile:
         self.style_edits: dict[str, str] = {}
         #: When each style was last used, seconds since the epoch, for the Styles page.
         self.style_used: dict[str, float] = {}
+        self.style_shortcuts: dict[str, str] = {}
         #: The selected lens Ask answers through (`flow/lenses.py`, decisions.md
         #: 2026-11-24). "none" - a plain answer - unless somebody chose another.
         self.lens: str = lenses.NONE
@@ -681,6 +683,11 @@ class Profile:
         #: the system default, which is also what a name that is not connected falls back
         #: to, said out loud at launch.
         self.mic_device: str | None = None
+        self.languages: list[str] = list(LANGUAGE_CODES)
+        self.mic_order: list[str] = []
+        self.sounds: bool = False
+        self.pause_media: bool = False
+        self.ignored_apps: list[str] = []
         #: How long to wait for the agent CLI, in seconds, or None for the shipped
         #: `refine.TIMEOUT_SEC`. `--cli-timeout` wins over it.
         self.cli_timeout: float | None = None
@@ -789,6 +796,7 @@ class Profile:
         self.styles = take("styles", lambda v, _d: _styles(v), [])
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
+        self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
         self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
         if self.refine_kind not in self.style_keys():
             self.refine_kind = REFINE_KIND_DEFAULT
@@ -851,6 +859,14 @@ class Profile:
             self.faults.append("parakeet_model")
             self.parakeet_model = "auto"
         self.mic_device = take("mic_device", _text)
+        selected = take("languages", lambda v, _d: _text_list(v, len(LANGUAGE_CODES)),
+                        list(LANGUAGE_CODES))
+        self.languages = ([code for code in LANGUAGE_CODES if code in selected]
+                          if selected else list(LANGUAGE_CODES))
+        self.mic_order = take("mic_order", lambda v, _d: _text_list(v, 32), [])
+        self.sounds = take("sounds", _flag, False)
+        self.pause_media = take("pause_media", _flag, False)
+        self.ignored_apps = take("ignored_apps", lambda v, _d: _text_list(v, 64), [])
         # A wait is a positive number of seconds no longer than the flag would accept;
         # anything else degrades to the shipped wait and is named, like any wrong type.
         timeout = take("cli_timeout", _number)
@@ -953,6 +969,7 @@ class Profile:
             "styles": [dict(e) for e in self.styles],
             "style_edits": dict(self.style_edits),
             "style_used": dict(self.style_used),
+            "style_shortcuts": dict(self.style_shortcuts),
             "lens": self.lens,
             "lenses": [dict(e) for e in self.lenses],
             "lens_edits": dict(self.lens_edits),
@@ -985,6 +1002,11 @@ class Profile:
             "mac_speech_migration": self.mac_speech_migration and not self.speech_build,
             "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
+            "languages": list(self.languages),
+            "mic_order": list(self.mic_order),
+            "sounds": self.sounds,
+            "pause_media": self.pause_media,
+            "ignored_apps": list(self.ignored_apps),
             "cli_timeout": self.cli_timeout,
             "warm": self.warm,
             "history": self.history if self.history in HISTORY_CHOICES else None,

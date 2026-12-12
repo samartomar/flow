@@ -1997,6 +1997,8 @@ class CompactPill(tk.Tk):
                 self._paste_last()
             elif name == "rewrite":
                 self._rewrite_last()
+            elif name.startswith("style:"):
+                self.session.rewrite_last(name.split(":", 1)[1])
             elif name == "open_notes":
                 window = vars(self.session).get("flow_window")
                 if window is not None:
@@ -3387,6 +3389,9 @@ class CompactPill(tk.Tk):
                 self._mic_gone = True
             return
         self._mic_gone = False
+        from . import sounds
+
+        sounds.capture("start", self.session.profile)
         # **Armed here, and this is the whole of "push to talk does nothing".**
         # `_frame` pumps the session only while armed — `session.tick()` is
         # what reads the microphone — and this used to be set in
@@ -3473,7 +3478,12 @@ class CompactPill(tk.Tk):
         held = (time.perf_counter() - self._hold_since
                 if self._hold_since is not None else 0.0)
         self._hold_since = None
+        was_talking = self._press_talking
         self._press_talking = False
+        if was_talking:
+            from . import sounds
+
+            sounds.capture("stop", self.session.profile)
         # Words the strip showed during the hold. A hold the session took as a command -
         # "done", "scratch that", "make it shorter" - leaves the draft as it was, and
         # without this it was told "heard nothing - check the microphone" (found driving
@@ -3985,8 +3995,14 @@ class CompactPill(tk.Tk):
         # frame that made it, and a radio row with no variable draws no tick.
         self._style_var = tk.StringVar(value=chosen if kinds.valid(chosen) else kinds.PROMPT)
         m.add_command(label="Refine writes", state="disabled")
+        table = getattr(profile, "style_shortcuts", {})
+        shortcuts = table if isinstance(table, dict) else {}
         for key in kinds.keys():
-            m.add_radiobutton(label=kinds.get(key).label, value=key, variable=self._style_var,
+            shortcut = shortcuts.get(key, "")
+            if not isinstance(shortcut, str):
+                shortcut = ""
+            label = kinds.get(key).label + (f" · {shortcut}" if shortcut else "")
+            m.add_radiobutton(label=label, value=key, variable=self._style_var,
                               command=lambda k=key: self.session.select_style(k))
         m.add_command(label="Styles...", command=lambda: self._open_home("styles"))
         m.add_separator()
@@ -4769,6 +4785,13 @@ class CompactPill(tk.Tk):
         else:
             kind = kinds.get(getattr(self.session, "refine_kind", kinds.PROMPT))
             self._card_title = kind.tag.replace("written", "Rewritten", 1)
+            profile = getattr(self.session, "profile", None)
+            table = getattr(profile, "style_shortcuts", {})
+            shortcut = table.get(kind.key, "") if isinstance(table, dict) else ""
+            if not isinstance(shortcut, str):
+                shortcut = ""
+            if shortcut:
+                self._card_title += f" · {shortcut}"
             changes = sum(1 for op, *_rest in difflib.SequenceMatcher(
                 None, heard, landed).get_opcodes() if op != "equal")
             self._panel_heard = (f"{changes} changes." if changes != 1 else "One change.")
