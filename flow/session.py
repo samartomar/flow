@@ -636,10 +636,9 @@ class DecodeWorker:
         #: a mis-heard command. Queued like finals, because losing one means paying the
         #: CLI call this exists to avoid.
         self._rescues: deque[tuple[np.ndarray, str, Utterance | None]] = deque()
-        #: (kind, text, seconds). The duration rides along so a caller can record
-        #: it without draining `timings`, which the soak test reads for its own
-        #: latency check and would otherwise find empty.
-        self._out: deque[tuple[str, str, float]] = deque()
+        #: (kind, text, seconds, confidence, utterance, decode). The duration and
+        #: optional raw/fixed/word-score record ride with their own result.
+        self._out: deque[tuple] = deque()
         #: Recent decode durations as (kind, seconds). Bounded, so this is safe to keep
         #: on in a long session; the soak test reads it to check latency does not drift.
         self.timings: deque[tuple[str, float]] = deque(maxlen=300)
@@ -703,7 +702,7 @@ class DecodeWorker:
             self._rescues.append((audio, hotwords, utterance))
             self._cv.notify()
 
-    def results(self) -> list[tuple[str, str, float, float | None]]:
+    def results(self) -> list[tuple]:
         with self._cv:
             out = list(self._out)
             self._out.clear()
@@ -791,10 +790,12 @@ class DecodeWorker:
             # `Mic.dropped` is read.
             take = getattr(self._asr, "take_confidence", None)
             confidence = take() if callable(take) else None
+            take_decode = getattr(self._asr, "take_decode", None)
+            decode = take_decode() if callable(take_decode) else None
             with self._cv:
                 self._busy = False
                 self.timings.append((kind, elapsed))
-                self._out.append((kind, text, elapsed, confidence, utterance))
+                self._out.append((kind, text, elapsed, confidence, utterance, decode))
 
 
 @dataclass
@@ -1159,6 +1160,9 @@ class Session:
         #: The last refine result and the words it was made from, so a Send of that
         #: result is kept as refined rather than as dictation somebody else wrote.
         self._refined: dict | None = None
+        self._refine_failed = False
+        self._last_decode: dict | None = None
+        self.egress: deque[dict] = deque(maxlen=500)
         #: The words the refine in flight was asked to shape.
         self._refine_before = ""
         #: Whether the rewrite in flight is a whole-text one (a kind) or an instruction.
@@ -2398,7 +2402,11 @@ class Session:
             # History page can hand the words back — the recovery P2 promised and a
             # bubble note that scrolls away never delivered.
             if getattr(drop, "final", False) and drop.text.strip():
-                self.history.add(SET_ASIDE, drop.text, reason=drop.reason)
+                decode, self._last_decode = self._last_decode, None
+                self.history.add(SET_ASIDE, drop.text, reason=drop.reason,
+                                 heard=(decode or {}).get("heard", ""),
+                                 corrected=(decode or {}).get("corrected", ""),
+                                 word_scores=(decode or {}).get("word_scores", []))
 
     def _say_exits(self) -> None:
         """Name the ways out that still work — once per draft, and never for no draft.
@@ -2952,7 +2960,11 @@ class Session:
         self._trigger_pending = None
 
     def _pump_decodes(self) -> None:
-        for kind, text, elapsed, confidence, utterance in self.worker.results():
+        for result in self.worker.results():
+            kind, text, elapsed, confidence, utterance = result[:5]
+            decode = result[5] if len(result) > 5 else None
+            if kind == "final":
+                self._last_decode = decode
             self.diag.write("decode", route=kind, ms=round(elapsed * 1000))
             if kind == "error":
                 self._emit("error", text)
@@ -3231,10 +3243,16 @@ class Session:
         # a paste that did not land. A copy has no warnings: any problem is a failure.
         if copied:
             how = "not copied" if problem else "copied"
+        elif (problem or "").strip().lower() == "cancelled":
+            how = "cancelled"
         else:
             how = "not pasted" if "not pasted" in (problem or "") else "pasted"
         fields = {"app": self.target_app if isinstance(self.target_app, str) else "",
                   "words": len(text.split()), "how": how, "note": problem or ""}
+        decode, self._last_decode = self._last_decode, None
+        if decode:
+            fields.update(heard=decode.get("heard", ""), corrected=decode.get("corrected", ""),
+                          word_scores=decode.get("word_scores", []))
         # The trace's copy of the outcome (decisions.md 2026-11-24): `how` and a reason
         # *category*, never the note, which can quote a window title.
         self.diag.write("landed", how=how.replace(" ", "_"),
@@ -3245,10 +3263,19 @@ class Session:
         # Handed over: whatever was on the panel has been sent.
         self._refine_open = False
         if refined is not None and refined["text"].strip() == text:
-            entry = self.history.add(REFINED, text, heard=refined["heard"],
-                                     cli=refined["cli"], secs=refined["secs"], **fields)
+            fields.update(heard=refined["heard"], corrected=refined["heard"],
+                          outcome="refined", style=refined.get("style", self.refine_kind))
+            entry = self.history.add(REFINED, text, cli=refined["cli"],
+                                     secs=refined["secs"], **fields)
+            self.egress.append(make_entry(REFINED, text, cli=refined["cli"],
+                                          heard=refined["heard"], corrected=refined["heard"]))
         else:
+            fields["outcome"] = ("cancelled" if how == "cancelled" else
+                                 "kept_as_said" if self._refine_failed else "dictated")
+            if self._refine_failed:
+                fields["style"] = self.refine_kind
             entry = self.history.add(DICTATED, text, **fields)
+        self._refine_failed = False
         landed = refined is not None and refined["text"].strip() == text
         self._track_paste(raw, how, window, submitted,
                           entry["id"] if isinstance(entry, dict) else "",
@@ -5257,12 +5284,14 @@ class Session:
         if revised is not None:
             # What the CLI made and what it was made from, so the Send that hands this
             # text over is kept as refined, with both halves (`delivered`). The raw
-            # words a failed refine leaves behind are dictation, and are kept as that.
+            # words a failed refine leaves behind are kept as said on delivery.
             self._refined = {
                 "text": revised, "heard": self._refine_before, "cli": note,
+                "style": self.refine_kind,
                 "secs": round(time.perf_counter() - self._cli_started, 1),
             }
         if revised is None:
+            self._refine_failed = True
             self._emit("error", f"refine failed ({note}) — draft unchanged")
         elif reply:
             # Refine-as-mode's delivery: the shaped text is the *result*, to be
@@ -5936,9 +5965,12 @@ class Session:
         seen = self._screen_name(shot) if shot is not None else ""
         self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
-                           ws=self._refine_cwd, via="typed" if typed else "voice",
+                           ws=self._refine_cwd,
+                           via="live" if live_task else "typed" if typed else "voice",
+                           cli=self._provider() or "", outcome="asked",
                            screen=getattr(shot, "app", "") or ("window" if shot else ""))
         self.exchanges.append(entry)
+        self.egress.append(entry)
         self.history.keep(entry)
         self.diag.write("ask", op=op, chars=len(question),
                         sent=len(kept), mode=self.mode, artifact=artifact,

@@ -277,6 +277,23 @@ class TestTheTranscriber(_TempCase):
         self.assertIsNone(getattr(self.t, "take_confidence", None))
         self.assertFalse(getattr(self.t, "cancellable", False))
 
+    def test_raw_fixed_and_per_word_token_scores_survive_the_decode(self):
+        adapter = self.fake.built[0][3] if self.fake.built else None
+        if adapter is None:
+            self.t.load()
+            adapter = self.fake.built[0][3]
+        adapter.answer = _Result("hello world", [-0.2, -0.9])
+        adapter.answer.tokens = ["▁hello", "▁world"]
+        self.assertEqual(self.t.text(self.audio()), "hello world")
+        self.assertEqual(self.t.take_decode(), {
+            "heard": "hello world", "corrected": "hello world",
+            "word_scores": [
+                {"word": "hello", "score": -0.2, "scale": "token"},
+                {"word": "world", "score": -0.9, "scale": "token"},
+            ],
+        })
+        self.assertIsNone(self.t.take_decode())
+
     def test_the_users_declared_corrections_are_applied(self):
         lex = mock.Mock()
         lex.apply.side_effect = lambda text: text.replace("hello", "HELLO")
