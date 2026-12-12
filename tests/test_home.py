@@ -266,7 +266,7 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
                             == ["ok"]):
                         acks.add(node.name)
         called = {route for route, name in routes.items() if name in acks}
-        self.assertEqual(called, {"open", "replies/preview", "failure/fix"})
+        self.assertEqual(called, {"open", "replies/preview", "failure/fix", "flow-window/open"})
         for route in called:
             with self.subTest(route=route):
                 calls = re.findall(r'run\(\(\) => api\("%s"[^\n]*' % re.escape(route), js)

@@ -1,4 +1,4 @@
-/* Flow Home. One page, six views, no build step and no dependencies.
+/* Flow Home. One page, several views, no build step and no dependencies.
  *
  * The server hands this window a token once, in the URL fragment (which never reaches a
  * server); it is kept in sessionStorage and sent on every call as X-Flow-Token. Views
@@ -142,11 +142,12 @@
     { id: "home", label: "Home", icon: "home" },
     { group: "Dictate" },
     { id: "history", label: "History", icon: "history", tint: C.type },
+    { id: "notes", label: "Notes", icon: "pencil", tint: C.refine, window: "notes" },
     { id: "voice", label: "Voice", icon: "wave", tint: C.type },
     { group: "Refine" },
     { id: "styles", label: "Styles", icon: "pencil", tint: C.refine },
     { group: "Ask" },
-    { id: "ask", label: "Conversations", icon: "chat", tint: C.ask },
+    { id: "ask", label: "Conversations", icon: "chat", tint: C.ask, window: "conversations" },
     { id: "lenses", label: "Lenses", icon: "search", tint: C.ask },
     { group: "Setup" },
     { id: "models", label: "Models", icon: "layers" },
@@ -159,7 +160,8 @@
       if (n.group) return `<div class="label">${esc(n.group)}</div>`;
       const on = n.id === here;
       const tint = on ? (n.tint || C.text) : C.muted;
-      return `<a href="#/${n.id}" ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
+      const open = n.window ? `data-act="flow-window-open" data-tab="${esc(n.window)}"` : "";
+      return `<a href="#/${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
     }).join("");
   }
 
@@ -1683,6 +1685,7 @@
   }
 
   const ACT = {
+    "flow-window-open": (el) => run(() => api("flow-window/open", {tab: el.dataset.tab}), null, false),
     "failure-fix": (el) => {
       if (recoveryMode) {
         location.href = el.dataset.action === "report_crash"
