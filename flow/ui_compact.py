@@ -1997,6 +1997,10 @@ class CompactPill(tk.Tk):
                 self._paste_last()
             elif name == "rewrite":
                 self._rewrite_last()
+            elif name == "open_notes":
+                window = vars(self.session).get("flow_window")
+                if window is not None:
+                    window.open("notes")
             elif name == "quit":
                 self.quit_app()
                 return False
@@ -2303,6 +2307,9 @@ class CompactPill(tk.Tk):
                     self._panel_heard = ev.text
                     self._panel_heard_final = False
             elif ev.kind == "reply_partial":
+                if self.session.mode == CONVERSE \
+                        and vars(self.session).get("flow_window") is not None:
+                    continue
                 # The answer so far, over ACP (decisions.md 2026-12-04): the card opens
                 # on the first words instead of the last, and grows as they come. A
                 # Refine lands where it was said and has no card to grow.
@@ -2313,6 +2320,10 @@ class CompactPill(tk.Tk):
                     if not self._panel_open:
                         self._open_panel()
             elif ev.kind == "reply":
+                window = vars(self.session).get("flow_window")
+                if (self.session.mode == CONVERSE and window is not None) \
+                        or (window is not None and vars(window).get("_refining_note")):
+                    continue
                 if ev.text:
                     # Whatever hold is in flight has been overtaken: this
                     # answer is newer than the exchange that hold was going to
@@ -2749,6 +2760,21 @@ class CompactPill(tk.Tk):
             self._sync_shell()
         self._handed_over(text, problem or "", copied=True)
 
+    def deliver_to(self, text: str, target) -> str:
+        """Land explicit writing at a captured target through the hold's own checks.
+
+        The Flow window and the pill's cards share this boundary with a hold:
+        ``_hand`` owns target, secure-input and not-pasted checks, and
+        ``_handed_over`` owns History. No Enter is pressed.
+        """
+        if self.on_send:
+            problem = self._hand(text, target)
+            self._handed_over(text, problem, window=None)
+            return problem
+        problem = _copy_to_clipboard(self, text)
+        self._handed_over(text, problem or "", copied=True)
+        return problem
+
     def _handed_over(self, text: str, problem: str = "",
                      copied: bool = False, window=None,
                      submitted: bool = False) -> None:
@@ -2942,7 +2968,7 @@ class CompactPill(tk.Tk):
                 self._flash = FLASH_FRAMES
             self._say(problem)
 
-    def _paste_last(self, restore: bool = False) -> None:
+    def _paste_last(self, restore: bool = False, text: str = "") -> None:
         """Paste last (decisions.md 2026-09-23, "History"): the newest thing a
         Send handed over, pasted again into the window in front — from the menu
         row, the `paste_last` shortcut and the tray.
@@ -2952,9 +2978,10 @@ class CompactPill(tk.Tk):
         foreground back, and the tray's menu has just taken it. `restore` is
         the tray's case — its menu leaves one of Flow's own windows in front,
         which `inject.paste` rightly refuses to paste over, so the window the
-        paste is aimed at is handed the foreground back first.
+        paste is aimed at is handed the foreground back first. Home may supply the
+        exact row to recover; it still takes this same landing path and is not re-kept.
         """
-        text = getattr(self.session, "last_handed", "")
+        text = text or getattr(self.session, "last_handed", "")
         if not isinstance(text, str) or not text:
             self._say("nothing to paste yet - Flow has not sent anything")
             return
@@ -3467,6 +3494,10 @@ class CompactPill(tk.Tk):
                 self._send_pending = True
             elif self.session.mode in PANEL_SPEC:
                 self._ask_pending = True
+                if self.session.mode == CONVERSE:
+                    window = vars(self.session).get("flow_window")
+                    if window is not None:
+                        window.open("conversation")
             # The 5 ms clock again, for the other half of the gesture: the
             # decode landing. On the frame alone the release-to-paste path
             # carries up to two more repaints of latency, which the
@@ -3906,7 +3937,19 @@ class CompactPill(tk.Tk):
         self._landing_var = tk.BooleanVar(master=self, value=prefs.get(app) == "draft")
         m.add_checkbutton(label=f"Hold a draft for {app.rsplit('.', 1)[0]}",
                           variable=self._landing_var, command=self._toggle_landing)
+        if self._drafting is not None and vars(self.session).get("flow_window") is not None:
+            m.add_command(label="Expand held draft", command=self._expand_draft)
         m.add_separator()
+
+    def _expand_draft(self) -> None:
+        window = vars(self.session).get("flow_window")
+        if window is None:
+            return
+        target = self._drafting if self._drafting is not None else self.paste_target
+        window.expand_draft(target=target,
+                            target_app=getattr(self.session, "target_app", "") or "")
+        self._drafting = None
+        self._close_panel()
 
     def _add_style_rows(self, m) -> None:
         """The style Refine writes in, ticked (decisions.md 2026-11-24): the same setting

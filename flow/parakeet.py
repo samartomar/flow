@@ -113,6 +113,7 @@ import hashlib
 import http.client
 import importlib.util
 import io
+import math
 import os
 import shutil
 import stat
@@ -1128,6 +1129,37 @@ def mean_logprob(result) -> float | None:
     return float(np.mean(np.asarray(probs, dtype=np.float64)))
 
 
+def token_word_scores(result) -> list[dict]:
+    """Group SentencePiece tokens into the displayed words, retaining their log-probs."""
+    tokens = getattr(result, "tokens", None)
+    probs = getattr(result, "logprobs", None)
+    text = (getattr(result, "text", "") or "").strip()
+    if not isinstance(tokens, (list, tuple)) or not isinstance(probs, (list, tuple)) \
+            or len(tokens) != len(probs):
+        return []
+    if tokens and len(tokens) == len(text.split()) \
+            and not any(str(token).startswith(("▁", " ")) for token in tokens):
+        return [{"word": word, "score": float(score), "scale": "token"}
+                for word, score in zip(text.split(), probs)
+                if isinstance(score, (int, float)) and math.isfinite(score)]
+    grouped: list[tuple[str, list[float]]] = []
+    for token, score in zip(tokens, probs):
+        if not isinstance(token, str) or isinstance(score, bool) \
+                or not isinstance(score, (int, float)) or not math.isfinite(score):
+            continue
+        piece = token.replace("▁", " ").strip()
+        if not piece:
+            continue
+        if token.startswith(("▁", " ")) or not grouped:
+            grouped.append((piece, []))
+        else:
+            word, scores = grouped[-1]
+            grouped[-1] = (word + piece, scores)
+        grouped[-1][1].append(float(score))
+    return [{"word": word, "score": float(np.mean(scores)), "scale": "token"}
+            for word, scores in grouped if scores]
+
+
 def decode(model, audio: np.ndarray) -> tuple[str, float | None]:
     """`(text, mean token log-probability)` for mono float32 audio at 16 kHz."""
     result = model.recognize(audio, sample_rate=SAMPLE_RATE)
@@ -1166,6 +1198,8 @@ class ParakeetTranscriber:
         self._lock = threading.Lock()
         self._drops: list[Drop] = []
         self._drops_lock = threading.Lock()
+        self._decode: dict | None = None
+        self._recognised_scores: list[dict] = []
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -1202,6 +1236,10 @@ class ParakeetTranscriber:
         with self._drops_lock:
             out, self._drops = self._drops, []
             return out
+
+    def take_decode(self) -> dict | None:
+        decode, self._decode = self._decode, None
+        return decode
 
     def identity(self) -> list[tuple[str, str]]:
         """What decides this build's numbers, as (component, version) for the trace.
@@ -1240,7 +1278,9 @@ class ParakeetTranscriber:
             return ""
         self.load()
         with self._lock:
+            self._recognised_scores = []
             raw, lp, conf = self._recognise(block)
+            scores = self._recognised_scores
             if not raw:
                 return ""
             reason = invented_reason(raw, None, None, None, mean_token_logprob=lp,
@@ -1254,11 +1294,14 @@ class ParakeetTranscriber:
                 if self._quiet_replay_empty(block):
                     reason = "unconfirmed-quiet-word"
         if reason is not None:
+            self._decode = {"heard": raw, "corrected": normalise(raw), "word_scores": scores}
             with self._drops_lock:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
-        return self.lexicon.apply(normalise(raw))
+        corrected = self.lexicon.apply(normalise(raw))
+        self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
+        return corrected
 
     def _quiet_replay_empty(self, block: np.ndarray) -> bool:
         """Confirm silence at -20 dBFS peak, under the same model lock as the first pass."""
@@ -1279,8 +1322,9 @@ class ParakeetTranscriber:
         model = self._model
         if model is None:  # unloaded between load() and here
             raise NotAvailable("the Parakeet model was unloaded")
-        text, lp = decode(model, block)
-        return text, lp, None
+        result = model.recognize(block, sample_rate=SAMPLE_RATE)
+        self._recognised_scores = token_word_scores(result)
+        return (getattr(result, "text", "") or "").strip(), mean_logprob(result), None
 
 
 # -- the GPU helper process --------------------------------------------------------
@@ -1450,6 +1494,16 @@ def mean_word_conf(words) -> float | None:
     """
     values = [w["conf"] for w in (words or []) if isinstance(w.get("conf"), (int, float))]
     return float(np.mean(values)) if values else None
+
+
+def helper_word_scores(words) -> list[dict]:
+    scores = []
+    for item in words or []:
+        word, conf = item.get("word", item.get("text", "")), item.get("conf")
+        if (isinstance(word, str) and word.strip() and not isinstance(conf, bool)
+                and isinstance(conf, (int, float)) and math.isfinite(conf)):
+            scores.append({"word": word.strip(), "score": conf, "scale": "word"})
+    return scores
 
 
 class _Helper:
@@ -1737,6 +1791,7 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
         if words is not None and (not isinstance(words, list)
                                   or any(not isinstance(w, dict) for w in words)):
             raise NotAvailable("the GPU helper returned invalid word metadata")
+        self._recognised_scores = helper_word_scores(words)
         return answer["text"].strip(), None, mean_word_conf(words)
 
 

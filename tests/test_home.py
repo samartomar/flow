@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import audio, kinds, mac_app, stats  # noqa: E402
 from flow.asr import WhisperTranscriber  # noqa: E402
-from flow.home import Home  # noqa: E402
+from flow.home import Home, PAGES  # noqa: E402
 from flow.home import api as api_mod  # noqa: E402
 from flow.home import models as models_mod  # noqa: E402
 from flow.home import window as window_mod  # noqa: E402
@@ -266,7 +266,7 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
                             == ["ok"]):
                         acks.add(node.name)
         called = {route for route, name in routes.items() if name in acks}
-        self.assertEqual(called, {"open", "replies/preview", "failure/fix"})
+        self.assertEqual(called, {"open", "replies/preview", "failure/fix", "flow-window/open"})
         for route in called:
             with self.subTest(route=route):
                 calls = re.findall(r'run\(\(\) => api\("%s"[^\n]*' % re.escape(route), js)
@@ -396,6 +396,50 @@ class TestTheLiveStrip(unittest.TestCase):
         self.assertEqual(h.call("GET", "/api/nope")[0], 404)
 
 
+class TestTheRedesignedRail(unittest.TestCase):
+    def test_the_order_is_decided_and_unbuilt_destinations_keep_existing_pages(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        nav = js[js.index("const NAV = ["):js.index("function renderNav")]
+        labels = ['label: "Today"', 'label: "History"', 'label: "Notes"',
+                  'label: "Dictate"', 'label: "Refine"', 'label: "Ask"',
+                  'label: "Settings"']
+        self.assertEqual([nav.index(label) for label in labels], sorted(nav.index(label) for label in labels))
+        for page in ("home", "history", "notes", "dictate", "refine", "ask", "settings"):
+            self.assertIn(page, PAGES)
+        self.assertIn('notes: "ask"', js)
+        self.assertIn('dictate: "voice"', js)
+        self.assertIn('refine: "settings"', js)
+
+
+class TestTodayAndHistorySurface(unittest.TestCase):
+    def test_today_has_rows_actions_accuracy_receipt_and_one_tip(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        home = js[js.index("const OUTCOME_WORD"):js.index("// ------------------------------------------------------------------ Models")]
+        for words in ("<h1>Today</h1>", "Dictated", "Refined as", "Asked", "Set aside",
+                      "Not pasted", "Cancelled", "Kept as said", "Copy", "Paste again", "More",
+                      "How well Flow hears you", "Measure again", "What left ${HERE} today",
+                      "Show all ${wordCount(r)} words", "What Flow heard"):
+            self.assertIn(words, home)
+        self.assertIn("today-actions", home)
+        self.assertIn("receipt-open", home)
+
+    def test_history_skeleton_waits_300ms_and_long_rows_clamp_to_three_lines(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        css = (STATIC / "app.css").read_text(encoding="utf-8")
+        self.assertIn("setTimeout", js)
+        self.assertIn("300", js[js.index("async function show"):js.index("// How to find the focused control")])
+        self.assertIn("historySkeleton", js)
+        self.assertIn("-webkit-line-clamp: 3", css)
+        self.assertIn("No results for", js)
+
+    def test_always_write_it_as_has_an_in_page_confirmation(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("Always write it as…", js)
+        self.assertIn("correctionConfirm", js)
+        self.assertIn("correction-yes", js)
+        self.assertIn("confirmed: true", js)
+
+
 class TestHomeFailureBanners(unittest.TestCase):
     def test_every_level_three_failure_has_a_banner_with_its_one_primary_fix(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
@@ -460,11 +504,10 @@ class TestTheHomePage(unittest.TestCase):
         h.session.asr = asr
         return {s["id"]: s for s in h.call("GET", "/api/home")[1]["setup"]}["words"]
 
-    def test_on_whisper_the_words_step_asks_for_words(self):
-        # Whisper takes the word list as a bias, so a plain word does help there.
+    def test_even_on_whisper_the_setup_teaches_corrections_not_plain_words(self):
         step = self._words_step(Pumped(self), "whisper", ["kubectl"])
-        self.assertEqual(step["title"], "Add the words you say")
-        self.assertTrue(step["done"])
+        self.assertEqual(step["title"], "Fix the names Flow mishears")
+        self.assertFalse(step["done"])
 
     def test_on_parakeet_a_plain_word_does_not_finish_the_words_step(self):
         # Parakeet ignores the word list (decisions.md 2026-12-11), so the step asks for a
@@ -478,6 +521,98 @@ class TestTheHomePage(unittest.TestCase):
         step = self._words_step(Pumped(self), "parakeet", ["cube cuttle -> kubectl"])
         self.assertTrue(step["done"])
         self.assertEqual(step["detail"], "1 correction")
+
+    def test_today_uses_kept_rows_and_counts_egress_without_previewing_content(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        now = time.time()
+        h.session.history.add("refined", "secret refined words", at=now, cli="claude",
+                              heard="private heard words", style="Prompt")
+        h.session.history.add("asked", "private question", at=now + 1, cli="claude")
+        h.session.history.add("dictated", "local only", at=now + 2, how="pasted")
+        h.session.history.flush()
+        code, page = h.call("GET", "/api/home")
+        self.assertEqual(code, 200)
+        self.assertEqual([row["text"] for row in page["recent"][:3]],
+                         ["local only", "private question", "secret refined words"])
+        self.assertEqual(page["recent"][0]["outcome"], "dictated")
+        self.assertEqual(page["receipt"]["texts"], 2)
+        self.assertEqual(page["receipt"]["audio"], 0)
+        self.assertNotIn("private", str(page["receipt"]))
+        code, detail = h.call("POST", "/api/home/receipt")
+        self.assertEqual(code, 200)
+        self.assertEqual([item["text"] for item in detail["items"]],
+                         ["private question", "private heard words"])
+        self.assertEqual({item["agent"] for item in detail["items"]}, {"Claude Code"})
+
+    def test_live_voice_audio_is_separate_from_text_egress_and_agents_are_named(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        h.session.history.add("asked", "a live question", via="live", cli="codex")
+        h.session.history.add("refined", "a result", heard="a spoken prompt", cli="claude")
+        h.session.history.flush()
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual((page["receipt"]["audio"], page["receipt"]["texts"]), (1, 1))
+        self.assertIn("OpenAI", page["receipt"]["sentence"])
+        self.assertEqual(page["receipt"]["agents"], [{"name": "Claude Code", "texts": 1}])
+        detail = h.call("POST", "/api/home/receipt")[1]
+        self.assertEqual({item["kind"] for item in detail["items"]}, {"audio", "refine"})
+
+    def test_today_reads_accuracy_and_its_previous_measurement(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        (h.folder / "accuracy.json").write_text(json.dumps([
+            {"at": time.time() - 86400, "errors_per_hundred": 9.0},
+            {"at": time.time(), "errors_per_hundred": 6.1},
+        ]), encoding="utf-8")
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(page["accuracy"]["percent"], 94)
+        self.assertEqual(page["accuracy"]["previous_percent"], 91)
+        self.assertEqual(page["accuracy"]["trend"], "up")
+        self.assertEqual(page["accuracy"]["errors_per_hundred"], 6.1)
+
+    def test_day_one_includes_setup_and_model_download_without_marking_dictation_broken(self):
+        h = Pumped(self)
+        h.session._recent = []
+        h.session.asr.loaded = False
+        h.session.asr.loading = True
+        h.session.provider = ""
+        page = h.call("GET", "/api/home")[1]
+        self.assertTrue(page["day_one"])
+        self.assertEqual(page["model"]["state"], "loading")
+        self.assertFalse(page["agent_available"])
+        self.assertEqual(page["health"], "listening")
+        self.assertLessEqual(len(page["tips"]), 1)
+        self.assertTrue(page["setup"])
+
+    def test_memory_rows_open_what_flow_heard_and_recover_without_history_consent(self):
+        h = Pumped(self)
+        page = h.call("GET", "/api/home")[1]
+        row = page["recent"][0]
+        self.assertEqual(row["id"], "memory-0")
+        code, detail = h.call("POST", "/api/history/heard", {"id": row["id"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["heard"], row["text"])
+        h.home.surface = mock.Mock()
+        code, _answer = h.call("POST", "/api/history/recover", {"id": row["id"]})
+        self.assertEqual(code, 200)
+        h.home.surface._paste_last.assert_called_once_with(text=row["text"])
+        code, _answer = h.call("POST", "/api/history/fix", {
+            "id": row["id"], "wrong": "PILL_HOLD_SEC", "right": "HOLD_TIME"})
+        self.assertEqual(code, 200)
+        changed = h.call("GET", "/api/home")[1]["recent"][0]
+        self.assertIn("HOLD_TIME", changed["text"])
+        self.assertEqual(h.call("POST", "/api/history/delete", {"id": row["id"]})[0], 200)
+        self.assertNotIn("HOLD_TIME", h.call("GET", "/api/home")[1]["recent"][0]["text"])
+        self.assertEqual(h.session.history.entries(), [])
+
+    def test_today_names_the_stopped_snapshot_without_hiding_recent_words(self):
+        h = Pumped(self)
+        h.session.failures = [{"code": "core_crashed"}]
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(page["running"], False)
+        self.assertEqual(page["health"], "stopped")
+        self.assertTrue(page["recent"])
 
     def test_a_workspace_marks_its_step_done(self):
         h = Pumped(self)

@@ -17,6 +17,7 @@ Nothing here opens a real microphone, loads a model or touches the real `~/.flow
 """
 
 import collections
+import json
 import queue
 import sys
 import tempfile
@@ -320,6 +321,7 @@ class TestTheCompactPillSaysWhyItCannotListen(unittest.TestCase):
 class TestTheAccuracyCheckEndToEnd(unittest.TestCase):
     def test_five_takes_scored_and_the_microphone_back(self):
         h = Pumped(self, rate=8.0)
+        h.profile.history = "keep"
         self.assertEqual(h.call("/api/voice/check", {"action": "start"})[0], 200)
         self.assertTrue(h.session.mic_on_loan)
         check = h.home.voice.check
@@ -330,6 +332,10 @@ class TestTheAccuracyCheckEndToEnd(unittest.TestCase):
         page = h.call("/api/voice", method="GET")[1]
         self.assertIsNotNone(page["check"]["per_hundred"])
         self.assertEqual(page["check"]["offers"], ["Priya", "Samir"])
+        measurements = json.loads((h.folder / "accuracy.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(measurements), 1)
+        self.assertEqual(set(measurements[0]), {"at", "errors_per_hundred"})
+        self.assertNotIn("Priya", str(measurements))
         deadline = time.time() + 2
         while h.session.mic_on_loan and time.time() < deadline:
             time.sleep(0.01)

@@ -87,6 +87,7 @@ from .shortcuts import (  # noqa: F401 - the shared table, re-exported
     VK_SEMICOLON,
     VK_M,
     VK_Q,
+    VK_S,
     VK_C,
     VK_V,
     VK_X,

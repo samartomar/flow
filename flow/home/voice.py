@@ -16,6 +16,8 @@ to the live gate, the loan and its return — is posted to the session's thread.
 
 from __future__ import annotations
 
+import json
+import math
 import threading
 import time
 
@@ -41,6 +43,69 @@ LISTEN_MAX_SEC = 45.0
 #: normal distance made over this machine's room (`calibrate`'s readings, 25-40 dB).
 HEARD_OVER_ROOM_DB = 15.0
 HEARD_SEC = 0.6
+
+
+def _accuracy_path(home):
+    profile = home.profile
+    return profile.path.parent / "accuracy.json" if profile is not None else None
+
+
+def accuracy_measurements(home) -> list[dict]:
+    from ..history import KEEP
+
+    path = _accuracy_path(home)
+    if path is None or getattr(home.profile, "history", None) != KEEP:
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[-12:]:
+        if not isinstance(item, dict):
+            continue
+        at, errors = item.get("at"), item.get("errors_per_hundred")
+        if (isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at)
+                or isinstance(errors, bool) or not isinstance(errors, (int, float))
+                or not math.isfinite(errors) or not 0 <= errors <= 100):
+            continue
+        out.append({"at": at, "errors_per_hundred": errors})
+    return out
+
+
+def record_accuracy(home, errors: float) -> None:
+    from ..history import KEEP
+
+    path = _accuracy_path(home)
+    if path is None or getattr(home.profile, "history", None) != KEEP \
+            or isinstance(errors, bool) or not isinstance(errors, (int, float)) \
+            or not math.isfinite(errors):
+        return
+    items = accuracy_measurements(home)
+    items.append({"at": round(time.time(), 3), "errors_per_hundred": errors})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items[-12:], separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def accuracy_summary(home) -> dict:
+    items = accuracy_measurements(home)
+    current = home.voice.check.public().get("per_hundred")
+    if not items and current is not None:
+        items = [{"at": time.time(), "errors_per_hundred": current}]
+    if not items:
+        return {"percent": None, "previous_percent": None, "trend": "", "measured_at": None}
+    latest = items[-1]
+    errors = latest["errors_per_hundred"]
+    previous = items[-2]["errors_per_hundred"] if len(items) > 1 else None
+    return {"percent": round(100 - errors),
+            "previous_percent": round(100 - previous) if previous is not None else None,
+            "errors_per_hundred": errors, "measured_at": latest["at"],
+            "trend": "" if previous is None else
+                     "up" if errors < previous else "down" if errors > previous else "steady"}
 
 
 def voice_seconds(levels: list[float]) -> float:
@@ -322,6 +387,7 @@ class Check(_Task):
             self.last = score
             self.index += 1
             if self.index >= len(self.sentences):
+                record_accuracy(self.home, accuracy.per_hundred(self.scores))
                 self.state = "done"
                 self._give_back()
             else:

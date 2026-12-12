@@ -782,6 +782,140 @@ def palette(keys, draw) -> Image.Image:
     return Image.fromarray(strip).quantize(colors=COLOURS, method=Image.Quantize.MEDIANCUT)
 
 
+def ticket52_home(state: str = "default"):
+    """A real Home server over a fake session, with each redrawn #52 state."""
+    home, session = demo.build()
+    profile = session.profile
+    profile.history = KEEP
+    profile.save()
+    session.history.forget()
+    session._recent = []
+    session.exchanges.clear()
+    session.capturing, session.level_db = False, -90.0
+    now = time.time()
+    long_text = (
+        "Please review the deployment plan and check every migration before the release. "
+        "The German operations label is Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz. "
+        + "Check the logs, confirm the rollback, and write down anything that still needs an owner. " * 5
+    ).strip()
+    rows = [
+        (DICTATED, "Check the report deployment plan before Friday.", dict(
+            app="Code.exe", how="pasted", heard="check cube control report deployment plan before friday",
+            corrected="check kubectl report deployment plan before friday", word_scores=[
+                {"word": "check", "score": 0.96, "scale": "word"},
+                {"word": "cube", "score": 0.31, "scale": "word"},
+                {"word": "control", "score": 0.42, "scale": "word"},
+                {"word": "deployment", "score": 0.94, "scale": "word"},
+            ])),
+        (REFINED, "Please review the report and send the figures by Friday.", dict(
+            app="OUTLOOK.EXE", how="pasted", outcome="refined", style="Email", cli="claude",
+            heard="review the report and send the figures by friday", secs=4.2)),
+        (ASKED, "Why did the report worker stop?", dict(cli="claude", outcome="asked")),
+        (SET_ASIDE, "Thank you.", dict(reason="unconfident", heard="Thank you.")),
+        (DICTATED, "Paste the report into the release notes.", dict(how="not pasted")),
+        (DICTATED, "Cancel this draft before it lands.", dict(how="cancelled", outcome="cancelled")),
+        (DICTATED, "Keep the release note as I said it.", dict(
+            how="pasted", outcome="kept_as_said", style="Prompt")),
+    ]
+    prepared = []
+    for index, (kind, text, fields) in enumerate(rows):
+        if index == 0 and state == "long-text":
+            text = long_text
+        fields.setdefault("words", len(text.split()))
+        at = now if index == 0 and state == "long-text" else now - (index + 1) * 900
+        prepared.append((at, make_entry(kind, text, at=at, **fields)))
+    for _at, entry in sorted(prepared, key=lambda item: item[0]):
+        session.history.keep(entry)
+    session.history.flush()
+    for _kind, text, _fields in rows:
+        Diag(home.trace_path).write(stats.RECORD, words=len(text.split()), ms=1800)
+    (profile.path.parent / "accuracy.json").write_text(
+        '[{"at":%f,"errors_per_hundred":9.0},{"at":%f,"errors_per_hundred":6.1}]'
+        % (now - 86400, now), encoding="utf-8")
+    if state == "day-one":
+        session.history.forget()
+        profile.history = None
+        session.asr.loaded, session.asr.loading = False, True
+        session.asr.progress = 0.42
+        (profile.path.parent / "accuracy.json").unlink(missing_ok=True)
+        home.trace_path.unlink(missing_ok=True)
+    elif state == "needs-you":
+        session.failures = [{"code": "permission_off"}]
+    elif state == "not-running":
+        session.failures = [{"code": "core_crashed"}]
+    elif state == "no-agent":
+        session.provider = ""
+    return home, session
+
+
+def _slow_route(home, name: str) -> None:
+    route = getattr(home.api, name)
+    def slow(body):
+        time.sleep(0.7)
+        return route(body)
+    for key, registered in list(home.api.routes.items()):
+        if registered == route:
+            home.api.routes[key] = slow
+
+
+def photograph_ticket52(out: Path) -> list[Path]:
+    """Photograph the real page in every #52 state at both decided widths."""
+    from playwright.sync_api import sync_playwright
+
+    out.mkdir(parents=True, exist_ok=True)
+    taken = []
+    states = [("today", state) for state in
+              ("default", "day-one", "needs-you", "not-running", "no-agent", "long-text", "focus", "loading")]
+    states += [("history", state) for state in
+               ("default", "search", "no-results", "what-flow-heard", "loading")]
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel=_channel(), headless=True)
+        try:
+            for area, state in states:
+                fixture = state if area == "today" and state in (
+                    "day-one", "needs-you", "not-running", "no-agent", "long-text") else "default"
+                home, session = ticket52_home(fixture)
+                try:
+                    if state == "loading":
+                        _slow_route(home, "home_page" if area == "today" else "history_page")
+                    for width, height in ((1440, 900), (1024, 768)):
+                        page = browser.new_page(viewport={"width": width, "height": height},
+                                                device_scale_factor=1)
+                        page.goto(home.url("home" if area == "today" else "history"))
+                        if state == "loading":
+                            page.wait_for_timeout(450)
+                            page.wait_for_selector(".history-skeleton")
+                        else:
+                            page.wait_for_selector("h1")
+                            page.evaluate("document.fonts.ready")
+                            page.wait_for_timeout(500)
+                            if area == "history" and state in ("search", "no-results"):
+                                query = "report" if state == "search" else "nothing-matches-this"
+                                page.locator("#history-q").fill(query)
+                                page.wait_for_timeout(700)
+                            elif area == "history" and state == "what-flow-heard":
+                                page.locator(".today-row").first.hover()
+                                page.locator(".today-row .row-more summary").first.click()
+                                page.locator('[data-act="history-heard"]').first.click()
+                                page.wait_for_selector(".heard-detail .unsure-word")
+                                page.locator(".heard-detail").scroll_into_view_if_needed()
+                                page.wait_for_timeout(200)
+                            elif state == "focus":
+                                page.locator(".today-row").first.focus()
+                            elif area == "today" and state == "default":
+                                page.locator(".today-row").first.hover()
+                        path = out / f"{area}-{state}-{width}.png"
+                        page.screenshot(path=str(path), full_page=False)
+                        taken.append(path)
+                        print(f"  {path.name}", flush=True)
+                        page.close()
+                finally:
+                    home.close()
+        finally:
+            browser.close()
+    return taken
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=REPO / "docs" / "flow.gif")
@@ -790,9 +924,15 @@ def main() -> None:
     ap.add_argument("--pages", type=Path, default=None,
                     help="photograph every Flow Home page into this folder and stop - no "
                          "pill, no reel; what a Mac can run")
+    ap.add_argument("--ticket52", type=Path, default=None,
+                    help="photograph every #52 Today and History state at 1440 and 1024")
     args = ap.parse_args()
 
     shift_clock()
+    if args.ticket52:
+        print(f"photographing #52 Home states in a headless {_channel()}...", flush=True)
+        photograph_ticket52(args.ticket52)
+        return
     home, session = build_home()
     if args.pages:
         try:
