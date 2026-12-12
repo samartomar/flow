@@ -664,6 +664,12 @@ class TheHelperSource(unittest.TestCase):
         self.assertIn("0x464C_4F57", self.source)
         self.assertIn(".eventSourceUserData) == INPUT_MARK", self.source)
 
+    def test_dictation_is_concealed_from_clipboard_history(self):
+        self.assertIn("NSPasteboardItem()", self.source)
+        self.assertIn('org.nspasteboard.ConcealedType', self.source)
+        self.assertIn("setData", self.source)
+        self.assertNotIn("pb.setString(text, forType: .string)", self.source)
+
 
 if __name__ == "__main__":
     unittest.main()
