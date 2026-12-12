@@ -169,6 +169,65 @@ class TestWhatTheIconSaysArrivesOnTheUIThread(unittest.TestCase):
         self.assertTrue(p._tray_events.empty())
 
 
+class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
+    def icon(self):
+        icon = tray.Tray.__new__(tray.Tray)
+        icon.title = "Flow"
+        icon.hwnd = 42
+        icon._hicon = 0
+        icon._current_icon = 77
+        icon.health = "ready"
+        icon.failure = None
+        icon.events = queue.Queue()
+        return icon
+
+    def test_all_five_health_states_have_words_and_modify_the_real_icon_record(self):
+        for health, word in (("ready", "Ready"), ("listening", "Listening"),
+                             ("working", "Working"), ("needs_you", "Needs you"),
+                             ("stopped", "Stopped")):
+            with self.subTest(health=health):
+                icon = self.icon()
+                shell = mock.Mock()
+                with mock.patch.object(tray, "_shell", return_value=shell), \
+                        mock.patch.object(icon, "_load_health_icon", return_value=0):
+                    icon.set_health(health)
+                self.assertEqual(icon.title, f"Flow: {word}")
+                data = shell.Shell_NotifyIconW.call_args.args[1]._obj
+                self.assertEqual(data.szTip, f"Flow: {word}")
+                self.assertEqual(shell.Shell_NotifyIconW.call_args.args[0], tray._NIM_MODIFY)
+
+    def test_a_stopped_menu_offers_the_two_decided_recovery_actions(self):
+        icon = self.icon()
+        icon.health = "stopped"
+        icon.failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
+                        "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        user32 = mock.Mock()
+        user32.CreatePopupMenu.return_value = 9
+        user32.TrackPopupMenu.return_value = 0
+        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+            icon._popup()
+        labels = [call.args[3] for call in user32.AppendMenuW.call_args_list]
+        self.assertIn("Stopped", labels)
+        self.assertIn("Restart dictation", labels)
+        self.assertIn("Report the crash…", labels)
+
+    def test_a_toast_contains_only_the_failure_and_is_withdrawn_by_cause(self):
+        icon = self.icon()
+        icon.health = "needs_you"
+        shell = mock.Mock()
+        failure = {"code": "permission_off", "sentence": "Permission is off.",
+                   "fix": {"label": "Open settings", "action": "open_permissions"}}
+        with mock.patch.object(tray, "_shell", return_value=shell):
+            icon.notify(failure)
+            data = shell.Shell_NotifyIconW.call_args.args[1]._obj
+            self.assertEqual(data.szInfo, "Permission is off.")
+            self.assertEqual(data.szInfoTitle, "Flow: Needs you")
+            self.assertEqual(data.hIcon, 77)
+            self.assertEqual(icon._notification_action, "open_permissions")
+            icon.withdraw("permission_off")
+        self.assertEqual(icon._notification_action, "")
+
+
 class TestTheModule(unittest.TestCase):
     def test_it_is_windows_only_and_says_so(self):
         for platform, expected in (("win32", True), ("darwin", False), ("linux", False)):

@@ -291,6 +291,8 @@ details .col { gap: 6px; }
 .choice:hover { border-color: var(--ring-top); background: var(--hover); }
 .choice:disabled { opacity: .5; cursor: default; }
 .choice b { font-size: 15px; font-weight: 600; margin-top: 4px; }
+.failure-banners { display: grid; gap: 10px; margin-bottom: 14px; }
+.failure-banner strong { flex: 0 0 auto; }
 .banner { background: var(--needs-you-tint); border-color: var(--needs-you-tint-line); }
 .banner.bad { background: var(--red-bg); border-color: var(--wrong-tint-line); }
 .banner.violet { background: var(--violet-bg); border-color: var(--violet-line); }

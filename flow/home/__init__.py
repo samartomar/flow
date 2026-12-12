@@ -81,6 +81,9 @@ class Home:
             if self._server is None:
                 server = HomeServer(self.api.handle)
                 server.start()
+                from ..recovery import save_connection
+
+                save_connection(self.profile, server)
                 self._server = server
             return self._server
 
