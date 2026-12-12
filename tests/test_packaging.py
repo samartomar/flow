@@ -405,6 +405,9 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.carried(f"/{name}"), [])
 
+    def test_nor_are_the_design_sources(self):
+        self.assertEqual(self.carried("/design/"), [])
+
     def test_the_thing_being_installed_is_still_in_it(self):
         # The half a whitelist gets wrong. An sdist that excludes the package is a
         # smaller failure to notice than one that ships too much.
@@ -439,7 +442,7 @@ class TestThePyprojectSaysSoOutLoud(unittest.TestCase):
 
     def test_every_directory_the_item_named_is_excluded(self):
         for path in (".bench/", ".claude/", ".serena/", "tests/", "LOOP_PLAN.md",
-                     "NEEDS_YOU.md", "docs/decisions.md", "docs/history/"):
+                     "NEEDS_YOU.md", "design/", "docs/decisions.md", "docs/history/"):
             with self.subTest(path=path):
                 self.assertIn(path, self.excluded())
 

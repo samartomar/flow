@@ -270,7 +270,8 @@ class TestHomeEntryPoints(unittest.TestCase):
             self.assertEqual((status, answer), (200, {"ok": True}))
         self.assertEqual(h.home.flow_window.open.call_args_list,
                          [mock.call("notes", ""), mock.call("conversations", "")])
-        js = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" / "app.js").read_text()
+        js = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" /
+              "app.js").read_text(encoding="utf-8")
         self.assertIn('label: "Notes"', js)
         self.assertIn('data-act="flow-window-open"', js)
         self.assertIn('api("flow-window/open"', js)

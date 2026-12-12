@@ -216,7 +216,7 @@ class TestSetupReportIsCompleteAndPrivacySafe(unittest.TestCase):
         text = page["text"]
         for wanted in ("OS:", "Flow:", "Microphone permission: on",
                        "Input Monitoring permission: off", "Accessibility permission: on",
-                       "Key helper: running", "Mic:", "~/private-mic",
+                       "Key helper: running", "Mic:", str(Path("~") / "private-mic"),
                        "Model build: fp32", "Model load time: 2.75 s",
                        "code-05", "code-24"):
             self.assertIn(wanted, text)
@@ -276,7 +276,12 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
         status, page = h.call("POST", "/api/settings/recorder", {"undo": undo})
         self.assertEqual(status, 200)
         self.assertEqual(h.profile.chord, before)
-        self.assertIsInstance(h.home.hotkeys.chord, MacChord)
+        if sys.platform == "darwin":
+            expected_chord = MacChord
+        else:
+            from flow.hotkey import Chord
+            expected_chord = Chord
+        self.assertIsInstance(h.home.hotkeys.chord, expected_chord)
         self.assertIsNone(page["recorder"]["undo"])
 
 

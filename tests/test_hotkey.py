@@ -507,7 +507,8 @@ class TestTheStartupBlockSaysWhatItRefusedAndWhatItRegistered(unittest.TestCase)
 
     def test_a_launch_with_no_hotkeys_block_prints_only_what_registered(self):
         lines = self.hotkey_lines({})
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), 8)
+        self.assertEqual(lines[-1], "hotkey  open_notes alt+shift+S")
         self.assertNotIn("ignored", " ".join(lines))
 
     def test_a_block_typed_by_hand_survives_the_whole_way_to_registration(self):
