@@ -504,6 +504,7 @@ class Profile:
         #: profile gets the notice once rather than never: an upgrade is the first time
         #: this warning has existed at all. Additive, schema stays 1.
         self.converse_seen: bool = False
+        self.split_hint_seen: bool = False
         #: How many words have reached the draft from speech on this machine, ever, and
         #: how many milliseconds of speech were behind them. The lifetime half of
         #: `flow --stats`; the today half is derived from the trace, which is the only
@@ -748,6 +749,7 @@ class Profile:
         # Absent means False: the default is "has not been told", so an upgrade shows
         # the notice once.
         self.converse_seen = take("converse_seen", _flag, False)
+        self.split_hint_seen = take("split_hint_seen", _flag, False)
         self.welcomed = take("welcomed", _flag, False)
         self.voice = take("voice", _text)
         # Absent, null and blank all mean "use the shipped word", because none of them is
@@ -927,6 +929,7 @@ class Profile:
             "read_answers": self.read_answers,
             "check_update": self.check_update,
             "converse_seen": self.converse_seen,
+            "split_hint_seen": self.split_hint_seen,
             "welcomed": self.welcomed,
             "send_word": self.send_word,
             "send_enter_word": self.send_enter_word,

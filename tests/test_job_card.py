@@ -91,7 +91,7 @@ class TestItIsAnswered(unittest.TestCase):
         p = card_pill(waiting_job())
         news(p)
         layout = p._panel_layout()
-        x1, y1, x2, y2 = uc._insert_rect(layout.footer_y)
+        x1, y1, x2, y2 = p._card_action_rects(layout.footer_y)["job_decline"]
         p._panel_click(mock.Mock(x=p.dev((x1 + x2) // 2), y=p.dev((y1 + y2) // 2)))
         p.session.answer_job.assert_called_once_with(1, "reject")
 

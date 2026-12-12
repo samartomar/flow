@@ -33,7 +33,7 @@ import subprocess
 import threading
 import time
 
-from . import keys_mac, takeback
+from . import keys_mac, takeback, windows_mac
 
 #: How long the target app gets to read the clipboard before Flow puts the old contents
 #: back. `inject.py`'s reasoning applies unchanged: the keystroke is queued, not waited
@@ -174,6 +174,15 @@ def _run(argv: list[str], stdin: str | None = None) -> tuple[bool, str]:
     if done.returncode != 0:
         return False, (done.stderr or done.stdout or "").strip() or f"{argv[0]} failed"
     return True, done.stdout or ""
+
+
+def target_problem(hwnd=0) -> str:
+    """The refusal macOS can prove before a paste, or "" when it cannot tell."""
+    try:
+        editable = windows_mac.focused_editable()
+    except (OSError, ValueError, TypeError):
+        editable = None
+    return "not_pasted" if editable is False else ""
 
 
 def denied(reason: str) -> bool:

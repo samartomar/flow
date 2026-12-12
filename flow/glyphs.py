@@ -314,6 +314,14 @@ def pin(c, x: float, y: float, colour: str, *, slash: bool = False,
               colour, width, tags)
 
 
+def draft(c, x: float, y: float, colour: str, *, size: float = UNIT,
+          width: float = STROKE, tags=()) -> None:
+    b = _Box(x, y, size)
+    _rrect(c, b, 3.6, 2.6, 12.4, 13.4, 1.2, colour, width, tags)
+    _line(c, b, (5.8, 6, 10.2, 6), colour, width, tags)
+    _line(c, b, (5.8, 8.6, 8.4, 8.6), colour, width, tags)
+
+
 def folder(c, x: float, y: float, colour: str, *, size: float = UNIT,
            width: float = STROKE, tags=()) -> None:
     """gen.py's `FOLDER`: a body and a tab.

@@ -884,6 +884,44 @@ SW_RESTORE = 9
 FORWARD_WAIT_SEC = 0.3
 
 
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+
+def target_problem(hwnd=0) -> str:
+    """A focus refusal Windows can prove without assuming a custom control is read-only."""
+    try:
+        window = hwnd or foreground_hwnd()
+        if not window:
+            return ""
+        thread = user32.GetWindowThreadProcessId(window, None)
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not thread or not user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            return ""
+        if not info.hwndFocus:
+            return "not_pasted"
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(info.hwndFocus, buf, 256)
+        non_editors = {
+            "button", "syslistview32", "systreeview32", "toolbarwindow32",
+            "shell_traywnd", "progman", "workerw", "msctls_statusbar32",
+        }
+        return "not_pasted" if buf.value.lower() in non_editors else ""
+    except (OSError, ctypes.ArgumentError, TypeError, ValueError):
+        return ""
+
+
 def window_pid(hwnd) -> int:
     """The process that owns `hwnd`, or 0. Never raises."""
     try:
