@@ -474,6 +474,7 @@ class CompactPressed:
         self.pill = uc.CompactPill.__new__(uc.CompactPill)
         self.pill.session = s
         self.pill.on_send = self._on_send
+        self.pill.landing_probe = lambda _target: None
         self.pill.paste_target = 0x22
         self.session = s
 

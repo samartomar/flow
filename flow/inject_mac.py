@@ -33,7 +33,7 @@ import subprocess
 import threading
 import time
 
-from . import keys_mac, takeback
+from . import keys_mac, takeback, windows_mac
 
 #: How long the target app gets to read the clipboard before Flow puts the old contents
 #: back. `inject.py`'s reasoning applies unchanged: the keystroke is queued, not waited
@@ -176,6 +176,15 @@ def _run(argv: list[str], stdin: str | None = None) -> tuple[bool, str]:
     return True, done.stdout or ""
 
 
+def target_problem(hwnd=0) -> str:
+    """The refusal macOS can prove before a paste, or "" when it cannot tell."""
+    try:
+        editable = windows_mac.focused_editable()
+    except (OSError, ValueError, TypeError):
+        editable = None
+    return "not_pasted" if editable is False else ""
+
+
 def denied(reason: str) -> bool:
     return any(code in reason for code in DENIED_CODES)
 
@@ -312,14 +321,32 @@ def get_clipboard_text() -> str | None:
     return out if ok else None
 
 
-def set_clipboard_text(text: str) -> bool:
-    """`pbcopy` rather than Tk's clipboard, and the difference matters.
+_CLIPBOARD_JXA = r'''
+function run(argv) {
+  ObjC.import("AppKit");
+  const board = $.NSPasteboard.generalPasteboard;
+  board.clearContents;
+  const item = $.NSPasteboardItem.alloc.init;
+  const bytes = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);
+  const text = $.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding);
+  item.setStringForType(text, "public.utf8-plain-text");
+  item.setDataForType($.NSData.data, "org.nspasteboard.ConcealedType");
+  return board.writeObjects([item]);
+}
+'''
 
-    Tk owns its selection for as long as the interpreter lives and serves it on request,
-    so a draft copied that way disappears the moment Flow exits. `pbcopy` hands the text
-    to the pasteboard server, where it behaves like anything else you have ever copied.
+
+def set_clipboard_text(text: str, *, exclude_history: bool = True) -> bool:
+    """Write text to the native pasteboard, concealed unless it is being restored.
+
+    Tk owns its selection only while the interpreter lives. `pbcopy` persists but cannot
+    carry `org.nspasteboard.ConcealedType`, so dictation uses NSPasteboard through JXA.
     """
-    ok, reason = _run(["pbcopy"], stdin=text)
+    if exclude_history:
+        payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        ok, reason = _run(["osascript", "-l", "JavaScript", "-e", _CLIPBOARD_JXA, payload])
+    else:
+        ok, reason = _run(["pbcopy"], stdin=text)
     if not ok:
         _warn(f"could not reach the clipboard: {reason}")
     return ok
@@ -432,7 +459,7 @@ def _restore_worker() -> None:
                     _warn("kept what you copied since - the clipboard Flow borrowed was "
                           "not put back")
                     return
-                set_clipboard_text(owed)
+                set_clipboard_text(owed, exclude_history=False)
                 return
         time.sleep(wait)
 

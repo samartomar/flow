@@ -109,10 +109,12 @@ nothing and a default install — which has no `[parakeet]` extra — never brea
 from __future__ import annotations
 
 import atexit
+import contextlib
 import hashlib
 import http.client
 import importlib.util
 import io
+import math
 import os
 import shutil
 import stat
@@ -811,29 +813,45 @@ def release_url(name: str, repo: str = CPP_REPO, version: str = CPP_VERSION) -> 
 
 
 def _download(url: str, out: Path, file: File, before: int, total: int,
-              progress, cancelled) -> None:
+              progress, cancelled, *, resume: bool = False) -> None:
     """One file, to `out`, with its size and checksum verified. Raises on any mismatch."""
-    request = urllib.request.Request(url, headers={"User-Agent": "flow"})
+    got = out.stat().st_size if resume and out.exists() else 0
+    if got > file.size:
+        got = 0
+    headers = {"User-Agent": "flow"}
+    if got:
+        headers["Range"] = f"bytes={got}-"
+    request = urllib.request.Request(url, headers=headers)
     digest = hashlib.sha256()
-    got = 0
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC) as answer, \
-                open(out, "wb") as sink:
+        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC) as answer:
+            continued = bool(got) and getattr(answer, "status", None) == 206
+            if continued:
+                content_range = answer.headers.get("Content-Range", "")
+                if not content_range.startswith(f"bytes {got}-"):
+                    raise NotAvailable(f"{file.name} returned the wrong resume range")
+                with open(out, "rb") as prefix:
+                    for chunk in iter(lambda: prefix.read(_CHUNK), b""):
+                        digest.update(chunk)
+            else:
+                got = 0
             said = answer.headers.get("Content-Length")
-            if said and int(said) != file.size:
+            expected = file.size - got if continued else file.size
+            if said and int(said) != expected:
                 raise NotAvailable(
-                    f"{file.name} is {said} bytes on the server, expected {file.size}")
-            while True:
-                if cancelled is not None and cancelled():
-                    raise Cancelled()
-                chunk = answer.read(_CHUNK)
-                if not chunk:
-                    break
-                sink.write(chunk)
-                digest.update(chunk)
-                got += len(chunk)
-                if progress is not None:
-                    progress(before + got, total)
+                    f"{file.name} is {said} bytes on the server, expected {expected}")
+            with open(out, "ab" if continued else "wb") as sink:
+                while True:
+                    if cancelled is not None and cancelled():
+                        raise Cancelled()
+                    chunk = answer.read(_CHUNK)
+                    if not chunk:
+                        break
+                    sink.write(chunk)
+                    digest.update(chunk)
+                    got += len(chunk)
+                    if progress is not None:
+                        progress(before + got, total)
     except (OSError, ValueError) as exc:
         raise NotAvailable(f"download failed: {exc}") from exc
     if got != file.size:
@@ -864,6 +882,24 @@ def _scratch(parent: Path) -> Path:
         raise NotAvailable(f"cannot write to {parent}: {exc}") from exc
 
 
+@contextlib.contextmanager
+def _resume_scratch(resume: dict | None, key: str, parent: Path, cancelled, pausing):
+    saved = Path(resume[key]) if resume and resume.get(key) else None
+    scratch = saved if saved is not None and saved.is_dir() else _scratch(parent)
+    if resume is not None:
+        resume[key] = scratch
+    try:
+        yield saved, scratch
+    except BaseException:
+        keep = cancelled is not None and cancelled() and pausing is not None and pausing()
+        if not keep:
+            shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    else:
+        if resume is not None:
+            resume.pop(key, None)
+
+
 def _install(scratch: Path, dest: Path, what: str) -> None:
     """Move a finished scratch directory into place, replacing whatever was there."""
     if dest.exists():
@@ -881,20 +917,24 @@ def _install(scratch: Path, dest: Path, what: str) -> None:
 
 
 def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
-                 before: int, total: int) -> Path:
+                 before: int, total: int, *, resume: dict | None = None,
+                 pausing=None) -> Path:
     """Every file of `variant`, verified, into `dest`, atomically."""
-    scratch = _scratch(dest.parent)
-    try:
+    with _resume_scratch(resume, "scratch", dest.parent, cancelled, pausing) as (saved, scratch):
         for file in variant.files:
-            _download(url_for(file.name), scratch / file.name, file, before, total,
-                      progress, cancelled)
+            out = scratch / file.name
+            if saved is not None and out.exists() and out.stat().st_size == file.size:
+                before += file.size
+                if progress is not None:
+                    progress(before, total)
+                continue
+            _download(url_for(file.name), out, file, before, total,
+                      progress, cancelled, resume=saved is not None)
             before += file.size
         if cancelled is not None and cancelled():
             raise Cancelled()
         _install(scratch, dest, "model")
         return dest
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _safe_match(filename: str, is_file: bool, name: str) -> int | None:
@@ -989,20 +1029,23 @@ def _make_runnable(exe: Path) -> None:
             pass
 
 
-def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -> Path:
+def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int,
+                   *, resume: dict | None = None, pausing=None) -> Path:
     """The helper for one backend: the release archive, checked, and from it the server
     executable and its `LICENSE` — nothing else is extracted — into `runtime_dir`,
     atomically."""
     import tarfile
 
     dest = runtime_dir(runtime.backend)
-    scratch = _scratch(dest.parent)
-    try:
+    with _resume_scratch(resume, "runtime_scratch", dest.parent, cancelled, pausing) as (saved, scratch):
         # Named after the pinned asset, so `_unpack` reads the format the pin says it is.
         archive = scratch / runtime.zip.name
-        _download(url_for(runtime.zip.name), archive, runtime.zip, 0, total, progress, cancelled)
+        if not (saved is not None and archive.exists()
+                and archive.stat().st_size == runtime.zip.size):
+            _download(url_for(runtime.zip.name), archive, runtime.zip, 0, total, progress,
+                      cancelled, resume=saved is not None)
         out = scratch / "unpacked"
-        out.mkdir()
+        out.mkdir(exist_ok=True)
         try:
             _unpack(archive, out, (runtime.exe, "LICENSE"))
         except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError) as exc:
@@ -1016,8 +1059,6 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -
             raise Cancelled()
         _install(out, dest, "GPU helper")
         return dest
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _weights_match(variant: Variant, directory: Path) -> bool:
@@ -1033,17 +1074,19 @@ def _weights_match(variant: Variant, directory: Path) -> bool:
 
 def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
           cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None,
-          *, repair: bool = False) -> Path:
+          *, repair: bool = False, pausing=None, resume: dict | None = None) -> Path:
     """Download variant `key` into `dest`, atomically. Returns `dest`.
 
     Every file goes into a scratch directory *beside* `dest`, verified as it lands, and the
     directory is renamed into place with one `os.replace` only once all of them are there —
     so an interrupted fetch leaves nothing at `dest` that `model_present` could mistake for
-    a model, and the next attempt simply starts again (there is no resume). `progress(done,
+    a model. Ordinary cancel starts again; Pause keeps its scratch prefix and resumes it with
+    an HTTP Range request. `progress(done,
     total)` is called per chunk with byte counts across the whole variant; the caller
     decides how often to show it. `cancelled`, when given, is asked before each chunk and
-    before the rename; true raises `Cancelled` and the scratch directory goes with it, so a
-    cancel leaves exactly what a failure does. `url_for(name)` overrides where the model's
+    before the rename; true raises `Cancelled` and, unless `pausing()` is also true, the
+    scratch directory goes with it, so an ordinary cancel leaves what a failure does.
+    `url_for(name)` overrides where the model's
     files come from (tests use `file://`); the default is its pinned revision on
     huggingface.co. Raises `NotAvailable`, with the reason, for every way this can fail.
 
@@ -1061,7 +1104,8 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     if variant.runtime != "gpu":
         if weights_match:
             return dest
-        return _fetch_files(variant, dest, url_for, progress, cancelled, 0, variant.bytes)
+        return _fetch_files(variant, dest, url_for, progress, cancelled, 0, variant.bytes,
+                            resume=resume, pausing=pausing)
     backend = backend or gpu_backend()[0]
     if backend not in RUNTIMES:
         raise NotAvailable(gpu_backend()[1] or "no GPU backend for the Parakeet GPU build")
@@ -1078,10 +1122,12 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     total = (variant.bytes if need_model else 0) + (runtime.zip.size if need_runtime else 0)
     done = 0
     if need_runtime:
-        _fetch_runtime(runtime, runtime_url_for or release_url, progress, cancelled, total)
+        _fetch_runtime(runtime, runtime_url_for or release_url, progress, cancelled, total,
+                       resume=resume, pausing=pausing)
         done = runtime.zip.size
     if need_model:
-        _fetch_files(variant, dest, url_for, progress, cancelled, done, total)
+        _fetch_files(variant, dest, url_for, progress, cancelled, done, total,
+                     resume=resume, pausing=pausing)
     return dest
 
 
@@ -1128,6 +1174,37 @@ def mean_logprob(result) -> float | None:
     return float(np.mean(np.asarray(probs, dtype=np.float64)))
 
 
+def token_word_scores(result) -> list[dict]:
+    """Group SentencePiece tokens into the displayed words, retaining their log-probs."""
+    tokens = getattr(result, "tokens", None)
+    probs = getattr(result, "logprobs", None)
+    text = (getattr(result, "text", "") or "").strip()
+    if not isinstance(tokens, (list, tuple)) or not isinstance(probs, (list, tuple)) \
+            or len(tokens) != len(probs):
+        return []
+    if tokens and len(tokens) == len(text.split()) \
+            and not any(str(token).startswith(("▁", " ")) for token in tokens):
+        return [{"word": word, "score": float(score), "scale": "token"}
+                for word, score in zip(text.split(), probs)
+                if isinstance(score, (int, float)) and math.isfinite(score)]
+    grouped: list[tuple[str, list[float]]] = []
+    for token, score in zip(tokens, probs):
+        if not isinstance(token, str) or isinstance(score, bool) \
+                or not isinstance(score, (int, float)) or not math.isfinite(score):
+            continue
+        piece = token.replace("▁", " ").strip()
+        if not piece:
+            continue
+        if token.startswith(("▁", " ")) or not grouped:
+            grouped.append((piece, []))
+        else:
+            word, scores = grouped[-1]
+            grouped[-1] = (word + piece, scores)
+        grouped[-1][1].append(float(score))
+    return [{"word": word, "score": float(np.mean(scores)), "scale": "token"}
+            for word, scores in grouped if scores]
+
+
 def decode(model, audio: np.ndarray) -> tuple[str, float | None]:
     """`(text, mean token log-probability)` for mono float32 audio at 16 kHz."""
     result = model.recognize(audio, sample_rate=SAMPLE_RATE)
@@ -1166,6 +1243,8 @@ class ParakeetTranscriber:
         self._lock = threading.Lock()
         self._drops: list[Drop] = []
         self._drops_lock = threading.Lock()
+        self._decode: dict | None = None
+        self._recognised_scores: list[dict] = []
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -1202,6 +1281,10 @@ class ParakeetTranscriber:
         with self._drops_lock:
             out, self._drops = self._drops, []
             return out
+
+    def take_decode(self) -> dict | None:
+        decode, self._decode = self._decode, None
+        return decode
 
     def identity(self) -> list[tuple[str, str]]:
         """What decides this build's numbers, as (component, version) for the trace.
@@ -1240,7 +1323,9 @@ class ParakeetTranscriber:
             return ""
         self.load()
         with self._lock:
+            self._recognised_scores = []
             raw, lp, conf = self._recognise(block)
+            scores = self._recognised_scores
             if not raw:
                 return ""
             reason = invented_reason(raw, None, None, None, mean_token_logprob=lp,
@@ -1254,11 +1339,14 @@ class ParakeetTranscriber:
                 if self._quiet_replay_empty(block):
                     reason = "unconfirmed-quiet-word"
         if reason is not None:
+            self._decode = {"heard": raw, "corrected": normalise(raw), "word_scores": scores}
             with self._drops_lock:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
-        return self.lexicon.apply(normalise(raw))
+        corrected = self.lexicon.apply(normalise(raw))
+        self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
+        return corrected
 
     def _quiet_replay_empty(self, block: np.ndarray) -> bool:
         """Confirm silence at -20 dBFS peak, under the same model lock as the first pass."""
@@ -1279,8 +1367,9 @@ class ParakeetTranscriber:
         model = self._model
         if model is None:  # unloaded between load() and here
             raise NotAvailable("the Parakeet model was unloaded")
-        text, lp = decode(model, block)
-        return text, lp, None
+        result = model.recognize(block, sample_rate=SAMPLE_RATE)
+        self._recognised_scores = token_word_scores(result)
+        return (getattr(result, "text", "") or "").strip(), mean_logprob(result), None
 
 
 # -- the GPU helper process --------------------------------------------------------
@@ -1450,6 +1539,16 @@ def mean_word_conf(words) -> float | None:
     """
     values = [w["conf"] for w in (words or []) if isinstance(w.get("conf"), (int, float))]
     return float(np.mean(values)) if values else None
+
+
+def helper_word_scores(words) -> list[dict]:
+    scores = []
+    for item in words or []:
+        word, conf = item.get("word", item.get("text", "")), item.get("conf")
+        if (isinstance(word, str) and word.strip() and not isinstance(conf, bool)
+                and isinstance(conf, (int, float)) and math.isfinite(conf)):
+            scores.append({"word": word.strip(), "score": conf, "scale": "word"})
+    return scores
 
 
 class _Helper:
@@ -1737,6 +1836,7 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
         if words is not None and (not isinstance(words, list)
                                   or any(not isinstance(w, dict) for w in words)):
             raise NotAvailable("the GPU helper returned invalid word metadata")
+        self._recognised_scores = helper_word_scores(words)
         return answer["text"].strip(), None, mean_word_conf(words)
 
 

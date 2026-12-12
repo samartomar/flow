@@ -1,0 +1,720 @@
+"""The core-process Flow window: notes and Ask conversations beside the work.
+
+The controller is usable with a recording canvas and fake session. The optional
+Tk view, installed by :func:`attach_tk`, is only an adapter over this public
+behaviour, which keeps drawing and actions testable without a desktop.
+"""
+
+from __future__ import annotations
+
+import queue
+import re
+import secrets
+import sys
+import webbrowser
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import theme
+from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
+
+WINDOW_W, WINDOW_H, STRIP_H = 460, 640, 44
+_LINK = re.compile(r"\[([^]]+)]\((https?://[^)]+)\)")
+_INLINE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*)")
+
+
+def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
+                  palette=None) -> None:
+    """Render a Markdown answer as Tk text, with semantic tags and real links."""
+    opener = open_link or webbrowser.open
+    if clear:
+        widget.delete("1.0", "end")
+    colors = palette or theme.LIGHT
+    widget.tag_config("heading", font=("IBM Plex Sans", 16, "bold"),
+                      foreground=colors["ink"], spacing1=8, spacing3=6)
+    widget.tag_config("list", lmargin1=16, lmargin2=30, spacing3=3)
+    widget.tag_config("code", font=("IBM Plex Mono", 12),
+                      foreground=colors["ink-2"], background=colors["sheet-sunken"])
+    widget.tag_config("bold", font=("IBM Plex Sans", 14, "bold"))
+    widget.tag_config("link", foreground=colors["waiting-text"], underline=True)
+    link_count = 0
+    link_prefix = secrets.token_hex(6)
+
+    def inline(text: str, tags=()) -> None:
+        nonlocal link_count
+        pos = 0
+        for match in _LINK.finditer(text):
+            _plain(text[pos:match.start()], tags)
+            link_count += 1
+            unique = f"link-{link_prefix}-{link_count}"
+            url = match.group(2)
+            callback = lambda _event=None, dest=url: opener(dest)
+            widget.insert("end", match.group(1), (*tags, "link", unique))
+            widget.tag_bind(unique, "<Button-1>", callback)
+            if link_count == 1:
+                widget.tag_bind("link", "<Button-1>", callback)
+            pos = match.end()
+        _plain(text[pos:], tags)
+
+    def _plain(text: str, tags=()) -> None:
+        pos = 0
+        for match in _INLINE.finditer(text):
+            if match.start() > pos:
+                widget.insert("end", text[pos:match.start()], tags)
+            token = match.group(0)
+            if token.startswith("`"):
+                widget.insert("end", token[1:-1], (*tags, "code"))
+            else:
+                widget.insert("end", token[2:-2], (*tags, "bold"))
+            pos = match.end()
+        if pos < len(text):
+            widget.insert("end", text[pos:], tags)
+
+    in_code = False
+    for raw in (markdown or "").splitlines():
+        if raw.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            widget.insert("end", raw + "\n", ("code",))
+        elif raw.startswith("#"):
+            heading = raw.lstrip("#").strip()
+            inline(heading, ("heading",))
+            widget.insert("end", "\n", ("heading",))
+        elif re.match(r"^\s*([-+*]|\d+[.)])\s+", raw):
+            item = re.sub(r"^\s*([-+*]|\d+[.)])\s+", "", raw)
+            inline("• " + item, ("list",))
+            widget.insert("end", "\n", ("list",))
+        elif not raw.strip():
+            widget.insert("end", "\n")
+        else:
+            inline(raw)
+            widget.insert("end", "\n")
+
+
+class ConversationStore:
+    """Kept conversations behind the same History choice as the rest of Flow."""
+
+    def __init__(self, history) -> None:
+        self.history = history
+
+    def list(self) -> list[dict]:
+        if getattr(self.history, "choice", "") != "keep":
+            return []
+        return self.history.conversations()
+
+    def resume(self, session, conversation: str) -> str:
+        if getattr(self.history, "choice", "") != "keep":
+            return "that conversation is not kept while History is off"
+        entries = self.history.conversation(conversation)
+        if not entries:
+            return "that conversation is no longer kept"
+        return session.resume(conversation, entries)
+
+
+class PillLanding:
+    """The pill's captured target and existing hold landing path, for other surfaces."""
+
+    def __init__(self, pill) -> None:
+        self.pill = pill
+
+    def capture(self):
+        return (getattr(self.pill, "paste_target", None),
+                getattr(self.pill.session, "target_app", "") or "")
+
+    def preview(self, target) -> str:
+        return getattr(self.pill.session, "target_app", "") or ""
+
+    def land(self, text: str, target) -> str:
+        return self.pill.deliver_to(text, target)
+
+    def start_dictation(self) -> None:
+        self.pill._talk_start()
+
+    def stop_dictation(self) -> None:
+        self.pill._talk_end(send=False)
+
+    def start_ask(self) -> None:
+        self.pill._to_side(ask=True)
+        self.pill._talk_start()
+
+    def stop_ask(self) -> None:
+        self.pill._talk_end(send=True)
+
+
+@dataclass
+class FlowTab:
+    id: str
+    kind: str
+    title: str
+    target: object = None
+    target_app: str = ""
+    exchanges: list = field(default_factory=list)
+    answer: str = ""
+    streaming: str = ""
+
+
+class FlowWindow:
+    def __init__(self, session, notes: NoteStore, landing=None) -> None:
+        self.session = session
+        self.notes = notes
+        self.landing = landing
+        history = getattr(session, "history", None)
+        self.conversations = ConversationStore(history) if history is not None else None
+        self.tabs: list[FlowTab] = []
+        self.current: FlowTab | None = None
+        self.visible = False
+        self.activated = False
+        self.windows = sys.platform == "win32"
+        self.minimised = False
+        self.previewing = False
+        self.ask_drawer = False
+        self.versions_open = False
+        self.lenses_open = False
+        self.streaming = ""
+        self.answer = ""
+        self.notice = ""
+        self.view = None
+        self._sync: Callable[[], None] = lambda: None
+        self._events: queue.SimpleQueue = queue.SimpleQueue()
+        self._refining_note = ""
+        self._dictating_note = ""
+        self._dictation_stopping = False
+
+    @property
+    def palette(self):
+        profile = getattr(self.session, "profile", None)
+        return theme.DARK if getattr(profile, "theme", "light") == "dark" else theme.LIGHT
+
+    def _capture_target(self):
+        capture = getattr(self.landing, "capture", None)
+        return capture() if callable(capture) else (None, "")
+
+    def new_note(self, text: str = "", label: str = YOU_TYPED,
+                 target=None, target_app: str = ""):
+        if target is None or not target_app:
+            captured, app = self._capture_target()
+            target = captured if target is None else target
+            target_app = target_app or app
+        note = self.notes.create(text, label)
+        tab = FlowTab(note.id, "note", note.title, target, target_app)
+        self.tabs.append(tab)
+        self.current = tab
+        self.previewing = False
+        self._refresh()
+        return note
+
+    def start_dictation(self) -> bool:
+        note = self.current_note
+        start = getattr(self.landing, "start_dictation", None)
+        if note is None or not callable(start):
+            return False
+        choose = getattr(self.session, "toggle_mode", None)
+        if callable(choose):
+            choose(to="dictate")
+        self._dictating_note = note.id
+        start()
+        return True
+
+    def stop_dictation(self) -> None:
+        if not self._dictating_note:
+            return
+        self.pump_events()
+        stop = getattr(self.landing, "stop_dictation", None)
+        if callable(stop):
+            stop()
+        self._dictation_stopping = True
+
+    def start_conversation_dictation(self) -> bool:
+        start = getattr(self.landing, "start_ask", None)
+        if self.current is None or self.current.kind != "conversation" or not callable(start):
+            return False
+        start()
+        return True
+
+    def stop_conversation_dictation(self) -> None:
+        stop = getattr(self.landing, "stop_ask", None)
+        if callable(stop):
+            stop()
+
+    def expand_draft(self, text: str = "", target=None, target_app: str = ""):
+        draft = getattr(self.session, "draft", None)
+        text = text or getattr(draft, "text", "")
+        note = self.new_note(text, YOU_SAID, target, target_app)
+        if self.current is not None and self.current.target_app:
+            self.current.title = f"Draft for {self.current.target_app}"
+        clear = getattr(draft, "clear", None)
+        if callable(clear):
+            clear()
+        self.visible = True
+        self.activated = False
+        self._refresh()
+        return note
+
+    @property
+    def current_note(self):
+        if self.current is None or self.current.kind != "note":
+            return None
+        return self.notes.get(self.current.id)
+
+    def _update_note(self, text: str, label: str):
+        note = self.current_note
+        if note is None:
+            raise ValueError("choose a note first")
+        changed = self.notes.update(note.id, text, label)
+        self.current.title = changed.title
+        self._refresh()
+        return changed
+
+    def type_note(self, text: str):
+        return self._update_note(text, YOU_TYPED)
+
+    def refine_note(self, text: str):
+        return self._update_note(text, REFINE_PROMPT)
+
+    def refine_current_note(self) -> bool:
+        note = self.current_note
+        refine = getattr(self.session, "refine_writing", None)
+        if note is None or not callable(refine):
+            return False
+        if not refine(note.text, "prompt"):
+            return False
+        self._refining_note = note.id
+        return True
+
+    def add_line_to_note(self, text: str):
+        note = self.current_note
+        if note is None:
+            raise ValueError("choose a note first")
+        joined = note.text + ("\n" if note.text and not note.text.endswith("\n") else "") + text
+        return self._update_note(joined, ASK_LINE)
+
+    def preview_send(self) -> str:
+        if self.current_note is None:
+            return ""
+        app = self.current.target_app
+        preview = getattr(self.landing, "preview", None)
+        if callable(preview):
+            app = preview(self.current.target) or app
+        self.previewing = True
+        self._refresh()
+        return f"Preview: lands in {app or 'the target window'} exactly like this"
+
+    def back_to_editing(self) -> None:
+        self.previewing = False
+        self._refresh()
+
+    def _land(self, text: str) -> str:
+        if self.current is None or self.landing is None:
+            return "not pasted: no target window is available"
+        land = getattr(self.landing, "land", None)
+        if not callable(land):
+            return "not pasted: no landing is available"
+        problem = land(text, self.current.target) or ""
+        self.notice = problem
+        if not problem:
+            self.previewing = False
+        self._refresh()
+        return problem
+
+    def send_note(self) -> str:
+        note = self.current_note
+        return self._land(note.text) if note is not None else "not pasted: choose a note first"
+
+    def use_as_prompt(self, text: str) -> str:
+        return self._land(text)
+
+    def to_note(self, text: str):
+        current = self.current
+        target = getattr(current, "target", None)
+        app = getattr(current, "target_app", "")
+        return self.new_note(text, ASK_LINE, target, app)
+
+    def keep(self, text: str):
+        current = self.current
+        note = self.to_note(text)
+        self.current = current
+        self._refresh()
+        return note
+
+    def read_aloud(self, text: str) -> bool:
+        speaker = getattr(self.session, "speaker", None)
+        say = getattr(speaker, "say", None)
+        if not callable(say):
+            return False
+        say(text)
+        return True
+
+    def ask(self, question: str) -> str:
+        if not self.can_ask:
+            return "no agent CLI found - choose an agent first"
+        why = self.session.ask(question)
+        self.notice = why
+        self._refresh()
+        return why
+
+    def ask_about_note(self, question: str) -> str:
+        note = self.current_note
+        if note is None:
+            return "choose a note first"
+        self.ask_drawer = True
+        prompt = (f"{question}\n\nAnswer about this Markdown note:\n"
+                  f"<note>\n{note.text}\n</note>")
+        return self.ask(prompt)
+
+    @property
+    def current_exchanges(self) -> list:
+        if self.current is not None and self.current.kind == "conversation":
+            return self.current.exchanges
+        return []
+
+    @property
+    def current_answer(self) -> str:
+        if self.current is None or self.current.kind != "conversation":
+            return ""
+        return self.answer or self.current.answer or next(
+            (e.get("text", "") for e in reversed(self.current_exchanges)
+             if e.get("kind") == "answered" and e.get("text")), "")
+
+    def toggle_lenses(self) -> None:
+        self.lenses_open = not self.lenses_open
+        self._refresh()
+
+    def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
+        return [
+            ("Use as prompt", lambda: self.use_as_prompt(text), True),
+            ("To a note", lambda: self.to_note(text), False),
+            ("Keep", lambda: self.keep(text), False),
+            ("Read aloud", lambda: self.read_aloud(text), False),
+            ("Again as", self.toggle_lenses, False),
+        ]
+
+    def again_as(self, lens: str) -> str:
+        question = next((e.get("text", "") for e in reversed(
+            self.current_exchanges) if e.get("kind") == "asked"), "")
+        if not question:
+            return "ask something first"
+        if not self.session.select_lens(lens):
+            return "that lens is not available"
+        return self.ask(question)
+
+    def restore_version(self, version_id: str):
+        note = self.current_note
+        if note is None:
+            raise ValueError("choose a note first")
+        restored = self.notes.restore(note.id, version_id)
+        self.current.title = restored.title
+        self.versions_open = False
+        self._refresh()
+        return restored
+
+    def show_versions(self) -> None:
+        self.versions_open = not self.versions_open
+        self._refresh()
+
+    def open(self, tab: str = "", item: str = "") -> None:
+        self.visible = True
+        self.activated = False
+        if item:
+            found = next((t for t in self.tabs if t.id == item), None)
+            if found is None and tab == "notes":
+                found = self.open_note(item)
+            elif found is None and tab == "conversations":
+                found = self.open_conversation(item)
+            if found is not None:
+                self.current = found
+        elif tab == "notes":
+            note_tab = self.current if self.current is not None \
+                and self.current.kind == "note" else next(
+                    (t for t in reversed(self.tabs) if t.kind == "note"), None)
+            if note_tab is None:
+                stored = self.notes.list()
+                if stored:
+                    note_tab = self.open_note(stored[-1].id)
+            self.current = note_tab
+        elif tab in ("conversations", "conversation"):
+            self.open_conversation()
+        self._refresh()
+
+    def open_note(self, note_id: str) -> FlowTab:
+        note = self.notes.get(note_id)
+        tab = next((t for t in self.tabs if t.kind == "note" and t.id == note_id), None)
+        if tab is None:
+            target, target_app = self._capture_target()
+            tab = FlowTab(note.id, "note", note.title, target, target_app)
+            self.tabs.append(tab)
+        self.current = tab
+        self.previewing = False
+        self._refresh()
+        return tab
+
+    def activate(self) -> None:
+        self.activated = True
+        if self.view is not None:
+            self.view.activate()
+
+    def minimise(self) -> None:
+        self.minimised = not self.minimised
+        self._refresh()
+
+    @property
+    def job_rows(self) -> list:
+        return list(getattr(getattr(self.session, "jobs", None), "jobs", []) or [])
+
+    def answer_job(self, number: int, option: str) -> bool:
+        return bool(self.session.answer_job(number, option))
+
+    @property
+    def can_ask(self) -> bool:
+        return bool(getattr(self.session, "provider", "") or getattr(self.session, "cli", None))
+
+    def _keep_current_conversation(self) -> None:
+        tab = self.current
+        if (tab is None or tab.kind != "conversation"
+                or tab.id != getattr(self.session, "conversation", "")):
+            return
+        tab.exchanges = list(getattr(self.session, "exchanges", []))
+        tab.answer = self.answer or getattr(self.session, "reply", "") or tab.answer
+        tab.streaming = self.streaming
+
+    def select_tab(self, tab: FlowTab) -> None:
+        if tab not in self.tabs:
+            raise ValueError("that tab is not open")
+        if tab is self.current:
+            self._refresh()
+            return
+        self._keep_current_conversation()
+        if tab.kind == "conversation" and tab.id != getattr(self.session, "conversation", ""):
+            resumed = False
+            if self.conversations is not None:
+                why = self.conversations.resume(self.session, tab.id)
+                if why and not tab.exchanges:
+                    raise ValueError(why)
+                resumed = not why
+            if not resumed:
+                self.session.conversation = tab.id
+                self.session.exchanges = list(tab.exchanges)
+                self.session.reply = tab.answer
+            tab.exchanges = list(getattr(self.session, "exchanges", []))
+            if not tab.answer:
+                tab.answer = next((e.get("text", "") for e in reversed(tab.exchanges)
+                                   if e.get("kind") == "answered" and e.get("text")), "")
+        self.current = tab
+        self.answer = tab.answer
+        self.streaming = tab.streaming
+        self.previewing = False
+        self._refresh()
+
+    def open_conversation(self, conversation: str = "") -> FlowTab:
+        found = next((t for t in self.tabs if t.kind == "conversation"
+                      and t.id == conversation), None) if conversation else None
+        if (conversation and found is None
+                and conversation != getattr(self.session, "conversation", "")):
+            if self.conversations is None:
+                raise ValueError("that conversation is not kept")
+            why = self.conversations.resume(self.session, conversation)
+            if why:
+                raise ValueError(why)
+        conv = str(conversation or getattr(self.session, "conversation", "conversation"))
+        tab = found or next((t for t in self.tabs if t.kind == "conversation" and t.id == conv), None)
+        if tab is None:
+            exchanges = list(getattr(self.session, "exchanges", []))
+            title = next((e.get("text", "") for e in exchanges
+                          if e.get("kind") == "asked"), "New conversation")
+            target, target_app = self._capture_target()
+            tab = FlowTab(conv, "conversation", title or "New conversation",
+                          target, target_app, exchanges=exchanges,
+                          answer=getattr(self.session, "reply", "") or "")
+            self.tabs.append(tab)
+        self.select_tab(tab)
+        self.previewing = False
+        self._refresh()
+        return tab
+
+    def stop_streaming(self) -> bool:
+        stop = getattr(self.session, "stop_ask", None)
+        if not callable(stop):
+            return False
+        stopped = bool(stop())
+        if stopped:
+            self.streaming = ""
+            self._refresh()
+        return stopped
+
+    def offer_event(self, event) -> None:
+        self._events.put(event)
+
+    def pump_events(self) -> None:
+        pending = []
+        if getattr(self.session, "flow_window", None) is self:
+            while True:
+                try:
+                    pending.append(self._events.get_nowait())
+                except queue.Empty:
+                    break
+        else:
+            events = getattr(self.session, "events", None)
+            if callable(events):
+                pending = events()
+        for event in pending:
+            kind, text = event.kind, event.text
+            if kind == "draft" and self._dictating_note and text.strip():
+                note_id = self._dictating_note
+                note = self.notes.get(note_id)
+                changed = self.notes.update(
+                    note_id,
+                    note.text + ("\n" if note.text and not note.text.endswith("\n") else "") + text,
+                    YOU_SAID,
+                )
+                tab = next((t for t in self.tabs if t.id == note_id), None)
+                if tab is not None:
+                    tab.title = changed.title
+            elif kind == "reply" and self._refining_note:
+                note_id, self._refining_note = self._refining_note, ""
+                changed = self.notes.update(note_id, text, REFINE_PROMPT)
+                tab = next((t for t in self.tabs if t.id == note_id), None)
+                if tab is not None:
+                    tab.title = changed.title
+            elif kind in ("reply_partial", "window_partial"):
+                self.streaming = text
+                if self.ask_drawer:
+                    self.answer = text
+            elif kind in ("reply", "answer"):
+                self.streaming = ""
+                self.answer = text
+            elif kind == "error":
+                self.notice = text
+            elif kind == "conversation":
+                self.answer = ""
+                self.streaming = ""
+            self._refresh()
+        if self._dictation_stopping and not getattr(self.session, "busy", False):
+            clear = getattr(getattr(self.session, "draft", None), "clear", None)
+            if callable(clear):
+                clear()
+            self._dictating_note = ""
+            self._dictation_stopping = False
+            self._refresh()
+
+    def recent_items(self) -> list[tuple[str, str, str]]:
+        items = [("notes", note.id, note.title) for note in self.notes.list()[-3:]]
+        if self.conversations is not None:
+            items += [("conversations", c["conv"], c.get("title", "") or "(no question)")
+                      for c in self.conversations.list()[:3]]
+        return items
+
+    def draw(self, canvas) -> None:
+        """Draw the current public state through the canvas's Tk-shaped interface."""
+        canvas.delete("all")
+        self._keep_current_conversation()
+        colors = self.palette
+        canvas.create_rectangle(0, 0, WINDOW_W, STRIP_H,
+                                fill=colors["canvas"], outline=colors["line"])
+        x = 12
+        for tab in self.tabs:
+            title = tab.title if len(tab.title) <= 24 else tab.title[:23] + "…"
+            canvas.create_text(x, 22, text=title, anchor="w",
+                               fill=colors["ink"] if tab is self.current else colors["ink-2"],
+                               font=("IBM Plex Sans", 13))
+            x += 150
+        canvas.create_text(WINDOW_W - 70, 22, text="+", anchor="center",
+                           fill=colors["ink-2"], font=("IBM Plex Sans", 16))
+        canvas.create_text(WINDOW_W - 28, 22,
+                           text="Show" if self.minimised else "Minimise",
+                           anchor="e", fill=colors["ink-2"], font=("IBM Plex Sans", 10))
+        if self.windows:
+            canvas.create_text(WINDOW_W - 132, 22, text="—   □   ×", anchor="center",
+                               fill=colors["ink-2"], font=("IBM Plex Sans", 12))
+        if self.minimised:
+            return
+        if self.current is None:
+            canvas.create_text(20, 82, text="Nothing open", anchor="w",
+                               fill=colors["ink"], font=("IBM Plex Sans", 17, "bold"))
+            canvas.create_text(20, 112,
+                               text="Hold the Ask keys to ask a question, or start a note.",
+                               anchor="w", fill=colors["ink-2"], font=("IBM Plex Sans", 13))
+            canvas.create_text(20, 154, text="New note", anchor="w",
+                               fill=colors["ink"], font=("IBM Plex Sans", 13, "bold"))
+            y = 202
+            for _kind, _item, title in self.recent_items():
+                canvas.create_text(20, y, text=title, anchor="w",
+                                   fill=colors["ink-2"], font=("IBM Plex Sans", 12))
+                y += 30
+            return
+        canvas.create_text(16, 66, text=self.current.title, anchor="w",
+                           fill=colors["ink"], font=("IBM Plex Sans", 15, "bold"))
+        if self.current.kind == "note":
+            note = self.notes.get(self.current.id)
+            if self.previewing:
+                app = self.current.target_app or "the target window"
+                canvas.create_text(16, 96, text=f"Preview: lands in {app} exactly like this",
+                                   anchor="w", fill=colors["ink-3"],
+                                   font=("IBM Plex Sans", 12))
+                canvas.create_text(16, 126, text="Back to editing", anchor="w",
+                                   fill=colors["ink"], font=("IBM Plex Sans", 12, "bold"))
+            canvas.create_text(16, 100 if not self.previewing else 154,
+                               text=note.text, anchor="nw", width=WINDOW_W - 32,
+                               fill=colors["ink"], font=("IBM Plex Sans", 14))
+            if self.versions_open:
+                y = 124
+                for version in reversed(note.versions):
+                    canvas.create_text(24, y, text=version.label, anchor="w",
+                                       fill=colors["ink-2"], font=("IBM Plex Sans", 12))
+                    y += 24
+                canvas.create_text(24, y + 8, text="Restore", anchor="w",
+                                   fill=colors["ink"], font=("IBM Plex Sans", 12, "bold"))
+        elif not self.can_ask:
+            canvas.create_text(16, 108, text="No agent to answer.", anchor="w",
+                               fill=colors["needs-you-text"],
+                               font=("IBM Plex Sans", 14, "bold"))
+            canvas.create_text(16, 140, text="Choose an agent", anchor="w",
+                               fill=colors["ink"], font=("IBM Plex Sans", 13, "bold"))
+            canvas.create_text(16, WINDOW_H - 34,
+                               text="Ask again once an agent is chosen", anchor="w",
+                               fill=colors["ink-3"], font=("IBM Plex Sans", 12))
+        else:
+            y = 100
+            for entry in self.current_exchanges:
+                canvas.create_text(16, y, text=entry.get("text", ""), anchor="nw",
+                                   width=WINDOW_W - 32, fill=colors["ink-2"],
+                                   font=("IBM Plex Sans", 13))
+                y += 70
+            for job in self.job_rows:
+                question = getattr(job, "question", None)
+                if question is not None:
+                    canvas.create_text(16, y, text=question.title, anchor="nw",
+                                       width=WINDOW_W - 32, fill=colors["ink"],
+                                       font=("IBM Plex Sans", 13, "bold"))
+                    canvas.create_text(16, y + 26, text=question.detail, anchor="nw",
+                                       width=WINDOW_W - 32, fill=colors["ink-2"],
+                                       font=("IBM Plex Sans", 12))
+                    for option in question.options:
+                        canvas.create_text(16, y + 58, text=option.label, anchor="w",
+                                           fill=colors["ink"], font=("IBM Plex Sans", 12, "bold"))
+                    y += 100
+            if self.streaming:
+                canvas.create_text(16, y, text=self.streaming, anchor="nw",
+                                   width=WINDOW_W - 32, fill=colors["ink"],
+                                   font=("IBM Plex Sans", 13))
+                canvas.create_text(16, WINDOW_H - 54, text="Stop", anchor="w",
+                                   fill=colors["ink"], font=("IBM Plex Sans", 12, "bold"))
+            else:
+                answer = self.current_answer
+                if answer:
+                    x = 16
+                    for label, _action, _primary in self.answer_actions(answer):
+                        canvas.create_text(x, WINDOW_H - 72, text=label, anchor="w",
+                                           fill=colors["ink-2"], font=("IBM Plex Sans", 11))
+                        x += 86
+
+    def _refresh(self) -> None:
+        self._sync()
+
+
+def attach_tk(window: FlowWindow, root) -> None:
+    """Attach the real Tk view in the process that owns ``root``."""
+    from .flow_window_tk import TkFlowWindow
+
+    window.view = TkFlowWindow(window, root)
+    window._sync = window.view.refresh
+    window._refresh()

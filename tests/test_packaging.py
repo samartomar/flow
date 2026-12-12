@@ -405,11 +405,21 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.carried(f"/{name}"), [])
 
+    def test_nor_are_the_design_sources(self):
+        self.assertEqual(self.carried("/design/"), [])
+
     def test_the_thing_being_installed_is_still_in_it(self):
         # The half a whitelist gets wrong. An sdist that excludes the package is a
         # smaller failure to notice than one that ships too much.
         for needed in ("/flow/__main__.py", "/pyproject.toml", "/LICENSE",
                        "/README.md"):
+            with self.subTest(needed=needed):
+                self.assertTrue(self.carried(needed), f"{needed} was excluded")
+
+    def test_the_generated_theme_and_home_assets_ship(self):
+        for needed in ("/flow/theme.py", "/flow/home/static/tokens.css",
+                       "/flow/home/static/theme.js", "/flow/home/static/app.css",
+                       "/flow/assets/fonts/IBMPlexSans-Regular.ttf"):
             with self.subTest(needed=needed):
                 self.assertTrue(self.carried(needed), f"{needed} was excluded")
 
@@ -432,7 +442,7 @@ class TestThePyprojectSaysSoOutLoud(unittest.TestCase):
 
     def test_every_directory_the_item_named_is_excluded(self):
         for path in (".bench/", ".claude/", ".serena/", "tests/", "LOOP_PLAN.md",
-                     "NEEDS_YOU.md", "docs/decisions.md", "docs/history/"):
+                     "NEEDS_YOU.md", "design/", "docs/decisions.md", "docs/history/"):
             with self.subTest(path=path):
                 self.assertIn(path, self.excluded())
 

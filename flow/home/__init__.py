@@ -19,12 +19,14 @@ import threading
 from . import window
 from .api import Api
 from .bridge import Bridge
+from .firstrun import FirstRun
 from .models import ModelManager
 from .server import HomeServer
 
 #: The pages the window has, by the name the URL and the rail use. "start" is the first
 #: run, which the rail does not list: it is opened once, by `__main__`, and left for good.
-PAGES = ("home", "history", "voice", "styles", "ask", "lenses", "models", "settings", "start")
+PAGES = ("home", "history", "notes", "dictate", "refine", "voice", "styles", "ask",
+         "lenses", "models", "settings", "start")
 
 
 class Home:
@@ -57,6 +59,8 @@ class Home:
         self.requested_build = ""
         self.bridge = Bridge(session.post)
         self.models = ModelManager(session, on_downloaded=self._downloaded)
+        self.firstrun = FirstRun(profile.path.parent / "firstrun.json") \
+            if profile is not None else None
         #: What the Voice page's listening tasks open instead of a real microphone, or
         #: None for the real one. The demo and the suite set it.
         self.mic_factory = None
@@ -81,6 +85,9 @@ class Home:
             if self._server is None:
                 server = HomeServer(self.api.handle)
                 server.start()
+                from ..recovery import save_connection
+
+                save_connection(self.profile, server)
                 self._server = server
             return self._server
 
@@ -144,6 +151,7 @@ class Home:
         self.voice.tune.cancel()
         self.voice.check.cancel()
         self.voice.listen.stop()
+        self.voice.chain.cancel()
         with self._lock:
             server, self._server = self._server, None
             opened_window, self._opened_window = self._opened_window, False

@@ -237,6 +237,38 @@ class TestTheFileIsBoundedAndForgiving(unittest.TestCase):
         for field in ("words", "app", "secs", "invented"):
             self.assertNotIn(field, entry)
 
+    def test_word_scores_and_outcome_metadata_round_trip_without_trusting_nested_data(self):
+        where = folder(self)
+        profile = Profile(where / "profile.json")
+        profile.history = KEEP
+        entry = make_entry(
+            REFINED, "Check kubectl.", heard="check cube control", corrected="check kubectl",
+            outcome="refined", style="Prompt",
+            word_scores=[
+                {"word": "check", "score": -0.2, "scale": "token"},
+                {"word": "cube", "score": -1.1, "scale": "token"},
+                {"word": "control", "score": -0.3, "scale": "token"},
+            ],
+        )
+        entry["word_scores"].extend([
+            {"word": "bad", "score": float("nan"), "scale": "token"},
+            {"word": 7, "score": 0.2, "scale": "word"},
+            {"word": "wrong-scale", "score": 0.2, "scale": "percent"},
+        ])
+        (where / "history.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+        h = History(where / "history.jsonl", profile)
+        self.addCleanup(h.flush)
+        (loaded,) = h.entries()
+        self.assertEqual(loaded["heard"], "check cube control")
+        self.assertEqual(loaded["corrected"], "check kubectl")
+        self.assertEqual(loaded["outcome"], "refined")
+        self.assertEqual(loaded["style"], "Prompt")
+        self.assertEqual(loaded["word_scores"], [
+            {"word": "check", "score": -0.2, "scale": "token"},
+            {"word": "cube", "score": -1.1, "scale": "token"},
+            {"word": "control", "score": -0.3, "scale": "token"},
+        ])
+
     def test_the_same_set_aside_words_in_a_row_are_kept_once(self):
         # Whisper writes "Thank you." at the end of many holds; twelve of them in a
         # row is a page nobody reads down.
@@ -401,12 +433,48 @@ class TestTheSessionRecordsHandovers(unittest.TestCase):
         self.assertEqual((e["kind"], e["heard"], e["cli"], e["secs"]),
                          (REFINED, "make it plain", "claude", 6.1))
 
+    def test_refined_rows_keep_the_actual_corrected_layer(self):
+        s, h = session(self)
+        s._last_decode = {
+            "heard": "check cube control", "corrected": "check kubectl",
+            "word_scores": [],
+        }
+        s._refined = {"text": "Inspect kubectl.", "heard": "check cube control",
+                      "cli": "claude", "secs": 1.0}
+        s.delivered("Inspect kubectl.")
+        (entry,) = h.entries()
+        self.assertEqual(entry["heard"], "check cube control")
+        self.assertEqual(entry["corrected"], "check kubectl")
+        self.assertEqual(entry["text"], "Inspect kubectl.")
+
     def test_raw_words_after_a_failed_refine_are_dictation(self):
         s, h = session(self)
         s._refined = {"text": "something the CLI made", "heard": "x", "cli": "c",
                       "secs": 1.0}
         s.delivered("the raw dictation")
         self.assertEqual(h.entries()[0]["kind"], DICTATED)
+
+    def test_the_decode_layers_and_scores_reach_the_same_delivered_entry(self):
+        s, h = session(self)
+        s._last_decode = {
+            "heard": "check cube control", "corrected": "check kubectl",
+            "word_scores": [{"word": "cube", "score": -1.0, "scale": "token"}],
+        }
+        s.delivered("check kubectl")
+        (entry,) = h.entries()
+        self.assertEqual(entry["heard"], "check cube control")
+        self.assertEqual(entry["corrected"], "check kubectl")
+        self.assertEqual(entry["word_scores"],
+                         [{"word": "cube", "score": -1.0, "scale": "token"}])
+
+    def test_cancelled_and_failed_refine_raw_words_keep_their_decided_outcomes(self):
+        s, h = session(self)
+        s.delivered("cancel these words", "cancelled")
+        s._refine_failed = True
+        s.delivered("keep my raw words")
+        cancelled, kept = h.entries()[1], h.entries()[0]
+        self.assertEqual((cancelled["outcome"], cancelled["how"]), ("cancelled", "cancelled"))
+        self.assertEqual((kept["outcome"], kept["kind"]), ("kept_as_said", DICTATED))
 
     def test_paste_last_is_this_launch_first_then_the_kept_file(self):
         s, h = session(self)
@@ -634,14 +702,44 @@ class TestTheHistoryPage(unittest.TestCase):
         self.assertEqual((e["app"], e["day"], e["words"]), ("Windows Terminal", "Today", 8))
         self.assertEqual(page["today"]["pastes"], 1)
 
+    def test_every_outcome_is_named_and_each_failed_one_offers_recover(self):
+        h = Pumped(self, choice=KEEP)
+        store = h.session.history
+        store.add(DICTATED, "dictated words", app="Code.exe", how="pasted")
+        store.add(REFINED, "refined words", outcome="refined", style="Email", how="pasted")
+        store.add(ASKED, "asked words", outcome="asked", cli="claude")
+        store.add(SET_ASIDE, "too quiet", reason="unconfident")
+        store.add(DICTATED, "not pasted words", how="not pasted")
+        store.add(DICTATED, "cancelled words", outcome="cancelled", how="cancelled")
+        store.add(DICTATED, "raw words", outcome="kept_as_said", style="Prompt", how="pasted")
+        store.flush()
+        _code, page = h.call("/api/history/list", {})
+        rows = {row["text"]: row for row in page["entries"]}
+        expected = {
+            "dictated words": ("dictated", False),
+            "refined words": ("refined", False),
+            "asked words": ("asked", False),
+            "too quiet": ("set_aside", True),
+            "not pasted words": ("not_pasted", True),
+            "cancelled words": ("cancelled", True),
+            "raw words": ("kept_as_said", True),
+        }
+        self.assertEqual({text: (row["outcome"], row["recover"])
+                          for text, row in rows.items()}, expected)
+        self.assertEqual(rows["refined words"]["style"], "Email")
+        self.assertEqual(rows["dictated words"]["app"], "VS Code")
+
     def test_choosing_off_deletes_what_was_kept(self):
         h = Pumped(self, choice=KEEP)
         h.session.delivered("words")
         h.session.history.flush()
         self.assertTrue(h.session.history.path.exists())
+        (h.folder / "accuracy.json").write_text('[{"at":1,"errors_per_hundred":6.1}]',
+                                                 encoding="utf-8")
         code, page = h.call("/api/history/choice", {"choice": "off"})
         self.assertEqual((code, page["choice"]), (200, "off"))
         self.assertFalse(h.session.history.path.exists())
+        self.assertFalse((h.folder / "accuracy.json").exists())
 
     def test_off_deletes_even_when_the_save_times_out_and_lands_later(self):
         # The bridge raises Busy but the posted save still runs when the pill pumps again.
@@ -697,6 +795,69 @@ class TestTheHistoryPage(unittest.TestCase):
         _c, page = h.call("/api/history/clear", {})
         self.assertEqual(page["counts"]["all"], 0)
 
+    def test_recover_pastes_the_named_entry_through_paste_last_without_keeping_it_again(self):
+        h = Pumped(self, choice=KEEP)
+        entry = h.session.history.add(SET_ASIDE, "recover these exact words")
+        h.session.history.flush()
+        h.home.surface = mock.Mock()
+        code, _page = h.call("/api/history/recover", {"id": entry["id"]})
+        self.assertEqual(code, 200)
+        h.home.surface._paste_last.assert_called_once_with(text="recover these exact words")
+        self.assertEqual(len(h.session.history.entries()), 1)
+
+    def test_what_flow_heard_marks_only_words_below_the_existing_gates(self):
+        h = Pumped(self, choice=KEEP)
+        entry = h.session.history.add(
+            DICTATED, "Check kubectl now.", heard="check cube control now",
+            corrected="check kubectl now",
+            word_scores=[
+                {"word": "check", "score": -0.2, "scale": "token"},
+                {"word": "cube", "score": -0.81, "scale": "token"},
+                {"word": "control", "score": -0.8, "scale": "token"},
+                {"word": "now", "score": 0.44, "scale": "word"},
+            ],
+        )
+        h.session.history.flush()
+        code, detail = h.call("/api/history/heard", {"id": entry["id"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["heard"], "check cube control now")
+        self.assertEqual(detail["corrected"], "check kubectl now")
+        self.assertEqual(detail["landed"], "Check kubectl now.")
+        self.assertEqual([(w["word"], w["unsure"]) for w in detail["words"]], [
+            ("check", False), ("cube", True), ("control", False), ("now", True),
+        ])
+
+    def test_always_write_it_as_asks_before_creating_the_correction(self):
+        h = Pumped(self, choice=KEEP)
+        entry = h.session.history.add(DICTATED, "check cube control")
+        h.session.history.flush()
+        body = {"id": entry["id"], "wrong": "cube control", "right": "kubectl",
+                "always": True}
+        code, answer = h.call("/api/history/fix", body)
+        self.assertEqual(code, 200)
+        self.assertIn("Always write cube control as kubectl?", answer["confirmation"])
+        self.assertFalse((h.folder / "lexicon.txt").exists())
+        self.assertEqual(h.session.history.entries()[0]["text"], "check cube control")
+        code, page = h.call("/api/history/fix", {**body, "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(page["entries"][0]["text"], "check kubectl")
+        _code, voice = h.call("/api/voice", method="GET")
+        self.assertIn({"wrong": "cube control", "right": "kubectl"},
+                      voice["dictionary"]["corrections"])
+
+    def test_always_write_it_as_accepts_a_set_aside_row(self):
+        h = Pumped(self, choice=KEEP)
+        entry = h.session.history.add(SET_ASIDE, "check cube control")
+        h.session.history.flush()
+        body = {"id": entry["id"], "wrong": "cube control", "right": "kubectl",
+                "always": True}
+        code, answer = h.call("/api/history/fix", body)
+        self.assertEqual(code, 200)
+        self.assertIn("confirmation", answer)
+        code, page = h.call("/api/history/fix", {**body, "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(page["entries"][0]["text"], "check kubectl")
+
     def test_fix_here_changes_the_entry_and_nothing_else(self):
         h = Pumped(self, choice=KEEP)
         h.session.delivered("check the cube control logs")
@@ -715,7 +876,8 @@ class TestTheHistoryPage(unittest.TestCase):
         h.session.history.flush()
         entry = h.session.history.entries()[0]
         code, _page = h.call("/api/history/fix", {"id": entry["id"], "wrong": "cube control",
-                                                  "right": "kubectl", "always": True})
+                                                  "right": "kubectl", "always": True,
+                                                  "confirmed": True})
         self.assertEqual(code, 200)
         _c, voice = h.call("/api/voice", method="GET")
         self.assertIn({"wrong": "cube control", "right": "kubectl"},
@@ -878,7 +1040,8 @@ class TestThePagesAgainstARealSession(unittest.TestCase):
         s.delivered("check the logs")
         h.flush()
         code, page = call("GET", "/api/history", {})
-        self.assertEqual([e["text"] for e in page["entries"]], ["check the logs"])
+        self.assertEqual([e["text"] for e in page["entries"]],
+                         ["check the logs", "how do I widen a column"])
         code, state = call("GET", "/api/state", {})
         self.assertEqual(state["exchanges"], 2)
         self.assertEqual(state["conversation"], s.conversation)
@@ -1019,7 +1182,7 @@ class TestPasteLast(unittest.TestCase):
         p._drain_tray()
         p._paste_last.assert_called_with(restore=True)
 
-    def test_the_menu_row_quotes_what_it_would_paste(self):
+    def test_the_menu_row_pastes_last_without_a_second_transcript_row(self):
         p, _sent = self.pasting(last="Thanks, I will send the updated figures by Friday.")
         p.session.workspace = "~/dev/products/flow"
         m = FakeMenu()
@@ -1027,8 +1190,7 @@ class TestPasteLast(unittest.TestCase):
                 mock.patch.object(uc, "_dark_menu", FakeMenu):
             p._populate_menu(m)
         i = m.order.index("Paste last")
-        self.assertTrue(m.order[i + 1].startswith("\u201cThanks, I will send"))
-        self.assertTrue(m.order[i + 1].endswith("\u2026\u201d"))
+        self.assertTrue(m.order[i + 1].startswith("Pin to"))
         self.assertIsNotNone(m.commands["Paste last"])
 
     @unittest.skipUnless(sys.platform == "win32",

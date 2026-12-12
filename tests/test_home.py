@@ -34,9 +34,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow import audio, kinds, stats  # noqa: E402
+from flow import audio, kinds, mac_app, stats  # noqa: E402
 from flow.asr import WhisperTranscriber  # noqa: E402
-from flow.home import Home  # noqa: E402
+from flow.home import Home, PAGES  # noqa: E402
 from flow.home import api as api_mod  # noqa: E402
 from flow.home import models as models_mod  # noqa: E402
 from flow.home import window as window_mod  # noqa: E402
@@ -154,7 +154,8 @@ class TestTheServerAnswersOnlyItsOwnWindow(unittest.TestCase):
         self.assertEqual(self.calls, [("POST", "/api/settings/send", {"word": "tango"})])
 
     def test_the_page_and_its_files_are_served_with_the_policy(self):
-        for path in ("/", "/app.css", "/app.js", "/fonts/IBMPlexSans-Regular.ttf"):
+        for path in ("/", "/tokens.css", "/app.css", "/theme.js", "/app.js",
+                     "/fonts/IBMPlexSans-Regular.ttf"):
             with self.subTest(path=path):
                 status, headers, body = self.request(path)
                 self.assertEqual(status, 200)
@@ -192,8 +193,35 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 1)
+        self.assertEqual(html.count("<script"), 2)
+        self.assertIn('<script src="/theme.js"></script>', html)
         self.assertIn('<script src="/app.js" defer></script>', html)
+
+    def test_the_saved_theme_is_applied_before_styles_and_the_first_draw(self):
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        self.assertLess(html.index('<script src="/theme.js"></script>'),
+                        html.index('<link rel="stylesheet" href="/tokens.css">'))
+        bootstrap = (STATIC / "theme.js").read_text(encoding="utf-8")
+        self.assertIn("document.documentElement.dataset.theme", bootstrap)
+        self.assertIn('localStorage.getItem("flow-theme")', bootstrap)
+        self.assertIn('"light"', bootstrap)
+
+    def test_system_theme_changes_recolour_the_svg_icons_without_a_restart(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('matchMedia("(prefers-color-scheme: dark)")', js)
+        self.assertIn('addEventListener("change"', js)
+        self.assertIn('window.flowTheme.current() === "system"', js)
+
+    def test_home_has_no_hand_copied_palette_or_icon_stroke(self):
+        import re
+
+        for name in ("app.css", "app.js"):
+            with self.subTest(name=name):
+                text = (STATIC / name).read_text(encoding="utf-8")
+                self.assertNotRegex(text, re.compile(r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])"))
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("sw = STROKE", js)
+        self.assertNotIn("sw = 1.6", js)
 
     def test_the_token_is_sent_as_a_header_and_never_as_a_query(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
@@ -228,17 +256,19 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
                    ).read_text(encoding="utf-8")
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         routes = dict(re.findall(r'\("POST", "/api/([^"]+)"\): self\.(\w+)', api_src))
-        tree = ast.parse(api_src)
+        service_src = (Path(__file__).resolve().parent.parent / "flow" / "home" /
+                       "page_services.py").read_text(encoding="utf-8")
         acks = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name in routes.values():
-                for ret in ast.walk(node):
-                    if (isinstance(ret, ast.Return) and isinstance(ret.value, ast.Dict)
-                            and [getattr(k, "value", None) for k in ret.value.keys]
-                            == ["ok"]):
-                        acks.add(node.name)
+        for tree in (ast.parse(api_src), ast.parse(service_src)):
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name in routes.values():
+                    for ret in ast.walk(node):
+                        if (isinstance(ret, ast.Return) and isinstance(ret.value, ast.Dict)
+                                and [getattr(k, "value", None) for k in ret.value.keys]
+                                == ["ok"]):
+                            acks.add(node.name)
         called = {route for route, name in routes.items() if name in acks}
-        self.assertEqual(called, {"open", "replies/preview"})
+        self.assertEqual(called, {"open", "replies/preview", "failure/fix", "flow-window/open"})
         for route in called:
             with self.subTest(route=route):
                 calls = re.findall(r'run\(\(\) => api\("%s"[^\n]*' % re.escape(route), js)
@@ -294,9 +324,68 @@ class TestTheLiveStrip(unittest.TestCase):
         status, state = h.call("GET", "/api/state")
         self.assertEqual(status, 200)
         self.assertEqual(state["mode"], "dictate")
-        self.assertEqual(state["mic"], "Yeti Nano")
+        self.assertEqual(state["mic"]["name"], "Yeti Nano")
         self.assertEqual(state["cli"], "claude")
         self.assertIsNone(state["navigate"])
+
+    def test_state_is_the_full_snapshot_shared_by_home_pill_and_flow_app(self):
+        h = Pumped(self)
+        h.home.surface = SimpleNamespace(
+            pill_wanted=True, _hidden=False, pinned=7,
+            pinned_name="Terminal", paste_target=7,
+        )
+        h.session.failures = [{"code": "permission_off"}]
+        status, state = h.call("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertLessEqual(
+            {"health", "mode", "mic", "model", "agent", "pill", "draft", "failures"},
+            set(state),
+        )
+        self.assertEqual(state["health"], "needs_you")
+        self.assertEqual(state["mic"], {"name": "Yeti Nano", "level": 0.24})
+        self.assertEqual(state["model"]["state"], "ready")
+        self.assertEqual(state["agent"], {"name": "claude", "state": "ready"})
+        self.assertEqual(state["pill"],
+                         {"shown": True, "pinned": True, "target": "Terminal"})
+        self.assertEqual(state["draft"], "")
+        self.assertEqual(state["failures"], [{
+            "code": "permission_off",
+            "sentence": "A macOS permission is off. Your next hold cannot finish.",
+            "level": 3,
+            "fix": {"label": "Open privacy settings", "action": "open_permissions"},
+        }])
+
+    def test_a_missing_agent_is_degraded_not_a_standing_health_failure(self):
+        h = Pumped(self)
+        h.session.provider = ""
+        h.session.failures = [{"code": "cli_missing", "agent_used": True}]
+        state = h.call("GET", "/api/state")[1]
+        self.assertEqual(state["health"], "listening")
+        self.assertEqual(state["agent"]["state"], "missing")
+        self.assertEqual(state["failures"][0]["level"], 2)
+
+    def test_a_stopped_core_is_named_stopped_in_the_snapshot(self):
+        h = Pumped(self)
+        h.session.failures = [{"code": "core_crashed"}]
+        state = h.call("GET", "/api/state")[1]
+        self.assertEqual(state["health"], "stopped")
+
+    def test_a_banner_fix_invokes_the_surfaces_own_action(self):
+        h = Pumped(self)
+        h.home.surface = mock.Mock()
+        status, answer = h.call("POST", "/api/failure/fix",
+                                {"action": "choose_microphone"})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        h.home.surface._open_home.assert_called_once_with("settings")
+
+    def test_restart_dictation_uses_the_surface_when_no_mac_link_is_present(self):
+        h = Pumped(self)
+        h.home.surface = mock.Mock()
+        with mock.patch.object(mac_app, "current", None):
+            status, answer = h.call("POST", "/api/failure/fix",
+                                    {"action": "restart_dictation"})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        h.home.surface._restart_dictation.assert_called_once_with()
 
     def test_a_page_to_move_to_is_handed_over_once(self):
         h = Pumped(self)
@@ -309,6 +398,75 @@ class TestTheLiveStrip(unittest.TestCase):
         self.assertEqual(h.call("GET", "/api/nope")[0], 404)
 
 
+class TestTheRedesignedRail(unittest.TestCase):
+    def test_the_order_is_decided_and_each_destination_uses_its_page_payload(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        nav = js[js.index("const NAV = ["):js.index("function renderNav")]
+        labels = ['label: "Today"', 'label: "History"', 'label: "Notes"',
+                  'label: "Dictate"', 'label: "Refine"', 'label: "Ask"',
+                  'label: "Settings"']
+        self.assertEqual([nav.index(label) for label in labels], sorted(nav.index(label) for label in labels))
+        for page in ("home", "history", "notes", "dictate", "refine", "ask", "settings"):
+            self.assertIn(page, PAGES)
+        self.assertIn('notes: "ask"', js)
+        self.assertIn('dictate: "dictate"', js)
+        self.assertIn('refine: "refine"', js)
+
+
+class TestTodayAndHistorySurface(unittest.TestCase):
+    def test_today_has_rows_actions_accuracy_receipt_and_one_tip(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        home = js[js.index("const OUTCOME_WORD"):js.index("// ------------------------------------------------------------------ Models")]
+        for words in ("<h1>Today</h1>", "Dictated", "Refined as", "Asked", "Set aside",
+                      "Not pasted", "Cancelled", "Kept as said", "Copy", "Paste again", "More",
+                      "How well Flow hears you", "Measure again", "What left ${HERE} today",
+                      "Show all ${wordCount(r)} words", "What Flow heard"):
+            self.assertIn(words, home)
+        self.assertIn("today-actions", home)
+        self.assertIn("receipt-open", home)
+
+    def test_history_skeleton_waits_300ms_and_long_rows_clamp_to_three_lines(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        css = (STATIC / "app.css").read_text(encoding="utf-8")
+        self.assertIn("setTimeout", js)
+        self.assertIn("300", js[js.index("async function show"):js.index("// How to find the focused control")])
+        self.assertIn("historySkeleton", js)
+        self.assertIn("-webkit-line-clamp: 3", css)
+        self.assertIn("No results for", js)
+
+    def test_always_write_it_as_has_an_in_page_confirmation(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("Always write it as…", js)
+        self.assertIn("correctionConfirm", js)
+        self.assertIn("correction-yes", js)
+        self.assertIn("confirmed: true", js)
+
+
+class TestHomeFailureBanners(unittest.TestCase):
+    def test_every_level_three_failure_has_a_banner_with_its_one_primary_fix(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function failureBanners", js)
+        self.assertIn('f.level >= 3', js)
+        self.assertIn('data-act="failure-fix"', js)
+        self.assertIn('data-action="${esc(f.fix.action)}"', js)
+        self.assertIn('class="btn sm primary"', js)
+        self.assertIn('class="failure-banners"', js)
+
+    def test_a_crash_also_offers_the_decided_report_action(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('f.code === "core_crashed"', js)
+        self.assertIn('data-action="report_crash"', js)
+        self.assertIn("Report the crash…", js)
+
+    def test_health_is_in_words_and_busy_polling_stays_at_250_ms(self):
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        for word in ("Ready", "Listening", "Working", "Needs you", "Stopped"):
+            self.assertIn(f'"{word}"', js)
+        self.assertIn('live.health === "listening" || live.health === "working"', js)
+        self.assertNotIn("EventSource", js)
+        self.assertNotIn("WebSocket", js)
+
+
 class TestTheHomePage(unittest.TestCase):
     def test_read_aloud_follows_the_session_and_speaker(self):
         h = Pumped(self)
@@ -319,12 +477,13 @@ class TestTheHomePage(unittest.TestCase):
         h.session.speaker = None
         self.assertEqual(h.call("GET", "/api/home")[1]["read_aloud"], "unavailable")
 
-    def test_it_lists_six_setup_steps_and_this_sessions_words(self):
+    def test_it_lists_setup_steps_and_this_sessions_words(self):
         h = Pumped(self)
         status, page = h.call("GET", "/api/home")
         self.assertEqual(status, 200)
         self.assertEqual([s["id"] for s in page["setup"]],
-                         ["mic", "model", "agent", "workspace", "voice", "words"])
+                         ["mic", "model", "agent", "workspace", "voice", "words",
+                          "permissions", "languages", "history"])
         self.assertEqual({r["side"] for r in page["recent"]}, {"dictate", "ask"})
 
     def test_the_counts_come_from_this_sessions_files_and_not_the_home_folder(self):
@@ -348,11 +507,10 @@ class TestTheHomePage(unittest.TestCase):
         h.session.asr = asr
         return {s["id"]: s for s in h.call("GET", "/api/home")[1]["setup"]}["words"]
 
-    def test_on_whisper_the_words_step_asks_for_words(self):
-        # Whisper takes the word list as a bias, so a plain word does help there.
+    def test_even_on_whisper_the_setup_teaches_corrections_not_plain_words(self):
         step = self._words_step(Pumped(self), "whisper", ["kubectl"])
-        self.assertEqual(step["title"], "Add the words you say")
-        self.assertTrue(step["done"])
+        self.assertEqual(step["title"], "Fix the names Flow mishears")
+        self.assertFalse(step["done"])
 
     def test_on_parakeet_a_plain_word_does_not_finish_the_words_step(self):
         # Parakeet ignores the word list (decisions.md 2026-12-11), so the step asks for a
@@ -366,6 +524,98 @@ class TestTheHomePage(unittest.TestCase):
         step = self._words_step(Pumped(self), "parakeet", ["cube cuttle -> kubectl"])
         self.assertTrue(step["done"])
         self.assertEqual(step["detail"], "1 correction")
+
+    def test_today_uses_kept_rows_and_counts_egress_without_previewing_content(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        now = time.time()
+        h.session.history.add("refined", "secret refined words", at=now, cli="claude",
+                              heard="private heard words", style="Prompt")
+        h.session.history.add("asked", "private question", at=now + 1, cli="claude")
+        h.session.history.add("dictated", "local only", at=now + 2, how="pasted")
+        h.session.history.flush()
+        code, page = h.call("GET", "/api/home")
+        self.assertEqual(code, 200)
+        self.assertEqual([row["text"] for row in page["recent"][:3]],
+                         ["local only", "private question", "secret refined words"])
+        self.assertEqual(page["recent"][0]["outcome"], "dictated")
+        self.assertEqual(page["receipt"]["texts"], 2)
+        self.assertEqual(page["receipt"]["audio"], 0)
+        self.assertNotIn("private", str(page["receipt"]))
+        code, detail = h.call("POST", "/api/home/receipt")
+        self.assertEqual(code, 200)
+        self.assertEqual([item["text"] for item in detail["items"]],
+                         ["private question", "private heard words"])
+        self.assertEqual({item["agent"] for item in detail["items"]}, {"Claude Code"})
+
+    def test_live_voice_audio_is_separate_from_text_egress_and_agents_are_named(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        h.session.history.add("asked", "a live question", via="live", cli="codex")
+        h.session.history.add("refined", "a result", heard="a spoken prompt", cli="claude")
+        h.session.history.flush()
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual((page["receipt"]["audio"], page["receipt"]["texts"]), (1, 1))
+        self.assertIn("OpenAI", page["receipt"]["sentence"])
+        self.assertEqual(page["receipt"]["agents"], [{"name": "Claude Code", "texts": 1}])
+        detail = h.call("POST", "/api/home/receipt")[1]
+        self.assertEqual({item["kind"] for item in detail["items"]}, {"audio", "refine"})
+
+    def test_today_reads_accuracy_and_its_previous_measurement(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        (h.folder / "accuracy.json").write_text(json.dumps([
+            {"at": time.time() - 86400, "errors_per_hundred": 9.0},
+            {"at": time.time(), "errors_per_hundred": 6.1},
+        ]), encoding="utf-8")
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(page["accuracy"]["percent"], 94)
+        self.assertEqual(page["accuracy"]["previous_percent"], 91)
+        self.assertEqual(page["accuracy"]["trend"], "up")
+        self.assertEqual(page["accuracy"]["errors_per_hundred"], 6.1)
+
+    def test_day_one_includes_setup_and_model_download_without_marking_dictation_broken(self):
+        h = Pumped(self)
+        h.session._recent = []
+        h.session.asr.loaded = False
+        h.session.asr.loading = True
+        h.session.provider = ""
+        page = h.call("GET", "/api/home")[1]
+        self.assertTrue(page["day_one"])
+        self.assertEqual(page["model"]["state"], "loading")
+        self.assertFalse(page["agent_available"])
+        self.assertEqual(page["health"], "listening")
+        self.assertLessEqual(len(page["tips"]), 1)
+        self.assertTrue(page["setup"])
+
+    def test_memory_rows_open_what_flow_heard_and_recover_without_history_consent(self):
+        h = Pumped(self)
+        page = h.call("GET", "/api/home")[1]
+        row = page["recent"][0]
+        self.assertEqual(row["id"], "memory-0")
+        code, detail = h.call("POST", "/api/history/heard", {"id": row["id"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(detail["heard"], row["text"])
+        h.home.surface = mock.Mock()
+        code, _answer = h.call("POST", "/api/history/recover", {"id": row["id"]})
+        self.assertEqual(code, 200)
+        h.home.surface._paste_last.assert_called_once_with(text=row["text"])
+        code, _answer = h.call("POST", "/api/history/fix", {
+            "id": row["id"], "wrong": "PILL_HOLD_SEC", "right": "HOLD_TIME"})
+        self.assertEqual(code, 200)
+        changed = h.call("GET", "/api/home")[1]["recent"][0]
+        self.assertIn("HOLD_TIME", changed["text"])
+        self.assertEqual(h.call("POST", "/api/history/delete", {"id": row["id"]})[0], 200)
+        self.assertNotIn("HOLD_TIME", h.call("GET", "/api/home")[1]["recent"][0]["text"])
+        self.assertEqual(h.session.history.entries(), [])
+
+    def test_today_names_the_stopped_snapshot_without_hiding_recent_words(self):
+        h = Pumped(self)
+        h.session.failures = [{"code": "core_crashed"}]
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(page["running"], False)
+        self.assertEqual(page["health"], "stopped")
+        self.assertTrue(page["recent"])
 
     def test_a_workspace_marks_its_step_done(self):
         h = Pumped(self)
@@ -525,6 +775,23 @@ class TestTheSettingsPage(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, js)
 
+    def test_the_home_theme_changes_now_and_survives_in_the_profile(self):
+        h = Pumped(self)
+        with mock.patch.object(audio, "input_devices", return_value=[]):
+            _status, page = h.call("GET", "/api/settings")
+            self.assertEqual(page["theme"], "light")
+            for choice in ("dark", "system", "light"):
+                with self.subTest(choice=choice):
+                    status, page = h.call("POST", "/api/settings/theme", {"theme": choice})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(page["theme"], choice)
+                    self.assertEqual(h.profile.theme, choice)
+                    self.assertEqual(Profile(h.profile.path).theme, choice)
+            status, body = h.call("POST", "/api/settings/theme", {"theme": "blue"})
+        self.assertEqual(status, 400)
+        self.assertIn("light, dark or system", body["error"])
+        self.assertEqual(h.profile.theme, "light")
+
     def test_the_microphone_is_chosen_by_name(self):
         h = Pumped(self)
         with mock.patch.object(audio, "input_devices", return_value=[]):
@@ -599,16 +866,16 @@ class TestTheSettingsPage(unittest.TestCase):
                                                            "instruction": "x"})
         self.assertEqual(status, 400)
 
-    @unittest.skipUnless(sys.platform == "win32", "the combo parser is Windows-only")
+    @unittest.skipUnless(sys.platform == "win32", "the shortcut parser is Windows-only")
     def test_a_shortcut_is_checked_before_it_is_saved(self):
         h = Pumped(self)
         with mock.patch.object(audio, "input_devices", return_value=[]):
             status, body = h.call("POST", "/api/settings/hotkey",
-                                  {"action": "toggle", "combo": "space"})
+                                  {"action": "toggle", "shortcut": "space"})
             self.assertEqual(status, 400)
             self.assertIn("space", body["error"])
             status, _ = h.call("POST", "/api/settings/hotkey",
-                               {"action": "toggle", "combo": "ctrl+alt+j"})
+                               {"action": "toggle", "shortcut": "ctrl+alt+j"})
         self.assertEqual(status, 200)
         self.assertEqual(Profile(h.profile.path).hotkeys, {"toggle": "ctrl+alt+j"})
 
@@ -1539,7 +1806,7 @@ class TestTheRewriteShortcutIsNamedWhereTheOthersAre(unittest.TestCase):
         listed = page["shortcuts"]["hotkeys"]
         rows = {row["action"]: row for row in listed}
         self.assertEqual(rows["rewrite"]["label"], "Rewrite what I just said")
-        self.assertEqual(rows["rewrite"]["combo"], "alt+shift+X")
+        self.assertEqual(rows["rewrite"]["shortcut"], "alt+shift+X")
         order = [row["action"] for row in listed]
         self.assertEqual(order[order.index("paste_last") + 1], "rewrite")
 
@@ -1547,7 +1814,7 @@ class TestTheRewriteShortcutIsNamedWhereTheOthersAre(unittest.TestCase):
         h = self.keyed()
         with mock.patch.object(audio, "input_devices", return_value=[]):
             status, _page = h.call("POST", "/api/settings/hotkey",
-                                   {"action": "rewrite", "combo": "alt+shift+r"})
+                                   {"action": "rewrite", "shortcut": "alt+shift+r"})
         self.assertEqual(status, 200)
         self.assertEqual(Profile(h.profile.path).hotkeys.get("rewrite"), "alt+shift+r")
 

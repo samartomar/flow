@@ -24,13 +24,10 @@ mark composite anywhere: a filled shape has to know what is behind it (the shipp
 gear's hub was `SHELL`, so the gear could only ever sit on the shell), and a stroked
 one does not.
 
-**`STROKE = 1.5`, which is the canvas's 1.4.** Tk 8.6 has no fractional rasterizer, so
-1.4 and 1.5 both land as one hard pixel on a `tk.Canvas`; GDI+ (`flow/paint.py`, the
-compact surface's real painter) antialiases it, and Windows' own scaling makes it four
-or five pixels on the owner's 300 % display. 1.5 is written rather than 1.4 because
-the half is the one value that rounds the same way in both directions, and because
-`_glyph_command`'s docstring already had to argue for a thinner-than-2 stroke on its
-own: at 2 px a 6.8 px loop is a smudge.
+**`STROKE = 1.4`, the design system's one stroke weight.** Tk 8.6 has no fractional
+rasterizer, so it lands as one hard pixel on a `tk.Canvas`; GDI+ (`flow/paint.py`, the
+compact surface's real painter) antialiases it, and display scaling enlarges it with
+the rest of the glyph. The value comes from the generated `flow.theme` palette.
 
 **The rounded rectangle here is built from arcs and lines**, not from a smoothed
 polygon. `ui_compact._round_rect` dispatches — `GdiCanvas.round_rect` where the painter
@@ -57,8 +54,7 @@ from __future__ import annotations
 import math
 import tkinter as tk
 
-#: The one stroke weight, for the reasons in the module docstring.
-STROKE = 1.5
+from .theme import STROKE
 
 #: Every glyph but the mic is written on gen.py's 16-unit `viewBox` and scaled to
 #: whatever box the caller lays out for — 14 px for the shipped row's icons
@@ -316,6 +312,14 @@ def pin(c, x: float, y: float, colour: str, *, slash: bool = False,
     if slash:
         _line(c, b, _pin_units(((-_PIN_SLASH, _PIN_CUT), (_PIN_SLASH, _PIN_CUT))),
               colour, width, tags)
+
+
+def draft(c, x: float, y: float, colour: str, *, size: float = UNIT,
+          width: float = STROKE, tags=()) -> None:
+    b = _Box(x, y, size)
+    _rrect(c, b, 3.6, 2.6, 12.4, 13.4, 1.2, colour, width, tags)
+    _line(c, b, (5.8, 6, 10.2, 6), colour, width, tags)
+    _line(c, b, (5.8, 8.6, 8.4, 8.6), colour, width, tags)
 
 
 def folder(c, x: float, y: float, colour: str, *, size: float = UNIT,

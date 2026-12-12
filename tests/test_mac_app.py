@@ -18,7 +18,14 @@ import build_mac_app  # noqa: E402
 
 class FakeSurface:
     def __init__(self):
-        self.session = mock.Mock(mode="dictate", last_handed="")
+        self.session = mock.Mock(
+            mode="dictate", last_handed="", failures=[], level_db=-90.0,
+            provider="claude", capturing=False, talking=False, asking=False,
+            activity=None, draft=mock.Mock(text=""),
+            mic=mock.Mock(device_name="MacBook Pro Microphone"),
+            asr=mock.Mock(loaded=True, loading=False, progress=1.0,
+                          names=("small", "small"), engine="whisper"),
+        )
         self.menu_bar = False
         self.pill_wanted = False
         self.calls = []
@@ -27,8 +34,8 @@ class FakeSurface:
     def after(self, ms, fn):
         self.scheduled.append((ms, fn))
 
-    def _open_home(self):
-        self.calls.append("home")
+    def _open_home(self, page="home"):
+        self.calls.append("home" if page == "home" else ("home", page))
 
     def _paste_last(self):
         self.calls.append("paste")
@@ -137,6 +144,26 @@ class TheMenuBarDoesWhatThePillMenuDoes(unittest.TestCase):
         self.assertEqual([lk.commands.get_nowait(), lk.commands.get_nowait()],
                          ["show-pill", "mode ask"])
 
+    def test_every_command_with_a_request_id_gets_ok_or_fail(self):
+        self.assertTrue(self.link.dispatch("open-home#req-7"))
+        self.assertEqual(self.out.getvalue().splitlines()[-1], "@flow-app ok req-7")
+        self.assertFalse(self.link.dispatch("format-disk#req-8"))
+        self.assertEqual(self.out.getvalue().splitlines()[-1],
+                         "@flow-app fail req-8 unknown_command")
+        self.surface._open_home = mock.Mock(side_effect=RuntimeError("tk gone"))
+        self.assertFalse(self.link.dispatch("open-home#req-9"))
+        self.assertEqual(self.out.getvalue().splitlines()[-1],
+                         "@flow-app fail req-9 command_failed")
+
+    def test_legacy_commands_without_ids_stay_fire_and_forget(self):
+        self.assertTrue(self.link.dispatch("show-pill"))
+        self.assertNotIn("@flow-app ok", self.out.getvalue())
+
+    def test_a_notification_fix_can_open_the_models_page(self):
+        self.assertTrue(self.link.dispatch("open-home models#fix-1"))
+        self.assertEqual(self.surface.calls[-1], ("home", "models"))
+        self.assertEqual(self.out.getvalue().splitlines()[-1], "@flow-app ok fix-1")
+
 
 class WhatTheMenuShows(unittest.TestCase):
 
@@ -146,10 +173,13 @@ class WhatTheMenuShows(unittest.TestCase):
         lk.attach(s)
         lk.report()
         lk.report()
-        self.assertEqual(out.getvalue().splitlines(),
+        lines = [line for line in out.getvalue().splitlines()
+                 if not line.startswith("@flow-app failure-info ")]
+        self.assertEqual(lines,
                          ["@flow-app ready", "@flow-app mode dictate", "@flow-app last 0",
                           "@flow-app fn 0", "@flow-app state idle", "@flow-app pill 0",
-                          "@flow-app pin -", "@flow-app target -"])
+                          "@flow-app pin -", "@flow-app target -",
+                          "@flow-app health ready"])
         s.session.mode = "converse"
         s.session.last_handed = "hello"
         lk.report()
@@ -176,6 +206,54 @@ class WhatTheMenuShows(unittest.TestCase):
                                   "@flow-app state listening", "@flow-app state speaking",
                                   "@flow-app state idle", "@flow-app pill 1"])
 
+    def test_health_and_named_failures_come_from_the_shared_snapshot(self):
+        lk, out = link()
+        s = FakeSurface()
+        s.session.failures = [{"code": "permission_off"}]
+        lk.attach(s)
+        lk.report()
+        lines = out.getvalue().splitlines()
+        self.assertIn("@flow-app health needs_you", lines)
+        self.assertIn("@flow-app failure permission_off", lines)
+        self.assertNotIn("@flow-app failure cli_missing", lines)
+        s.session.failures = []
+        s.session.capturing = True
+        lk.report()
+        self.assertIn("@flow-app health listening", out.getvalue().splitlines())
+        self.assertIn("@flow-app fixed permission_off", out.getvalue().splitlines())
+
+    def test_ladder_records_reach_the_native_surface_over_the_existing_pipe(self):
+        import base64
+
+        from flow.failure import CODES, ladder
+
+        lk, out = link()
+        lk.attach(FakeSurface())
+        lines = out.getvalue().splitlines()
+        for code in CODES:
+            expected = ladder(code, True)
+            prefix = f"@flow-app failure-info {code} "
+            row = next(line for line in lines if line.startswith(prefix))
+            parts = row.split(" ")
+            sentence, label, action = parts[3], parts[4], parts[5]
+            self.assertEqual(base64.b64decode(sentence).decode(), expected["sentence"])
+            self.assertEqual(base64.b64decode(label).decode(), expected["fix"]["label"])
+            self.assertEqual(action, expected["fix"]["action"])
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("failureRecords", swift)
+        self.assertIn('case "failure-info":', swift)
+        self.assertNotIn('func failureInfo(_ code: String) -> (sentence: String, label: String, action: String) {\n        switch code', swift)
+
+    def test_a_missing_agent_never_emits_a_red_health_state(self):
+        lk, out = link()
+        s = FakeSurface()
+        s.session.provider = ""
+        s.session.failures = [{"code": "cli_missing", "agent_used": True}]
+        lk.attach(s)
+        lk.report()
+        self.assertIn("@flow-app health ready", out.getvalue().splitlines())
+        self.assertIn("@flow-app failure cli_missing", out.getvalue().splitlines())
+
     def test_the_pin_is_reported_by_name(self):
         s = FakeSurface()
         self.assertEqual(mac_app.pinned_name(s), "-")
@@ -186,7 +264,7 @@ class WhatTheMenuShows(unittest.TestCase):
 
     def test_the_launcher_offers_pin_and_unpin(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
-        for bit in ('"Unpin \\(pinned)"', '"Pin to \\(target.isEmpty', 'core.send("pin")',
+        for bit in ('"Unpin \\(pinned)"', '"Pin to \\(target.isEmpty', 'core.request("pin")',
                     '"pin.fill"', 'case "pin":', 'case "target":'):
             self.assertIn(bit, swift)
 
@@ -218,13 +296,13 @@ class WhatTheMenuShows(unittest.TestCase):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
         for bit in ('"mic.fill"', '"speaker.wave.2.fill"', '"waveform"',
                     'pillShown ? "Hide the pill" : "Show the pill"',
-                    'core.send(pillShown ? "hide-pill" : "show-pill")'):
+                    'core.request(pillShown ? "hide-pill" : "show-pill")'):
             self.assertIn(bit, swift)
 
     def test_opening_flow_again_opens_home_not_the_pill(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
         reopen = swift.split("func applicationShouldHandleReopen", 1)[1].split("}", 1)[0]
-        self.assertIn('core.send("open-home")', reopen)
+        self.assertIn('core.request("open-home")', reopen)
         self.assertNotIn("show-pill", reopen)
 
     def test_fn_is_reported_only_when_chosen(self):
@@ -242,6 +320,37 @@ class WhatTheMenuShows(unittest.TestCase):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
         self.assertIn('"@flow-app "', swift)
         self.assertEqual(mac_app.PREFIX, "@flow-app ")
+
+    def test_the_native_surface_has_five_health_states_and_the_new_pipe_lines(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for state in ("ready", "listening", "working", "needs_you", "stopped"):
+            self.assertIn(f'"{state}"', swift)
+        for word in ("Ready", "Listening", "Working", "Needs you", "Stopped"):
+            self.assertIn(f'"{word}"', swift)
+        for line in ('case "health":', 'case "failure":', 'case "fixed":',
+                     'case "ok":', 'case "fail":'):
+            self.assertIn(line, swift)
+        self.assertIn("NSStatusItem.variableLength", swift)
+        self.assertIn("Restart dictation", swift)
+        self.assertIn("Report the crash…", swift)
+
+    def test_native_notifications_dedupe_withdraw_and_crash_supervises_at_the_decided_times(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for bit in ("UNUserNotificationCenter", "removeDeliveredNotifications",
+                    "removePendingNotificationRequests", "activeFailures",
+                    "notificationCategories", "core_crashed", "CrashPolicy", "crashDates"):
+            self.assertIn(bit, swift)
+        legacy_state = swift.split('case "state":', 1)[1].split('case "health":', 1)[0]
+        self.assertNotIn("showState", legacy_state)
+
+    def test_an_open_home_reaches_the_supervisor_for_restart_and_report(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("flow-action", swift)
+        self.assertIn("coreStopped", swift)
+        js = (ROOT / "flow" / "home" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("window.flowCoreStopped", js)
+        self.assertIn("flow-action://restart", js)
+        self.assertIn("flow-action://report", js)
 
 
 class TheBundle(unittest.TestCase):

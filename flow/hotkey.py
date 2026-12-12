@@ -70,6 +70,7 @@ kernel32.LCIDToLocaleName.restype = ctypes.c_int
 
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
+WM_FLOW_STYLE = 0x0400 + 53
 
 from .shortcuts import (  # noqa: F401 - the shared table, re-exported
     MOD_ALT,
@@ -87,6 +88,7 @@ from .shortcuts import (  # noqa: F401 - the shared table, re-exported
     VK_SEMICOLON,
     VK_M,
     VK_Q,
+    VK_S,
     VK_C,
     VK_V,
     VK_X,
@@ -147,16 +149,21 @@ class Hotkeys:
         #: is one, and installs its own only when the talk chord is off — see
         #: `Chord.riders`.
         self.ask_chord = None
+        self.button_hook = MouseHook(self.presses)
         self._ids: dict[int, str] = {}
+        self._next_id = 1
+        self._style_keys: dict[str, str] = {}
         self._tid: int | None = None
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="hotkeys")
 
     def start(self, timeout: float = 2.0) -> bool:
         self._thread.start()
+        self.button_hook.start()
         return self._ready.wait(timeout)
 
     def stop(self) -> None:
+        self.button_hook.stop()
         for chord in (self.chord, self.ask_chord):
             if chord is not None:
                 chord.stop()
@@ -184,9 +191,31 @@ class Hotkeys:
             except queue.Empty:
                 return out
 
+    def rebind_styles(self, style_keys: dict[str, str]) -> None:
+        self._style_keys = dict(style_keys)
+        if self._tid is not None:
+            user32.PostThreadMessageW(self._tid, WM_FLOW_STYLE, 0, 0)
+
+    def _register_style_keys(self) -> None:
+        from .shortcuts import with_style_keys
+
+        for ident, action in list(self._ids.items()):
+            if action.startswith("style:"):
+                user32.UnregisterHotKey(None, ident)
+                self._ids.pop(ident, None)
+                self.chosen.pop(action, None)
+        self.failed = [name for name in self.failed if not name.startswith("style:")]
+        for action, alternatives in with_style_keys({}, self._style_keys).items():
+            mods, vk = alternatives[0]
+            if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
+                self._ids[self._next_id] = action
+                self.chosen[action] = describe(mods, vk)
+                self._next_id += 1
+            else:
+                self.failed.append(action)
+
     def _run(self) -> None:
         self._tid = kernel_thread_id()
-        next_id = 1
         types: dict[int, tuple[str, str] | None] = {}
         for name, alternatives in self.bindings.items():
             for mods, vk in alternatives:
@@ -207,10 +236,10 @@ class Hotkeys:
                                 action=name, combo=combo, key=_key_name(vk),
                                 char=_spell(clash[0]), layout=clash[1]))
                             continue
-                if user32.RegisterHotKey(None, next_id, mods | MOD_NOREPEAT, vk):
-                    self._ids[next_id] = name
+                if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
+                    self._ids[self._next_id] = name
                     self.chosen[name] = describe(mods, vk)
-                    next_id += 1
+                    self._next_id += 1
                     break
             else:
                 # Every alternative is owned by another app. Report it rather than
@@ -224,6 +253,8 @@ class Hotkeys:
                 name = self._ids.get(msg.wParam)
                 if name:
                     self.presses.put(name)
+            elif msg.message == WM_FLOW_STYLE:
+                self._register_style_keys()
         for i in self._ids:
             user32.UnregisterHotKey(None, i)
 
@@ -888,3 +919,105 @@ class Chord:
             pass
         user32.UnhookWindowsHookEx(self._hook)
         self._hook = None
+
+
+# -- mouse and headset holds ---------------------------------------------------------
+
+WH_MOUSE_LL = 14
+WM_MBUTTONDOWN, WM_MBUTTONUP = 0x0207, 0x0208
+WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+
+def headset_event(message: int, virtual_key: int) -> tuple[str, str] | None:
+    if virtual_key != VK_MEDIA_PLAY_PAUSE:
+        return None
+    if message in (WM_KEYDOWN, WM_SYSKEYDOWN):
+        return "b", "headset_call"
+    if message in (WM_KEYUP, WM_SYSKEYUP):
+        return "B", "headset_call"
+    return None
+
+
+def button_event(message: int, mouse_data: int = 0) -> tuple[str, str] | None:
+    if message in (WM_MBUTTONDOWN, WM_MBUTTONUP):
+        return ("b" if message == WM_MBUTTONDOWN else "B"), "mouse3"
+    if message in (WM_XBUTTONDOWN, WM_XBUTTONUP):
+        button = "mouse4" if (mouse_data >> 16) == 1 else "mouse5"
+        return ("b" if message == WM_XBUTTONDOWN else "B"), button
+    return None
+
+
+class _MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
+                ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class MouseHook:
+    """Win32 mouse-button events translated into the shared ButtonHold protocol."""
+
+    def __init__(self, presses) -> None:
+        self.presses = presses
+        self.listeners = []
+        self.button_events = queue.Queue()
+        self.installed = False
+        self._hook = None
+        self._key_hook = None
+        self._tid = None
+        self._ready = threading.Event()
+        self._proc = _HOOKPROC(self._on_mouse)
+        self._key_proc = _HOOKPROC(self._on_key)
+        self._thread = threading.Thread(target=self._run, daemon=True, name="mouse-holds")
+
+    def start(self, timeout: float = 2.0) -> bool:
+        self._thread.start()
+        self._ready.wait(timeout)
+        return self.installed
+
+    def stop(self) -> None:
+        if self._tid is not None:
+            user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+
+    def feed(self, kind: str, name: str) -> None:
+        self.button_events.put((kind, name))
+        for listener in list(self.listeners):
+            listener.feed(kind, name)
+
+    def headset(self, down: bool) -> None:
+        self.feed("b" if down else "B", "headset_call")
+
+    def _on_mouse(self, code, wparam, lparam):
+        if code >= 0:
+            info = ctypes.cast(lparam, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
+            event = button_event(wparam, info.mouseData)
+            if event is not None:
+                self.feed(*event)
+        return user32.CallNextHookEx(self._hook, code, wparam, lparam)
+
+    def _on_key(self, code, wparam, lparam):
+        if code >= 0:
+            info = ctypes.cast(lparam, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+            event = headset_event(wparam, info.vkCode)
+            if event is not None:
+                self.feed(*event)
+        return user32.CallNextHookEx(self._key_hook, code, wparam, lparam)
+
+    def _run(self) -> None:
+        self._tid = kernel_thread_id()
+        try:
+            self._hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, None, 0)
+            self._key_hook = user32.SetWindowsHookExW(
+                WH_KEYBOARD_LL, self._key_proc, None, 0)
+            self.installed = bool(self._hook or self._key_hook)
+        finally:
+            self._ready.set()
+        if not self._hook and not self._key_hook:
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+        for hook in (self._hook, self._key_hook):
+            if hook:
+                user32.UnhookWindowsHookEx(hook)
+        self._hook = self._key_hook = None

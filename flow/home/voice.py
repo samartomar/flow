@@ -16,6 +16,8 @@ to the live gate, the loan and its return — is posted to the session's thread.
 
 from __future__ import annotations
 
+import json
+import math
 import threading
 import time
 
@@ -41,6 +43,69 @@ LISTEN_MAX_SEC = 45.0
 #: normal distance made over this machine's room (`calibrate`'s readings, 25-40 dB).
 HEARD_OVER_ROOM_DB = 15.0
 HEARD_SEC = 0.6
+
+
+def _accuracy_path(home):
+    profile = home.profile
+    return profile.path.parent / "accuracy.json" if profile is not None else None
+
+
+def accuracy_measurements(home) -> list[dict]:
+    from ..history import KEEP
+
+    path = _accuracy_path(home)
+    if path is None or getattr(home.profile, "history", None) != KEEP:
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[-12:]:
+        if not isinstance(item, dict):
+            continue
+        at, errors = item.get("at"), item.get("errors_per_hundred")
+        if (isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at)
+                or isinstance(errors, bool) or not isinstance(errors, (int, float))
+                or not math.isfinite(errors) or not 0 <= errors <= 100):
+            continue
+        out.append({"at": at, "errors_per_hundred": errors})
+    return out
+
+
+def record_accuracy(home, errors: float) -> None:
+    from ..history import KEEP
+
+    path = _accuracy_path(home)
+    if path is None or getattr(home.profile, "history", None) != KEEP \
+            or isinstance(errors, bool) or not isinstance(errors, (int, float)) \
+            or not math.isfinite(errors):
+        return
+    items = accuracy_measurements(home)
+    items.append({"at": round(time.time(), 3), "errors_per_hundred": errors})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items[-12:], separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def accuracy_summary(home) -> dict:
+    items = accuracy_measurements(home)
+    current = home.voice.check.public().get("per_hundred")
+    if not items and current is not None:
+        items = [{"at": time.time(), "errors_per_hundred": current}]
+    if not items:
+        return {"percent": None, "previous_percent": None, "trend": "", "measured_at": None}
+    latest = items[-1]
+    errors = latest["errors_per_hundred"]
+    previous = items[-2]["errors_per_hundred"] if len(items) > 1 else None
+    return {"percent": round(100 - errors),
+            "previous_percent": round(100 - previous) if previous is not None else None,
+            "errors_per_hundred": errors, "measured_at": latest["at"],
+            "trend": "" if previous is None else
+                     "up" if errors < previous else "down" if errors > previous else "steady"}
 
 
 def voice_seconds(levels: list[float]) -> float:
@@ -322,6 +387,7 @@ class Check(_Task):
             self.last = score
             self.index += 1
             if self.index >= len(self.sentences):
+                record_accuracy(self.home, accuracy.per_hundred(self.scores))
                 self.state = "done"
                 self._give_back()
             else:
@@ -444,6 +510,144 @@ class Listen(_Task):
                 "device": self.device}
 
 
+class ChainTest(_Task):
+    """One explicit utterance through capture, decode, corrections and landing."""
+
+    WHY = "Flow is testing the whole dictation chain"
+
+    def __init__(self, home) -> None:
+        super().__init__(home)
+        self.heard = ""
+        self.fixed = ""
+        self._thread: threading.Thread | None = None
+        self.practice = False
+        self.steps = self._fresh_steps()
+
+    @staticmethod
+    def _fresh_steps() -> list[dict]:
+        return [{"name": name, "state": "waiting", "detail": ""}
+                for name in ("Microphone", "Hearing", "Corrections", "Landing")]
+
+    @property
+    def busy(self) -> bool:
+        return self.state not in ("idle", "done", "failed")
+
+    def start(self, *, practice: bool = False) -> str:
+        if self.busy:
+            return "the whole-chain test is already running"
+        why = self._borrow()
+        if why:
+            return why
+        self.state, self.error = "listening", ""
+        self.heard = self.fixed = ""
+        self.practice = practice
+        self.steps = self._fresh_steps()
+        self.steps[0]["state"] = "active"
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="chain-test")
+        self._thread.start()
+        return ""
+
+    def cancel(self) -> None:
+        self._stop.set()
+        if self.busy:
+            self.state = "idle"
+        self._give_back()
+
+    def refine(self, style: str, complete) -> bool:
+        if not self.practice or self.state != "done" or not self.fixed:
+            return False
+        self.state = "refining"
+        return bool(self.home.session.refine_writing(self.fixed, style, complete=complete))
+
+    def refined(self, text: str | None, error: str) -> None:
+        if text is not None:
+            self.fixed = text
+            self.state = "done"
+        else:
+            self.error = error or "The practice prompt could not be refined"
+            self.state = "failed"
+
+    def _step(self, index: int, state: str, detail: str = "") -> None:
+        self.steps[index].update(state=state, detail=detail)
+
+    def _run(self) -> None:
+        mic = None
+        try:
+            mic = self._mic()
+            gate = self._gate()
+            mic.start()
+            blocks: list[np.ndarray] = []
+            spoke = False
+            began = time.monotonic()
+            while not self._stop.is_set() and time.monotonic() - began < CHECK_MAX_SEC:
+                done = False
+                for block in mic.drain():
+                    self.level_db = rms_db(block)
+                    blocks.append(block)
+                    _started, stopped = gate.push(block)
+                    spoke = spoke or gate.speaking or _started
+                    if spoke and stopped:
+                        done = True
+                if done:
+                    break
+                time.sleep(0.02)
+            mic.stop()
+            mic = None
+            if not spoke or not blocks:
+                raise RuntimeError("Flow heard nothing through this microphone")
+            self._step(0, "done", "Audio arrived")
+            self.state = "decoding"
+            self._step(1, "active")
+            self.heard = self.home.session.asr.text(np.concatenate(blocks), final=True).strip()
+            if not self.heard:
+                raise RuntimeError("The speech model returned no words")
+            self._step(1, "done", "The model returned words")
+            self._step(2, "active")
+            from ..lexicon import entries, substitute
+
+            path = self.home.lexicon_path
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace") if path else ""
+            except FileNotFoundError:
+                text = ""
+            self.fixed = substitute(self.heard, entries(text)[1])
+            self._step(2, "done", "Corrections applied")
+            self._step(3, "active")
+            if not self.practice:
+                surface = self.home.surface
+                paste = getattr(surface, "_paste_last", None)
+                if callable(paste):
+                    self.home.bridge.call(lambda: paste(text=self.fixed))
+                elif self.home.mic_factory is not None:
+                    self.home.bridge.call(lambda: self.home.session.delivered(self.fixed))
+                else:
+                    raise RuntimeError("There is no landing to test; open Home from the pill")
+            self._step(3, "done", "The corrected words landed in the practice box"
+                      if self.practice else "The corrected words landed")
+            self.state = "done"
+        except Exception as exc:
+            self.error = str(exc)
+            self.state = "failed"
+            for step in self.steps:
+                if step["state"] == "active":
+                    step.update(state="failed", detail=self.error)
+                    break
+        finally:
+            if mic is not None:
+                try:
+                    mic.stop()
+                except Exception:
+                    pass
+            self._give_back()
+
+    def public(self) -> dict:
+        return {"state": self.state, "error": self.error, "heard": self.heard,
+                "fixed": self.fixed, "practice": self.practice,
+                "level_db": round(self.level_db, 1),
+                "steps": [dict(step) for step in self.steps]}
+
+
 class VoiceTasks:
     """Flow Home's listeners, one of each per Home."""
 
@@ -451,6 +655,7 @@ class VoiceTasks:
         self.tune = Tune(home)
         self.check = Check(home)
         self.listen = Listen(home)
+        self.chain = ChainTest(home)
 
     def busy(self) -> str:
         """Which of them is using the microphone, for a refusal to start another."""
@@ -460,4 +665,6 @@ class VoiceTasks:
             return "the accuracy check is still running"
         if self.listen.busy:
             return "the microphone test is still listening"
+        if self.chain.busy:
+            return "the whole-chain test is still running"
         return ""

@@ -128,6 +128,9 @@ def where_to_update() -> str:
     return RELEASES_URL
 
 
+UPDATE_READY = None
+
+
 def check_update() -> tuple[str, bool]:
     """One line for `--check-update`, and whether the check actually ran.
 
@@ -184,6 +187,8 @@ def check_update() -> tuple[str, bool]:
                 "number"), False
 
     newest = found.group(1)
+    global UPDATE_READY
+    UPDATE_READY = newest if _numbers(newest) > _numbers(here) else None
     if _numbers(newest) > _numbers(here):
         return f"flow {newest} is out (you have {here}) - {where_to_update()}", True
     if _numbers(newest) < _numbers(here):

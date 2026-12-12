@@ -159,6 +159,17 @@ def _chord(profile, hotkeys, Chord, parse_chord, echo, ignored_line,
     # deleted `chord` would reappear as the default and the setting would look ignored.
     if not (wanted or "").strip():
         return None
+    from .recorder import BUTTONS
+
+    if wanted in BUTTONS:
+        from .buttons import button_hold
+
+        chord = button_hold(hotkeys.presses, wanted)
+        chord.start()
+        hotkeys.button_hook.listeners.append(chord)
+        hotkeys.chord = chord
+        say(f"chord   {'hold':8s} {chord.describe()}  (hold to talk, release to send)")
+        return chord
     mods, reason = parse_chord(wanted)
     if mods is None:
         say(ignored_line.format(combo=echo(wanted), reason=reason))
@@ -210,6 +221,17 @@ def _ask_chord(profile, hotkeys, Chord, parse_chord, echo, default):
     wanted = getattr(profile, "ask_chord", default) if profile is not None else default
     if not isinstance(wanted, str) or not wanted.strip():
         return None
+    from .recorder import BUTTONS
+
+    if wanted in BUTTONS:
+        from .buttons import button_hold
+
+        chord = button_hold(hotkeys.presses, wanted, ask=True)
+        chord.start()
+        hotkeys.button_hook.listeners.append(chord)
+        hotkeys.ask_chord = chord
+        say(ASK_CHORD_LINE.format(keys=chord.describe()))
+        return chord
     mods, reason = parse_chord(wanted)
     if mods is None:
         say(ASK_CHORD_IGNORED_LINE.format(combo=echo(wanted), reason=reason))
@@ -1265,8 +1287,11 @@ def _run_app(args, desktop_launch=None) -> int:
         # misspelled an action name has the five real ones on the next five lines.
         if profile is not None and "hotkeys" in profile.faults:
             say(BAD_BLOCK_LINE)
-        hotkeys = Hotkeys(DEFAULT_BINDINGS,
-                          profile.hotkeys if profile is not None else None)
+        from .shortcuts import with_style_keys
+
+        hotkeys = Hotkeys(with_style_keys(
+            DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {})),
+            profile.hotkeys if profile is not None else None)
         for line in hotkeys.ignored:
             say(line)
         if hotkeys.start():
@@ -1491,6 +1516,18 @@ def _run_app(args, desktop_launch=None) -> int:
         # trace belongs to the run, and `build` is the one place that knows what the run
         # turned out to be. Re-run on a design switch, so both designs trace alike.
         surface.trace = diag.write if diag is not None else None
+        if type(surface) is cls and hasattr(surface, "deliver_to"):
+            from .flow_notes import NoteStore
+            from .flow_window import FlowWindow, PillLanding, attach_tk
+
+            flow_window = getattr(session, "flow_window", None)
+            if flow_window is None:
+                flow_window = FlowWindow(session, NoteStore(), PillLanding(surface))
+                session.flow_window = flow_window
+            else:
+                flow_window.landing = PillLanding(surface)
+            attach_tk(flow_window, surface)
+            home.flow_window = flow_window
         if app_link is not None:
             app_link.attach(surface)
             mac_app.hide_from_dock()
@@ -1513,7 +1550,7 @@ def _run_app(args, desktop_launch=None) -> int:
     # identity record below: all four are about the *process* starting, not about a
     # window appearing, and a design switch does not restart the process.
     # The first run (decisions.md 2026-09-23, "The first run"): a profile that has never
-    # finished or skipped it opens Flow Home at its five steps, which replace the Classic
+    # finished or skipped it opens Flow Home at its eight steps, which replace the Classic
     # pill's welcome card and give the compact pill the welcome it never had.
     # `--no-profile` has nowhere to remember that it ran, so it never does.
     first_run = profile is not None and not profile.welcomed

@@ -9,9 +9,9 @@
 //  shell read "authorized" (Claude's grant).
 //
 //  What it owns, and nothing more:
-//      - the menu-bar icon, the Mac's tray and its pill: a microphone while Flow listens,
-//        a speaker while it talks, a waveform otherwise; Open Flow, Paste last, Show or
-//        Hide the pill, the mode, each permission's state, Quit. The pill stays off
+//      - the five-state menu-bar health light and its menus, with Notification Center
+//        alerts and crash supervision; Open Flow, Paste last, Show or Hide the pill,
+//        the mode, each permission's state, Quit. The pill stays off
 //        screen under Flow.app unless a panel needs it or it is asked for (2026-12-08)
 //      - asking for the three permissions, once, in order, while someone is watching
 //      - starting and stopping the Python core, `<repo>/.venv/bin/python -m flow`
@@ -24,7 +24,8 @@
 //  a line: `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin`,
 //  `mode <dictate|refine|converse>`, `quit`. It answers on stdout with lines that start
 //  `@flow-app ` (`mode <m>`, `last 0|1`, `fn 0|1`, `state idle|listening|speaking`,
-//  `pill 0|1`, `pin <app>|-`, `target <app>|-`, `ready`); everything else goes to
+//  `health <state>`, `failure`/`fixed <code>`, `ok`/`fail <id>`, `pill 0|1`,
+//  `pin <app>|-`, `target <app>|-`, `ready`); everything else goes to
 //  ~/.flow/flow-app.log.
 //
 //  **A rebuild keeps the grants** when `scripts/build_mac_app.py` signs with Flow's own
@@ -44,6 +45,7 @@ import AppKit
 import ApplicationServices
 import CryptoKit
 import WebKit
+import UserNotifications
 
 let flowHome = NSHomeDirectory() + "/.flow"
 let logPath = flowHome + "/flow-app.log"
@@ -141,6 +143,7 @@ final class Core {
     var onLine: (String) -> Void = { _ in }
     var onExit: (Int32) -> Void = { _ in }
     private var pending = Data()
+    private var pendingReplies: Set<String> = []
 
     func start(repo: String) -> String? {
         let python = repo + "/.venv/bin/python"
@@ -201,6 +204,16 @@ final class Core {
         try? input.write(contentsOf: Data((command + "\n").utf8))
     }
 
+    func request(_ command: String) {
+        let id = UUID().uuidString
+        pendingReplies.insert(id)
+        send(command + "#" + id)
+    }
+
+    func takeReply(id: String) {
+        pendingReplies.remove(id)
+    }
+
     var running: Bool { process?.isRunning == true }
 
     func stop() {
@@ -224,6 +237,8 @@ func accessLine() -> String {
 final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     let window: NSWindow
     let web: WKWebView
+    var onAction: (String) -> Void = { _ in }
+    var recovering = false
 
     override init() {
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 780),
@@ -245,7 +260,9 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Open at `url`, or bring the open window forward: the core moves the page itself
     /// (`take_navigate`), so a window on screen keeps what it shows.
     func show(_ url: String) {
-        if !window.isVisible || web.url == nil, let u = URL(string: url) {
+        if !window.isVisible || web.url == nil || recovering || web.url?.absoluteString != url,
+           let u = URL(string: url) {
+            recovering = false
             web.load(URLRequest(url: u))
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -254,6 +271,11 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func close() { window.close() }
 
+    func coreStopped() {
+        recovering = true
+        web.evaluateJavaScript("window.flowCoreStopped && window.flowCoreStopped()") { _, _ in }
+    }
+
     static func isHome(_ url: URL?) -> Bool {
         guard let url else { return false }
         return url.scheme == "about" || ["127.0.0.1", "localhost"].contains(url.host ?? "")
@@ -261,6 +283,11 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.request.url?.scheme == "flow-action" {
+            onAction(action.request.url?.host ?? "")
+            decisionHandler(.cancel)
+            return
+        }
         if HomeWindow.isHome(action.request.url) { decisionHandler(.allow); return }
         if let url = action.request.url { NSWorkspace.shared.open(url) }
         decisionHandler(.cancel)
@@ -313,7 +340,7 @@ func editMenu() -> NSMenu {
     return main
 }
 
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let core = Core()
     var item: NSStatusItem!
     var mode = "dictate"
@@ -323,15 +350,29 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var pinned = ""
     var target = ""
     var state = "idle"
+    var health = "ready"
+    var activeFailures: Set<String> = []
+    var notifiedFailures: Set<String> = []
+    var notificationCategories: [String: UNNotificationCategory] = [:]
+    var failureRecords: [String: (sentence: String, label: String, action: String)] = [:]
     var quitting = false
     var stopped: String?
+    var coreStartedAt = Date()
+    var crashDates: [Date] = []
     lazy var home = HomeWindow()
     var saidAccess = ""
     var accessTimer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         showState("idle")
+        showHealth("ready")
+        UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+        home.onAction = { [weak self] action in
+            if action == "restart" { self?.startAgain() }
+            if action == "report" { self?.reportCrash() }
+        }
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -353,7 +394,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        core.send("open-home")
+        core.request("open-home")
         return false
     }
 
@@ -370,7 +411,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stopped = "Flow does not know where its folder is. Run scripts/build_mac_app.py again."
             return
         }
-        if let why = core.start(repo: repo) { stopped = why }
+        if let why = core.start(repo: repo) {
+            stopped = why
+            showHealth("stopped")
+        } else {
+            coreStartedAt = Date()
+            showHealth("ready")
+        }
         saidAccess = ""
         tellAccess()
     }
@@ -391,11 +438,36 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "last": canPasteLast = words.count > 1 && words[1] == "1"
         case "fn": fnTalks = words.count > 1 && words[1] == "1"
         case "pill": pillShown = words.count > 1 && words[1] == "1"
-        case "state": if words.count > 1 { showState(words[1]) }
+        case "state": if words.count > 1 { state = words[1] }
+        case "health":
+            if words.count > 1 { showHealth(words[1]) }
+            syncNotifications()
+        case "failure-info":
+            if words.count > 4,
+               let sentenceData = Data(base64Encoded: words[2]),
+               let labelData = Data(base64Encoded: words[3]),
+               let sentence = String(data: sentenceData, encoding: .utf8),
+               let label = String(data: labelData, encoding: .utf8) {
+                failureRecords[words[1]] = (sentence, label, words[4])
+            }
+        case "failure":
+            if words.count > 1 { activeFailures.insert(words[1]) }
+            syncNotifications()
+        case "fixed":
+            if words.count > 1 {
+                activeFailures.remove(words[1])
+                withdraw(words[1])
+            }
+        case "ok": if words.count > 1 { core.takeReply(id: words[1]) }
+        case "fail":
+            if words.count > 2 {
+                core.takeReply(id: words[1])
+                _ = alert("Flow could not finish that menu action", words[2], ["OK"])
+            }
         case "pin":
             let rest = String(line.dropFirst("pin".count)).trimmingCharacters(in: .whitespaces)
             pinned = rest == "-" ? "" : rest
-            showState(state)
+            showHealth(health)
         case "target":
             let rest = String(line.dropFirst("target".count)).trimmingCharacters(in: .whitespaces)
             target = rest == "-" ? "" : rest
@@ -431,15 +503,101 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.toolTip = said
     }
 
+    func showHealth(_ next: String) {
+        health = next
+        let (symbol, word) = switch next {
+        case "listening": ("mic.fill", "Listening")
+        case "working": ("ellipsis.circle", "Working")
+        case "needs_you": ("exclamationmark.triangle.fill", "Needs you")
+        case "stopped": ("stop.circle.fill", "Stopped")
+        default: ("waveform", "Ready")
+        }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Flow: \(word)")
+        image?.isTemplate = true
+        item.button?.image = image
+        item.button?.title = word
+        item.button?.toolTip = "Flow: \(word)"
+    }
+
+    func failureInfo(_ code: String) -> (sentence: String, label: String, action: String) {
+        failureRecords[code] ?? ("Flow needs you. Open Flow for the next step.", "Open Flow", "open-home")
+    }
+
+    func syncNotifications() {
+        let standing: Set<String> = ["permission_off", "key_helper_exited", "mic_gone",
+                                     "model_missing", "core_crashed"]
+        let current = activeFailures.filter {
+            standing.contains($0) && ($0 == "core_crashed" || (health == "needs_you" && !pillShown))
+        }
+        for code in notifiedFailures.subtracting(current) { withdraw(code) }
+        for code in current.subtracting(notifiedFailures) { notify(code) }
+        notifiedFailures = current
+    }
+
+    func notify(_ code: String) {
+        let info = failureInfo(code)
+        let content = UNMutableNotificationContent()
+        content.title = code == "core_crashed" ? "Flow: Stopped" : "Flow: Needs you"
+        content.body = info.sentence
+        content.userInfo = ["code": code, "action": info.action]
+        content.categoryIdentifier = "flow-" + code
+        let action = UNNotificationAction(identifier: info.action, title: info.label)
+        let category = UNNotificationCategory(identifier: "flow-" + code, actions: [action],
+                                              intentIdentifiers: [])
+        notificationCategories[category.identifier] = category
+        UNUserNotificationCenter.current().setNotificationCategories(Set(notificationCategories.values))
+        let request = UNNotificationRequest(identifier: "flow-" + code, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func withdraw(_ code: String) {
+        let id = "flow-" + code
+        notifiedFailures.remove(code)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        let action = response.notification.request.content.userInfo["action"] as? String ?? ""
+        runFailureAction(action)
+    }
+
+    func runFailureAction(_ action: String) {
+        switch action {
+        case "open_permissions":
+            if micAccess() == .off { open(micPane) }
+            else if listenAccess() == .off { open(listenPane) }
+            else { open(axPane) }
+        case "choose_microphone": open(micPane)
+        case "download_model": core.request("open-home models")
+        case "restart_dictation": startAgain()
+        case "open-home": core.request("open-home")
+        default: break
+        }
+    }
+
     func coreEnded(_ status: Int32) {
-        showState("idle")
+        state = "idle"
         if quitting { return }
         if status == 0 {
             // Quit Flow from the pill's own menu: the whole app goes, as on Windows.
             NSApp.terminate(nil)
             return
         }
-        stopped = "Flow stopped unexpectedly (exit \(status)). The log has the reason."
+        let ended = Date()
+        crashDates = crashDates.filter { ended.timeIntervalSince($0) <= CrashPolicy.windowSeconds }
+        crashDates.append(ended)
+        let runtime = ended.timeIntervalSince(coreStartedAt)
+        if CrashPolicy.mayRestart(runtime: runtime, crashCount: crashDates.count) {
+            startCore()
+            return
+        }
+        stopped = "Dictation has stopped (exit \(status)). Restart it before your next hold."
+        showHealth("stopped")
+        activeFailures.insert("core_crashed")
+        syncNotifications()
+        home.coreStopped()
     }
 
     // MARK: permissions
@@ -537,10 +695,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         noteGranted()
+        let healthWord = switch health {
+        case "listening": "Listening"
+        case "working": "Working"
+        case "needs_you": "Needs you"
+        case "stopped": "Stopped"
+        default: "Ready"
+        }
+        add(menu, healthWord, nil).isEnabled = false
         if let stopped {
             add(menu, stopped, nil).isEnabled = false
-            add(menu, "Start Flow", #selector(startAgain))
-            add(menu, "Open the log", #selector(openLog))
+            add(menu, "Restart dictation", #selector(startAgain))
+            add(menu, "Report the crash…", #selector(reportCrash))
+            menu.addItem(.separator())
+        } else if health == "needs_you", let code = activeFailures.sorted().first {
+            let info = failureInfo(code)
+            add(menu, info.sentence, nil).isEnabled = false
+            let fix = add(menu, info.label, #selector(failureFix(_:)))
+            fix.representedObject = info.action
             menu.addItem(.separator())
         }
         let running = core.running
@@ -596,12 +768,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return i
     }
 
-    @objc func openHome() { core.send("open-home") }
-    @objc func pasteLast() { core.send("paste-last") }
-    @objc func togglePill() { core.send(pillShown ? "hide-pill" : "show-pill") }
-    @objc func togglePin() { core.send("pin") }
+    @objc func openHome() { core.request("open-home") }
+    @objc func pasteLast() { core.request("paste-last") }
+    @objc func togglePill() { core.request(pillShown ? "hide-pill" : "show-pill") }
+    @objc func togglePin() { core.request("pin") }
     @objc func pickMode(_ sender: NSMenuItem) {
-        if let key = sender.representedObject as? String { core.send("mode " + key) }
+        if let key = sender.representedObject as? String { core.request("mode " + key) }
+    }
+    @objc func failureFix(_ sender: NSMenuItem) {
+        if let action = sender.representedObject as? String { runFailureAction(action) }
     }
     @objc func openPane(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? String { open(url) }
@@ -611,9 +786,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setUp { }
     }
     @objc func relaunchNow() { relaunch() }
-    @objc func startAgain() { startCore() }
+    @objc func startAgain() {
+        crashDates = []
+        activeFailures.remove("core_crashed")
+        withdraw("core_crashed")
+        startCore()
+        core.request("open-home")
+    }
+    @objc func reportCrash() {
+        if let url = URL(string: "https://github.com/samartomar/flow/issues/new") {
+            NSWorkspace.shared.open(url)
+        }
+    }
     @objc func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
     @objc func quit() { NSApp.terminate(nil) }
+}
+
+// GENERATED by flow.supervisor.render_swift: one crash policy on both OSes.
+import Foundation
+
+enum CrashPolicy {
+    static let minRuntimeSeconds: TimeInterval = 30.0
+    static let windowSeconds: TimeInterval = 600.0
+
+    static func mayRestart(runtime: TimeInterval, crashCount: Int) -> Bool {
+        runtime >= minRuntimeSeconds && crashCount == 1
+    }
 }
 
 let app = NSApplication.shared

@@ -197,7 +197,7 @@ class TestTheNotesAWordlessPillMustAnswer(unittest.TestCase):
     def test_every_send_refusal_is_said(self):
         for text in self.REFUSALS:
             with self.subTest(note=text):
-                self.assertEqual(self.note(text), [text])
+                self.assertEqual(self.note(text), [uc._clip(text)])
 
     def test_the_truncations_are_said(self):
         # R11 caps what the CLI is handed (`session.py:3265, 3596`): from
@@ -209,16 +209,21 @@ class TestTheNotesAWordlessPillMustAnswer(unittest.TestCase):
                 "only the last 4000 characters of the question went — the CLI "
                 "never saw the start of it"):
             with self.subTest(note=text[:24]):
-                self.assertEqual(self.note(text), [text])
+                self.assertEqual(self.note(text), [uc._clip(text)])
 
     def test_a_discarded_rewrite_is_said(self):
         text = "discarded a stale rewrite — the draft moved on"
         self.assertEqual(self.note(text), [text])
 
-    def test_a_hold_stopped_for_you_is_said(self):
+    def test_a_hold_stopped_for_you_offers_recovery_on_a_card(self):
         text = ("stopped after 5 min — the chord was still held. What you "
                 "said is here; press Send when you want it")
-        self.assertEqual(self.note(text), [text])
+        p = saying_pill()
+        p.session.events.return_value = [Event("note", text)]
+        p._pump_events()
+        self.assertEqual(p._panel_mode, uc.HOLD_CEILING)
+        self.assertEqual([a[1] for a in p._card_actions()],
+                         ["discard_recovery", "paste_recovery"])
 
     def test_a_mode_note_is_not_said(self):
         # The glyph's hue already carries it, and a 400 px strip on every tap
@@ -264,7 +269,7 @@ class TestTheNotesAWordlessPillMustAnswer(unittest.TestCase):
         self.assertEqual(
             self.note("skipping codex exited 1: no such model - Flow Home, "
                       "Models has the rest"),
-            ["skipping codex exited 1: no such model - Flow Home, Models has the rest"])
+            ["An agent did not answer. Trying the next one."])
 
     def test_a_conversation_event_needs_nothing(self):
         # Nothing of the conversation is on this screen to clear.
@@ -279,31 +284,6 @@ class TestOneSeamForEveryModeChange(unittest.TestCase):
     (ui.py:4363-4369). The tap obeyed it and the menu's radios did not, so
     choosing Ask with a Type paste waiting sent the words to the CLI as a
     question instead of pasting them."""
-
-    def menu(self, mode=DICTATE):
-        p = pill(mode=mode)
-        p.session.profile = mock.Mock(design="compact")
-        m = FakeMenu()
-        with mock.patch.object(uc.tk, "StringVar", FakeVar), \
-                mock.patch.object(uc, "_dark_menu", FakeMenu):
-            p._populate_menu(m)
-        return p, m
-
-    def test_a_menu_choice_drops_a_pending_send(self):
-        p, m = self.menu()
-        p._send_pending = True
-        m.commands["Ask"]()
-        self.assertFalse(p._send_pending)
-        p.session.toggle_mode.assert_called_once_with(to=CONVERSE)
-
-    def test_a_menu_choice_drops_a_pending_ask(self):
-        # The mirror: a release in Ask still waiting on its decode must not
-        # fire an ask into a session that is now in Type.
-        p, m = self.menu(mode=CONVERSE)
-        p._ask_pending = True
-        m.commands["Type"]()
-        self.assertFalse(p._ask_pending)
-        p.session.toggle_mode.assert_called_once_with(to=DICTATE)
 
     def test_the_tap_drops_both_through_the_same_seam(self):
         p = pill(mode=DICTATE)
@@ -322,15 +302,6 @@ class TestOneSeamForEveryModeChange(unittest.TestCase):
         self.assertFalse(p._send_pending)
         self.assertFalse(p._ask_pending)
         p.session.toggle_mode.assert_called_once_with(to=DICTATE)
-
-    def test_the_words_themselves_are_never_dropped(self):
-        # Only the arm goes. `toggle_mode`'s own promise is that the draft
-        # survives a mode switch, and the pill never touches it.
-        p, m = self.menu()
-        p._last_draft = "the deploy failed after the migration"
-        m.commands["Refine"]()
-        self.assertEqual(p._last_draft,
-                         "the deploy failed after the migration")
 
 
 class TestTheMenuBuildsNoSubmenu(unittest.TestCase):

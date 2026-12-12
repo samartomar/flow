@@ -34,6 +34,7 @@ could not show.
 import contextlib
 import io
 import json
+import queue
 import sys
 import tempfile
 import unittest
@@ -382,11 +383,11 @@ class TestWhatRegisteredIsWhatIsReported(Registered):
         self.assertEqual(len(keys.ignored), 1)
         self.assertEqual(keys.chosen["toggle"], "ctrl+alt+space")
 
-    def test_all_seven_actions_still_register_with_nothing_overridden(self):
+    def test_all_eight_actions_still_register_with_nothing_overridden(self):
         keys, _fake = self.register()
         self.assertEqual(list(keys.chosen),
                          ["toggle", "send", "cancel", "mode", "quit", "paste_last",
-                          "rewrite"])
+                          "rewrite", "open_notes"])
         self.assertEqual(keys.failed, [])
         self.assertEqual(keys.ignored, [])
 
@@ -506,7 +507,8 @@ class TestTheStartupBlockSaysWhatItRefusedAndWhatItRegistered(unittest.TestCase)
 
     def test_a_launch_with_no_hotkeys_block_prints_only_what_registered(self):
         lines = self.hotkey_lines({})
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), 8)
+        self.assertEqual(lines[-1], "hotkey  open_notes alt+shift+S")
         self.assertNotIn("ignored", " ".join(lines))
 
     def test_a_block_typed_by_hand_survives_the_whole_way_to_registration(self):
@@ -718,3 +720,43 @@ def setUpModule():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMouseAndHeadsetHolds(unittest.TestCase):
+    def test_style_keys_reregister_on_the_hotkey_thread(self):
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        fake = FakeUser32()
+        with mock.patch.object(hotkey, "user32", fake):
+            keys._style_keys = {"email": "alt+shift+e"}
+            keys._register_style_keys()
+            self.assertEqual(keys.chosen["style:email"], "alt+shift+E")
+            keys._style_keys = {}
+            keys._register_style_keys()
+            self.assertNotIn("style:email", keys.chosen)
+
+    def test_windows_media_play_pause_is_a_native_headset_event(self):
+        from flow.hotkey import headset_event, WM_KEYDOWN, WM_KEYUP, VK_MEDIA_PLAY_PAUSE
+
+        self.assertEqual(headset_event(WM_KEYDOWN, VK_MEDIA_PLAY_PAUSE),
+                         ("b", "headset_call"))
+        self.assertEqual(headset_event(WM_KEYUP, VK_MEDIA_PLAY_PAUSE),
+                         ("B", "headset_call"))
+        self.assertIsNone(headset_event(WM_KEYDOWN, 0x41))
+
+    def test_mouse_messages_keep_button_identity_and_headset_events_share_the_hold(self):
+        from flow.buttons import ButtonHold
+        from flow.hotkey import (MouseHook, WM_MBUTTONDOWN, WM_MBUTTONUP,
+                                 WM_XBUTTONDOWN, WM_XBUTTONUP, button_event)
+
+        self.assertEqual(button_event(WM_MBUTTONDOWN), ("b", "mouse3"))
+        self.assertEqual(button_event(WM_MBUTTONUP), ("B", "mouse3"))
+        self.assertEqual(button_event(WM_XBUTTONDOWN, 1 << 16), ("b", "mouse4"))
+        self.assertEqual(button_event(WM_XBUTTONUP, 2 << 16), ("B", "mouse5"))
+        presses = queue.Queue()
+        hook = MouseHook(presses)
+        hold = ButtonHold(presses, "headset_call", action="ask", end_action="ask-end")
+        hook.listeners.append(hold)
+        hook.headset(True)
+        hook.headset(False)
+        self.assertEqual([presses.get_nowait(), presses.get_nowait(), presses.get_nowait()],
+                         ["warm", "ask", "ask-end"])

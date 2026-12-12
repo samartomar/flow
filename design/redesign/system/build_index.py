@@ -32,7 +32,7 @@ def bars(color=None, heights=None, lit=None, dim=None):
         out.append(f'<i style="height:{h}px;background:{c}"></i>')
     return "".join(out)
 
-def pill(mode=P["TYPE"], state="", heights=None, color=None, lit=None, slash=False, dim=None, extra=""):
+def pill(mode=P["DICTATE"], state="", heights=None, color=None, lit=None, slash=False, dim=None, extra=""):
     glyph = mic(P["ERROR"] if slash else mode, slash)
     return f'<div class="pill {state}">{glyph}<div class="meter">{bars(color, heights, lit, dim)}</div>{extra}</div>'
 
@@ -223,8 +223,8 @@ def the_pill():
         ("Hearing · Refine", pill(g["REFINE"], "hearing", HEAR, g["HEARING"])),
         ("Hearing · Ask", pill(g["ASK"], "hearing", HEAR, g["ASK"])),
         ("Waiting · fills left to right", pill(g["REFINE"], "waiting", color=g["WAITING"], lit=5)),
-        ("Wrong · slashed glyph", pill(g["TYPE"], "wrong", slash=True, dim=tokens.PILL_EXTRA["DIMBAR_ERROR"])),
-        ("Needs you · amber", pill(g["TYPE"], "needs-you", dim=tokens.PILL_EXTRA["DIMBAR_RECOVER"])),
+        ("Wrong · slashed glyph", pill(g["DICTATE"], "wrong", slash=True, dim=tokens.PILL_EXTRA["DIMBAR_ERROR"])),
+        ("Needs you · amber", pill(g["DICTATE"], "needs-you", dim=tokens.PILL_EXTRA["DIMBAR_RECOVER"])),
         ("Rest · draft mark (this app holds drafts)", pill(extra=f'<span class="mark" title="This app holds drafts">{I("draft")}</span>')),
     ]
     import sys as _sys

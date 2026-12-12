@@ -126,6 +126,7 @@ def pill(state=State.IDLE, *, armed=True, mode=DICTATE, **attrs):
     p.session = session(state=state, mode=mode,
                         capturing=attrs.pop("capturing", False),
                         loading=attrs.pop("loading", False))
+    p.landing_probe = attrs.pop("landing_probe", lambda _target: None)
     # The panel flow, stated: most of this file pins what Refine and Ask did while
     # they raised a panel above the pill, which since 2026-11-22 is the setting
     # `Profile.panel_flows` and not the product. A test of the product passes
@@ -139,7 +140,7 @@ def pill(state=State.IDLE, *, armed=True, mode=DICTATE, **attrs):
 def rings(p) -> list[str]:
     """The state ring's colour, or [] at rest: the only items that may wear a
     state hue are the ring's two cap arcs and two straight runs."""
-    hues = (uc.HEARING, uc.WAITING, uc.ERROR)
+    hues = (uc.HEARING, uc.WAITING, uc.ERROR, uc.RECOVER)
     colours = {outline for _a, _f, outline, *_r in p.canvas.arcs
                if outline in hues}
     colours |= {fill for _a, fill, _w in p.canvas.lines if fill in hues}
@@ -148,7 +149,7 @@ def rings(p) -> list[str]:
 
 def ring_items(p) -> list:
     """Every arc and line wearing a state hue, for the 1 px assertions."""
-    hues = (uc.HEARING, uc.WAITING, uc.ERROR)
+    hues = (uc.HEARING, uc.WAITING, uc.ERROR, uc.RECOVER)
     items = [(outline, w) for _a, _f, outline, _s, w, *_r in p.canvas.arcs
              if outline in hues]
     items += [(fill, w) for _a, fill, w in p.canvas.lines if fill in hues]
@@ -328,6 +329,20 @@ class TestTheRingCarriesTheState(unittest.TestCase):
         p._draw()
         self.assertTrue(ring_items(p))
         self.assertTrue(all(w == 1 for _c, w in ring_items(p)))
+
+    def test_needs_you_is_orange_with_its_dimmed_meter(self):
+        p = pill(State.IDLE, armed=False, _recover=2)
+        p._draw()
+        self.assertEqual(rings(p), ["#F68C36"])
+        self.assertTrue(meter_bars(p, "#4D3324"))
+        self.assertEqual(uc.DIMBAR[uc.RECOVER], "#4D3324")
+
+    def test_rest_keeps_the_decided_geometry(self):
+        self.assertEqual((uc.PILL_W, uc.PILL_H), (120, 34))
+        p = pill(State.IDLE, armed=False)
+        p._draw()
+        self.assertEqual(rings(p), [])
+        self.assertTrue(meter_bars(p, uc.DIM))
 
     def test_rest_is_no_ring(self):
         for state in (State.IDLE, State.DRAFT):
@@ -992,9 +1007,10 @@ class TestThePanelOpensForAskAndNeverForType(unittest.TestCase):
 
     def test_the_map_is_the_only_place_a_mode_joins_the_panel(self):
         # Type is never here (README); the two panel modes are the whole map, with
-        # the held draft's card and a hand-off job's card beside them (neither is a
-        # mode: decisions.md 2026-12-04).
-        self.assertEqual(set(uc.PANEL_SPEC), {REFINE, CONVERSE, uc.DRAFTING, uc.JOB})
+        # the held draft's, hand-off job's and ladder failure's cards beside them
+        # (none is a session mode).
+        self.assertEqual(set(uc.PANEL_SPEC),
+                         {REFINE, CONVERSE, uc.DRAFTING, uc.JOB, uc.FAILURE})
         self.assertNotIn(DICTATE, uc.PANEL_SPEC)
 
 
@@ -1143,7 +1159,9 @@ class TestThePanelCloses(unittest.TestCase):
         p.hotkeys = mock.Mock()
         p.hotkeys.drain.return_value = ["cancel"]
         p._drain_hotkeys()
-        self.assertFalse(p._panel_open)
+        self.assertTrue(p._panel_open)
+        self.assertEqual(p._panel_mode, uc.CANCELLED)
+        self.assertEqual(p._card_actions()[-1][1], "recover_cancelled")
 
     def test_a_mode_switch_closes_the_band_it_does_not_belong_to(self):
         from flow.session import Event
@@ -1486,17 +1504,10 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         _p, m = self.build()
         self.assertEqual(
             m.order,
-            ["Type", "Refine", "Ask",
-             "tap the pill to cycle",
-             "Refine writes", "Prompt", "Email", "Chat message", "Tidy up", "Styles...",
-             "Paste last", "nothing sent yet",
-             "Switch workspace", "~/dev/products/flow",
-             "Open Flow", "models, microphone, shortcuts, settings"])
-        # The hints are disabled entries, never verbs.
-        for hint in ("tap the pill to cycle", "nothing sent yet",
-                     "~/dev/products/flow",
-                     "models, microphone, shortcuts, settings"):
-            self.assertIsNone(m.commands[hint])
+            ["Paste last", "Pin to this app", "Hold drafts in this app",
+             "Flow in this app…", "Microphone", "Hide the pill for an hour",
+             "Open Flow", "Open notes", "Quit Flow"])
+        self.assertIsNotNone(m.commands["Open notes"])
 
     def test_open_flow_opens_home(self):
         p, m = self.build()
@@ -1530,23 +1541,15 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         # raises at launch so that removing them costs nobody the way out.
         # Open Flow is the last row: the door to everything else.
         _p, m = self.build()
-        self.assertEqual(m.order[-2], "Open Flow")
+        self.assertEqual(m.order[-1], "Quit Flow")
         for gone in ("Hide to tray", "Quit", "Design", "Workbench setup"):
             self.assertNotIn(gone, m.order)
-
-    def test_the_check_is_on_the_current_mode(self):
-        for mode, name in ((DICTATE, "Type"), (REFINE, "Refine"),
-                           (CONVERSE, "Ask")):
-            with self.subTest(mode=mode):
-                _p, m = self.build(mode=mode)
-                # Three radios, one tick: FakeVar recorded the value the
-                # variable was made with.
-                self.assertEqual([label for label, _v in m.radios][:3],
-                                 ["Type", "Refine", "Ask"])
 
     def test_a_style_is_selected_from_the_menu(self):
         # decisions.md 2026-11-24: the same setting as Flow Home's Styles page.
         p, m = self.build()
+        with mock.patch.object(uc.tk, "StringVar", FakeVar):
+            p._add_style_rows(m)
         m.commands["Email"]()
         p.session.select_style.assert_called_once_with("email")
         p.session.home = mock.Mock()
@@ -1564,25 +1567,16 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         p.session.profile = Profile(_P(tempfile.mkdtemp()) / "profile.json")
         m = FakeMenu()
         with mock.patch.object(uc.tk, "StringVar", FakeVar),                 mock.patch.object(uc, "_dark_menu", FakeMenu):
-            p._populate_menu(m)
+            p._add_lens_rows(m)
         at = m.order.index("Ask answers through")
         self.assertEqual(m.order[at + 1:at + 5],
                          ["No lens", "Architecture", "Business", "Lenses..."])
         m.commands["Business"]()
         p.session.select_lens.assert_called_once_with("business")
 
-    def test_choosing_a_mode_goes_straight_at_it(self):
-        p, m = self.build()
-        m.commands["Refine"]()
-        p.session.toggle_mode.assert_called_once_with(to=REFINE)
-
     def test_the_modes_are_named_for_the_job_not_the_mechanism(self):
         self.assertEqual(uc.MODE_NAME,
-                         {DICTATE: "Type", REFINE: "Refine", CONVERSE: "Ask"})
-
-    def test_the_workspace_line_says_when_there_is_none(self):
-        _p, m = self.build(workspace="")
-        self.assertIn("no workspace", m.order)
+                         {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Ask"})
 
     def test_the_menu_is_rebuilt_on_open(self):
         # The check and the path are the values of now: switching modes and
@@ -1596,7 +1590,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         with mock.patch.object(uc.tk, "StringVar", FakeVar),                 mock.patch.object(uc, "_dark_menu", FakeMenu):
             p._on_menu(mock.Mock(x_root=10, y_root=10))
         m.delete.assert_called_once_with(0, "end")
-        self.assertIn("Type", m.radios[0])
+        self.assertIn("Pin to this app", m.commands)
 
 
 class TestThePalette(unittest.TestCase):
@@ -1864,20 +1858,15 @@ class TestNoCliMeansTypeOnly(unittest.TestCase):
         p._on_release()
         p.session.toggle_mode.assert_called_once_with(to=DICTATE)
 
-    def test_the_menu_greys_refine_and_ask_rather_than_hiding_them(self):
-        p = pill(mode=DICTATE)
-        p.session.provider = ""
-        p.session.profile = mock.Mock(design="compact")
-        m = mock.Mock()
-        with mock.patch.object(uc.tk, "StringVar", FakeVar),                 mock.patch.object(uc, "_dark_menu", FakeMenu):
-            p._populate_menu(m)
-        for name in ("Refine", "Ask"):
-            m.add_radiobutton.assert_any_call(
-                label=name, value=name, variable=mock.ANY,
-                command=mock.ANY, state="disabled")
-        # And Type stays a working radio.
-        m.add_radiobutton.assert_any_call(
-            label="Type", value="Type", variable=mock.ANY, command=mock.ANY)
+    def test_capsule_modes_that_need_an_agent_are_refused_without_one(self):
+        for mode in (REFINE, CONVERSE):
+            with self.subTest(mode=mode):
+                p = pill(mode=DICTATE)
+                p.session.provider = ""
+                p._activate_capsule(mode)
+                p.session.toggle_mode.assert_not_called()
+                p.session.talk_start.assert_not_called()
+                self.assertEqual(p._notice_text, uc.NO_CLI_LINE)
 
 
 class TestTheMicIsGone(unittest.TestCase):
@@ -2051,9 +2040,9 @@ class TestRefineFailed(unittest.TestCase):
 
 
 class TestTheWorkspaceIsGone(unittest.TestCase):
-    """States.dc.html, fifth case: amber once, at launch, then no workspace."""
+    """States.dc.html, fifth case: needs-you orange once, then no workspace."""
 
-    def test_a_stored_path_that_is_gone_arms_the_amber_notice(self):
+    def test_a_stored_path_that_is_gone_arms_the_needs_you_notice(self):
         p = pill()
         p.session.profile.workspace = "~/work/definitely-not-here-7e3f9a"
         p._check_workspace_gone()
@@ -2065,9 +2054,9 @@ class TestTheWorkspaceIsGone(unittest.TestCase):
         p._check_workspace_gone()
         self.assertEqual(p._recover, 0)
 
-    def test_the_amber_ring_shows_once_and_counts_down(self):
+    def test_the_needs_you_ring_shows_once_and_counts_down(self):
         p = pill(State.IDLE, armed=False, _recover=2)
-        self.assertEqual(p._ring_colour(), "#E8A33D")
+        self.assertEqual(p._ring_colour(), "#F68C36")
         p._frame()
         self.assertEqual(p._recover, 1)
         p._frame()
@@ -3154,7 +3143,8 @@ class TestAFailureSaysWhy(unittest.TestCase):
     def test_an_error_with_no_panel_is_said_under_the_flash(self):
         p = self.errored("model failed to load: out of memory")
         self.assertEqual(p._flash, uc.FLASH_FRAMES)
-        self.assertEqual(p._notice_text, "model failed to load: out of memory")
+        self.assertEqual(p._notice_text,
+                         "Flow could not finish that. Open Flow for details.")
 
     def test_it_stays_up_longer_than_an_ordinary_line(self):
         p = self.errored("model failed to load: out of memory")
@@ -3163,7 +3153,8 @@ class TestAFailureSaysWhy(unittest.TestCase):
 
     def test_a_cli_failure_with_the_panel_closed_is_said_too(self):
         p = self.errored("ask failed (claude exited 1: Not logged in)")
-        self.assertIn("Not logged in", p._notice_text)
+        self.assertNotIn("Not logged in", p._notice_text)
+        self.assertIn("Open Flow for details", p._notice_text)
 
     def test_a_cli_failure_the_panel_is_holding_is_not_said_twice(self):
         p = panel_pill(mode=REFINE)
@@ -3178,11 +3169,12 @@ class TestAFailureSaysWhy(unittest.TestCase):
     def test_a_paragraph_is_cut_to_a_line_the_strip_can_hold(self):
         p = self.errored("refine failed (" + "the CLI went on at length " * 20 + ")")
         self.assertLessEqual(len(p._notice_text), uc.SAY_MAX)
-        self.assertTrue(p._notice_text.endswith("…"))
+        self.assertNotIn("the CLI went on at length", p._notice_text)
 
     def test_a_multi_line_error_is_one_line(self):
         p = self.errored("first line\n  second line")
-        self.assertEqual(p._notice_text, "first line second line")
+        self.assertEqual(p._notice_text,
+                         "Flow could not finish that. Open Flow for details.")
 
     def test_a_cli_being_passed_over_is_one_of_the_notes_the_strip_says(self):
         p = pill()
@@ -3190,7 +3182,8 @@ class TestAFailureSaysWhy(unittest.TestCase):
             Event("note", "skipping codex exited 1: no such model - Flow Home, "
                           "Models has the rest")]
         p._pump_events()
-        self.assertIn("skipping codex", p._notice_text)
+        self.assertEqual(p._notice_text,
+                         "An agent did not answer. Trying the next one.")
 
 
 class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
@@ -3456,12 +3449,13 @@ class TestClosingThePanelEndsTheResult(unittest.TestCase):
         p.session.events.return_value = [Event("note", long)]
         p._pump_events()
         self.assertLessEqual(len(p._notice_text), uc.SAY_MAX)
-        self.assertTrue(p._notice_text.startswith("skipping codex - see Flow Home, Models"))
+        self.assertEqual(p._notice_text,
+                         "An agent did not answer. Trying the next one.")
         stopped = ("stopped after 5 min — the chord was still held. What you "
                    "said is here; press Send when you want it")
         p.session.events.return_value = [Event("note", stopped)]
         p._pump_events()
-        self.assertEqual(p._notice_text, stopped)
+        self.assertEqual(p._panel_mode, uc.HOLD_CEILING)
 
 
 
@@ -3512,14 +3506,15 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
         p = self.released()
         self.reply(p, self.EMAIL)
         self.assertEqual(p.sent, [(self.EMAIL, 0xA11)])
-        self.assertFalse(p._panel_open)
+        self.assertTrue(p._panel_open)
+        self.assertEqual(p._panel_mode, uc.REFINE_OUTCOME)
         self.assertIsNone(p._landing)
 
     def test_and_the_strip_says_what_it_was_written_as(self):
         p = self.released()
         self.reply(p, self.EMAIL)
-        # And the way back, said when it lands: the window's own undo.
-        self.assertEqual(p._notice_text, f"written as an email - {kinds.UNDO_HINT}")
+        self.assertEqual(p._card_title, "Rewritten as an email")
+        self.assertIn("My words back", [a[0] for a in p._card_actions()])
         self.assertEqual(p._flash, 0)
 
     def test_in_a_terminal_no_undo_is_promised(self):
@@ -3530,7 +3525,7 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
         p.session.refine_kind = kinds.PROMPT
         p._ask()
         self.reply(p, "Do the thing.")
-        self.assertEqual(p._notice_text, "refined as a prompt")
+        self.assertEqual(p._card_title, "refined as a prompt")
 
     def test_the_session_is_told_it_was_handed_over(self):
         p = self.released()
@@ -3545,9 +3540,10 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
             Event("error", "refine failed (claude timed out after 20s) — draft unchanged")]
         p._pump_events()
         self.assertEqual(p.sent, [(self.SAID, 0xA11)])
-        self.assertIn("your words went in as you said them", p._notice_text)
-        self.assertIn("claude timed out after 20s", p._notice_text)
-        self.assertEqual(p._flash, uc.FLASH_FRAMES)
+        self.assertEqual(p._card_title, "Pasted as you said it")
+        self.assertNotIn("claude timed out after 20s", p._panel_heard)
+        self.assertEqual(p._flash, 0)
+        self.assertEqual(p._recover, uc.RECOVER_FRAMES)
 
     def test_if_you_have_moved_nothing_is_pasted_anywhere(self):
         # A rewrite dropped into a window it was not written for is the paste
@@ -3772,7 +3768,8 @@ class TestAnAnswerStaysUntilYouCloseIt(unittest.TestCase):
             Event("error", "ask failed (claude exited 1: Not logged in)")]
         p._pump_events()
         self.assertFalse(p._panel_open)
-        self.assertIn("Not logged in", p._notice_text)
+        self.assertNotIn("Not logged in", p._notice_text)
+        self.assertIn("Open Flow for details", p._notice_text)
 
 
 class TestATapDoesNotChangeTheMode(unittest.TestCase):

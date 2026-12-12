@@ -44,6 +44,8 @@ QUIT = "quit"
 HOME = "home"
 #: Paste the last thing a Send handed over, again (decisions.md 2026-09-23, "History").
 PASTE_LAST = "paste_last"
+RESTART = "restart"
+REPORT = "report"
 
 #: The message the shell sends us for every click on the icon. `WM_APP` and above are
 #: reserved for an application's own use, which is exactly what this is.
@@ -55,15 +57,19 @@ _ID_SHOW = 1
 _ID_QUIT = 2
 _ID_HOME = 3
 _ID_PASTE_LAST = 4
+_ID_FIX = 5
+_ID_REPORT = 6
 
 _WM_DESTROY = 0x0002
 _WM_RBUTTONUP = 0x0205
 _WM_LBUTTONUP = 0x0202
 _WM_LBUTTONDBLCLK = 0x0203
 _WM_COMMAND = 0x0111
+_NIN_BALLOONUSERCLICK = 0x0405
 
-_NIM_ADD, _NIM_DELETE = 0x0, 0x2
-_NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 0x1, 0x2, 0x4
+_NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0x0, 0x1, 0x2
+_NIF_MESSAGE, _NIF_ICON, _NIF_TIP, _NIF_INFO = 0x1, 0x2, 0x4, 0x10
+_NIIF_WARNING, _NIIF_ERROR = 0x2, 0x3
 _IDI_APPLICATION = 32512
 _IMAGE_ICON = 1
 _LR_SHARED = 0x8000
@@ -133,6 +139,14 @@ class _NOTIFYICONDATAW(ctypes.Structure):
         ("uCallbackMessage", wintypes.UINT),
         ("hIcon", wintypes.HICON),
         ("szTip", wintypes.WCHAR * 128),
+        ("dwState", wintypes.DWORD),
+        ("dwStateMask", wintypes.DWORD),
+        ("szInfo", wintypes.WCHAR * 256),
+        ("uTimeoutOrVersion", wintypes.UINT),
+        ("szInfoTitle", wintypes.WCHAR * 64),
+        ("dwInfoFlags", wintypes.DWORD),
+        ("guidItem", wintypes.BYTE * 16),
+        ("hBalloonIcon", wintypes.HICON),
     ]
 
 
@@ -199,6 +213,11 @@ class Tray:
         self._class = f"FlowTray{id(self):x}"
         #: The icon loaded from `flow.ico`, which is ours to destroy; 0 for the stock one.
         self._hicon = 0
+        self._current_icon = 0
+        self.health = "ready"
+        self.failure = None
+        self._notification_code = ""
+        self._notification_action = ""
 
     # -- the thread that owns the window ------------------------------------
 
@@ -230,6 +249,7 @@ class Tray:
             pass
         self.hwnd = 0
         self._hicon = 0
+        self._current_icon = 0
 
     def _icon_data(self, with_icon: bool = False) -> _NOTIFYICONDATAW:
         data = _NOTIFYICONDATAW()
@@ -239,7 +259,8 @@ class Tray:
         data.uFlags = _NIF_MESSAGE | _NIF_ICON | _NIF_TIP
         data.uCallbackMessage = _WM_TRAY
         if with_icon:
-            data.hIcon = self._load_icon()
+            self._current_icon = self._load_icon()
+        data.hIcon = self._current_icon
         data.szTip = self.title
         return data
 
@@ -263,6 +284,57 @@ class Tray:
         # string pointer, which is what `LPCWSTR(id)` builds here.
         return u.LoadImageW(None, wintypes.LPCWSTR(_IDI_APPLICATION), _IMAGE_ICON, 0, 0,
                             _LR_SHARED)
+
+    _HEALTH_WORD = {
+        "ready": "Ready", "listening": "Listening", "working": "Working",
+        "needs_you": "Needs you", "stopped": "Stopped",
+    }
+    _HEALTH_ICON = {
+        "listening": 32516, "working": 32514,
+        "needs_you": 32515, "stopped": 32513,
+    }
+
+    def _load_health_icon(self):
+        resource = self._HEALTH_ICON.get(self.health)
+        if resource is None:
+            if self._hicon:
+                ctypes.windll.user32.DestroyIcon(self._hicon)
+                self._hicon = 0
+            return self._load_icon()
+        return ctypes.windll.user32.LoadImageW(
+            None, wintypes.LPCWSTR(resource), _IMAGE_ICON, 0, 0, _LR_SHARED)
+
+    def set_health(self, health: str, failure: dict | None = None) -> None:
+        """Show one of the five states in the icon, tooltip and menu."""
+        if health not in self._HEALTH_WORD:
+            raise ValueError(f"unknown health: {health}")
+        self.health = health
+        self.failure = failure
+        self.title = f"Flow: {self._HEALTH_WORD[health]}"
+        self._current_icon = self._load_health_icon()
+        data = self._icon_data()
+        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+
+    def notify(self, failure: dict) -> None:
+        """Show a Windows notification-area toast with a safe fixing action."""
+        self._notification_code = failure["code"]
+        self._notification_action = failure["fix"]["action"]
+        data = self._icon_data()
+        data.uFlags |= _NIF_INFO
+        data.szInfo = failure["sentence"]
+        data.szInfoTitle = f"Flow: {self._HEALTH_WORD[self.health]}"
+        data.dwInfoFlags = _NIIF_ERROR if failure["code"] == "core_crashed" else _NIIF_WARNING
+        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+
+    def withdraw(self, code: str) -> None:
+        if code != self._notification_code:
+            return
+        data = self._icon_data()
+        data.uFlags |= _NIF_INFO
+        data.szInfo = ""
+        data.szInfoTitle = ""
+        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+        self._notification_code = self._notification_action = ""
 
     def _serve(self) -> None:
         """Register, create, add the icon, then pump messages until the window dies."""
@@ -314,6 +386,9 @@ class Tray:
                     self.events.put(SHOW)
                 elif event == _WM_RBUTTONUP:
                     self._popup()
+                elif event == _NIN_BALLOONUSERCLICK and self._notification_action:
+                    self.events.put("fix:" + self._notification_action)
+                    self.withdraw(self._notification_code)
             except Exception as exc:  # pragma: no cover - belt for a callback
                 # Nothing may escape a ctypes callback: Windows called us, and an
                 # exception unwinding into its stack is undefined at best. Printed
@@ -342,9 +417,18 @@ class Tray:
         if not menu:
             return
         try:
-            user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
-            user32.AppendMenuW(menu, _MF_STRING, _ID_PASTE_LAST, "Paste last")
-            user32.AppendMenuW(menu, _MF_STRING, _ID_SHOW, "Show the pill")
+            user32.AppendMenuW(menu, 0x1, 0, self._HEALTH_WORD[self.health])
+            if self.failure is not None:
+                user32.AppendMenuW(menu, _MF_STRING, _ID_FIX,
+                                   self.failure["fix"]["label"])
+                if self.failure["code"] == "core_crashed":
+                    user32.AppendMenuW(menu, _MF_STRING, _ID_REPORT, "Report the crash…")
+            if self.health != "stopped":
+                user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
+                user32.AppendMenuW(menu, _MF_STRING, _ID_PASTE_LAST, "Paste last")
+                user32.AppendMenuW(menu, _MF_STRING, _ID_SHOW, "Show the pill")
+            else:
+                user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
             user32.AppendMenuW(menu, _MF_STRING, _ID_QUIT, "Quit Flow")
             point = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(point))
@@ -368,6 +452,12 @@ class Tray:
             self.events.put(HOME)
         elif chosen == _ID_PASTE_LAST:
             self.events.put(PASTE_LAST)
+        elif chosen == _ID_FIX:
+            self.events.put(RESTART if self.failure and
+                            self.failure["fix"]["action"] == "restart_dictation"
+                            else "fix:" + self.failure["fix"]["action"])
+        elif chosen == _ID_REPORT:
+            self.events.put(REPORT)
 
 
 def _shell():

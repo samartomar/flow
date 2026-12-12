@@ -1,4 +1,4 @@
-/* Flow Home. One page, six views, no build step and no dependencies.
+/* Flow Home. One page, plain views, no build step and no dependencies.
  *
  * The server hands this window a token once, in the URL fragment (which never reaches a
  * server); it is kept in sessionStorage and sent on every call as X-Flow-Token. Views
@@ -10,7 +10,7 @@
 
 (() => {
   // ------------------------------------------------------------------ token, routes
-  const PAGES = ["home", "history", "voice", "styles", "ask", "lenses", "models", "settings", "start"];
+  const PAGES = ["home", "history", "notes", "dictate", "refine", "voice", "styles", "ask", "lenses", "models", "settings", "start"];
   const start = new URLSearchParams(location.hash.slice(1));
   if (start.get("token")) {
     try { sessionStorage.setItem("flow-token", start.get("token")); } catch (_) { /* private */ }
@@ -58,11 +58,21 @@
   // ------------------------------------------------------------------ small html
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const C = {
-    text: "#E6E8ED", muted: "#A0A6B2", dim: "#656B78", soft: "#8A909C", code: "#C7CBD4",
-    green: "#3ECF8E", blue: "#7AA2F7", red: "#F2584A", amber: "#E8A33D",
-    type: "#E6E8ED", refine: "#E1B75C", ask: "#B48EF5",
-  };
+  const C = {};
+  let STROKE;
+  function refreshColours() {
+    const styles = getComputedStyle(document.documentElement);
+    const role = (name) => styles.getPropertyValue(name).trim();
+    Object.assign(C, {
+      text: role("--ink"), primary: role("--on-primary"), muted: role("--ink-2"), dim: role("--ink-3"),
+      soft: role("--ink-3"), code: role("--ink-2"),
+      green: role("--hearing-text"), blue: role("--waiting-text"),
+      red: role("--wrong-text"), amber: role("--needs-you-text"),
+      type: role("--dictate-mark"), refine: role("--refine-text"), ask: role("--ask-text"),
+    });
+    STROKE = parseFloat(role("--stroke"));
+  }
+  refreshColours();
   const PATHS = {
     home: '<path d="M4 10.5 12 4l8 6.5v9a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/>',
     history: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v3.2h3.2"/><path d="M12 8.2v4.3l2.8 1.8"/>',
@@ -98,14 +108,14 @@
     aside: '<path d="M4 6h16l-6 7.5V19l-4-2v-3.5z"/>',
     send: '<path d="M4.5 12 20 4.5 13.5 20l-2-6.5z"/>',
   };
-  const icon = (name, color = C.muted, size = 18, sw = 1.6) =>
+  const icon = (name, color = C.muted, size = 18, sw = STROKE) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
   // The pill's own mic glyph (design/compact/gen.py), so Home and the pill draw one mark.
   const glyph = (color, k = 1) =>
-    `<svg width="${14 * k}" height="${18 * k}" viewBox="0 0 14 18" fill="none" stroke="${color}" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="4.3" y="1.2" width="5.4" height="9.6" rx="2.7"/><path d="M1.8 8.4a5.2 5.2 0 0 0 10.4 0"/><path d="M7 13.6V16.4"/></svg>`;
-  const keys = (combo) => {
-    if (!combo) return "";
-    const parts = String(combo).split("+").map((k) => k.trim()).filter(Boolean)
+    `<svg width="${14 * k}" height="${18 * k}" viewBox="0 0 14 18" fill="none" stroke="${color}" stroke-width="${STROKE}" stroke-linecap="round" aria-hidden="true"><rect x="4.3" y="1.2" width="5.4" height="9.6" rx="2.7"/><path d="M1.8 8.4a5.2 5.2 0 0 0 10.4 0"/><path d="M7 13.6V16.4"/></svg>`;
+  const keys = (shortcut) => {
+    if (!shortcut) return "";
+    const parts = String(shortcut).split("+").map((k) => k.trim()).filter(Boolean)
       .map((k) => `<span class="kbd">${esc(k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1))}</span>`);
     return `<span class="keys">${parts.join('<span class="plus">+</span>')}</span>`;
   };
@@ -123,37 +133,70 @@
   // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
   // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
   const wordsSteer = () => !live || live.engine === "whisper";
-  const wordAdded = (term) => wordsSteer() ? `Flow listens for ${term} now` : `Added ${term}: only a Whisper model listens for it`;
   const SIDE_TINT = { dictate: C.type, refine: C.refine, ask: C.ask };
   const MODE_WORD = { dictate: "Dictate", refine: "Refine", ask: "Ask" };
 
   // ------------------------------------------------------------------ the rail
   const NAV = [
-    { id: "home", label: "Home", icon: "home" },
-    { group: "Dictate" },
-    { id: "history", label: "History", icon: "history", tint: C.type },
-    { id: "voice", label: "Voice", icon: "wave", tint: C.type },
-    { group: "Refine" },
-    { id: "styles", label: "Styles", icon: "pencil", tint: C.refine },
-    { group: "Ask" },
-    { id: "ask", label: "Conversations", icon: "chat", tint: C.ask },
-    { id: "lenses", label: "Lenses", icon: "search", tint: C.ask },
-    { group: "Setup" },
-    { id: "models", label: "Models", icon: "layers" },
+    { id: "home", label: "Today", icon: "home" },
+    { id: "history", label: "History", icon: "history" },
+    { id: "notes", label: "Notes", icon: "bookmark", window: "notes" },
+    { id: "dictate", label: "Dictate", icon: "mic", tint: C.type },
+    { id: "refine", label: "Refine", icon: "pencil", tint: C.refine },
+    { id: "ask", label: "Ask", icon: "chat", tint: C.ask },
     { id: "settings", label: "Settings", icon: "sliders" },
   ];
 
   function renderNav() {
     const here = current();
-    document.getElementById("nav").innerHTML = NAV.map((n) => {
-      if (n.group) return `<div class="label">${esc(n.group)}</div>`;
+    const drawLink = (n) => {
       const on = n.id === here;
       const tint = on ? (n.tint || C.text) : C.muted;
-      return `<a href="#/${n.id}" ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
-    }).join("");
+      const open = n.window ? `data-act="flow-window-open" data-tab="${esc(n.window)}"` : "";
+      return `<a href="#/${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
+    };
+    document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
+    document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
   }
 
   let live = null;
+  let recoveryMode = false;
+  let failureSignature = "";
+  const HEALTH_WORD = {
+    ready: "Ready", listening: "Listening", working: "Working",
+    needs_you: "Needs you", stopped: "Stopped",
+  };
+
+  function failureBanners() {
+    if (!live || !live.failures) return "";
+    const banners = live.failures.filter((f) => f.level >= 3).map((f) => `
+      <section class="card tight banner failure-banner ${f.code === "core_crashed" ? "bad" : ""}" data-failure="${esc(f.code)}">
+        <div class="row wrap">${icon(f.code === "core_crashed" ? "stop" : "warn", f.code === "core_crashed" ? C.red : C.amber, 18)}
+          <strong>${esc(HEALTH_WORD[live.health] || "Needs you")}</strong><span class="note grow">${esc(f.sentence)}</span>
+          ${f.code === "core_crashed" ? '<button type="button" class="btn ghost sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}
+          <button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(f.fix.action)}">${esc(f.fix.label)}</button>
+        </div>
+      </section>`).join("");
+    return banners ? `<div class="failure-banners">${banners}</div>` : "";
+  }
+
+  window.flowCoreStopped = function () {
+    recoveryMode = true;
+    live = {
+      health: "stopped", mode: "dictate", capturing: false, level_db: -90,
+      mic: {name: "", level: 0}, models: null, engine: "whisper", cli: "",
+      activity: "", lent: "", failures: [{
+        code: "core_crashed", level: 4,
+        sentence: "Dictation has stopped. Restart it before your next hold.",
+        fix: {label: "Restart dictation", action: "restart_dictation"},
+      }],
+    };
+    document.getElementById("gone").hidden = true;
+    renderStatus();
+    const pageEl = document.getElementById("page");
+    if (data) draw(current(), false, true);
+    else pageEl.innerHTML = failureBanners();
+  };
 
   function renderStatus() {
     const el = document.getElementById("status");
@@ -163,7 +206,8 @@
       : live.models ? `${live.models[1]} for your words`
         : ENGINE_WORD[live.engine] ? `${ENGINE_WORD[live.engine]} for your words` : "speech model not loaded yet";
     el.innerHTML = `
-      <div class="row">${icon("mic", heard, 15)}<span class="grow ellipsis">${esc(live.mic || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
+      <div class="row health-${esc(live.health)}">${icon(live.health === "stopped" ? "stop" : live.health === "needs_you" ? "warn" : "wave", live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong></div>
+      <div class="row">${icon("mic", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
       <div class="row">${icon("layers", C.muted, 15)}<span class="grow ellipsis">${esc(model)}</span></div>
       <div class="row">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(live.cli || "no agent CLI")}</span></div>
       <hr class="rule">
@@ -185,9 +229,9 @@
   }
 
   function sizes(root) {
-    if (data && data.mic && data.mic.listen && data.tune) {
+    if (data && data.mic && data.mic.listen) {
       level(root, data.mic.listen.state === "listening" ? data.mic.listen.level_db
-        : data.tune.state === "listening" ? data.tune.level_db : -90);
+        : data.tune && data.tune.state === "listening" ? data.tune.level_db : -90);
     }
     root.querySelectorAll("[data-w]").forEach((el) => { el.style.width = `${el.dataset.w}%`; });
     root.querySelectorAll("[data-x]").forEach((el) => { el.style.left = `${el.dataset.x}%`; });
@@ -214,67 +258,98 @@
   }
 
   // ------------------------------------------------------------------ Home
+  const expandedRows = new Set();
+  let heardView = null;
+  let receiptItems = null;
+  let correctionConfirm = null;
+  let dismissedTip = "";
+  try { dismissedTip = localStorage.getItem("flow-tip-dismissed") || ""; } catch (_) { /* private */ }
+  const rowKey = (r) => r.id || r.text;
+  const wordCount = (r) => r.words || String(r.text || "").trim().split(/\s+/).filter(Boolean).length;
+  const OUTCOME_WORD = {
+    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Set aside",
+    not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said",
+  };
+
+  function outcomeLabel(r) {
+    return r.outcome === "refined" ? `Refined as ${r.style || "a style"}` :
+      OUTCOME_WORD[r.outcome] || "Dictated";
+  }
+
+  function renderHeard(detail) {
+    if (!detail) return "";
+    const remaining = [...detail.words];
+    const words = String(detail.heard).split(/(\s+)/).map((part) => {
+      if (/^\s+$/.test(part) || !part) return esc(part);
+      const plain = part.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
+      const index = remaining.findIndex((w) => w.word.toLocaleLowerCase() === plain);
+      if (index < 0) return esc(part);
+      const w = remaining.splice(index, 1)[0];
+      return w.unsure ? `<button type="button" class="unsure-word" data-act="heard-correction" data-wrong="${esc(w.word)}" title="Always write it as…">${esc(part)}</button>` : `<span>${esc(part)}</span>`;
+    }).join("");
+    return `<section class="heard-detail" aria-label="What Flow heard">
+      <div class="row"><h3 class="grow">What Flow heard</h3><button type="button" class="icon-btn" data-act="heard-close" aria-label="Close What Flow heard">${icon("x", C.soft, 14)}</button></div>
+      <div class="heard-layer"><span class="note">Heard</span><p>${words}</p></div>
+      <div class="heard-layer"><span class="note">Flow’s fixes</span><p>${esc(detail.corrected)}</p></div>
+      <div class="heard-layer"><span class="note">Landed</span><p>${esc(detail.landed)}</p></div>
+      ${fixing && fixing.id === detail.id ? fixForm({id: detail.id}, detail.lexicon) : ""}
+    </section>`;
+  }
+
+  function rowActions(r, stopped) {
+    const recoverWord = ["set_aside", "not_pasted"].includes(r.outcome) ? "Paste it" :
+      r.outcome === "kept_as_said" ? "Paste again" : "Recover";
+    return `<span class="today-actions">
+      ${r.recover && r.outcome !== "kept_as_said" ? `<button type="button" class="btn sm recover-action" data-act="history-recover" data-id="${esc(r.id)}" ${stopped ? "disabled" : ""}>${recoverWord}</button>` : ""}
+      <button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(r.id)}">Copy</button>
+      <button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(r.id)}" ${stopped ? "disabled" : ""}>Paste again</button>
+      <details class="row-more"><summary class="btn ghost sm">More</summary><div class="row-menu">
+        <button type="button" data-act="history-fix" data-id="${esc(r.id)}">Fix a word</button>
+        <button type="button" data-act="history-heard" data-id="${esc(r.id)}">What Flow heard</button>
+        <button type="button" data-act="history-delete" data-id="${esc(r.id)}">Delete</button>
+      </div></details>
+    </span>`;
+  }
+
+  function todayRow(r, running = true) {
+    const key = rowKey(r), expanded = expandedRows.has(key), count = wordCount(r);
+    const long = count > 40 || String(r.text || "").length > 260;
+    const where = r.app ? `Pasted in ${r.app}` : r.outcome === "set_aside" ? "Too quiet to be sure it was you" :
+      r.outcome === "not_pasted" ? "Nothing was pasted" : r.outcome === "asked" ? (r.cli || "Agent") : "";
+    return `<article class="today-row ${["set_aside", "not_pasted"].includes(r.outcome) ? "aside" : ""}" tabindex="0" data-row="${esc(key)}">
+      <div class="today-meta"><span class="outcome ${["set_aside", "not_pasted", "cancelled"].includes(r.outcome) ? "bad" : ""}">${icon(r.outcome === "asked" ? "chat" : r.outcome === "refined" ? "pencil" : "mic", r.outcome === "asked" ? C.ask : r.outcome === "refined" ? C.refine : C.muted, 14)}${esc(outcomeLabel(r))}</span><span class="note grow">${esc(where)}</span><span class="note">${esc(r.time || "")}</span>${rowActions(r, !running)}</div>
+      <p class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(r.id)}">${esc(r.text)}</p>
+      ${long ? `<button type="button" class="quiet-link" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(r)} words`}</button>` : ""}
+      ${heardView && heardView.id === r.id ? renderHeard(heardView) : ""}
+    </article>`;
+  }
+
   function renderHome(d) {
-    const s = d.stats || {};
-    const sc = d.shortcuts || {};
-    const hist = d.history || {};
-    const done = d.setup.filter((i) => i.done).length;
-    const gesture = sc.gesture === "toggle" ? "press, talk, press again" : "hold, talk, let go";
-    // Ask's own hold (decisions.md 2026-09-23): the hand picks the side, so the tint
-    // is the second way in, not the first.
-    const askHow = sc.ask
-      ? `Hold, ask, let go - whatever you were doing${sc.dictate ? `, and ${keys(sc.dictate)} goes back to dictating` : ""}.`
-      : sc.mode
-        ? `Tap the pill until its mic is violet, or press ${keys(sc.mode)}, then hold to talk.`
-        : "Tap the pill until its mic is violet, then hold to talk.";
-    const recent = (d.recent || []).map((r) => `
-      <div class="recent">${glyph(r.side === "ask" ? C.ask : C.type, 0.8)}
-        <span class="kind">${esc(r.kind === "said" ? "Said" : r.kind === "asked" ? "Asked" : "Answer")}</span>
-        <span class="text">${esc(r.text)}</span></div>`).join("");
-    return `
-      <div class="page-head"><div class="grow"><h1>Home</h1><p class="sub">Two things Flow does. Hold a key, talk, let go.</p></div></div>
-      <div class="split stretch">
-        <section class="card side-card">
-          <div class="row"><span class="disc">${glyph(C.type, 1.15)}</span><h2 class="grow">Dictate</h2>${keys(sc.dictate)}<span class="fine">${esc(sc.dictate ? gesture : "")}</span></div>
-          <p class="lead">Talk into any window. Let go and it pastes where you were, accurate in your accent.</p>
-          <div class="stats">
-            <div class="stat"><b>${Number(s.today_words || 0).toLocaleString()}</b><span>words ${s.since ? "since " + esc(s.since) : "today"}</span></div>
-            <div class="stat"><b>${s.saved_minutes ? "&asymp; " + s.saved_minutes + " min" : "&ndash;"}</b><span>saved vs typing at ${esc(s.typing_wpm)} wpm</span></div>
-            ${s.all_words != null ? `<div class="stat"><b>${Number(s.all_words).toLocaleString()}</b><span>words all time</span></div>` : ""}
-          </div>
-          <hr class="rule">
-          <div class="row">${glyph(C.refine, 0.8)}<p class="note grow">Want it written properly? Hold again and say <b>polish that</b> or <b>make it shorter</b>${sc.rewrite ? ", or press the keys" : ""}. Flow rewrites what it just pasted, in your selected style. <a href="#/styles">Styles</a></p>${keys(sc.rewrite)}</div>
-          ${sc.corrects ? `<div class="row">${icon("pencil", C.soft, 15)}<p class="note grow">Said it wrong? Hold again and say <b>scratch that</b>, or <b>change Tuesday to Thursday</b>. Flow fixes what it just pasted, until you type or click.</p></div>` : ""}
-          ${sc.paste_last ? `<div class="row">${icon("copy", C.soft, 15)}<p class="note grow">Pasted in the wrong window? <b>Paste last</b> puts it in the one in front.</p>${keys(sc.paste_last)}</div>` : ""}
-        </section>
-        <section class="card side-card">
-          <div class="row"><span class="disc">${glyph(C.ask, 1.15)}</span><h2 class="grow">Ask</h2>${d.mode === "ask" ? '<span class="badge violet">the pill is on Ask</span>' : ""}${keys(sc.ask)}<span class="fine">${sc.ask ? "hold, ask, let go" : ""}</span></div>
-          <p class="lead">Ask a question and the answer appears on a card. Choose a workspace for questions about your project.</p>
-          <p class="note">${d.read_aloud === "unavailable" ? "Spoken answers are unavailable on " + HERE + "." : `<a href="#/lenses">Read answers aloud</a> is ${d.read_aloud === "on" ? "on" : "off"}.`}</p>
-          <p class="note">${askHow}</p>
-          <hr class="rule">
-          <div class="row">${icon("folder", d.workspace ? C.green : C.soft, 16)}<span class="mono grow ellipsis">${esc(d.workspace || "no workspace - answers are about anything")}</span><a class="btn ghost sm" href="#/settings">Change</a></div>
-          <div class="row">${icon("terminal", C.muted, 16)}<span class="note grow">${d.cli ? `${esc(d.cli)} answers, with the words you say and the workspace path.` : "No agent CLI found. Install claude or codex to ask."}</span></div>
-        </section>
-      </div>
-      <div class="split stretch">
-        <section class="card">
-          <div class="row"><h2 class="grow">Finish setting up</h2><span class="note">${done} of ${d.setup.length}</span></div>
-          <div class="progress green"><div data-w="${Math.round((done / d.setup.length) * 100)}"></div></div>
-          <div class="col">${d.setup.map((i) => `
-            <div class="check ${i.done ? "done" : ""}">${icon(i.done ? "circlecheck" : "circle", i.done ? C.green : C.dim, 20)}
-              <div class="text"><b>${esc(i.title)}</b><span class="note ellipsis">${esc(i.detail)}</span></div>
-              ${i.done ? "" : `<a class="btn sm" href="#/${esc(i.page)}">Open</a>`}</div>`).join("")}</div>
-        </section>
-        <section class="card">
-          <div class="row"><h2 class="grow">This session</h2></div>
-          <div class="col">${recent || '<p class="note">Nothing yet. What you say and ask shows up here.</p>'}</div>
-          <div class="row">${icon("lock", C.soft, 14)}<p class="fine">${hist.keeping
-            ? `In memory, and kept in <a href="#/history">History</a> for ${esc(hist.days)} days on ${HERE}.`
-            : hist.choice === "off" ? "In memory only - gone when Flow quits. History is off, so nothing is written to disk."
-              : `In memory only - gone when Flow quits. <a href="#/history">History</a> can keep it, if you choose to.`}</p></div>
-        </section>
-      </div>`;
+    const s = d.stats || {}, a = d.accuracy || {}, receipt = d.receipt || {};
+    const done = d.setup.filter((i) => i.done).length + (d.history.choice ? 1 : 0);
+    const steps = [...d.setup, {id: "history", title: "History", done: Boolean(d.history.choice),
+      detail: d.history.choice === "keep" ? "On, on this device only" : d.history.choice === "off" ? "Off" : "Choose whether to keep your words", page: "history"}];
+    const rows = (d.recent || []).map((r) => todayRow(r, d.running)).join("");
+    const example = todayRow({id: "", text: "Rename the config flag and keep the old name working.", outcome: "dictated", app: "VS Code", time: "Example"});
+    const tips = (d.tips || []).filter((tip) => tip.id !== dismissedTip).slice(0, 1);
+    return `<div class="page-head"><div class="grow"><h1>Today</h1><p class="sub">${d.day_one ? "Welcome to Flow. Your first words will appear here." : "What you said today, and where it landed."}</p></div><a class="btn ghost sm" href="#/history">All history</a></div>
+      ${!d.agent_available ? `<section class="card tight no-agent"><div class="row">${icon("chat", C.muted, 18)}<strong class="grow">Dictation is ready. Refine and Ask are off.</strong><a class="btn sm" href="#/models">Choose an agent</a></div></section>` : ""}
+      ${d.day_one ? `<section class="card setup-today"><div class="row"><h2 class="grow">Finish setting up</h2><span class="note">${done} of ${steps.length}</span></div>
+        <div class="progress green"><div data-w="${Math.round(done / steps.length * 100)}"></div></div>
+        ${steps.map((i) => `<div class="check ${i.done ? "done" : ""}">${icon(i.done ? "circlecheck" : "circle", i.done ? C.green : C.dim, 18)}<div class="text"><b>${esc(i.title)}</b><span class="note">${esc(i.detail)}</span></div>${i.done ? "" : `<a class="btn sm" href="#/${esc(i.page)}">Open</a>`}</div>`).join("")}
+        ${d.model.state === "loading" ? `<div class="row"><span class="note grow">Downloading the speech model</span><span class="note">${Math.round((d.model.progress || 0) * 100)}%</span></div><div class="progress"><div data-w="${Math.round((d.model.progress || 0) * 100)}"></div></div>` : ""}
+      </section>` : ""}
+      <div class="today-layout"><section class="today-list"><div class="row section-head"><h2 class="grow">Your words</h2><span class="note">${Number(s.today_words || 0).toLocaleString()} words today</span></div>
+        ${rows || (d.day_one ? `<div class="example-row"><span class="badge">Example</span>${example}</div>` : '<p class="note empty-list">Nothing yet. Hold your dictation keys and say something.</p>')}
+      </section><aside class="today-rail"><section class="card summary-card">
+        <h2>How well Flow hears you</h2><div class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</div>
+        <p class="note">of your words come out right the first time${a.previous_percent != null ? `, ${a.trend === "steady" ? "unchanged" : a.trend === "down" ? "down" : "up"} from ${a.previous_percent}% last time` : ""}.</p>
+        <button type="button" class="btn sm" data-act="check-start">Measure again</button>
+        <hr class="rule"><h2>What left ${HERE} today</h2><p class="note">${esc(receipt.sentence || "")}</p>
+        <button type="button" class="quiet-link" data-act="receipt-open">Show what left</button>
+        ${receiptItems ? `<div class="receipt-detail">${receiptItems.map((item) => `<p><span class="note">${esc(item.agent)} · ${esc(item.kind)}</span>${esc(item.text)}</p>`).join("") || '<p class="note">Nothing left this machine today.</p>'}<button type="button" class="quiet-link" data-act="receipt-close">Hide the texts</button></div>` : ""}
+        ${tips.map((tip) => `<hr class="rule"><div class="tip-line"><strong>${esc(tip.title)}</strong><button type="button" class="icon-btn" aria-label="Dismiss tip" data-act="tip-dismiss" data-id="${esc(tip.id)}">${icon("x", C.soft, 13)}</button><p class="note">${esc(tip.text)}</p></div>`).join("")}
+      </section></aside></div>`;
   }
 
   // ------------------------------------------------------------------ Models
@@ -464,7 +539,7 @@
       if (e.installed) return "";
       if (running(e.job)) return `<p class="note"><span class="dot blue"></span> Adding ${esc(label.replace("Add ", ""))} - ${esc(e.size_text)}, usually a minute.</p>`;
       if (!e.can) return `<p class="note warn">${esc(e.why)}</p>`;
-      return `<div class="row wrap"><button type="button" class="btn ${name === "piper" ? "primary" : ""}" data-act="pack-add" data-engine="${name}">${icon("download", name === "piper" ? "#15171C" : C.text, 15)}${esc(label)}</button><span class="note">${esc(e.size_text)}</span></div>`
+      return `<div class="row wrap"><button type="button" class="btn ${name === "piper" ? "primary" : ""}" data-act="pack-add" data-engine="${name}">${icon("download", name === "piper" ? C.primary : C.text, 15)}${esc(label)}</button><span class="note">${esc(e.size_text)}</span></div>`
         + (e.job && e.job.state === "failed" ? `<p class="note warn">${esc(e.job.error)}</p>` : "");
     };
     // An engine that is here but older than the oldest copy that works (`outdated`,
@@ -474,7 +549,7 @@
       if (running(e.job)) return `<p class="note"><span class="dot blue"></span> Updating ${esc(label)} - usually under a minute.</p>`;
       const said = `<p class="note warn">${esc(e.old)}</p>`;
       if (!e.can) return `${said}<p class="note">This download of Flow cannot update them itself. A newer Flow carries the fix; until then, choose ${MAC ? "a built-in" : "a Windows"} or Piper voice.</p>`;
-      return `${said}<div class="row wrap"><button type="button" class="btn primary" data-act="pack-update" data-engine="${name}">${icon("download", "#15171C", 15)}Update ${esc(label)}</button><span class="note">a small download</span></div>`
+      return `${said}<div class="row wrap"><button type="button" class="btn primary" data-act="pack-update" data-engine="${name}">${icon("download", C.primary, 15)}Update ${esc(label)}</button><span class="note">a small download</span></div>`
         + (e.job && e.job.state === "failed" ? `<p class="note warn">${esc(e.job.error)}</p>` : "");
     };
     const piperRow = (v) => {
@@ -738,6 +813,8 @@
   }
 
   function renderSettings(d) {
+    window.flowTheme.apply(d.theme);
+    refreshColours();
     const mic = d.mic;
     const sh = d.shortcuts;
     const devices = [`<option value="" ${mic.chosen ? "" : "selected"}>The system default${!mic.chosen && mic.current ? " (" + esc(mic.current) + ")" : ""}</option>`]
@@ -748,7 +825,7 @@
       <div class="hotkey"><span class="what">Ask</span>${keys(sh.ask_chord.describe) || '<span class="note">off</span>'}<span class="grow"></span><span class="note">hold, ask, let go${MAC ? "; tap for the live voice" : ""}</span></div>
       <div class="hotkey"><label class="what" for="ask-chord-keys">Ask keys</label><input id="ask-chord-keys" class="input mono grow" value="${esc(sh.ask_chord.keys)}" placeholder="${MAC ? "ctrl+opt+cmd" : "ctrl+alt+win"} - empty turns it off"><button type="button" class="btn sm" data-act="ask-chord">Save</button></div>
       ${sh.hotkeys.map((h) => `
-      <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.combo ? keys(h.combo) : '<span class="note">not registered</span>'}<span class="grow"></span>
+      <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.shortcut ? keys(h.shortcut) : '<span class="note">not registered</span>'}<span class="grow"></span>
         <span class="rebind"><input class="input mono" data-hotkey="${esc(h.action)}" value="${esc(h.override)}" placeholder="${MAC ? "ctrl+opt+..." : "ctrl+alt+..."}" aria-label="New keys for ${esc(h.label)}">
         <button type="button" class="btn sm" data-act="hotkey" data-action="${esc(h.action)}">Save</button></span></div>${h.note ? `
       <p class="note">${esc(h.note)}</p>` : ""}`).join("")}
@@ -800,6 +877,10 @@
           <section class="card">
             <h2>Ask</h2>
             <p class="note">Which lens Ask answers through, and whether answers are read aloud, are on <a href="#/lenses">Lenses</a>.</p>
+          </section>
+          <section class="card">
+            <h2>Appearance</h2>
+            <div class="setting"><div class="text"><b>Home theme</b><span class="note">Light, dark, or the same as ${OS}. The pill always stays dark.</span></div>${seg([["light", "Light"], ["dark", "Dark"], ["system", "System"]], d.theme, "theme", "Home theme")}</div>
           </section>
           <section class="card">
             <h2>The pill</h2>
@@ -867,13 +948,13 @@
           : '<p class="note">Flow is using settings measured on someone else\'s microphone. One minute of reading measures yours: how quiet your room is, how loud you speak, and how clearly Flow hears you.</p>'}
         ${t.state === "done" ? '<p class="note good">Saved. Flow is listening with these now.</p>' : ""}
         ${t.state === "failed" ? `<p class="note warn">${esc(t.error)}</p>` : ""}
-        <div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : "#15171C", 15)}${last ? "Tune again" : "Tune Flow to your voice"}</button>
+        <div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : C.primary, 15)}${last ? "Tune again" : "Tune Flow to your voice"}</button>
           <p class="note">${t.profile ? "Read one paragraph aloud, about 45 seconds. Nothing leaves " + HERE + "." : "Started with --no-profile: a tuning has nowhere to be saved."}</p></div>
       </section>`;
   }
 
   function checkCard(c, dict) {
-    const addWord = (w) => `<button type="button" class="badge red" data-act="dict-add" data-term="${esc(w)}" title="Add ${esc(w)} to the dictionary">${icon("plus", C.red, 12)}${esc(w)}</button>`;
+    const addWord = (w) => `<button type="button" class="badge red" data-act="offer-correction" data-term="${esc(w)}" title="Add a correction for ${esc(w)}">${icon("plus", C.red, 12)}${esc(w)}</button>`;
     if (c.state === "ready" || c.state === "recording" || c.state === "decoding") {
       const last = c.scores.length ? c.scores[c.scores.length - 1] : null;
       return `
@@ -884,7 +965,7 @@
             ? `<div class="row">${bars(14, "live")}<span class="note grow">Listening - it stops when you do.</span><button type="button" class="btn" data-act="check-stop">Stop</button></div>`
             : c.state === "decoding"
               ? '<div class="row"><span class="badge"><span class="dot blue"></span>checking what Flow heard</span></div>'
-              : `<div class="row"><button type="button" class="btn primary" data-act="check-record">${icon("mic", "#15171C", 15)}Read it</button><span class="note grow">${esc(c.note || "Press, read the sentence as you normally would, then pause.")}</span><button type="button" class="btn ghost" data-act="check-cancel">Cancel</button></div>`}
+              : `<div class="row"><button type="button" class="btn primary" data-act="check-record">${icon("mic", C.primary, 15)}Read it</button><span class="note grow">${esc(c.note || "Press, read the sentence as you normally would, then pause.")}</span><button type="button" class="btn ghost" data-act="check-cancel">Cancel</button></div>`}
           ${last ? `<p class="heard"><span class="label">last one</span> ${diff(last.steps)}</p>` : ""}
         </section>`;
     }
@@ -894,12 +975,12 @@
         <div class="row"><h2 class="grow">How well Flow hears you</h2>${done ? '<span class="note">checked just now</span>' : ""}</div>
         ${done ? `
           <div class="row top"><span class="big">${c.per_hundred}</span><div class="col"><b>errors in 100 words, your voice</b><span class="note">The Models page's numbers are other people's voices. This one is yours.</span></div></div>
-          ${c.offers.length ? `<div class="row wrap"><span class="note">Missed</span>${c.offers.map(addWord).join("")}<span class="fine">${wordsSteer() ? "add a name to the dictionary so Flow listens for it" : `${esc(ENGINE_WORD[live.engine] || "This speech model")} can't listen for added words: fix the name where it lands, and after the second fix Flow offers a correction`}</span></div>` : '<p class="note good">No names or terms missed.</p>'}
+          ${c.offers.length ? `<div class="row wrap"><span class="note">Missed</span>${c.offers.map(addWord).join("")}<span class="fine">Add a correction by example. After the second fix of the same name, Flow offers one too.</span></div>` : '<p class="note good">No names or terms missed.</p>'}
           <details><summary class="note">What it heard, sentence by sentence</summary>
             <div class="col">${c.scores.map((s) => `<p class="heard">${diff(s.steps)}</p>`).join("")}</div></details>`
           : '<p class="note">Read five short sentences. Flow shows exactly which words it got wrong, and offers the names it missed for the dictionary.</p>'}
         ${c.state === "failed" ? `<p class="note warn">${esc(c.error)}</p>` : ""}
-        <div class="row"><button type="button" class="btn ${done ? "" : "primary"}" data-act="check-start">${icon("refresh", done ? C.text : "#15171C", 15)}${done ? "Check again" : "Start the check"}</button>
+        <div class="row"><button type="button" class="btn ${done ? "" : "primary"}" data-act="check-start">${icon("refresh", done ? C.text : C.primary, 15)}${done ? "Check again" : "Start the check"}</button>
           <p class="note">About a minute. The pill waits until it is done.</p></div>
       </section>`;
   }
@@ -920,7 +1001,6 @@
     const corrections = d.corrections.map((c) => `
       <div class="pair"><span class="mono wrong">${esc(c.wrong)}</span>${icon("arrow", C.soft, 14)}<span class="mono right">${esc(c.right)}</span><span class="grow"></span>
         <button type="button" class="icon-btn" aria-label="Remove the correction for ${esc(c.wrong)}" data-act="correction-remove" data-wrong="${esc(c.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
-    const words = d.terms.map((t) => `<span class="badge word">${esc(t)}<button type="button" class="chip-x" aria-label="Remove ${esc(t)}" data-act="word-remove" data-term="${esc(t)}">${icon("x", C.soft, 11)}</button></span>`).join("");
     return `
       <section class="card">
         <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} of ${d.cap} lines</span>
@@ -935,14 +1015,6 @@
           ${corrections || '<p class="fine">None yet.</p>'}
           <div class="row"><input id="fix-wrong" class="input mono" placeholder="what Flow writes" aria-label="What Flow writes" maxlength="40">${icon("arrow", C.soft, 14)}
             <input id="fix-right" class="input mono" placeholder="what it should" aria-label="What it should write" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add</button></div>
-        </div>
-        <hr class="rule">
-        <div class="col">
-          <span class="label">Words to listen for</span>
-          <div class="row wrap">${words || '<span class="fine">None yet.</span>'}</div>
-          <div class="row"><input id="word-new" class="input grow" placeholder="a name, a tool, a repo" aria-label="New word" maxlength="40"><button type="button" class="btn sm" data-act="word-add">Add</button></div>
-          <p class="fine">${wordsSteer() ? "Each word helps when you say it and costs a little accuracy when you don't. Add the ones you say often."
-            : `Only a Whisper model listens for these. ${esc(ENGINE_WORD[live.engine] || "This speech model")}, which writes your words now, can't, so they change nothing until you switch. A correction above works with every model.`}</p>
         </div>
       </section>`;
   }
@@ -1012,28 +1084,23 @@
         ${icon("arrow", C.soft, 14)}
         <label class="note" for="fix-said">you said</label><input id="fix-said" class="input mono" value="${esc(f.right)}" maxlength="40" aria-label="What you said" data-fix="right">
         <button type="button" class="btn sm" data-act="history-fix-here" data-id="${esc(e.id)}">Fix it here</button>
-        ${lexicon ? `<button type="button" class="btn sm primary" data-act="history-fix-always" data-id="${esc(e.id)}">${icon("check", "#15171C", 14)}Always fix it</button>` : ""}
+        ${lexicon ? `<button type="button" class="btn sm primary" data-act="history-fix-always" data-id="${esc(e.id)}">${icon("check", C.primary, 14)}Always write it as…</button>` : ""}
         <button type="button" class="btn ghost sm" data-act="history-fix-cancel">Cancel</button>
-        <p class="fine grow-line">${lexicon ? "Always fix it adds a correction to Voice, so it stops coming out wrong." : "The dictionary is off this launch, so the fix stays in this entry."}</p>
+        <p class="fine grow-line">${lexicon ? "You will be asked before this becomes a correction." : "The dictionary is off this launch, so the fix stays in this entry."}</p>
       </div>`;
   }
 
+  function confirmationCard() {
+    if (pendingConfirm) {
+      return `<section class="card correction-confirm" role="alert"><div class="row wrap"><strong class="grow">${esc(pendingConfirm.text)}</strong><button type="button" class="btn sm primary" data-act="confirm-yes">Confirm</button><button type="button" class="btn sm" data-act="confirm-no">Cancel</button></div></section>`;
+    }
+    if (!correctionConfirm) return "";
+    return `<section class="card correction-confirm" role="alert"><div class="row wrap"><strong class="grow">Always write ${esc(correctionConfirm.wrong)} as ${esc(correctionConfirm.right)}?</strong>
+      <button type="button" class="btn sm primary" data-act="correction-yes">Yes, always</button><button type="button" class="btn sm" data-act="correction-no">Not now</button></div></section>`;
+  }
+
   function historyEntry(e, lexicon) {
-    const acts = `
-      <button type="button" class="icon-btn" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${esc(e.id)}">${icon("copy", C.soft, 15)}</button>
-      ${e.kind === "set_aside" ? "" : `<button type="button" class="icon-btn" aria-label="Fix a word" title="Fix a word Flow got wrong" data-act="history-fix" data-id="${esc(e.id)}">${icon("pencil", C.soft, 15)}</button>`}
-      <button type="button" class="icon-btn" aria-label="Delete" title="Delete" data-act="history-delete" data-id="${esc(e.id)}">${icon("x", C.soft, 14)}</button>`;
-    const body = e.kind === "refined" && e.heard
-      ? `<div class="was"><span class="label">heard</span><p>${esc(e.heard)}</p></div>
-         <div class="sent"><span class="label">sent</span><p class="body" data-text="${esc(e.id)}">${esc(e.text)}</p></div>`
-      : `<p class="body" data-text="${esc(e.id)}">${esc(e.text)}</p>`;
-    return `
-      <article class="entry ${e.kind === "set_aside" ? "aside" : ""}">
-        <div class="meta"><span class="time">${esc(e.time)}</span>${entryMeta(e)}<span class="acts">${acts}</span></div>
-        ${body}
-        ${e.kind === "set_aside" ? `<p class="fine">Sounded like ${esc(e.why || "noise")}. Flow sets aside what might be the room rather than your words, and keeps it here so you can have it back.</p>` : ""}
-        ${fixing && fixing.id === e.id ? fixForm(e, lexicon) : ""}
-      </article>`;
+    return todayRow(e, true);
   }
 
   function renderHistory(d) {
@@ -1062,7 +1129,7 @@
       return heading + historyEntry(e, d.lexicon);
     }).join("");
     const empty = d.query
-      ? `<p class="note">Nothing kept matches &ldquo;${esc(d.query)}&rdquo;.</p>`
+      ? `<p class="note">No results for &ldquo;${esc(d.query)}&rdquo;. Try another word or phrase.</p>`
       : d.counts.all ? '<p class="note">Nothing of this kind is kept yet.</p>'
         : '<p class="note">Nothing kept yet. Dictate something, and it shows up here the moment it is pasted.</p>';
     return head(actions) + `
@@ -1077,7 +1144,7 @@
       <div class="entries">${list || empty}</div>
       ${d.more ? `<p class="note">${esc(d.more)} older ${d.more === 1 ? "entry is" : "entries are"} not shown - search to find ${d.more === 1 ? "it" : "them"}.</p>` : ""}
       <hr class="rule">
-      <div class="row wrap">${icon("lock", C.soft, 14)}<p class="fine grow">Stored only on ${HERE}, in <span class="mono">${esc(d.path)}</span>, and deleted after ${esc(d.days)} days.${d.paste_last ? ` Paste last (${esc(d.paste_last)}) pastes the newest one again.` : ""}</p>
+      <div class="row wrap">${icon("lock", C.soft, 14)}<p class="fine grow">Stored only on ${HERE}, and deleted after ${esc(d.days)} days.${d.paste_last ? ` Paste last (${esc(d.paste_last)}) pastes the newest one again.` : ""}</p>
         <button type="button" class="btn ghost sm" data-act="history-clear" ${d.counts.all ? "" : "disabled"}>Clear dictation history</button>
         <button type="button" class="btn ghost sm danger" data-act="history-off">Stop keeping</button></div>`;
   }
@@ -1128,14 +1195,14 @@
   function convoList(d) {
     const cur = d.current;
     const now = `
-      <button type="button" class="item" data-act="conv-open" data-conv="" aria-current="${askView.conv ? "false" : "true"}">
+      <button type="button" class="item" data-act="flow-window-open" data-tab="conversations" data-conv="" aria-current="${askView.conv ? "false" : "true"}">
         <span class="t">${esc(cur.title || "New conversation")}</span>
         <span class="w">${cur.asking ? "asking now" : cur.exchanges.length ? "now" : "nothing asked yet"}</span></button>`;
     const groups = {};
     d.past.forEach((c) => { (groups[c.ws_leaf || ""] = groups[c.ws_leaf || ""] || []).push(c); });
     const past = Object.entries(groups).map(([leaf, items]) => `
       <div class="label group">${icon(leaf ? "folder" : "chat", C.soft, 13)}${esc(leaf || "No workspace")}</div>
-      ${items.map((c) => `<button type="button" class="item" data-act="conv-open" data-conv="${esc(c.conv)}" aria-current="${askView.conv === c.conv ? "true" : "false"}">
+      ${items.map((c) => `<button type="button" class="item" data-act="flow-window-open" data-tab="conversations" data-conv="${esc(c.conv)}" aria-current="${askView.conv === c.conv ? "true" : "false"}">
         <span class="t">${esc(c.title || "(no question)")}</span><span class="w">${esc(c.when)}</span></button>`).join("")}`).join("");
     const kept = d.keeping ? (past || '<p class="fine pad">Earlier conversations show up here.</p>')
       : `<p class="fine pad">${d.choice === "off" ? "History is off, so a conversation lasts until Flow quits." : "Conversations last until Flow quits."} <a href="#/history">${d.choice === "off" ? "Turn history on" : "Keep a history"}</a> to find them later.</p>`;
@@ -1189,177 +1256,178 @@
   }
 
   // ------------------------------------------------------------------ the first run
-  // Five steps, no terminal (the canvas's FirstRun artboard): the two sides, the
-  // microphone, the speech model, tuning, and the history question with a box to try it
-  // in. The step lives here; everything a step shows comes from /api/start.
-  let startStep = 1;
-  let tryText = "";
-  // The steps, settled once per first run: on a Mac under Flow.app with a permission
-  // still off, its own step comes after Welcome (Mac parity slice 4). Settled, so
-  // switching one on does not renumber the steps under the person's feet.
-  let FLOW = null;
-  let STEPS = 5;
+  const START_STEPS = ["welcome", "permissions", "keys", "mic", "languages", "style", "practice", "history"];
+  const START_LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Languages", "Style", "Practice", "History"];
+  let startStep = 0;
+  let startStyle = "prompt";
+  let startKeysLit = false;
+  let startKeyPresses = new Set();
+  let startAccess = null;
+  let startAccessHelp = false;
+  let startCapture = null;
+  let startMicState = "";
+  let startPracticeState = "";
   const accessAllOn = (a) => !!a && a.mic === "on" && a.listen === "on" && a.ax === "on";
-  function settleSteps(d) {
-    if (FLOW) return;
-    FLOW = d.mac_access && !accessAllOn(d.mac_access)
-      ? [stepWelcome, stepAccess, stepMic, stepModel, stepTune, stepFinish]
-      : [stepWelcome, stepMic, stepModel, stepTune, stepFinish];
-    STEPS = FLOW.length;
-  }
-  const onMicStep = (n) => !!FLOW && FLOW[n - 1] === stepMic;
-
-  // What each permission is for, in the words Flow.app's own alerts use.
   const ACCESS_ROWS = [
-    ["mic", "Microphone", "so Flow can hear you"],
-    ["listen", "Input Monitoring", "so holding your keys talks"],
-    ["ax", "Accessibility", "so your words are pasted where you were"],
+    ["mic", "Microphone", "To hear you"],
+    ["listen", "Input Monitoring", "To notice when you hold the keys"],
+    ["ax", "Accessibility", "To paste where you were typing"],
   ];
-
-  function stepAccess(d) {
-    const a = d.mac_access || {};
-    const rows = ACCESS_ROWS.map(([key, name, why]) => {
-      const on = a[key] === "on";
-      const state = on ? `<span class="good">${icon("circlecheck", C.green, 15)} On</span>`
-        : `<button type="button" class="btn sm ${key === "mic" || a.mic === "on" ? "primary" : ""}" data-act="fr-access" data-value="${key}">${a[key] === "ask" ? "Allow" : "Open settings"}</button>`;
-      return `<div class="fr-option ${on ? "on" : ""}"><span class="grow"><b>${name}</b> <span class="note">${why}</span></span>${state}</div>`;
-    }).join("");
-    const keysOn = a.listen === "on" && a.ax === "on";
-    return `
-      <h1 class="fr-title">Three switches, each naming Flow.</h1>
-      <p class="sub">macOS asks before an app may listen, watch your keys or type for you. Flow asks for exactly these, and nothing leaves ${HERE}.</p>
-      <div class="fr-list">${rows}</div>
-      <p class="note">Input Monitoring and Accessibility start working when Flow starts again.${keysOn ? ' <button type="button" class="linkish" data-act="fr-access" data-value="relaunch">Relaunch Flow now</button>' : ""}</p>
-      <p class="fine">${icon("shield", C.soft, 13)} You can change any of these later in System Settings &gt; Privacy &amp; Security, or from Flow's menu-bar icon.</p>`;
-  }
-
-  // "ctrl+win" as the keys the page draws, or the pill when there are none this launch.
   const holdKeys = (k) => (k.dictate ? keys(k.dictate) : "<b>the pill</b>");
 
-  function stepWelcome(d) {
-    const k = d.keys || {};
-    const gesture = k.gesture === "toggle" ? "press, speak, press again" : "hold, speak, let go";
-    return `
-      <h1 class="fr-title">Talk, and Flow types it. Ask, and it answers.</h1>
-      <p class="sub">Two things, one pill. ${esc(gesture[0].toUpperCase() + gesture.slice(1))}.</p>
-      <div class="fr-sides">
-        <div class="fr-side">${glyph(C.type, 1.3)}<b>Dictate</b><span class="row"><span class="note">hold</span>${holdKeys(k)}</span>
-          <span class="note">pastes into the window you were in</span></div>
-        <div class="fr-side">${glyph(C.ask, 1.3)}<b>Ask</b>${k.ask
-          ? `<span class="row"><span class="note">hold</span>${keys(k.ask)}</span>`
-          : `<span class="row">${k.mode ? keys(k.mode) : ""}<span class="note">${k.mode ? "then hold" : "tap the pill to violet, then hold"}</span></span>`}
-          <span class="note">the answer rises above the pill, like ChatGPT</span></div>
-      </div>
-      <div class="row">${glyph(C.refine, 0.9)}<p class="note grow">And when the words need work: say them the way you would to a person &ndash; <i>&ldquo;tell Priya the release moves to Tuesday and say sorry for the late notice&rdquo;</i> &ndash; then hold again and say <b>polish that</b>. Flow rewrites what it just typed, where it stands, in your selected style.</p></div>
-      <p class="fine">${icon("shield", C.soft, 13)} Speech is recognised on ${HERE}. No account, no API key.</p>`;
+  function startFailure(d, step) {
+    const last = d.first_run && d.first_run.last;
+    if (!last || last.step !== step || last.outcome !== "failed") return "";
+    const messages = {
+      permission_off: "A permission is still off. Open it above, then check again.",
+      key_mismatch: "Those are not your talk keys. Hold the keys shown above.",
+      mic_gone: "No microphone was found. Connect one, then try again.",
+      mic_busy: "This microphone is busy in another app. Close that call or pick another mic.",
+      mic_open_failed: "This microphone did not open. Pick another one or reconnect it.",
+      mic_silent: "Nothing heard from this mic. Is it muted? Speak closer, or pick another one.",
+      practice_not_landed: "The practice words did not land. Check the target and try again.",
+    };
+    return `<p class="note warn" role="status">${esc(messages[last.failure] || last.failure)}</p>`;
+  }
+
+  function stepWelcome(_d) {
+    return `<h1 class="fr-title">Talk, and Flow writes it</h1>
+      <div class="fr-modes">
+        ${[["type", "mic", "Dictate", "Talk, and your words land where you were typing."],
+           ["refine", "refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
+           ["ask", "ask", "Ask", "Ask your coding agent about your project, by voice."]].map(([mode, glyph, name, copy]) =>
+          `<div class="fr-mode">${icon(glyph, C[mode], 22)}<b>${name}</b><p class="note">${copy}</p></div>`).join("")}
+      </div><p class="fine">${icon("shield", C.soft, 14)} Your voice is turned into text on ${HERE}. No account.</p>`;
+  }
+
+  function stepAccess(d) {
+    if (!MAC && !startAccess) return `<h1 class="fr-title">Permissions</h1><p class="sub">This PC needs no Mac permission switches. Flow is ready to check your talk keys next.</p>`;
+    const a = startAccess || d.mac_access || {};
+    const rows = ACCESS_ROWS.map(([key, name, why]) => {
+      const on = a[key] === "on";
+      return `<div class="fr-permission ${on ? "done" : ""}"><span class="fr-tick">${on ? icon("check", C.primary, 14) : icon("working", C.soft, 14)}</span>
+        <span class="grow"><b>${name}</b><span class="note">${why}</span></span>${on ? '<span class="good">On</span>'
+          : `<button type="button" class="btn sm" data-act="fr-access" data-value="${key}">${a[key] === "ask" ? "Allow" : "Open settings"}</button>`}</div>`;
+    }).join("");
+    return `<h1 class="fr-title">Three switches on this Mac</h1><p class="sub">Each one ticks as you turn it on.</p>
+      <div class="fr-list">${rows}</div>
+      <button type="button" class="btn sm fr-help" data-act="fr-access-help">Flow isn’t in the list?</button>
+      ${startAccessHelp ? `<div class="banner info">${icon("info", C.soft, 17)}<div><b>Flow isn’t in the list?</b><p>Click + under the list and choose Flow in Applications. Then quit and reopen Flow.</p>
+        <button type="button" class="btn sm" data-act="fr-access" data-value="relaunch">Reopen Flow</button></div></div>` : ""}
+      ${startFailure(d, "permissions")}`;
+  }
+
+  function stepKeys(d) {
+    const expected = (d.keys && d.keys.dictate) || "";
+    return `<h1 class="fr-title">Your talk keys</h1><div class="fr-bigkeys">${expected
+      ? expected.split("+").map((part) => `<span class="${startKeysLit || startKeyPresses.has(part) ? "lit" : ""}">${keys(part)}</span>`).join("")
+      : "<b>the pill</b>"}</div>
+      ${startKeysLit ? `<p class="good fr-centre">${icon("circlecheck", C.green, 16)} That’s your talk hold. It works in any app.</p>`
+        : `<p class="sub fr-centre">${expected ? "Hold the keys now. Each one lights as you press it." : "Hold the pill now."}</p>`}
+      ${startFailure(d, "keys")}<div class="fr-centre"><button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
   }
 
   function stepMic(d) {
-    const m = d.mic;
-    const l = m.listen;
+    const m = d.mic, l = m.listen;
     const options = [["", `${OS} default${!m.chosen && m.current ? ": " + m.current : ""}`]]
       .concat(m.devices.map((dev) => [dev.name, dev.name]));
     const chosen = m.chosen || "";
-    const status = l.state === "failed" ? `<span class="warn">${esc(l.error)}</span>`
-      : l.heard ? `<span class="good">${icon("circlecheck", C.green, 15)} Hearing you clearly.</span>`
-        : l.state === "listening" ? "Listening - say a few words."
-          : m.lent && !l.state.startsWith("listen") ? esc(m.lent) : "";
-    return `
-      <h1 class="fr-title">Which microphone?</h1>
-      <p class="sub">Say something. The bar beside the one you are using should move.</p>
+    const fixture = startMicState;
+    const heard = fixture === "heard" || (!fixture && l.heard);
+    const busy = fixture === "busy" || (!fixture && /busy|in use|another app/i.test(l.error || ""));
+    const silent = fixture === "silent" || (!fixture && d.first_run.last?.step === "mic" && d.first_run.last?.failure === "mic_silent");
+    const none = (!m.devices.length && !m.current) || (!fixture && d.first_run.last?.failure === "mic_gone");
+    return `<h1 class="fr-title">Say something</h1><p class="sub">Speak as you normally would. The bars show what Flow hears.</p>
       <div class="fr-list" role="radiogroup" aria-label="Microphone">${options.map(([value, label]) => `
         <label class="fr-option ${value === chosen ? "on" : ""}"><input type="radio" name="fr-mic" value="${esc(value)}" data-change="fr-mic" ${value === chosen ? "checked" : ""}>
-          <span class="grow ellipsis">${esc(label)}</span>${value === chosen ? bars(14, l.state === "listening" ? "live" : "") : ""}</label>`).join("")}</div>
-      <p class="note fr-status">${status}</p>
-      ${l.state !== "listening" ? '<button type="button" class="btn sm" data-act="fr-listen">Listen again</button>' : ""}`;
+          <span class="grow ellipsis">${esc(label)}</span>${value === chosen ? bars(14, l.state === "listening" || fixture === "heard" ? "live" : "") : ""}</label>`).join("")}</div>
+      ${heard ? `<div class="fr-bigmeter" aria-label="Live microphone level">${bars(22, "live")}</div><p class="good fr-centre">${icon("circlecheck", C.green, 16)} Flow can hear you.</p>` : ""}
+      ${busy ? '<p class="note warn">This mic is busy in another app. Close the call, or keep the built-in mic.</p>' : ""}
+      ${silent ? '<p class="note warn">Nothing heard from this mic. Is it muted? Try speaking closer, or pick another one.</p>' : ""}
+      ${none ? '<p class="note warn">No microphone found. Connect one and try again.</p>' : startFailure(d, "mic")}
+      ${l.state !== "listening" && !heard ? '<button type="button" class="btn sm" data-act="fr-listen">Listen again</button>' : ""}`;
+  }
+
+  function stepLanguages(d) {
+    const selected = new Set(d.languages.selected);
+    return `<h1 class="fr-title">Which languages do you speak?</h1><p class="sub">Flow writes the language you spoke. It doesn’t translate.</p>
+      <div class="fr-languages">${d.languages.choices.map((l) => `<label class="fr-language"><input type="checkbox" data-change="fr-language" value="${l.code}" ${selected.has(l.code) ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div>
+      <p class="note">${esc(d.languages.note)}</p><p class="note">${icon("info", C.soft, 14)} ${esc(d.languages.unsupported)}</p>`;
+  }
+
+  function stepStyle(d) {
+    const w = d.writing;
+    return `<h1 class="fr-title">How should Refine write?</h1><div class="said"><span class="label">You said, once</span>${esc(w.sample)}</div>
+      <p class="note">Choose by seeing the same sentence written each way.</p>
+      <div class="fr-style-grid">${w.styles.map((s) => `<button type="button" class="fr-style ${startStyle === s.key ? "on" : ""}" data-act="fr-style" data-key="${esc(s.key)}"><b>${esc(s.label)}</b><span>${esc(s.result)}</span></button>`).join("")}</div>
+      <p class="fine">${icon("refine", C.soft, 14)} Other apps can get their own style later on the Refine page.</p>`;
+  }
+
+  function practiceText(d) {
+    if (startPracticeState === "landed") return "can you add a test for the hold that breaks when a third key comes in";
+    if (startPracticeState === "refined") return "Add a test for the hold that breaks when a third key is pressed.";
+    return d.practice.fixed || "";
+  }
+
+  function practiceIsRefined(d) {
+    return startPracticeState === "refined" || d.first_run.last?.step === "practice" && d.first_run.last?.outcome === "passed";
+  }
+
+  function stepPractice(d) {
+    const k = d.keys || {};
+    const p = d.practice, text = practiceText(d);
+    const landed = startPracticeState === "landed" || startPracticeState === "refined" || p.state === "done";
+    const refined = practiceIsRefined(d);
+    return `<h1 class="fr-title">Try it on an agent</h1><div class="fr-practice"><span class="prompt">~/practice</span> $ claude<br><br>&gt; <textarea id="fr-practice" aria-label="Agent prompt practice" placeholder="Your dictated prompt lands here">${esc(text)}</textarea><span class="caret"></span></div>
+      ${refined ? `<p class="good">${icon("circlecheck", C.green, 16)} Rewritten as a prompt, where it landed.</p>`
+        : landed ? `<p class="good">${icon("circlecheck", C.green, 16)} It landed.</p><p class="note">Now Refine it in your chosen style.</p>`
+        : `<p class="note">${icon("mic", C.soft, 14)} Click the box, hold ${holdKeys(d.keys || {})}, say what you’d ask your agent, and let go.</p>`}
+      ${d.lite && !k.dictate ? `<p class="note">Lite copies your practice words; press ${MOD}V in the box to land them.</p>` : ""}
+      ${p.error ? `<p class="note warn">${esc(p.error)}</p>` : startFailure(d, "practice")}${handsFreeLine(k, d)}`;
+  }
+
+  function stepHistory(d) {
+    const h = d.history;
+    const choice = (value, title, note) => `<button type="button" class="choice ${h.choice === value ? "picked" : ""}" data-act="fr-history" data-value="${value}">
+      <b>${title}</b><span class="note">${note}</span></button>`;
+    return `<h1 class="fr-title">Keep what you say?</h1><div class="choice-grid">
+      ${choice("keep", `Keep ${h.days || 30} days`, "Find and paste things again, and see how well Flow hears you.")}
+      ${choice("off", "Don’t keep", "Nothing is written down. Paste last still works until you quit.")}</div>
+      <p class="fine">${icon("shield", C.soft, 14)} Either way, your voice never leaves ${HERE}.</p>`;
   }
 
   function modelLine(t, role) {
     const dl = t.download;
-    if (t.installed) return `<div class="fr-model">${icon("circlecheck", C.green, 18)}<span class="mono">${esc(t.name)}</span><span class="note grow">${role}</span><span class="note">on ${HERE}</span></div>`;
-    if (dl && dl.state === "running") {
-      const pct = dl.total ? Math.min(100, Math.round((dl.done / dl.total) * 100)) : 0;
-      return `<div class="fr-model col"><div class="row">${icon("download", C.blue, 18)}<span class="mono">${esc(t.name)}</span><span class="note grow">${role}</span>
-        <span class="note">${dl.total ? `${human(dl.done)} of ${human(dl.total)}` : "starting"}</span></div>
-        <div class="progress ${pct ? "" : "busy"}"><div data-w="${pct}"></div></div></div>`;
-    }
-    return `<div class="fr-model">${icon("circle", C.dim, 18)}<span class="mono">${esc(t.name)}</span><span class="note grow">${role}</span>
-      ${dl && dl.state === "failed" ? `<span class="note warn ellipsis" title="${esc(dl.error)}">${esc(dl.error)}</span>` : ""}<span class="note">${esc(t.size_text)}</span></div>`;
+    if (t.installed) return `<p class="good">${icon("circlecheck", C.green, 16)} ${esc(t.name)} is on ${HERE}${role ? `, ${role}` : ""}.</p>`;
+    if (!dl) return `<button type="button" class="btn sm" data-act="fr-models" data-value="download">${icon("download", C.text, 15)}Download ${esc(t.name)}</button>`;
+    const pct = dl.total ? Math.min(100, Math.round(dl.done / dl.total * 100)) : 0;
+    const actions = (dl.actions || []).map((action) => {
+      const labels = {keep_going: "Keep going", pause: "Pause", resume: "Resume", smaller: "Use a smaller validated build"};
+      const values = {keep_going: "keep", pause: "pause", resume: "resume", smaller: "smaller"};
+      return `<button type="button" class="btn sm" data-act="fr-models" data-value="${values[action]}" data-name="${esc(t.name)}">${labels[action]}</button>`;
+    }).join("");
+    return `<div class="fr-download"><div class="row"><span class="grow">${esc(t.name)}</span><span class="note">${dl.total ? `${human(dl.done)} of ${human(dl.total)}` : "starting"}</span></div>
+      <div class="progress ${pct ? "" : "busy"}"><div data-w="${pct}"></div></div>
+      ${dl.slow ? `<p class="note warn">This download is slow${dl.projected_seconds ? ` — about ${Math.ceil(dl.projected_seconds / 60)} more minutes at this rate` : " — no bytes have arrived yet"}. You have a way on.</p>` : ""}
+      ${dl.state === "paused" ? '<p class="note">Paused. Resume continues where it stopped.</p>' : ""}<div class="row wrap">${actions}</div></div>`;
   }
 
-  function stepModel(d) {
+  function stepDone(d) {
     const m = d.model;
-    const gpu = m.gpu && m.gpu.name ? m.gpu.name.replace(/^NVIDIA\s+(GeForce\s+)?/i, "") : "";
-    const measuredHere = gpu && m.measured_on.includes(gpu);
-    const speed = m.final.speed ? Math.round(m.final.speed) : 0;
-    const onGpu = ["cuda", "vulkan", "metal"].includes(m.device);
-    const why = onGpu && speed
-      ? (measuredHere ? `Your ${esc(gpu)} runs it about ${speed} times faster than you talk.`
-        : `On a GTX 1070 it runs about ${speed} times faster than speech; ${esc(gpu || "your card")} is likely no slower.`)
-      : onGpu ? "It runs on your graphics card." : "It runs on " + HERE + "'s processor.";
-    const action = m.ready
-      ? `<p class="note good">${icon("circlecheck", C.green, 15)} ${m.loaded ? "Ready." : m.loading ? "On " + HERE + " - loading it now." : "On " + HERE + "."}</p>`
-      : m.downloading
-        ? '<div class="row"><p class="note grow">You can keep going while it downloads. Models in Flow Home can swap it later.</p><button type="button" class="btn ghost sm" data-act="fr-models" data-value="cancel">Cancel</button></div>'
-        : `<div class="row"><button type="button" class="btn primary" data-act="fr-models" data-value="download">${icon("download", "#15171C", 15)}Download</button><p class="note grow">You can keep going while it downloads.</p></div>`;
-    return `
-      <h1 class="fr-title">Getting the speech model</h1>
-      <p class="sub">Recommended for ${HERE}: <b>${esc(m.final.name)}</b>. ${why}</p>
-      <div class="col">${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview") : `${modelLine(m.final, "writes the words that get pasted")}${modelLine(m.partial, "draws the live preview")}`}</div>
-      ${m.switch?.state === "failed" ? `<p class="note warn" role="status">${esc(m.switch.reason)}</p>` : ""}
-      ${action}
-      ${m.alternative && !m.ready ? `<p class="note">Short on space or time? <button type="button" class="linkish" data-act="fr-models" data-value="smaller">Use ${esc(m.alternative.final)} instead${m.alternative.size_text ? " - " + esc(m.alternative.size_text) : ""}</button></p>` : ""}`;
+    return `<h1 class="fr-title">You’re set</h1><div class="fr-sendoff">
+      <p>${icon("terminal", C.soft, 17)} Open your terminal or editor and click where you’d type.</p>
+      <p>${icon("mic", C.soft, 17)} Hold ${holdKeys(d.keys || {})} and talk. Let go, and the words land.</p>
+      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, Refine or Ask.</p>
+      <p>${icon("warning", C.soft, 17)} If something stops working, the health light names the fix.</p></div>
+      <section class="fr-model-card"><h2>Your speech model</h2>${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview")
+        : `${modelLine(m.partial, "draws the live preview")}${modelLine(m.final, "writes the words that get pasted")}`}
+        ${m.alternative && !m.ready && !m.final.download ? `<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>` : ""}</section>`;
   }
 
-  function stepTune(d) {
-    const t = d.tune;
-    const ready = d.model.ready;
-    if (t.state === "listening" || t.state === "measuring") {
-      const pct = Math.min(100, Math.round((t.elapsed / t.seconds) * 100));
-      return `
-        <h1 class="fr-title">Let Flow hear you</h1>
-        <p class="passage">${esc(t.passage)}</p>
-        <div class="progress green"><div data-w="${pct}"></div></div>
-        ${t.state === "measuring" ? '<p class="note"><span class="dot blue"></span> Measuring what you read.</p>'
-          : `<div class="row">${bars(14, "live")}<span class="note grow">Listening - ${Math.round(t.elapsed)} s. ${t.enough ? "That is enough - finish now, or read to the end." : "Read at your normal pace."}</span>
-            <button type="button" class="btn primary" data-act="tune-finish" ${t.enough ? "" : "disabled"}>Done reading</button>
-            <button type="button" class="btn ghost" data-act="tune-cancel">Cancel</button></div>`}`;
-    }
-    const last = t.last;
-    return `
-      <h1 class="fr-title">Let Flow hear you</h1>
-      <p class="sub">Read one paragraph aloud at your normal pace. About 45 seconds; it tunes Flow to your room and your voice.</p>
-      ${t.state === "done" ? `<p class="note good">${icon("circlecheck", C.green, 15)} Saved. Flow is listening with these now.</p>` : ""}
-      ${t.state === "failed" ? `<p class="note warn">${esc(t.error)}</p>` : ""}
-      ${last && t.state !== "done" ? `<p class="note">Already tuned: the room at ${esc(last.floor_db)} dB, your voice at ${esc(last.speech_db)} dB.</p>` : ""}
-      ${ready ? `<div class="row"><button type="button" class="btn ${last ? "" : "primary"}" data-act="tune-start" ${t.profile ? "" : "disabled"}>${icon("mic", last ? C.text : "#15171C", 15)}${last || t.state === "done" ? "Tune again" : "Start reading"}</button>
-          <span class="note">Nothing leaves ${HERE}. Or skip it - Voice in Flow Home does it any time.</span></div>`
-        : `<p class="note">${icon("download", C.soft, 14)} Tuning listens through the speech model, which is still ${d.model.downloading ? "downloading" : "not on " + HERE + ""}. Skip it for now - Voice in Flow Home does it any time.</p>`}`;
-  }
-
-  // Hands-free, said where the person is already holding the keys down.
-  //
-  // This is the one Flow does better than the thing it is compared to, and until now it
-  // was a footnote in the guide. The argument for putting it here rather than on its own
-  // page: by step 5 this person has already held the chord once, so the sentence is one
-  // variation on something their hands know, and that is the whole difference between a
-  // gesture being described and being tried. A feature page would be a fifth step
-  // skippable, which is the exact thing nobody reads.
-  //
-  // Named in the same breath as the hold, because the two share a key and reading only
-  // one of them is how somebody ends up with a press-to-press gesture they never learn.
-  // Under `hold.TAP_MAX_MS` the same chord latches hands-free listening; over it, it
-  // dictates. No separate shortcut, which is the point: one chord, two depths.
   function handsFreeLine(k, d) {
     const chord = holdKeys(k);
     if (!chord) return "";
-    // The keys when there are keys, Lite or not: a Mac is Lite and can still have a
-    // chord (`flow.keys_mac`). `holdKeys` already answers "the pill" where there are none.
-    // With no chord the words are the ones Lite always had, unbolded.
     const verb = k.dictate ? `tap ${chord}` : "tap the pill";
-    // The send word is read rather than hardcoded: it is a profile setting with a tested
-    // list behind it, and onboarding that says "say send" to somebody who changed it to
-    // "goose" teaches them the wrong word on their first evening.
     const word = (d.send && d.send.word) || "send";
     return `<p class="note"><b>Prefer not to hold anything?</b> ${verb} quickly instead, and Flow
       keeps listening after you let go - talk for as long as you like, then say
@@ -1367,78 +1435,216 @@
       always have.</p>`;
   }
 
-  function stepFinish(d) {
-    const h = d.history;
-    const k = d.keys || {};
-    const choice = (value, title, note) => `
-      <button type="button" class="choice ${h.choice === value ? "picked" : ""}" aria-pressed="${h.choice === value ? "true" : "false"}" data-act="fr-history" data-value="${value}" ${d.profile ? "" : "disabled"}>
-        ${icon(value === "keep" ? "history" : "lock", value === "keep" ? C.green : C.soft, 20)}<b>${title}</b><span class="note">${note}</span></button>`;
-    // On Ask the talk keys dictate anyway (they take the pill back to Type); on Refine
-    // they refine, and the words would wait on the pill instead of landing here.
-    const blocked = d.mode === "refine" || (d.mode === "ask" && !k.dictate)
-      ? `<p class="note warn">The pill is on ${esc(MODE_WORD[d.mode] || d.mode)} - tap it until its mic is white, then try this.</p>`
-      : !d.model.ready ? '<p class="note warn">The speech model is not on ' + HERE + ' yet - try this once its download finishes.</p>' : "";
-    return `
-      <h1 class="fr-title">Last thing: keep a history?</h1>
-      <p class="sub">Nothing is chosen for you. Pick one; History in Flow Home changes it later.</p>
-      <div class="choice-grid">
-        ${choice("keep", `Keep what I dictate and ask for ${esc(h.days || 30)} days`, "On " + HERE + " only. Find it, copy it again, fix words Flow got wrong.")}
-        ${choice("off", "Don't keep it", "Flow keeps times and word counts, never the words.")}
-      </div>
-      <hr class="rule">
-      <h2>Try it</h2>
-      <p class="note">${d.lite && !k.dictate
-        ? `Click in the box, hold the pill, say &ldquo;Flow is ready&rdquo;, let go - then press ${MOD}V in the box: Lite copies instead of pasting.`
-        : `Click in the box, hold ${holdKeys(k)}, say &ldquo;Flow is ready&rdquo;, let go.`}</p>
-      ${blocked}
-      ${handsFreeLine(k, d)}
-      <textarea id="fr-try" class="input fr-try" rows="2" placeholder="Try it here" aria-label="Try it here">${esc(tryText)}</textarea>
-      ${tryText.trim() ? `<p class="note good">${icon("circlecheck", C.green, 15)} It works. That is all there is to it.</p>` : ""}`;
-  }
-
+  const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, stepLanguages, stepStyle, stepPractice, stepHistory, stepDone];
   function renderStart(d) {
-    settleSteps(d);
-    const body = FLOW[startStep - 1](d);
-    const dots = Array.from({ length: STEPS }, (_, i) => `<span class="fr-dot ${i + 1 === startStep ? "on" : i + 1 < startStep ? "done" : ""}"></span>`).join("");
-    const next = startStep === 1 ? "Get started" : startStep === STEPS ? "Open Flow" : "Next";
-    const busy = d.tune.state === "listening" || d.tune.state === "measuring";
-    return `
-      <div class="fr">
-        <div class="fr-head"><span class="fr-brand"><span class="brand-mark" aria-hidden="true"></span>Flow</span>
-          <span class="fr-dots" aria-hidden="true">${dots}</span><span class="note grow">Step ${startStep} of ${STEPS}</span>
-          <button type="button" class="btn ghost sm" data-act="fr-skip">Skip setup</button></div>
-        <section class="fr-body">${body}</section>
-        <div class="fr-foot">${startStep > 1 ? '<button type="button" class="btn ghost" data-act="fr-back">Back</button>' : ""}<span class="grow"></span>
-          <button type="button" class="btn primary" data-act="fr-next" ${busy ? "disabled" : ""}>${next}</button></div>
-      </div>`;
+    const body = START_VIEWS[startStep](d);
+    const progress = START_LABELS.map((label, i) => `<span class="fr-step ${i < startStep ? "done" : i === startStep ? "on" : ""}">${i < startStep ? icon("check", C.green, 12) : ""}${label}</span>`).join("");
+    const primary = [
+      "Set it up · 2 minutes", !MAC || accessAllOn(startAccess || d.mac_access) ? "Continue" : "Check permissions",
+      "Continue", d.mic.listen.heard || startMicState === "heard" ? "Continue" : "I spoke — check the mic",
+      `Use these ${d.languages.selected.length}`, `Use ${d.writing.styles.find((s) => s.key === startStyle)?.label || "Prompt"}`,
+      practiceIsRefined(d) ? "Continue" : d.practice.state === "done" || startPracticeState === "landed" ? "Refine it" : d.practice.state === "refining" ? "Refining…" : "Start practice", "Continue", "Start using Flow",
+    ][startStep];
+    return `<div class="fr"><div class="fr-head"><span class="fr-brand"><span class="brand-mark" aria-hidden="true"></span>Flow</span>
+      <div class="fr-steps" aria-label="First-run progress">${progress}</div>
+      ${startStep < 8 ? '<button type="button" class="btn sm" data-act="fr-skip">Skip setup</button>' : ""}</div>
+      <section class="fr-body">${body}</section>
+      <div class="fr-foot">${startStep > 0 && startStep < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
+        <div class="row">${startStep === 6 && !(d.practice.state === "done" || ["landed", "refined"].includes(startPracticeState)) ? '<button type="button" class="btn" data-act="fr-skip-practice">Skip practice</button>' : ""}
+        ${startStep === 7 ? "" : `<button type="button" class="btn primary" data-act="fr-next" ${startStep === 2 && !startKeysLit ? "disabled" : ""}>${primary}</button>`}</div></div></div>`;
   }
 
-  // Leaving a step stops what it left listening: the microphone test is a meter, and a
-  // tuning half read is not a tuning.
+  async function sendStart(body) {
+    try {
+      data = await api("start/step", body);
+      redraw();
+      return data.first_run.last;
+    } catch (e) {
+      if (e instanceof Gone) { gone(e.message); return null; }
+      toast(e.message, true);
+      return null;
+    }
+  }
+
   async function goStep(n) {
     const from = startStep;
-    startStep = Math.max(1, Math.min(STEPS, n));
-    if (onMicStep(from) && !onMicStep(startStep)) { try { await api("start/listen", { action: "stop" }); } catch (_) { /* gone */ } }
-    if (onMicStep(startStep)) {
-      try { data = await api("start/listen", { action: "start" }); } catch (e) { toast(e.message, true); }
-    }
+    startStep = Math.max(0, Math.min(8, n));
+    startCapture = null;
+    if (startStep !== 2) startKeyPresses.clear();
+    startMicState = "";
+    startPracticeState = "";
+    if (from === 3 && startStep !== 3) { try { await api("start/listen", {action: "stop"}); } catch (_) { /* gone */ } }
+    if (startStep === 3) { try { data = await api("start/listen", {action: "start"}); } catch (e) { toast(e.message, true); } }
     show(true);
   }
 
-  async function finishStart() {
-    try {
-      await api("start/done", {});
-    } catch (e) {
+  async function advanceStart() {
+    if (startStep === 8) { await finishStart(false); return; }
+    if (startStep === 0) {
+      const last = await sendStart({step: "welcome", action: "continue"});
+      if (last?.outcome === "passed") await goStep(1);
+    } else if (startStep === 1) {
+      const last = await sendStart({step: "permissions", action: "verify"});
+      if (last?.outcome === "passed") await goStep(2);
+    } else if (startStep === 3) {
+      const last = await sendStart({step: "mic", action: "verify"});
+      if (last?.outcome === "passed") await goStep(4);
+    } else if (startStep === 4) {
+      const last = await sendStart({step: "languages", action: "save", selected: data.languages.selected});
+      if (last?.outcome === "passed") await goStep(5);
+    } else if (startStep === 5) {
+      const body = {step: "style", action: "choose", key: startStyle};
+      if (data.target_app) body.app = data.target_app;
+      const last = await sendStart(body);
+      if (last?.outcome === "passed") await goStep(6);
+    } else if (startStep === 6) {
+      if (practiceIsRefined(data) && data.practice.state === "done") { await goStep(7); return; }
+      if (data.practice.state === "refining") return;
+      if (!(data.practice.state === "done" || startPracticeState === "landed")) {
+        await run(() => here(api("dictate/chain", {action: "start", practice: true})));
+        return;
+      }
+      const landed = await sendStart({step: "practice", action: "land"});
+      if (landed?.outcome !== "landed") return;
+      const refined = await sendStart({step: "practice", action: "refine", key: startStyle});
+      if (refined?.outcome === "passed") await goStep(7);
+    }
+  }
+
+  async function finishStart(skipped) {
+    try { await api("start/done", {skipped}); }
+    catch (e) {
       if (e instanceof Gone) { gone(e.message); return; }
-      toast(e.message, true);
-      return;
+      toast(e.message, true); return;
     }
     location.hash = "#/home";
   }
 
+  window.flowFirstRunCapture = (state) => {
+    startCapture = state;
+    startAccess = ["2-permissions-asking", "3-permissions-not-in-list"].includes(state)
+      ? {mic: "on", listen: state === "3-permissions-not-in-list" ? "on" : "off", ax: "off"} : null;
+    startAccessHelp = state === "3-permissions-not-in-list";
+    startKeysLit = state === "6-keys-lit";
+    startMicState = {"7-mic-heard": "heard", "8-mic-busy": "busy", "9-mic-silent": "silent"}[state] || "";
+    startPracticeState = {"12-practice-landed": "landed", "13-practice-refined": "refined"}[state] || "";
+    data.mic.listen.state = startMicState === "heard" ? "listening" : "idle";
+    data.mic.listen.level_db = startMicState === "heard" ? -25 : -90;
+    if (state === "4-permissions-done") startAccess = {mic: "on", listen: "on", ax: "on"};
+    const indexes = {"1-welcome": 0, "2-permissions-asking": 1, "3-permissions-not-in-list": 1,
+      "4-permissions-done": 1, "5-keys-waiting": 2, "6-keys-lit": 2, "7-mic-heard": 3,
+      "8-mic-busy": 3, "9-mic-silent": 3, "10-languages": 4, "10b-style": 5,
+      "11-practice-empty": 6, "12-practice-landed": 6, "13-practice-refined": 6,
+      "14-history": 7, "15-done": 8};
+    startStep = indexes[state];
+    redraw();
+  };
+
+  // ------------------------------------------------------- redesigned pages and Settings
+  let dictateTab = "corrections";
+  let settingsSection = "everyday";
+  let recorderState = null;
+  let reportPreview = null;
+  let pendingConfirm = null;
+  let styleComposer = false;
+  let lensComposer = false;
+  let appComposer = false;
+
+  function askConfirm(text, yes) {
+    pendingConfirm = { text, yes };
+    redraw();
+  }
+
+  function renderDictatePage(d) {
+    const c = d.corrections;
+    const pairs = c.pairs.map((p) => `<div class="correction-pair"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">${esc(p.source)}</span><span class="note">${p.used ? `${p.used} times` : "Not yet"}</span><button type="button" class="icon-btn" aria-label="Remove ${esc(p.wrong)}" data-act="correction-remove" data-wrong="${esc(p.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
+    const learned = c.learned.filter((p) => p.status === "offer").map((p) => `<div class="correction-pair offer"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">Fixed ${p.times} times</span><button type="button" class="btn sm" data-act="learned" data-action="never" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Not this one</button><button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Keep</button></div>`).join("");
+    const corrections = `<div class="toolbar"><span class="note grow">${c.used} of ${c.cap} lines${c.legacy_lines ? `, including ${c.legacy_lines} kept for Whisper` : ""}</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
+      <section class="card correction-form"><div class="row wrap"><input id="fix-wrong" class="input grow" placeholder="When Flow writes this" aria-label="When Flow writes this" maxlength="40">${icon("arrow", C.soft, 15)}<input id="fix-right" class="input grow" placeholder="Write this instead" aria-label="Write this instead" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add by example</button></div></section>
+      <section class="card flush">${pairs || '<p class="note pad">No corrections yet. Add one by example.</p>'}${learned}</section>`;
+    const say = `<section class="card"><h2>Things you can say</h2><div class="commands-grid">${d.commands.map((row) => `<div class="command"><strong>&ldquo;${esc(row.say)}&rdquo;</strong><span class="note">${esc(row.does)}</span></div>`).join("")}</div></section>`;
+    const v = d.voice;
+    const history = v.history.length ? `<div class="accuracy-history">${v.history.map((m) => `<span><strong>${Math.round(100 - m.errors_per_hundred)}%</strong><span class="note">${new Date(m.at * 1000).toLocaleDateString()}</span></span>`).join("")}</div>` : '<p class="note">No accuracy measurements yet.</p>';
+    const chain = `<section class="card"><div class="row"><h2 class="grow">Test the whole chain</h2><button type="button" class="btn sm ${d.chain.state === "done" ? "" : "primary"}" data-act="chain-start" ${["listening", "decoding"].includes(d.chain.state) ? "disabled" : ""}>${icon("refresh", C.text, 14)}${d.chain.state === "done" ? "Test again" : "Test the whole chain"}</button></div><div class="chain-steps">${d.chain.steps.map((s) => `<div class="chain-step ${esc(s.state)}"><strong>${esc(s.name)}</strong><span class="note">${esc(s.detail || s.state)}</span></div>`).join("")}</div>${d.chain.error ? `<p class="note warn">${esc(d.chain.error)}</p>` : ""}</section>`;
+    const voice = `${chain}<section class="card"><div class="row"><h2 class="grow">Your voice</h2><button type="button" class="btn sm" data-act="check-start">${icon("wave", C.text, 14)}Measure again</button></div>${v.accuracy.percent == null ? "" : `<p class="accuracy-number">${v.accuracy.percent}% <span class="note">of your words come out right the first time</span></p>`}${history}</section>${tuneCard(v.tune)}${checkCard(v.check, { terms: [], learned: [] })}`;
+    const body = dictateTab === "say" ? say : dictateTab === "voice" ? voice : corrections;
+    return `<div class="page-head"><div class="grow"><h1>Dictate</h1><p class="sub">What Flow writes when you talk, and how well it hears you.</p></div></div>
+      <div class="tabsline">${[["corrections", "Corrections"], ["say", "Things you can say"], ["voice", "Your voice"]].map(([id, label]) => `<button type="button" class="tab ${dictateTab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>${body}`;
+  }
+
+  function refineStyleEditor(s) {
+    if (!s) return "";
+    return `<section class="card"><div class="row"><h2 class="grow">Edit ${esc(s.label)}</h2><button type="button" class="icon-btn" data-act="style-close" aria-label="Close">${icon("x", C.soft, 14)}</button></div>${s.builtin ? "" : `<input id="style-name" class="input" value="${esc(s.label)}" aria-label="Style name">`}<textarea id="style-text" class="input" rows="7" aria-label="Style instructions">${esc(s.instructions)}</textarea><div class="row wrap"><button type="button" class="btn sm primary" data-act="style-save" data-key="${esc(s.key)}">Save</button>${s.builtin && s.edited ? `<button type="button" class="btn sm" data-act="style-reset" data-key="${esc(s.key)}">Back to the original</button>` : ""}${s.builtin ? "" : `<button type="button" class="btn ghost sm danger" data-act="style-delete" data-key="${esc(s.key)}">Delete</button>`}</div></section>`;
+  }
+
+  function renderRefinePage(d) {
+    return `<div class="page-head"><div class="grow"><h1>Refine</h1><p class="sub">One thing you said, written each way. Choose by the result.</p></div><button type="button" class="btn" data-act="style-new-focus">${icon("plus", C.text, 14)}New style</button></div>
+      ${styleComposer ? '<section class="card"><h2>A style of your own</h2><input id="style-new-name" class="input" placeholder="Name" aria-label="Name of the new style"><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style"></textarea><button type="button" class="btn sm primary" data-act="style-new">Add style</button></section>' : ""}
+      <div class="said"><span class="label">You said, once</span>${esc(d.sample)}</div>
+      <div class="style-grid">${d.styles.map((s) => `<article class="style-card ${d.selected === s.key ? "on" : ""}"><div class="row"><h2 class="grow">${esc(s.label)}</h2>${d.selected === s.key ? '<span class="badge">Default</span>' : ""}<button type="button" class="btn ghost sm" data-act="style-select" data-key="${esc(s.key)}">Use</button></div><p class="style-result">${esc(s.result)}</p><div class="row"><span class="note grow">${s.shortcut ? keys(s.shortcut) : "No key"}</span><button type="button" class="btn ghost sm" data-act="style-key" data-key="${esc(s.key)}">${s.shortcut ? "Change key" : "Add a key"}</button><button type="button" class="btn ghost sm" data-act="style-open" data-key="${esc(s.key)}">Edit</button></div></article>`).join("")}</div>${refineStyleEditor(d.styles.find((s) => s.key === styleOpen))}
+      <section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn sm" data-act="app-add-focus">${icon("plus", C.text, 13)}Add an app</button></div><div class="rows">${d.apps.map((a) => `<div class="row"><span class="name">${esc(a.exe)}</span><select data-change="app-kind" data-exe="${esc(a.exe)}" aria-label="Style for ${esc(a.exe)}">${d.kinds.map((k) => `<option value="${esc(k.key)}" ${a.kind === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="app-remove" data-exe="${esc(a.exe)}">Remove</button></div>`).join("") || '<p class="note">Everywhere uses your default style.</p>'}<div class="row"><span class="name">Everywhere else</span><span class="value">${esc(d.kinds.find((k) => k.key === d.selected)?.label || "Prompt")}</span><button type="button" class="btn sm" data-act="style-default-change">Change</button></div></div>${appComposer ? `<div class="row"><input id="app-exe" class="input grow" placeholder="App.exe" aria-label="App file name"><select id="app-kind" aria-label="Style">${d.kinds.map((k) => `<option value="${esc(k.key)}">${esc(k.label)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="app-add">Add</button></div>` : ""}</section>`;
+  }
+
+  function renderAskHome(d) {
+    const current = d.conversations.current;
+    const past = d.conversations.past;
+    return `<div class="page-head"><div class="grow"><h1>Ask</h1><p class="sub">Conversations and lenses. Answers open in the Flow window.</p></div><button type="button" class="btn" data-act="ask-new">${icon("plus", C.text, 14)}New conversation</button></div>
+      ${lensComposer ? '<section class="card"><h2>A lens of your own</h2><input id="lens-new-name" class="input" placeholder="Name" aria-label="Name of the new lens"><textarea id="lens-new-text" class="input" rows="5" placeholder="Answer as…" aria-label="Instructions for the new lens"></textarea><button type="button" class="btn sm primary" data-act="lens-new">Add lens</button></section>' : ""}
+      <div class="rows"><div class="row"><span class="name">Ask is about</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.project.recent.map((p) => `<option value="${esc(p)}" ${d.project.current === p ? "selected" : ""}>${esc(p.split(/[\\/]/).pop())}</option>`).join("")}</select><button type="button" class="btn sm" data-act="project-change">Change</button></div></div>
+      <section><div class="section-head"><h2>Conversations</h2><span class="note">Kept while History is on</span></div><div class="card flush conversation-list">${[current, ...past].map((c) => `<button type="button" class="conversation-row" data-act="conv-open" data-conv="${esc(c.conv || "")}"><strong>${esc(c.title || "New conversation")}</strong><span class="note">${c.exchanges ? `${c.exchanges.length} turns` : `${c.asked || 0} turns`} · ${esc(c.ws_leaf || "No project")}</span></button>`).join("")}</div></section>
+      <section><div class="section-head"><h2>Lenses</h2><button type="button" class="btn sm" data-act="lens-new-focus">${icon("plus", C.text, 13)}New lens</button></div><div class="lens-grid">${d.lenses.lenses.map((l) => `<article class="style-card ${d.lenses.selected === l.key ? "on" : ""}"><div class="row"><h3 class="grow">${esc(l.label)}</h3><button type="button" class="btn ghost sm" data-act="lens-select" data-key="${esc(l.key)}">${d.lenses.selected === l.key ? "Default" : "Use"}</button></div><p class="note">${esc(l.instructions || "Short and direct.")}</p></article>`).join("")}</div></section>`;
+  }
+
+  const settingRow = (name, value, section) => `<div class="row setting-row"><span class="name">${esc(name)}</span><span class="value">${value || "None"}</span><button type="button" class="btn sm" data-act="settings-section" data-value="${section}">Change</button></div>`;
+
+  function settingsBody(d) {
+    if (settingsSection === "microphone") {
+      return `<h3>Microphone</h3><p class="sub">Say something. The meter beside the microphone in use moves live.</p><div class="device-list">${d.mic.devices.map((dev, i) => `<div class="device-row"><label><input type="radio" name="settings-mic" value="${esc(dev.name)}" data-change="mic" ${d.mic.current === dev.name ? "checked" : ""}>${esc(dev.name)}</label>${bars(8, dev.listening ? "live" : "")}<span class="row"><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} up" data-act="mic-order" data-index="${i}" data-direction="-1">↑</button><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} down" data-act="mic-order" data-index="${i}" data-direction="1">↓</button></span></div>`).join("") || '<p class="note">No microphones found.</p>'}</div><div class="row"><button type="button" class="btn sm" data-act="mic-check">${settingsMicTest ? "Stop test" : "Test microphone"}</button><span id="mic-check-status" class="note"></span></div>`;
+    }
+    if (settingsSection === "languages") {
+      return `<h3>Which languages do you speak?</h3><div class="language-grid">${d.languages.choices.map((l) => `<label class="language-row"><input type="checkbox" data-change="language" value="${l.code}" ${l.selected ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div><p class="note">${esc(d.languages.note)}</p><p class="note">${esc(d.languages.unsupported)}</p><button type="button" class="btn sm" data-act="languages-all">Choose all 25</button>`;
+    }
+    if (settingsSection === "shortcuts") {
+      const recorder = recorderState ? `<section class="recorder-box ${recorderState.result && !recorderState.result.accepted ? "warn" : ""}"><h4>Recording ${esc(recorderState.action)}</h4><p class="note">Press the keys, mouse side or middle button, or headset call button now. Esc cancels.</p>${recorderState.result ? `<p class="note">${esc(recorderState.result.reason || recorderState.result.binding || "Recorded")}</p>` : ""}<button type="button" class="btn ghost sm" data-act="recorder-cancel">Cancel</button></section>` : "";
+      const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, shortcut]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
+      const fixed = d.shortcuts.hotkeys.map((h) => `<div class="row setting-row"><span class="name">${esc(h.label)}</span><span class="value">${esc(h.shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${h.action}">Change</button></div>`).join("");
+      const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Refine as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
+      return `<h3>Shortcuts</h3>${recorder}<div class="rows">${holds}${fixed}${styles}</div>${d.recorder.undo ? '<button type="button" class="btn sm" data-act="recorder-undo">Undo the last recording</button>' : ""}`;
+    }
+    if (settingsSection === "speech") {
+      const m = d.speech_model;
+      return `<h3>Speech</h3><section class="build-card"><div class="row"><h4 class="grow">${esc(m.active)}</h4><span class="badge">${esc(m.state)}</span></div><p class="note">${esc(m.size_text || "On this computer")}</p>${m.show_selector ? `<div class="row"><select id="settings-build" aria-label="Speech build">${m.choices.map((b) => `<option value="${b}" ${m.active === b ? "selected" : ""}>${b}</option>`).join("")}</select><button type="button" class="btn sm" data-act="settings-build">Change build</button></div>` : ""}</section><p class="note">Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</p>`;
+    }
+    if (settingsSection === "agent") {
+      return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : a}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
+    }
+    if (settingsSection === "mac") {
+      return `<h3>This Mac</h3><div class="rows"><div class="row setting-row"><span class="name">Apps Flow ignores</span><span class="value">${esc(d.this_mac.ignored_apps.join(", ") || "None")}</span><button type="button" class="btn sm" data-act="ignored-apps">Change</button></div><div class="row setting-row"><span class="name">Pause media</span><span class="value">${d.this_mac.pause_media ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="pause-media" aria-checked="${d.this_mac.pause_media}">Change</button></div><div class="row setting-row"><span class="name">Sounds</span><span class="value">${d.this_mac.sounds ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="sounds" aria-checked="${d.this_mac.sounds}">Change</button></div></div><input id="ignored-apps" class="input" value="${esc(d.this_mac.ignored_apps.join(", "))}" aria-label="Apps Flow ignores" placeholder="Music.exe, Browser.exe">`;
+    }
+    if (settingsSection === "data") {
+      return `<h3>Your data</h3><p class="note">Your audio never leaves this computer. Dictated text and History are never in the setup report. Dictation is marked out of OS clipboard history.</p><button type="button" class="btn sm" data-act="report-preview">Preview the setup report</button>${reportPreview ? `<pre class="report-preview" tabindex="0">${esc(reportPreview)}</pre><button type="button" class="btn sm" data-act="report-copy">${icon("copy", C.text, 14)}Copy the previewed report</button>` : ""}`;
+    }
+    if (settingsSection === "theme") {
+      return `<h3>Appearance</h3><div class="rows"><div class="row setting-row"><span class="name">Theme</span><span class="value">${esc(d.theme)}</span><button type="button" class="btn sm" data-act="settings-section" data-value="everyday">Change</button></div></div>${seg([["light", "Light"], ["dark", "Dark"], ["system", "Follow the system"]], d.theme, "theme", "Theme")}`;
+    }
+    if (settingsSection === "updates") {
+      return `<h3>Updates</h3><div class="rows"><div class="row setting-row"><span class="name">Flow</span><span class="value">${esc(d.updates.version)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>${d.updates.ready ? `<div class="row setting-row"><span class="name">Update ready</span><span class="value">${esc(d.updates.ready)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>` : ""}</div><p id="update-line" class="note"></p>`;
+    }
+    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", `${d.languages.selected.length} of 25`, "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow("This Mac", d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
+  }
+
+  function settingsDialog(d) {
+    const sections = [["everyday", "Every day"], ["shortcuts", "Shortcuts"], ["speech", "Speech"], ["agent", "Agent and projects"], ["mac", "This Mac"], ["data", "Your data"], ["updates", "Updates"]];
+    return `<div class="settings-scrim"><section class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings"><nav class="settings-nav"><h2>Settings</h2>${sections.map(([id, label]) => `<button type="button" class="settings-nav-row ${settingsSection === id || (id === "everyday" && ["microphone", "languages"].includes(settingsSection)) ? "on" : ""}" data-act="settings-section" data-value="${id}">${label}</button>`).join("")}</nav><div class="settings-main"><div class="settings-head">${["microphone", "languages"].includes(settingsSection) ? '<button type="button" class="btn ghost sm" data-act="settings-section" data-value="everyday">Every day</button>' : ""}<button type="button" class="icon-btn" aria-label="Close Settings" data-act="settings-close">${icon("x", C.soft, 17)}</button></div><div class="settings-body">${settingsBody(d)}</div></div></section></div>`;
+  }
+
+  function renderSettingsDialog(d) {
+    return `<div class="page-head"><div class="grow"><h1>Settings</h1></div></div>${settingsDialog(d)}`;
+  }
+
   // ------------------------------------------------------------------ showing a page
-  const LOAD = { home: "home", history: "history", voice: "voice", styles: "settings", ask: "ask", lenses: "settings", models: "models", settings: "settings", start: "start" };
-  const DRAW = { home: renderHome, history: renderHistory, voice: renderVoice, styles: renderStyles, ask: renderAsk, lenses: renderLenses, models: renderModels, settings: renderSettings, start: renderStart };
+  const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", voice: "voice", styles: "settings", ask: "ask", lenses: "settings", models: "models", settings: "settings", start: "start" };
+  const DRAW = { home: renderHome, history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, lenses: renderLenses, models: renderModels, settings: renderSettingsDialog, start: renderStart };
   let data = null;
   let shown = "";
 
@@ -1459,8 +1665,23 @@
       body: JSON.stringify({action: "stop"}),
     }).catch(() => {});
   });
+  function historySkeleton() {
+    return `<div class="page-head"><div class="grow"><h1>History</h1></div></div><div class="toolbar"><div class="search"></div></div><div class="history-skeleton" aria-label="Loading History">${'<div class="skeleton-row"></div>'.repeat(5)}</div>`;
+  }
+
+  function homeSkeleton() {
+    return `<div class="page-head"><div class="grow"><h1>Today</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
+  }
+
+  let loadingTimer = 0;
   async function show(force = false) {
     const name = current();
+    clearTimeout(loadingTimer);
+    if (name === "history" || name === "home") {
+      loadingTimer = setTimeout(() => {
+        if (current() === name) document.getElementById("page").innerHTML = failureBanners() + (name === "history" ? historySkeleton() : homeSkeleton());
+      }, 300);
+    }
     if (name !== "settings" && settingsMicTest) {
       settingsMicTest = false;
       await run(() => api("start/listen", {action: "stop"}), "", false);
@@ -1469,11 +1690,13 @@
     renderNav();
     try {
       const fresh = await fetchPage(name);
+      clearTimeout(loadingTimer);
       if (current() !== name) return;
       data = fresh;
       draw(name, force || shown !== name);
       shown = name;
     } catch (e) {
+      clearTimeout(loadingTimer);
       if (e instanceof Gone) gone(e.message); else toast(e.message, true);
     }
   }
@@ -1512,12 +1735,12 @@
     const caret = active && HELD.has(active.id) ? [active.selectionStart, active.selectionEnd] : null;
     const top = pageEl.scrollTop;
     const bottom = pageEl.scrollHeight - pageEl.clientHeight - top < 40;
-    pageEl.innerHTML = DRAW[name](data);
+    pageEl.innerHTML = failureBanners() + DRAW[name](data) + confirmationCard();
     sizes(pageEl);
     // A conversation reads downward: a page that was at its end stays at its end when an
     // answer lands, so the answer is what is on screen.
-    pageEl.scrollTop = fresh ? (name === "ask" ? pageEl.scrollHeight : 0)
-      : name === "ask" && bottom ? pageEl.scrollHeight : top;
+    pageEl.scrollTop = fresh ? 0
+      : name === "notes" && bottom ? pageEl.scrollHeight : top;
     if (fresh && name !== "ask") {
       pageEl.focus({ preventScroll: true });
     } else if (key) {
@@ -1582,7 +1805,7 @@
 
   function findEntry(id) {
     if (!data) return null;
-    const pool = data.entries || [].concat((data.current && data.current.exchanges) || [],
+    const pool = data.entries || data.recent || [].concat((data.current && data.current.exchanges) || [],
       (data.viewing && data.viewing.exchanges) || []);
     return pool.find((e) => e.id === id) || null;
   }
@@ -1606,9 +1829,10 @@
     const right = ((fixing && fixing.right) || "").trim();
     if (!wrong || !right) { toast("Say what Flow wrote, and what you said", true); return; }
     run(async () => {
-      const out = await api("history/fix", { id, wrong, right, always, ...historyView });
+      await api("history/fix", { id, wrong, right, always, confirmed: true, ...historyView });
       fixing = null;
-      return out;
+      heardView = null;
+      return fetchPage(current());
     }, always ? `${wrong} becomes ${right} from now on` : "Fixed in this entry");
   }
 
@@ -1629,12 +1853,62 @@
   }
 
   const ACT = {
+    "flow-window-open": (el) => run(() => api("flow-window/open", {tab: el.dataset.tab, item: el.dataset.conv || ""}), null, false),
+    "failure-fix": (el) => {
+      if (recoveryMode) {
+        location.href = el.dataset.action === "report_crash"
+          ? "flow-action://report" : "flow-action://restart";
+        return;
+      }
+      run(() => api("failure/fix", {action: el.dataset.action}), null, false)
+    },
+    "confirm-yes": () => {
+      const pending = pendingConfirm;
+      pendingConfirm = null;
+      redraw();
+      if (pending && typeof pending.yes === "function") pending.yes();
+    },
+    "confirm-no": () => { pendingConfirm = null; redraw(); },
+    "settings-section": (el) => { settingsSection = el.dataset.value; recorderState = null; redraw(); },
+    "settings-close": () => { location.hash = "#/home"; },
+    "dictate-tab": (el) => { dictateTab = el.dataset.value; redraw(); },
+    "correction-focus": () => { const box = document.getElementById("fix-wrong"); if (box) box.focus(); },
+    "chain-start": () => run(() => api("dictate/chain", {action: "start"})),
+    "style-new-focus": () => { styleComposer = !styleComposer; redraw(); },
+    "lens-new-focus": () => { lensComposer = !lensComposer; redraw(); },
+    "app-add-focus": () => { appComposer = !appComposer; redraw(); },
+    "style-key": (el) => {
+      settingsSection = "shortcuts";
+      recorderState = {action: `style:${el.dataset.key}`, result: null};
+      location.hash = "#/settings";
+    },
+    "style-default-change": () => { settingsSection = "shortcuts"; location.hash = "#/settings"; },
+    "project-change": () => { const select = document.querySelector('[data-change="ws"]'); if (select) select.focus(); },
+    "agent-change": () => { const select = document.querySelector('[data-change="settings-agent"]'); if (select) select.focus(); },
+    "settings-build": () => run(() => api("settings/build", {build: value("settings-build")}), "Build changed"),
+    "ignored-apps": () => run(() => api("settings/this-mac", {ignored_apps: (value("ignored-apps") || "").split(",").map((s) => s.trim()).filter(Boolean)}), "Saved"),
+    "pause-media": () => run(() => api("settings/this-mac", {pause_media: !data.this_mac.pause_media}), "Saved"),
+    sounds: () => run(() => api("settings/this-mac", {sounds: !data.this_mac.sounds}), "Saved"),
+    "report-preview": async () => {
+      try { reportPreview = (await api("settings/report-preview", {})).text; redraw(); }
+      catch (e) { toast(e.message, true); }
+    },
+    "report-copy": () => { if (reportPreview) copy(reportPreview, "Previewed report copied"); },
+    "languages-all": () => run(() => api("settings/languages", {selected: data.languages.choices.map((l) => l.code)}), "All 25 saved"),
+    "mic-order": (el) => {
+      const names = data.mic.devices.map((d) => d.name);
+      const from = Number(el.dataset.index), to = from + Number(el.dataset.direction);
+      if (to < 0 || to >= names.length) return;
+      [names[from], names[to]] = [names[to], names[from]];
+      run(() => api("settings/mic-order", {names}), "Microphone order saved");
+    },
+    "recorder-start": (el) => { recorderState = {action: el.dataset.action, result: null}; redraw(); },
+    "recorder-cancel": () => { recorderState = null; redraw(); },
+    "recorder-undo": () => run(() => api("settings/recorder", {undo: data.recorder.undo}), "Recording undone"),
     download: (el) => run(() => api("models/download", { name: el.dataset.name }), `Downloading ${el.dataset.name}`),
     cancel: (el) => run(() => api("models/cancel", { name: el.dataset.name }), "Cancelled"),
-    delete: (el) => {
-      if (!confirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`)) return;
-      run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`);
-    },
+    delete: (el) => askConfirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`,
+      () => run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`)),
     engine: (el) => {
       browsingEngine = el.dataset.value;
       const sp = data.speech;
@@ -1653,14 +1927,10 @@
     "pk-use": (el) => run(() => api("models/engine", { engine: "parakeet", variant: el.dataset.value, installed_only: true }),
       "Choosing that Parakeet"),
     "engine-cancel": () => run(() => api("models/engine/cancel", {}), "Cancelled"),
-    "unlisted-delete": (el) => {
-      if (!confirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? Flow no longer lists them; you can download any of them again by naming it with --final-model.`)) return;
-      run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed");
-    },
-    "legacy-delete": () => {
-      if (!confirm("Remove the old Parakeet files? This version does not use them.")) return;
-      run(() => api("models/delete", { name: "sherpa-onnx-legacy" }), "Removed");
-    },
+    "unlisted-delete": (el) => askConfirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? You can download any of them again.`,
+      () => run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed")),
+    "legacy-delete": () => askConfirm("Remove the old Parakeet files? This version does not use them.",
+      () => run(() => api("models/delete", { name: "sherpa-onnx-legacy" }), "Removed")),
     "use-models": () => run(() => api("models/use", {
       installed_only: true,
       final: value("final-model") || null, partial: value("partial-model") || null,
@@ -1680,9 +1950,20 @@
     "tune-start": () => run(() => here(api("voice/tune", { action: "start" }))),
     "tune-finish": () => run(() => here(api("voice/tune", { action: "finish" }))),
     "tune-cancel": () => run(() => here(api("voice/tune", { action: "cancel" })), "Cancelled - nothing was saved"),
-    "fr-next": () => (startStep === STEPS ? finishStart() : goStep(startStep + 1)),
+    "fr-next": () => advanceStart(),
     "fr-back": () => goStep(startStep - 1),
-    "fr-skip": () => finishStart(),
+    "fr-skip": () => finishStart(true),
+    "fr-skip-practice": async () => {
+      const last = await sendStart({step: "practice", action: "skip"});
+      if (last?.outcome === "skipped") await goStep(7);
+    },
+    "fr-other-keys": () => {
+      recorderState = {action: "dictate", result: null};
+      settingsSection = "shortcuts";
+      location.hash = "#/settings";
+    },
+    "fr-access-help": () => { startAccessHelp = !startAccessHelp; redraw(); },
+    "fr-style": (el) => { startStyle = el.dataset.key; redraw(); },
     "mic-check": (el) => run(async () => {
       const start = !settingsMicTest;
       el.disabled = true;
@@ -1699,41 +1980,91 @@
     "fr-listen": () => run(() => api("start/listen", { action: "start" })),
     "fr-access": (el) => run(() => api("start/access", { which: el.dataset.value }),
       el.dataset.value === "relaunch" ? "Relaunching Flow" : "Follow macOS's window, then come back here"),
-    "fr-models": (el) => run(() => api("start/models", { action: el.dataset.value }),
-      el.dataset.value === "download" ? "Downloading - you can keep going"
-        : el.dataset.value === "smaller" ? `Switching to the smaller models` : "Cancelled"),
-    "fr-history": (el) => run(() => here(api("history/choice", { choice: el.dataset.value })),
-      el.dataset.value === "keep" ? "History is on, on " + HERE + " only" : "Nothing you say will be kept"),
-    "check-start": () => run(() => api("voice/check", { action: "start" })),
-    "check-record": () => run(() => api("voice/check", { action: "record" })),
-    "check-stop": () => run(() => api("voice/check", { action: "stop" })),
-    "check-cancel": () => run(() => api("voice/check", { action: "cancel" })),
+    "fr-models": (el) => run(() => api("start/models", {
+      action: el.dataset.value, name: el.dataset.name || data.model.final.name,
+    }), el.dataset.value === "download" ? "Downloading - you can keep going"
+      : el.dataset.value === "smaller" ? "Switching to the smaller models"
+        : el.dataset.value === "pause" ? "Paused" : el.dataset.value === "resume" ? "Resuming" : ""),
+    "fr-history": async (el) => {
+      const last = await sendStart({step: "history", action: "choose", choice: el.dataset.value});
+      if (last?.outcome === "passed") await goStep(8);
+    },
+    "check-start": () => {
+      if (current() === "home") {
+        location.hash = "#/dictate";
+        show(true).then(() => run(() => api("voice/check", { action: "start" })));
+      } else run(() => here(api("voice/check", { action: "start" })));
+    },
+    "check-record": () => run(() => here(api("voice/check", { action: "record" }))),
+    "check-stop": () => run(() => here(api("voice/check", { action: "stop" }))),
+    "check-cancel": () => run(() => here(api("voice/check", { action: "cancel" }))),
+    "row-expand": (el) => {
+      const key = el.dataset.rowKey;
+      if (expandedRows.has(key)) expandedRows.delete(key); else expandedRows.add(key);
+      redraw();
+    },
+    "tip-dismiss": (el) => {
+      dismissedTip = el.dataset.id;
+      try { localStorage.setItem("flow-tip-dismissed", dismissedTip); } catch (_) { /* private */ }
+      redraw();
+    },
+    "receipt-open": async () => {
+      try { receiptItems = (await api("home/receipt", {})).items; redraw(); }
+      catch (e) { toast(e.message, true); }
+    },
+    "receipt-close": () => { receiptItems = null; redraw(); },
+    "history-heard": async (el) => {
+      try { heardView = await api("history/heard", {id: el.dataset.id}); redraw(); }
+      catch (e) { toast(e.message, true); }
+    },
+    "heard-close": () => { heardView = null; fixing = null; redraw(); },
+    "heard-correction": (el) => {
+      if (!heardView) return;
+      fixing = {id: heardView.id, wrong: el.dataset.wrong, right: ""};
+      redraw();
+      const field = document.getElementById("fix-said");
+      if (field) field.focus();
+    },
+    "history-recover": (el) => run(async () => {
+      await api("history/recover", {id: el.dataset.id, ...historyView});
+      return fetchPage(current());
+    }, "Pasted"),
+    "correction-yes": () => {
+      const pending = correctionConfirm;
+      correctionConfirm = null;
+      if (pending) fixEntry(pending.id, true);
+    },
+    "correction-no": () => { correctionConfirm = null; redraw(); },
     "history-keep": () => run(() => api("history/choice", { choice: "keep" }), "History is on, on " + HERE + " only"),
     "history-decline": () => run(() => api("history/choice", { choice: "off" }), "Nothing you say will be kept"),
-    "history-off": () => {
-      if (!confirm("Stop keeping history? This deletes everything kept so far - dictation and conversations.")) return;
-      run(() => api("history/choice", { choice: "off" }), "History is off, and what was kept is deleted");
-    },
+    "history-off": () => askConfirm("Stop keeping history? This deletes everything kept so far - dictation and conversations.",
+      () => run(() => api("history/choice", { choice: "off" }), "History is off, and what was kept is deleted")),
     "history-kind": (el) => { historyView.kind = el.dataset.value; fixing = null; refresh(); },
     "history-pause": () => run(() => api("history/pause", { paused: true, ...historyView }), "Paused - nothing is kept until you resume"),
     "history-resume": () => run(() => api("history/pause", { paused: false, ...historyView }), "Keeping again"),
     "history-copy": (el) => { const e = findEntry(el.dataset.id); if (e) copy(e.text); },
-    "history-fix": (el) => {
+    "history-fix": async (el) => {
       const id = el.dataset.id;
       fixing = { id, wrong: lastPick.id === id ? lastPick.text : "", right: "" };
       lastPick = { id: "", text: "" };
+      try { heardView = await api("history/heard", {id}); } catch (e) { toast(e.message, true); }
       redraw();
       const field = document.getElementById(fixing.wrong ? "fix-said" : "fix-was");
       if (field) field.focus();
     },
     "history-fix-cancel": () => { fixing = null; redraw(); },
     "history-fix-here": (el) => fixEntry(el.dataset.id, false),
-    "history-fix-always": (el) => fixEntry(el.dataset.id, true),
-    "history-delete": (el) => run(() => api("history/delete", { id: el.dataset.id, ...historyView }), "Deleted"),
-    "history-clear": () => {
-      if (!confirm("Delete every dictation entry kept so far? Conversations stay.")) return;
-      run(() => api("history/clear", historyView), "Cleared");
+    "history-fix-always": (el) => {
+      correctionConfirm = {id: el.dataset.id, wrong: fixing.wrong, right: fixing.right};
+      redraw();
     },
+    "history-delete": (el) => run(async () => {
+      await api("history/delete", {id: el.dataset.id, ...historyView});
+      heardView = null;
+      return fetchPage(current());
+    }, "Deleted"),
+    "history-clear": () => askConfirm("Delete every dictation entry kept so far? Conversations stay.",
+      () => run(() => api("history/clear", historyView), "Cleared")),
     ask: () => sendQuestion(),
     "ask-new": () => { askView.conv = ""; wrapped = null; run(() => api("ask/new", {})); },
     "conv-open": (el) => { askView.conv = el.dataset.conv || ""; wrapped = null; show(true); },
@@ -1742,14 +2073,11 @@
       askView.conv = "";
       return out;
     }, "Carried on - ask the next question here or on the pill"),
-    "conv-delete": (el) => {
-      if (!confirm("Delete this conversation from History?")) return;
-      run(async () => {
-        const out = await api("ask/delete", { conv: el.dataset.conv });
-        askView.conv = "";
-        return out;
-      }, "Deleted");
-    },
+    "conv-delete": (el) => askConfirm("Delete this conversation from History?", () => run(async () => {
+      const out = await api("ask/delete", { conv: el.dataset.conv });
+      askView.conv = "";
+      return out;
+    }, "Deleted")),
     "answer-copy": (el) => { const e = findEntry(el.dataset.id); if (e) copy(e.text); },
     "answer-note": (el) => run(() => api("ask/note", { id: el.dataset.id, conv: el.dataset.conv }), "Kept as a note - Wrap up puts them in one file"),
     "answer-say": (el) => run(() => api("ask/say", { id: el.dataset.id, conv: el.dataset.conv })),
@@ -1760,25 +2088,35 @@
     }),
     "wrapped-copy": () => { if (wrapped) copy(wrapped.doc); },
     "wrapped-close": () => { wrapped = null; redraw(); },
-    "dict-add": (el) => run(() => api("voice/word", { term: el.dataset.term }), wordAdded(el.dataset.term)),
-    "word-add": () => {
-      const term = (value("word-new") || "").trim();
-      if (term) run(() => api("voice/word", { term }), wordAdded(term));
+    "offer-correction": (el) => {
+      dictateTab = "corrections";
+      redraw();
+      const wrong = document.getElementById("fix-wrong");
+      if (wrong) { wrong.value = el.dataset.term; document.getElementById("fix-right").focus(); }
     },
-    "word-remove": (el) => run(() => api("voice/word/remove", { term: el.dataset.term }), "Removed"),
     "correction-add": () => {
       const wrong = (value("fix-wrong") || "").trim(), right = (value("fix-right") || "").trim();
-      if (wrong && right) run(() => api("voice/correction", { wrong, right }), `${wrong} becomes ${right} from now on`);
+      if (wrong && right) run(async () => { await api(current() === "dictate" ? "dictate/correction" : "voice/correction", { wrong, right }); return fetchPage(current()); }, `${wrong} becomes ${right} from now on`);
     },
-    "correction-remove": (el) => run(() => api("voice/correction/remove", { wrong: el.dataset.wrong }), "Removed"),
-    learned: (el) => run(() => api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }),
+    "correction-remove": (el) => run(async () => { await api("voice/correction/remove", { wrong: el.dataset.wrong }); return fetchPage(current()); }, "Removed"),
+    learned: (el) => run(async () => { await api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }); return fetchPage(current()); },
       el.dataset.action === "fix" ? "Fixed every time from now on" : el.dataset.action === "never" ? "Flow will not ask again" : "Forgotten"),
     gesture: (el) => run(() => api("settings/gesture", { gesture: el.dataset.value }), "Changed"),
+    theme: (el) => {
+      const previous = window.flowTheme.current();
+      const choice = el.dataset.value;
+      const apply = (theme) => { window.flowTheme.apply(theme); refreshColours(); renderNav(); };
+      apply(choice);
+      run(async () => {
+        try { return await api("settings/theme", { theme: choice }); }
+        catch (error) { apply(previous); throw error; }
+      }, "Theme changed");
+    },
     chord: () => run(() => api("settings/chord", { keys: value("chord-keys") || "" }), "Saved - applies when Flow next starts"),
     "ask-chord": () => run(() => api("settings/ask_chord", { keys: value("ask-chord-keys") || "" }), "Saved - applies when Flow next starts"),
     hotkey: (el) => {
       const input = document.querySelector(`[data-hotkey="${el.dataset.action}"]`);
-      run(() => api("settings/hotkey", { action: el.dataset.action, combo: input ? input.value : "" }),
+      run(() => api("settings/hotkey", { action: el.dataset.action, shortcut: input ? input.value : "" }),
         "Saved - applies when Flow next starts");
     },
     "ws-add": () => run(() => api("settings/workspace/add", {})),
@@ -1799,9 +2137,9 @@
       // decisions.md 2026-11-24: a program gets a style, and nothing else - the
       // instructions belong to the style.
       const exe = (value("app-exe") || "").trim(), kind = value("app-kind");
-      if (exe && kind) run(() => api("settings/apps", { exe, kind }), "Saved");
+      if (exe && kind) run(async () => { await api("settings/apps", { exe, kind }); appComposer = false; return fetchPage(current()); }, "Saved");
     },
-    "lens-select": (el) => run(() => api("settings/lens", { key: el.dataset.key, select: true }), "Selected"),
+    "lens-select": (el) => run(async () => { await api("settings/lens", { key: el.dataset.key, select: true }); return fetchPage(current()); }, "Selected"),
     "lens-open": (el) => { lensOpen = el.dataset.key; draw(current(), false, true); },
     "lens-close": () => { lensOpen = null; draw(current(), false, true); },
     "lens-save": (el) => {
@@ -1811,41 +2149,37 @@
       run(async () => { const out = await api("settings/lens", body); lensOpen = null; return out; }, "Saved");
     },
     "lens-reset": (el) => run(() => api("settings/lens", { key: el.dataset.key, reset: true }), "Back to the original"),
-    "lens-delete": (el) => {
-      if (confirm("Delete this lens? If it is selected, Ask goes back to the plain answer.")) {
-        run(() => api("settings/lens", { key: el.dataset.key, delete: true }), "Deleted");
-      }
-    },
+    "lens-delete": (el) => askConfirm("Delete this lens? If it is selected, Ask goes back to the plain answer.",
+      () => run(async () => { await api("settings/lens", { key: el.dataset.key, delete: true }); return fetchPage(current()); }, "Deleted")),
     "lens-new": () => run(async () => {
       const out = await api("settings/lens/new", { name: value("lens-new-name") || "", instructions: value("lens-new-text") || "" });
       const box = document.getElementById("lens-new-name"), text = document.getElementById("lens-new-text");
       if (box) box.value = "";
       if (text) text.value = "";
-      return out;
+      lensComposer = false;
+      return fetchPage(current());
     }, "Added"),
-    "style-select": (el) => run(() => api("settings/writing", { default: el.dataset.key }), "Selected"),
+    "style-select": (el) => run(async () => { await api("settings/writing", { default: el.dataset.key }); return fetchPage(current()); }, "Selected"),
     "style-open": (el) => { styleOpen = el.dataset.key; draw(current(), false, true); },
     "style-close": () => { styleOpen = null; draw(current(), false, true); },
     "style-save": (el) => {
       const body = { key: el.dataset.key, instructions: value("style-text") || "" };
       const name = value("style-name");
       if (name !== undefined) body.name = name;
-      run(async () => { const out = await api("settings/style", body); styleOpen = null; return out; }, "Saved");
+      run(async () => { await api("settings/style", body); styleOpen = null; return fetchPage(current()); }, "Saved");
     },
-    "style-reset": (el) => run(() => api("settings/style", { key: el.dataset.key, reset: true }), "Back to the original"),
-    "style-delete": (el) => {
-      if (confirm("Delete this style? Programs that use it go back to the selected style.")) {
-        run(() => api("settings/style", { key: el.dataset.key, delete: true }), "Deleted");
-      }
-    },
+    "style-reset": (el) => run(async () => { await api("settings/style", { key: el.dataset.key, reset: true }); return fetchPage(current()); }, "Back to the original"),
+    "style-delete": (el) => askConfirm("Delete this style? Programs that use it go back to the selected style.",
+      () => run(async () => { await api("settings/style", { key: el.dataset.key, delete: true }); styleOpen = null; return fetchPage(current()); }, "Deleted")),
     "style-new": () => run(async () => {
       const out = await api("settings/style/new", { name: value("style-new-name") || "", instructions: value("style-new-text") || "" });
       const box = document.getElementById("style-new-name"), text = document.getElementById("style-new-text");
       if (box) box.value = "";
       if (text) text.value = "";
-      return out;
+      styleComposer = false;
+      return fetchPage(current());
     }, "Added"),
-    "app-remove": (el) => run(() => api("settings/apps", { exe: el.dataset.exe, kind: "" })),
+    "app-remove": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: "" }); return fetchPage(current()); }),
     "name-save": () => run(() => api("settings/writing", { name: (value("writing-name") || "").trim() }), "Saved"),
     open: (el) => run(() => api("open", { what: el.dataset.what }), null, false),
     update: async () => {
@@ -1882,13 +2216,54 @@
       return api("settings");
     }, "Microphone changed"),
     send: (el) => run(() => api("settings/send", { word: el.value }), `Say "${el.value}" to send`),
-    ws: (el) => run(() => api("settings/workspace", { path: el.value || null }), "Workspace changed"),
+    ws: (el) => run(async () => { await api("settings/workspace", { path: el.value || null }); return fetchPage(current()); }, "Workspace changed"),
+    language: (el) => {
+      const selected = data.languages.selected.filter((code) => code !== el.value);
+      if (el.checked) selected.push(el.value);
+      if (!selected.length) { el.checked = true; return toast("Choose at least one language", true); }
+      run(() => api("settings/languages", {selected}), "Languages saved");
+    },
+    "settings-agent": (el) => run(async () => { await api("agent", {cli: el.value}); return api("settings"); }, "Agent changed"),
     "refine-kind": (el) => run(() => api("settings/writing", { default: el.value }), "Saved"),
     "lens-pick": (el) => run(() => api("settings/lens", { key: el.value, select: true }), "Saved"),
-    "app-kind": (el) => run(() => api("settings/apps", { exe: el.dataset.exe, kind: el.value }), "Saved"),
+    "app-kind": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: el.value }); return fetchPage(current()); }, "Saved"),
     "history-days": (el) => run(() => api("history/days", { days: Number(el.value), ...historyView }), `Kept for ${el.value} days`),
+    "fr-language": (el) => {
+      const selected = new Set(data.languages.selected);
+      if (el.checked) selected.add(el.value); else selected.delete(el.value);
+      data.languages.selected = data.languages.choices.filter((l) => selected.has(l.code)).map((l) => l.code);
+      redraw();
+    },
     "fr-mic": (el) => run(() => api("start/mic", { name: el.value || null }), "Microphone changed"),
   };
+
+  async function recordShortcut(shortcut) {
+    if (!recorderState) return;
+    try {
+      const action = recorderState.action;
+      const result = await api("settings/recorder/validate", {action, shortcut, platform: MAC ? "darwin" : "win32"});
+      if (!result.accepted) {
+        recorderState.result = result;
+        redraw();
+        return;
+      }
+      const out = await api("settings/recorder", {action, shortcut});
+      data = out;
+      recorderState.result = {accepted: true, binding: out.recorder.binding || shortcut};
+      redraw();
+    } catch (e) { recorderState.result = {accepted: false, reason: e.message}; redraw(); }
+  }
+
+  function recorderKey(ev) {
+    const mods = [];
+    if (ev.ctrlKey) mods.push("ctrl");
+    if (ev.altKey) mods.push("alt");
+    if (ev.shiftKey) mods.push("shift");
+    if (ev.metaKey) mods.push("win");
+    const named = { " ": "space", Spacebar: "space", Enter: "enter", Escape: "esc", "\\": "backslash" };
+    const key = named[ev.key] || ev.key.toLowerCase();
+    return { mods, key, modifier: ["control", "alt", "shift", "meta", "os"].includes(key) };
+  }
 
   // Words being typed into a field a re-draw can happen under are kept here as they
   // are typed, and the search asks again a moment after the typing stops.
@@ -1921,6 +2296,43 @@
     if (fn) fn(el);
   });
   document.addEventListener("keydown", (ev) => {
+    if (current() === "start" && startStep === 2 && !startKeysLit && data?.keys?.dictate) {
+      const captured = recorderKey(ev);
+      const mods = captured.mods.map((name) => name === "win" && MAC ? "cmd" : name);
+      if (!captured.modifier) mods.push(captured.key);
+      startKeyPresses = new Set(mods);
+      redraw();
+      const shortcut = mods.join("+");
+      if (shortcut === data.keys.dictate) {
+        ev.preventDefault();
+        startKeysLit = true;
+        redraw();
+        sendStart({step: "keys", action: "pressed", shortcut}).then((last) => {
+          if (last?.outcome === "passed") setTimeout(() => goStep(3), 250);
+          else startKeysLit = false;
+        });
+      }
+      return;
+    }
+    if (ev.key === "Escape") {
+      if (recorderState) { recorderState = null; redraw(); }
+      else if (pendingConfirm) { pendingConfirm = null; redraw(); }
+      else if (current() === "settings") location.hash = "#/home";
+      return;
+    }
+    if (recorderState) {
+      ev.preventDefault();
+      const captured = recorderKey(ev);
+      recorderState.mods = captured.mods;
+      if (!captured.modifier) recordShortcut([...captured.mods, captured.key].join("+"));
+      return;
+    }
+    if (ev.key === "," && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      settingsSection = "everyday";
+      location.hash = "#/settings";
+      return;
+    }
     if (ev.key !== "Enter" && ev.keyCode !== 13) return;
     const el = ev.target;
     if (el.id === "ask-text") {
@@ -1938,17 +2350,40 @@
     else if (el.id === "cli-model") ACT["cli-model"]();
     else if (el.id === "chord-keys") ACT.chord();
     else if (el.id === "ask-chord-keys") ACT["ask-chord"]();
-    else if (el.id === "word-new") ACT["word-add"]();
     else if (el.id === "fix-right") ACT["correction-add"]();
+  });
+  document.addEventListener("keyup", (ev) => {
+    if (!recorderState || !["dictate", "ask"].includes(recorderState.action)) return;
+    const captured = recorderKey(ev);
+    if (captured.modifier && (recorderState.mods || []).length >= 2) {
+      ev.preventDefault();
+      recordShortcut(recorderState.mods.join("+"));
+    }
+  });
+  document.addEventListener("mousedown", (ev) => {
+    const box = ev.target.closest(".recorder-box");
+    if (!box || ev.target.closest("button")) return;
+    if (![0, 1, 2, 3, 4].includes(ev.button)) return;
+    ev.preventDefault();
+    recordShortcut({0: "mouse1", 1: "mouse3", 2: "mouse2", 3: "mouse4", 4: "mouse5"}[ev.button]);
   });
   window.addEventListener("hashchange", () => show(true));
 
   // ------------------------------------------------------------------ the poll
   let polls = 0;
   async function poll() {
+    if (recoveryMode) { setTimeout(poll, 1000); return; }
     try {
       live = await api("state");
+      if (recorderState && live.button_event) recordShortcut(live.button_event);
       renderStatus();
+      const failuresNow = JSON.stringify(live.failures || []);
+      if (failuresNow !== failureSignature) {
+        failureSignature = failuresNow;
+        const pageEl = document.getElementById("page");
+        if (data) draw(current(), false);
+        else pageEl.innerHTML = failureBanners();
+      }
       if (live.navigate && live.navigate !== current()) location.hash = "#/" + live.navigate;
       const name = current();
       if (name === "settings") {
@@ -1983,7 +2418,7 @@
       const listening = voiceBusy(name);
       // Conversations re-reads when the live conversation moved under it: an answer on
       // its way, a question asked from the pill, a new conversation started there.
-      const cur = name === "ask" && data && data.current;
+      const cur = (name === "ask" || name === "notes") && data && data.current;
       const talked = cur && (live.asking || cur.asking || live.conversation !== cur.conv
         || live.exchanges !== cur.exchanges.length);
       if (moving || listening || talked || ((name === "home" || name === "history") && polls % 5 === 0)) {
@@ -1995,8 +2430,10 @@
       // a download, a tuning. Otherwise every two seconds, for the model to finish
       // loading and the pill's mode to come back to Dictate.
       if (name === "start" && data && data.mic) {
+        level(document.getElementById("page"), data.mic.listen.state === "listening" ? data.mic.listen.level_db : -90);
         const moving = data.mic.listen.state === "listening" || data.model.downloading
-          || ["listening", "measuring"].includes(data.tune.state) || data.model.loading;
+          || ["listening", "measuring"].includes(data.tune.state) || data.model.loading
+          || ["listening", "decoding", "refining"].includes(data.practice.state);
         if (moving || polls % 2 === 0) {
           const fresh = await api("start");
           if (current() === "start") { data = fresh; draw("start", false); }
@@ -2005,7 +2442,8 @@
     } catch (e) {
       if (e instanceof Gone) { gone(e.message); return; }
     }
-    setTimeout(poll, current() === "settings" || voiceBusy(current()) || startBusy() ? 250 : 1000);
+    setTimeout(poll, current() === "settings" || voiceBusy(current()) || startBusy()
+      || live.health === "listening" || live.health === "working" ? 250 : 1000);
   }
 
   // An engine being added or a Piper voice downloading: Models re-reads until it lands.
@@ -2018,18 +2456,31 @@
 
   function startBusy() {
     return current() === "start" && data && data.mic
-      && (data.mic.listen.state === "listening" || data.tune.state === "listening");
+      && (data.mic.listen.state === "listening" || data.tune.state === "listening"
+        || ["listening", "decoding", "refining"].includes(data.practice.state));
   }
 
   // A page reached from the first run gets the first run back, not the page its route
   // was written for: the tuning and history routes answer with Voice and History.
-  const here = (promise) => promise.then((out) => (current() === "start" ? api("start") : out));
+  const here = (promise) => promise.then(() => (current() === "start" ? api("start") : fetchPage(current())));
 
   function voiceBusy(name) {
-    if (name !== "voice" || !data || !data.tune || !data.check) return false;
-    return ["listening", "measuring"].includes(data.tune.state)
-      || ["recording", "decoding"].includes(data.check.state);
+    if (!["voice", "dictate"].includes(name) || !data) return false;
+    const v = name === "dictate" ? data.voice : data;
+    if (!v || !v.tune || !v.check) return false;
+    return ["listening", "measuring"].includes(v.tune.state)
+      || ["recording", "decoding"].includes(v.check.state)
+      || (name === "dictate" && data.chain && ["listening", "decoding"].includes(data.chain.state));
   }
+
+  const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+  systemTheme.addEventListener("change", () => {
+    if (window.flowTheme.current() === "system") {
+      refreshColours();
+      renderNav();
+      draw(current(), false);
+    }
+  });
 
   renderNav();
   renderStatus();

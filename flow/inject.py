@@ -43,6 +43,8 @@ user32.GetClipboardSequenceNumber.argtypes = []
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
 user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
 
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -66,6 +68,12 @@ CF_DIB = 8
 CF_HDROP = 15
 CF_LOCALE = 16
 CF_DIBV5 = 17
+
+CLIPBOARD_EXCLUSION_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+)
 
 _IMAGE_FORMATS = frozenset({CF_BITMAP, CF_DIB, CF_DIBV5})
 _TEXT_FORMATS = frozenset({CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE})
@@ -197,7 +205,26 @@ def unrestorable(formats) -> str:
     return " and ".join(kinds)
 
 
-def set_clipboard_text(text: str) -> bool:
+def _exclude_from_history() -> bool:
+    for name in CLIPBOARD_EXCLUSION_FORMATS:
+        format_id = user32.RegisterClipboardFormatW(name)
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, 4) if format_id else 0
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            kernel32.GlobalFree(handle)
+            return False
+        zero = ctypes.c_uint32(0)
+        ctypes.memmove(ptr, ctypes.byref(zero), 4)
+        kernel32.GlobalUnlock(handle)
+        if not user32.SetClipboardData(format_id, handle):
+            kernel32.GlobalFree(handle)
+            return False
+    return True
+
+
+def set_clipboard_text(text: str, *, exclude_history: bool = True) -> bool:
     """Replace the clipboard with `text`. False if Windows would not let us.
 
     The buffer is allocated and filled **before** the clipboard is opened, which is not
@@ -230,7 +257,7 @@ def set_clipboard_text(text: str) -> bool:
         if not user32.SetClipboardData(CF_UNICODETEXT, handle):
             kernel32.GlobalFree(handle)
             return False
-        return True
+        return _exclude_from_history() if exclude_history else True
     finally:
         user32.CloseClipboard()
 
@@ -373,7 +400,7 @@ def _restore_worker() -> None:
                     _warn("kept what you copied since - the clipboard Flow borrowed was "
                           "not put back")
                     return
-                set_clipboard_text(previous)
+                set_clipboard_text(previous, exclude_history=False)
                 return
         time.sleep(wait)
 
@@ -882,6 +909,44 @@ SW_RESTORE = 9
 #: call returns before the switch is done, and a paste sent into that gap would land
 #: in the window being left.
 FORWARD_WAIT_SEC = 0.3
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+
+def target_problem(hwnd=0) -> str:
+    """A focus refusal Windows can prove without assuming a custom control is read-only."""
+    try:
+        window = hwnd or foreground_hwnd()
+        if not window:
+            return ""
+        thread = user32.GetWindowThreadProcessId(window, None)
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not thread or not user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            return ""
+        if not info.hwndFocus:
+            return "not_pasted"
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(info.hwndFocus, buf, 256)
+        non_editors = {
+            "button", "syslistview32", "systreeview32", "toolbarwindow32",
+            "shell_traywnd", "progman", "workerw", "msctls_statusbar32",
+        }
+        return "not_pasted" if buf.value.lower() in non_editors else ""
+    except (OSError, ctypes.ArgumentError, TypeError, ValueError):
+        return ""
 
 
 def window_pid(hwnd) -> int:

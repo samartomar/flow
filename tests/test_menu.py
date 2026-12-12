@@ -225,10 +225,10 @@ class TestWhatStaysOneTap(Menu):
         self.assertEqual(self.build(self.profile()).order[-1], "Quit Flow")
 
     def test_the_mode_cascade_names_the_state_it_is_already_in(self):
-        # Not "Converse mode" while in Dictate — a verb about to happen. The row
+        # Not "Ask mode" while in Dictate — a verb about to happen. The row
         # itself says where you are; what is inside it is the choice.
         self.assertIn("Dictate", self.build(self.profile()).cascades)
-        self.assertIn("Converse", self.build(self.profile(), converse=True).cascades)
+        self.assertIn("Ask", self.build(self.profile(), converse=True).cascades)
 
     def test_the_mode_radios_offer_all_three_and_choose_directly(self):
         # A three-mode world cannot choose by flipping: one blind toggle from
@@ -236,8 +236,8 @@ class TestWhatStaysOneTap(Menu):
         top = self.build(self.profile())
         radios = top.cascades["Dictate"].radios
         self.assertEqual([label for label, _v in radios],
-                         ["Dictate", "Refine", "Converse"])
-        top.cascades["Dictate"].commands["Converse"]()
+                         ["Dictate", "Refine", "Ask"])
+        top.cascades["Dictate"].commands["Ask"]()
         self.pill.session.toggle_mode.assert_called_once_with(to="converse")
 
     def test_the_mode_cascade_names_refine_when_in_it(self):

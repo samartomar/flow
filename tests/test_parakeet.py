@@ -277,6 +277,23 @@ class TestTheTranscriber(_TempCase):
         self.assertIsNone(getattr(self.t, "take_confidence", None))
         self.assertFalse(getattr(self.t, "cancellable", False))
 
+    def test_raw_fixed_and_per_word_token_scores_survive_the_decode(self):
+        adapter = self.fake.built[0][3] if self.fake.built else None
+        if adapter is None:
+            self.t.load()
+            adapter = self.fake.built[0][3]
+        adapter.answer = _Result("hello world", [-0.2, -0.9])
+        adapter.answer.tokens = ["▁hello", "▁world"]
+        self.assertEqual(self.t.text(self.audio()), "hello world")
+        self.assertEqual(self.t.take_decode(), {
+            "heard": "hello world", "corrected": "hello world",
+            "word_scores": [
+                {"word": "hello", "score": -0.2, "scale": "token"},
+                {"word": "world", "score": -0.9, "scale": "token"},
+            ],
+        })
+        self.assertIsNone(self.t.take_decode())
+
     def test_the_users_declared_corrections_are_applied(self):
         lex = mock.Mock()
         lex.apply.side_effect = lambda text: text.replace("hello", "HELLO")
@@ -613,6 +630,48 @@ class TestFetch(_TempCase):
         self.assertGreaterEqual(len(asked), 3)  # asked per chunk, not once
         self.assertFalse(parakeet.variant_dir("fp32").exists())
         self.assertEqual(self.leftovers(), [])
+
+    def test_pause_preserves_partial_bytes_and_resume_requests_the_remaining_range(self):
+        content = b"abcdefghij"
+        variant = parakeet.Variant("test-resume", "parakeet-test-resume", None, (
+            parakeet.File("weights.bin", len(content), hashlib.sha256(content).hexdigest()),))
+
+        class Response:
+            def __init__(self, data, status=200):
+                self.data, self.status = data, status
+                self.headers = {"Content-Length": str(len(data)),
+                                "Content-Range": f"bytes 4-9/{len(content)}"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _size):
+                data, self.data = self.data[:4], self.data[4:]
+                return data
+
+        stopped = [False]
+        resume = {}
+        with mock.patch.dict(parakeet.VARIANTS, {"test-resume": variant}), \
+                mock.patch("urllib.request.urlopen", return_value=Response(content)):
+            with self.assertRaises(parakeet.Cancelled):
+                parakeet.fetch("test-resume", cancelled=lambda: stopped[0],
+                               pausing=lambda: True, resume=resume,
+                               progress=lambda done, _total: stopped.__setitem__(0, done >= 4))
+        partial = resume["scratch"] / "weights.bin"
+        self.assertEqual(partial.read_bytes(), b"abcd")
+
+        def continued(request, timeout):
+            self.assertEqual(request.headers.get("Range"), "bytes=4-")
+            return Response(content[4:], status=206)
+
+        with mock.patch.dict(parakeet.VARIANTS, {"test-resume": variant}), \
+                mock.patch("urllib.request.urlopen", side_effect=continued) as opened:
+            dest = parakeet.fetch("test-resume", resume=resume)
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual((dest / "weights.bin").read_bytes(), content)
 
     def test_a_cancel_after_the_last_file_stops_before_anything_is_installed(self):
         total_chunks = sum(-(-f.size // parakeet._CHUNK) + 1

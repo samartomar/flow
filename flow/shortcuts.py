@@ -1,5 +1,6 @@
-"""Flow's shortcuts as a table: the actions, their keys in order, and the profile's way to
-change them. Pure Python, shared by both platforms.
+"""Flow's shortcuts as a table: the actions and their keys, changed by pressing them in
+Settings › Shortcuts (with the same choices stored in the profile). Pure Python, shared by
+both platforms.
 
 Moved out of `hotkey.py` (2026-12-09, Mac parity slice 2): that module binds `user32` at
 import and cannot load on a Mac, and the Mac registers the same list through Carbon
@@ -21,10 +22,10 @@ _MOD_NAMES = ((MOD_CONTROL, "ctrl"), (MOD_ALT, "alt"), (MOD_SHIFT, "shift"), (MO
 #: "ctrl+alt+vk0x4d" in the startup diagnostics, which is a key nobody can find.
 #:
 #: Digits joined them when combos became rebindable: nothing shipped binds one, but
-#: `ctrl+alt+1` is a combo somebody may now write into their profile, and a key that can
-#: be *asked* for and not named back would put "vk0x31" in the one line that exists to
+#: `ctrl+alt+1` is a combo somebody may now record in Settings, and a key that can be
+#: *asked* for and not named back would put "vk0x31" in the one line that exists to
 #: tell them what registered. Wider than `KEYS` on purpose — this names whatever the OS
-#: accepted, and `KEYS` is only what a person may type.
+#: accepted, and `KEYS` is only what a person may record.
 _VK_NAMES = {
     0x20: "space", 0x0D: "enter", 0x1B: "esc", 0xDC: "backslash", 0xBA: "semicolon",
     **{code: chr(code) for code in range(0x30, 0x3A)},
@@ -39,8 +40,8 @@ _MOD_BITS = {name: bit for bit, name in _MOD_NAMES}
 #: Command is Win, so one profile means the same physical keys on both machines.
 _MAC_MOD_NAMES = {"ctrl": "ctrl", "alt": "opt", "shift": "shift", "win": "cmd"}
 
-#: What a person may write for a modifier: Windows' four names, and the Mac's for the
-#: same keys, so "ctrl+opt+m" typed into Home on a Mac is "ctrl+alt+m" in the profile.
+#: What a person may record for a modifier: Windows' four names, and the Mac's for the
+#: same keys, so "ctrl+opt+m" recorded in Home on a Mac is "ctrl+alt+m" in the profile.
 _MOD_ALIASES = {"opt": "alt", "option": "alt", "cmd": "win", "command": "win"}
 
 
@@ -55,6 +56,7 @@ def describe(mods: int, vk: int, mac: bool = False) -> str:
 VK_BACKSLASH, VK_SEMICOLON = 0xDC, 0xBA
 VK_M = 0x4D  # P9 mode toggle
 VK_Q = 0x51  # quit
+VK_S = 0x53  # open notes
 VK_C = 0x43  # rewrite, when X is taken
 VK_V = 0x56  # paste last, when Z is taken
 VK_X = 0x58  # rewrite what was just said
@@ -118,15 +120,27 @@ DEFAULT_BINDINGS: dict[str, list[tuple[int, int]]] = {
         (MOD_ALT | MOD_SHIFT, VK_X),
         (MOD_ALT | MOD_SHIFT, VK_C),
     ],
+    # Open the Flow window beside the current target (R9). The same recorder
+    # override table as the other shortcuts changes it on both OSes.
+    "open_notes": [
+        (MOD_ALT | MOD_SHIFT, VK_S),
+    ],
 }
 
 
-# -- rebinding, by hand, in the file ----------------------------------------
-#
-# The table above is seven opinions, and the standing answer to "let me change them" has
-# been a settings dialog, which this project does not build. So the answer is the file
-# somebody already owns: an optional `hotkeys` object in `~/.flow/profile.json`, read
-# once at launch. No new surface, no new dependency, and nothing to discover in a menu.
+def with_style_keys(bindings: dict[str, list[tuple[int, int]]], style_keys: dict | None) -> dict:
+    """The fixed actions plus one-off `style:<key>` bindings from the recorder."""
+    out = {action: list(alternatives) for action, alternatives in bindings.items()}
+    for key, combo in (style_keys or {}).items():
+        if not isinstance(key, str) or not isinstance(combo, str) or not combo:
+            continue
+        binding, _why = parse(combo)
+        if binding is not None:
+            out[f"style:{key}"] = [binding]
+    return out
+
+
+# -- rebinding: Home's recorder and the profile's `hotkeys` object ----------------------
 #
 # **Why the meaning is judged here and not in `flow/profile.py`.** That module validates
 # every other field it loads, and it stops at "this is a table" for this one — because it
@@ -166,8 +180,8 @@ KEYS: dict[str, int] = {
 #: One refused override, one line, in the shape of the `hotkey` lines beside it.
 #:
 #: It names the action, the combo as written, and what is wrong with it — and stops
-#: there. It does not go on to list the six action names, because the very next lines
-#: printed *are* the six action names with their combos: a typo'd action is answered by
+#: there. It does not go on to list the eight action names, because the very next lines
+#: printed *are* the eight action names with their combos: a typo'd action is answered by
 #: the block it sits in, and a startup line that teaches a vocabulary is one nobody
 #: finishes reading.
 IGNORED_LINE = "hotkey  {name} in profile.json ignored: {combo} - {reason}"

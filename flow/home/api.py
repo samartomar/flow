@@ -15,15 +15,18 @@ halfway (see `ui.Pill._gesture_menu` for why the gesture, alone, is live).
 from __future__ import annotations
 
 import os
+import queue
 import re
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import webbrowser
 from pathlib import Path
 
-from .. import kinds, lenses, stats
+from .. import kinds, languages, lenses, stats
+from ..clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ..edits import SEND_WORD_PRESETS, enter_word
 from ..history import (
     ANSWERED,
@@ -42,9 +45,11 @@ from ..history import DAYS as HISTORY_DAYS
 from ..profile import SCREEN_DEFAULT, SCREEN_MODES, STYLES_MAX
 from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, available, named, style_text
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
+from ..snapshot import build_snapshot
 from ..version import check_update, version
 from .bridge import Busy
 from .models import BY_NAME, BY_RETIRED, BY_VARIANT, PARAKEET_SPECS, SPECS, human
+from .voice import accuracy_summary
 
 #: Session mode -> the word the pages use. The product has two sides, Dictate and Ask;
 #: Refine is Dictate with a polish step, and says so.
@@ -58,12 +63,32 @@ HOTKEY_LABELS = {
     "mode": "Switch mode",
     "paste_last": "Paste last",
     "rewrite": "Rewrite what I just said",
+    "open_notes": "Open notes",
     "quit": "Quit Flow",
 }
 
 #: What this machine is called in a sentence: "on this PC" was written on Windows and
 #: read wrong on the first Mac to open Home. One name, so a message cannot say both.
 HERE = "this Mac" if sys.platform == "darwin" else "this PC"
+
+
+def access_all(access: dict | None) -> bool:
+    return isinstance(access, dict) and all(access.get(key) == "on"
+                                            for key in ("mic", "listen", "ax"))
+
+
+def _shortcut(body: dict, default=""):
+    return body.get("shortcut", body.get("combo", default))
+
+
+def _key_name(shortcut) -> str:
+    if not isinstance(shortcut, str):
+        return ""
+    names = {"control": "ctrl", "command": "cmd", "meta": "cmd", "option": "opt",
+             "windows": "win"}
+    return "+".join(names.get(part.strip().lower(), part.strip().lower())
+                    for part in shortcut.split("+") if part.strip())
+
 
 def _native_group() -> str:
     """The group a voice with no known engine falls into: this machine's own voices —
@@ -98,7 +123,7 @@ SAY_WAIT_SEC = 5.0
 
 #: The History page's filters, by the name its buttons send.
 HISTORY_FILTERS = {
-    "all": DICTATION,
+    "all": (*DICTATION, ASKED),
     "dictated": (DICTATED,),
     "refined": (REFINED,),
     "set_aside": (SET_ASIDE,),
@@ -115,6 +140,9 @@ MAX_QUESTION_CHARS = 20_000
 
 #: What people call the programs Flow pastes into most often. Anything else is its own
 #: executable's name, tidied the way the pill's row tidies it (`ui.app_label`).
+AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code",
+               "opencode": "OpenCode", "copilot": "Copilot", "kiro-cli": "Kiro CLI"}
+
 APP_NAMES = {
     "windowsterminal.exe": "Windows Terminal", "wt.exe": "Windows Terminal",
     "cmd.exe": "Command Prompt", "powershell.exe": "PowerShell", "pwsh.exe": "PowerShell",
@@ -134,6 +162,12 @@ LEGACY_ROW = "sherpa-onnx-legacy"
 #: What the Whisper tab's "Remove N models Flow no longer lists" sends: every retired model
 #: that is on this PC and not in use, through the same delete as a row's trash can.
 UNLISTED_ROW = "unlisted-whisper"
+
+
+def _update_ready():
+    from .. import version as release
+
+    return release.UPDATE_READY
 
 
 def parakeet_models_dir() -> Path:
@@ -237,9 +271,17 @@ def _entry_view(e: dict, now: float) -> dict:
     if e.get("app"):
         view["app"] = app_name(e["app"])
     for key in ("words", "how", "note", "heard", "cli", "secs", "fixed", "via", "failed",
-                "ws", "conv"):
+                "ws", "conv", "style", "corrected"):
         if key in e:
             view[key] = e[key]
+    outcome = e.get("outcome") or (
+        "set_aside" if e["kind"] == SET_ASIDE else
+        "not_pasted" if e.get("how") in ("not pasted", "not copied") else
+        "refined" if e["kind"] == REFINED else
+        "asked" if e["kind"] == ASKED else "dictated"
+    )
+    view["outcome"] = outcome
+    view["recover"] = outcome in ("set_aside", "not_pasted", "cancelled", "kept_as_said")
     if e["kind"] == SET_ASIDE:
         view["why"] = SET_ASIDE_WHY.get(e.get("reason", ""), "")
     return view
@@ -279,6 +321,7 @@ def _writing(profile) -> dict:
     used = getattr(profile, "style_used", {}) or {} if profile is not None else {}
     own = getattr(profile, "styles", []) or [] if profile is not None else []
     table = getattr(profile, "kinds", {}) or {} if profile is not None else {}
+    shortcuts = getattr(profile, "style_shortcuts", {}) or {} if profile is not None else {}
     keys = [*kinds.ORDER, *(e["key"] for e in own if isinstance(e, dict) and "key" in e)]
     selected = getattr(profile, "refine_kind", kinds.PROMPT) if profile is not None else kinds.PROMPT
     if selected not in keys:
@@ -293,13 +336,15 @@ def _writing(profile) -> dict:
         styles.append({"key": key, "label": kinds.KINDS[key].label, "builtin": True,
                        "edited": bool(edited),
                        "instructions": edited or style_text(key, name),
-                       "programs": programs(key), "used": used.get(key)})
+                       "programs": programs(key), "used": used.get(key),
+                       "shortcut": shortcuts.get(key) or None})
     for entry in own:
         if not isinstance(entry, dict) or "key" not in entry:
             continue
         styles.append({"key": entry["key"], "label": entry.get("name", ""), "builtin": False,
                        "edited": False, "instructions": entry.get("instructions", ""),
-                       "programs": programs(entry["key"]), "used": used.get(entry["key"])})
+                       "programs": programs(entry["key"]), "used": used.get(entry["key"]),
+                       "shortcut": shortcuts.get(entry["key"]) or None})
     return {"selected": selected, "default": selected, "name": name, "styles": styles,
             "max": STYLES_MAX,
             "kinds": [{"key": st["key"], "label": st["label"]} for st in styles]}
@@ -344,9 +389,12 @@ class Api:
 
     def __init__(self, home) -> None:
         self.home = home
+        self._bind_page_services()
         self.routes = {
             ("GET", "/api/state"): self.state,
+            ("POST", "/api/failure/fix"): self.failure_fix,
             ("GET", "/api/home"): self.home_page,
+            ("POST", "/api/home/receipt"): self.home_receipt,
             ("GET", "/api/models"): self.models,
             ("POST", "/api/models/download"): self.model_download,
             ("POST", "/api/models/cancel"): self.model_cancel,
@@ -362,6 +410,9 @@ class Api:
             ("POST", "/api/replies/preview"): self.replies_preview,
             ("POST", "/api/voices/engine"): self.voice_engine,
             ("POST", "/api/voices/piper"): self.piper_voice,
+            ("GET", "/api/dictate"): self.dictate_page,
+            ("POST", "/api/dictate/correction"): self.dictate_correction,
+            ("POST", "/api/dictate/chain"): self.chain_test,
             ("GET", "/api/voice"): self.voice_page,
             ("POST", "/api/voice/word"): self.add_word,
             ("POST", "/api/voice/word/remove"): self.remove_word,
@@ -372,12 +423,17 @@ class Api:
             ("POST", "/api/voice/check"): self.check,
             ("GET", "/api/history"): self.history_page,
             ("POST", "/api/history/list"): self.history_page,
+            ("POST", "/api/history/heard"): self.history_heard,
+            ("POST", "/api/history/recover"): self.history_recover,
             ("POST", "/api/history/choice"): self.history_choice,
             ("POST", "/api/history/days"): self.history_days,
             ("POST", "/api/history/pause"): self.history_pause,
             ("POST", "/api/history/delete"): self.history_delete,
             ("POST", "/api/history/clear"): self.history_clear,
             ("POST", "/api/history/fix"): self.history_fix,
+            ("GET", "/api/refine"): self.refine_page,
+            ("POST", "/api/refine/key"): self.set_refine_key,
+            ("POST", "/api/refine/run"): self.run_refine,
             ("GET", "/api/ask"): self.ask_page,
             ("POST", "/api/ask/view"): self.ask_page,
             ("POST", "/api/ask/question"): self.ask_question,
@@ -391,10 +447,19 @@ class Api:
             ("POST", "/api/start/listen"): self.start_listen,
             ("POST", "/api/start/mic"): self.start_mic,
             ("POST", "/api/start/models"): self.start_models,
+            ("POST", "/api/start/step"): self.start_step,
             ("POST", "/api/start/done"): self.start_done,
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
+            ("POST", "/api/settings/languages"): self.set_languages,
+            ("POST", "/api/settings/mic-order"): self.set_mic_order,
+            ("POST", "/api/settings/this-mac"): self.set_this_mac,
+            ("POST", "/api/settings/report-preview"): self.report_preview,
+            ("POST", "/api/settings/build"): self.settings_build,
+            ("POST", "/api/settings/recorder/validate"): self.recorder_validate,
+            ("POST", "/api/settings/recorder"): self.record_shortcut,
+            ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
             ("POST", "/api/settings/read_answers"): self.set_read_answers,
             ("POST", "/api/settings/hotkey"): self.set_hotkey,
@@ -415,7 +480,35 @@ class Api:
             ("POST", "/api/settings/flows"): self.set_flows,
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
+            ("POST", "/api/flow-window/open"): self.open_flow_window,
         }
+
+    def _bind_page_services(self) -> None:
+        self._page_routes = {}
+        for service in (cls(self) for cls in (
+                _page_services.TodayService, _page_services.HistoryService,
+                _page_services.WritingService, _page_services.AskService,
+                _page_services.OnboardingService, _page_services.SettingsService,
+                _page_services.FlowWindowService)):
+            for name in service.METHODS:
+                self._page_routes[name] = getattr(service, name)
+
+    def _send_word(self) -> str:
+        return _page_services.OnboardingService._send_word(self)
+
+    def start_page(self, body: dict) -> dict:
+        return self._page_routes["start_page"](body)
+
+    def __getattr__(self, name: str):
+        if name != "_page_routes":
+            try:
+                object.__getattribute__(self, "_page_routes")
+            except AttributeError:
+                self._bind_page_services()
+        try:
+            return self._page_routes[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         route = self.routes.get((method, path))
@@ -523,147 +616,76 @@ class Api:
             }
 
         data = self._call(read)
+        from .. import mac_app
+
+        link = mac_app.current if mac_app.active() else None
+        stalled = any(job.public()["slow"]
+                      for job in self.home.models.downloads.jobs().values())
+        data.update(build_snapshot(
+            s, self.home.surface, access=link.access if link is not None else None,
+            extra_failures=({"code": "download_stalled"},) if stalled else ()))
         data["mic_check"] = self.home.voice.listen.public()
         data["last_silent_blocks"] = getattr(self.home.surface, "last_silent_blocks", None)
+        hotkeys = self.home.hotkeys
+        events = getattr(hotkeys, "button_events", None)
+        if events is None:
+            events = getattr(getattr(hotkeys, "button_hook", None), "button_events", None)
+        try:
+            kind, name = events.get_nowait() if events is not None else ("", "")
+        except queue.Empty:
+            kind, name = "", ""
+        data["button_event"] = name if kind == "b" else ""
         data["navigate"] = self.home.take_navigate()
         data["version"] = version()
         data["lite"] = bool(self.home.lite)
         return data
 
+    def failure_fix(self, body: dict) -> dict:
+        action = body.get("action", "")
+        surface = self.home.surface
+        pages = {
+            "check_microphone": "settings", "choose_microphone": "settings",
+            "open_agent_settings": "models", "download_model": "models",
+            "continue_download": "models",
+        }
+        if action in pages and surface is not None:
+            self._call(lambda: surface._open_home(pages[action]))
+        elif action == "paste_last" and surface is not None:
+            self._call(surface._paste_last)
+        elif action == "open_permissions":
+            from .. import mac_app
+
+            link = mac_app.current
+            if link is not None:
+                for name, state in (link.access or {}).items():
+                    if state == "off":
+                        link.emit("ask", name)
+            elif surface is not None:
+                self._call(lambda: surface._open_home("start"))
+        elif action == "restart_dictation":
+            from .. import mac_app
+
+            if mac_app.current is not None:
+                mac_app.current.emit("relaunch")
+            elif callable(getattr(surface, "_restart_dictation", None)):
+                self._call(surface._restart_dictation)
+            else:
+                raise ApiError("Restart Flow from its launcher")
+        elif action == "secure_input_help":
+            webbrowser.open("https://support.apple.com/guide/mac-help/secure-keyboard-entry-mchlp1031/mac")
+        elif action == "report_crash":
+            webbrowser.open("https://github.com/samartomar/flow/issues/new")
+        else:
+            raise ApiError("that fix is not available")
+        return {"ok": True}
+
     # -- Home -----------------------------------------------------------------
 
-    def home_page(self, _body: dict) -> dict:
-        s = self.session
-        profile = self.profile
 
-        def read() -> dict:
-            asr = getattr(s, "asr", None)
-            lexicon = getattr(asr, "lexicon", None)
-            try:
-                terms = len(lexicon.terms()) if lexicon is not None else 0
-                corrections = len(lexicon.pairs()) if lexicon is not None else 0
-            except Exception:
-                terms = corrections = 0
-            names = getattr(asr, "names", None)
-            engine = getattr(asr, "engine", "whisper")
-            return {
-                "read_aloud": "unavailable" if getattr(s, "speaker", None) is None else
-                              "off" if getattr(s, "muted", True) else "on",
-                "recent": [{"kind": role, "text": text}
-                           for role, text in list(getattr(s, "recent", []))[:8]],
-                "workspace": getattr(s, "workspace", None),
-                "cli": getattr(s, "provider", "") or "",
-                "mic": getattr(getattr(s, "mic", None), "device_name", "") or "",
-                "loaded": bool(getattr(asr, "loaded", False)),
-                "loading": bool(getattr(asr, "loading", False)),
-                # The Speech model row's name, which reads ", on the CPU" after it: an
-                # engine with no tier names (Parakeet, Apple's) is named as itself.
-                "final": names[1] if isinstance(names, tuple)
-                else ENGINE_NAMES.get(engine, ""),
-                "backend": getattr(asr, "device", "") if engine == "parakeet" else "",
-                "engine": engine,
-                "device": getattr(asr, "device", "") if asr is not None else "",
-                "terms": terms,
-                "corrections": corrections,
-                "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
-            }
 
-        live = self._call(read)
-        calibrated = bool(profile is not None and profile.calibrated)
-        tuned = ""
-        if calibrated and profile.calibrated_at:
-            tuned = time.strftime("%d %b", time.localtime(profile.calibrated_at))
-        setup = [
-            {"id": "mic", "title": "Microphone", "done": bool(live["mic"]),
-             "detail": live["mic"] or "no microphone found", "page": "settings"},
-            {"id": "model", "title": "Speech model", "done": live["loaded"],
-             "detail": (_loaded_detail(live) if live["loaded"]
-                        else "loading" if live["loading"] else "not loaded yet"),
-             "page": "models"},
-            {"id": "agent", "title": "Ask and Refine", "done": bool(live["cli"]),
-             "detail": (f"{live['cli']} found on {HERE}" if live["cli"]
-                        else "install claude or codex to ask questions and refine prompts"),
-             "page": "models"},
-            {"id": "workspace", "title": "A workspace for Ask", "done": bool(live["workspace"]),
-             "detail": live["workspace"] or "the project folder answers are about",
-             "page": "settings"},
-            {"id": "voice", "title": "Tune Flow to your voice", "done": calibrated,
-             "detail": f"tuned {tuned}" if tuned else "60 seconds of reading aloud",
-             "page": "voice"},
-            # Only Whisper takes the word list as a bias. Parakeet and Apple speech
-            # ignore it (decisions.md 2026-12-11), so there the step is a correction.
-            {"id": "words", "title": "Add the words you say", "done": live["terms"] > 0,
-             "detail": (f"{live['terms']} words and corrections" if live["terms"]
-                        else "names, tools, repos"),
-             "page": "voice"} if live["engine"] == "whisper" else
-            {"id": "words", "title": "Fix the names Flow mishears",
-             "done": live["corrections"] > 0,
-             "detail": (f"{live['corrections']} correction"
-                        + ("" if live["corrections"] == 1 else "s") if live["corrections"]
-                        else 'say "change X to Y", or add a correction on Voice'),
-             "page": "voice"},
-        ]
-        # Both paths passed, never defaulted: the files this session actually uses, which
-        # under a test or the demo are not the ones in the user's home folder.
-        reading = stats.read(trace=self.home.trace_path, profile=profile.path) \
-            if profile is not None else stats.Reading()
-        today, life = reading.today, reading.life
-        saved = max(0, round(today.words / stats.TYPING_WPM - today.ms / 60000))
-        recent = []
-        for item in live["recent"]:
-            side = "ask" if item["kind"] in (RECENT_ASKED, RECENT_ANSWERED) else "dictate"
-            recent.append({"side": side, "kind": item["kind"], "text": item["text"]})
-        return {
-            "stats": {
-                "today_words": today.words,
-                "today_minutes": round(today.ms / 60000, 1),
-                "saved_minutes": saved,
-                "typing_wpm": stats.TYPING_WPM,
-                "since": (time.strftime("%H:%M", time.localtime(today.since))
-                          if today.since else None),
-                "all_words": life.words if life.counted else None,
-            },
-            "read_aloud": live["read_aloud"],
-            "setup": setup,
-            "recent": recent,
-            "mode": live["mode"],
-            "workspace": live["workspace"],
-            "cli": live["cli"],
-            "shortcuts": self._shortcut_names(),
-            "history": self._history_state(),
-        }
 
-    def _history_state(self) -> dict:
-        """What the other pages say about History: whether it keeps, and for how long."""
-        h = self._history()
-        return {"choice": h.choice, "keeping": h.keeping, "days": h.days,
-                "paused": h.paused}
 
-    def _shortcut_names(self) -> dict:
-        """The keys the Home page names for each side, as they registered here."""
-        hotkeys = self.home.hotkeys
-        chord = getattr(hotkeys, "chord", None) if hotkeys is not None else None
-        ask = getattr(hotkeys, "ask_chord", None) if hotkeys is not None else None
-        return {
-            "dictate": chord.describe() if chord is not None else "",
-            "gesture": getattr(chord, "gesture", "") if chord is not None else "",
-            # Ask's own hold (decisions.md 2026-09-23, "Ask's own hold"), as it
-            # installed this launch — "" when it is off or its hook was refused.
-            "ask": ask.describe() if ask is not None else "",
-            # Whether a Type paste can be corrected by voice this launch: that
-            # watches the keyboard through a chord's hook, so with no chord it
-            # cannot (decisions.md 2026-09-23, "Correcting a Type paste").
-            "corrects": getattr(hotkeys, "hook", None) is not None
-            if hotkeys is not None else False,
-            "toggle": (getattr(hotkeys, "chosen", {}) or {}).get("toggle", "")
-            if hotkeys is not None else "",
-            "mode": (getattr(hotkeys, "chosen", {}) or {}).get("mode", "")
-            if hotkeys is not None else "",
-            "paste_last": (getattr(hotkeys, "chosen", {}) or {}).get("paste_last", "")
-            if hotkeys is not None else "",
-            "rewrite": (getattr(hotkeys, "chosen", {}) or {}).get("rewrite", "")
-            if hotkeys is not None else "",
-        }
+
 
     # -- Models ---------------------------------------------------------------
 
@@ -1134,1376 +1156,105 @@ class Api:
             raise ApiError("the action is download, cancel or delete")
         return self.models({})
 
-    # -- Voice ------------------------------------------------------------------
+    # -- Dictate and Voice ------------------------------------------------------
 
-    def _lexicon_path(self) -> Path | None:
-        """The dictionary file this session reads, or None when `--no-lexicon` turned it
-        off — in which case nothing on the page may write to one."""
-        from ..lexicon import NUL_PATH
 
-        path = self.home.lexicon_path
-        if path is None or Path(path) == NUL_PATH:
-            return None
-        return Path(path)
 
-    def _writable_lexicon(self) -> Path:
-        path = self._lexicon_path()
-        if path is None:
-            raise ApiError("the dictionary is off for this launch (--no-lexicon)")
-        return path
 
-    def voice_page(self, _body: dict) -> dict:
-        from ..help import COMMANDS
-        from ..lexicon import MAX_TERMS, entries
 
-        path = self._lexicon_path()
-        terms: list[str] = []
-        corrections: list[tuple[str, str]] = []
-        exists = False
-        if path is not None:
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-                exists = True
-            except OSError:
-                text = ""
-            terms, corrections = entries(text)
-        profile = self.profile
-        declared = {w.lower() for w, _r in corrections}
 
-        def read() -> dict:
-            if profile is None:
-                return {"learned": [], "last": None}
-            rows = []
-            for wrong, right, times in profile.learned_pairs():
-                key = f"{wrong.lower()} -> {right}"
-                status = ("fixed" if wrong.lower() in declared
-                          else "declined" if key in profile.dismissed else "offer")
-                rows.append({"wrong": wrong, "right": right, "times": times, "status": status})
-            last = None
-            if profile.calibrated:
-                last = {"floor_db": profile.floor_db, "speech_db": profile.speech_db,
-                        "gap_db": round(profile.speech_db - profile.floor_db, 1),
-                        "confidence": profile.confidence,
-                        "at": (time.strftime("%d %b %Y", time.localtime(profile.calibrated_at))
-                               if profile.calibrated_at else ""),
-                        "device": profile.calibrated_device or ""}
-            return {"learned": rows, "last": last}
 
-        live = self._call(read)
-        s = self.session
-        # A name the check offered and the person then added is not offered twice.
-        check = self.home.voice.check.public()
-        known = {t.lower() for t in terms}
-        check["offers"] = [w for w in check["offers"] if w.lower() not in known]
-        for score in check["scores"]:
-            score["offer"] = [w for w in score["offer"] if w.lower() not in known]
-        return {
-            "dictionary": {
-                "enabled": path is not None,
-                "exists": exists,
-                "path": str(path) if path is not None else "",
-                "terms": terms,
-                "corrections": [{"wrong": w, "right": r} for w, r in corrections],
-                "used": len(terms) + len(corrections),
-                "cap": MAX_TERMS,
-                "learned": live["learned"],
-            },
-            "tune": {**self.home.voice.tune.public(), "last": live["last"],
-                     "profile": profile is not None},
-            "check": check,
-            "commands": [{"say": say, "does": does} for say, does, _route in COMMANDS],
-            "send": {"word": s.send_words[0], "enter_word": s.send_words[1],
-                     "pastes": bool(getattr(s, "pastes", True))},
-        }
 
-    def add_word(self, body: dict) -> dict:
-        from ..lexicon import append_term
 
-        term = body.get("term")
-        if not isinstance(term, str):
-            raise ApiError("type a word first")
-        why = append_term(self._writable_lexicon(), term)
-        if why:
-            raise ApiError(why)
-        return self.voice_page({})
 
-    def remove_word(self, body: dict) -> dict:
-        from ..lexicon import remove_entry
 
-        term = body.get("term")
-        if not isinstance(term, str) or not term.strip():
-            raise ApiError("name the word to remove")
-        why = remove_entry(self._writable_lexicon(), term=term)
-        if why:
-            raise ApiError(why)
-        return self.voice_page({})
 
-    def add_correction(self, body: dict) -> dict:
-        from ..lexicon import append_pair
 
-        wrong, right = body.get("wrong"), body.get("right")
-        if not isinstance(wrong, str) or not isinstance(right, str):
-            raise ApiError("a correction is what Flow hears, and what to write instead")
-        why = append_pair(self._writable_lexicon(), wrong, right)
-        if why:
-            raise ApiError(why)
-        return self.voice_page({})
-
-    def remove_correction(self, body: dict) -> dict:
-        from ..lexicon import remove_entry
-
-        wrong = body.get("wrong")
-        if not isinstance(wrong, str) or not wrong.strip():
-            raise ApiError("name the correction to remove")
-        why = remove_entry(self._writable_lexicon(), wrong=wrong)
-        if why:
-            raise ApiError(why)
-        return self.voice_page({})
-
-    def learned(self, body: dict) -> dict:
-        """What to do with a pair Flow learned from the person's fixes.
-
-        `fix` declares it — one arrow line appended to the dictionary, the same act as
-        the draft menu's offer. `never` stops the offer and keeps the learned spelling
-        listened for (`dismiss_pair` — asking is what needed consent, biasing never did).
-        `forget` unlearns it: the count goes, and the bias with it.
-        """
-        from ..lexicon import append_pair
-
-        wrong, right, action = body.get("wrong"), body.get("right"), body.get("action")
-        if not isinstance(wrong, str) or not isinstance(right, str):
-            raise ApiError("name the pair")
-        profile = self._need_profile()
-        if action == "fix":
-            why = append_pair(self._writable_lexicon(), wrong, right)
-            if why:
-                raise ApiError(why)
-        elif action == "never":
-            self._call(lambda: profile.dismiss_pair(wrong, right))
-            self._save()
-        elif action == "forget":
-            if not self._call(lambda: profile.forget_pair(wrong, right)):
-                raise ApiError("Flow had not learned that one")
-            self._save()
-        else:
-            raise ApiError("the action is fix, never or forget")
-        return self.voice_page({})
-
-    def tune(self, body: dict) -> dict:
-        """Tuning Flow to this voice: start, finish ("done reading"), cancel."""
-        task = self.home.voice.tune
-        action = body.get("action")
-        if action == "start":
-            # The first run's microphone test is a meter and nothing else; a tuning
-            # asked for ends it rather than being refused by it.
-            self.home.voice.listen.stop()
-            busy = self.home.voice.busy()
-            if busy:
-                raise ApiError(busy)
-            why = task.start()
-            if why:
-                raise ApiError(why)
-        elif action == "finish":
-            task.finish()
-        elif action == "cancel":
-            task.cancel()
-        else:
-            raise ApiError("the action is start, finish or cancel")
-        return self.voice_page({})
-
-    def check(self, body: dict) -> dict:
-        """The accuracy check: start, record the current sentence, stop it, cancel."""
-        task = self.home.voice.check
-        action = body.get("action")
-        if action == "start":
-            self.home.voice.listen.stop()
-            busy = self.home.voice.busy()
-            if busy:
-                raise ApiError(busy)
-            why = task.start()
-        elif action == "record":
-            why = task.record()
-        elif action == "stop":
-            task.stop()
-            why = ""
-        elif action == "cancel":
-            task.cancel()
-            why = ""
-        else:
-            raise ApiError("the action is start, record, stop or cancel")
-        if why:
-            raise ApiError(why)
-        return self.voice_page({})
 
     # -- History --------------------------------------------------------------
 
-    def _history(self):
-        history = getattr(self.session, "history", None)
-        return history if history is not None else NullHistory()
 
-    def history_page(self, body: dict) -> dict:
-        """What was handed over and set aside, newest first — when it is kept.
 
-        One read of every dictation entry, filtered here rather than on the writer: the
-        counts under the filter buttons and "today" both need the unfiltered list, and a
-        second trip through the writer's queue would be the same copy twice.
-        """
-        h = self._history()
-        kind = body.get("kind") if body.get("kind") in HISTORY_FILTERS else "all"
-        query = body.get("query") if isinstance(body.get("query"), str) else ""
-        query = " ".join(query.split())[:200]
-        now = time.time()
-        everything = h.entries(DICTATION) if h.choice == KEEP else []
-        wanted = HISTORY_FILTERS[kind]
-        shown = [e for e in everything if e["kind"] in wanted and matches(e, query)]
-        midnight = _midnight(now)
-        today = [e for e in everything if e["at"] >= midnight and e["kind"] in HANDED]
-        profile = self.profile
-        reading = stats.read(trace=self.home.trace_path, profile=profile.path) \
-            if profile is not None else stats.Reading()
-        hotkeys = self.home.hotkeys
-        return {
-            "profile": profile is not None,
-            "choice": h.choice,
-            "keeping": h.keeping,
-            "paused": h.paused,
-            "days": h.days,
-            "day_choices": list(HISTORY_DAYS),
-            "error": h.error,
-            "unreadable": h.unreadable,
-            "path": str(h.path) if h.path else "",
-            "kind": kind,
-            "query": query,
-            "counts": {k: sum(1 for e in everything if e["kind"] in kinds)
-                       for k, kinds in HISTORY_FILTERS.items()},
-            "entries": [_entry_view(e, now) for e in shown[:HISTORY_PAGE]],
-            "more": max(0, len(shown) - HISTORY_PAGE),
-            "today": {"words": reading.today.words, "pastes": len(today)},
-            "paste_last": ((getattr(hotkeys, "chosen", {}) or {}).get("paste_last", "")
-                           if hotkeys is not None else ""),
-            "lexicon": self._lexicon_path() is not None,
-        }
 
-    def _history_view(self, body: dict) -> dict:
-        """The page again, with the filter the request was made under."""
-        return self.history_page({"kind": body.get("kind"), "query": body.get("query")})
 
-    def history_choice(self, body: dict) -> dict:
-        """Keep, or stop keeping. Only ever from a press — nothing else sets this.
 
-        "Off" deletes what was kept, because "Don't keep it" is a promise about the
-        disk and not only about the future: a file of last month's words left behind
-        by somebody who chose off would be the opposite of what they chose. The page
-        asks before it sends this.
-        """
-        choice = body.get("choice")
-        if choice not in (KEEP, OFF):
-            raise ApiError("choose to keep history, or not")
-        profile = self._need_profile()
-        h = self._history()
 
-        def apply() -> bool:
-            profile.history = choice
-            return profile.save()
 
-        # Delete first, then save "off". The other order kept the file for good when the
-        # save timed out on the bridge (which still runs it later) or the delete failed:
-        # once "off" is saved every History method returns early, so nothing tried again.
-        # Failing this way round leaves "keep" with nothing kept, which a press retries;
-        # `History._sweep` covers whatever still slips past (decisions.md 2026-11-08).
-        if choice == OFF and not h.forget():
-            raise ApiError(h.error or "could not delete the history file")
-        if not self._call(apply):
-            raise ApiError(f"could not save {profile.path}")
-        h.paused = False
-        return self.history_page({})
 
-    def history_days(self, body: dict) -> dict:
-        days = body.get("days")
-        if isinstance(days, bool) or days not in HISTORY_DAYS:
-            raise ApiError("keep history for 7, 30 or 90 days")
-        profile = self._need_profile()
 
-        def apply() -> bool:
-            profile.history_days = days
-            return profile.save()
 
-        if not self._call(apply):
-            raise ApiError(f"could not save {profile.path}")
-        return self._history_view(body)
 
-    def history_pause(self, body: dict) -> dict:
-        """Stop keeping until resumed or until Flow quits. The choice is untouched."""
-        self._history().paused = bool(body.get("paused"))
-        return self._history_view(body)
 
-    def history_delete(self, body: dict) -> dict:
-        entry_id = body.get("id")
-        if not isinstance(entry_id, str) or not self._history().remove(entry_id):
-            raise ApiError("that entry is already gone")
-        return self._history_view(body)
+    # -- Refine -----------------------------------------------------------------
 
-    def history_clear(self, body: dict) -> dict:
-        """Every dictation entry. Conversations are the Conversations page's to delete."""
-        self._history().clear(DICTATION)
-        return self._history_view(body)
 
-    def history_fix(self, body: dict) -> dict:
-        """A word Flow got wrong in a kept entry: fixed in the entry, and — "Always fix
-        it" — added to the dictionary as a correction, so it stops coming out wrong.
 
-        The correction goes through `lexicon.append_pair`, the Voice page's own door, so
-        every rule that guards the file guards it here too; it is written before the
-        entry is changed, so a refused correction leaves the entry as it was.
-        """
-        h = self._history()
-        entry_id, wrong, right = body.get("id"), body.get("wrong"), body.get("right")
-        if not all(isinstance(v, str) for v in (entry_id, wrong, right)):
-            raise ApiError("say what Flow wrote, and what you said")
-        wrong, right = " ".join(wrong.split()), " ".join(right.split())
-        if not wrong or not right:
-            raise ApiError("say what Flow wrote, and what you said")
-        if wrong == right:
-            raise ApiError("those are the same words")
-        entry = h.get(entry_id)
-        if entry is None or entry["kind"] not in HANDED:
-            raise ApiError("that entry is gone", 404)
-        pattern = re.compile(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", re.IGNORECASE)
-        if not pattern.search(entry["text"]):
-            raise ApiError(f"“{wrong}” is not in this entry")
-        if body.get("always"):
-            from ..lexicon import append_pair
 
-            why = append_pair(self._writable_lexicon(), wrong, right)
-            if why:
-                raise ApiError(why)
-        # A function, not a string: `right` is the user's text, and a replacement
-        # string would read its backslashes as group references.
-        h.update(entry_id, text=pattern.sub(lambda _m: right, entry["text"]), fixed=True)
-        return self._history_view(body)
 
     # -- Conversations ----------------------------------------------------------
 
-    def ask_page(self, body: dict) -> dict:
-        """The conversation on screen — always, from memory — and the kept ones.
 
-        `conv` names a kept conversation to show instead of the live one: read-only
-        until somebody carries it on (`ask_continue`), because asking into it means
-        making it the thread the pill asks into as well.
-        """
-        s = self.session
-        h = self._history()
 
-        def read() -> dict:
-            notes = getattr(s, "notes", None)
-            return {
-                "conv": getattr(s, "conversation", ""),
-                "exchanges": [dict(e) for e in getattr(s, "exchanges", [])],
-                "asking": bool(getattr(s, "asking", False)),
-                "workspace": getattr(s, "workspace", None),
-                "cli": getattr(s, "provider", "") or "",
-                "effort": getattr(s, "cli_effort", "") or "",
-                "model": getattr(s, "cli_model", "") or "",
-                "notes": len(notes) if notes is not None else 0,
-                "speaker": getattr(s, "speaker", None) is not None,
-                "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
-            }
 
-        live = self._call(read)
-        now = time.time()
-        live["title"] = next((e["text"] for e in live["exchanges"] if e["kind"] == ASKED), "")
-        live["exchanges"] = [_entry_view(e, now) for e in live["exchanges"]]
-        live["workspace_leaf"] = _leaf(live["workspace"])
-        past = [c for c in h.conversations() if c["conv"] != live["conv"]]
-        viewing = None
-        conv = body.get("conv")
-        if isinstance(conv, str) and conv and conv != live["conv"]:
-            entries = h.conversation(conv)
-            if entries:
-                asked = [e for e in entries if e["kind"] == ASKED]
-                ws = next((e["ws"] for e in asked if e.get("ws")), "")
-                viewing = {"conv": conv, "title": asked[0]["text"] if asked else "",
-                           "ws": ws, "ws_leaf": _leaf(ws),
-                           "when": _when(entries[0]["at"], now),
-                           "exchanges": [_entry_view(e, now) for e in entries]}
-        return {
-            "current": live,
-            "past": [{"conv": c["conv"], "title": c["title"], "when": _when(c["last"], now),
-                      "ws": c["ws"], "ws_leaf": _leaf(c["ws"]), "asked": c["asked"]}
-                     for c in past],
-            "viewing": viewing,
-            "choice": h.choice,
-            "keeping": h.keeping,
-            "days": h.days,
-            "profile": self.profile is not None,
-        }
 
-    def ask_question(self, body: dict) -> dict:
-        text = body.get("text")
-        if not isinstance(text, str) or not text.strip():
-            raise ApiError("type a question first")
-        if len(text) > MAX_QUESTION_CHARS:
-            raise ApiError(f"that is {len(text):,} characters - keep a question under "
-                           f"{MAX_QUESTION_CHARS:,}")
-        why = self._call(lambda: self.session.ask(text))
-        if why:
-            raise ApiError(why)
-        return self.ask_page({})
 
-    def ask_new(self, _body: dict) -> dict:
-        self._call(self.session.new_conversation)
-        return self.ask_page({})
 
-    def ask_continue(self, body: dict) -> dict:
-        conv = body.get("conv")
-        entries = self._history().conversation(conv) if isinstance(conv, str) else []
-        if not entries:
-            raise ApiError("that conversation is no longer kept", 404)
-        why = self._call(lambda: self.session.resume(conv, entries))
-        if why:
-            raise ApiError(why)
-        return self.ask_page({})
 
-    def ask_delete(self, body: dict) -> dict:
-        conv = body.get("conv")
-        if not isinstance(conv, str) or not conv:
-            raise ApiError("name the conversation to delete")
-        if conv == self._call(lambda: getattr(self.session, "conversation", "")):
-            raise ApiError("that is the conversation on screen - start a new one first")
-        if not self._history().remove_conversation(conv):
-            raise ApiError("that conversation is already gone")
-        return self.ask_page({})
 
-    def _answer(self, body: dict) -> tuple[str, str]:
-        """The answer `body` names and the question it answered, from the live
-        conversation or from the kept one the page is showing."""
-        entry_id, conv = body.get("id"), body.get("conv")
-        pool = self._call(lambda: [dict(e) for e in getattr(self.session, "exchanges", [])])
-        if not any(e["id"] == entry_id for e in pool) and isinstance(conv, str) and conv:
-            pool = self._history().conversation(conv)
-        for i, e in enumerate(pool):
-            if e["id"] == entry_id and e["kind"] == ANSWERED and e["text"]:
-                question = next((q["text"] for q in reversed(pool[:i])
-                                 if q["kind"] == ASKED), "")
-                return e["text"], question
-        raise ApiError("that answer is not here any more", 404)
-
-    def ask_note(self, body: dict) -> dict:
-        text, question = self._answer(body)
-        if not self._call(lambda: self.session.keep_note(text, question=question)):
-            raise ApiError("could not keep that note")
-        return self.ask_page({"conv": body.get("conv")})
-
-    def ask_wrap(self, body: dict) -> dict:
-        s = self.session
-        held = self._call(lambda: len(s.notes))
-        if not held:
-            raise ApiError("nothing kept yet - press Keep note under an answer first")
-        if not self._call(lambda: s.wrap_up(pill=False)):
-            raise ApiError("could not write the notes - they are still kept")
-        doc, path = self._call(lambda: (s.reply, getattr(s, "wrapped_to", "")))
-        page = self.ask_page({"conv": body.get("conv")})
-        page["wrapped"] = {"doc": doc, "path": path, "count": held}
-        return page
-
-    def ask_say(self, body: dict) -> dict:
-        """Read one answer aloud, on request — typed questions are not read on their
-        own. `stop` cuts whatever is being said short."""
-        s = self.session
-        if body.get("stop"):
-            self._call(s.stop_speaking)
-            return self.ask_page({"conv": body.get("conv")})
-        speaker = getattr(s, "speaker", None)
-        if speaker is None:
-            raise ApiError(f"no voice on {HERE} - answers are shown and not read")
-        text, _question = self._answer(body)
-        self._say(speaker, text)
-        return self.ask_page({"conv": body.get("conv")})
 
     # -- The first run -----------------------------------------------------------
 
-    def start_page(self, _body: dict) -> dict:
-        """Everything the first run's five steps draw: the two sides and their keys, the
-        microphone and the test listening to it, the speech models this PC will use and
-        whether they are here, tuning, and the history question."""
-        from ..audio import input_devices
 
-        s = self.session
-        profile = self.profile
 
-        def read() -> dict:
-            mic = getattr(s, "mic", None)
-            asr = getattr(s, "asr", None)
-            names = getattr(asr, "names", None) if asr is not None else None
-            last = None
-            if profile is not None and profile.calibrated:
-                last = {"floor_db": profile.floor_db, "speech_db": profile.speech_db,
-                        "gap_db": round(profile.speech_db - profile.floor_db, 1)}
-            return {
-                "mic": getattr(mic, "device_name", "") or "",
-                "names": names if isinstance(names, tuple) and len(names) == 2 else None,
-                "loaded": bool(getattr(asr, "loaded", False)),
-                "engine": getattr(asr, "engine", "whisper"),
-                "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
-                "last": last,
-                "lent": getattr(s, "mic_on_loan", "") or "",
-            }
 
-        live = self._call(read)
-        speech = self.home.models.snapshot()
-        rows = {m["name"]: m for m in speech["models"]}
-        partial, final = live["names"] or (speech["automatic"]["partial"],
-                                           speech["automatic"]["final"])
 
-        def model(name: str) -> dict:
-            row = rows.get(name) or {"name": name, "installed": True, "size_text": "",
-                                     "speed": None, "download": None}
-            return {"name": name, "installed": bool(row.get("installed")),
-                    "size_text": row.get("size_text", ""), "speed": row.get("speed"),
-                    "download": row.get("download")}
 
-        tiers = {"partial": model(partial), "final": model(final)}
-        # The smaller pair — the CPU's own defaults — offered where the recommendation
-        # is something bigger: "short on space or time" (the canvas's step 3).
-        from ..asr import default_models
-        from .models import complete
 
-        small = default_models("cpu")
-        alternative = None
-        if final not in small and all(n in BY_NAME for n in small):
-            missing = sum(BY_NAME[n].size for n in small if not complete(BY_NAME[n].repo))
-            alternative = {"partial": small[0], "final": small[1],
-                           "size_text": human(missing) if missing else ""}
-        page = {
-            "profile": profile is not None,
-            "lite": bool(self.home.lite),
-            "keys": self._shortcut_names(),
-            "mode": live["mode"],
-            "mic": {"current": live["mic"], "devices": input_devices(),
-                    "chosen": getattr(profile, "mic_device", None) if profile else None,
-                    "listen": self.home.voice.listen.public(), "lent": live["lent"]},
-            "model": {
-                **tiers,
-                "ready": tiers["partial"]["installed"] and tiers["final"]["installed"],
-                "downloading": any((t["download"] or {}).get("state") == "running"
-                                   for t in tiers.values()),
-                "loaded": live["loaded"],
-                "loading": speech["loading"],
-                "device": speech["device"],
-                "gpu": speech["gpu"],
-                "measured_on": speech["measured_on"],
-                "alternative": alternative,
-            },
-            "tune": {**self.home.voice.tune.public(), "last": live["last"],
-                     "profile": profile is not None},
-            "history": {**self._history_state(), "path": str(self._history().path or "")},
-            # The send word, so step 5 can name the word this profile actually uses. The
-            # onboarding sentence reads it rather than hardcoding "send": it is a setting
-            # with a tested preset list behind it, and telling somebody to say a word they
-            # changed teaches them the wrong one on their first evening. Read through
-            # getattr off the live session for the same reason `settings()` does - the
-            # session carries the resolved pair, the profile only the stored half.
-            "send": {"word": self._send_word()},
-            # Under Flow.app: the three Mac permissions, as the app reports them, for the
-            # first run's own step (Mac parity slice 4). None anywhere else.
-            "mac_access": self._mac_access(),
-        }
-        if getattr(self.home, "build_choices", ()):
-            key = self.home.default_build
-            row = rows[BY_VARIANT[key].name]
-            builds = self._call(self._speech_builds)
-            loaded = bool(live["loaded"]) and builds["active"] == key
-            status = builds["switch"] or {}
-            single = model(row["name"])
-            page["model"] = {
-                "partial": single, "final": single, "single": True,
-                "ready": row["installed"] and status.get("state") not in ("downloading", "failed"),
-                "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
-                "downloading": status.get("state") == "downloading", "alternative": None,
-                "device": row["backend"].lower() if key == "gpu" else "cpu",
-                "gpu": speech["gpu"], "measured_on": speech["measured_on"],
-                "switch": status,
-            }
-        elif self._gpu_first_run():
-            page["model"] = self._gpu_model(live, speech)
-        return page
 
-    @staticmethod
-    def _mac_link():
-        if sys.platform != "darwin":
-            return None
-        from .. import mac_app  # noqa: PLC0415
 
-        return mac_app.current
 
-    def _mac_access(self) -> dict | None:
-        link = self._mac_link()
-        access = getattr(link, "access", None)
-        return dict(access) if isinstance(access, dict) else None
 
-    def start_access(self, body: dict) -> dict:
-        """Ask Flow.app to ask macOS for one permission, or to relaunch Flow."""
-        from .. import mac_app  # noqa: PLC0415
 
-        which = body.get("which")
-        link = self._mac_link()
-        if link is None:
-            raise ApiError("Only Flow.app asks for Mac permissions")
-        if which == "relaunch":
-            link.emit("relaunch")
-        elif which in mac_app.ACCESS:
-            link.emit("ask", which)
-        else:
-            raise ApiError("Unknown permission")
-        return self.start_page({})
-
-    def _send_word(self) -> str:
-        """The word that ends a hands-free utterance, defaulting to the shipped one.
-
-        `SEND_WORD` is the fallback rather than a display of it: a first run with no
-        profile still has to tell the truth, and the shipped default is the word that is
-        actually going to work.
-        """
-        from ..edits import SEND_WORD
-
-        words = getattr(self.session, "send_words", None)
-        if isinstance(words, (tuple, list)) and words and isinstance(words[0], str):
-            return words[0]
-        return SEND_WORD
-
-    def start_listen(self, body: dict) -> dict:
-        """The microphone test: start listening, or stop."""
-        task = self.home.voice.listen
-        action = body.get("action")
-        if action == "start":
-            busy = self.home.voice.busy()
-            if busy and not task.busy:
-                raise ApiError(busy)
-            why = task.start()
-            if why:
-                raise ApiError(why)
-        elif action == "stop":
-            task.stop()
-        else:
-            raise ApiError("the action is start or stop")
-        return self.start_page({})
-
-    def start_mic(self, body: dict) -> dict:
-        """Choose the microphone from the first run, with the test listening to it after.
-
-        The test is stopped — its stream closed — before the switch, because a switch
-        refreshes PortAudio and that is only safe with no stream open (`Mic.use`).
-        """
-        name = body.get("name")
-        if name is not None and not isinstance(name, str):
-            raise ApiError("a microphone is named by its name")
-        task = self.home.voice.listen
-        was_listening = task.busy
-        task.stop()
-        if not self._call(lambda: self.session.set_microphone(name or None)):
-            raise ApiError("the microphone did not change - the note on the pill says why")
-        if was_listening:
-            task.start()
-        return self.start_page({})
-
-    def _gpu_first_run(self) -> bool:
-        """Whether this launch's model step is Parakeet's GPU build and not Whisper's pair.
-
-        `Home.gpu_auto` is `--engine auto`'s own answer for the launch, and a person who has
-        since said no (`_cancel_download`, or choosing Whisper) has a saved "whisper" and
-        gets Whisper's step back. Nothing here re-derives the precedence.
-        """
-        saved = getattr(self.profile, "engine", "") if self.profile is not None else ""
-        return bool(self.home.gpu_auto) and saved in ("", "parakeet")
-
-    def _gpu_model(self, live: dict, speech: dict) -> dict:
-        """`start_page`'s model step on a PC where Parakeet's GPU build is the engine.
-
-        One model does the preview and the pasted words, so the page draws one line
-        (`single`). Its download is the job the background fetch started - read, never
-        started a second time - and "ready" is the build being installed. The smaller
-        alternative is the CPU Whisper pair, as everywhere else.
-        """
-        from .. import parakeet
-        from ..asr import default_models
-        from .models import PARAKEET_GPU, complete
-
-        row = next(m for m in speech["models"] if m["name"] == PARAKEET_GPU.name)
-        job = self.home.models.downloads.jobs().get(PARAKEET_GPU.name)
-        shown = {"name": PARAKEET_GPU.name, "installed": bool(row["installed"]),
-                 "size_text": row["size_text"], "speed": row["speed"],
-                 "download": row["download"]}
-        small = default_models("cpu")
-        missing = sum(BY_NAME[n].size for n in small if not complete(BY_NAME[n].repo))
-        return {
-            "partial": shown, "final": shown, "single": True,
-            "ready": shown["installed"],
-            "downloading": job is not None and job.state == "running",
-            "loaded": bool(live["loaded"]) and live["engine"] == "parakeet",
-            "loading": speech["loading"],
-            "device": parakeet.gpu_backend()[0] or speech["device"],
-            "gpu": speech["gpu"],
-            "measured_on": speech["measured_on"],
-            "alternative": {"partial": small[0], "final": small[1],
-                            "size_text": human(missing) if missing else ""},
-        }
-
-    def start_models(self, body: dict) -> dict:
-        """Get the speech models ready: the ones this PC will use, or the smaller pair.
-
-        "download" fetches whichever of the session's own models are missing — without
-        pinning them, so a later GPU still gets what suits it — and warms the session
-        once they are all here. "smaller" is a choice, and is saved as one, through the
-        Models page's own route. "cancel" stops what is downloading.
-        """
-        action = body.get("action")
-        if getattr(self.home, "build_choices", ()):
-            if action == "download":
-                self._call(lambda: self.home.stage_build(self.home.default_build))
-            elif action == "cancel":
-                self._call(self.home.cancel_build)
-            else:
-                raise ApiError("the action is download or cancel")
-            return self.start_page({})
-        names = self._call(lambda: getattr(getattr(self.session, "asr", None), "names", None))
-        names = names if isinstance(names, tuple) else ()
-        from .models import PARAKEET_GPU, complete
-
-        if self._gpu_first_run() and action in ("download", "cancel"):
-            # Parakeet's GPU build is this launch's model: the same download the background
-            # fetch started (`start` returns the running job rather than a second one), with
-            # the same switch when it lands. Whisper's `warm` is not this engine's business.
-            if action == "download":
-                from .. import parakeet
-
-                if parakeet.model_present("gpu"):
-                    warm = getattr(self.session, "warm", None)
-                    if callable(warm):
-                        self._call(warm)
-                else:
-                    self.home.models.downloads.start(PARAKEET_GPU, then_use="engine")
-            else:
-                self._cancel_download(PARAKEET_GPU)
-            return self.start_page({})
-        if action == "download":
-            missing = [BY_NAME[n] for n in names if n in BY_NAME and not complete(BY_NAME[n].repo)]
-            if missing:
-                self.home.warm_when_ready = True
-                for spec in missing:
-                    self.home.models.downloads.start(spec)
-            else:
-                warm = getattr(self.session, "warm", None)
-                if callable(warm):
-                    self._call(warm)
-        elif action == "smaller":
-            from ..asr import default_models
-
-            partial, final = default_models("cpu")
-            if self._gpu_first_run():
-                # Asking for the smaller Whisper pair declines the Parakeet build, the way
-                # cancelling its download does.
-                self._cancel_download(PARAKEET_GPU)
-                self._remember_whisper()
-            self.model_use({"partial": partial, "final": final})
-        elif action == "cancel":
-            self.home.warm_when_ready = False
-            for name in names:
-                if name in BY_NAME:
-                    self.home.models.downloads.cancel(name)
-        else:
-            raise ApiError("the action is download, smaller or cancel")
-        return self.start_page({})
-
-    def start_done(self, _body: dict) -> dict:
-        """The first run is over — finished or skipped. It does not open again.
-
-        Whatever the steps left listening is stopped: a first run closed half-way
-        through a tuning must not keep the pill's microphone.
-        """
-        profile = self._need_profile()
-        self.home.voice.listen.stop()
-        self.home.voice.tune.cancel()
-
-        def apply() -> bool:
-            profile.welcomed = True
-            return profile.save()
-
-        if not self._call(apply):
-            raise ApiError(f"could not save {profile.path}")
-        return self.start_page({})
 
     # -- Settings -------------------------------------------------------------
 
-    def settings(self, _body: dict) -> dict:
-        from ..audio import input_devices
 
-        s = self.session
-        profile = self.profile
-        hotkeys = self.home.hotkeys
-        chord = getattr(hotkeys, "chord", None) if hotkeys is not None else None
-        ask_chord = getattr(hotkeys, "ask_chord", None) if hotkeys is not None else None
 
-        def read() -> dict:
-            mic = getattr(s, "mic", None)
-            return {
-                "current": getattr(mic, "device_name", "") or "",
-                "last_silent_blocks": getattr(self.home.surface, "last_silent_blocks", None),
-                # A device index with no name behind it came from `--device`: the page
-                # says so, because that is the one choice this page did not make.
-                "flag": (getattr(mic, "pinned", None) is not None
-                         and not getattr(mic, "want", None)),
-                "workspace": getattr(s, "workspace", None),
-                "read_answers": not bool(getattr(s, "muted", True)),
-            }
 
-        live = self._call(read)
-        chosen = getattr(hotkeys, "chosen", {}) if hotkeys is not None else {}
-        overrides = getattr(profile, "hotkeys", {}) if profile is not None else {}
-        table = getattr(hotkeys, "shortcuts", None) if hotkeys is not None else None
-        notes = dict(getattr(table, "clashes", {}) or {})
-        for action in getattr(table, "voiceover", ()) or ():
-            notes[action] = ("off while VoiceOver runs: it uses Control+Option, and Flow "
-                             "gives those keys back until it stops")
-        rows = [{"action": action, "label": label, "combo": chosen.get(action, ""),
-                 "override": overrides.get(action, "") if isinstance(overrides.get(action), str)
-                 else "", "note": notes.get(action, "")}
-                for action, label in HOTKEY_LABELS.items()]
-        paths = {
-            "settings": str(profile.path.parent) if profile is not None else "",
-            "trace": str(Path(self.home.trace_path).parent) if self.home.trace_path else "",
-            "lexicon": str(self.home.lexicon_path or ""),
-        }
-        return {
-            "mic": {
-                "devices": input_devices(),
-                "current": live["current"],
-                "chosen": getattr(profile, "mic_device", None) if profile is not None else None,
-                "flag": live["flag"],
-                "last_silent_blocks": live["last_silent_blocks"],
-            },
-            "shortcuts": {
-                "available": hotkeys is not None,
-                "lite": bool(self.home.lite),
-                "chord": {
-                    "keys": getattr(profile, "chord", "") if profile is not None else "",
-                    "active": chord is not None,
-                    "describe": chord.describe() if chord is not None else "",
-                    "gesture": getattr(chord, "gesture", None)
-                    or (getattr(profile, "gesture", "hold") if profile is not None else "hold"),
-                },
-                "ask_chord": {
-                    "keys": getattr(profile, "ask_chord", "") if profile is not None else "",
-                    "active": ask_chord is not None,
-                    "describe": ask_chord.describe() if ask_chord is not None else "",
-                },
-                "hotkeys": rows,
-            },
-            "send": {
-                "word": s.send_words[0],
-                "enter_word": s.send_words[1],
-                "presets": list(SEND_WORD_PRESETS),
-                "pastes": bool(getattr(s, "pastes", True)),
-            },
-            "workspaces": {
-                "current": live["workspace"],
-                "recent": list(getattr(profile, "workspaces", []) or []) if profile else [],
-            },
-            "ask": {"read_answers": live["read_answers"],
-                    "speaks": getattr(s, "speaker", None) is not None},
-            "startup": {
-                "warm": bool(getattr(profile, "warm", True)) if profile else True,
-                # Read the same way `warm` is - through getattr, defaulting to the safe
-                # answer when there is no profile at all, which is what a demo or a
-                # `--no-profile` launch hands this page. Off is the answer that can
-                # never be wrong about somebody's privacy.
-                "check": bool(getattr(profile, "check_update", False)) if profile else False,
-            },
-            # No "design" and no "classic" here since 2026-11-23: Flow has one pill
-            # (decisions.md, "One surface"), so the page has no Design row to draw, no
-            # Classic panel to size or place, and no route for either.
-            # Whether Refine and Ask raise a panel while you talk (the earlier flow).
-            "flows": {"panel": bool(getattr(profile, "panel_flows", False)) is True
-                      if profile is not None else False},
-            "apps": _app_rows(profile),
-            "writing": _writing(profile),
-            "lenses": _lenses(profile),
-            "paths": paths,
-            "profile": profile is not None,
-            "version": version(),
-            "history": self._history_state(),
-        }
 
-    def set_mic(self, body: dict) -> dict:
-        name = body.get("name")
-        if name is not None and not isinstance(name, str):
-            raise ApiError("a microphone is named by its name")
-        if not self._call(lambda: self.session.set_microphone(name or None)):
-            raise ApiError("the microphone did not change - the note on the pill says why")
-        return self.settings({})
 
-    def set_gesture(self, body: dict) -> dict:
-        gesture = body.get("gesture")
-        if gesture not in ("hold", "toggle"):
-            raise ApiError("the gesture is hold or toggle")
-        chord = getattr(self.home.hotkeys, "chord", None) if self.home.hotkeys else None
-        profile = self._need_profile()
 
-        def apply() -> None:
-            # The same one-line change `ui.Pill._gesture_menu` makes: the hook reads the
-            # attribute on every key event, so assigning it is the whole switch.
-            if chord is not None:
-                chord.gesture = gesture
-            profile.gesture = gesture
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_hotkey(self, body: dict) -> dict:
-        action = body.get("action")
-        combo = body.get("combo", "")
-        if action not in HOTKEY_LABELS:
-            raise ApiError("there is no shortcut by that name")
-        if not isinstance(combo, str):
-            raise ApiError("a shortcut is written like ctrl+alt+space")
-        combo = combo.strip().lower()
-        profile = self._need_profile()
-        if combo:
-            parse = _hotkey_module("parse")
-            if parse is not None:
-                binding, why = parse(combo)
-                if binding is None:
-                    raise ApiError(f"{combo}: {why}")
 
-        def apply() -> None:
-            table = dict(profile.hotkeys)
-            if combo:
-                table[action] = combo
-            else:
-                table.pop(action, None)
-            profile.hotkeys = table
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_chord(self, body: dict) -> dict:
-        keys = body.get("keys", "")
-        if not isinstance(keys, str):
-            raise ApiError(f"the chord is written like {CHORD_EXAMPLE}")
-        keys = keys.strip().lower()
-        profile = self._need_profile()
-        if keys:
-            parse_chord = _hotkey_module("parse_chord")
-            if parse_chord is not None:
-                mods, why = parse_chord(keys)
-                if mods is None:
-                    raise ApiError(f"{keys}: {why}")
-                ask, _why = parse_chord(getattr(profile, "ask_chord", "") or "")
-                if ask is not None and ask == mods:
-                    raise ApiError(f"{keys}: those are the Ask keys - one press would "
-                                   "start both")
 
-        def apply() -> None:
-            profile.chord = keys
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_ask_chord(self, body: dict) -> dict:
-        """Ask's keys, as `set_chord` sets the talk keys: judged by `parse_chord`, empty
-        for off, applied at the next start. The talk keys' own shape is refused — one
-        press would start both holds."""
-        keys = body.get("keys", "")
-        if not isinstance(keys, str):
-            raise ApiError(f"the Ask keys are written like {ASK_CHORD_EXAMPLE}")
-        keys = keys.strip().lower()
-        profile = self._need_profile()
-        if keys:
-            parse_chord = _hotkey_module("parse_chord")
-            if parse_chord is not None:
-                mods, why = parse_chord(keys)
-                if mods is None:
-                    raise ApiError(f"{keys}: {why}")
-                talk, _why = parse_chord(getattr(profile, "chord", "") or "")
-                if talk is not None and talk == mods:
-                    raise ApiError(f"{keys}: those are the talk keys - one press would "
-                                   "start both")
 
-        def apply() -> None:
-            profile.ask_chord = keys
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_send(self, body: dict) -> dict:
-        word = body.get("word")
-        profile = self._need_profile()
-        # The presets only, as the menu offers: each passed the 0-of-580 corpus gate that
-        # "boom" did (`edits.SEND_WORD_PRESETS`), and a word typed into a box cannot be
-        # measured before it is live. A word already set by hand is kept, not refused.
-        if word not in SEND_WORD_PRESETS and word != profile.send_word:
-            raise ApiError("choose one of the listed words - each was tested so it does not "
-                           "fire by accident")
 
-        def apply() -> None:
-            profile.send_word = word
-            profile.send_enter_word = enter_word(word)
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_workspace(self, body: dict) -> dict:
-        path = body.get("path")
-        if path is not None and not isinstance(path, str):
-            raise ApiError("a workspace is a folder path")
-        if path and not Path(path).is_dir():
-            raise ApiError(f"{path} is not a folder on {HERE}")
-        self._switch_workspace(path or None)
-        return self.settings({})
 
-    def add_workspace(self, body: dict) -> dict:
-        path = body.get("path")
-        if path in (None, ""):
-            path = pick_folder()
-            if not path:
-                return self.settings({})
-        if not isinstance(path, str) or not Path(path).is_dir():
-            raise ApiError(f"{path} is not a folder on {HERE}")
-        self._switch_workspace(path)
-        return self.settings({})
 
-    def _switch_workspace(self, path: str | None) -> None:
-        """Move Ask to `path`, or say that it stayed.
 
-        `Session.set_workspace` answers False both for the folder it is already in, which
-        is no refusal at all, and for a switch it refused — the folder has gone, or an
-        answer is still in flight — with a note on the pill saying which. Only the second
-        is an error here: the page must not report a change that the next question will
-        not be grounded in.
-        """
-        from ..profile import path_key
 
-        s = self.session
 
-        def switch() -> bool:
-            return bool(s.set_workspace(path)) or \
-                path_key(getattr(s, "workspace", None)) == path_key(path)
 
-        if not self._call(switch):
-            raise ApiError("the workspace did not change - the note on the pill says why")
 
-    def forget_workspace(self, body: dict) -> dict:
-        path = body.get("path")
-        profile = self._need_profile()
-        from ..profile import path_key
 
-        def apply() -> None:
-            profile.workspaces = [w for w in profile.workspaces if path_key(w) != path_key(path)]
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_read_answers(self, body: dict) -> dict:
-        """Whether Ask's answers are read aloud (decisions.md 2026-11-24). Off by
-        default; the same switch as the Voice page's mute, remembered in the profile."""
-        want = bool(body.get("on"))
-        s = self.session
-        if getattr(s, "speaker", None) is None:
-            raise ApiError(f"spoken replies are not available on {HERE}")
-        self._call(lambda: s.toggle_speech() if (not bool(s.muted)) != want else None)
-        return self.settings({})
 
-    def set_warm(self, body: dict) -> dict:
-        profile = self._need_profile()
-        want = bool(body.get("on"))
 
-        def apply() -> None:
-            profile.warm = want
 
-        self._call(apply)
-        self._save()
-        return self.settings({})
 
-    def set_check_update(self, body: dict) -> dict:
-        """Turn the startup update check on or off, and save it.
 
-        A separate handler from `set_warm` rather than another key on it, because the two
-        are not the same kind of setting and the difference is the whole reason this one
-        defaults off: `warm` decides whether this machine spends CPU, and `check` decides
-        whether it opens a connection to somebody else's. Saving it is the moment the
-        promise changes, so it goes through `_call` like any other write rather than
-        being applied to the object behind the bridge's back.
 
-        Takes effect on the next launch, and says so in the page text rather than here:
-        the thread is started in `__main__` before this page can exist, so nothing this
-        handler does can reach the check that already ran or not run.
-        """
-        profile = self._need_profile()
-        want = bool(body.get("on"))
 
-        def apply() -> None:
-            profile.check_update = want
-
-        self._call(apply)
-        self._save()
-        return self.settings({})
-
-    def set_flows(self, body: dict) -> dict:
-        """Turn the earlier panel flow on or off, now: the pill on screen is told as
-        well as the profile, so the next hold is already the flow that was chosen."""
-        profile = self._need_profile()
-        panel = body.get("panel")
-        if not isinstance(panel, bool):
-            raise ApiError("say true or false")
-        surface = self.home.surface
-        session = self.session
-
-        def apply() -> None:
-            profile.panel_flows = panel
-            # Only a surface that has the flow is told. The shipped surface has no
-            # such attribute and keeps its own.
-            if surface is not None and hasattr(type(surface), "panel_flows"):
-                surface.panel_flows = panel
-                session.refine_says_more = panel
-                session.refine_lands = not panel
-
-        self._call(apply)
-        self._save()
-        return self.settings({})
-
-    def set_app(self, body: dict) -> dict:
-        """One program's two settings: the kind Refine writes there, and an extra
-        instruction for it. Each is changed only when the request names it, so the
-        page's kind picker cannot wipe an instruction and the reverse.
-
-        An instruction that is absent keeps its old meaning - remove the entry - only
-        when no kind is named either, which is the request every caller made before
-        kinds existed.
-        """
-        profile = self._need_profile()
-        exe = str(body.get("exe") or "").strip().lower()
-        text = body.get("instruction")
-        kind = body.get("kind")
-        if not exe.endswith(".exe") or len(exe) > 80 or "\\" in exe or "/" in exe:
-            raise ApiError("name the program as its file is called, like code.exe")
-        if text is not None and (not isinstance(text, str) or len(text) > 400):
-            raise ApiError("keep the instruction to a sentence or two")
-        if kind is not None and kind not in ("", kinds.AUTO) and not kinds.valid(kind):
-            raise ApiError("that is not one of your styles")
-
-        def apply() -> None:
-            if text is not None or kind is None:
-                table = dict(profile.apps)
-                if text and text.strip():
-                    table[exe] = text.strip()
-                else:
-                    table.pop(exe, None)
-                profile.apps = table
-            if kind is not None:
-                chosen = dict(getattr(profile, "kinds", {}) or {})
-                if kinds.valid(kind):
-                    chosen[exe] = kind
-                else:
-                    # "" and "auto" both mean: let Flow work it out from the window.
-                    chosen.pop(exe, None)
-                profile.kinds = chosen
-
-        self._call(apply)
-        self._save()
-        return self.settings({})
-
-    def _styles_changed(self) -> None:
-        """A style was added, renamed or deleted: every caller of `kinds` sees it now."""
-        kinds.register(getattr(self.profile, "styles", None))
-
-    def set_style(self, body: dict) -> dict:
-        """Change one style (decisions.md 2026-11-24): its instructions, a built-in back
-        to the original, one of yours renamed, or one of yours deleted.
-
-        A deleted style that was selected, or chosen for a program, falls back to Prompt
-        there, as `kinds.resolve` would read it anyway - said by the page, not guessed.
-        """
-        profile = self._need_profile()
-        key = body.get("key")
-        text, name = body.get("instructions"), body.get("name")
-        if key not in profile.style_keys():
-            raise ApiError("that is not one of your styles")
-        if text is not None and (not isinstance(text, str) or not text.strip()
-                                 or len(text) > STYLE_MAX):
-            raise ApiError(f"a style needs instructions, at most {STYLE_MAX} characters")
-        builtin = key in kinds.ORDER
-        if name is not None:
-            if builtin:
-                raise ApiError("a built-in style keeps its name")
-            if not isinstance(name, str) or not name.strip() or len(name.strip()) > kinds.NAME_MAX:
-                raise ApiError(f"give it a name of at most {kinds.NAME_MAX} characters")
-        if body.get("delete") and builtin:
-            raise ApiError("a built-in style cannot be deleted - put it back to the original")
-
-        def apply() -> None:
-            if body.get("delete"):
-                profile.styles = [e for e in profile.styles if e["key"] != key]
-                profile.kinds = {exe: k for exe, k in profile.kinds.items() if k != key}
-                profile.style_used.pop(key, None)
-                if profile.refine_kind == key:
-                    profile.refine_kind = kinds.PROMPT
-                return
-            if builtin:
-                edits = dict(profile.style_edits)
-                if body.get("reset"):
-                    edits.pop(key, None)
-                elif text is not None:
-                    edits[key] = text.strip()
-                profile.style_edits = edits
-                return
-            for entry in profile.styles:
-                if entry["key"] == key:
-                    if text is not None:
-                        entry["instructions"] = text.strip()
-                    if name is not None:
-                        entry["name"] = " ".join(name.split())
-
-        self._call(apply)
-        self._styles_changed()
-        self._save()
-        return self.settings({})
-
-    def new_style(self, body: dict) -> dict:
-        """A style of your own: a name you can pick it by, and instructions."""
-        profile = self._need_profile()
-        name, text = body.get("name"), body.get("instructions")
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > kinds.NAME_MAX:
-            raise ApiError(f"give it a name of at most {kinds.NAME_MAX} characters")
-        if not isinstance(text, str) or not text.strip() or len(text) > STYLE_MAX:
-            raise ApiError(f"a style needs instructions, at most {STYLE_MAX} characters")
-        if len(profile.styles) >= STYLES_MAX:
-            raise ApiError(f"that is {STYLES_MAX} styles already - delete one first")
-        clean = " ".join(name.split())
-        if any(e["name"].lower() == clean.lower() for e in profile.styles) or any(
-                kinds.KINDS[k].label.lower() == clean.lower() for k in kinds.ORDER):
-            raise ApiError("there is a style with that name already")
-        base = key = kinds.custom_key(clean)
-        n = 2
-        while key in profile.style_keys():
-            key = f"{base}-{n}"
-            n += 1
-
-        def apply() -> None:
-            profile.styles = [*profile.styles,
-                              {"key": key, "name": clean, "instructions": text.strip()}]
-
-        self._call(apply)
-        self._styles_changed()
-        self._save()
-        return self.settings({})
-
-    def set_lens(self, body: dict) -> dict:
-        """Select a lens, change its instructions, put a built-in back, or rename or
-        delete one of yours (decisions.md 2026-11-24). No lens has nothing to change."""
-        profile = self._need_profile()
-        key = body.get("key")
-        text, name = body.get("instructions"), body.get("name")
-        if key not in profile.lens_keys():
-            raise ApiError("that is not one of your lenses")
-        builtin = key in lenses.BUILT_IN
-        if key == lenses.NONE and (text is not None or body.get("reset") or name is not None
-                                   or body.get("delete")):
-            raise ApiError("No lens is the plain answer - there is nothing to change")
-        if text is not None and (not isinstance(text, str) or not text.strip()
-                                 or len(text) > lenses.TEXT_MAX):
-            raise ApiError(f"a lens needs instructions, at most {lenses.TEXT_MAX} characters")
-        if name is not None:
-            if builtin:
-                raise ApiError("a built-in lens keeps its name")
-            if not isinstance(name, str) or not name.strip() or len(name.strip()) > lenses.NAME_MAX:
-                raise ApiError(f"give it a name of at most {lenses.NAME_MAX} characters")
-        if body.get("delete") and builtin:
-            raise ApiError("a built-in lens cannot be deleted - put it back to the original")
-
-        def apply() -> None:
-            if body.get("select"):
-                profile.lens = key
-            if body.get("delete"):
-                profile.lenses = [e for e in profile.lenses if e["key"] != key]
-                profile.lens_used.pop(key, None)
-                if profile.lens == key:
-                    profile.lens = lenses.NONE
-                return
-            if builtin:
-                edits = dict(profile.lens_edits)
-                if body.get("reset"):
-                    edits.pop(key, None)
-                elif text is not None:
-                    edits[key] = text.strip()
-                profile.lens_edits = edits
-                return
-            for entry in profile.lenses:
-                if entry["key"] == key:
-                    if text is not None:
-                        entry["instructions"] = text.strip()
-                    if name is not None:
-                        entry["name"] = " ".join(name.split())
-
-        self._call(apply)
-        self._save()
-        return self.settings({})
-
-    def new_lens(self, body: dict) -> dict:
-        """A lens of your own: a name and how to look at a question."""
-        profile = self._need_profile()
-        name, text = body.get("name"), body.get("instructions")
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > lenses.NAME_MAX:
-            raise ApiError(f"give it a name of at most {lenses.NAME_MAX} characters")
-        if not isinstance(text, str) or not text.strip() or len(text) > lenses.TEXT_MAX:
-            raise ApiError(f"a lens needs instructions, at most {lenses.TEXT_MAX} characters")
-        if len(profile.lenses) >= STYLES_MAX:
-            raise ApiError(f"that is {STYLES_MAX} lenses already - delete one first")
-        clean = " ".join(name.split())
-        taken = [profile.lens_label(k).lower() for k in profile.lens_keys()]
-        if clean.lower() in taken:
-            raise ApiError("there is a lens with that name already")
-        base = key = lenses.custom_key(clean)
-        n = 2
-        while key in profile.lens_keys():
-            key = f"{base}-{n}"
-            n += 1
-
-        def apply() -> None:
-            profile.lenses = [*profile.lenses,
-                              {"key": key, "name": clean, "instructions": text.strip()}]
-
-        self._call(apply)
-        self._save()
-        return self.settings({})
-
-    def set_writing(self, body: dict) -> dict:
-        """What Refine writes when no program's own entry decides it, and the name an
-        email is signed with."""
-        profile = self._need_profile()
-        default, name = body.get("default"), body.get("name")
-        if default is not None and default not in profile.style_keys():
-            raise ApiError("that is not one of your styles")
-        if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
-            raise ApiError(f"keep the name under {NAME_MAX} characters")
-
-        def apply() -> None:
-            if default is not None:
-                profile.refine_kind = default
-            if name is not None:
-                profile.name = " ".join(name.split())
-
-        self._call(apply)
-        self._save()
-        return self.settings({})
-
-    def update(self, _body: dict) -> dict:
-        line, ran = check_update()
-        return {"line": line, "ran": ran}
 
     def open_folder(self, body: dict) -> dict:
         """Open one of Flow's own folders in the file manager. Only these, never a path
@@ -2611,3 +1362,5 @@ def pick_folder() -> str:
 
 
 __all__ = ["Api", "ApiError", "human"]
+
+from . import page_services as _page_services

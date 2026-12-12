@@ -39,6 +39,7 @@ from . import edits, kinds, lenses
 from .history import CHOICES as HISTORY_CHOICES
 from .history import DAYS as HISTORY_DAYS
 from .history import DAYS_DEFAULT as HISTORY_DAYS_DEFAULT
+from .languages import CODES as LANGUAGE_CODES
 from .refine import EFFORT_DEFAULT, EFFORTS, MAX_TIMEOUT_SEC
 
 
@@ -324,6 +325,8 @@ GESTURE_DEFAULT = "hold"
 #: Classic pill stays one choice away on Flow Home's Settings page for a release.
 DESIGN_DEFAULT = "compact"
 DESIGNS = ("current", "compact")
+THEME_DEFAULT = "light"
+THEMES = ("light", "dark", "system")
 
 #: When Ask may carry a picture of your window (decisions.md 2026-12-04). "click": the
 #: eye in the Ask panel, one question at a time - the default, because the user chooses
@@ -502,6 +505,7 @@ class Profile:
         #: profile gets the notice once rather than never: an upgrade is the first time
         #: this warning has existed at all. Additive, schema stays 1.
         self.converse_seen: bool = False
+        self.split_hint_seen: bool = False
         #: How many words have reached the draft from speech on this machine, ever, and
         #: how many milliseconds of speech were behind them. The lifetime half of
         #: `flow --stats`; the today half is derived from the trace, which is the only
@@ -568,6 +572,7 @@ class Profile:
         self.style_edits: dict[str, str] = {}
         #: When each style was last used, seconds since the epoch, for the Styles page.
         self.style_used: dict[str, float] = {}
+        self.style_shortcuts: dict[str, str] = {}
         #: The selected lens Ask answers through (`flow/lenses.py`, decisions.md
         #: 2026-11-24). "none" - a plain answer - unless somebody chose another.
         self.lens: str = lenses.NONE
@@ -620,6 +625,8 @@ class Profile:
         #: in the same press (`switch_design`, 2026-09-04), so this is the preference
         #: the next launch starts from rather than the only way the switch happens.
         self.design: str = DESIGN_DEFAULT
+        #: Home's appearance. The pill never reads this: it stays dark in every theme.
+        self.theme: str = THEME_DEFAULT
         #: Which model to ask the agent CLI for, "" meaning whatever it defaults to, and
         #: how hard to let it think. Both apply to whichever CLI answers - `refine.tuned`
         #: drops either for a CLI not measured to accept it.
@@ -676,6 +683,11 @@ class Profile:
         #: the system default, which is also what a name that is not connected falls back
         #: to, said out loud at launch.
         self.mic_device: str | None = None
+        self.languages: list[str] = list(LANGUAGE_CODES)
+        self.mic_order: list[str] = []
+        self.sounds: bool = False
+        self.pause_media: bool = False
+        self.ignored_apps: list[str] = []
         #: How long to wait for the agent CLI, in seconds, or None for the shipped
         #: `refine.TIMEOUT_SEC`. `--cli-timeout` wins over it.
         self.cli_timeout: float | None = None
@@ -744,6 +756,7 @@ class Profile:
         # Absent means False: the default is "has not been told", so an upgrade shows
         # the notice once.
         self.converse_seen = take("converse_seen", _flag, False)
+        self.split_hint_seen = take("split_hint_seen", _flag, False)
         self.welcomed = take("welcomed", _flag, False)
         self.voice = take("voice", _text)
         # Absent, null and blank all mean "use the shipped word", because none of them is
@@ -783,6 +796,7 @@ class Profile:
         self.styles = take("styles", lambda v, _d: _styles(v), [])
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
+        self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
         self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
         if self.refine_kind not in self.style_keys():
             self.refine_kind = REFINE_KIND_DEFAULT
@@ -805,6 +819,10 @@ class Profile:
         self.design = take("design", _text, DESIGN_DEFAULT)
         if self.design not in DESIGNS:
             self.design = DESIGN_DEFAULT
+        self.theme = take("theme", _text, THEME_DEFAULT)
+        if self.theme not in THEMES:
+            self.faults.append("theme")
+            self.theme = THEME_DEFAULT
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
@@ -841,6 +859,14 @@ class Profile:
             self.faults.append("parakeet_model")
             self.parakeet_model = "auto"
         self.mic_device = take("mic_device", _text)
+        selected = take("languages", lambda v, _d: _text_list(v, len(LANGUAGE_CODES)),
+                        list(LANGUAGE_CODES))
+        self.languages = ([code for code in LANGUAGE_CODES if code in selected]
+                          if selected else list(LANGUAGE_CODES))
+        self.mic_order = take("mic_order", lambda v, _d: _text_list(v, 32), [])
+        self.sounds = take("sounds", _flag, False)
+        self.pause_media = take("pause_media", _flag, False)
+        self.ignored_apps = take("ignored_apps", lambda v, _d: _text_list(v, 64), [])
         # A wait is a positive number of seconds no longer than the flag would accept;
         # anything else degrades to the shipped wait and is named, like any wrong type.
         timeout = take("cli_timeout", _number)
@@ -919,6 +945,7 @@ class Profile:
             "read_answers": self.read_answers,
             "check_update": self.check_update,
             "converse_seen": self.converse_seen,
+            "split_hint_seen": self.split_hint_seen,
             "welcomed": self.welcomed,
             "send_word": self.send_word,
             "send_enter_word": self.send_enter_word,
@@ -942,6 +969,7 @@ class Profile:
             "styles": [dict(e) for e in self.styles],
             "style_edits": dict(self.style_edits),
             "style_used": dict(self.style_used),
+            "style_shortcuts": dict(self.style_shortcuts),
             "lens": self.lens,
             "lenses": [dict(e) for e in self.lenses],
             "lens_edits": dict(self.lens_edits),
@@ -957,6 +985,7 @@ class Profile:
             "mic_at": _pair(self.mic_at),
             "gesture": self.gesture,
             "design": self.design,
+            "theme": self.theme if self.theme in THEMES else THEME_DEFAULT,
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
             "acp": self.acp,
@@ -973,6 +1002,11 @@ class Profile:
             "mac_speech_migration": self.mac_speech_migration and not self.speech_build,
             "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
+            "languages": list(self.languages),
+            "mic_order": list(self.mic_order),
+            "sounds": self.sounds,
+            "pause_media": self.pause_media,
+            "ignored_apps": list(self.ignored_apps),
             "cli_timeout": self.cli_timeout,
             "warm": self.warm,
             "history": self.history if self.history in HISTORY_CHOICES else None,

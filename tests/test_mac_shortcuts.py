@@ -1,6 +1,6 @@
 """Mac parity, slice 2: the shortcuts, the Ask chord's tap, and VoiceOver.
 
-Windows takes its seven shortcuts with `RegisterHotKey`; a Mac takes the same table, in
+Windows takes its eight shortcuts with `RegisterHotKey`; a Mac takes the same table, in
 the same order, as Carbon hot keys through the helper (`keys_mac.MacShortcuts`,
 decisions.md 2026-12-09). The table and its parser live in `flow.shortcuts` so both
 platforms read one list. Nothing here starts the helper: it is a fake that answers.
@@ -109,7 +109,7 @@ class VoiceOver(unittest.TestCase):
         t = MacShortcuts(FakeHelper(voiceover=True), queue.Queue())
         t.register()
         self.assertEqual(t.voiceover, ["toggle", "send", "cancel", "mode", "quit"])
-        self.assertEqual(sorted(t.chosen), ["paste_last", "rewrite"])
+        self.assertEqual(sorted(t.chosen), ["open_notes", "paste_last", "rewrite"])
         self.assertTrue(any("VoiceOver" in line for line in t.lines()))
 
     def test_they_come_back_when_it_stops(self):
@@ -121,7 +121,7 @@ class VoiceOver(unittest.TestCase):
         self.assertEqual(len(t.chosen), len(shortcuts.DEFAULT_BINDINGS))
         self.assertEqual(t.voiceover, [])
         given_back = [c for c in helper.calls if c[0] == "unhotkey"]
-        self.assertEqual(len(given_back), 2)
+        self.assertEqual(len(given_back), 3)
 
     def test_the_helper_saying_so_re_registers_off_the_reader_thread(self):
         helper = Helper("/nonexistent", own_pid=999)

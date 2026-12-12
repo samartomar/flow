@@ -47,6 +47,11 @@ from .session import CONVERSE, DICTATE, REFINE, Session, State
 from .stats import today_note
 from .thread import MAX_TURNS as THREAD_MAX_TURNS
 from .version import version
+from .theme import (
+    ASK, CHIP, CODE, COMMAND, DIM, DISABLED, ERROR, HEARING, MODE, MUTED,
+    PLACEHOLDER, PRIMARY_FILL, PRIMARY_TEXT, RECOVER, REFINE as REFINE_TINT, RING, RING_OUTER,
+    RING_TOP, SEND, SHELL, TEXT, VOICE, WAITING,
+)
 
 
 #: How many device pixels one of this file's pixels is worth. 1.0 everywhere but a
@@ -601,6 +606,43 @@ def _no_activate(win) -> bool:
         _set_style(hwnd, GWL_EXSTYLE, _get_style(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE)
         return bool(_get_style(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
     except (AttributeError, OSError, tk.TclError):
+        return False
+
+
+def _allow_activate(win) -> bool:
+    """Let a deliberately clicked Flow window take keyboard input on Windows."""
+    if sys.platform != "win32":
+        return False
+    try:
+        win.update_idletasks()
+        hwnd = toplevel_hwnd(win)
+        if not hwnd:
+            return False
+        _set_style(hwnd, GWL_EXSTYLE, _get_style(hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE)
+        return not bool(_get_style(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
+    except (AttributeError, OSError, tk.TclError):
+        return False
+
+
+def mac_allow_activation(win) -> bool:
+    """Reverse only the panel's activation prevention after the user's click."""
+    if sys.platform != "darwin":
+        return False
+    got = _objc_send(ctypes.c_void_p)
+    responds = _objc_send(ctypes.c_bool, ctypes.c_void_p)
+    set_bool = _objc_send(None, ctypes.c_bool)
+    if None in (got, responds, set_bool):
+        return False
+    send, cls, sel = got
+    try:
+        win.update_idletasks()
+        ns = _ns_window_of(win)
+        if not ns or not responds[0](ns, sel(b"respondsToSelector:"),
+                                     sel(b"_setPreventsActivation:")):
+            return False
+        set_bool[0](ns, sel(b"_setPreventsActivation:"), False)
+        return True
+    except (OSError, ValueError, AttributeError, tk.TclError):
         return False
 
 
@@ -1219,45 +1261,30 @@ TRANSPARENT = "#ff00fe"  # keyed out by -transparentcolor; unlikely in real cont
 #: v2 opaque surface palette (decisions.md 2026-08-09, "one object, three windows").
 #: Every pixel here is fully opaque — no shadow, no alpha blend — so `SHELL` is both the
 #: window background and the base fill a hairline ring sits inside.
-SHELL = "#1A1D23"
-TEXT = "#E6E8ED"  # primary text
-MUTED = "#949AA6"  # secondary text — also idle/resting, which claims no state of its own
-CHIP = "#22262E"  # secondary chip fill, and the base fill everything else insets into
 
 #: The three-hairline elevation system that replaces a shadow no keyed-transparent window
 #: could composite anyway. `RING_OUTER` is the toplevel's own 1 px border — the seam
 #: against the desktop; `RING` traces a full inset rect just inside it; `RING_TOP` draws
 #: one segment, the top edge only, as the implied light source. A docked pill and panel
 #: share one `RING`-coloured seam where they meet, with no gap.
-RING_OUTER = "#0B0D10"
-RING = "#2E323B"
-RING_TOP = "#3A404B"
 
 #: Text tiers below `TEXT`/`MUTED`: `DIM` is tertiary text, `CODE` is the mono/code
 #: accent (also the secondary chip's label colour), `PLACEHOLDER` marks held or
 #: not-yet-final text (a draft still being spoken, a bubble past Send), and `DISABLED`
 #: is what a chip's label dims to when the row is waiting rather than clickable.
-DIM = "#656B78"
-CODE = "#C7CBD4"
-PLACEHOLDER = "#7E8590"
-DISABLED = "#5C6270"
 
 #: The primary chip — Send, Ask, Done, Bring it back — inverted from everything else on
 #: purpose: everything around it is dark-on-dark, and the one action worth a second
 #: look is the one that reads light-on-dark instead.
-PRIMARY_FILL = "#EAECF1"
-PRIMARY_TEXT = "#15171C"
 
 #: R13: colour encodes state, so the pill reads at a glance without being looked at.
 #: One colour, one job, never reused for two states — `REFINING` and `ASKING` still
 #: share one because they are the same wait from the user's side, and the surface that
 #: is showing already names which.
-HEARING = "#3ECF8E"  # green  - capturing speech
 #: Every indeterminate wait, wherever it is drawn: the pill's glyph and meter while a CLI
 #: is out, and the panel's three marching dots for the same wait. Named rather than
 #: written twice, because the dot used to be amber — one of the five unrelated jobs the
 #: one amber was doing, which is why none of them read as emphasis.
-WAITING = "#7AA2F7"  # blue   - waiting on a CLI
 ACCENT = {
     State.IDLE: MUTED,  # resting, armed or not — claims no state of its own
     State.LISTENING: HEARING,
@@ -1265,12 +1292,9 @@ ACCENT = {
     State.REFINING: WAITING,
     State.ASKING: WAITING,  # the same wait
 }
-ERROR = "#F2584A"
 
-#: The one place amber appears in the whole app: the "Bring it back" undo-after-send
-#: control. Not reused for a panel outline, a chip fill, or a loading dot elsewhere —
-#: see decisions.md 2026-08-09 for why the draft bubble's border gave up amber.
-RECOVER_ACCENT = "#E8A33D"
+#: The needs-you orange also identifies the "Bring it back" undo-after-send control.
+RECOVER_ACCENT = RECOVER
 
 #: The conversation card's identity, and the reason it is a constant rather than a mood.
 #:
@@ -1279,9 +1303,9 @@ RECOVER_ACCENT = "#E8A33D"
 #: and the loading dot — the "amber means five things" finding, where a colour spent
 #: everywhere emphasises nothing. Each of those went to the thing that actually describes
 #: it: neutral chrome for the outline, `PRIMARY_FILL` for the chip, `WAITING` for the dot.
-#: Amber is now spent once, on "Bring it back", the one control that undoes something
+#: The recovery colour is now spent once, on "Bring it back", the control that undoes something
 #: irreversible (decisions.md 2026-08-09).
-CARD_ACCENT = "#B48EF5"  # violet - the conversation card
+CARD_ACCENT = ASK  # violet - the conversation card
 
 #: P9. The answer, distinct from the user's own words. One violet now carries converse
 #: mode's whole identity — the mode-line label, the pill glyph, and this, the answer
@@ -1652,9 +1676,9 @@ PANEL_R = 12
 #: The mic and the meter beside them stay on `accent`, because those two *are* the state
 #: readout. Colour on the row means "this is a control"; colour on the meter means "this
 #: is what Flow is doing".
-ICON_SETTINGS = "#E1B75C"  # gold
-ICON_VOICE = "#43D5DC"     # cyan
-ICON_MODE = "#F19FD6"      # pink
+ICON_SETTINGS = REFINE_TINT  # gold
+ICON_VOICE = VOICE      # cyan
+ICON_MODE = MODE        # pink
 
 #: Room for the three icons that sit between the meter and the status word: settings,
 #: voice, mode.
@@ -2389,7 +2413,7 @@ def app_label(process: str) -> str:
 
 
 #: Where the row's marks come from now: `flow/glyphs.py`, which draws the compact
-#: canvas's language — 1.5 px round-capped strokes in a 14-16 px box, no fills — for
+#: canvas's language — 1.4 px round-capped strokes in a 14-16 px box, no fills — for
 #: both surfaces. The functions below keep their names and their signatures, because
 #: `COMMAND_GLYPHS`, `PRIMARY_GLYPHS`, `_row_icons`, `draw_primary` and the tests all
 #: address them by those; what changed is that each one is a call rather than a
@@ -2432,7 +2456,7 @@ def _speaker(c: tk.Canvas, cx: float, cy: float, colour: str, muted: bool, tags)
 #: What each session mode is called where a human reads it — the settings-row
 #: cascade and its radios. One map, so the day a fourth mode arrives the menu
 #: is one entry, not a scatter of two-way `!= DICTATE` reads.
-MODE_NAMES = {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Converse"}
+MODE_NAMES = {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Ask"}
 
 
 def _mode_glyph(c: tk.Canvas, cx: float, cy: float, colour: str, mode: str,
@@ -2572,7 +2596,7 @@ PRIMARY_GLYPHS = {"Send": _glyph_send, "Ask": _glyph_agent}
 
 #: The fill behind each glyph primary: Send in the green the meter turns while Flow is
 #: hearing you, Ask in the card's own violet — the surface the answer lands on.
-PRIMARY_COLOURS = {"Send": "#7BD88F", "Ask": CARD_ACCENT}
+PRIMARY_COLOURS = {"Send": SEND, "Ask": CARD_ACCENT}
 
 #: A glyph primary's box: wide enough to read as a button, not a mark. Plus the room
 #: for a countdown beside the glyph on the chips that carry one — reserved whether or
@@ -2631,14 +2655,14 @@ def draw_primary(c: tk.Canvas, key: str, label: str, x2: float, y2: float,
 #: what you promise". Fair. A design agreed and then quietly narrowed is worse than one
 #: never shown.
 COMMAND_COLOURS = {
-    "Refine": "#E1B75C",
-    "Continue": "#43D5DC",
-    "Edit": "#F19FD6",
-    "Was a command": "#A4CD79",
-    "Cancel": "#F19FD6",
-    "Use this": "#43D5DC",
-    "Copy": "#E1B75C",
-    "New conversation": "#A4CD79",
+    "Refine": REFINE_TINT,
+    "Continue": VOICE,
+    "Edit": MODE,
+    "Was a command": COMMAND,
+    "Cancel": MODE,
+    "Use this": VOICE,
+    "Copy": REFINE_TINT,
+    "New conversation": COMMAND,
 }
 
 #: Key -> glyph. A command with no entry here keeps its word, which is the honest
@@ -3578,7 +3602,7 @@ class Pill(tk.Tk):
             self.session.toggle_mode(to=target)
 
         for name, target in (("Dictate", DICTATE), ("Refine", REFINE),
-                             ("Converse", CONVERSE)):
+                             ("Ask", CONVERSE)):
             sub.add_radiobutton(
                 label=name, value=name, variable=self._mode_var,
                 command=lambda t=target: choose(t),
@@ -4844,6 +4868,10 @@ class Pill(tk.Tk):
                 rewrite = getattr(self.session, "rewrite_last", None)
                 if callable(rewrite):
                     rewrite()
+            elif name.startswith("style:"):
+                rewrite = getattr(self.session, "rewrite_last", None)
+                if callable(rewrite):
+                    rewrite(name.split(":", 1)[1])
             elif name == "quit":
                 self.quit_app()
                 return False

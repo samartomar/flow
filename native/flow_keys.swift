@@ -29,9 +29,8 @@
 //                                 OS would not create, `off` is `--no-tap`
 //      d <mod> / u <mod>          a modifier went down / up: ctrl, alt, shift, win
 //      k / K                      some other key went down / up — never which one
-//      c <window>                 a mouse button went down, over that window number
-//                                 (0 when the window server named none) — never where,
-//                                 never which button
+//      c <window>                 an ordinary click moved the caret, over that window
+//      b <button> / B <button>    a mouse side/middle or headset call button went down/up
 //      app <pid> <bundle> <name>  an app came to the front (`-` for no bundle id)
 //      h <n>                      shortcut number n was pressed (a Carbon hot key:
 //                                 macOS kept the key, no app received it)
@@ -146,6 +145,7 @@ let KEY_DELETE: CGKeyCode = 51
 /// `inject.TAKE_BACK_MAX`: the most one take-back may post, checked on both sides.
 let BACK_MAX = 800
 let KEY_ANSI_V: CGKeyCode = 9
+let SYSTEM_DEFINED = CGEventType(rawValue: 14)!
 
 // -- output -------------------------------------------------------------------------
 
@@ -204,11 +204,30 @@ final class Keys {
             emit("k")
         case .keyUp:
             emit("K")
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            // A click can move the caret, which is all Flow needs to know: the window it
-            // went to, so a click on Flow's own pill is not mistaken for one elsewhere.
-            // Never the position and never the button.
+        case .leftMouseDown, .rightMouseDown:
+            // An ordinary click can move the caret. Its window is all Flow may know.
             emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
+        case .otherMouseDown, .otherMouseUp:
+            let button = event.getIntegerValueField(.mouseEventButtonNumber)
+            let names: [Int64: String] = [2: "mouse3", 3: "mouse4", 4: "mouse5"]
+            if let name = names[button] {
+                if type == .otherMouseDown {
+                    emit("b \(name) \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
+                } else {
+                    emit("B \(name)")
+                }
+            } else if type == .otherMouseDown {
+                emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
+            }
+        case SYSTEM_DEFINED:
+            guard let media = NSEvent(cgEvent: event), media.subtype.rawValue == 8
+            else { return }
+            let data = media.data1
+            let key = (data & 0xFFFF0000) >> 16
+            let state = (data & 0xFF00) >> 8
+            guard key == NX_KEYTYPE_PLAY else { return }
+            if state == 0xA { emit("b headset_call") }
+            else if state == 0xB { emit("B headset_call") }
         case .flagsChanged:
             let code = event.getIntegerValueField(.keyboardEventKeycode)
             if code == KEY_FN || code == KEY_GLOBE {
@@ -244,6 +263,8 @@ final class Keys {
             | (1 << CGEventType.leftMouseDown.rawValue)
             | (1 << CGEventType.rightMouseDown.rawValue)
             | (1 << CGEventType.otherMouseDown.rawValue)
+            | (1 << CGEventType.otherMouseUp.rawValue)
+            | (1 << SYSTEM_DEFINED.rawValue)
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
@@ -455,7 +476,10 @@ func clip(_ text: String, save: Bool) {
         savedBoard = snapshot(pb)
     }
     pb.clearContents()
-    pb.setString(text, forType: .string)
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    pb.writeObjects([item])
     ourChange = pb.changeCount
 }
 
