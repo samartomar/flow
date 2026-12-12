@@ -2768,7 +2768,25 @@ class CompactPill(tk.Tk):
         ``_handed_over`` owns History. No Enter is pressed.
         """
         if self.on_send:
+            refusal = landing.check(self._target_landing_probe(), target)
+            if refusal:
+                problem = ("not pasted: Secure Keyboard Entry is on"
+                           if refusal == landing.SECURE_INPUT
+                           else "not pasted: no focused editable element")
+                _copy_to_clipboard(self, text)
+                self._recover = RECOVER_FRAMES
+                self._remember_landing_failure(refusal)
+                self._handed_over(text, problem, window=None)
+                return problem
             problem = self._hand(text, target)
+            if "secure keyboard entry" in problem.lower():
+                self._recover = RECOVER_FRAMES
+                self._remember_landing_failure(landing.SECURE_INPUT)
+            elif "not pasted" in problem.lower():
+                self._recover = RECOVER_FRAMES
+                self._remember_landing_failure(landing.NOT_PASTED)
+            else:
+                self._clear_landing_failures()
             self._handed_over(text, problem, window=None)
             return problem
         problem = _copy_to_clipboard(self, text)
@@ -3908,6 +3926,10 @@ class CompactPill(tk.Tk):
         m.add_command(label="Quit Flow", command=lambda: self.after_idle(self.quit_app))
 
     def _open_notes(self) -> None:
+        window = vars(self.session).get("flow_window")
+        if window is not None:
+            window.open("notes")
+            return
         opener = getattr(self.session, "open_notes", None)
         if callable(opener):
             opener()

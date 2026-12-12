@@ -299,6 +299,15 @@ class TestOpenNotesShortcut(unittest.TestCase):
 
 
 class TestSharedPillLanding(unittest.TestCase):
+    def test_open_notes_uses_the_flow_window_when_it_exists(self):
+        from flow.ui_compact import CompactPill
+
+        pill = CompactPill.__new__(CompactPill)
+        pill.session = session()
+        pill.session.flow_window = mock.Mock()
+        pill._open_notes()
+        pill.session.flow_window.open.assert_called_once_with("notes")
+
     def test_adapter_captures_the_pill_target_and_uses_its_hold_landing_handler(self):
         from flow.ui_compact import CompactPill
 
@@ -306,6 +315,7 @@ class TestSharedPillLanding(unittest.TestCase):
         pill.session = session(target_app="Terminal")
         pill.paste_target = 99
         pill.on_send = mock.Mock()
+        pill.landing_probe = lambda _target: None
         pill._hand = mock.Mock(return_value="not pasted: secure input")
         pill._handed_over = mock.Mock()
         landing = PillLanding(pill)
@@ -316,6 +326,24 @@ class TestSharedPillLanding(unittest.TestCase):
         pill._hand.assert_called_once_with("Words", 99)
         pill._handed_over.assert_called_once_with(
             "Words", "not pasted: secure input", window=None)
+
+    def test_adapter_uses_the_same_prepaste_target_probe(self):
+        from flow.ui_compact import CompactPill
+
+        pill = CompactPill.__new__(CompactPill)
+        pill.session = session(target_app="Terminal")
+        pill.paste_target = 99
+        pill.on_send = mock.Mock()
+        pill.landing_probe = mock.Mock(return_value="not_pasted")
+        pill._hand = mock.Mock()
+        pill._handed_over = mock.Mock()
+        landing = PillLanding(pill)
+        with mock.patch("flow.ui_compact._copy_to_clipboard", return_value=""):
+            problem = landing.deliver("Words", 99)
+        self.assertEqual(problem, "not pasted: no focused editable element")
+        pill._hand.assert_not_called()
+        pill._handed_over.assert_called_once_with(
+            "Words", "not pasted: no focused editable element", window=None)
 
 
 class FakeText:
