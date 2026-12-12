@@ -24,6 +24,7 @@ class TestOneTokenSource(unittest.TestCase):
                 tokens.render_python(),
             ROOT / "flow" / "home" / "static" / "tokens.css":
                 tokens.render_css("/fonts/"),
+            ROOT / "flow" / "home" / "static" / "app.css": tokens.render_home_css(),
             ROOT / "flow" / "theme.py": tokens.render_python(),
             ROOT / "design" / "compact" / "theme.py": tokens.render_compact(),
         }
@@ -47,6 +48,10 @@ class TestOneTokenSource(unittest.TestCase):
         self.assertIn("RECOVER, STRIP", source)
         self.assertNotIn("fonts.googleapis.com", source)
         self.assertNotRegex(source, r"#[0-9A-Fa-f]{6}")
+        self.assertNotRegex(source, r"font-size: [0-9.]+px")
+        self.assertNotRegex(source, r"border-radius: [0-9.]+px")
+        self.assertNotIn('>Type</b>', source)
+        self.assertNotIn("Type mode", source)
 
     def test_the_pill_keeps_its_rest_geometry_and_decided_constants(self):
         from flow import theme

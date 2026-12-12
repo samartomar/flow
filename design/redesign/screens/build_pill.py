@@ -45,7 +45,7 @@ def bars(color=None, heights=None, lit=None, dim=None, pulse=False):
     return "".join(out)
 
 
-def pill(mode="TYPE", state="", heights=None, color=None, lit=None, slash=False, dim=None, mark="", pulse=False):
+def pill(mode="DICTATE", state="", heights=None, color=None, lit=None, slash=False, dim=None, mark="", pulse=False):
     ring = {"needs-you": P["RECOVER"], "wrong": P["ERROR"]}.get(state, P["ERROR"])
     glyph = mic(ring if slash else P[mode], slash)
     m = f'<span class="mark">{I(mark)}</span>' if mark else ""
@@ -83,7 +83,7 @@ def split(hover=None, tip="", above=""):
             inner += part(id_ + "-menu", I("chevron-up"), "tchev")
         return f'<div class="cap">{inner}</div>'
 
-    return ('<div class="trio">' + cap("dictate", P["TYPE"], False)
+    return ('<div class="trio">' + cap("dictate", P["DICTATE"], False)
             + cap("refine", P["REFINE"], True) + cap("ask", P["ASK"], True) + "</div>")
 
 

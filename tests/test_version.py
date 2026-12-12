@@ -342,7 +342,7 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
         directory is the point — the claim is about the product, not the top layer of it.
 
         Two callers, and both are a person asking: `__main__.py` for `--check-update` and
-        for the `check_update` profile setting, and `home/api.py` for the button. A third
+        for the `check_update` profile setting, and `home/page_services.py` for the button. A third
         module here is a launch that phones home, which is the whole thing this file is
         guarding.
         """
@@ -354,7 +354,7 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
                         and isinstance(node.func, ast.Name)
                         and node.func.id == "check_update"):
                     callers.add(path.relative_to(ROOT / "flow").as_posix())
-        self.assertEqual(callers, {"__main__.py", "home/api.py"})
+        self.assertEqual(callers, {"__main__.py", "home/page_services.py"})
 
     def test_and_nothing_else_in_the_package_opens_a_url(self):
         # `flow/edge.py` reaches Microsoft's speech service through `edge-tts`, which is

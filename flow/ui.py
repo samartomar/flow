@@ -2456,7 +2456,7 @@ def _speaker(c: tk.Canvas, cx: float, cy: float, colour: str, muted: bool, tags)
 #: What each session mode is called where a human reads it — the settings-row
 #: cascade and its radios. One map, so the day a fourth mode arrives the menu
 #: is one entry, not a scatter of two-way `!= DICTATE` reads.
-MODE_NAMES = {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Converse"}
+MODE_NAMES = {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Ask"}
 
 
 def _mode_glyph(c: tk.Canvas, cx: float, cy: float, colour: str, mode: str,
@@ -3602,7 +3602,7 @@ class Pill(tk.Tk):
             self.session.toggle_mode(to=target)
 
         for name, target in (("Dictate", DICTATE), ("Refine", REFINE),
-                             ("Converse", CONVERSE)):
+                             ("Ask", CONVERSE)):
             sub.add_radiobutton(
                 label=name, value=name, variable=self._mode_var,
                 command=lambda t=target: choose(t),

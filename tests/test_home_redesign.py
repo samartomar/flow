@@ -1,6 +1,7 @@
 """The redesigned Dictate, Refine, Ask and Settings surfaces over Home's public API."""
 
 import json
+import queue
 import sys
 import unittest
 from pathlib import Path
@@ -32,6 +33,38 @@ class TestLanguagesAreRecordedHonestly(unittest.TestCase):
         h.profile.load()
         self.assertEqual(h.profile.languages, ["en", "fr"])
         self.assertFalse(page["languages"]["narrows_detection"])
+
+
+class TestNativeButtonRecording(unittest.TestCase):
+    def test_state_offers_a_native_headset_press_once_to_the_open_recorder(self):
+        h = Pumped(self)
+        events = queue.Queue()
+        h.home.hotkeys = SimpleNamespace(button_events=events)
+        events.put(("b", "headset_call"))
+        status, page = h.call("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["button_event"], "headset_call")
+        _status, page = h.call("GET", "/api/state")
+        self.assertEqual(page["button_event"], "")
+        source = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" / "app.js"
+                  ).read_text(encoding="utf-8")
+        self.assertIn("recordShortcut(live.button_event)", source)
+
+
+class TestEverySupportedAgentChoice(unittest.TestCase):
+    def test_settings_uses_the_same_supported_agent_list_as_the_models_page(self):
+        h = Pumped(self)
+        supported = [SimpleNamespace(name=name) for name in
+                     ("claude", "codex", "kimi", "opencode", "copilot", "kiro-cli")]
+        with mock.patch("flow.home.api.available", return_value=supported):
+            status, page = h.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["agent"]["choices"],
+                         ["auto", "claude", "codex", "kimi", "opencode", "copilot", "kiro-cli"])
+        source = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" / "app.js"
+                  ).read_text(encoding="utf-8")
+        self.assertIn("d.agent.choices.map", source)
+        self.assertNotIn('["auto", "claude", "codex", "kimi"]', source)
 
 
 class TestDictateIsPairsCommandsAndVoice(unittest.TestCase):
@@ -100,7 +133,7 @@ class TestRefineResultsAppsAndOneOffKeys(unittest.TestCase):
         h.home.hotkeys = FakeHotkeys()
         h.home.hotkeys.shortcuts = SimpleNamespace(register=mock.Mock())
         status, _page = h.call("POST", "/api/refine/key",
-                               {"key": "email", "combo": "alt+shift+e"})
+                               {"key": "email", "shortcut": "alt+shift+e"})
         self.assertEqual(status, 200)
         h.home.hotkeys.shortcuts.register.assert_called_once_with()
         self.assertIn("style:email", h.home.hotkeys.shortcuts.bindings)
@@ -115,7 +148,7 @@ class TestRefineResultsAppsAndOneOffKeys(unittest.TestCase):
         self.assertTrue(all(row["shortcut"] is None for row in page["styles"]))
         self.assertIn("apps", page)
         status, page = h.call("POST", "/api/refine/key",
-                              {"key": "email", "combo": "alt+shift+e"})
+                              {"key": "email", "shortcut": "alt+shift+e"})
         self.assertEqual(status, 200)
         email = next(row for row in page["styles"] if row["key"] == "email")
         self.assertEqual(email["shortcut"], "alt+shift+E")
@@ -241,19 +274,19 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
             ("win32", "mouse1", "mouse_left"),
             ("darwin", "mouse2", "mouse_right"),
         ]
-        for platform, combo, code in cases:
-            with self.subTest(combo=combo, platform=platform):
+        for platform, shortcut, code in cases:
+            with self.subTest(shortcut=shortcut, platform=platform):
                 status, result = h.call("POST", "/api/settings/recorder/validate",
-                                        {"combo": combo, "platform": platform})
+                                        {"shortcut": shortcut, "platform": platform})
                 self.assertEqual(status, 200)
                 self.assertFalse(result["accepted"])
                 self.assertEqual(result["code"], code)
                 self.assertTrue(result["reason"])
-        for combo in ("mouse3", "mouse4", "mouse5", "headset_call"):
+        for shortcut in ("mouse3", "mouse4", "mouse5", "headset_call"):
             for platform in ("win32", "darwin"):
-                with self.subTest(combo=combo, platform=platform):
+                with self.subTest(shortcut=shortcut, platform=platform):
                     result = h.call("POST", "/api/settings/recorder/validate",
-                                    {"combo": combo, "platform": platform})[1]
+                                    {"shortcut": shortcut, "platform": platform})[1]
                     self.assertTrue(result["accepted"])
 
     def test_a_recorded_hold_can_be_undone(self):
@@ -267,7 +300,7 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
         h.home.hotkeys.chord = MacChord(h.home.hotkeys.presses, frozenset({"ctrl", "win"}))
         before = h.profile.chord
         status, page = h.call("POST", "/api/settings/recorder",
-                              {"action": "dictate", "combo": "mouse4"})
+                              {"action": "dictate", "shortcut": "mouse4"})
         self.assertEqual(status, 200)
         self.assertEqual(h.profile.chord, "mouse4")
         self.assertIsInstance(h.home.hotkeys.chord, ButtonHold)

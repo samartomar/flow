@@ -433,6 +433,20 @@ class TestTheSessionRecordsHandovers(unittest.TestCase):
         self.assertEqual((e["kind"], e["heard"], e["cli"], e["secs"]),
                          (REFINED, "make it plain", "claude", 6.1))
 
+    def test_refined_rows_keep_the_actual_corrected_layer(self):
+        s, h = session(self)
+        s._last_decode = {
+            "heard": "check cube control", "corrected": "check kubectl",
+            "word_scores": [],
+        }
+        s._refined = {"text": "Inspect kubectl.", "heard": "check cube control",
+                      "cli": "claude", "secs": 1.0}
+        s.delivered("Inspect kubectl.")
+        (entry,) = h.entries()
+        self.assertEqual(entry["heard"], "check cube control")
+        self.assertEqual(entry["corrected"], "check kubectl")
+        self.assertEqual(entry["text"], "Inspect kubectl.")
+
     def test_raw_words_after_a_failed_refine_are_dictation(self):
         s, h = session(self)
         s._refined = {"text": "something the CLI made", "heard": "x", "cli": "c",
@@ -830,6 +844,19 @@ class TestTheHistoryPage(unittest.TestCase):
         _code, voice = h.call("/api/voice", method="GET")
         self.assertIn({"wrong": "cube control", "right": "kubectl"},
                       voice["dictionary"]["corrections"])
+
+    def test_always_write_it_as_accepts_a_set_aside_row(self):
+        h = Pumped(self, choice=KEEP)
+        entry = h.session.history.add(SET_ASIDE, "check cube control")
+        h.session.history.flush()
+        body = {"id": entry["id"], "wrong": "cube control", "right": "kubectl",
+                "always": True}
+        code, answer = h.call("/api/history/fix", body)
+        self.assertEqual(code, 200)
+        self.assertIn("confirmation", answer)
+        code, page = h.call("/api/history/fix", {**body, "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(page["entries"][0]["text"], "check kubectl")
 
     def test_fix_here_changes_the_entry_and_nothing_else(self):
         h = Pumped(self, choice=KEEP)

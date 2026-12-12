@@ -106,9 +106,7 @@ class TkFlowWindow:
         index = max(0, (event.x - 12) // 150)
         if index < len(self.window.tabs):
             self._flush_editor()
-            self.window.current = self.window.tabs[index]
-            self.window.previewing = False
-            self.window._refresh()
+            self.window.select_tab(self.window.tabs[index])
 
     def refresh(self) -> None:
         if not self.tk.winfo_exists():
@@ -175,8 +173,8 @@ class TkFlowWindow:
         return button
 
     def _text(self, parent, *, disabled=False, dark=False):
-        bg = "#1E1F22" if dark else self.palette["sheet"]
-        fg = "#C9CDD3" if dark else self.palette["ink"]
+        bg = self.palette["preview-bg"] if dark else self.palette["sheet"]
+        fg = self.palette["preview-ink"] if dark else self.palette["ink"]
         text = tk.Text(
             parent, wrap="word", undo=not disabled, font=("IBM Plex Sans", 13),
             bg=bg, fg=fg, insertbackground=fg, relief="flat", bd=0,
@@ -266,7 +264,7 @@ class TkFlowWindow:
         answer_text.configure(state="normal")
         answer_text.tag_config("question", font=("IBM Plex Sans", 13, "bold"),
                                foreground=self.palette["ink-2"], spacing1=8, spacing3=5)
-        for entry in getattr(self.session, "exchanges", []):
+        for entry in self.window.current_exchanges:
             if entry.get("kind") == ASKED:
                 answer_text.insert("end", "You said\n" + entry.get("text", "") + "\n\n",
                                    ("question",))
@@ -279,24 +277,15 @@ class TkFlowWindow:
         answer_text.configure(state="disabled")
         for job in self.window.job_rows:
             self._job_card(job)
-        answer = self.window.answer or getattr(self.session, "reply", "") or next(
-            (e.get("text", "") for e in reversed(list(getattr(self.session, "exchanges", [])))
-             if e.get("kind") == ANSWERED and e.get("text")), "")
+        answer = self.window.current_answer
         if self.window.streaming:
             self._button(self.body, "Stop", self.window.stop_streaming).pack(anchor="w", pady=6)
         elif answer:
             actions = tk.Frame(self.body, bg=self.palette["sheet"])
             actions.pack(fill="x", pady=8)
-            self._button(actions, "Use as prompt", lambda: self.window.use_as_prompt(answer),
-                         primary=True).grid(row=0, column=0, padx=2, pady=2, sticky="w")
-            self._button(actions, "To a note", lambda: self.window.to_note(answer)).grid(
-                row=0, column=1, padx=2, pady=2)
-            self._button(actions, "Keep", lambda: self.window.keep(answer)).grid(
-                row=0, column=2, padx=2, pady=2)
-            self._button(actions, "Read aloud", lambda: self.window.read_aloud(answer)).grid(
-                row=0, column=3, padx=2, pady=2)
-            self._button(actions, "Again as", self._toggle_lenses).grid(
-                row=0, column=4, padx=2, pady=2)
+            for column, (label, action, primary) in enumerate(self.window.answer_actions(answer)):
+                self._button(actions, label, action, primary=primary).grid(
+                    row=0, column=column, padx=2, pady=2, sticky="w")
         if self.window.lenses_open:
             lenses = tk.Frame(self.body, bg=self.palette["raised"])
             lenses.pack(fill="x", pady=4)
@@ -391,10 +380,6 @@ class TkFlowWindow:
         if not callable(keys):
             return [("none", "No lens"), ("architecture", "Architect"), ("business", "Business")]
         return [(key, labels(key) if callable(labels) else key) for key in keys()]
-
-    def _toggle_lenses(self) -> None:
-        self.window.lenses_open = not self.window.lenses_open
-        self.window._refresh()
 
     def _again(self, key: str) -> None:
         self.window.lenses_open = False

@@ -722,9 +722,61 @@ PANEL_SPEC[JOB] = {
     "decline": True,
 }
 
+
+def _refine_outcome_actions(pill):
+    if pill._refine_outcome and pill._refine_outcome.get("failed"):
+        return [("Try again", "try_refine", True)]
+    return [("See changes", "see_changes", False),
+            ("My words back", "my_words_back", False),
+            ("Again as", "again_as", False)]
+
+
+def _failure_actions(pill):
+    card = pill._failure_card
+    if card is None:
+        return []
+    code = card["code"]
+    if code == "secure_input":
+        return [("How to turn it off", "secure_input_help", False),
+                ("Paste again", "paste_last", True)]
+    if code == "mic_gone":
+        return [("Choose microphone", "choose_microphone", False),
+                ("Hold as draft", "hold_draft", False),
+                ("Paste what I heard", "paste_last", True)]
+    return [(card["fix"]["label"], card["fix"]["action"], True)]
+
+
+def _recovery_actions(pill):
+    app = getattr(pill.session, "target_app", "")
+    name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "target"
+    label = f"Paste in {name}" if pill._panel_mode == BROKEN_HOLD else "Paste them"
+    return [("Discard", "discard_recovery", False), (label, "paste_recovery", True)]
+
+
+CARD_ACTION_SPECS = {
+    REFINE_OUTCOME: _refine_outcome_actions,
+    REFINE_PIECE: lambda _pill: [("See it", "see_piece", False),
+                                 ("Start fresh", "start_fresh", False)],
+    JOB: lambda pill: [] if pill._job_shown() is None or pill._job_shown().question is None else [
+        ("See the plan", "job_plan", False), ("Not this", "job_decline", False),
+        ("Go ahead", "job_go", True)],
+    FAILURE: _failure_actions,
+    CANCELLED: lambda _pill: [("Recover", "recover_cancelled", True)],
+    BROKEN_HOLD: _recovery_actions,
+    HOLD_CEILING: _recovery_actions,
+    CORRECTION: lambda _pill: [("Don’t ask again", "dismiss_correction", False),
+                               ("Always", "accept_correction", True)],
+    APP_SETTINGS: lambda pill: [
+        ("Change style", "app_style", False), ("Change drafts", "toggle_landing", False),
+        ("Pin" if not pill.pinned else "Unpin", "toggle_pin", False)],
+}
+CARD_PRIMARY = {FAILURE: "_failure_primary", DRAFTING: "_send_draft", JOB: "_job_primary"}
+CARD_PRIMARY_LABEL = {JOB: GO_LABEL}
+CARD_ON_CLOSE = {FAILURE: "_dismiss_failure"}
+
 #: The modes' names on this surface (README, Workspace.dc.html). The shipped
 #: UI's Dictate/Converse named the mechanism; the compact names the job.
-MODE_NAME = {DICTATE: "Type", REFINE: "Refine", CONVERSE: "Ask"}
+MODE_NAME = {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Ask"}
 
 #: The standalone box (Workspace.dc.html's `.box`) the palette draws in: 360 px
 #: wide, SHELL with a `RING_OUTER` border and the `RING_TOP` inset highlight.
@@ -3309,6 +3361,8 @@ class CompactPill(tk.Tk):
         draft = getattr(self.session.draft, "text", "")
         gained = draft if isinstance(draft, str) and draft != self._draft_at_hold else ""
         self._cancelled_words = self._hold_words or gained
+        if self._cancelled_words:
+            self.session.delivered(self._cancelled_words, "cancelled", False)
         self.session.pause()
         self.armed = False
         self._press_talking = False
@@ -4996,9 +5050,9 @@ class CompactPill(tk.Tk):
         """
         if not self._panel_open:
             return
-        if self._panel_mode == FAILURE and self._failure_card is not None:
-            self._failure_dismissed = self._failure_card["code"]
-            self._failure_card = None
+        close = CARD_ON_CLOSE.get(self._panel_mode)
+        if close is not None:
+            getattr(self, close)()
         self._panel_open = False
         self._ask_pending = False
         # The one door, so the one place the session is told a Refine result has gone
@@ -5011,6 +5065,11 @@ class CompactPill(tk.Tk):
         if callable(ended):
             ended()
         self._sync_shell()
+
+    def _dismiss_failure(self) -> None:
+        if self._failure_card is not None:
+            self._failure_dismissed = self._failure_card["code"]
+            self._failure_card = None
 
     def _sync_shell(self) -> None:
         """Resize the one window around the capsule: 120×34 alone, 400 wide by
@@ -5229,10 +5288,7 @@ class CompactPill(tk.Tk):
         elif eye is not None and _hit(self._eye_rect(layout, eye[1]), x, y):
             self._click_eye()
         elif _hit(layout.copy, x, y):
-            if self._panel_mode == FAILURE:
-                self._close_panel()
-            else:
-                self._copy_result()
+            self._copy_result()
         elif self._can_edit() and layout.edit and _hit(layout.edit, x, y):
             self._open_editor()
         elif self._spec()["send"] and _hit(layout.send, x, y):
@@ -5547,11 +5603,9 @@ class CompactPill(tk.Tk):
             self._open_panel()
 
     def _send_label(self) -> str:
-        if self._panel_mode == JOB:
-            return GO_LABEL
         if self._panel_mode == FAILURE and self._failure_card is not None:
             return self._failure_card["fix"]["label"]
-        return SIDE_LABEL if self._busy_shown() else "Send"
+        return CARD_PRIMARY_LABEL.get(self._panel_mode, SIDE_LABEL if self._busy_shown() else "Send")
 
     def _decline_label(self) -> str:
         return COPY_LABEL if self._busy_shown() else NOT_LABEL
@@ -5579,6 +5633,14 @@ class CompactPill(tk.Tk):
         self._close_panel()
         self._open_home("ask")
 
+    def _failure_primary(self) -> None:
+        card = self._failure_card
+        if card is not None:
+            self._run_card_action(card["fix"]["action"])
+
+    def _job_primary(self) -> None:
+        self._answer_job(0)
+
     def _panel_send(self) -> None:
         """The footer Send: paste the result into `paste_target`, and close.
 
@@ -5589,22 +5651,9 @@ class CompactPill(tk.Tk):
         the raw dictation goes, because unrefined text beats no text. Ask's
         footer has no Send (Ask.dc.html), and Type never opens the panel.
         """
-        if self._panel_mode == FAILURE:
-            card = self._failure_card
-            action = card["fix"]["action"] if card is not None else ""
-            if action == "paste_last":
-                self._paste_last()
-            elif action in {"choose_microphone", "check_microphone", "secure_input_help"}:
-                self._open_home("settings")
-            elif action in {"open_agent_settings", "download_model", "continue_download"}:
-                self._open_home("models")
-            self._close_panel()
-            return
-        if self._panel_mode == DRAFTING:
-            self._send_draft()
-            return
-        if self._panel_mode == JOB:
-            self._answer_job(0)
+        primary = CARD_PRIMARY.get(self._panel_mode)
+        if primary is not None:
+            getattr(self, primary)()
             return
         if self._busy_shown():
             self.session.choose_busy("side")
@@ -6165,51 +6214,12 @@ class CompactPill(tk.Tk):
                 _user32.SetForegroundWindow(previous)
 
     def _card_actions(self) -> list[tuple[str, str, bool]]:
-        if self._panel_mode == REFINE_OUTCOME:
-            if self._refine_outcome and self._refine_outcome.get("failed"):
-                return [("Try again", "try_refine", True)]
-            return [("See changes", "see_changes", False),
-                    ("My words back", "my_words_back", False),
-                    ("Again as", "again_as", False)]
-        if self._panel_mode == REFINE_PIECE:
-            return [("See it", "see_piece", False), ("Start fresh", "start_fresh", False)]
-        if self._panel_mode == JOB:
-            job = self._job_shown()
-            if job is None or job.question is None:
-                return []
-            return [("See the plan", "job_plan", False),
-                    ("Not this", "job_decline", False),
-                    ("Go ahead", "job_go", True)]
         if self._busy_shown():
             return [("Wait", "busy_wait", False),
                     ("Copy anyway", "busy_copy", False),
                     ("Side chat", "busy_side", True)]
-        if self._panel_mode == FAILURE and self._failure_card is not None:
-            code = self._failure_card["code"]
-            fix = self._failure_card["fix"]
-            if code == "secure_input":
-                return [("How to turn it off", "secure_input_help", False),
-                        ("Paste again", "paste_last", True)]
-            if code == "mic_gone":
-                return [("Choose microphone", "choose_microphone", False),
-                        ("Hold as draft", "hold_draft", False),
-                        ("Paste what I heard", "paste_last", True)]
-            return [(fix["label"], fix["action"], True)]
-        if self._panel_mode == CANCELLED:
-            return [("Recover", "recover_cancelled", True)]
-        if self._panel_mode in (BROKEN_HOLD, HOLD_CEILING):
-            app = getattr(self.session, "target_app", "")
-            name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "target"
-            label = f"Paste in {name}" if self._panel_mode == BROKEN_HOLD else "Paste them"
-            return [("Discard", "discard_recovery", False), (label, "paste_recovery", True)]
-        if self._panel_mode == CORRECTION:
-            return [("Don’t ask again", "dismiss_correction", False),
-                    ("Always", "accept_correction", True)]
-        if self._panel_mode == APP_SETTINGS:
-            return [("Change style", "app_style", False),
-                    ("Change drafts", "toggle_landing", False),
-                    ("Pin" if not self.pinned else "Unpin", "toggle_pin", False)]
-        return []
+        spec = CARD_ACTION_SPECS.get(self._panel_mode)
+        return spec(self) if spec is not None else []
 
     def _card_action_rows(self) -> int:
         width = sum(max(58, self._text_width(label, FONT_CHIP) + 20)
@@ -6356,9 +6366,6 @@ class CompactPill(tk.Tk):
             return
         if action == "restart_dictation":
             self._restart_dictation()
-            return
-        if self._panel_mode == FAILURE:
-            self._panel_send()
 
     def _draw_card(self, c, layout: _Layout) -> None:
         w = self._panel_w()

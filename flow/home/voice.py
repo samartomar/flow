@@ -520,6 +520,7 @@ class ChainTest(_Task):
         self.heard = ""
         self.fixed = ""
         self._thread: threading.Thread | None = None
+        self.practice = False
         self.steps = self._fresh_steps()
 
     @staticmethod
@@ -531,7 +532,7 @@ class ChainTest(_Task):
     def busy(self) -> bool:
         return self.state not in ("idle", "done", "failed")
 
-    def start(self) -> str:
+    def start(self, *, practice: bool = False) -> str:
         if self.busy:
             return "the whole-chain test is already running"
         why = self._borrow()
@@ -539,6 +540,7 @@ class ChainTest(_Task):
             return why
         self.state, self.error = "listening", ""
         self.heard = self.fixed = ""
+        self.practice = practice
         self.steps = self._fresh_steps()
         self.steps[0]["state"] = "active"
         self._stop.clear()
@@ -551,6 +553,20 @@ class ChainTest(_Task):
         if self.busy:
             self.state = "idle"
         self._give_back()
+
+    def refine(self, style: str, complete) -> bool:
+        if not self.practice or self.state != "done" or not self.fixed:
+            return False
+        self.state = "refining"
+        return bool(self.home.session.refine_writing(self.fixed, style, complete=complete))
+
+    def refined(self, text: str | None, error: str) -> None:
+        if text is not None:
+            self.fixed = text
+            self.state = "done"
+        else:
+            self.error = error or "The practice prompt could not be refined"
+            self.state = "failed"
 
     def _step(self, index: int, state: str, detail: str = "") -> None:
         self.steps[index].update(state=state, detail=detail)
@@ -598,15 +614,17 @@ class ChainTest(_Task):
             self.fixed = substitute(self.heard, entries(text)[1])
             self._step(2, "done", "Corrections applied")
             self._step(3, "active")
-            surface = self.home.surface
-            paste = getattr(surface, "_paste_last", None)
-            if callable(paste):
-                self.home.bridge.call(lambda: paste(text=self.fixed))
-            elif self.home.mic_factory is not None:
-                self.home.bridge.call(lambda: self.home.session.delivered(self.fixed))
-            else:
-                raise RuntimeError("There is no landing to test; open Home from the pill")
-            self._step(3, "done", "The corrected words landed")
+            if not self.practice:
+                surface = self.home.surface
+                paste = getattr(surface, "_paste_last", None)
+                if callable(paste):
+                    self.home.bridge.call(lambda: paste(text=self.fixed))
+                elif self.home.mic_factory is not None:
+                    self.home.bridge.call(lambda: self.home.session.delivered(self.fixed))
+                else:
+                    raise RuntimeError("There is no landing to test; open Home from the pill")
+            self._step(3, "done", "The corrected words landed in the practice box"
+                      if self.practice else "The corrected words landed")
             self.state = "done"
         except Exception as exc:
             self.error = str(exc)
@@ -625,7 +643,8 @@ class ChainTest(_Task):
 
     def public(self) -> dict:
         return {"state": self.state, "error": self.error, "heard": self.heard,
-                "fixed": self.fixed, "level_db": round(self.level_db, 1),
+                "fixed": self.fixed, "practice": self.practice,
+                "level_db": round(self.level_db, 1),
                 "steps": [dict(step) for step in self.steps]}
 
 

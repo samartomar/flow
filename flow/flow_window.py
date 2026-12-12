@@ -12,7 +12,7 @@ import re
 import secrets
 import sys
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from . import theme
@@ -125,7 +125,7 @@ class PillLanding:
     def preview(self, target) -> str:
         return getattr(self.pill.session, "target_app", "") or ""
 
-    def deliver(self, text: str, target) -> str:
+    def land(self, text: str, target) -> str:
         return self.pill.deliver_to(text, target)
 
     def start_dictation(self) -> None:
@@ -149,6 +149,9 @@ class FlowTab:
     title: str
     target: object = None
     target_app: str = ""
+    exchanges: list = field(default_factory=list)
+    answer: str = ""
+    streaming: str = ""
 
 
 class FlowWindow:
@@ -304,10 +307,10 @@ class FlowWindow:
     def _land(self, text: str) -> str:
         if self.current is None or self.landing is None:
             return "not pasted: no target window is available"
-        deliver = getattr(self.landing, "deliver", None)
-        if not callable(deliver):
+        land = getattr(self.landing, "land", None)
+        if not callable(land):
             return "not pasted: no landing is available"
-        problem = deliver(text, self.current.target) or ""
+        problem = land(text, self.current.target) or ""
         self.notice = problem
         if not problem:
             self.previewing = False
@@ -359,9 +362,36 @@ class FlowWindow:
                   f"<note>\n{note.text}\n</note>")
         return self.ask(prompt)
 
+    @property
+    def current_exchanges(self) -> list:
+        if self.current is not None and self.current.kind == "conversation":
+            return self.current.exchanges
+        return []
+
+    @property
+    def current_answer(self) -> str:
+        if self.current is None or self.current.kind != "conversation":
+            return ""
+        return self.answer or self.current.answer or next(
+            (e.get("text", "") for e in reversed(self.current_exchanges)
+             if e.get("kind") == "answered" and e.get("text")), "")
+
+    def toggle_lenses(self) -> None:
+        self.lenses_open = not self.lenses_open
+        self._refresh()
+
+    def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
+        return [
+            ("Use as prompt", lambda: self.use_as_prompt(text), True),
+            ("To a note", lambda: self.to_note(text), False),
+            ("Keep", lambda: self.keep(text), False),
+            ("Read aloud", lambda: self.read_aloud(text), False),
+            ("Again as", self.toggle_lenses, False),
+        ]
+
     def again_as(self, lens: str) -> str:
         question = next((e.get("text", "") for e in reversed(
-            list(getattr(self.session, "exchanges", []))) if e.get("kind") == "asked"), "")
+            self.current_exchanges) if e.get("kind") == "asked"), "")
         if not question:
             return "ask something first"
         if not self.session.select_lens(lens):
@@ -438,23 +468,65 @@ class FlowWindow:
     def can_ask(self) -> bool:
         return bool(getattr(self.session, "provider", "") or getattr(self.session, "cli", None))
 
+    def _keep_current_conversation(self) -> None:
+        tab = self.current
+        if (tab is None or tab.kind != "conversation"
+                or tab.id != getattr(self.session, "conversation", "")):
+            return
+        tab.exchanges = list(getattr(self.session, "exchanges", []))
+        tab.answer = self.answer or getattr(self.session, "reply", "") or tab.answer
+        tab.streaming = self.streaming
+
+    def select_tab(self, tab: FlowTab) -> None:
+        if tab not in self.tabs:
+            raise ValueError("that tab is not open")
+        if tab is self.current:
+            self._refresh()
+            return
+        self._keep_current_conversation()
+        if tab.kind == "conversation" and tab.id != getattr(self.session, "conversation", ""):
+            resumed = False
+            if self.conversations is not None:
+                why = self.conversations.resume(self.session, tab.id)
+                if why and not tab.exchanges:
+                    raise ValueError(why)
+                resumed = not why
+            if not resumed:
+                self.session.conversation = tab.id
+                self.session.exchanges = list(tab.exchanges)
+                self.session.reply = tab.answer
+            tab.exchanges = list(getattr(self.session, "exchanges", []))
+            if not tab.answer:
+                tab.answer = next((e.get("text", "") for e in reversed(tab.exchanges)
+                                   if e.get("kind") == "answered" and e.get("text")), "")
+        self.current = tab
+        self.answer = tab.answer
+        self.streaming = tab.streaming
+        self.previewing = False
+        self._refresh()
+
     def open_conversation(self, conversation: str = "") -> FlowTab:
-        if conversation and conversation != getattr(self.session, "conversation", ""):
+        found = next((t for t in self.tabs if t.kind == "conversation"
+                      and t.id == conversation), None) if conversation else None
+        if (conversation and found is None
+                and conversation != getattr(self.session, "conversation", "")):
             if self.conversations is None:
                 raise ValueError("that conversation is not kept")
             why = self.conversations.resume(self.session, conversation)
             if why:
                 raise ValueError(why)
         conv = str(conversation or getattr(self.session, "conversation", "conversation"))
-        tab = next((t for t in self.tabs if t.kind == "conversation" and t.id == conv), None)
+        tab = found or next((t for t in self.tabs if t.kind == "conversation" and t.id == conv), None)
         if tab is None:
-            title = next((e.get("text", "") for e in getattr(self.session, "exchanges", [])
+            exchanges = list(getattr(self.session, "exchanges", []))
+            title = next((e.get("text", "") for e in exchanges
                           if e.get("kind") == "asked"), "New conversation")
             target, target_app = self._capture_target()
             tab = FlowTab(conv, "conversation", title or "New conversation",
-                          target, target_app)
+                          target, target_app, exchanges=exchanges,
+                          answer=getattr(self.session, "reply", "") or "")
             self.tabs.append(tab)
-        self.current = tab
+        self.select_tab(tab)
         self.previewing = False
         self._refresh()
         return tab
@@ -534,6 +606,7 @@ class FlowWindow:
     def draw(self, canvas) -> None:
         """Draw the current public state through the canvas's Tk-shaped interface."""
         canvas.delete("all")
+        self._keep_current_conversation()
         colors = self.palette
         canvas.create_rectangle(0, 0, WINDOW_W, STRIP_H,
                                 fill=colors["canvas"], outline=colors["line"])
@@ -601,7 +674,7 @@ class FlowWindow:
                                fill=colors["ink-3"], font=("IBM Plex Sans", 12))
         else:
             y = 100
-            for entry in getattr(self.session, "exchanges", []):
+            for entry in self.current_exchanges:
                 canvas.create_text(16, y, text=entry.get("text", ""), anchor="nw",
                                    width=WINDOW_W - 32, fill=colors["ink-2"],
                                    font=("IBM Plex Sans", 13))
@@ -626,14 +699,11 @@ class FlowWindow:
                 canvas.create_text(16, WINDOW_H - 54, text="Stop", anchor="w",
                                    fill=colors["ink"], font=("IBM Plex Sans", 12, "bold"))
             else:
-                answer = self.answer or getattr(self.session, "reply", "") or next(
-                    (e.get("text", "") for e in reversed(list(
-                        getattr(self.session, "exchanges", [])))
-                     if e.get("kind") == "answered" and e.get("text")), "")
+                answer = self.current_answer
                 if answer:
                     x = 16
-                    for action in ("Use as prompt", "To a note", "Keep", "Read aloud", "Again as"):
-                        canvas.create_text(x, WINDOW_H - 72, text=action, anchor="w",
+                    for label, _action, _primary in self.answer_actions(answer):
+                        canvas.create_text(x, WINDOW_H - 72, text=label, anchor="w",
                                            fill=colors["ink-2"], font=("IBM Plex Sans", 11))
                         x += 86
 

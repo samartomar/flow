@@ -499,6 +499,13 @@ class FakeSession:
     def rewrite_last(self, style=None) -> None:
         self.one_off_styles.append(style or "auto")
 
+    def refine_writing(self, text, kind="prompt", *, complete=None) -> bool:
+        result = ("Add a test for the hold that breaks when a third key is pressed."
+                  if kind == "prompt" else text)
+        if complete is not None:
+            complete(result, "")
+        return True
+
     def toggle_mode(self, to=None) -> str:
         self.mode = to or (CONVERSE if self.mode == DICTATE else DICTATE)
         return self.mode

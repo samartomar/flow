@@ -639,7 +639,7 @@ def main() -> None:
 
     def recover():
         # States.dc.html 5: the workspace the profile remembers is gone —
-        # needs-you orange, once. Type mode, as the artboard has it.
+        # needs-you orange, once. Dictate mode, as the artboard has it.
         sess.mode = DICTATE
         pill._recover = RECOVER_FRAMES
 

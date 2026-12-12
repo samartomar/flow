@@ -113,9 +113,9 @@
   // The pill's own mic glyph (design/compact/gen.py), so Home and the pill draw one mark.
   const glyph = (color, k = 1) =>
     `<svg width="${14 * k}" height="${18 * k}" viewBox="0 0 14 18" fill="none" stroke="${color}" stroke-width="${STROKE}" stroke-linecap="round" aria-hidden="true"><rect x="4.3" y="1.2" width="5.4" height="9.6" rx="2.7"/><path d="M1.8 8.4a5.2 5.2 0 0 0 10.4 0"/><path d="M7 13.6V16.4"/></svg>`;
-  const keys = (combo) => {
-    if (!combo) return "";
-    const parts = String(combo).split("+").map((k) => k.trim()).filter(Boolean)
+  const keys = (shortcut) => {
+    if (!shortcut) return "";
+    const parts = String(shortcut).split("+").map((k) => k.trim()).filter(Boolean)
       .map((k) => `<span class="kbd">${esc(k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1))}</span>`);
     return `<span class="keys">${parts.join('<span class="plus">+</span>')}</span>`;
   };
@@ -825,7 +825,7 @@
       <div class="hotkey"><span class="what">Ask</span>${keys(sh.ask_chord.describe) || '<span class="note">off</span>'}<span class="grow"></span><span class="note">hold, ask, let go${MAC ? "; tap for the live voice" : ""}</span></div>
       <div class="hotkey"><label class="what" for="ask-chord-keys">Ask keys</label><input id="ask-chord-keys" class="input mono grow" value="${esc(sh.ask_chord.keys)}" placeholder="${MAC ? "ctrl+opt+cmd" : "ctrl+alt+win"} - empty turns it off"><button type="button" class="btn sm" data-act="ask-chord">Save</button></div>
       ${sh.hotkeys.map((h) => `
-      <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.combo ? keys(h.combo) : '<span class="note">not registered</span>'}<span class="grow"></span>
+      <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.shortcut ? keys(h.shortcut) : '<span class="note">not registered</span>'}<span class="grow"></span>
         <span class="rebind"><input class="input mono" data-hotkey="${esc(h.action)}" value="${esc(h.override)}" placeholder="${MAC ? "ctrl+opt+..." : "ctrl+alt+..."}" aria-label="New keys for ${esc(h.label)}">
         <button type="button" class="btn sm" data-act="hotkey" data-action="${esc(h.action)}">Save</button></span></div>${h.note ? `
       <p class="note">${esc(h.note)}</p>` : ""}`).join("")}
@@ -1369,11 +1369,15 @@
     return d.practice.fixed || "";
   }
 
+  function practiceIsRefined(d) {
+    return startPracticeState === "refined" || d.first_run.last?.step === "practice" && d.first_run.last?.outcome === "passed";
+  }
+
   function stepPractice(d) {
     const k = d.keys || {};
     const p = d.practice, text = practiceText(d);
     const landed = startPracticeState === "landed" || startPracticeState === "refined" || p.state === "done";
-    const refined = startPracticeState === "refined" || d.first_run.last?.step === "practice" && d.first_run.last?.outcome === "passed";
+    const refined = practiceIsRefined(d);
     return `<h1 class="fr-title">Try it on an agent</h1><div class="fr-practice"><span class="prompt">~/practice</span> $ claude<br><br>&gt; <textarea id="fr-practice" aria-label="Agent prompt practice" placeholder="Your dictated prompt lands here">${esc(text)}</textarea><span class="caret"></span></div>
       ${refined ? `<p class="good">${icon("circlecheck", C.green, 16)} Rewritten as a prompt, where it landed.</p>`
         : landed ? `<p class="good">${icon("circlecheck", C.green, 16)} It landed.</p><p class="note">Now Refine it in your chosen style.</p>`
@@ -1439,7 +1443,7 @@
       "Set it up · 2 minutes", !MAC || accessAllOn(startAccess || d.mac_access) ? "Continue" : "Check permissions",
       "Continue", d.mic.listen.heard || startMicState === "heard" ? "Continue" : "I spoke — check the mic",
       `Use these ${d.languages.selected.length}`, `Use ${d.writing.styles.find((s) => s.key === startStyle)?.label || "Prompt"}`,
-      startPracticeState === "refined" ? "Continue" : d.practice.state === "done" || startPracticeState === "landed" ? "Refine it" : "Start practice", "Continue", "Start using Flow",
+      practiceIsRefined(d) ? "Continue" : d.practice.state === "done" || startPracticeState === "landed" ? "Refine it" : d.practice.state === "refining" ? "Refining…" : "Start practice", "Continue", "Start using Flow",
     ][startStep];
     return `<div class="fr"><div class="fr-head"><span class="fr-brand"><span class="brand-mark" aria-hidden="true"></span>Flow</span>
       <div class="fr-steps" aria-label="First-run progress">${progress}</div>
@@ -1494,9 +1498,10 @@
       const last = await sendStart(body);
       if (last?.outcome === "passed") await goStep(6);
     } else if (startStep === 6) {
-      if (startPracticeState === "refined") { await goStep(7); return; }
+      if (practiceIsRefined(data) && data.practice.state === "done") { await goStep(7); return; }
+      if (data.practice.state === "refining") return;
       if (!(data.practice.state === "done" || startPracticeState === "landed")) {
-        await run(() => here(api("dictate/chain", {action: "start"})));
+        await run(() => here(api("dictate/chain", {action: "start", practice: true})));
         return;
       }
       const landed = await sendStart({step: "practice", action: "land"});
@@ -1601,8 +1606,8 @@
     }
     if (settingsSection === "shortcuts") {
       const recorder = recorderState ? `<section class="recorder-box ${recorderState.result && !recorderState.result.accepted ? "warn" : ""}"><h4>Recording ${esc(recorderState.action)}</h4><p class="note">Press the keys, mouse side or middle button, or headset call button now. Esc cancels.</p>${recorderState.result ? `<p class="note">${esc(recorderState.result.reason || recorderState.result.binding || "Recorded")}</p>` : ""}<button type="button" class="btn ghost sm" data-act="recorder-cancel">Cancel</button></section>` : "";
-      const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, combo]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(combo || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
-      const fixed = d.shortcuts.hotkeys.map((h) => `<div class="row setting-row"><span class="name">${esc(h.label)}</span><span class="value">${esc(h.combo || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${h.action}">Change</button></div>`).join("");
+      const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, shortcut]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
+      const fixed = d.shortcuts.hotkeys.map((h) => `<div class="row setting-row"><span class="name">${esc(h.label)}</span><span class="value">${esc(h.shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${h.action}">Change</button></div>`).join("");
       const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Refine as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
       return `<h3>Shortcuts</h3>${recorder}<div class="rows">${holds}${fixed}${styles}</div>${d.recorder.undo ? '<button type="button" class="btn sm" data-act="recorder-undo">Undo the last recording</button>' : ""}`;
     }
@@ -1611,7 +1616,7 @@
       return `<h3>Speech</h3><section class="build-card"><div class="row"><h4 class="grow">${esc(m.active)}</h4><span class="badge">${esc(m.state)}</span></div><p class="note">${esc(m.size_text || "On this computer")}</p>${m.show_selector ? `<div class="row"><select id="settings-build" aria-label="Speech build">${m.choices.map((b) => `<option value="${b}" ${m.active === b ? "selected" : ""}>${b}</option>`).join("")}</select><button type="button" class="btn sm" data-act="settings-build">Change build</button></div>` : ""}</section><p class="note">Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</p>`;
     }
     if (settingsSection === "agent") {
-      return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${["auto", "claude", "codex", "kimi"].map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : a}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
+      return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : a}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
     }
     if (settingsSection === "mac") {
       return `<h3>This Mac</h3><div class="rows"><div class="row setting-row"><span class="name">Apps Flow ignores</span><span class="value">${esc(d.this_mac.ignored_apps.join(", ") || "None")}</span><button type="button" class="btn sm" data-act="ignored-apps">Change</button></div><div class="row setting-row"><span class="name">Pause media</span><span class="value">${d.this_mac.pause_media ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="pause-media" aria-checked="${d.this_mac.pause_media}">Change</button></div><div class="row setting-row"><span class="name">Sounds</span><span class="value">${d.this_mac.sounds ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="sounds" aria-checked="${d.this_mac.sounds}">Change</button></div></div><input id="ignored-apps" class="input" value="${esc(d.this_mac.ignored_apps.join(", "))}" aria-label="Apps Flow ignores" placeholder="Music.exe, Browser.exe">`;
@@ -2111,7 +2116,7 @@
     "ask-chord": () => run(() => api("settings/ask_chord", { keys: value("ask-chord-keys") || "" }), "Saved - applies when Flow next starts"),
     hotkey: (el) => {
       const input = document.querySelector(`[data-hotkey="${el.dataset.action}"]`);
-      run(() => api("settings/hotkey", { action: el.dataset.action, combo: input ? input.value : "" }),
+      run(() => api("settings/hotkey", { action: el.dataset.action, shortcut: input ? input.value : "" }),
         "Saved - applies when Flow next starts");
     },
     "ws-add": () => run(() => api("settings/workspace/add", {})),
@@ -2232,19 +2237,19 @@
     "fr-mic": (el) => run(() => api("start/mic", { name: el.value || null }), "Microphone changed"),
   };
 
-  async function recordCombo(combo) {
+  async function recordShortcut(shortcut) {
     if (!recorderState) return;
     try {
       const action = recorderState.action;
-      const result = await api("settings/recorder/validate", {action, combo, platform: MAC ? "darwin" : "win32"});
+      const result = await api("settings/recorder/validate", {action, shortcut, platform: MAC ? "darwin" : "win32"});
       if (!result.accepted) {
         recorderState.result = result;
         redraw();
         return;
       }
-      const out = await api("settings/recorder", {action, combo});
+      const out = await api("settings/recorder", {action, shortcut});
       data = out;
-      recorderState.result = {accepted: true, binding: out.recorder.binding || combo};
+      recorderState.result = {accepted: true, binding: out.recorder.binding || shortcut};
       redraw();
     } catch (e) { recorderState.result = {accepted: false, reason: e.message}; redraw(); }
   }
@@ -2297,12 +2302,12 @@
       if (!captured.modifier) mods.push(captured.key);
       startKeyPresses = new Set(mods);
       redraw();
-      const combo = mods.join("+");
-      if (combo === data.keys.dictate) {
+      const shortcut = mods.join("+");
+      if (shortcut === data.keys.dictate) {
         ev.preventDefault();
         startKeysLit = true;
         redraw();
-        sendStart({step: "keys", action: "pressed", combo}).then((last) => {
+        sendStart({step: "keys", action: "pressed", shortcut}).then((last) => {
           if (last?.outcome === "passed") setTimeout(() => goStep(3), 250);
           else startKeysLit = false;
         });
@@ -2319,7 +2324,7 @@
       ev.preventDefault();
       const captured = recorderKey(ev);
       recorderState.mods = captured.mods;
-      if (!captured.modifier) recordCombo([...captured.mods, captured.key].join("+"));
+      if (!captured.modifier) recordShortcut([...captured.mods, captured.key].join("+"));
       return;
     }
     if (ev.key === "," && (ev.ctrlKey || ev.metaKey)) {
@@ -2352,7 +2357,7 @@
     const captured = recorderKey(ev);
     if (captured.modifier && (recorderState.mods || []).length >= 2) {
       ev.preventDefault();
-      recordCombo(recorderState.mods.join("+"));
+      recordShortcut(recorderState.mods.join("+"));
     }
   });
   document.addEventListener("mousedown", (ev) => {
@@ -2360,7 +2365,7 @@
     if (!box || ev.target.closest("button")) return;
     if (![0, 1, 2, 3, 4].includes(ev.button)) return;
     ev.preventDefault();
-    recordCombo({0: "mouse1", 1: "mouse3", 2: "mouse2", 3: "mouse4", 4: "mouse5"}[ev.button]);
+    recordShortcut({0: "mouse1", 1: "mouse3", 2: "mouse2", 3: "mouse4", 4: "mouse5"}[ev.button]);
   });
   window.addEventListener("hashchange", () => show(true));
 
@@ -2370,6 +2375,7 @@
     if (recoveryMode) { setTimeout(poll, 1000); return; }
     try {
       live = await api("state");
+      if (recorderState && live.button_event) recordShortcut(live.button_event);
       renderStatus();
       const failuresNow = JSON.stringify(live.failures || []);
       if (failuresNow !== failureSignature) {
@@ -2426,7 +2432,8 @@
       if (name === "start" && data && data.mic) {
         level(document.getElementById("page"), data.mic.listen.state === "listening" ? data.mic.listen.level_db : -90);
         const moving = data.mic.listen.state === "listening" || data.model.downloading
-          || ["listening", "measuring"].includes(data.tune.state) || data.model.loading;
+          || ["listening", "measuring"].includes(data.tune.state) || data.model.loading
+          || ["listening", "decoding", "refining"].includes(data.practice.state);
         if (moving || polls % 2 === 0) {
           const fresh = await api("start");
           if (current() === "start") { data = fresh; draw("start", false); }
@@ -2449,7 +2456,8 @@
 
   function startBusy() {
     return current() === "start" && data && data.mic
-      && (data.mic.listen.state === "listening" || data.tune.state === "listening");
+      && (data.mic.listen.state === "listening" || data.tune.state === "listening"
+        || ["listening", "decoding", "refining"].includes(data.practice.state));
   }
 
   // A page reached from the first run gets the first run back, not the page its route

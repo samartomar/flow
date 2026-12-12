@@ -51,6 +51,7 @@ need 3:1 (1.4.11). The strong line is a decorative edge measured for information
 | light · focus ring on sheet | `#577DCF` | `#FFFFFF` | 4.01:1 | 3.0:1 | pass |
 | light · control edge on sheet | `#847F7A` | `#FFFFFF` | 3.96:1 | 3.0:1 | pass |
 | light · control edge on canvas | `#847F7A` | `#F5F2EE` | 3.55:1 | 3.0:1 | pass |
+| light · preview text | `#C9CDD3` | `#1E1F22` | 10.32:1 | 4.5:1 | pass |
 | dark · ink on sheet | `#FDFAF6` | `#292622` | 14.47:1 | 4.5:1 | pass |
 | dark · ink-2 on sheet | `#D6D2CC` | `#292622` | 10.00:1 | 4.5:1 | pass |
 | dark · ink-3 on sheet | `#BBB7B0` | `#292622` | 7.54:1 | 4.5:1 | pass |
@@ -97,6 +98,7 @@ need 3:1 (1.4.11). The strong line is a decorative edge measured for information
 | dark · focus ring on sheet | `#BDD3FE` | `#292622` | 9.98:1 | 3.0:1 | pass |
 | dark · control edge on sheet | `#898581` | `#292622` | 4.11:1 | 3.0:1 | pass |
 | dark · control edge on canvas | `#898581` | `#24211C` | 4.38:1 | 3.0:1 | pass |
+| dark · preview text | `#C9CDD3` | `#1E1F22` | 10.32:1 | 4.5:1 | pass |
 | pill · TEXT text on SHELL | `#E6E8ED` | `#1A1D23` | 13.77:1 | 4.5:1 | pass |
 | pill · MUTED text on SHELL | `#949AA6` | `#1A1D23` | 5.97:1 | 4.5:1 | pass |
 | pill · CODE text on SHELL | `#C7CBD4` | `#1A1D23` | 10.39:1 | 4.5:1 | pass |
@@ -114,7 +116,7 @@ need 3:1 (1.4.11). The strong line is a decorative edge measured for information
 | pill · REFINE ring against the hairline RING_OUTER | `#E1B75C` | `#0B0D10` | 10.31:1 | 3.0:1 | pass |
 | pill · ASK ring/glyph on SHELL (non-text) | `#B48EF5` | `#1A1D23` | 6.53:1 | 3.0:1 | pass |
 | pill · ASK ring against the hairline RING_OUTER | `#B48EF5` | `#0B0D10` | 7.53:1 | 3.0:1 | pass |
-| pill · TYPE ring/glyph on SHELL (non-text) | `#E6E8ED` | `#1A1D23` | 13.77:1 | 3.0:1 | pass |
-| pill · TYPE ring against the hairline RING_OUTER | `#E6E8ED` | `#0B0D10` | 15.87:1 | 3.0:1 | pass |
+| pill · DICTATE ring/glyph on SHELL (non-text) | `#E6E8ED` | `#1A1D23` | 13.77:1 | 3.0:1 | pass |
+| pill · DICTATE ring against the hairline RING_OUTER | `#E6E8ED` | `#0B0D10` | 15.87:1 | 3.0:1 | pass |
 
 Failures: none

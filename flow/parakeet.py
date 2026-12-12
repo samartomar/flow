@@ -109,6 +109,7 @@ nothing and a default install — which has no `[parakeet]` extra — never brea
 from __future__ import annotations
 
 import atexit
+import contextlib
 import hashlib
 import http.client
 import importlib.util
@@ -881,6 +882,24 @@ def _scratch(parent: Path) -> Path:
         raise NotAvailable(f"cannot write to {parent}: {exc}") from exc
 
 
+@contextlib.contextmanager
+def _resume_scratch(resume: dict | None, key: str, parent: Path, cancelled, pausing):
+    saved = Path(resume[key]) if resume and resume.get(key) else None
+    scratch = saved if saved is not None and saved.is_dir() else _scratch(parent)
+    if resume is not None:
+        resume[key] = scratch
+    try:
+        yield saved, scratch
+    except BaseException:
+        keep = cancelled is not None and cancelled() and pausing is not None and pausing()
+        if not keep:
+            shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    else:
+        if resume is not None:
+            resume.pop(key, None)
+
+
 def _install(scratch: Path, dest: Path, what: str) -> None:
     """Move a finished scratch directory into place, replacing whatever was there."""
     if dest.exists():
@@ -901,12 +920,7 @@ def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
                  before: int, total: int, *, resume: dict | None = None,
                  pausing=None) -> Path:
     """Every file of `variant`, verified, into `dest`, atomically."""
-    saved = Path(resume["scratch"]) if resume and resume.get("scratch") else None
-    scratch = saved if saved is not None and saved.is_dir() else _scratch(dest.parent)
-    if resume is not None:
-        resume["scratch"] = scratch
-    complete = False
-    try:
+    with _resume_scratch(resume, "scratch", dest.parent, cancelled, pausing) as (saved, scratch):
         for file in variant.files:
             out = scratch / file.name
             if saved is not None and out.exists() and out.stat().st_size == file.size:
@@ -920,15 +934,7 @@ def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
         if cancelled is not None and cancelled():
             raise Cancelled()
         _install(scratch, dest, "model")
-        complete = True
-        if resume is not None:
-            resume.clear()
         return dest
-    finally:
-        keep = (not complete and cancelled is not None and cancelled()
-                and pausing is not None and pausing())
-        if not keep:
-            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _safe_match(filename: str, is_file: bool, name: str) -> int | None:
@@ -1031,12 +1037,7 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int,
     import tarfile
 
     dest = runtime_dir(runtime.backend)
-    saved = Path(resume["runtime_scratch"]) if resume and resume.get("runtime_scratch") else None
-    scratch = saved if saved is not None and saved.is_dir() else _scratch(dest.parent)
-    if resume is not None:
-        resume["runtime_scratch"] = scratch
-    complete = False
-    try:
+    with _resume_scratch(resume, "runtime_scratch", dest.parent, cancelled, pausing) as (saved, scratch):
         # Named after the pinned asset, so `_unpack` reads the format the pin says it is.
         archive = scratch / runtime.zip.name
         if not (saved is not None and archive.exists()
@@ -1057,15 +1058,7 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int,
         if cancelled is not None and cancelled():
             raise Cancelled()
         _install(out, dest, "GPU helper")
-        complete = True
-        if resume is not None:
-            resume.pop("runtime_scratch", None)
         return dest
-    finally:
-        keep = (not complete and cancelled is not None and cancelled()
-                and pausing is not None and pausing())
-        if not keep:
-            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _weights_match(variant: Variant, directory: Path) -> bool:

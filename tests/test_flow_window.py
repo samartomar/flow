@@ -46,7 +46,7 @@ class Landing:
     def preview(self, target):
         return "Terminal"
 
-    def deliver(self, text, target):
+    def land(self, text, target):
         self.calls.append((text, target))
         return self.problem
 
@@ -101,6 +101,33 @@ class TestWindowStates(unittest.TestCase):
         w.minimise()
         self.assertFalse(w.minimised)
 
+    def test_switching_conversation_tabs_resumes_and_draws_only_that_conversation(self):
+        s = session(conversation="conv-a", exchanges=[make_entry(ASKED, "Question A", conv="conv-a")])
+        w = self.window(s)
+        first = w.open_conversation()
+        s.conversation = "conv-b"
+        s.exchanges = [make_entry(ASKED, "Question B", conv="conv-b")]
+        second = w.open_conversation()
+        self.assertNotEqual(first.id, second.id)
+
+        w.select_tab(first)
+        self.assertEqual(s.conversation, "conv-a")
+        self.assertEqual([e["text"] for e in w.current_exchanges], ["Question A"])
+        canvas = Canvas()
+        w.draw(canvas)
+        body = str([item for item in canvas.texts if item[0][1] >= 66])
+        self.assertIn("Question A", body)
+        self.assertNotIn("Question B", body)
+
+        w.select_tab(second)
+        self.assertEqual(s.conversation, "conv-b")
+        self.assertEqual([e["text"] for e in w.current_exchanges], ["Question B"])
+        canvas = Canvas()
+        w.draw(canvas)
+        body = str([item for item in canvas.texts if item[0][1] >= 66])
+        self.assertNotIn("Question A", body)
+        self.assertIn("Question B", body)
+
     def test_open_notes_selects_a_note_even_when_a_conversation_was_current(self):
         w = self.window()
         note = w.new_note("Note to reopen")
@@ -108,6 +135,19 @@ class TestWindowStates(unittest.TestCase):
         w.open("notes")
         self.assertEqual(w.current.kind, "note")
         self.assertEqual(w.current.id, note.id)
+
+    def test_dark_preview_uses_generated_roles_in_both_themes(self):
+        from flow import theme
+        from flow.flow_window_tk import TkFlowWindow
+
+        for palette in (theme.LIGHT, theme.DARK):
+            with self.subTest(theme=palette):
+                w = TkFlowWindow.__new__(TkFlowWindow)
+                w.palette = palette
+                with mock.patch("flow.flow_window_tk.tk.Text") as text:
+                    w._text(None, dark=True)
+                self.assertEqual(text.call_args.kwargs["bg"], palette["preview-bg"])
+                self.assertEqual(text.call_args.kwargs["fg"], palette["preview-ink"])
 
     def test_dark_theme_remaps_the_same_window_roles(self):
         from flow import theme
@@ -181,6 +221,18 @@ class TestWindowStates(unittest.TestCase):
         w.open_conversation()
         self.assertEqual(w.use_as_prompt("Use this prompt"), "")
         self.assertEqual(landing.calls, [("Note to land", 99), ("Use this prompt", 99)])
+
+    def test_one_answer_action_table_drives_both_renderers(self):
+        s = session(exchanges=[make_entry(ANSWERED, "Use this prompt")])
+        w = self.window(s)
+        w.open_conversation()
+        actions = w.answer_actions(w.current_answer)
+        self.assertEqual([label for label, _callback, _primary in actions],
+                         ["Use as prompt", "To a note", "Keep", "Read aloud", "Again as"])
+        self.assertEqual(actions[0][2], True)
+        source = (Path(__file__).resolve().parent.parent / "flow" / "flow_window_tk.py"
+                  ).read_text(encoding="utf-8")
+        self.assertIn("self.window.answer_actions(answer)", source)
 
     def test_a_landing_refusal_keeps_the_note_and_names_the_problem(self):
         landing = Landing()
@@ -323,7 +375,7 @@ class TestSharedPillLanding(unittest.TestCase):
 
         self.assertEqual(landing.capture(), (99, "Terminal"))
         self.assertEqual(landing.preview(99), "Terminal")
-        self.assertEqual(landing.deliver("Words", 99), "not pasted: secure input")
+        self.assertEqual(landing.land("Words", 99), "not pasted: secure input")
         pill._hand.assert_called_once_with("Words", 99)
         pill._handed_over.assert_called_once_with(
             "Words", "not pasted: secure input", window=None)
@@ -340,7 +392,7 @@ class TestSharedPillLanding(unittest.TestCase):
         pill._handed_over = mock.Mock()
         landing = PillLanding(pill)
         with mock.patch("flow.ui_compact._copy_to_clipboard", return_value=""):
-            problem = landing.deliver("Words", 99)
+            problem = landing.land("Words", 99)
         self.assertEqual(problem, "not pasted: no focused editable element")
         pill._hand.assert_not_called()
         pill._handed_over.assert_called_once_with(

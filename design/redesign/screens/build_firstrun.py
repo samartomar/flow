@@ -92,7 +92,7 @@ def frame(step, title, lede, body, primary="Continue", secondary=None, compact=F
 def welcome():
     import tokens
     P = tokens.PILL
-    body = (f'<div class="modes"><div class="mode">{pillglyph(P["TYPE"], "mic")}<b>Dictate</b><p>Talk, and your words land where you were typing.</p></div>'
+    body = (f'<div class="modes"><div class="mode">{pillglyph(P["DICTATE"], "mic")}<b>Dictate</b><p>Talk, and your words land where you were typing.</p></div>'
             f'<div class="mode">{pillglyph(P["REFINE"], "refine")}<b>Refine</b><p>Say “polish that”, and Flow rewrites what just landed.</p></div>'
             f'<div class="mode">{pillglyph(P["ASK"], "ask")}<b>Ask</b><p>Ask Claude Code about your project, by voice.</p></div></div>'
             f'<div class="hint">{I("shield")}<span>Your voice is turned into text on this Mac. No account.</span></div>')

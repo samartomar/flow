@@ -1240,6 +1240,7 @@ class Session:
         #: as a mode — the draft was already committed by send()) rather than as
         #: a rewrite applied back to the draft (refine as an action on one).
         self._refine_reply = False
+        self._writing_complete = None
         self._ask_op: int | None = None
         #: P9 profiles: whether the ask in flight requested a piece of work. Decided
         #: when the question leaves (edits.is_artifact_request) and read when the
@@ -3270,12 +3271,14 @@ class Session:
         # Handed over: whatever was on the panel has been sent.
         self._refine_open = False
         if refined is not None and refined["text"].strip() == text:
-            fields.update(heard=refined["heard"], corrected=refined["heard"],
+            corrected = decode.get("corrected", "") if decode else ""
+            corrected = corrected or refined["heard"]
+            fields.update(heard=refined["heard"], corrected=corrected,
                           outcome="refined", style=refined.get("style", self.refine_kind))
             entry = self.history.add(REFINED, text, cli=refined["cli"],
                                      secs=refined["secs"], **fields)
             self.egress.append(make_entry(REFINED, text, cli=refined["cli"],
-                                          heard=refined["heard"], corrected=refined["heard"]))
+                                          heard=refined["heard"], corrected=corrected))
         else:
             fields["outcome"] = ("cancelled" if how == "cancelled" else
                                  "kept_as_said" if self._refine_failed else "dictated")
@@ -5164,7 +5167,7 @@ class Session:
             else kinds.PROMPT,
         )
 
-    def refine_writing(self, text: str, kind: str = kinds.PROMPT) -> bool:
+    def refine_writing(self, text: str, kind: str = kinds.PROMPT, *, complete=None) -> bool:
         """Refine explicit writing without changing the dictation draft.
 
         The Flow window owns the reply and turns it into a note version. The
@@ -5173,7 +5176,10 @@ class Session:
         """
         if not (text or "").strip() or not kinds.valid(kind):
             return False
+        self._writing_complete = complete
         self._start_refine("", text=text, polish=True, kind=kind, reply=True)
+        if self._refine_op is None:
+            self._writing_complete = None
         return self._refine_op is not None
 
     def _start_refine(self, instruction: str, *, polish: bool = False,
@@ -5281,6 +5287,9 @@ class Session:
             return
         self._refine_op = None
         reply, self._refine_reply = self._refine_reply, False
+        complete, self._writing_complete = self._writing_complete, None
+        if reply and complete is not None:
+            complete(revised, "" if revised is not None else note)
         self._trace_cli("refine", op, revised is not None, note, skipped)
         self._say_down()
         if self._restyle is not None:

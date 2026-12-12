@@ -24,30 +24,30 @@ RESERVED = {
 }
 
 
-def _canonical(combo: str) -> str:
-    binding, why = shortcuts.parse(combo)
+def _canonical(shortcut: str) -> str:
+    binding, why = shortcuts.parse(shortcut)
     if binding is None:
         return "+".join(shortcuts._MOD_ALIASES.get(part.strip().lower(), part.strip().lower())
-                        for part in combo.split("+"))
+                        for part in shortcut.split("+"))
     mods, vk = binding
     return shortcuts.describe(mods, vk)
 
 
-def validate(combo, *, platform: str | None = None, owned=(),
+def validate(shortcut, *, platform: str | None = None, owned=(),
              allow_modifier_only: bool = False) -> dict:
     platform = platform or sys.platform
-    if not isinstance(combo, str) or not combo.strip():
+    if not isinstance(shortcut, str) or not shortcut.strip():
         return {"accepted": False, "code": "invalid", "reason": REFUSALS["invalid"]}
-    combo = combo.strip().lower()
-    if combo in ("mouse1", "mouse2"):
-        code = "mouse_left" if combo == "mouse1" else "mouse_right"
+    shortcut = shortcut.strip().lower()
+    if shortcut in ("mouse1", "mouse2"):
+        code = "mouse_left" if shortcut == "mouse1" else "mouse_right"
         return {"accepted": False, "code": code, "reason": REFUSALS[code]}
-    if combo in BUTTONS:
-        if combo in owned:
+    if shortcut in BUTTONS:
+        if shortcut in owned:
             return {"accepted": False, "code": "button_in_use",
                     "reason": REFUSALS["button_in_use"]}
-        return {"accepted": True, "binding": combo}
-    canonical = _canonical(combo)
+        return {"accepted": True, "binding": shortcut}
+    canonical = _canonical(shortcut)
     owned_keys = {_canonical(str(item)) for item in owned if isinstance(item, str)}
     owned_keys.update(shortcuts.describe(mods, vk)
                       for choices in shortcuts.DEFAULT_BINDINGS.values()
@@ -56,10 +56,10 @@ def validate(combo, *, platform: str | None = None, owned=(),
         return {"accepted": False, "code": "flow_key", "reason": REFUSALS["flow_key"]}
     if canonical in RESERVED.get(platform, ()):
         return {"accepted": False, "code": "os_reserved", "reason": REFUSALS["os_reserved"]}
-    binding, why = shortcuts.parse(combo)
+    binding, why = shortcuts.parse(shortcut)
     if binding is None:
         if allow_modifier_only:
-            parts = [part.strip() for part in combo.split("+")]
+            parts = [part.strip() for part in shortcut.split("+")]
             if len(parts) > 1 and all(part in shortcuts._MOD_BITS
                                       or part in shortcuts._MOD_ALIASES for part in parts):
                 return {"accepted": True, "binding": canonical}

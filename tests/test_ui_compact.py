@@ -1576,7 +1576,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
 
     def test_the_modes_are_named_for_the_job_not_the_mechanism(self):
         self.assertEqual(uc.MODE_NAME,
-                         {DICTATE: "Type", REFINE: "Refine", CONVERSE: "Ask"})
+                         {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Ask"})
 
     def test_the_menu_is_rebuilt_on_open(self):
         # The check and the path are the values of now: switching modes and

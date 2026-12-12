@@ -256,15 +256,17 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
                    ).read_text(encoding="utf-8")
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         routes = dict(re.findall(r'\("POST", "/api/([^"]+)"\): self\.(\w+)', api_src))
-        tree = ast.parse(api_src)
+        service_src = (Path(__file__).resolve().parent.parent / "flow" / "home" /
+                       "page_services.py").read_text(encoding="utf-8")
         acks = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name in routes.values():
-                for ret in ast.walk(node):
-                    if (isinstance(ret, ast.Return) and isinstance(ret.value, ast.Dict)
-                            and [getattr(k, "value", None) for k in ret.value.keys]
-                            == ["ok"]):
-                        acks.add(node.name)
+        for tree in (ast.parse(api_src), ast.parse(service_src)):
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name in routes.values():
+                    for ret in ast.walk(node):
+                        if (isinstance(ret, ast.Return) and isinstance(ret.value, ast.Dict)
+                                and [getattr(k, "value", None) for k in ret.value.keys]
+                                == ["ok"]):
+                            acks.add(node.name)
         called = {route for route, name in routes.items() if name in acks}
         self.assertEqual(called, {"open", "replies/preview", "failure/fix", "flow-window/open"})
         for route in called:
@@ -864,16 +866,16 @@ class TestTheSettingsPage(unittest.TestCase):
                                                            "instruction": "x"})
         self.assertEqual(status, 400)
 
-    @unittest.skipUnless(sys.platform == "win32", "the combo parser is Windows-only")
+    @unittest.skipUnless(sys.platform == "win32", "the shortcut parser is Windows-only")
     def test_a_shortcut_is_checked_before_it_is_saved(self):
         h = Pumped(self)
         with mock.patch.object(audio, "input_devices", return_value=[]):
             status, body = h.call("POST", "/api/settings/hotkey",
-                                  {"action": "toggle", "combo": "space"})
+                                  {"action": "toggle", "shortcut": "space"})
             self.assertEqual(status, 400)
             self.assertIn("space", body["error"])
             status, _ = h.call("POST", "/api/settings/hotkey",
-                               {"action": "toggle", "combo": "ctrl+alt+j"})
+                               {"action": "toggle", "shortcut": "ctrl+alt+j"})
         self.assertEqual(status, 200)
         self.assertEqual(Profile(h.profile.path).hotkeys, {"toggle": "ctrl+alt+j"})
 
@@ -1804,7 +1806,7 @@ class TestTheRewriteShortcutIsNamedWhereTheOthersAre(unittest.TestCase):
         listed = page["shortcuts"]["hotkeys"]
         rows = {row["action"]: row for row in listed}
         self.assertEqual(rows["rewrite"]["label"], "Rewrite what I just said")
-        self.assertEqual(rows["rewrite"]["combo"], "alt+shift+X")
+        self.assertEqual(rows["rewrite"]["shortcut"], "alt+shift+X")
         order = [row["action"] for row in listed]
         self.assertEqual(order[order.index("paste_last") + 1], "rewrite")
 
@@ -1812,7 +1814,7 @@ class TestTheRewriteShortcutIsNamedWhereTheOthersAre(unittest.TestCase):
         h = self.keyed()
         with mock.patch.object(audio, "input_devices", return_value=[]):
             status, _page = h.call("POST", "/api/settings/hotkey",
-                                   {"action": "rewrite", "combo": "alt+shift+r"})
+                                   {"action": "rewrite", "shortcut": "alt+shift+r"})
         self.assertEqual(status, 200)
         self.assertEqual(Profile(h.profile.path).hotkeys.get("rewrite"), "alt+shift+r")
 

@@ -52,7 +52,7 @@ class Landing:
     def preview(self, target):
         return "Terminal"
 
-    def deliver(self, text, target):
+    def land(self, text, target):
         return ""
 
     def start_dictation(self):

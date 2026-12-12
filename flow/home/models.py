@@ -371,7 +371,7 @@ class Download:
     paused_seconds: float = 0.0
     slow_ignored: bool = False
     pause_requested: bool = False
-    resume_dir: object = None
+    resume_state: object = None
 
     def __post_init__(self) -> None:
         self.started_at = self.last_byte_at = float(self.clock())
@@ -472,7 +472,7 @@ class Downloader:
                     and previous.state == "paused" else 0
             job = Download(spec.name, total=spec.size, then_use=then_use, done=resume_from,
                            cancel=threading.Event(), repair=repair,
-                           resume_dir=getattr(previous, "resume_dir", None))
+                           resume_state=getattr(previous, "resume_state", None))
             self._jobs[spec.name] = job
         threading.Thread(target=self._run, args=(spec, job, previous), daemon=True,
                          name=f"download-{spec.name}").start()
@@ -565,8 +565,8 @@ class Downloader:
             job.progress(done, total)
 
         options = {"repair": True} if job.repair else {}
-        resume = job.resume_dir if isinstance(job.resume_dir, dict) else {}
-        job.resume_dir = resume
+        resume = job.resume_state if isinstance(job.resume_state, dict) else {}
+        job.resume_state = resume
         parakeet.fetch(spec.variant, progress=progress,
                        cancelled=job.cancel.is_set if job.cancel is not None else None,
                        pausing=lambda: job.pause_requested, resume=resume, **options)
