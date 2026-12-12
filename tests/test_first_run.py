@@ -140,8 +140,9 @@ class TestTheEightSteps(unittest.TestCase):
         h.home.hotkeys = SimpleNamespace(
             chord=SimpleNamespace(describe=lambda: "ctrl+cmd", gesture="hold"),
             ask_chord=None, chosen={}, hook=None)
-        with mock.patch.object(h.home.api, "_mac_access", return_value={
-                "mic": "on", "listen": "on", "ax": "on"}):
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(h.home.api, "_mac_access", return_value={
+                    "mic": "on", "listen": "on", "ax": "on"}):
             actions = [
                 {"step": "welcome", "action": "continue"},
                 {"step": "permissions", "action": "verify"},
@@ -199,13 +200,15 @@ class TestTheEightSteps(unittest.TestCase):
     def test_permission_key_and_mic_failures_have_stable_names(self):
         h = Pumped(self)
         h.call("/api/start/step", {"step": "welcome", "action": "continue"})
-        with mock.patch.object(h.home.api, "_mac_access", return_value={
-                "mic": "off", "listen": "off", "ax": "off"}):
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(h.home.api, "_mac_access", return_value={
+                    "mic": "off", "listen": "off", "ax": "off"}):
             page = h.call("/api/start/step", {"step": "permissions", "action": "verify"})[1]
         self.assertEqual(page["first_run"]["last"]["failure"], "permission_off")
         self.assertEqual(page["first_run"]["current"], "permissions")
-        with mock.patch.object(h.home.api, "_mac_access", return_value={
-                "mic": "on", "listen": "on", "ax": "on"}):
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(h.home.api, "_mac_access", return_value={
+                    "mic": "on", "listen": "on", "ax": "on"}):
             h.call("/api/start/step", {"step": "permissions", "action": "verify"})
         h.home.hotkeys = SimpleNamespace(
             chord=SimpleNamespace(describe=lambda: "ctrl+win", gesture="hold"),
@@ -224,6 +227,17 @@ class TestTheEightSteps(unittest.TestCase):
         with mock.patch("flow.audio.input_devices", return_value=[{"name": "Room Mic"}]):
             page = h.call("/api/start/step", {"step": "mic", "action": "verify"})[1]
         self.assertEqual(page["first_run"]["last"]["failure"], "mic_busy")
+
+    def test_windows_permissions_do_not_depend_on_macos_access(self):
+        h = Pumped(self)
+        h.call("/api/start/step", {"step": "welcome", "action": "continue"})
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(h.home.api, "_mac_access", return_value=None):
+            status, page = h.call("/api/start/step", {
+                "step": "permissions", "action": "verify"})
+        self.assertEqual(status, 200, page)
+        self.assertEqual(page["first_run"]["last"]["outcome"], "passed")
+        self.assertEqual(page["first_run"]["current"], "keys")
 
     def test_skip_setup_records_the_unfinished_steps_and_still_ends_once(self):
         h = Pumped(self)
