@@ -104,7 +104,30 @@ _FIELDS: dict[str, type | tuple[type, ...]] = {
                        # screenshot. The picture itself is never kept, nor the title
     "failed": str,     # an answered entry with no answer: what the CLI said instead
     "fixed": bool,     # the text was corrected here after it was kept
+    "outcome": str,    # the person's result, including cancelled and kept_as_said
+    "style": str,      # a refined entry: the chosen style's name
+    "corrected": str,  # the words after Flow's own corrections, before an agent or landing
+    "word_scores": list,  # raw ASR words with token log-probs or word confidences
 }
+
+OUTCOMES = {"dictated", "refined", "asked", "set_aside", "not_pasted", "cancelled",
+            "kept_as_said"}
+
+
+def _clean_word_scores(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    clean = []
+    for item in value[:4000]:
+        if not isinstance(item, dict):
+            continue
+        word, score, scale = item.get("word"), item.get("score"), item.get("scale")
+        if (not isinstance(word, str) or not word.strip() or len(word) > 200
+                or isinstance(score, bool) or not isinstance(score, (int, float))
+                or not math.isfinite(score) or scale not in ("token", "word")):
+            continue
+        clean.append({"word": word.strip(), "score": score, "scale": scale})
+    return clean
 
 
 def new_id() -> str:
@@ -127,6 +150,10 @@ def make_entry(kind: str, text: str, *, at: float | None = None, **fields) -> di
              "kind": kind, "text": _cut((text or "").strip())}
     for key, value in fields.items():
         if value is None or value == "" or key not in _FIELDS:
+            continue
+        if key == "word_scores":
+            value = _clean_word_scores(value)
+        if key == "outcome" and value not in OUTCOMES:
             continue
         entry[key] = _cut(value) if isinstance(value, str) else value
     return entry
@@ -160,6 +187,10 @@ def _valid(raw) -> dict | None:
         if not isinstance(value, wanted):
             continue
         if isinstance(value, float) and not math.isfinite(value):
+            continue
+        if key == "word_scores":
+            value = _clean_word_scores(value)
+        if key == "outcome" and value not in OUTCOMES:
             continue
         entry[key] = _cut(value) if isinstance(value, str) else value
     return entry
