@@ -982,6 +982,52 @@ def photograph_ticket52(out: Path) -> list[Path]:
     return taken
 
 
+FIRST_RUN_STATES = (
+    "1-welcome", "2-permissions-asking", "3-permissions-not-in-list", "4-permissions-done",
+    "5-keys-waiting", "6-keys-lit", "7-mic-heard", "8-mic-busy", "9-mic-silent",
+    "10-languages", "10b-style", "11-practice-empty", "12-practice-landed",
+    "13-practice-refined", "14-history", "15-done",
+)
+
+
+def photograph_ticket56(out: Path) -> list[Path]:
+    """Photograph the real eight-step first run in every drawn state."""
+    from playwright.sync_api import sync_playwright
+
+    out.mkdir(parents=True, exist_ok=True)
+    taken = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel=_channel(), headless=True)
+        try:
+            for state in FIRST_RUN_STATES:
+                home, session = demo.build()
+                try:
+                    if sys.platform == "darwin":
+                        session.asr = demo.FakeParakeet("gpu")
+                        home.gpu_auto = "use"
+                    home.hotkeys.chord = demo.FakeChord(
+                        "ctrl+cmd" if sys.platform == "darwin" else "ctrl+win")
+                    home.hotkeys.ask_chord = demo.FakeChord(
+                        "ctrl+opt+cmd" if sys.platform == "darwin" else "ctrl+alt+win")
+                    page = browser.new_page(viewport={"width": 1440, "height": 900},
+                                            device_scale_factor=1)
+                    page.goto(home.url("start"))
+                    page.wait_for_selector(".fr-body")
+                    page.evaluate("document.fonts.ready")
+                    page.evaluate("state => window.flowFirstRunCapture(state)", state)
+                    page.wait_for_timeout(180)
+                    path = out / f"{state}.png"
+                    page.screenshot(path=str(path), full_page=True)
+                    taken.append(path)
+                    print(f"  {path.name}", flush=True)
+                    page.close()
+                finally:
+                    home.close()
+        finally:
+            browser.close()
+    return taken
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=REPO / "docs" / "flow.gif")
@@ -992,9 +1038,15 @@ def main() -> None:
                          "pill, no reel; what a Mac can run")
     ap.add_argument("--ticket52", type=Path, default=None,
                     help="photograph every #52 Today and History state at 1440 and 1024")
+    ap.add_argument("--ticket56", type=Path, default=None,
+                    help="photograph all 16 real first-run states")
     args = ap.parse_args()
 
     shift_clock()
+    if args.ticket56:
+        print(f"photographing #56 first-run states in a headless {_channel()}...", flush=True)
+        photograph_ticket56(args.ticket56)
+        return
     if args.ticket52:
         print(f"photographing #52 Home states in a headless {_channel()}...", flush=True)
         photograph_ticket52(args.ticket52)

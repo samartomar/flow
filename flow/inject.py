@@ -43,6 +43,8 @@ user32.GetClipboardSequenceNumber.argtypes = []
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
 user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
 
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -66,6 +68,12 @@ CF_DIB = 8
 CF_HDROP = 15
 CF_LOCALE = 16
 CF_DIBV5 = 17
+
+CLIPBOARD_EXCLUSION_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+)
 
 _IMAGE_FORMATS = frozenset({CF_BITMAP, CF_DIB, CF_DIBV5})
 _TEXT_FORMATS = frozenset({CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE})
@@ -197,7 +205,26 @@ def unrestorable(formats) -> str:
     return " and ".join(kinds)
 
 
-def set_clipboard_text(text: str) -> bool:
+def _exclude_from_history() -> bool:
+    for name in CLIPBOARD_EXCLUSION_FORMATS:
+        format_id = user32.RegisterClipboardFormatW(name)
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, 4) if format_id else 0
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            kernel32.GlobalFree(handle)
+            return False
+        zero = ctypes.c_uint32(0)
+        ctypes.memmove(ptr, ctypes.byref(zero), 4)
+        kernel32.GlobalUnlock(handle)
+        if not user32.SetClipboardData(format_id, handle):
+            kernel32.GlobalFree(handle)
+            return False
+    return True
+
+
+def set_clipboard_text(text: str, *, exclude_history: bool = True) -> bool:
     """Replace the clipboard with `text`. False if Windows would not let us.
 
     The buffer is allocated and filled **before** the clipboard is opened, which is not
@@ -230,7 +257,7 @@ def set_clipboard_text(text: str) -> bool:
         if not user32.SetClipboardData(CF_UNICODETEXT, handle):
             kernel32.GlobalFree(handle)
             return False
-        return True
+        return _exclude_from_history() if exclude_history else True
     finally:
         user32.CloseClipboard()
 
@@ -373,7 +400,7 @@ def _restore_worker() -> None:
                     _warn("kept what you copied since - the clipboard Flow borrowed was "
                           "not put back")
                     return
-                set_clipboard_text(previous)
+                set_clipboard_text(previous, exclude_history=False)
                 return
         time.sleep(wait)
 

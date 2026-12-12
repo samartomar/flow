@@ -324,6 +324,13 @@ class TestRedesignedHomeSurface(unittest.TestCase):
         self.assertIn('ev.key === "," && (ev.ctrlKey || ev.metaKey)', js)
         self.assertIn('ev.key === "Escape"', js)
 
+    def test_privacy_names_clipboard_history_exclusion_on_both_oses(self):
+        root = Path(__file__).resolve().parent.parent
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("excluded from OS clipboard history on Windows and macOS", readme)
+        js = (root / "flow" / "home" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("marked out of OS clipboard history", js)
+
     def test_build_change_from_settings_returns_settings(self):
         h = Pumped(self)
         h.home.build_choices = ("int8", "fp32")

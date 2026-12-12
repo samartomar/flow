@@ -475,12 +475,13 @@ class TestTheHomePage(unittest.TestCase):
         h.session.speaker = None
         self.assertEqual(h.call("GET", "/api/home")[1]["read_aloud"], "unavailable")
 
-    def test_it_lists_six_setup_steps_and_this_sessions_words(self):
+    def test_it_lists_setup_steps_and_this_sessions_words(self):
         h = Pumped(self)
         status, page = h.call("GET", "/api/home")
         self.assertEqual(status, 200)
         self.assertEqual([s["id"] for s in page["setup"]],
-                         ["mic", "model", "agent", "workspace", "voice", "words"])
+                         ["mic", "model", "agent", "workspace", "voice", "words",
+                          "permissions", "languages", "history"])
         self.assertEqual({r["side"] for r in page["recent"]}, {"dictate", "ask"})
 
     def test_the_counts_come_from_this_sessions_files_and_not_the_home_folder(self):

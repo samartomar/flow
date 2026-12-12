@@ -812,29 +812,45 @@ def release_url(name: str, repo: str = CPP_REPO, version: str = CPP_VERSION) -> 
 
 
 def _download(url: str, out: Path, file: File, before: int, total: int,
-              progress, cancelled) -> None:
+              progress, cancelled, *, resume: bool = False) -> None:
     """One file, to `out`, with its size and checksum verified. Raises on any mismatch."""
-    request = urllib.request.Request(url, headers={"User-Agent": "flow"})
+    got = out.stat().st_size if resume and out.exists() else 0
+    if got > file.size:
+        got = 0
+    headers = {"User-Agent": "flow"}
+    if got:
+        headers["Range"] = f"bytes={got}-"
+    request = urllib.request.Request(url, headers=headers)
     digest = hashlib.sha256()
-    got = 0
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC) as answer, \
-                open(out, "wb") as sink:
+        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC) as answer:
+            continued = bool(got) and getattr(answer, "status", None) == 206
+            if continued:
+                content_range = answer.headers.get("Content-Range", "")
+                if not content_range.startswith(f"bytes {got}-"):
+                    raise NotAvailable(f"{file.name} returned the wrong resume range")
+                with open(out, "rb") as prefix:
+                    for chunk in iter(lambda: prefix.read(_CHUNK), b""):
+                        digest.update(chunk)
+            else:
+                got = 0
             said = answer.headers.get("Content-Length")
-            if said and int(said) != file.size:
+            expected = file.size - got if continued else file.size
+            if said and int(said) != expected:
                 raise NotAvailable(
-                    f"{file.name} is {said} bytes on the server, expected {file.size}")
-            while True:
-                if cancelled is not None and cancelled():
-                    raise Cancelled()
-                chunk = answer.read(_CHUNK)
-                if not chunk:
-                    break
-                sink.write(chunk)
-                digest.update(chunk)
-                got += len(chunk)
-                if progress is not None:
-                    progress(before + got, total)
+                    f"{file.name} is {said} bytes on the server, expected {expected}")
+            with open(out, "ab" if continued else "wb") as sink:
+                while True:
+                    if cancelled is not None and cancelled():
+                        raise Cancelled()
+                    chunk = answer.read(_CHUNK)
+                    if not chunk:
+                        break
+                    sink.write(chunk)
+                    digest.update(chunk)
+                    got += len(chunk)
+                    if progress is not None:
+                        progress(before + got, total)
     except (OSError, ValueError) as exc:
         raise NotAvailable(f"download failed: {exc}") from exc
     if got != file.size:
@@ -882,20 +898,37 @@ def _install(scratch: Path, dest: Path, what: str) -> None:
 
 
 def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
-                 before: int, total: int) -> Path:
+                 before: int, total: int, *, resume: dict | None = None,
+                 pausing=None) -> Path:
     """Every file of `variant`, verified, into `dest`, atomically."""
-    scratch = _scratch(dest.parent)
+    saved = Path(resume["scratch"]) if resume and resume.get("scratch") else None
+    scratch = saved if saved is not None and saved.is_dir() else _scratch(dest.parent)
+    if resume is not None:
+        resume["scratch"] = scratch
+    complete = False
     try:
         for file in variant.files:
-            _download(url_for(file.name), scratch / file.name, file, before, total,
-                      progress, cancelled)
+            out = scratch / file.name
+            if saved is not None and out.exists() and out.stat().st_size == file.size:
+                before += file.size
+                if progress is not None:
+                    progress(before, total)
+                continue
+            _download(url_for(file.name), out, file, before, total,
+                      progress, cancelled, resume=saved is not None)
             before += file.size
         if cancelled is not None and cancelled():
             raise Cancelled()
         _install(scratch, dest, "model")
+        complete = True
+        if resume is not None:
+            resume.clear()
         return dest
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        keep = (not complete and cancelled is not None and cancelled()
+                and pausing is not None and pausing())
+        if not keep:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _safe_match(filename: str, is_file: bool, name: str) -> int | None:
@@ -990,20 +1023,28 @@ def _make_runnable(exe: Path) -> None:
             pass
 
 
-def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -> Path:
+def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int,
+                   *, resume: dict | None = None, pausing=None) -> Path:
     """The helper for one backend: the release archive, checked, and from it the server
     executable and its `LICENSE` — nothing else is extracted — into `runtime_dir`,
     atomically."""
     import tarfile
 
     dest = runtime_dir(runtime.backend)
-    scratch = _scratch(dest.parent)
+    saved = Path(resume["runtime_scratch"]) if resume and resume.get("runtime_scratch") else None
+    scratch = saved if saved is not None and saved.is_dir() else _scratch(dest.parent)
+    if resume is not None:
+        resume["runtime_scratch"] = scratch
+    complete = False
     try:
         # Named after the pinned asset, so `_unpack` reads the format the pin says it is.
         archive = scratch / runtime.zip.name
-        _download(url_for(runtime.zip.name), archive, runtime.zip, 0, total, progress, cancelled)
+        if not (saved is not None and archive.exists()
+                and archive.stat().st_size == runtime.zip.size):
+            _download(url_for(runtime.zip.name), archive, runtime.zip, 0, total, progress,
+                      cancelled, resume=saved is not None)
         out = scratch / "unpacked"
-        out.mkdir()
+        out.mkdir(exist_ok=True)
         try:
             _unpack(archive, out, (runtime.exe, "LICENSE"))
         except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError) as exc:
@@ -1016,9 +1057,15 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int) -
         if cancelled is not None and cancelled():
             raise Cancelled()
         _install(out, dest, "GPU helper")
+        complete = True
+        if resume is not None:
+            resume.pop("runtime_scratch", None)
         return dest
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        keep = (not complete and cancelled is not None and cancelled()
+                and pausing is not None and pausing())
+        if not keep:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _weights_match(variant: Variant, directory: Path) -> bool:
@@ -1034,17 +1081,19 @@ def _weights_match(variant: Variant, directory: Path) -> bool:
 
 def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
           cancelled=None, url_for=None, backend: str | None = None, runtime_url_for=None,
-          *, repair: bool = False) -> Path:
+          *, repair: bool = False, pausing=None, resume: dict | None = None) -> Path:
     """Download variant `key` into `dest`, atomically. Returns `dest`.
 
     Every file goes into a scratch directory *beside* `dest`, verified as it lands, and the
     directory is renamed into place with one `os.replace` only once all of them are there —
     so an interrupted fetch leaves nothing at `dest` that `model_present` could mistake for
-    a model, and the next attempt simply starts again (there is no resume). `progress(done,
+    a model. Ordinary cancel starts again; Pause keeps its scratch prefix and resumes it with
+    an HTTP Range request. `progress(done,
     total)` is called per chunk with byte counts across the whole variant; the caller
     decides how often to show it. `cancelled`, when given, is asked before each chunk and
-    before the rename; true raises `Cancelled` and the scratch directory goes with it, so a
-    cancel leaves exactly what a failure does. `url_for(name)` overrides where the model's
+    before the rename; true raises `Cancelled` and, unless `pausing()` is also true, the
+    scratch directory goes with it, so an ordinary cancel leaves what a failure does.
+    `url_for(name)` overrides where the model's
     files come from (tests use `file://`); the default is its pinned revision on
     huggingface.co. Raises `NotAvailable`, with the reason, for every way this can fail.
 
@@ -1062,7 +1111,8 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     if variant.runtime != "gpu":
         if weights_match:
             return dest
-        return _fetch_files(variant, dest, url_for, progress, cancelled, 0, variant.bytes)
+        return _fetch_files(variant, dest, url_for, progress, cancelled, 0, variant.bytes,
+                            resume=resume, pausing=pausing)
     backend = backend or gpu_backend()[0]
     if backend not in RUNTIMES:
         raise NotAvailable(gpu_backend()[1] or "no GPU backend for the Parakeet GPU build")
@@ -1079,10 +1129,12 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     total = (variant.bytes if need_model else 0) + (runtime.zip.size if need_runtime else 0)
     done = 0
     if need_runtime:
-        _fetch_runtime(runtime, runtime_url_for or release_url, progress, cancelled, total)
+        _fetch_runtime(runtime, runtime_url_for or release_url, progress, cancelled, total,
+                       resume=resume, pausing=pausing)
         done = runtime.zip.size
     if need_model:
-        _fetch_files(variant, dest, url_for, progress, cancelled, done, total)
+        _fetch_files(variant, dest, url_for, progress, cancelled, done, total,
+                     resume=resume, pausing=pausing)
     return dest
 
 

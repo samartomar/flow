@@ -701,7 +701,7 @@ def main(argv=None) -> int:
     ap.add_argument("--history", action="store_true",
                     help="start with history kept, and a few days of pretend entries")
     ap.add_argument("--first-run", action="store_true",
-                    help="open at the first run's five steps, as a new profile does")
+                    help="open at the first run's eight steps, as a new profile does")
     ap.add_argument("--parakeet", action="store_true",
                     help="pretend the Parakeet add-on and its model are installed, so the "
                          "Models page shows the engine choice enabled")

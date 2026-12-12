@@ -466,7 +466,10 @@ func clip(_ text: String, save: Bool) {
         savedBoard = snapshot(pb)
     }
     pb.clearContents()
-    pb.setString(text, forType: .string)
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    pb.writeObjects([item])
     ourChange = pb.changeCount
 }
 

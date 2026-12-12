@@ -86,7 +86,7 @@ ctrl+opt ones are given back to it; Paste last and Rewrite stay.
 | Install, then open from the Start menu | Setup + shortcut | `scripts/build_mac_app.py`, then open Flow from Spotlight or Finder | done |
 | Permissions | None needed | **Works**: Flow.app asks, and all three are Flow's | done |
 | Permissions survive an update | Nothing to survive | **Works**: two rebuilds kept them (Flow's own certificate). A build that lost one asks again by itself | done |
-| First run opens Home's five steps | Yes | The same steps, plus Microphone, Input Monitoring and Accessibility after Welcome while one is off, each asked through Flow.app (2026-12-09) | done (4) |
+| First run opens Home's eight steps | Yes | The same ordered proofs, with live Microphone, Input Monitoring and Accessibility ticks after Welcome, OS-specific keys and relaunch help through Flow.app | done (4) |
 | One Flow at a time; a second launch opens Home | Named mutex | Lock file. Unchecked | desk check |
 | Tray icon: Open Flow, Paste last, Show the pill, Quit | Notification area | Flow.app's menu-bar icon has them. Rows unchecked by hand | desk check |
 | Tray icon shows listening and speaking | The pill's colour | Flow.app's icon: microphone, speaker, waveform, pin. Microphone seen; speaker unchecked by hand | done |

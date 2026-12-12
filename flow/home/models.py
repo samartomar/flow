@@ -364,11 +364,45 @@ class Download:
     cancel: threading.Event | None = None
     repair: bool = False
     finished: threading.Event = field(default_factory=threading.Event)
+    clock: object = field(default=time.monotonic, repr=False, compare=False)
+    started_at: float = 0.0
+    last_byte_at: float = 0.0
+    paused_at: float | None = None
+    paused_seconds: float = 0.0
+    slow_ignored: bool = False
+    pause_requested: bool = False
+    resume_dir: object = None
+
+    def __post_init__(self) -> None:
+        self.started_at = self.last_byte_at = float(self.clock())
+
+    def progress(self, done: int, total: int) -> None:
+        if done > self.done:
+            self.last_byte_at = float(self.clock())
+            self.slow_ignored = False
+        self.done = done
+        self.total = total or self.total
+
+    def keep_going(self) -> None:
+        self.slow_ignored = True
 
     def public(self) -> dict:
+        now = float(self.clock())
+        paused = now - self.paused_at if self.paused_at is not None else 0.0
+        elapsed = max(0.0, now - self.started_at - self.paused_seconds - paused)
+        projected = None
+        if self.done > 0 and self.total > self.done and elapsed > 0:
+            projected = elapsed * (self.total - self.done) / self.done
+        slow = (self.state == "running" and not self.slow_ignored
+                and ((self.done == 0 and elapsed >= 15.0)
+                     or (projected is not None and projected > 600.0)))
+        actions = ["resume"] if self.state == "paused" else \
+            ["keep_going", "pause"] if slow else []
         return {"state": self.state, "done": self.done, "total": self.total,
                 "files_done": self.files_done, "files_total": self.files_total,
-                "error": self.error}
+                "error": self.error, "slow": slow,
+                "projected_seconds": round(projected, 1) if projected is not None else None,
+                "actions": actions}
 
 
 def _progress_class(job: Download):
@@ -399,8 +433,7 @@ def _progress_class(job: Download):
                 raise Cancelled()
             self._count += int(n or 0)
             if self._kind == "bytes":
-                job.done = self._count
-                job.total = int(self.total or 0)
+                job.progress(self._count, int(self.total or 0))
             elif self._kind == "files":
                 job.files_done = self._count
                 if self.total:
@@ -424,7 +457,8 @@ class Downloader:
         with self._lock:
             return dict(self._jobs)
 
-    def start(self, spec: Spec, then_use: str = "", *, repair: bool = False) -> Download:
+    def start(self, spec: Spec, then_use: str = "", *, repair: bool = False,
+              resume_from: int | None = None) -> Download:
         """Start downloading `spec`, or return the download already running."""
         with self._lock:
             previous = self._jobs.get(spec.name)
@@ -433,12 +467,43 @@ class Downloader:
                 if then_use:
                     previous.then_use = then_use
                 return previous
-            job = Download(spec.name, total=spec.size, then_use=then_use,
-                           cancel=threading.Event(), repair=repair)
+            if resume_from is None:
+                resume_from = previous.done if previous is not None \
+                    and previous.state == "paused" else 0
+            job = Download(spec.name, total=spec.size, then_use=then_use, done=resume_from,
+                           cancel=threading.Event(), repair=repair,
+                           resume_dir=getattr(previous, "resume_dir", None))
             self._jobs[spec.name] = job
         threading.Thread(target=self._run, args=(spec, job, previous), daemon=True,
                          name=f"download-{spec.name}").start()
         return job
+
+    def pause(self, name: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(name)
+            if job is None or job.state != "running" or job.cancel is None:
+                return False
+            job.pause_requested = True
+            job.paused_at = float(job.clock())
+            job.state = "paused"
+            job.cancel.set()
+            return True
+
+    def resume(self, name: str) -> Download | None:
+        with self._lock:
+            job = self._jobs.get(name)
+            if job is None or job.state != "paused":
+                return None
+            spec = SPECS[name]
+        return self.start(spec, then_use=job.then_use, repair=job.repair,
+                          resume_from=job.done)
+
+    def keep_going(self, name: str) -> bool:
+        job = self._jobs.get(name)
+        if job is None:
+            return False
+        job.keep_going()
+        return True
 
     def cancel(self, name: str) -> bool:
         with self._lock:
@@ -469,7 +534,7 @@ class Downloader:
                                   tqdm_class=_progress_class(job))
             state = "done"
         except (Cancelled, parakeet.Cancelled):
-            state = "cancelled"
+            state = "paused" if job.pause_requested else "cancelled"
         except parakeet.NotAvailable as exc:
             # Already said the way somebody can act on it, and not a Hugging Face message.
             error = str(exc)[:200]
@@ -478,7 +543,9 @@ class Downloader:
         finally:
             # Decide completion under the same lock that accepts cancellation.
             with self._lock:
-                if job.cancel.is_set():
+                if job.pause_requested:
+                    state, error = "paused", ""
+                elif job.cancel.is_set():
                     state, error = "cancelled", ""
                 if state == "done" and job.total and job.done < job.total:
                     job.done = job.total
@@ -495,12 +562,14 @@ class Downloader:
     def _run_parakeet(spec: Spec, job: Download) -> None:
         """Fetch a Parakeet variant with the page's own progress and cancel."""
         def progress(done: int, total: int) -> None:
-            job.done = done
-            job.total = total or job.total
+            job.progress(done, total)
 
         options = {"repair": True} if job.repair else {}
+        resume = job.resume_dir if isinstance(job.resume_dir, dict) else {}
+        job.resume_dir = resume
         parakeet.fetch(spec.variant, progress=progress,
-                       cancelled=job.cancel.is_set if job.cancel is not None else None, **options)
+                       cancelled=job.cancel.is_set if job.cancel is not None else None,
+                       pausing=lambda: job.pause_requested, resume=resume, **options)
 
 
 def _why(exc: Exception) -> str:
@@ -680,7 +749,7 @@ class ModelManager:
                 "blocked": parakeet.missing_runtime(spec.variant) if spec.engine == "parakeet" else "",
                 "in_use": using.get(spec.name, []),
                 "download": job.public() if job is not None and
-                (job.state == "running" or job.state == "failed") else None,
+                job.state in ("running", "paused", "failed") else None,
             })
         # A model named by a flag or a hand-edited profile that is not in the catalog is
         # still the model in use, and the page must not pretend otherwise. One that left

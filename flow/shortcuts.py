@@ -1,5 +1,6 @@
-"""Flow's shortcuts as a table: the actions, their keys in order, and the profile's way to
-change them. Pure Python, shared by both platforms.
+"""Flow's shortcuts as a table: the actions and their keys, changed by pressing them in
+Settings › Shortcuts (with the same choices stored in the profile). Pure Python, shared by
+both platforms.
 
 Moved out of `hotkey.py` (2026-12-09, Mac parity slice 2): that module binds `user32` at
 import and cannot load on a Mac, and the Mac registers the same list through Carbon
@@ -21,10 +22,10 @@ _MOD_NAMES = ((MOD_CONTROL, "ctrl"), (MOD_ALT, "alt"), (MOD_SHIFT, "shift"), (MO
 #: "ctrl+alt+vk0x4d" in the startup diagnostics, which is a key nobody can find.
 #:
 #: Digits joined them when combos became rebindable: nothing shipped binds one, but
-#: `ctrl+alt+1` is a combo somebody may now write into their profile, and a key that can
-#: be *asked* for and not named back would put "vk0x31" in the one line that exists to
+#: `ctrl+alt+1` is a combo somebody may now record in Settings, and a key that can be
+#: *asked* for and not named back would put "vk0x31" in the one line that exists to
 #: tell them what registered. Wider than `KEYS` on purpose — this names whatever the OS
-#: accepted, and `KEYS` is only what a person may type.
+#: accepted, and `KEYS` is only what a person may record.
 _VK_NAMES = {
     0x20: "space", 0x0D: "enter", 0x1B: "esc", 0xDC: "backslash", 0xBA: "semicolon",
     **{code: chr(code) for code in range(0x30, 0x3A)},
@@ -39,8 +40,8 @@ _MOD_BITS = {name: bit for bit, name in _MOD_NAMES}
 #: Command is Win, so one profile means the same physical keys on both machines.
 _MAC_MOD_NAMES = {"ctrl": "ctrl", "alt": "opt", "shift": "shift", "win": "cmd"}
 
-#: What a person may write for a modifier: Windows' four names, and the Mac's for the
-#: same keys, so "ctrl+opt+m" typed into Home on a Mac is "ctrl+alt+m" in the profile.
+#: What a person may record for a modifier: Windows' four names, and the Mac's for the
+#: same keys, so "ctrl+opt+m" recorded in Home on a Mac is "ctrl+alt+m" in the profile.
 _MOD_ALIASES = {"opt": "alt", "option": "alt", "cmd": "win", "command": "win"}
 
 

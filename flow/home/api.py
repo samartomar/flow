@@ -70,6 +70,21 @@ HOTKEY_LABELS = {
 #: read wrong on the first Mac to open Home. One name, so a message cannot say both.
 HERE = "this Mac" if sys.platform == "darwin" else "this PC"
 
+
+def access_all(access: dict | None) -> bool:
+    return isinstance(access, dict) and all(access.get(key) == "on"
+                                            for key in ("mic", "listen", "ax"))
+
+
+def _key_name(combo) -> str:
+    if not isinstance(combo, str):
+        return ""
+    names = {"control": "ctrl", "command": "cmd", "meta": "cmd", "option": "opt",
+             "windows": "win"}
+    return "+".join(names.get(part.strip().lower(), part.strip().lower())
+                    for part in combo.split("+") if part.strip())
+
+
 def _native_group() -> str:
     """The group a voice with no known engine falls into: this machine's own voices —
     `speak.NATIVE`, which is `say` on a Mac and `sapi` elsewhere, rather than Windows'
@@ -426,6 +441,7 @@ class Api:
             ("POST", "/api/start/listen"): self.start_listen,
             ("POST", "/api/start/mic"): self.start_mic,
             ("POST", "/api/start/models"): self.start_models,
+            ("POST", "/api/start/step"): self.start_step,
             ("POST", "/api/start/done"): self.start_done,
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
@@ -570,8 +586,11 @@ class Api:
         from .. import mac_app
 
         link = mac_app.current if mac_app.active() else None
-        data.update(build_snapshot(s, self.home.surface,
-                                   access=link.access if link is not None else None))
+        stalled = any(job.public()["slow"]
+                      for job in self.home.models.downloads.jobs().values())
+        data.update(build_snapshot(
+            s, self.home.surface, access=link.access if link is not None else None,
+            extra_failures=({"code": "download_stalled"},) if stalled else ()))
         data["mic_check"] = self.home.voice.listen.public()
         data["last_silent_blocks"] = getattr(self.home.surface, "last_silent_blocks", None)
         data["navigate"] = self.home.take_navigate()
@@ -699,11 +718,20 @@ class Api:
 
         live = self._call(read)
         calibrated = bool(profile is not None and profile.calibrated)
+        first_run = self.home.firstrun.public() if self.home.firstrun is not None else {
+            "steps": [], "current": "done", "records": [], "last": None}
+        latest = {row["step"]: row for row in first_run["records"]}
+        older_profile = not latest and bool(profile is not None and profile.welcomed)
+
+        def proved(step: str) -> bool:
+            return latest.get(step, {}).get("outcome") == "passed"
+
         tuned = ""
         if calibrated and profile.calibrated_at:
             tuned = time.strftime("%d %b", time.localtime(profile.calibrated_at))
         setup = [
-            {"id": "mic", "title": "Microphone", "done": bool(live["mic"]),
+            {"id": "mic", "title": "Microphone",
+             "done": proved("mic") or older_profile and bool(live["mic"]),
              "detail": live["mic"] or "no microphone found", "page": "settings"},
             {"id": "model", "title": "Speech model", "done": live["loaded"],
              "detail": (_loaded_detail(live) if live["loaded"]
@@ -725,6 +753,16 @@ class Api:
                         + ("" if live["corrections"] == 1 else "s") if live["corrections"]
                         else 'say "change X to Y", or add a correction on Dictate'),
              "page": "dictate"},
+            {"id": "permissions", "title": "Permissions",
+             "done": proved("permissions") or older_profile,
+             "detail": "checked during the first run", "page": "settings"},
+            {"id": "languages", "title": "Languages you speak",
+             "done": proved("languages") or older_profile and bool(getattr(profile, "languages", ())),
+             "detail": "your answer is saved, but does not narrow detection yet",
+             "page": "settings"},
+            {"id": "history", "title": "History",
+             "done": proved("history") or older_profile and getattr(profile, "history", None) is not None,
+             "detail": "your keeping choice from the first run", "page": "history"},
         ]
         # Both paths passed, never defaulted: the files this session actually uses, which
         # under a test or the demo are not the ones in the user's home folder.
@@ -760,6 +798,7 @@ class Api:
             },
             "read_aloud": live["read_aloud"],
             "setup": setup,
+            "first_run": first_run,
             "recent": recent,
             "mode": live["mode"],
             "workspace": live["workspace"],
@@ -1993,9 +2032,7 @@ class Api:
     # -- The first run -----------------------------------------------------------
 
     def start_page(self, _body: dict) -> dict:
-        """Everything the first run's five steps draw: the two sides and their keys, the
-        microphone and the test listening to it, the speech models this PC will use and
-        whether they are here, tuning, and the history question."""
+        """The eight proofs, their live state, local records and the model send-off."""
         from ..audio import input_devices
 
         s = self.session
@@ -2017,9 +2054,12 @@ class Api:
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
                 "last": last,
                 "lent": getattr(s, "mic_on_loan", "") or "",
+                "target_app": getattr(s, "target_app", "") or "",
             }
 
         live = self._call(read)
+        if self.home.firstrun is not None:
+            self.home.firstrun.refresh(s)
         speech = self.home.models.snapshot()
         rows = {m["name"]: m for m in speech["models"]}
         partial, final = live["names"] or (speech["automatic"]["partial"],
@@ -2044,9 +2084,17 @@ class Api:
             missing = sum(BY_NAME[n].size for n in small if not complete(BY_NAME[n].repo))
             alternative = {"partial": small[0], "final": small[1],
                            "size_text": human(missing) if missing else ""}
+        if alternative:
+            for tier in tiers.values():
+                download = tier.get("download") or {}
+                if download.get("slow"):
+                    download["actions"] = [*download.get("actions", []), "smaller"]
         page = {
             "profile": profile is not None,
+            "first_run": self.home.firstrun.public() if self.home.firstrun is not None else {
+                "steps": [], "current": "done", "records": [], "last": None},
             "lite": bool(self.home.lite),
+            "target_app": live["target_app"],
             "keys": self._shortcut_names(),
             "mode": live["mode"],
             "mic": {"current": live["mic"], "devices": input_devices(),
@@ -2067,6 +2115,9 @@ class Api:
             "tune": {**self.home.voice.tune.public(), "last": live["last"],
                      "profile": profile is not None},
             "history": {**self._history_state(), "path": str(self._history().path or "")},
+            "languages": self._languages(),
+            "writing": self.refine_page({}),
+            "practice": self.home.voice.chain.public(),
             # The send word, so step 5 can name the word this profile actually uses. The
             # onboarding sentence reads it rather than hardcoding "send": it is a setting
             # with a tested preset list behind it, and telling somebody to say a word they
@@ -2085,15 +2136,21 @@ class Api:
             loaded = bool(live["loaded"]) and builds["active"] == key
             status = builds["switch"] or {}
             single = model(row["name"])
+            smaller = BY_VARIANT["int8"] if key != "int8" and "int8" in self.home.build_choices \
+                else None
             page["model"] = {
                 "partial": single, "final": single, "single": True,
                 "ready": row["installed"] and status.get("state") not in ("downloading", "failed"),
                 "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
-                "downloading": status.get("state") == "downloading", "alternative": None,
+                "downloading": status.get("state") == "downloading",
+                "alternative": {"partial": smaller.name, "final": smaller.name,
+                                "size_text": human(smaller.size)} if smaller else None,
                 "device": row["backend"].lower() if key == "gpu" else "cpu",
                 "gpu": speech["gpu"], "measured_on": speech["measured_on"],
                 "switch": status,
             }
+            if smaller and (single["download"] or {}).get("slow"):
+                single["download"]["actions"] = [*single["download"]["actions"], "smaller"]
         elif self._gpu_first_run():
             page["model"] = self._gpu_model(live, speech)
         return page
@@ -2227,13 +2284,26 @@ class Api:
         Models page's own route. "cancel" stops what is downloading.
         """
         action = body.get("action")
+        if action in ("pause", "resume", "keep"):
+            name = body.get("name")
+            if name not in SPECS:
+                raise ApiError("name the model download")
+            changed = (self.home.models.downloads.pause(name) if action == "pause"
+                       else self.home.models.downloads.resume(name) if action == "resume"
+                       else self.home.models.downloads.keep_going(name))
+            if not changed:
+                raise ApiError("that download is not in a state for this action")
+            return self.start_page({})
         if getattr(self.home, "build_choices", ()):
             if action == "download":
                 self._call(lambda: self.home.stage_build(self.home.default_build))
+            elif action == "smaller" and self.home.default_build != "int8" \
+                    and "int8" in self.home.build_choices:
+                self._call(lambda: self.home.stage_build("int8"))
             elif action == "cancel":
                 self._call(self.home.cancel_build)
             else:
-                raise ApiError("the action is download or cancel")
+                raise ApiError("the action is download, a validated smaller build or cancel")
             return self.start_page({})
         names = self._call(lambda: getattr(getattr(self.session, "asr", None), "names", None))
         names = names if isinstance(names, tuple) else ()
@@ -2284,7 +2354,76 @@ class Api:
             raise ApiError("the action is download, smaller or cancel")
         return self.start_page({})
 
-    def start_done(self, _body: dict) -> dict:
+    def start_step(self, body: dict) -> dict:
+        records = self.home.firstrun
+        if records is None:
+            raise ApiError("the first run needs a profile")
+        step, action = body.get("step"), body.get("action")
+        if step != records.public()["current"]:
+            raise ApiError("finish the first-run steps in order")
+
+        def failed(code: str) -> dict:
+            records.record(step, "failed", code)
+            return self.start_page({})
+
+        if action == "skip":
+            records.record(step, "skipped")
+        elif step == "welcome" and action == "continue":
+            records.record(step, "passed")
+        elif step == "permissions" and action == "verify":
+            access = self._mac_access()
+            if sys.platform == "darwin" and not access_all(access):
+                return failed("permission_off")
+            records.record(step, "passed")
+        elif step == "keys" and action == "pressed":
+            expected = self._shortcut_names()["dictate"]
+            if not expected or _key_name(body.get("combo")) != _key_name(expected):
+                return failed("key_mismatch")
+            records.record(step, "passed")
+        elif step == "mic" and action == "verify":
+            from ..audio import input_devices
+
+            listen = self.home.voice.listen
+            error = listen.error.lower()
+            if not input_devices():
+                return failed("mic_gone")
+            if "busy" in error or "in use" in error or "another app" in error:
+                return failed("mic_busy")
+            if listen.state == "failed":
+                return failed("mic_open_failed")
+            if not listen.heard:
+                return failed("mic_silent")
+            records.record(step, "passed")
+        elif step == "languages" and action == "save":
+            self.set_languages({"selected": body.get("selected")})
+            records.record(step, "passed")
+        elif step == "style" and action == "choose":
+            key = body.get("key")
+            self.set_writing({"default": key})
+            app = body.get("app")
+            if app is not None:
+                if not isinstance(app, str) or not app.strip():
+                    raise ApiError("name the app this style is for")
+                self.set_app({"exe": app, "kind": key})
+            records.record(step, "passed")
+        elif step == "practice" and action == "land":
+            chain = self.home.voice.chain.public()
+            if chain["state"] != "done":
+                return failed("practice_not_landed")
+            records.record(step, "landed")
+        elif step == "practice" and action == "refine":
+            if records.public()["last"].get("outcome") != "landed":
+                return failed("practice_not_landed")
+            self.run_refine({"style": body.get("key")})
+            records.record(step, "passed")
+        elif step == "history" and action == "choose":
+            self.history_choice({"choice": body.get("choice")})
+            records.record(step, "passed")
+        else:
+            raise ApiError("that is not an action for this first-run step")
+        return self.start_page({})
+
+    def start_done(self, body: dict) -> dict:
         """The first run is over — finished or skipped. It does not open again.
 
         Whatever the steps left listening is stopped: a first run closed half-way
@@ -2293,6 +2432,9 @@ class Api:
         profile = self._need_profile()
         self.home.voice.listen.stop()
         self.home.voice.tune.cancel()
+        self.home.voice.chain.cancel()
+        if body.get("skipped") is True and self.home.firstrun is not None:
+            self.home.firstrun.skip_remaining()
 
         def apply() -> bool:
             profile.welcomed = True

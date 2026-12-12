@@ -11,6 +11,7 @@ cannot be tested on the machine this was written on and is the part most likely 
 wrong.
 """
 
+import base64
 import subprocess
 import sys
 import time
@@ -29,6 +30,10 @@ def is_query(script: str) -> bool:
     return "frontmost" in script and "keystroke" not in script
 
 
+def is_native_clipboard(argv) -> bool:
+    return "org.nspasteboard.ConcealedType" in " ".join(argv)
+
+
 class Ran:
     """Records the child processes `paste` would start, and answers for them."""
 
@@ -45,7 +50,7 @@ class Ran:
         tool = argv[0]
         if self.fail is not None and self.fail in " ".join(argv):
             return False, self.reason
-        if self.typed is not None and tool == "osascript" and not is_query(argv[-1]):
+        if self.typed is not None and tool == "osascript" and "keystroke" in argv[-1]:
             return False, self.typed
         if tool == "pbpaste":
             return True, self.clipboard
@@ -60,12 +65,15 @@ class Ran:
     def script(self) -> str:
         """The keystroke script, which is the last osascript that is not the query."""
         for argv, _stdin in reversed(self.calls):
-            if argv[0] == "osascript" and not is_query(argv[-1]):
+            if argv[0] == "osascript" and not is_query(argv[-1]) \
+                    and not is_native_clipboard(argv):
                 return argv[-1]
         return ""
 
     def copied(self) -> list[str]:
-        return [stdin for argv, stdin in self.calls if argv[0] == "pbcopy"]
+        return [base64.b64decode(argv[-1]).decode("utf-8") if is_native_clipboard(argv)
+                else stdin for argv, stdin in self.calls
+                if argv[0] == "pbcopy" or is_native_clipboard(argv)]
 
 
 class Paste(unittest.TestCase):
@@ -97,9 +105,11 @@ class Paste(unittest.TestCase):
         # Against the keystroke script specifically, not against the first `osascript`:
         # the frontmost query is one too, and it runs first on purpose so a refusal
         # costs no clipboard at all.
-        copied = next(i for i, t in enumerate(ran.tools) if t == "pbcopy")
+        copied = next(i for i, (argv, _s) in enumerate(ran.calls)
+                      if is_native_clipboard(argv))
         typed = next(i for i, (argv, _s) in enumerate(ran.calls)
-                     if argv[0] == "osascript" and not is_query(argv[-1]))
+                     if argv[0] == "osascript" and not is_query(argv[-1])
+                     and not is_native_clipboard(argv))
         self.assertLess(copied, typed)
 
     def test_submit_presses_return_by_key_code_and_not_as_a_character(self):
@@ -113,7 +123,8 @@ class Paste(unittest.TestCase):
         # Each `osascript` is a process launch, and the gap between them is where another
         # window could come forward and take the Return.
         _ok, ran = self.run_paste(submit=True)
-        self.assertEqual(len([a for a, _s in ran.calls if a[0] == "osascript"]), 2)
+        self.assertEqual(len([a for a, _s in ran.calls if a[0] == "osascript"
+                              and "keystroke" in a[-1]]), 1)
         self.assertIn('keystroke "v"', ran.script())
         self.assertIn("key code 36", ran.script())
 
@@ -158,7 +169,7 @@ class Paste(unittest.TestCase):
     def test_a_clipboard_that_refuses_stops_before_the_keystroke(self):
         # Sending Cmd-V after a failed copy pastes whatever was there before, which is
         # somebody else's text going into the window they were working in.
-        ok, ran = self.run_paste(Ran(fail="pbcopy", reason="no pasteboard"))
+        ok, ran = self.run_paste(Ran(fail="ConcealedType", reason="no pasteboard"))
         self.assertFalse(ok)
         self.assertEqual(ran.script(), "")
         self.assertIn("clipboard", inject_mac.take_warnings()[0])
@@ -676,6 +687,22 @@ class TestAutomationIsNotAccessibility(unittest.TestCase):
         self.assertTrue(inject_mac.automation_denied("(-1743)"))
 
 
+class TestClipboardHistoryExclusion(unittest.TestCase):
+    def test_fallback_uses_a_concealed_native_item_but_restore_is_unmarked(self):
+        with mock.patch.object(inject_mac, "_run", return_value=(True, "")) as run:
+            self.assertTrue(inject_mac.set_clipboard_text("dictated words"))
+        argv = run.call_args.args[0]
+        self.assertIn("org.nspasteboard.ConcealedType", " ".join(argv))
+        self.assertNotIn("pbcopy", argv)
+        self.assertEqual(base64.b64decode(argv[-1]).decode("utf-8"), "dictated words")
+
+        with mock.patch.object(inject_mac, "_run", return_value=(True, "")) as run:
+            self.assertTrue(inject_mac.set_clipboard_text("the user's text",
+                                                          exclude_history=False))
+        self.assertEqual(run.call_args.args[0], ["pbcopy"])
+        self.assertEqual(run.call_args.kwargs["stdin"], "the user's text")
+
+
 class TestTheBorrowedClipboard(unittest.TestCase):
     """`inject.py`'s two clipboard faults, which this file still had.
 
@@ -695,6 +722,9 @@ class TestTheBorrowedClipboard(unittest.TestCase):
                 return True, self.board[0]
             if argv[0] == "pbcopy":
                 self.board[0] = stdin
+                return True, ""
+            if is_native_clipboard(argv):
+                self.board[0] = base64.b64decode(argv[-1]).decode("utf-8")
                 return True, ""
             if argv[0] == "osascript" and is_query(argv[-1]):
                 return True, "TextEdit|com.apple.TextEdit"
@@ -753,7 +783,7 @@ class TestTheBorrowedClipboard(unittest.TestCase):
         pasted = []
 
         def slow(argv, stdin=None):
-            if argv[0] == "osascript" and not is_query(argv[-1]):
+            if argv[0] == "osascript" and "keystroke" in argv[-1]:
                 time.sleep(0.2)
                 pasted.append(self.board[0])
                 return True, ""

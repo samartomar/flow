@@ -1070,7 +1070,7 @@ class TestTheClipboardSurvivesAFailedAllocation(unittest.TestCase):
                 mock.patch("flow.inject.ctypes.memmove"):
             from flow.inject import set_clipboard_text
 
-            ok = set_clipboard_text("deploy it")
+            ok = set_clipboard_text("deploy it", exclude_history=False)
         return ok, calls
 
     def test_a_failed_allocation_never_empties_the_clipboard(self):
@@ -1108,6 +1108,38 @@ class TestTheClipboardSurvivesAFailedAllocation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("free", calls)
         self.assertIn("close", calls, "the clipboard was left open for the process")
+
+
+class TestClipboardHistoryExclusion(unittest.TestCase):
+    def test_dictation_writes_zero_valued_exclusion_formats_but_restore_does_not(self):
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        registered = {}
+        user32.RegisterClipboardFormatW.side_effect = \
+            lambda name: registered.setdefault(name, 100 + len(registered))
+        user32.OpenClipboard.return_value = 1
+        user32.SetClipboardData.return_value = 1
+        kernel32.GlobalAlloc.side_effect = [10, 11, 12, 13]
+        kernel32.GlobalLock.side_effect = lambda handle: 5000 + handle
+        written = []
+        user32.SetClipboardData.side_effect = lambda fmt, handle: written.append(fmt) or 1
+        with mock.patch("flow.inject.user32", user32), \
+                mock.patch("flow.inject.kernel32", kernel32), \
+                mock.patch("flow.inject.ctypes.memmove"):
+            self.assertTrue(inject.set_clipboard_text("dictated"))
+        self.assertEqual(written[0], CF_UNICODETEXT)
+        self.assertEqual(written[1:], [100, 101, 102])
+        self.assertEqual(set(registered), set(inject.CLIPBOARD_EXCLUSION_FORMATS))
+
+        written.clear()
+        registered.clear()
+        user32.RegisterClipboardFormatW.reset_mock()
+        kernel32.GlobalAlloc.side_effect = [20]
+        with mock.patch("flow.inject.user32", user32), \
+                mock.patch("flow.inject.kernel32", kernel32), \
+                mock.patch("flow.inject.ctypes.memmove"):
+            self.assertTrue(inject.set_clipboard_text("previous", exclude_history=False))
+        self.assertEqual(written, [CF_UNICODETEXT])
+        user32.RegisterClipboardFormatW.assert_not_called()
 
 
 def _dotted(node) -> str:
