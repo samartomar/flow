@@ -1554,6 +1554,13 @@ class Session:
             # turns it into a sentence where the person is looking, and a hold that
             # silently waited for a calibration to finish would read as a dead button.
             raise RuntimeError(f"{self._mic_on_loan} - the pill listens again when it is done")
+        ignored = getattr(self.profile, "ignored_apps", ()) if self.profile is not None else ()
+        if isinstance(self.target_app, str) and self.target_app.lower() in ignored:
+            raise RuntimeError(f"Flow ignores {self.target_app}; change it in Settings › This Mac")
+        if self.profile is not None and getattr(self.profile, "pause_media", False):
+            from . import media
+
+            media.pause(self.profile)
         # Let PortAudio see the machine again before the stream is opened, so that an
         # arm — including the re-arm the give-up path offers — really does open against
         # the current default rather than the default as it was at launch. Arming is one
@@ -3556,7 +3563,7 @@ class Session:
         self._emit("note", "done - the next Refine starts a new piece")
         return True
 
-    def rewrite_last(self) -> None:
+    def rewrite_last(self, style: str | None = None) -> None:
         """The rewrite shortcut: "polish that", pressed instead of said.
 
         The same request by the same road (`_restyle_paste`), with the same refusals
@@ -3571,7 +3578,10 @@ class Session:
         if self.state == State.LISTENING:
             self._emit("note", "still listening - rewrite once the words are in")
             return
-        self._restyle_paste(self.paste_run, kinds.AUTO)
+        if style is not None and not kinds.valid(style):
+            self._emit("note", "that style is no longer available")
+            return
+        self._restyle_paste(self.paste_run, kinds.AUTO if style is None else style)
 
     def _restyled(self, revised: str | None, note: str, skipped: tuple) -> None:
         """The answer to `_restyle_paste`: replace the paste, or say why it stands.

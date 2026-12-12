@@ -1943,6 +1943,8 @@ class CompactPill(tk.Tk):
                 self._paste_last()
             elif name == "rewrite":
                 self._rewrite_last()
+            elif name.startswith("style:"):
+                self.session.rewrite_last(name.split(":", 1)[1])
             elif name == "quit":
                 self.quit_app()
                 return False
@@ -3044,6 +3046,9 @@ class CompactPill(tk.Tk):
                 self._mic_gone = True
             return
         self._mic_gone = False
+        from . import sounds
+
+        sounds.capture("start", self.session.profile)
         # **Armed here, and this is the whole of "push to talk does nothing".**
         # `_frame` pumps the session only while armed — `session.tick()` is
         # what reads the microphone — and this used to be set in
@@ -3130,7 +3135,12 @@ class CompactPill(tk.Tk):
         held = (time.perf_counter() - self._hold_since
                 if self._hold_since is not None else 0.0)
         self._hold_since = None
+        was_talking = self._press_talking
         self._press_talking = False
+        if was_talking:
+            from . import sounds
+
+            sounds.capture("stop", self.session.profile)
         # Words the strip showed during the hold. A hold the session took as a command -
         # "done", "scratch that", "make it shorter" - leaves the draft as it was, and
         # without this it was told "heard nothing - check the microphone" (found driving

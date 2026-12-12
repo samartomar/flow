@@ -6,6 +6,22 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-12 — Parakeet v3 language narrowing: record-only picker for now
+
+The R13 prerequisite was checked before the languages picker. The 55 recordings under
+`.bench/` are English speech (including accented-English corpora); there is no recording
+in another supported language with which to measure a short phrase held to the chosen
+languages. The required narrowing measurement therefore remains owed and no numerical
+result is claimed here.
+
+The installed `onnx-asr` 0.12.0 API documents `language` only for Whisper and Canary,
+not Parakeet TDT. Flow's CPU decode calls `recognize(audio, sample_rate=16000)` and its
+GPU request supplies response format and word timestamps only; neither runtime exposes
+a chosen-language set. The picker consequently records all 25 languages by default and
+says "Your answer is saved, but it doesn't narrow detection yet." It must not imply
+that language detection is constrained. Revisit this when non-English recordings are
+available for the measurement, without weakening R13.
+
 ### 2026-12-12 — The redesign's open questions, decided by Claude on Samar's behalf
 
 Samar handed these over ("take the decision for me and record them so if anything need

@@ -1,0 +1,104 @@
+"""Mouse-side, middle and headset holds through the native key-helper seams."""
+
+import queue
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from flow.buttons import ButtonHold  # noqa: E402
+from flow.keys_mac import Helper, MacHotkeys  # noqa: E402
+
+
+class TestButtonHolds(unittest.TestCase):
+    def drain(self, presses):
+        out = []
+        while not presses.empty():
+            out.append(presses.get_nowait())
+        return out
+
+    def test_mouse_and_headset_buttons_hold_dictate_or_ask(self):
+        for button, action, end in (("mouse4", "talk", "talk-end"),
+                                    ("headset_call", "ask", "ask-end")):
+            with self.subTest(button=button):
+                presses = queue.Queue()
+                hold = ButtonHold(presses, button, action=action, end_action=end)
+                hold.feed("b", "unbound")
+                hold.feed("b", button)
+                hold.feed("b", button)
+                self.assertEqual(self.drain(presses), ["warm", action])
+                hold.feed("B", button)
+                self.assertEqual(self.drain(presses), [end])
+                hold.feed("B", button)
+                self.assertEqual(self.drain(presses), [])
+
+    def test_mac_protocol_carries_only_allowed_button_identity(self):
+        helper = Helper("/nonexistent", own_pid=999)
+        helper.keys = "ready"
+        hotkeys = MacHotkeys(helper)
+        hotkeys.chord = ButtonHold(hotkeys.presses, "mouse4")
+        hotkeys.ask_chord = ButtonHold(hotkeys.presses, "headset_call", action="ask",
+                                       end_action="ask-end")
+        helper._line("b mouse4 17\n")
+        self.assertEqual(hotkeys.drain(), ["warm", "talk"])
+        helper._line("B mouse4\n")
+        self.assertEqual(hotkeys.drain(), ["talk-end"])
+        helper._line("b headset_call 17\n")
+        self.assertEqual(hotkeys.drain(), ["warm", "ask"])
+        helper._line("B headset_call\n")
+        self.assertEqual(hotkeys.drain(), ["ask-end"])
+        helper._line("b mouse9 23\n")
+        self.assertEqual(hotkeys.drain(), [])
+        helper._line("c 23\n")
+        self.assertEqual(hotkeys.hook.clicked, 23)
+
+    def test_mac_startup_registers_saved_button_holds(self):
+        from flow import keys_mac
+
+        profile = SimpleNamespace(chord="mouse4", ask_chord="headset_call",
+                                  gesture="hold", hotkeys={}, faults=())
+        helper = mock.Mock()
+        helper.start.return_value = "ready"
+        helper.keys = "ready"
+        helper.voiceover = False
+        helper.ask.return_value = None
+        hotkeys, _helper = keys_mac.start(
+            profile, lambda _line: None,
+            helper_factory=mock.Mock(return_value=helper),
+            builder=lambda on_compile=None: Path("/bin/flow-keys"))
+        self.assertIsInstance(hotkeys.chord, ButtonHold)
+        self.assertIsInstance(hotkeys.ask_chord, ButtonHold)
+        self.assertEqual(hotkeys.chord.describe(), "mouse4")
+        self.assertEqual(hotkeys.ask_chord.describe(), "headset_call")
+
+    def test_style_shortcuts_join_native_registration_and_dispatch(self):
+        from flow import shortcuts
+        from flow.keys_mac import MacShortcuts
+
+        bindings = shortcuts.with_style_keys(shortcuts.DEFAULT_BINDINGS,
+                                             {"email": "alt+shift+e"})
+        self.assertEqual(bindings["style:email"], [(shortcuts.MOD_ALT | shortcuts.MOD_SHIFT,
+                                                    shortcuts.KEYS["e"])])
+        table = MacShortcuts(mock.Mock(voiceover=False, ask=mock.Mock(return_value=None)),
+                             queue.Queue(), bindings=bindings)
+        table.register()
+        self.assertIn("style:email", table.chosen)
+        ident = next(key for key, action in table._ids.items() if action == "style:email")
+        table.pressed(ident)
+        self.assertEqual(table.presses.get_nowait(), "style:email")
+
+    def test_swift_emits_button_identity_and_releases_without_naming_other_clicks(self):
+        source = (Path(__file__).resolve().parent.parent / "native" / "flow_keys.swift"
+                  ).read_text(encoding="utf-8")
+        self.assertIn("mouseEventButtonNumber", source)
+        self.assertIn('emit("b \\(name)', source)
+        self.assertIn('emit("B \\(name)")', source)
+        self.assertIn(".otherMouseUp", source)
+        self.assertIn("leftMouseDown, .rightMouseDown", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
