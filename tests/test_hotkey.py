@@ -34,6 +34,7 @@ could not show.
 import contextlib
 import io
 import json
+import queue
 import sys
 import tempfile
 import unittest
@@ -718,3 +719,34 @@ def setUpModule():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMouseAndHeadsetHolds(unittest.TestCase):
+    def test_style_keys_reregister_on_the_hotkey_thread(self):
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        fake = FakeUser32()
+        with mock.patch.object(hotkey, "user32", fake):
+            keys._style_keys = {"email": "alt+shift+e"}
+            keys._register_style_keys()
+            self.assertEqual(keys.chosen["style:email"], "alt+shift+E")
+            keys._style_keys = {}
+            keys._register_style_keys()
+            self.assertNotIn("style:email", keys.chosen)
+
+    def test_mouse_messages_keep_button_identity_and_headset_events_share_the_hold(self):
+        from flow.buttons import ButtonHold
+        from flow.hotkey import (MouseHook, WM_MBUTTONDOWN, WM_MBUTTONUP,
+                                 WM_XBUTTONDOWN, WM_XBUTTONUP, button_event)
+
+        self.assertEqual(button_event(WM_MBUTTONDOWN), ("b", "mouse3"))
+        self.assertEqual(button_event(WM_MBUTTONUP), ("B", "mouse3"))
+        self.assertEqual(button_event(WM_XBUTTONDOWN, 1 << 16), ("b", "mouse4"))
+        self.assertEqual(button_event(WM_XBUTTONUP, 2 << 16), ("B", "mouse5"))
+        presses = queue.Queue()
+        hook = MouseHook(presses)
+        hold = ButtonHold(presses, "headset_call", action="ask", end_action="ask-end")
+        hook.listeners.append(hold)
+        hook.headset(True)
+        hook.headset(False)
+        self.assertEqual([presses.get_nowait(), presses.get_nowait(), presses.get_nowait()],
+                         ["warm", "ask", "ask-end"])

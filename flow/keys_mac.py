@@ -534,6 +534,10 @@ class Helper:
         elif head == "vo":
             self.voiceover = rest.strip() == "1"
             self._tell("vo", self.voiceover)
+        elif head in ("b", "B"):
+            name = rest.split(" ", 1)[0].strip()
+            if name in ("mouse3", "mouse4", "mouse5", "headset_call"):
+                self._tell(head, name)
         elif head == "c":
             # A mouse button went down, over this window number. Anything else on the
             # line is a helper this file does not know, and is read as "a window Flow
@@ -764,10 +768,11 @@ class MacShortcuts:
     and `clashes` the ones macOS's own Input Sources shortcuts also use.
     """
 
-    def __init__(self, helper: Helper, presses, overrides: dict | None = None) -> None:
+    def __init__(self, helper: Helper, presses, overrides: dict | None = None,
+                 bindings: dict | None = None) -> None:
         self.helper = helper
         self.presses = presses
-        self.bindings, self.ignored = shortcuts.overridden(overrides)
+        self.bindings, self.ignored = shortcuts.overridden(overrides, bindings)
         self.chosen: dict[str, str] = {}
         self.taken: dict[str, tuple[int, int]] = {}
         self.failed: list[str] = []
@@ -875,9 +880,9 @@ class MacHotkeys:
     def failed(self) -> list[str]:
         return self.shortcuts.failed if self.shortcuts is not None else []
 
-    def take_shortcuts(self, overrides: dict | None) -> MacShortcuts:
+    def take_shortcuts(self, overrides: dict | None, bindings: dict | None = None) -> MacShortcuts:
         """Register the shortcut table through the helper, as `Hotkeys.start` does."""
-        self.shortcuts = MacShortcuts(self.helper, self.presses, overrides)
+        self.shortcuts = MacShortcuts(self.helper, self.presses, overrides, bindings)
         self.ignored = self.shortcuts.ignored
         self.shortcuts.register()
         return self.shortcuts
@@ -975,7 +980,10 @@ def _take_shortcuts(hotkeys: MacHotkeys, profile, say) -> None:
     if profile is not None and "hotkeys" in getattr(profile, "faults", ()):
         say(BAD_BLOCK_LINE)
     overrides = getattr(profile, "hotkeys", None) if profile is not None else None
-    table = hotkeys.take_shortcuts(overrides if isinstance(overrides, dict) else None)
+    bindings = shortcuts.with_style_keys(
+        shortcuts.DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {}))
+    table = hotkeys.take_shortcuts(overrides if isinstance(overrides, dict) else None,
+                                   bindings)
     for line in table.lines():
         say(line)
 
@@ -1036,10 +1044,21 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
 
     talk = None
     if (talk_text or "").strip():
-        mods, reason = parse_chord(talk_text)
-        if mods is None:
-            say(IGNORED_LINE.format(combo=_echo(talk_text), reason=reason))
+        from .recorder import BUTTONS
+
+        if talk_text in BUTTONS:
+            from .buttons import ButtonHold
+
+            talk = ButtonHold(hotkeys.presses, talk_text)
+            talk.start()
+            hotkeys.chord = talk
+            say(HOLD_LINE.format(gesture="hold", keys=talk.describe()))
+            mods = None
         else:
+            mods, reason = parse_chord(talk_text)
+        if talk is None and mods is None:
+            say(IGNORED_LINE.format(combo=_echo(talk_text), reason=reason))
+        elif talk is None:
             talk = MacChord(hotkeys.presses, mods, gesture=gesture)
             talk.installed = True
             hotkeys.chord = talk
@@ -1054,13 +1073,25 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
                 # costs a macOS keyboard setting to keep the emoji picker away. Fn stays
                 # one choice away, as the talk keys themselves (`chord: fn`).
     if isinstance(ask_text, str) and ask_text.strip():
-        mods, reason = parse_chord(ask_text)
-        if mods is None:
+        from .recorder import BUTTONS
+
+        if ask_text in BUTTONS:
+            from .buttons import ButtonHold
+
+            ask = ButtonHold(hotkeys.presses, ask_text, action="ask",
+                             end_action="ask-end", break_action="ask-break")
+            ask.start()
+            hotkeys.ask_chord = ask
+            say(ASK_LINE.format(keys=ask.describe()))
+            mods = None
+        else:
+            mods, reason = parse_chord(ask_text)
+        if hotkeys.ask_chord is None and mods is None:
             say(ASK_IGNORED_LINE.format(combo=_echo(ask_text), reason=reason))
-        elif talk is not None and talk.mods == mods:
+        elif hotkeys.ask_chord is None and talk is not None and talk.mods == mods:
             say(ASK_IGNORED_LINE.format(combo=_echo(ask_text),
                                         reason="those are the talk keys"))
-        else:
+        elif hotkeys.ask_chord is None:
             # Always a hold, and a tap talks freely with the live voice:
             # `hotkey.ASK_ACTIONS`, spelled here because that module cannot load on a
             # Mac (decisions.md 2026-12-04; the Mac's tap since 2026-12-09).

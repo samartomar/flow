@@ -24,7 +24,7 @@ import traceback
 import webbrowser
 from pathlib import Path
 
-from .. import kinds, lenses, stats
+from .. import kinds, languages, lenses, stats
 from ..clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ..edits import SEND_WORD_PRESETS, enter_word
 from ..history import (
@@ -142,6 +142,12 @@ LEGACY_ROW = "sherpa-onnx-legacy"
 #: What the Whisper tab's "Remove N models Flow no longer lists" sends: every retired model
 #: that is on this PC and not in use, through the same delete as a row's trash can.
 UNLISTED_ROW = "unlisted-whisper"
+
+
+def _update_ready():
+    from .. import version as release
+
+    return release.UPDATE_READY
 
 
 def parakeet_models_dir() -> Path:
@@ -295,6 +301,7 @@ def _writing(profile) -> dict:
     used = getattr(profile, "style_used", {}) or {} if profile is not None else {}
     own = getattr(profile, "styles", []) or [] if profile is not None else []
     table = getattr(profile, "kinds", {}) or {} if profile is not None else {}
+    shortcuts = getattr(profile, "style_shortcuts", {}) or {} if profile is not None else {}
     keys = [*kinds.ORDER, *(e["key"] for e in own if isinstance(e, dict) and "key" in e)]
     selected = getattr(profile, "refine_kind", kinds.PROMPT) if profile is not None else kinds.PROMPT
     if selected not in keys:
@@ -309,13 +316,15 @@ def _writing(profile) -> dict:
         styles.append({"key": key, "label": kinds.KINDS[key].label, "builtin": True,
                        "edited": bool(edited),
                        "instructions": edited or style_text(key, name),
-                       "programs": programs(key), "used": used.get(key)})
+                       "programs": programs(key), "used": used.get(key),
+                       "shortcut": shortcuts.get(key) or None})
     for entry in own:
         if not isinstance(entry, dict) or "key" not in entry:
             continue
         styles.append({"key": entry["key"], "label": entry.get("name", ""), "builtin": False,
                        "edited": False, "instructions": entry.get("instructions", ""),
-                       "programs": programs(entry["key"]), "used": used.get(entry["key"])})
+                       "programs": programs(entry["key"]), "used": used.get(entry["key"]),
+                       "shortcut": shortcuts.get(entry["key"]) or None})
     return {"selected": selected, "default": selected, "name": name, "styles": styles,
             "max": STYLES_MAX,
             "kinds": [{"key": st["key"], "label": st["label"]} for st in styles]}
@@ -380,6 +389,9 @@ class Api:
             ("POST", "/api/replies/preview"): self.replies_preview,
             ("POST", "/api/voices/engine"): self.voice_engine,
             ("POST", "/api/voices/piper"): self.piper_voice,
+            ("GET", "/api/dictate"): self.dictate_page,
+            ("POST", "/api/dictate/correction"): self.dictate_correction,
+            ("POST", "/api/dictate/chain"): self.chain_test,
             ("GET", "/api/voice"): self.voice_page,
             ("POST", "/api/voice/word"): self.add_word,
             ("POST", "/api/voice/word/remove"): self.remove_word,
@@ -398,6 +410,9 @@ class Api:
             ("POST", "/api/history/delete"): self.history_delete,
             ("POST", "/api/history/clear"): self.history_clear,
             ("POST", "/api/history/fix"): self.history_fix,
+            ("GET", "/api/refine"): self.refine_page,
+            ("POST", "/api/refine/key"): self.set_refine_key,
+            ("POST", "/api/refine/run"): self.run_refine,
             ("GET", "/api/ask"): self.ask_page,
             ("POST", "/api/ask/view"): self.ask_page,
             ("POST", "/api/ask/question"): self.ask_question,
@@ -415,6 +430,13 @@ class Api:
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
+            ("POST", "/api/settings/languages"): self.set_languages,
+            ("POST", "/api/settings/mic-order"): self.set_mic_order,
+            ("POST", "/api/settings/this-mac"): self.set_this_mac,
+            ("POST", "/api/settings/report-preview"): self.report_preview,
+            ("POST", "/api/settings/build"): self.settings_build,
+            ("POST", "/api/settings/recorder/validate"): self.recorder_validate,
+            ("POST", "/api/settings/recorder"): self.record_shortcut,
             ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
             ("POST", "/api/settings/read_answers"): self.set_read_answers,
@@ -1258,7 +1280,66 @@ class Api:
             raise ApiError("the action is download, cancel or delete")
         return self.models({})
 
-    # -- Voice ------------------------------------------------------------------
+    # -- Dictate and Voice ------------------------------------------------------
+
+    def dictate_page(self, _body: dict) -> dict:
+        from .voice import accuracy_measurements
+
+        page = self.voice_page({})
+        dictionary = page["dictionary"]
+        counts = {key.casefold(): value for key, value in
+                  (getattr(self.profile, "pairs", {}) or {}).items()} \
+            if self.profile is not None else {}
+        pairs = [{"wrong": row["wrong"], "right": row["right"],
+                  "used": counts.get(f"{row['wrong']} -> {row['right']}".casefold(), 0),
+                  "source": "You added it"}
+                 for row in dictionary["corrections"]]
+        chain = getattr(self.home.voice, "chain", None)
+        chain_public = chain.public() if chain is not None else {
+            "state": "idle", "error": "",
+            "steps": [{"name": name, "state": "waiting", "detail": ""}
+                      for name in ("Microphone", "Hearing", "Corrections", "Landing")],
+        }
+        return {
+            "corrections": {
+                "enabled": dictionary["enabled"], "pairs": pairs,
+                "learned": dictionary["learned"], "used": dictionary["used"],
+                "legacy_lines": len(dictionary["terms"]), "cap": dictionary["cap"],
+            },
+            "commands": page["commands"], "send": page["send"],
+            "voice": {"tune": page["tune"], "check": page["check"],
+                      "history": accuracy_measurements(self.home),
+                      "accuracy": accuracy_summary(self.home)},
+            "chain": chain_public,
+        }
+
+    def dictate_correction(self, body: dict) -> dict:
+        from ..lexicon import append_pair
+
+        wrong, right = body.get("wrong"), body.get("right")
+        if not isinstance(wrong, str) or not isinstance(right, str):
+            raise ApiError("a correction is what Flow writes, and what to write instead")
+        why = append_pair(self._writable_lexicon(), wrong, right)
+        if why:
+            raise ApiError(why)
+        return self.dictate_page({})
+
+    def chain_test(self, body: dict) -> dict:
+        action = body.get("action")
+        task = self.home.voice.chain
+        if action == "start":
+            self.home.voice.listen.stop()
+            busy = self.home.voice.busy()
+            if busy:
+                raise ApiError(busy)
+            why = task.start()
+            if why:
+                raise ApiError(why)
+        elif action == "cancel":
+            task.cancel()
+        else:
+            raise ApiError("the action is start or cancel")
+        return self.dictate_page({})
 
     def _lexicon_path(self) -> Path | None:
         """The dictionary file this session reads, or None when `--no-lexicon` turned it
@@ -1694,6 +1775,75 @@ class Api:
         h.update(entry_id, text=corrected, fixed=True)
         return self._history_view(body)
 
+    # -- Refine -----------------------------------------------------------------
+
+    def refine_page(self, _body: dict) -> dict:
+        writing = _writing(self.profile)
+        shortcuts = getattr(self.profile, "style_shortcuts", {}) \
+            if self.profile is not None else {}
+        results = {
+            "prompt": "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.\nAsk who can pair on it tomorrow.",
+            "email": "Hi team,\n\nThe release is moving to Thursday because the decode bug isn’t fixed yet. Could someone pair with me on it tomorrow?\n\nThanks",
+            "message": "heads up: release slips to Thursday, decode bug isn’t fixed yet. anyone free to pair tomorrow?",
+            "tidy": "The release is slipping to Thursday because the decode bug isn’t fixed yet. Can you tell the team and ask who can pair on it tomorrow?",
+        }
+        styles = [{**row, "result": results.get(row["key"],
+                   f"See how {row['label']} writes the sentence with Preview."),
+                   "shortcut": shortcuts.get(row["key"]) or None}
+                  for row in writing["styles"]]
+        return {**writing, "styles": styles,
+                "sample": "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know and ask if anyone can pair on it tomorrow",
+                "apps": _app_rows(self.profile)}
+
+    def _refresh_style_keys(self) -> None:
+        from ..shortcuts import DEFAULT_BINDINGS, with_style_keys
+
+        hotkeys = self.home.hotkeys
+        if hotkeys is None:
+            return
+        table = getattr(hotkeys, "shortcuts", None)
+        if table is not None:
+            table.bindings = with_style_keys(DEFAULT_BINDINGS, self.profile.style_shortcuts)
+            table.register()
+        elif callable(getattr(hotkeys, "rebind_styles", None)):
+            hotkeys.rebind_styles(self.profile.style_shortcuts)
+
+    def set_refine_key(self, body: dict) -> dict:
+        from ..recorder import validate
+
+        profile = self._need_profile()
+        key, combo = body.get("key"), body.get("combo", "")
+        if key not in profile.style_keys():
+            raise ApiError("that is not one of your styles")
+        if not isinstance(combo, str):
+            raise ApiError("record a shortcut, or leave it unbound")
+        combo = combo.strip().lower()
+        if combo:
+            result = validate(combo, owned=self._owned_bindings())
+            if not result["accepted"]:
+                raise ApiError(result["reason"])
+            combo = result["binding"]
+
+        def apply() -> None:
+            table = dict(profile.style_shortcuts)
+            if combo:
+                table[key] = combo
+            else:
+                table.pop(key, None)
+            profile.style_shortcuts = table
+
+        self._call(apply)
+        self._save()
+        self._refresh_style_keys()
+        return self.refine_page({})
+
+    def run_refine(self, body: dict) -> dict:
+        style = body.get("style")
+        if style not in self._need_profile().style_keys():
+            raise ApiError("that is not one of your styles")
+        self._call(lambda: self.session.rewrite_last(style))
+        return self.refine_page({})
+
     # -- Conversations ----------------------------------------------------------
 
     def ask_page(self, body: dict) -> dict:
@@ -1748,6 +1898,14 @@ class Api:
             "keeping": h.keeping,
             "days": h.days,
             "profile": self.profile is not None,
+            "conversations": {"current": live,
+                              "past": [{**c, "ws_leaf": _leaf(c["ws"]),
+                                        "when": _when(c["last"], now)} for c in past]},
+            "lenses": _lenses(self.profile),
+            "project": {"current": live["workspace"],
+                        "recent": list(getattr(self.profile, "workspaces", []) or [])
+                        if self.profile is not None else []},
+            "open_surface": "flow-window",
         }
 
     def ask_question(self, body: dict) -> dict:
@@ -2165,6 +2323,7 @@ class Api:
                 "flag": (getattr(mic, "pinned", None) is not None
                          and not getattr(mic, "want", None)),
                 "workspace": getattr(s, "workspace", None),
+                "agent": getattr(s, "provider", "") or "",
                 "read_answers": not bool(getattr(s, "muted", True)),
             }
 
@@ -2180,6 +2339,14 @@ class Api:
                  "override": overrides.get(action, "") if isinstance(overrides.get(action), str)
                  else "", "note": notes.get(action, "")}
                 for action, label in HOTKEY_LABELS.items()]
+        mic_order = list(getattr(profile, "mic_order", []) or []) if profile is not None else []
+        devices = input_devices()
+        if live["current"] and all(dev["name"] != live["current"] for dev in devices):
+            devices.append({"index": -1, "name": live["current"], "default": True})
+        devices.sort(key=lambda dev: (mic_order.index(dev["name"])
+                                      if dev["name"] in mic_order else len(mic_order),
+                                      not dev.get("default", False), dev["name"]))
+        listen = self.home.voice.listen.public()
         paths = {
             "settings": str(profile.path.parent) if profile is not None else "",
             "trace": str(Path(self.home.trace_path).parent) if self.home.trace_path else "",
@@ -2187,7 +2354,13 @@ class Api:
         }
         return {
             "mic": {
-                "devices": input_devices(),
+                "devices": [{**dev, "level_db": listen.get("level_db", -90)
+                             if dev["name"] == (listen.get("device") or live["current"]) else -90,
+                             "listening": listen.get("state") == "listening"
+                             and dev["name"] == (listen.get("device") or live["current"])}
+                            for dev in devices],
+                "order": mic_order,
+                "listen": listen,
                 "current": live["current"],
                 "chosen": getattr(profile, "mic_device", None) if profile is not None else None,
                 "flag": live["flag"],
@@ -2238,13 +2411,260 @@ class Api:
                       if profile is not None else False},
             "apps": _app_rows(profile),
             "writing": _writing(profile),
+            "style_shortcuts": dict(getattr(profile, "style_shortcuts", {}) or {}) if profile else {},
             "lenses": _lenses(profile),
             "paths": paths,
             "profile": profile is not None,
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self._history_state(),
+            "languages": self._languages(),
+            "recorder": {"undo": getattr(self.home, "recorder_undo_token", None)},
+            "speech_model": self._speech_card(),
+            "agent": {"current": live["agent"],
+                      "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None")},
+            "projects": {"current": live["workspace"],
+                         "recent": list(getattr(profile, "workspaces", []) or []) if profile else []},
+            "updates": {"version": version(),
+                        "ready": getattr(self.home, "update_ready", None) or _update_ready(),
+                        "check": bool(getattr(profile, "check_update", False)) if profile else False},
+            "this_mac": {
+                "sounds": bool(getattr(profile, "sounds", False)) if profile else False,
+                "pause_media": bool(getattr(profile, "pause_media", False)) if profile else False,
+                "ignored_apps": list(getattr(profile, "ignored_apps", []) or []) if profile else [],
+                "sound_files": ["start.wav", "stop.wav"],
+            },
         }
+
+    def _speech_card(self) -> dict:
+        asr = getattr(self.session, "asr", None)
+        engine = getattr(asr, "engine", "") or ""
+        variant = getattr(asr, "variant", "") or getattr(self.profile, "speech_build", "") \
+            if self.profile is not None else getattr(asr, "variant", "") or ""
+        names = getattr(asr, "names", ()) if engine == "whisper" else ()
+        active = variant or (names[-1] if names else ENGINE_NAMES.get(engine, engine or "Speech model"))
+        spec = BY_VARIANT.get(variant)
+        choices = list(getattr(self.home, "build_choices", ()) or ())
+        return {"active": active, "engine": engine,
+                "state": "loading" if getattr(asr, "loading", False)
+                else "ready" if getattr(asr, "loaded", False) else "not loaded",
+                "size_text": human(spec.size) if spec is not None else "",
+                "choices": choices if len(choices) >= 2 else [],
+                "show_selector": len(choices) >= 2}
+
+    def _owned_bindings(self) -> list[str]:
+        profile = self.profile
+        if profile is None:
+            return []
+        return [profile.chord, profile.ask_chord,
+                *getattr(profile, "hotkeys", {}).values(),
+                *getattr(profile, "style_shortcuts", {}).values()]
+
+    def recorder_validate(self, body: dict) -> dict:
+        from ..recorder import validate
+
+        action = body.get("action", "")
+        return validate(body.get("combo"), platform=body.get("platform"),
+                        owned=self._owned_bindings(),
+                        allow_modifier_only=action in ("dictate", "ask"))
+
+    def _refresh_hold(self, action: str) -> bool:
+        if action not in ("dictate", "ask"):
+            return True
+        hotkeys = self.home.hotkeys
+        if hotkeys is None:
+            return True
+        from ..recorder import BUTTONS
+
+        combo = self._recorded_value(action)
+        attr = "chord" if action == "dictate" else "ask_chord"
+        previous = getattr(hotkeys, attr, None)
+        ask = action == "ask"
+        if combo in BUTTONS:
+            from ..buttons import ButtonHold
+
+            new = ButtonHold(hotkeys.presses, combo, action="ask" if ask else "talk",
+                             end_action="ask-end" if ask else "talk-end",
+                             break_action="ask-break" if ask else "talk-break")
+            new.start()
+        elif sys.platform == "darwin":
+            from ..keys_mac import MacChord, parse_chord
+
+            mods, _why = parse_chord(combo)
+            if mods is None:
+                return False
+            new = MacChord(hotkeys.presses, mods, gesture="hold", action="ask" if ask else "talk",
+                           end_action="ask-end" if ask else "talk-end",
+                           break_action="ask-break" if ask else "talk-break",
+                           toggle_action="ask-toggle" if ask else "toggle")
+            new.installed = True
+        else:
+            from ..hotkey import ASK_ACTIONS, Chord, parse_chord
+
+            mods, _why = parse_chord(combo)
+            if mods is None:
+                return False
+            options = ASK_ACTIONS if ask else {"gesture": getattr(self.profile, "gesture", "hold")}
+            new = Chord(hotkeys.presses, mods, **options)
+            if not new.start():
+                return False
+        setattr(hotkeys, attr, new)
+        mouse = getattr(hotkeys, "button_hook", None)
+        if mouse is not None:
+            mouse.listeners = [listener for listener in mouse.listeners if listener is not previous]
+            if combo in BUTTONS:
+                mouse.listeners.append(new)
+        if previous is not None:
+            previous.stop()
+        return True
+
+    def record_shortcut(self, body: dict) -> dict:
+        import secrets
+
+        from ..recorder import validate
+
+        profile = self._need_profile()
+        if "undo" in body:
+            token = body.get("undo")
+            previous = getattr(self.home, "recorder_undo", {}).get(token)
+            if previous is None:
+                raise ApiError("that recording has already been undone or is too old")
+            action, combo = previous
+
+            def restore() -> None:
+                self._assign_recorded(action, combo)
+
+            self._call(restore)
+            self._save()
+            if not self._refresh_hold(action):
+                raise ApiError("the previous hold could not be restored; restart Flow to use it")
+            self.home.recorder_undo.pop(token, None)
+            self.home.recorder_undo_token = None
+            self._refresh_style_keys()
+            return self.settings({})
+        action = body.get("action")
+        if action not in ("dictate", "ask", *HOTKEY_LABELS) \
+                and not str(action).startswith("style:"):
+            raise ApiError("record the Dictate or Ask hold, a Flow shortcut, or a style key")
+        result = validate(body.get("combo"), owned=self._owned_bindings(),
+                          allow_modifier_only=action in ("dictate", "ask"))
+        if not result["accepted"]:
+            return {**self.settings({}), "recorder": {"undo": None, **result}}
+        previous = self._recorded_value(action)
+
+        def apply() -> None:
+            self._assign_recorded(action, result["binding"])
+
+        self._call(apply)
+        self._save()
+        if not self._refresh_hold(action):
+            self._call(lambda: self._assign_recorded(action, previous))
+            self._save()
+            raise ApiError("that hold could not start; the previous one is still active")
+        token = secrets.token_urlsafe(18)
+        if not hasattr(self.home, "recorder_undo"):
+            self.home.recorder_undo = {}
+        self.home.recorder_undo = {token: (action, previous)}
+        self.home.recorder_undo_token = token
+        self._refresh_style_keys()
+        page = self.settings({})
+        page["recorder"].update(result)
+        return page
+
+    def _recorded_value(self, action: str) -> str:
+        if action == "dictate":
+            return self.profile.chord
+        if action == "ask":
+            return self.profile.ask_chord
+        if action in HOTKEY_LABELS:
+            return getattr(self.profile, "hotkeys", {}).get(action, "")
+        return getattr(self.profile, "style_shortcuts", {}).get(action.split(":", 1)[1], "")
+
+    def _assign_recorded(self, action: str, combo: str) -> None:
+        if action == "dictate":
+            self.profile.chord = combo
+        elif action == "ask":
+            self.profile.ask_chord = combo
+        elif action in HOTKEY_LABELS:
+            table = dict(self.profile.hotkeys)
+            if combo:
+                table[action] = combo
+            else:
+                table.pop(action, None)
+            self.profile.hotkeys = table
+        else:
+            key = action.split(":", 1)[1]
+            if key not in self.profile.style_keys():
+                raise ApiError("that is not one of your styles")
+            table = dict(self.profile.style_shortcuts)
+            if combo:
+                table[key] = combo
+            else:
+                table.pop(key, None)
+            self.profile.style_shortcuts = table
+
+    def settings_build(self, body: dict) -> dict:
+        self.model_build(body)
+        return self.settings({})
+
+    def report_preview(self, _body: dict) -> dict:
+        from .report import build
+
+        return {"text": build(self.home, self._mac_access()), "previewed": True}
+
+    def set_this_mac(self, body: dict) -> dict:
+        profile = self._need_profile()
+        ignored = body.get("ignored_apps", getattr(profile, "ignored_apps", []))
+        if not isinstance(ignored, list) or len(ignored) > 64 \
+                or any(not isinstance(app, str) or not app.strip() or len(app) > 80
+                       or "/" in app or "\\" in app for app in ignored):
+            raise ApiError("name the apps Flow ignores, one at a time")
+
+        def apply() -> None:
+            if "sounds" in body:
+                profile.sounds = bool(body["sounds"])
+            if "pause_media" in body:
+                profile.pause_media = bool(body["pause_media"])
+            profile.ignored_apps = list(dict.fromkeys(app.strip().lower() for app in ignored))
+
+        self._call(apply)
+        self._save()
+        return self.settings({})
+
+    def set_mic_order(self, body: dict) -> dict:
+        names = body.get("names")
+        if not isinstance(names, list) or len(names) > 32 \
+                or any(not isinstance(name, str) or not name.strip() for name in names) \
+                or len(set(names)) != len(names):
+            raise ApiError("order the microphones by name, without duplicates")
+        profile = self._need_profile()
+        self._call(lambda: setattr(profile, "mic_order", list(names)))
+        self._save()
+        return self.settings({})
+
+    def _languages(self) -> dict:
+        selected = list(getattr(self.profile, "languages", languages.CODES)) \
+            if self.profile is not None else list(languages.CODES)
+        return {
+            "choices": [{"code": code, "name": name, "selected": code in selected}
+                        for code, name in languages.CHOICES],
+            "selected": selected,
+            "narrows_detection": languages.NARROWS_DETECTION,
+            "note": languages.NARROWING_NOTE,
+            "unsupported": languages.UNSUPPORTED_NOTE,
+        }
+
+    def set_languages(self, body: dict) -> dict:
+        selected = body.get("selected")
+        if not isinstance(selected, list) or not selected \
+                or any(code not in languages.CODES for code in selected) \
+                or len(set(selected)) != len(selected):
+            raise ApiError("choose one or more of the 25 languages")
+        profile = self._need_profile()
+        self._call(lambda: setattr(profile, "languages",
+                                   [code for code in languages.CODES if code in selected]))
+        self._save()
+        return self.settings({})
 
     def set_theme(self, body: dict) -> dict:
         theme = body.get("theme")

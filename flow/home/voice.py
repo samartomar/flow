@@ -510,6 +510,122 @@ class Listen(_Task):
                 "device": self.device}
 
 
+class ChainTest(_Task):
+    """One explicit utterance through capture, decode, corrections and landing."""
+
+    WHY = "Flow is testing the whole dictation chain"
+
+    def __init__(self, home) -> None:
+        super().__init__(home)
+        self.heard = ""
+        self.fixed = ""
+        self._thread: threading.Thread | None = None
+        self.steps = self._fresh_steps()
+
+    @staticmethod
+    def _fresh_steps() -> list[dict]:
+        return [{"name": name, "state": "waiting", "detail": ""}
+                for name in ("Microphone", "Hearing", "Corrections", "Landing")]
+
+    @property
+    def busy(self) -> bool:
+        return self.state not in ("idle", "done", "failed")
+
+    def start(self) -> str:
+        if self.busy:
+            return "the whole-chain test is already running"
+        why = self._borrow()
+        if why:
+            return why
+        self.state, self.error = "listening", ""
+        self.heard = self.fixed = ""
+        self.steps = self._fresh_steps()
+        self.steps[0]["state"] = "active"
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="chain-test")
+        self._thread.start()
+        return ""
+
+    def cancel(self) -> None:
+        self._stop.set()
+        if self.busy:
+            self.state = "idle"
+        self._give_back()
+
+    def _step(self, index: int, state: str, detail: str = "") -> None:
+        self.steps[index].update(state=state, detail=detail)
+
+    def _run(self) -> None:
+        mic = None
+        try:
+            mic = self._mic()
+            gate = self._gate()
+            mic.start()
+            blocks: list[np.ndarray] = []
+            spoke = False
+            began = time.monotonic()
+            while not self._stop.is_set() and time.monotonic() - began < CHECK_MAX_SEC:
+                done = False
+                for block in mic.drain():
+                    self.level_db = rms_db(block)
+                    blocks.append(block)
+                    _started, stopped = gate.push(block)
+                    spoke = spoke or gate.speaking or _started
+                    if spoke and stopped:
+                        done = True
+                if done:
+                    break
+                time.sleep(0.02)
+            mic.stop()
+            mic = None
+            if not spoke or not blocks:
+                raise RuntimeError("Flow heard nothing through this microphone")
+            self._step(0, "done", "Audio arrived")
+            self.state = "decoding"
+            self._step(1, "active")
+            self.heard = self.home.session.asr.text(np.concatenate(blocks), final=True).strip()
+            if not self.heard:
+                raise RuntimeError("The speech model returned no words")
+            self._step(1, "done", "The model returned words")
+            self._step(2, "active")
+            from ..lexicon import entries, substitute
+
+            path = self.home.lexicon_path
+            text = path.read_text(encoding="utf-8", errors="replace") if path else ""
+            self.fixed = substitute(self.heard, entries(text)[1])
+            self._step(2, "done", "Corrections applied")
+            self._step(3, "active")
+            surface = self.home.surface
+            paste = getattr(surface, "_paste_last", None)
+            if callable(paste):
+                self.home.bridge.call(lambda: paste(text=self.fixed))
+            elif self.home.mic_factory is not None:
+                self.home.bridge.call(lambda: self.home.session.delivered(self.fixed))
+            else:
+                raise RuntimeError("There is no landing to test; open Home from the pill")
+            self._step(3, "done", "The corrected words landed")
+            self.state = "done"
+        except Exception as exc:
+            self.error = str(exc)
+            self.state = "failed"
+            for step in self.steps:
+                if step["state"] == "active":
+                    step.update(state="failed", detail=self.error)
+                    break
+        finally:
+            if mic is not None:
+                try:
+                    mic.stop()
+                except Exception:
+                    pass
+            self._give_back()
+
+    def public(self) -> dict:
+        return {"state": self.state, "error": self.error, "heard": self.heard,
+                "fixed": self.fixed, "level_db": round(self.level_db, 1),
+                "steps": [dict(step) for step in self.steps]}
+
+
 class VoiceTasks:
     """Flow Home's listeners, one of each per Home."""
 
@@ -517,6 +633,7 @@ class VoiceTasks:
         self.tune = Tune(home)
         self.check = Check(home)
         self.listen = Listen(home)
+        self.chain = ChainTest(home)
 
     def busy(self) -> str:
         """Which of them is using the microphone, for a refusal to start another."""
@@ -526,4 +643,6 @@ class VoiceTasks:
             return "the accuracy check is still running"
         if self.listen.busy:
             return "the microphone test is still listening"
+        if self.chain.busy:
+            return "the whole-chain test is still running"
         return ""

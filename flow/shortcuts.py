@@ -127,12 +127,19 @@ DEFAULT_BINDINGS: dict[str, list[tuple[int, int]]] = {
 }
 
 
-# -- rebinding, by hand, in the file ----------------------------------------
-#
-# The table above is eight opinions, and the standing answer to "let me change them" has
-# been a settings dialog, which this project does not build. So the answer is the file
-# somebody already owns: an optional `hotkeys` object in `~/.flow/profile.json`, read
-# once at launch. No new surface, no new dependency, and nothing to discover in a menu.
+def with_style_keys(bindings: dict[str, list[tuple[int, int]]], style_keys: dict | None) -> dict:
+    """The fixed actions plus one-off `style:<key>` bindings from the recorder."""
+    out = {action: list(alternatives) for action, alternatives in bindings.items()}
+    for key, combo in (style_keys or {}).items():
+        if not isinstance(key, str) or not isinstance(combo, str) or not combo:
+            continue
+        binding, _why = parse(combo)
+        if binding is not None:
+            out[f"style:{key}"] = [binding]
+    return out
+
+
+# -- rebinding: Home's recorder and the profile's `hotkeys` object ----------------------
 #
 # **Why the meaning is judged here and not in `flow/profile.py`.** That module validates
 # every other field it loads, and it stops at "this is a table" for this one — because it

@@ -4868,6 +4868,10 @@ class Pill(tk.Tk):
                 rewrite = getattr(self.session, "rewrite_last", None)
                 if callable(rewrite):
                     rewrite()
+            elif name.startswith("style:"):
+                rewrite = getattr(self.session, "rewrite_last", None)
+                if callable(rewrite):
+                    rewrite(name.split(":", 1)[1])
             elif name == "quit":
                 self.quit_app()
                 return False
