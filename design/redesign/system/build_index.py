@@ -266,7 +266,7 @@ def the_pill():
              f'<div class="sep"></div><div class="mi">{I("folder")}About ~/work/billing<span class="hint">{I("chevron-right")}</span></div>'
              f'<div class="mi">{I("terminal")}claude · session idle</div></div>')
     return (f'<div class="pill-stage">{cells}</div>'
-            f'<style>{page_css} .trio-pop .ptip {{ border-radius:999px; padding:7px 14px; font:500 13px/18px var(--font-ui); background:#0E1013; color:#E6E8ED; display:flex; gap:8px; }} .ink {{ color:#A5A9B2; }}</style>'
+            f'<style>{page_css} .trio-pop .ptip {{ border-radius:999px; padding:7px 14px; font:500 var(--size-caption)/16px var(--font-ui); background:var(--base-pill-tooltip); color:var(--base-pill-text); display:flex; gap:8px; }} .ink {{ color:var(--base-pill-stage-caption); }}</style>'
             f'<div class="pill-stage" style="margin-top:16px"><figure>{split}<figcaption>Pointing at it · one capsule per mode (Gate 4)</figcaption></figure>'
             f'<figure>{pmenu}<figcaption>Ask ▲ menu</figcaption></figure></div>'
             f'<div class="pill-stage" style="margin-top:16px">{stack_html}</div>'
@@ -295,7 +295,7 @@ section h2 { margin: 0; }
 .states { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-end; }
 figure { margin: 0; display: grid; gap: 8px; justify-items: start; }
 figcaption { font: var(--text-caption); color: var(--ink-3); }
-.pill-stage figcaption { color: #A5A9B2; }
+.pill-stage figcaption { color: var(--base-pill-stage-caption); }
 .matrix { border-collapse: separate; border-spacing: 12px 10px; margin: -10px -12px; }
 .matrix th { font: var(--text-caption); color: var(--ink-3); text-align: left; font-weight: 400; }
 .ramp { display: grid; grid-template-columns: 96px repeat(11, minmax(0, 1fr)); gap: 4px; align-items: center; }

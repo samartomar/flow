@@ -217,9 +217,9 @@ code, kbd, .code { font-family: var(--font-code); font-size: var(--size-caption)
 .meter.live i { background: var(--meter-on); }
 
 /* ------------------------------------------------------------------ the pill (dark in every theme) */
-.pill-stage { background: #2B2E34; border-radius: var(--radius-card); padding: var(--space-6); display: flex;
+.pill-stage { background: var(--base-pill-stage-dark); border-radius: var(--radius-card); padding: var(--space-6); display: flex;
               flex-wrap: wrap; gap: var(--space-6); align-items: flex-end; }
-.pill-stage.light-app { background: #ECE9E4; }
+.pill-stage.light-app { background: var(--base-pill-stage-light); }
 .pill { height: var(--pill-h); width: var(--pill-w); border-radius: var(--pill-radius); background: var(--pill-shell);
         border: 1px solid var(--pill-hairline-outer); box-shadow: inset 0 1px 0 var(--pill-hairline-top);
         display: flex; align-items: center; padding: var(--pill-pad); gap: var(--pill-gap); flex: none; }
@@ -253,7 +253,7 @@ code, kbd, .code { font-family: var(--font-code); font-size: var(--size-caption)
 .pcard .acts { display: flex; gap: 6px; justify-content: flex-end; margin-top: 4px; }
 .pbtn { white-space: nowrap; height: 26px; padding: 0 12px; border-radius: 13px; border: 0; font: 500 12px/16px var(--font-ui); cursor: pointer;
         background: var(--pill-chip); color: var(--base-pill-code); display: inline-flex; align-items: center; gap: 6px; }
-.pbtn.primary { background: #EAECF1; color: #15171C; font-weight: 600; }
+.pbtn.primary { background: var(--base-pill-primary-fill); color: var(--base-pill-primary-text); font-weight: 600; }
 .pbtn.is-hover { filter: brightness(1.15); }
 .pbtn.is-focus { box-shadow: 0 0 0 2px var(--pill-shell), 0 0 0 4px var(--base-pill-waiting); }
 .pmenu { width: 232px; background: var(--pill-shell); border: 1px solid var(--pill-hairline-outer); border-radius: 12px;
