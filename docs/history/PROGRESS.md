@@ -2188,3 +2188,16 @@ come out as distinct lines and the drift is negative.
 Worth stating: a 6-minute run leaves only 2.5 minutes of warm window, and the warm
 samples span 119 MB, so the *rate* from a short run is noise. The 10-minute figure is
 the one to quote.
+
+---
+
+### 2026-12-12 — redesign integration event: #54 split pill, cards and target read-back
+
+Merged `redesign/ticket-54` (`eb1dda7819f7a9149ecac905a5bdf095db5c7ed1`) into
+`redesign/integration` with normal merge commit
+`0a64e05b33cda2bcdf1c6cf017946fecbb456681`. The branch already contained the #55
+integration merge `49e7340b7544a1c0b0845505b4dc0d590df24aff`; the merge preserved both
+sides without conflicts.
+
+Post-merge verification on macOS: `uv run python -m unittest discover -s tests` ran
+**4596 tests, OK (131 skipped)** in 68.071 s. `git diff --check HEAD^1 HEAD` passed.
