@@ -90,6 +90,28 @@ class TestButtonHolds(unittest.TestCase):
         table.pressed(ident)
         self.assertEqual(table.presses.get_nowait(), "style:email")
 
+    def test_style_key_is_named_in_the_refine_menu_and_landed_strip(self):
+        from flow.ui_compact import CompactPill
+
+        profile = SimpleNamespace(refine_kind="email", style_shortcuts={"email": "alt+shift+E"})
+        pill = CompactPill.__new__(CompactPill)
+        pill.session = SimpleNamespace(profile=profile, refine_kind="email", select_style=lambda _key: None)
+        menu = mock.Mock()
+        with mock.patch("flow.ui_compact.tk.StringVar", return_value=object()):
+            pill._add_style_rows(menu)
+        labels = [call.kwargs["label"] for call in menu.add_radiobutton.call_args_list]
+        self.assertIn("Email · alt+shift+E", labels)
+
+        pill._refine_outcome = None
+        pill._changes_open = False
+        pill._panel_mode = ""
+        pill._panel_heard_final = False
+        pill._panel_result = ""
+        pill._panel_failed = False
+        pill._open_panel = mock.Mock()
+        pill._show_refine_outcome("before", "after")
+        self.assertIn("alt+shift+E", pill._card_title)
+
     def test_swift_emits_button_identity_and_releases_without_naming_other_clicks(self):
         source = (Path(__file__).resolve().parent.parent / "native" / "flow_keys.swift"
                   ).read_text(encoding="utf-8")
