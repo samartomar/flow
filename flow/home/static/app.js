@@ -141,7 +141,7 @@
   const NAV = [
     { id: "home", label: "Today", icon: "home" },
     { id: "history", label: "History", icon: "history" },
-    { id: "notes", label: "Notes", icon: "bookmark" },
+    { id: "notes", label: "Notes", icon: "bookmark", window: "notes" },
     { id: "dictate", label: "Dictate", icon: "mic", tint: C.type },
     { id: "refine", label: "Refine", icon: "pencil", tint: C.refine },
     { id: "ask", label: "Ask", icon: "chat", tint: C.ask },
@@ -153,7 +153,8 @@
     const drawLink = (n) => {
       const on = n.id === here;
       const tint = on ? (n.tint || C.text) : C.muted;
-      return `<a href="#/${n.id}" ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
+      const open = n.window ? `data-act="flow-window-open" data-tab="${esc(n.window)}"` : "";
+      return `<a href="#/${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
     };
     document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
     document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
@@ -1201,14 +1202,14 @@
   function convoList(d) {
     const cur = d.current;
     const now = `
-      <button type="button" class="item" data-act="conv-open" data-conv="" aria-current="${askView.conv ? "false" : "true"}">
+      <button type="button" class="item" data-act="flow-window-open" data-tab="conversations" data-conv="" aria-current="${askView.conv ? "false" : "true"}">
         <span class="t">${esc(cur.title || "New conversation")}</span>
         <span class="w">${cur.asking ? "asking now" : cur.exchanges.length ? "now" : "nothing asked yet"}</span></button>`;
     const groups = {};
     d.past.forEach((c) => { (groups[c.ws_leaf || ""] = groups[c.ws_leaf || ""] || []).push(c); });
     const past = Object.entries(groups).map(([leaf, items]) => `
       <div class="label group">${icon(leaf ? "folder" : "chat", C.soft, 13)}${esc(leaf || "No workspace")}</div>
-      ${items.map((c) => `<button type="button" class="item" data-act="conv-open" data-conv="${esc(c.conv)}" aria-current="${askView.conv === c.conv ? "true" : "false"}">
+      ${items.map((c) => `<button type="button" class="item" data-act="flow-window-open" data-tab="conversations" data-conv="${esc(c.conv)}" aria-current="${askView.conv === c.conv ? "true" : "false"}">
         <span class="t">${esc(c.title || "(no question)")}</span><span class="w">${esc(c.when)}</span></button>`).join("")}`).join("");
     const kept = d.keeping ? (past || '<p class="fine pad">Earlier conversations show up here.</p>')
       : `<p class="fine pad">${d.choice === "off" ? "History is off, so a conversation lasts until Flow quits." : "Conversations last until Flow quits."} <a href="#/history">${d.choice === "off" ? "Turn history on" : "Keep a history"}</a> to find them later.</p>`;
@@ -1720,6 +1721,7 @@
   }
 
   const ACT = {
+    "flow-window-open": (el) => run(() => api("flow-window/open", {tab: el.dataset.tab, item: el.dataset.conv || ""}), null, false),
     "failure-fix": (el) => {
       if (recoveryMode) {
         location.href = el.dataset.action === "report_crash"

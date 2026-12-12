@@ -382,11 +382,11 @@ class TestWhatRegisteredIsWhatIsReported(Registered):
         self.assertEqual(len(keys.ignored), 1)
         self.assertEqual(keys.chosen["toggle"], "ctrl+alt+space")
 
-    def test_all_seven_actions_still_register_with_nothing_overridden(self):
+    def test_all_eight_actions_still_register_with_nothing_overridden(self):
         keys, _fake = self.register()
         self.assertEqual(list(keys.chosen),
                          ["toggle", "send", "cancel", "mode", "quit", "paste_last",
-                          "rewrite"])
+                          "rewrite", "open_notes"])
         self.assertEqual(keys.failed, [])
         self.assertEqual(keys.ignored, [])
 

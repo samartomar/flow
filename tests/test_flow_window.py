@@ -1,0 +1,378 @@
+"""The Flow window's public state, drawing and actions over a fake session."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from flow.flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID  # noqa: E402
+from flow.flow_window import FlowWindow, PillLanding, render_answer  # noqa: E402
+from flow.history import ASKED, ANSWERED, make_entry  # noqa: E402
+
+
+class Canvas:
+    def __init__(self):
+        self.texts = []
+        self.rects = []
+        self.bindings = []
+
+    def delete(self, *args):
+        pass
+
+    def create_text(self, *args, **kwargs):
+        self.texts.append((args, kwargs))
+
+    def create_rectangle(self, *args, **kwargs):
+        self.rects.append((args, kwargs))
+
+    def tag_bind(self, *args):
+        self.bindings.append(args)
+
+
+class Landing:
+    def __init__(self):
+        self.target = (99, "Terminal")
+        self.calls = []
+        self.problem = ""
+
+    def capture(self):
+        return self.target
+
+    def preview(self, target):
+        return "Terminal"
+
+    def deliver(self, text, target):
+        self.calls.append((text, target))
+        return self.problem
+
+
+def session(**changes):
+    values = dict(
+        conversation="conv-live", exchanges=[], asking=False, provider="claude",
+        target_app="Terminal", profile=SimpleNamespace(lens="none"),
+        jobs=SimpleNamespace(jobs=[]), speaker=SimpleNamespace(),
+        draft=SimpleNamespace(text="", clear=mock.Mock(return_value="")), busy=False,
+    )
+    values.update(changes)
+    s = SimpleNamespace(**values)
+    s.events = mock.Mock(return_value=[])
+    s.ask = mock.Mock(return_value="")
+    s.new_conversation = mock.Mock()
+    s.answer_job = mock.Mock(return_value=True)
+    s.select_lens = mock.Mock(return_value=True)
+    return s
+
+
+class TestWindowStates(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = NoteStore(Path(self.tmp.name))
+
+    def window(self, s=None, landing=None):
+        return FlowWindow(s or session(), self.store, landing=landing)
+
+    def test_open_is_unfocused_until_clicked_and_minimises_to_the_tab_strip(self):
+        w = self.window()
+        w.new_note("A note")
+        w.open()
+
+        self.assertTrue(w.visible)
+        self.assertFalse(w.activated)
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertFalse(any("Nothing open" in str(t) for t in canvas.texts))
+
+        w.activate()
+        self.assertTrue(w.activated)
+        w.minimise()
+        self.assertTrue(w.minimised)
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertIn("Show", str(canvas.texts))
+        self.assertNotIn("A note\n", str(canvas.texts))
+        self.assertNotIn("Kept", str(canvas.texts))
+
+        w.minimise()
+        self.assertFalse(w.minimised)
+
+    def test_open_notes_selects_a_note_even_when_a_conversation_was_current(self):
+        w = self.window()
+        note = w.new_note("Note to reopen")
+        w.open_conversation()
+        w.open("notes")
+        self.assertEqual(w.current.kind, "note")
+        self.assertEqual(w.current.id, note.id)
+
+    def test_dark_theme_remaps_the_same_window_roles(self):
+        from flow import theme
+
+        s = session()
+        s.profile.theme = "dark"
+        w = self.window(s)
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertEqual(canvas.rects[0][1]["fill"], theme.DARK["canvas"])
+
+    def test_empty_state_lists_recent_notes_and_consented_conversations(self):
+        w = self.window()
+        w.notes.create("Recent Markdown note")
+        w.conversations = mock.Mock()
+        w.conversations.list.return_value = [{"conv": "conv-1", "title": "Recent Ask"}]
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertIn("Recent Markdown note", str(canvas.texts))
+        self.assertIn("Recent Ask", str(canvas.texts))
+
+    def test_empty_and_no_agent_states_name_the_next_action(self):
+        w = self.window()
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertIn("Nothing open", str(canvas.texts))
+        self.assertIn("New note", str(canvas.texts))
+
+        w = self.window(session(provider=""))
+        w.open_conversation()
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertIn("No agent to answer.", str(canvas.texts))
+        self.assertIn("Choose an agent", str(canvas.texts))
+        self.assertIn("Ask again once an agent is chosen", str(canvas.texts))
+        self.assertFalse(w.can_ask)
+
+    def test_window_actions_make_all_version_labels_and_restore_the_chosen_one(self):
+        w = self.window()
+        note = w.new_note("Spoken words", YOU_SAID)
+        w.type_note("Spoken words, then typed")
+        w.refine_note("A polished prompt")
+        w.add_line_to_note("One question answered")
+
+        labels = [v.label for v in w.current_note.versions]
+        self.assertEqual(labels, [YOU_SAID, "You typed", REFINE_PROMPT, ASK_LINE])
+        w.show_versions()
+        canvas = Canvas()
+        w.draw(canvas)
+        for label in (*labels, "Restore"):
+            self.assertIn(label, str(canvas.texts))
+
+        w.restore_version(note.versions[0].id)
+        self.assertEqual(w.current_note.text, "Spoken words")
+        self.assertEqual(len(w.current_note.versions), 5)
+
+    def test_send_and_use_as_prompt_share_the_captured_target_landing(self):
+        landing = Landing()
+        s = session(exchanges=[make_entry(ANSWERED, "Use this prompt")])
+        w = self.window(s, landing)
+        w.new_note("Note to land")
+        self.assertEqual(w.current.target, 99)
+        self.assertEqual(w.current.target_app, "Terminal")
+
+        self.assertEqual(w.preview_send(), "Preview: lands in Terminal exactly like this")
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertIn("Note to land", str(canvas.texts))
+        self.assertIn("Back to editing", str(canvas.texts))
+        self.assertEqual(w.send_note(), "")
+        w.open_conversation()
+        self.assertEqual(w.use_as_prompt("Use this prompt"), "")
+        self.assertEqual(landing.calls, [("Note to land", 99), ("Use this prompt", 99)])
+
+    def test_a_landing_refusal_keeps_the_note_and_names_the_problem(self):
+        landing = Landing()
+        landing.problem = "not pasted: Secure Keyboard Entry is on"
+        w = self.window(landing=landing)
+        w.new_note("Do not lose this")
+
+        self.assertEqual(w.send_note(), landing.problem)
+        self.assertEqual(w.notice, landing.problem)
+        self.assertEqual(w.current_note.text, "Do not lose this")
+
+    def test_dictating_into_a_note_adds_you_said_versions_without_landing(self):
+        landing = Landing()
+        landing.start_dictation = mock.Mock()
+        landing.stop_dictation = mock.Mock()
+        s = session()
+        w = self.window(s, landing)
+        w.new_note("Typed start")
+
+        self.assertTrue(w.start_dictation())
+        landing.start_dictation.assert_called_once_with()
+        s.events.return_value = [SimpleNamespace(kind="draft", text="and spoken words")]
+        w.pump_events()
+        self.assertEqual(w.current_note.text, "Typed start\nand spoken words")
+        self.assertEqual(w.current_note.versions[-1].label, YOU_SAID)
+        w.stop_dictation()
+        landing.stop_dictation.assert_called_once_with()
+        s.events.return_value = []
+        w.pump_events()
+        s.draft.clear.assert_called_once_with()
+        self.assertEqual(landing.calls, [])
+
+    def test_pill_expand_action_hands_its_held_target_to_the_window(self):
+        from test_ui_compact import pill
+
+        p = pill()
+        p.session.flow_window = mock.Mock()
+        p.session.target_app = "Terminal"
+        p._drafting = 99
+        p._close_panel = mock.Mock()
+        p._expand_draft()
+        p.session.flow_window.expand_draft.assert_called_once_with(target=99, target_app="Terminal")
+        self.assertIsNone(p._drafting)
+        p._close_panel.assert_called_once_with()
+
+    def test_note_dictation_waits_for_the_trailing_decode_before_clearing(self):
+        landing = Landing()
+        landing.start_dictation = mock.Mock()
+        landing.stop_dictation = mock.Mock()
+        s = session(busy=True)
+        w = self.window(s, landing)
+        w.new_note("Start")
+        w.start_dictation()
+        w.stop_dictation()
+        s.draft.clear.assert_not_called()
+
+        s.events.return_value = [SimpleNamespace(kind="draft", text="the last words")]
+        s.busy = False
+        w.pump_events()
+        self.assertEqual(w.current_note.text, "Start\nthe last words")
+        s.draft.clear.assert_called_once_with()
+
+    def test_expand_moves_a_held_draft_to_a_note_without_landing_it(self):
+        landing = Landing()
+        s = session()
+        s.draft.text = "A thought that needs more room"
+        s.draft.clear.return_value = s.draft.text
+        w = self.window(s, landing)
+
+        note = w.expand_draft()
+
+        self.assertEqual(note.text, "A thought that needs more room")
+        self.assertEqual(note.versions[0].label, YOU_SAID)
+        self.assertEqual((w.current.target, w.current.target_app), (99, "Terminal"))
+        s.draft.clear.assert_called_once_with()
+        self.assertEqual(landing.calls, [])
+
+
+class TestHomeEntryPoints(unittest.TestCase):
+    def test_notes_and_conversations_rail_open_the_core_window_on_the_session_thread(self):
+        from test_home import Pumped
+
+        h = Pumped(self)
+        h.home.flow_window = mock.Mock()
+        for tab in ("notes", "conversations"):
+            status, answer = h.call("POST", "/api/flow-window/open", {"tab": tab})
+            self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual(h.home.flow_window.open.call_args_list,
+                         [mock.call("notes", ""), mock.call("conversations", "")])
+        js = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" / "app.js").read_text()
+        self.assertIn('label: "Notes"', js)
+        self.assertIn('data-act="flow-window-open"', js)
+        self.assertIn('api("flow-window/open"', js)
+
+
+class TestOpenNotesShortcut(unittest.TestCase):
+    def test_default_and_recorder_override_open_the_same_flow_window_action(self):
+        from flow import shortcuts
+        from flow.home.api import HOTKEY_LABELS
+        from test_ui_compact import pill
+
+        self.assertEqual(shortcuts.DEFAULT_BINDINGS["open_notes"][0],
+                         (shortcuts.MOD_ALT | shortcuts.MOD_SHIFT, ord("S")))
+        merged, ignored = shortcuts.overridden({"open_notes": "alt+shift+N"})
+        self.assertEqual(ignored, [])
+        self.assertEqual(merged["open_notes"][0],
+                         (shortcuts.MOD_ALT | shortcuts.MOD_SHIFT, ord("N")))
+        self.assertEqual(HOTKEY_LABELS["open_notes"], "Open notes")
+
+        p = pill()
+        p.session.flow_window = mock.Mock()
+        p.hotkeys = mock.Mock()
+        p.hotkeys.drain.return_value = ["open_notes"]
+        p._drain_hotkeys()
+        p.session.flow_window.open.assert_called_once_with("notes")
+
+
+class TestSharedPillLanding(unittest.TestCase):
+    def test_adapter_captures_the_pill_target_and_uses_its_hold_landing_handler(self):
+        from flow.ui_compact import CompactPill
+
+        pill = CompactPill.__new__(CompactPill)
+        pill.session = session(target_app="Terminal")
+        pill.paste_target = 99
+        pill.on_send = mock.Mock()
+        pill._hand = mock.Mock(return_value="not pasted: secure input")
+        pill._handed_over = mock.Mock()
+        landing = PillLanding(pill)
+
+        self.assertEqual(landing.capture(), (99, "Terminal"))
+        self.assertEqual(landing.preview(99), "Terminal")
+        self.assertEqual(landing.deliver("Words", 99), "not pasted: secure input")
+        pill._hand.assert_called_once_with("Words", 99)
+        pill._handed_over.assert_called_once_with(
+            "Words", "not pasted: secure input", window=None)
+
+
+class FakeText:
+    def __init__(self):
+        self.inserts = []
+        self.tags = {}
+        self.bindings = {}
+
+    def delete(self, *args):
+        self.inserts.clear()
+
+    def insert(self, index, text, tags=()):
+        self.inserts.append((text, tuple(tags)))
+
+    def tag_config(self, name, **kwargs):
+        self.tags[name] = kwargs
+
+    def tag_bind(self, name, event, callback):
+        self.bindings[(name, event)] = callback
+
+
+class TestFormattedAnswers(unittest.TestCase):
+    def test_headings_lists_code_and_links_are_text_tags_not_raw_markdown(self):
+        text = FakeText()
+        opened = mock.Mock()
+        render_answer(text, "# Rollback plan\n\n- Check the health\n\n"
+                      "```python\nif ready:\n    rollback()\n```\n\n"
+                      "[Runbook](https://example.com/runbook)", open_link=opened)
+
+        flattened = "".join(chunk for chunk, _tags in text.inserts)
+        self.assertNotIn("```", flattened)
+        self.assertNotIn("[Runbook]", flattened)
+        self.assertIn("Rollback plan", flattened)
+        self.assertIn("• Check the health", flattened)
+        self.assertIn("if ready:\n    rollback()", flattened)
+        self.assertTrue(any("heading" in tags and "Rollback plan" in chunk
+                            for chunk, tags in text.inserts))
+        self.assertTrue(any("list" in tags and "Check the health" in chunk
+                            for chunk, tags in text.inserts))
+        self.assertTrue(any("code" in tags and "rollback()" in chunk
+                            for chunk, tags in text.inserts))
+        self.assertTrue(any("link" in tags and chunk == "Runbook"
+                            for chunk, tags in text.inserts))
+        text.bindings[("link", "<Button-1>")](None)
+        opened.assert_called_once_with("https://example.com/runbook")
+
+    def test_links_in_different_answers_keep_distinct_bindings(self):
+        text = FakeText()
+        opened = mock.Mock()
+        render_answer(text, "[First](https://example.com/one)", open_link=opened, clear=False)
+        render_answer(text, "[Second](https://example.com/two)", open_link=opened, clear=False)
+        specific = [key for key in text.bindings if key[0] != "link"]
+        self.assertEqual(len(specific), 2)
+        for key, url in zip(specific, ("https://example.com/one", "https://example.com/two")):
+            text.bindings[key](None)
+            opened.assert_called_with(url)
+
+
+if __name__ == "__main__":
+    unittest.main()

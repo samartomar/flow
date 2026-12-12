@@ -55,6 +55,7 @@ def describe(mods: int, vk: int, mac: bool = False) -> str:
 VK_BACKSLASH, VK_SEMICOLON = 0xDC, 0xBA
 VK_M = 0x4D  # P9 mode toggle
 VK_Q = 0x51  # quit
+VK_S = 0x53  # open notes
 VK_C = 0x43  # rewrite, when X is taken
 VK_V = 0x56  # paste last, when Z is taken
 VK_X = 0x58  # rewrite what was just said
@@ -118,12 +119,17 @@ DEFAULT_BINDINGS: dict[str, list[tuple[int, int]]] = {
         (MOD_ALT | MOD_SHIFT, VK_X),
         (MOD_ALT | MOD_SHIFT, VK_C),
     ],
+    # Open the Flow window beside the current target (R9). The same recorder
+    # override table as the other shortcuts changes it on both OSes.
+    "open_notes": [
+        (MOD_ALT | MOD_SHIFT, VK_S),
+    ],
 }
 
 
 # -- rebinding, by hand, in the file ----------------------------------------
 #
-# The table above is seven opinions, and the standing answer to "let me change them" has
+# The table above is eight opinions, and the standing answer to "let me change them" has
 # been a settings dialog, which this project does not build. So the answer is the file
 # somebody already owns: an optional `hotkeys` object in `~/.flow/profile.json`, read
 # once at launch. No new surface, no new dependency, and nothing to discover in a menu.
@@ -166,8 +172,8 @@ KEYS: dict[str, int] = {
 #: One refused override, one line, in the shape of the `hotkey` lines beside it.
 #:
 #: It names the action, the combo as written, and what is wrong with it — and stops
-#: there. It does not go on to list the six action names, because the very next lines
-#: printed *are* the six action names with their combos: a typo'd action is answered by
+#: there. It does not go on to list the eight action names, because the very next lines
+#: printed *are* the eight action names with their combos: a typo'd action is answered by
 #: the block it sits in, and a startup line that teaches a vocabulary is one nobody
 #: finishes reading.
 IGNORED_LINE = "hotkey  {name} in profile.json ignored: {combo} - {reason}"
