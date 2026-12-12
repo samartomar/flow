@@ -2839,7 +2839,7 @@ class CompactPill(tk.Tk):
                 self._flash = FLASH_FRAMES
             self._say(problem)
 
-    def _paste_last(self, restore: bool = False) -> None:
+    def _paste_last(self, restore: bool = False, text: str = "") -> None:
         """Paste last (decisions.md 2026-09-23, "History"): the newest thing a
         Send handed over, pasted again into the window in front — from the menu
         row, the `paste_last` shortcut and the tray.
@@ -2849,9 +2849,10 @@ class CompactPill(tk.Tk):
         foreground back, and the tray's menu has just taken it. `restore` is
         the tray's case — its menu leaves one of Flow's own windows in front,
         which `inject.paste` rightly refuses to paste over, so the window the
-        paste is aimed at is handed the foreground back first.
+        paste is aimed at is handed the foreground back first. Home may supply the
+        exact row to recover; it still takes this same landing path and is not re-kept.
         """
-        text = getattr(self.session, "last_handed", "")
+        text = text or getattr(self.session, "last_handed", "")
         if not isinstance(text, str) or not text:
             self._say("nothing to paste yet - Flow has not sent anything")
             return

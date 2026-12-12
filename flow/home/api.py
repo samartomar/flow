@@ -25,6 +25,7 @@ import webbrowser
 from pathlib import Path
 
 from .. import kinds, lenses, stats
+from ..clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ..edits import SEND_WORD_PRESETS, enter_word
 from ..history import (
     ANSWERED,
@@ -47,6 +48,7 @@ from ..snapshot import build_snapshot
 from ..version import check_update, version
 from .bridge import Busy
 from .models import BY_NAME, BY_RETIRED, BY_VARIANT, PARAKEET_SPECS, SPECS, human
+from .voice import accuracy_summary
 
 #: Session mode -> the word the pages use. The product has two sides, Dictate and Ask;
 #: Refine is Dictate with a polish step, and says so.
@@ -100,7 +102,7 @@ SAY_WAIT_SEC = 5.0
 
 #: The History page's filters, by the name its buttons send.
 HISTORY_FILTERS = {
-    "all": DICTATION,
+    "all": (*DICTATION, ASKED),
     "dictated": (DICTATED,),
     "refined": (REFINED,),
     "set_aside": (SET_ASIDE,),
@@ -117,6 +119,9 @@ MAX_QUESTION_CHARS = 20_000
 
 #: What people call the programs Flow pastes into most often. Anything else is its own
 #: executable's name, tidied the way the pill's row tidies it (`ui.app_label`).
+AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code",
+               "opencode": "OpenCode", "copilot": "Copilot", "kiro-cli": "Kiro CLI"}
+
 APP_NAMES = {
     "windowsterminal.exe": "Windows Terminal", "wt.exe": "Windows Terminal",
     "cmd.exe": "Command Prompt", "powershell.exe": "PowerShell", "pwsh.exe": "PowerShell",
@@ -239,9 +244,17 @@ def _entry_view(e: dict, now: float) -> dict:
     if e.get("app"):
         view["app"] = app_name(e["app"])
     for key in ("words", "how", "note", "heard", "cli", "secs", "fixed", "via", "failed",
-                "ws", "conv"):
+                "ws", "conv", "style", "corrected"):
         if key in e:
             view[key] = e[key]
+    outcome = e.get("outcome") or (
+        "set_aside" if e["kind"] == SET_ASIDE else
+        "not_pasted" if e.get("how") in ("not pasted", "not copied") else
+        "refined" if e["kind"] == REFINED else
+        "asked" if e["kind"] == ASKED else "dictated"
+    )
+    view["outcome"] = outcome
+    view["recover"] = outcome in ("set_aside", "not_pasted", "cancelled", "kept_as_said")
     if e["kind"] == SET_ASIDE:
         view["why"] = SET_ASIDE_WHY.get(e.get("reason", ""), "")
     return view
@@ -350,6 +363,7 @@ class Api:
             ("GET", "/api/state"): self.state,
             ("POST", "/api/failure/fix"): self.failure_fix,
             ("GET", "/api/home"): self.home_page,
+            ("POST", "/api/home/receipt"): self.home_receipt,
             ("GET", "/api/models"): self.models,
             ("POST", "/api/models/download"): self.model_download,
             ("POST", "/api/models/cancel"): self.model_cancel,
@@ -375,6 +389,8 @@ class Api:
             ("POST", "/api/voice/check"): self.check,
             ("GET", "/api/history"): self.history_page,
             ("POST", "/api/history/list"): self.history_page,
+            ("POST", "/api/history/heard"): self.history_heard,
+            ("POST", "/api/history/recover"): self.history_recover,
             ("POST", "/api/history/choice"): self.history_choice,
             ("POST", "/api/history/days"): self.history_days,
             ("POST", "/api/history/pause"): self.history_pause,
@@ -580,6 +596,47 @@ class Api:
 
     # -- Home -----------------------------------------------------------------
 
+    def _receipt_items(self) -> list[dict]:
+        now = time.time()
+        midnight = _midnight(now)
+        h = self._history()
+        entries = h.entries((REFINED, ASKED)) if h.choice == KEEP else \
+            list(getattr(self.session, "egress", []))
+        items = []
+        for e in entries:
+            agent = e.get("cli", "")
+            if e["at"] < midnight or not agent:
+                continue
+            if e["kind"] == ASKED:
+                text = e["text"]
+                kind = "audio" if e.get("via") == "live" else "question"
+            else:
+                text = e.get("corrected") or e.get("heard") or e["text"]
+                kind = "refine"
+            items.append({"id": e["id"], "at": e["at"],
+                          "agent": "OpenAI" if kind == "audio" else AGENT_NAMES.get(agent, agent),
+                          "kind": kind, "text": text})
+        return items
+
+    def _receipt_summary(self) -> dict:
+        items = self._receipt_items()
+        audio = sum(item["kind"] == "audio" for item in items)
+        texts = len(items) - audio
+        agents: dict[str, int] = {}
+        for item in items:
+            if item["kind"] != "audio":
+                agents[item["agent"]] = agents.get(item["agent"], 0) + 1
+        audio_line = (f"Your audio never left {HERE}." if not audio else
+                      f"{audio} audio question{'' if audio == 1 else 's'} went to OpenAI.")
+        text_line = (f"{texts} text{'' if texts == 1 else 's'} went to "
+                     + ", ".join(agents) + ".") if texts else "No texts left " + HERE + "."
+        return {"texts": texts, "audio": audio,
+                "agents": [{"name": name, "texts": count} for name, count in agents.items()],
+                "sentence": audio_line + " " + text_line}
+
+    def home_receipt(self, _body: dict) -> dict:
+        return {**self._receipt_summary(), "items": self._receipt_items()}
+
     def home_page(self, _body: dict) -> dict:
         s = self.session
         profile = self.profile
@@ -638,18 +695,12 @@ class Api:
             {"id": "voice", "title": "Tune Flow to your voice", "done": calibrated,
              "detail": f"tuned {tuned}" if tuned else "60 seconds of reading aloud",
              "page": "voice"},
-            # Only Whisper takes the word list as a bias. Parakeet and Apple speech
-            # ignore it (decisions.md 2026-12-11), so there the step is a correction.
-            {"id": "words", "title": "Add the words you say", "done": live["terms"] > 0,
-             "detail": (f"{live['terms']} words and corrections" if live["terms"]
-                        else "names, tools, repos"),
-             "page": "voice"} if live["engine"] == "whisper" else
             {"id": "words", "title": "Fix the names Flow mishears",
              "done": live["corrections"] > 0,
              "detail": (f"{live['corrections']} correction"
                         + ("" if live["corrections"] == 1 else "s") if live["corrections"]
-                        else 'say "change X to Y", or add a correction on Voice'),
-             "page": "voice"},
+                        else 'say "change X to Y", or add a correction on Dictate'),
+             "page": "dictate"},
         ]
         # Both paths passed, never defaulted: the files this session actually uses, which
         # under a test or the demo are not the ones in the user's home folder.
@@ -657,10 +708,22 @@ class Api:
             if profile is not None else stats.Reading()
         today, life = reading.today, reading.life
         saved = max(0, round(today.words / stats.TYPING_WPM - today.ms / 60000))
-        recent = []
-        for item in live["recent"]:
-            side = "ask" if item["kind"] in (RECENT_ASKED, RECENT_ANSWERED) else "dictate"
-            recent.append({"side": side, "kind": item["kind"], "text": item["text"]})
+        now = time.time()
+        h = self._history()
+        if h.choice == KEEP:
+            recent = [_entry_view(e, now) for e in h.entries(HISTORY_FILTERS["all"])
+                      if e["at"] >= _midnight(now)][:7]
+            for row in recent:
+                row["side"] = "ask" if row["kind"] == ASKED else "dictate"
+        else:
+            recent = []
+            for index, item in enumerate(live["recent"]):
+                side = "ask" if item["kind"] in (RECENT_ASKED, RECENT_ANSWERED) else "dictate"
+                recent.append({"id": f"memory-{index}", "side": side,
+                               "kind": item["kind"], "text": item["text"],
+                               "outcome": "asked" if side == "ask" else "dictated",
+                               "recover": False})
+        snapshot = build_snapshot(s, self.home.surface)
         return {
             "stats": {
                 "today_words": today.words,
@@ -679,6 +742,17 @@ class Api:
             "cli": live["cli"],
             "shortcuts": self._shortcut_names(),
             "history": self._history_state(),
+            "receipt": self._receipt_summary(),
+            "running": snapshot["health"] != "stopped",
+            "health": snapshot["health"],
+            "accuracy": accuracy_summary(self.home),
+            "day_one": not recent,
+            "model": snapshot["model"],
+            "agent_available": bool(live["cli"]),
+            "tips": ([] if not recent else [{
+                "id": "fix-word", "title": "Fix a word by saying it",
+                "text": "Hold the keys and say “change cube control to kubectl”.",
+            }]),
         }
 
     def _history_state(self) -> dict:
@@ -1401,7 +1475,7 @@ class Api:
         query = body.get("query") if isinstance(body.get("query"), str) else ""
         query = " ".join(query.split())[:200]
         now = time.time()
-        everything = h.entries(DICTATION) if h.choice == KEEP else []
+        everything = h.entries(HISTORY_FILTERS["all"]) if h.choice == KEEP else []
         wanted = HISTORY_FILTERS[kind]
         shown = [e for e in everything if e["kind"] in wanted and matches(e, query)]
         midnight = _midnight(now)
@@ -1436,6 +1510,50 @@ class Api:
         """The page again, with the filter the request was made under."""
         return self.history_page({"kind": body.get("kind"), "query": body.get("query")})
 
+    def _memory_entry(self, entry_id) -> dict | None:
+        if not isinstance(entry_id, str):
+            return None
+        match = re.fullmatch(r"memory-(\d+)", entry_id)
+        if match is None:
+            return None
+        index = int(match.group(1))
+        recent = self._call(lambda: list(getattr(self.session, "recent", [])))
+        if index >= len(recent):
+            return None
+        kind, text = recent[index]
+        return {"id": entry_id, "kind": kind, "text": text}
+
+    def history_recover(self, body: dict) -> dict:
+        entry_id = body.get("id")
+        entry = self._memory_entry(entry_id)
+        if entry is None:
+            entry = self._history().get(entry_id) if isinstance(entry_id, str) else None
+        if entry is None:
+            raise ApiError("that entry is gone", 404)
+        surface = self.home.surface
+        if surface is None or not callable(getattr(surface, "_paste_last", None)):
+            raise ApiError("Paste it from the pill while Flow is running")
+        text = entry["text"]
+        self._call(lambda: surface._paste_last(text=text))
+        return self._history_view(body)
+
+    def history_heard(self, body: dict) -> dict:
+        entry_id = body.get("id")
+        entry = self._memory_entry(entry_id)
+        if entry is None:
+            entry = self._history().get(entry_id) if isinstance(entry_id, str) else None
+        if entry is None:
+            raise ApiError("that entry is gone", 404)
+        heard = entry.get("heard") or entry["text"]
+        corrected = entry.get("corrected") or heard
+        words = []
+        for item in entry.get("word_scores", []):
+            gate = TOKEN_LOGPROB_MIN if item["scale"] == "token" else WORD_CONF_MIN
+            words.append({**item, "unsure": item["score"] < gate})
+        return {"id": entry["id"], "heard": heard, "corrected": corrected,
+                "landed": entry["text"], "words": words,
+                "lexicon": self._lexicon_path() is not None}
+
     def history_choice(self, body: dict) -> dict:
         """Keep, or stop keeping. Only ever from a press — nothing else sets this.
 
@@ -1461,6 +1579,12 @@ class Api:
         # `History._sweep` covers whatever still slips past (decisions.md 2026-11-08).
         if choice == OFF and not h.forget():
             raise ApiError(h.error or "could not delete the history file")
+        if choice == OFF:
+            for name in ("accuracy.json", "accuracy.tmp"):
+                try:
+                    (profile.path.parent / name).unlink(missing_ok=True)
+                except OSError as exc:
+                    raise ApiError(f"could not delete accuracy history: {exc}")
         if not self._call(apply):
             raise ApiError(f"could not save {profile.path}")
         h.paused = False
@@ -1487,6 +1611,21 @@ class Api:
 
     def history_delete(self, body: dict) -> dict:
         entry_id = body.get("id")
+        memory = self._memory_entry(entry_id)
+        if memory is not None:
+            index = int(entry_id.rsplit("-", 1)[1])
+
+            def remove() -> bool:
+                recent = self.session._recent
+                position = len(recent) - 1 - index
+                if position < 0 or recent[position][1] != memory["text"]:
+                    return False
+                del recent[position]
+                return True
+
+            if not self._call(remove):
+                raise ApiError("that entry is already gone")
+            return self._history_view(body)
         if not isinstance(entry_id, str) or not self._history().remove(entry_id):
             raise ApiError("that entry is already gone")
         return self._history_view(body)
@@ -1497,8 +1636,7 @@ class Api:
         return self._history_view(body)
 
     def history_fix(self, body: dict) -> dict:
-        """A word Flow got wrong in a kept entry: fixed in the entry, and — "Always fix
-        it" — added to the dictionary as a correction, so it stops coming out wrong.
+        """Fix a word here, or add a correction after the person confirms it.
 
         The correction goes through `lexicon.append_pair`, the Voice page's own door, so
         every rule that guards the file guards it here too; it is written before the
@@ -1513,12 +1651,21 @@ class Api:
             raise ApiError("say what Flow wrote, and what you said")
         if wrong == right:
             raise ApiError("those are the same words")
-        entry = h.get(entry_id)
-        if entry is None or entry["kind"] not in HANDED:
+        memory = self._memory_entry(entry_id)
+        entry = memory if memory is not None else h.get(entry_id)
+        if entry is None or (memory is None and entry["kind"] not in HANDED):
             raise ApiError("that entry is gone", 404)
         pattern = re.compile(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", re.IGNORECASE)
         if not pattern.search(entry["text"]):
             raise ApiError(f"“{wrong}” is not in this entry")
+        if body.get("always") and body.get("confirmed") is not True:
+            from ..lexicon import _unwritable
+
+            why = _unwritable(wrong) or _unwritable(right)
+            if why:
+                raise ApiError(why)
+            return {"confirmation": f"Always write {wrong} as {right}?",
+                    "id": entry_id, "wrong": wrong, "right": right}
         if body.get("always"):
             from ..lexicon import append_pair
 
@@ -1527,7 +1674,22 @@ class Api:
                 raise ApiError(why)
         # A function, not a string: `right` is the user's text, and a replacement
         # string would read its backslashes as group references.
-        h.update(entry_id, text=pattern.sub(lambda _m: right, entry["text"]), fixed=True)
+        corrected = pattern.sub(lambda _m: right, entry["text"])
+        if memory is not None:
+            index = int(entry_id.rsplit("-", 1)[1])
+
+            def fix_memory() -> bool:
+                recent = self.session._recent
+                position = len(recent) - 1 - index
+                if position < 0 or recent[position][1] != memory["text"]:
+                    return False
+                recent[position] = (recent[position][0], corrected)
+                return True
+
+            if not self._call(fix_memory):
+                raise ApiError("that entry is gone", 404)
+            return self._history_view(body)
+        h.update(entry_id, text=corrected, fixed=True)
         return self._history_view(body)
 
     # -- Conversations ----------------------------------------------------------
