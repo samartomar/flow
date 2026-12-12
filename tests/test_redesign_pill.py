@@ -145,6 +145,8 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         self.assertEqual(p.session.mode, DICTATE)
         self.assertIn("Recover", p._notice_text)
         self.assertFalse(p._click_utterance)
+        p.session.delivered.assert_called_once_with(
+            "words not to lose", "cancelled", False)
 
     def test_pointer_press_on_refine_starts_but_its_chevron_does_not(self):
         p = pill(State.IDLE, mode=DICTATE, panel_flows=False,
@@ -286,6 +288,11 @@ class TestRefineOutcomes(unittest.TestCase):
 
 
 class TestRecoveryCards(unittest.TestCase):
+    def test_every_card_mode_has_a_shared_behaviour_specification(self):
+        self.assertEqual(set(uc.CARD_ACTION_SPECS), set(uc.CARD_MODES))
+        self.assertEqual(uc.CARD_ON_CLOSE, {uc.FAILURE: "_dismiss_failure"})
+        self.assertEqual(uc.CARD_PRIMARY[uc.DRAFTING], "_send_draft")
+
     def test_not_pasted_uses_ladder_sentence_and_paste_last_action(self):
         p = panel_pill(State.IDLE, panel_flows=False)
         p.session.failures = [{"code": "not_pasted"}]
@@ -319,6 +326,13 @@ class TestRecoveryCards(unittest.TestCase):
         p._toggle_landing = mock.Mock()
         p._run_card_action("hold_draft")
         p._toggle_landing.assert_called_once_with()
+
+    def test_real_key_helper_exit_produces_the_standing_failure(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.hotkeys = SimpleNamespace(helper=SimpleNamespace(proc=object(), alive=False))
+        p._sync_failures()
+        self.assertIn("key_helper_exited", {
+            failure["code"] for failure in p._snapshot["failures"]})
 
     def test_level_three_failure_is_not_an_automatic_card_but_details_can_open(self):
         p = panel_pill(State.IDLE, panel_flows=False)

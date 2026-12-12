@@ -5,8 +5,10 @@ from theme import (
     ASK, BG, BAR_GAP, BAR_W, BARS, CHIP, CODE, DIM, DIMBAR, ERROR, HEARING, HEARING_HIT,
     METER_REST_H, METER_UNLIT, MUTED, PANEL_W, PILL_GAP, PILL_H, PILL_PAD_X,
     PILL_RADIUS, PILL_W, PLACEHOLDER, PRIMARY_FILL, PRIMARY_TEXT, REFINE,
-    RING, RING_OUTER, RING_TOP, SHELL, TEXT, TYPE, WAITING, RECOVER, STRIP,
-    STROKE,
+    RING, RING_OUTER, RING_TOP, SHELL, TEXT, DICTATE, WAITING, RECOVER, STRIP,
+    STROKE, FONT_BODY, FONT_CAPTION, FONT_LEAD, FONT_SMALL, FONT_TAG,
+    RADIUS_1, RADIUS_2, RADIUS_3, RADIUS_4, RADIUS_5, RADIUS_6, RADIUS_9,
+    RADIUS_10, RADIUS_12, RADIUS_13, RADIUS_18,
 )
 
 OUT = Path(__file__).resolve().parent
@@ -27,29 +29,29 @@ HEAD = """<!doctype html>
     @font-face { font-family: "IBM Plex Mono"; src: url(../../flow/assets/fonts/IBMPlexMono-Regular.ttf); font-weight: 400; }
     body { margin: 0; background: %(BG)s; font-family: "IBM Plex Sans", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
     a { color: %(WAITING)s; } a:hover { color: %(WAITING)s; }
-    .h { font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; color: %(DIM)s; font-family: "IBM Plex Mono", ui-monospace, monospace; margin: 0; }
-    .cap { font-size: 12px; line-height: 16px; color: %(MUTED)s; margin: 0; text-wrap: pretty; }
-    .lead { font-size: 15px; line-height: 21px; color: %(TEXT)s; margin: 0; text-wrap: pretty; }
-    .body { font-size: 13px; line-height: 18px; color: %(TEXT)s; margin: 0; text-wrap: pretty; }
-    .raw { font-size: 13px; line-height: 18px; color: %(PLACEHOLDER)s; margin: 0; text-wrap: pretty; }
-    .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; color: %(CODE)s; }
-    .tag { font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase; color: %(DIM)s; font-family: "IBM Plex Mono", ui-monospace, monospace; }
-    .kbd { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10px; color: %(PLACEHOLDER)s; border: 1px solid %(RING)s; border-radius: 4px; padding: 1px 5px; }
+    .h { font-size: %(FONT_SMALL)spx; letter-spacing: 1.6px; text-transform: uppercase; color: %(DIM)s; font-family: "IBM Plex Mono", ui-monospace, monospace; margin: 0; }
+    .cap { font-size: %(FONT_CAPTION)spx; line-height: 16px; color: %(MUTED)s; margin: 0; text-wrap: pretty; }
+    .lead { font-size: %(FONT_LEAD)spx; line-height: 21px; color: %(TEXT)s; margin: 0; text-wrap: pretty; }
+    .body { font-size: %(FONT_BODY)spx; line-height: 18px; color: %(TEXT)s; margin: 0; text-wrap: pretty; }
+    .raw { font-size: %(FONT_BODY)spx; line-height: 18px; color: %(PLACEHOLDER)s; margin: 0; text-wrap: pretty; }
+    .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: %(FONT_CAPTION)spx; color: %(CODE)s; }
+    .tag { font-size: %(FONT_TAG)spx; letter-spacing: 1.4px; text-transform: uppercase; color: %(DIM)s; font-family: "IBM Plex Mono", ui-monospace, monospace; }
+    .kbd { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: %(FONT_TAG)spx; color: %(PLACEHOLDER)s; border: 1px solid %(RING)s; border-radius: %(RADIUS_4)spx; padding: 1px 5px; }
     .rule { height: 1px; background: %(RING)s; }
-    .sw { width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; }
-    .chip { height: 26px; padding: 0 12px; border-radius: 13px; background: %(CHIP)s; color: %(CODE)s; font-size: 12px; display: flex; align-items: center; gap: 6px; }
-    .send { height: 26px; padding: 0 14px; border-radius: 13px; background: %(PRIMARY_FILL)s; color: %(PRIMARY_TEXT)s; font-size: 12px; font-weight: 600; letter-spacing: .2px; display: flex; align-items: center; }
+    .sw { width: 10px; height: 10px; border-radius: %(RADIUS_5)spx; flex-shrink: 0; }
+    .chip { height: 26px; padding: 0 12px; border-radius: %(RADIUS_13)spx; background: %(CHIP)s; color: %(CODE)s; font-size: %(FONT_CAPTION)spx; display: flex; align-items: center; gap: 6px; }
+    .send { height: 26px; padding: 0 14px; border-radius: %(RADIUS_13)spx; background: %(PRIMARY_FILL)s; color: %(PRIMARY_TEXT)s; font-size: %(FONT_CAPTION)spx; font-weight: 600; letter-spacing: .2px; display: flex; align-items: center; }
     /* the pill: one window, colour-keyed, no alpha - three hairlines instead of a shadow */
     .pill { height: %(PILL_H)spx; width: %(PILL_W)spx; box-sizing: border-box; border-radius: %(PILL_RADIUS)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s;
             box-shadow: inset 0 1px 0 %(RING_TOP)s; display: flex; align-items: center; padding: 0 %(PILL_PAD_X)spx; gap: %(PILL_GAP)spx; flex-shrink: 0; }
     /* docked under a panel: the top corners square off and the seam is one line, drawn by the panel */
     .foot { width: 100%%; border-radius: 0 0 %(PILL_RADIUS)spx %(PILL_RADIUS)spx; border-top: 0; box-shadow: none; }
     .meter { display: flex; align-items: center; gap: %(BAR_GAP)spx; height: 14px; flex-grow: 1; }
-    .meter i { display: block; width: %(BAR_W)spx; height: %(METER_REST_H)spx; border-radius: 1px; background: %(DIM)s; }
-    .shell { width: %(PANEL_W)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s; border-radius: 18px 18px 0 0; border-bottom: 1px solid %(RING)s; }
+    .meter i { display: block; width: %(BAR_W)spx; height: %(METER_REST_H)spx; border-radius: %(RADIUS_1)spx; background: %(DIM)s; }
+    .shell { width: %(PANEL_W)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s; border-radius: %(RADIUS_18)spx %(RADIUS_18)spx 0 0; border-bottom: 1px solid %(RING)s; }
     .strip { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid %(RING)s; background: %(STRIP)s; border-radius: %(PILL_RADIUS)spx %(PILL_RADIUS)spx 0 0; }
-    .wsname { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 11px; color: %(CODE)s; letter-spacing: .2px; }
-    .wsnote { font-size: 11px; color: %(DIM)s; margin-left: auto; }
+    .wsname { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: %(FONT_SMALL)spx; color: %(CODE)s; letter-spacing: .2px; }
+    .wsnote { font-size: %(FONT_SMALL)spx; color: %(DIM)s; margin-left: auto; }
     .stack { width: %(PANEL_W)spx; display: flex; flex-direction: column; }
   </style>
 </helmet>
@@ -57,7 +59,13 @@ HEAD = """<!doctype html>
            RING_OUTER=RING_OUTER, CODE=CODE, PLACEHOLDER=PLACEHOLDER, WAITING=WAITING,
            PRIMARY_FILL=PRIMARY_FILL, PRIMARY_TEXT=PRIMARY_TEXT, PILL_H=PILL_H, PILL_W=PILL_W,
            PILL_RADIUS=PILL_RADIUS, PILL_PAD_X=PILL_PAD_X, PILL_GAP=PILL_GAP,
-           BAR_GAP=BAR_GAP, BAR_W=BAR_W, METER_REST_H=METER_REST_H, PANEL_W=PANEL_W, STRIP=STRIP)
+           BAR_GAP=BAR_GAP, BAR_W=BAR_W, METER_REST_H=METER_REST_H, PANEL_W=PANEL_W, STRIP=STRIP,
+           FONT_BODY=FONT_BODY, FONT_CAPTION=FONT_CAPTION, FONT_LEAD=FONT_LEAD,
+           FONT_SMALL=FONT_SMALL, FONT_TAG=FONT_TAG,
+           RADIUS_1=RADIUS_1, RADIUS_2=RADIUS_2, RADIUS_3=RADIUS_3,
+           RADIUS_4=RADIUS_4, RADIUS_5=RADIUS_5, RADIUS_6=RADIUS_6,
+           RADIUS_9=RADIUS_9, RADIUS_10=RADIUS_10, RADIUS_12=RADIUS_12,
+           RADIUS_13=RADIUS_13, RADIUS_18=RADIUS_18)
 
 TAIL = """</x-dc>
 </body>
@@ -90,7 +98,7 @@ def bars(state=None, heights=None, n=BARS, lit=None):
     return "".join(out)
 
 
-def pill(mode=TYPE, state=None, heights=None, foot=False, n=BARS, lit=None, slash=False, extra=""):
+def pill(mode=DICTATE, state=None, heights=None, foot=False, n=BARS, lit=None, slash=False, extra=""):
     ring = f"box-shadow: inset 0 1px 0 {RING_TOP}, 0 0 0 1px {state}" if state and not foot else ""
     if foot and state:
         ring = f"box-shadow: 0 0 0 1px {state}"
@@ -135,8 +143,19 @@ def section(title, *parts, gap=14):
 
 
 def page(*blocks, pad="36px 34px", gap=28):
-    return HEAD + f'<div style="padding: {pad}; display: flex; flex-direction: column; gap: {gap}px">' + \
+    html = HEAD + f'<div style="padding: {pad}; display: flex; flex-direction: column; gap: {gap}px">' + \
         '<div class="rule"></div>'.join(blocks) + "</div>" + TAIL
+    constants = {
+        "FONT_BODY": FONT_BODY, "FONT_CAPTION": FONT_CAPTION, "FONT_LEAD": FONT_LEAD,
+        "FONT_SMALL": FONT_SMALL, "FONT_TAG": FONT_TAG,
+        "RADIUS_1": RADIUS_1, "RADIUS_2": RADIUS_2, "RADIUS_3": RADIUS_3,
+        "RADIUS_4": RADIUS_4, "RADIUS_5": RADIUS_5, "RADIUS_6": RADIUS_6,
+        "RADIUS_9": RADIUS_9, "RADIUS_10": RADIUS_10, "RADIUS_12": RADIUS_12,
+        "RADIUS_13": RADIUS_13, "RADIUS_18": RADIUS_18,
+    }
+    for name, value in constants.items():
+        html = html.replace("{" + name + "}px", f"{value}px")
+    return html
 
 
 # ---------------------------------------------------------------- Main
@@ -149,12 +168,12 @@ main = page(
 
     section("Which of the three &mdash; the glyph",
         '<div style="display: flex; flex-direction: column; gap: 16px">'
-        + row(pill(TYPE), legend(TYPE, f"<b style=\"color:{TEXT}; font-weight:500\">Type</b>&nbsp; lands in the window you were in. No panel, no CLI."))
+        + row(pill(DICTATE), legend(DICTATE, f"<b style=\"color:{TEXT}; font-weight:500\">Dictate</b>&nbsp; lands in the window you were in. No panel, no CLI."))
         + row(pill(REFINE), legend(REFINE, f"<b style=\"color:{TEXT}; font-weight:500\">Refine</b>&nbsp; comes back shaped for the repo, in a panel, for you to send."))
         + row(pill(ASK), legend(ASK, f"<b style=\"color:{TEXT}; font-weight:500\">Ask</b>&nbsp; comes back to you as an answer."))
         + '</div>',
         '<div style="display: flex; align-items: center; gap: 8px">'
-        '<span class="kbd">tap</span><p class="cap">cycles Type &rarr; Refine &rarr; Ask.</p>'
+        '<span class="kbd">tap</span><p class="cap">cycles Dictate &rarr; Refine &rarr; Ask.</p>'
         '<span class="kbd" style="margin-left: 6px">right-click</span><p class="cap">picks one by name. It stays where you left it.</p>'
         '</div>'),
 
@@ -170,13 +189,13 @@ main = page(
         '<div style="display: flex; align-items: flex-end; gap: 28px">'
         '<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start">'
         + pill(REFINE)
-        + '<p class="cap">Type mode, or any mode at rest: the pill alone.</p></div>'
+        + '<p class="cap">Dictate mode, or any mode at rest: the pill alone.</p></div>'
         '<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start; flex-grow: 1">'
         '<div style="width: 100%; display: flex; flex-direction: column">'
-        f'<div style="background: {SHELL}; border: 1px solid {RING_OUTER}; border-bottom: 1px solid {RING}; border-radius: 18px 18px 0 0; height: 96px; display: flex; flex-direction: column; justify-content: flex-end; padding: 12px 14px; gap: 5px">'
-        f'<div style="height: 6px; width: 78%; border-radius: 3px; background: {RING}"></div>'
-        f'<div style="height: 6px; width: 92%; border-radius: 3px; background: {RING}"></div>'
-        f'<div style="height: 6px; width: 55%; border-radius: 3px; background: {RING}"></div>'
+        f'<div style="background: {SHELL}; border: 1px solid {RING_OUTER}; border-bottom: 1px solid {RING}; border-radius: {RADIUS_18}px {RADIUS_18}px 0 0; height: 96px; display: flex; flex-direction: column; justify-content: flex-end; padding: 12px 14px; gap: 5px">'
+        f'<div style="height: 6px; width: 78%; border-radius: {RADIUS_3}px; background: {RING}"></div>'
+        f'<div style="height: 6px; width: 92%; border-radius: {RADIUS_3}px; background: {RING}"></div>'
+        f'<div style="height: 6px; width: 55%; border-radius: {RADIUS_3}px; background: {RING}"></div>'
         '</div>'
         + pill(REFINE, foot=True, n=40)
         + '</div>'
@@ -192,7 +211,7 @@ main = page(
 )
 
 # ---------------------------------------------------------------- Refine
-bullet = lambda t: (f'<div style="display: flex; gap: 8px; align-items: baseline"><span style="width: 3px; height: 3px; border-radius: 2px; background: {DIM}; flex-shrink: 0; transform: translateY(-3px)"></span>'
+bullet = lambda t: (f'<div style="display: flex; gap: 8px; align-items: baseline"><span style="width: 3px; height: 3px; border-radius: {RADIUS_2}px; background: {DIM}; flex-shrink: 0; transform: translateY(-3px)"></span>'
                     f'<p class="body">{t}</p></div>')
 
 refine = page(
@@ -219,7 +238,7 @@ refine = page(
     + '</div></div>'
     '<div style="padding: 0 16px 14px; display: flex; align-items: center; gap: 8px">'
     f'<div class="chip">{COPY_ICON}Copy</div>'
-    '<p class="cap" style="font-size: 11px">hold the mic to say more</p>'
+    '<p class="cap" style="font-size: {FONT_SMALL}px">hold the mic to say more</p>'
     '<div style="margin-left: auto"><div class="send">Send</div></div>'
     '</div></div>'
     + pill(REFINE, foot=True, n=40)
@@ -227,11 +246,11 @@ refine = page(
     '<p class="cap" style="width: 400px">Send pastes it into the window you were in and closes the panel. Copy leaves the panel up.</p>',
 
     section("Spoken punctuation, resolved",
-        '<p class="cap">You say the key; the text carries the shape. This part is local, so Type mode gets it too, with no CLI.</p>'
+        '<p class="cap">You say the key; the text carries the shape. This part is local, so Dictate mode gets it too, with no CLI.</p>'
         '<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">'
-        f'<div style="background: {SHELL}; border: 1px solid {RING}; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px">'
-        '<span class="tag">said</span><p class="raw" style="font-size: 12px">&hellip; press enter press enter then tab dash fix the tests</p></div>'
-        f'<div style="background: {SHELL}; border: 1px solid {RING}; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px">'
+        f'<div style="background: {SHELL}; border: 1px solid {RING}; border-radius: {RADIUS_10}px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px">'
+        '<span class="tag">said</span><p class="raw" style="font-size: {FONT_CAPTION}px">&hellip; press enter press enter then tab dash fix the tests</p></div>'
+        f'<div style="background: {SHELL}; border: 1px solid {RING}; border-radius: {RADIUS_10}px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px">'
         f'<span class="tag" style="color: {REFINE}">pasted</span><p class="mono" style="margin: 0; line-height: 17px; white-space: pre-line">&hellip;\n\n    - fix the tests</p></div>'
         '</div>'),
 )
@@ -256,7 +275,7 @@ ask = page(
     + '</div>'
     '<div style="padding: 0 16px 14px; display: flex; align-items: center; gap: 8px">'
     f'<div class="chip">{COPY_ICON}Copy</div>'
-    '<p class="cap" style="font-size: 11px">hold the mic to reply</p>'
+    '<p class="cap" style="font-size: {FONT_SMALL}px">hold the mic to reply</p>'
     '</div></div>'
     + pill(ASK, foot=True, n=40)
     + '</div>'
@@ -288,7 +307,7 @@ def mrow(icon, label, right="", bg=""):
 
 menu = (
     '<div class="menu">'
-    + mrow(check, "Type", "", CHIP)
+    + mrow(check, "Dictate", "", CHIP)
     + mrow(blank, "Refine")
     + mrow(blank, "Ask")
     + '<div class="msub">tap the pill to cycle</div>'
@@ -303,20 +322,20 @@ menu = (
 )
 
 MENU_CSS = f"""<style>
-    .menu {{ width: 216px; background: {SHELL}; border: 1px solid {RING_OUTER}; border-radius: 10px; box-shadow: inset 0 1px 0 {RING_TOP}; padding: 5px 0; }}
+    .menu {{ width: 216px; background: {SHELL}; border: 1px solid {RING_OUTER}; border-radius: {RADIUS_10}px; box-shadow: inset 0 1px 0 {RING_TOP}; padding: 5px 0; }}
     .mrow {{ display: flex; align-items: center; gap: 9px; padding: 7px 12px; }}
-    .mtxt {{ font-size: 12px; color: {TEXT}; }}
-    .mhint {{ font-size: 10px; color: {DIM}; }}
-    .msub {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 11px; color: {DIM}; padding: 2px 12px 7px 33px; }}
+    .mtxt {{ font-size: {FONT_CAPTION}px; color: {TEXT}; }}
+    .mhint {{ font-size: {FONT_TAG}px; color: {DIM}; }}
+    .msub {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: {FONT_SMALL}px; color: {DIM}; padding: 2px 12px 7px 33px; }}
     .sep {{ height: 1px; background: {RING}; margin: 4px 0; }}
-    .box {{ width: 360px; background: {SHELL}; border: 1px solid {RING_OUTER}; border-radius: 18px; overflow: hidden; }}
+    .box {{ width: 360px; background: {SHELL}; border: 1px solid {RING_OUTER}; border-radius: {RADIUS_18}px; overflow: hidden; }}
     .field {{ display: flex; align-items: center; gap: 9px; padding: 12px 14px; border-bottom: 1px solid {RING}; }}
-    .typed {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 13px; color: {TEXT}; }}
+    .typed {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: {FONT_BODY}px; color: {TEXT}; }}
     .caret {{ width: 1px; height: 14px; background: {HEARING}; }}
     .row {{ display: flex; align-items: center; gap: 10px; padding: 9px 14px; }}
-    .name {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; color: {CODE}; }}
-    .hit {{ color: {TEXT}; background: {HEARING_HIT}; border-radius: 3px; }}
-    .when {{ font-size: 11px; color: {DIM}; margin-left: auto; }}
+    .name {{ font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: {FONT_CAPTION}px; color: {CODE}; }}
+    .hit {{ color: {TEXT}; background: {HEARING_HIT}; border-radius: {RADIUS_3}px; }}
+    .when {{ font-size: {FONT_SMALL}px; color: {DIM}; margin-left: auto; }}
   </style>"""
 
 
@@ -341,7 +360,7 @@ workspace = page(
     '<p class="lead">One menu. Mode, workspace, setup.</p>'
     '<p class="cap">There is no preferences window and no tray menu. The pill is the only thing you can right-click, and this is everything it offers.</p>'
     '</div>'
-    '<div style="display: flex; align-items: flex-start; gap: 16px; margin-top: 14px">' + pill(TYPE) + menu + '</div>',
+    '<div style="display: flex; align-items: flex-start; gap: 16px; margin-top: 14px">' + pill(DICTATE) + menu + '</div>',
 
     section("Switch workspace",
         '<div class="box">'
@@ -353,10 +372,10 @@ workspace = page(
         + wsrow(f'<span style="color: {PLACEHOLDER}">No workspace &mdash; just talk</span>', "", empty=True)
         + '</div>'
         f'<div style="display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-top: 1px solid {RING}">'
-        '<span class="kbd">&crarr;</span><span class="cap" style="font-size: 11px">set</span>'
-        '<span class="kbd" style="margin-left: 6px">esc</span><span class="cap" style="font-size: 11px">leave it</span>'
+        '<span class="kbd">&crarr;</span><span class="cap" style="font-size: {FONT_SMALL}px">set</span>'
+        '<span class="kbd" style="margin-left: 6px">esc</span><span class="cap" style="font-size: {FONT_SMALL}px">leave it</span>'
         '</div></div>',
-        '<p class="cap">Type a few letters, take the top hit. Closed by choosing. Any folder you have ever pointed Flow at is in the list; a new one is typed as a path.</p>'),
+        '<p class="cap">Dictate a few letters, take the top hit. Closed by choosing. Any folder you have ever pointed Flow at is in the list; a new one is typed as a path.</p>'),
 
     section("Workbench setup",
         '<div class="box">'
@@ -375,11 +394,11 @@ workspace = page(
 
 # ---------------------------------------------------------------- States
 CASE_CSS = f"""<style>
-    .case {{ display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; background: {SHELL}; border: 1px solid {RING}; border-radius: 12px; }}
-    .when {{ font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: {DIM}; font-family: "IBM Plex Mono", ui-monospace, monospace; }}
-    .said {{ font-size: 13px; line-height: 18px; color: {TEXT}; margin: 0; text-wrap: pretty; }}
-    .does {{ font-size: 12px; line-height: 17px; color: {MUTED}; margin: 0; text-wrap: pretty; }}
-    .act {{ height: 24px; padding: 0 11px; border-radius: 12px; background: {CHIP}; color: {CODE}; font-size: 11px; display: flex; align-items: center; flex-shrink: 0; }}
+    .case {{ display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; background: {SHELL}; border: 1px solid {RING}; border-radius: {RADIUS_12}px; }}
+    .when {{ font-size: {FONT_SMALL}px; letter-spacing: 1.4px; text-transform: uppercase; color: {DIM}; font-family: "IBM Plex Mono", ui-monospace, monospace; }}
+    .said {{ font-size: {FONT_BODY}px; line-height: 18px; color: {TEXT}; margin: 0; text-wrap: pretty; }}
+    .does {{ font-size: {FONT_CAPTION}px; line-height: 17px; color: {MUTED}; margin: 0; text-wrap: pretty; }}
+    .act {{ height: 24px; padding: 0 11px; border-radius: {RADIUS_12}px; background: {CHIP}; color: {CODE}; font-size: {FONT_SMALL}px; display: flex; align-items: center; flex-shrink: 0; }}
   </style>"""
 
 
@@ -395,25 +414,25 @@ states = page(
     '<div style="display: flex; flex-direction: column; gap: 8px">'
     '<p class="h">When it cannot do the thing</p>'
     '<p class="lead">Every fallback keeps the words you already said.</p>'
-    '<p class="cap">The rule under all of these: Type never depends on the CLI, and nothing you spoke is thrown away because a later step failed. The ring goes red; the panel says the one sentence that explains it and offers the one thing left to do.</p>'
+    '<p class="cap">The rule under all of these: Dictate never depends on the CLI, and nothing you spoke is thrown away because a later step failed. The ring goes red; the panel says the one sentence that explains it and offers the one thing left to do.</p>'
     '</div>'
     '<div style="display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 12px; margin-top: 18px">'
-    + case("No agent CLI on PATH", pill(TYPE),
-           "Type still works. Refine and Ask are simply not offered &mdash; tapping does not cycle to them.",
+    + case("No agent CLI on PATH", pill(DICTATE),
+           "Dictate still works. Refine and Ask are simply not offered &mdash; tapping does not cycle to them.",
            f'Grey, not red: a smaller Flow, not a broken one. Workbench setup shows <span class="mono">Agent CLI &mdash; none found</span> and takes a path.')
-    + case("Microphone blocked or unplugged", pill(TYPE, ERROR, slash=True),
+    + case("Microphone blocked or unplugged", pill(DICTATE, ERROR, slash=True),
            "No input device. Holding does nothing but say so.",
            "The one case where the pill refuses the gesture outright, because pretending to listen is worse.", "Open sound settings")
-    + case("Held, but nothing was said", pill(TYPE),
+    + case("Held, but nothing was said", pill(DICTATE),
            "Straight back to grey. No panel, no toast, no apology.",
            "Silence is a normal thing to do with a push-to-talk button.")
     + case("Refine failed or took too long", pill(REFINE, ERROR, slash=True),
            "The panel opens holding the raw dictation, exactly as heard.",
            "The CLI's own last line is the message, not a generic failure. Send is still there: unrefined text beats no text.", "Try again")
-    + case("Workspace moved or deleted", pill(TYPE, RECOVER),
+    + case("Workspace moved or deleted", pill(DICTATE, RECOVER),
            'Needs-you orange once, at launch: <span class="mono">~/work/riverflow</span> is gone.',
            "It falls back to no workspace rather than refining against a path that no longer exists.", "Pick another")
-    + case("Cannot type into the window (Lite, macOS and Linux)", pill(TYPE, HEARING, [8, 12, 6, 10, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]),
+    + case("Cannot type into the window (Lite, macOS and Linux)", pill(DICTATE, HEARING, [8, 12, 6, 10, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]),
            'The text lands on the clipboard and a line under the pill says <span class="mono">copied &mdash; press Ctrl+V</span>.',
            "Not an error state. It is the last inch of the same flow, done by you instead of by Flow.")
     + '</div>',

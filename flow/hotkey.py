@@ -926,6 +926,17 @@ class Chord:
 WH_MOUSE_LL = 14
 WM_MBUTTONDOWN, WM_MBUTTONUP = 0x0207, 0x0208
 WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+
+def headset_event(message: int, virtual_key: int) -> tuple[str, str] | None:
+    if virtual_key != VK_MEDIA_PLAY_PAUSE:
+        return None
+    if message in (WM_KEYDOWN, WM_SYSKEYDOWN):
+        return "b", "headset_call"
+    if message in (WM_KEYUP, WM_SYSKEYUP):
+        return "B", "headset_call"
+    return None
 
 
 def button_event(message: int, mouse_data: int = 0) -> tuple[str, str] | None:
@@ -949,11 +960,14 @@ class MouseHook:
     def __init__(self, presses) -> None:
         self.presses = presses
         self.listeners = []
+        self.button_events = queue.Queue()
         self.installed = False
         self._hook = None
+        self._key_hook = None
         self._tid = None
         self._ready = threading.Event()
         self._proc = _HOOKPROC(self._on_mouse)
+        self._key_proc = _HOOKPROC(self._on_key)
         self._thread = threading.Thread(target=self._run, daemon=True, name="mouse-holds")
 
     def start(self, timeout: float = 2.0) -> bool:
@@ -966,6 +980,7 @@ class MouseHook:
             user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
 
     def feed(self, kind: str, name: str) -> None:
+        self.button_events.put((kind, name))
         for listener in list(self.listeners):
             listener.feed(kind, name)
 
@@ -980,17 +995,29 @@ class MouseHook:
                 self.feed(*event)
         return user32.CallNextHookEx(self._hook, code, wparam, lparam)
 
+    def _on_key(self, code, wparam, lparam):
+        if code >= 0:
+            info = ctypes.cast(lparam, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+            event = headset_event(wparam, info.vkCode)
+            if event is not None:
+                self.feed(*event)
+        return user32.CallNextHookEx(self._key_hook, code, wparam, lparam)
+
     def _run(self) -> None:
         self._tid = kernel_thread_id()
         try:
             self._hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, None, 0)
-            self.installed = bool(self._hook)
+            self._key_hook = user32.SetWindowsHookExW(
+                WH_KEYBOARD_LL, self._key_proc, None, 0)
+            self.installed = bool(self._hook or self._key_hook)
         finally:
             self._ready.set()
-        if not self._hook:
+        if not self._hook and not self._key_hook:
             return
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             pass
-        user32.UnhookWindowsHookEx(self._hook)
-        self._hook = None
+        for hook in (self._hook, self._key_hook):
+            if hook:
+                user32.UnhookWindowsHookEx(hook)
+        self._hook = self._key_hook = None

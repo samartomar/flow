@@ -12,7 +12,8 @@ pipes, the shape `keys_mac` already uses with `flow_keys`:
   first run draws (Mac parity slice 4). It is kept here, not handed to the pill.
 - **out, on stdout**, lines that start `@flow-app `: `ready`, `mode <m>`, `last 0|1`,
   `fn 0|1` (whether Fn is a talk key, so the menu offers its keyboard tip only then),
-  `state idle|listening|speaking` (the legacy activity line), `health <state>` and
+  `state idle|listening|speaking` (the legacy activity line), `health <state>`,
+  `failure-info <code> <sentence-base64> <label-base64> <action>` (the shared ladder),
   `failure <code>` / `fixed <code>` (the shared snapshot), and `pill 0|1` (whether the
   pill was asked for), `pin <app>` or `pin -`, `target <app>` or `target -`. A command
   may end in `#<id>`, answered by `ok <id>` or `fail <id> <code>`. Other lines are
@@ -30,6 +31,7 @@ Nothing here runs off a Mac or outside Flow.app: `active()` is the gate, and a t
 
 from __future__ import annotations
 
+import base64
 import os
 import queue
 import sys
@@ -188,6 +190,7 @@ class Link:
         if not self._said_ready:
             self.emit("ready")
             self._said_ready = True
+        self._report_failure_records()
         self._schedule(surface)
 
     _said_ready = False
@@ -251,6 +254,13 @@ class Link:
         except Exception:  # noqa: BLE001 - a menu click never takes the core down
             return reply(False, "command_failed")
         return reply(True)
+
+    def _report_failure_records(self) -> None:
+        from .failure import _CAUSES
+
+        for code, (sentence, label, action) in _CAUSES.items():
+            encode = lambda text: base64.b64encode(text.encode("utf-8")).decode("ascii")
+            self.emit("failure-info", code, encode(sentence), encode(label), action)
 
     def report(self) -> None:
         """Tell Flow.app what its menu shows, when it changed."""

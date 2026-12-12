@@ -432,6 +432,7 @@ class Helper:
         self.held: set[str] = set()
         #: Called as `listener(kind, name)` for every key line, on the reader thread.
         self.listeners: list = []
+        self.button_events: queue.Queue[tuple[str, str]] = queue.Queue()
         #: Whether VoiceOver is on, as the helper last said (`vo 0|1`); None before.
         self.voiceover: bool | None = None
         #: Called when a restore found somebody had copied since (`kept`).
@@ -537,6 +538,7 @@ class Helper:
         elif head in ("b", "B"):
             name = rest.split(" ", 1)[0].strip()
             if name in ("mouse3", "mouse4", "mouse5", "headset_call"):
+                self.button_events.put((head, name))
                 self._tell(head, name)
         elif head == "c":
             # A mouse button went down, over this window number. Anything else on the
@@ -860,6 +862,7 @@ class MacHotkeys:
 
     def __init__(self, helper: Helper) -> None:
         self.helper = helper
+        self.button_events = helper.button_events
         self._hook = MacHook()
         self.presses: queue.Queue[str] = queue.Queue()
         self.chord: MacChord | None = None
@@ -1047,9 +1050,9 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
         from .recorder import BUTTONS
 
         if talk_text in BUTTONS:
-            from .buttons import ButtonHold
+            from .buttons import button_hold
 
-            talk = ButtonHold(hotkeys.presses, talk_text)
+            talk = button_hold(hotkeys.presses, talk_text)
             talk.start()
             hotkeys.chord = talk
             say(HOLD_LINE.format(gesture="hold", keys=talk.describe()))
@@ -1076,10 +1079,9 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
         from .recorder import BUTTONS
 
         if ask_text in BUTTONS:
-            from .buttons import ButtonHold
+            from .buttons import button_hold
 
-            ask = ButtonHold(hotkeys.presses, ask_text, action="ask",
-                             end_action="ask-end", break_action="ask-break")
+            ask = button_hold(hotkeys.presses, ask_text, ask=True)
             ask.start()
             hotkeys.ask_chord = ask
             say(ASK_LINE.format(keys=ask.describe()))

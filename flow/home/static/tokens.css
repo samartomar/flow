@@ -103,7 +103,7 @@
   --base-pill-waiting: #7AA2F7;
   --base-pill-error: #F2584A;
   --base-pill-recover: #F68C36;
-  --base-pill-type: #E6E8ED;
+  --base-pill-dictate: #E6E8ED;
   --base-pill-refine: #E1B75C;
   --base-pill-ask: #B48EF5;
   --base-pill-dimbar-error: #4A2F2D;
@@ -208,6 +208,8 @@
   --dictate-mark: #24211C; /* 16.04:1 on sheet (non-text, needs 3:1) */
   --destructive: #B52B23;
   --destructive-tint: #FFF8F7;
+  --preview-bg: #1E1F22;
+  --preview-ink: #C9CDD3;
   --control-edge: #847F7A; /* 3.96:1 on sheet (non-text, needs 3:1) */
 }
 
@@ -257,6 +259,8 @@
   --dictate-mark: #FDFAF6; /* 14.47:1 on sheet (non-text, needs 3:1) */
   --destructive: #FEC2B8;
   --destructive-tint: #372926;
+  --preview-bg: #1E1F22;
+  --preview-ink: #C9CDD3;
   --control-edge: #898581; /* 4.11:1 on sheet (non-text, needs 3:1) */
 }
 
@@ -306,6 +310,8 @@
   --dictate-mark: #FDFAF6;
   --destructive: #FEC2B8;
   --destructive-tint: #372926;
+  --preview-bg: #1E1F22;
+  --preview-ink: #C9CDD3;
   --control-edge: #898581;
 } }
 

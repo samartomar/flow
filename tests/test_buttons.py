@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow.buttons import ButtonHold  # noqa: E402
+from flow.buttons import ButtonHold, button_hold  # noqa: E402
 from flow.keys_mac import Helper, MacHotkeys  # noqa: E402
 
 
@@ -35,6 +35,18 @@ class TestButtonHolds(unittest.TestCase):
                 hold.feed("B", button)
                 self.assertEqual(self.drain(presses), [])
 
+    def test_one_factory_constructs_dictate_and_ask_holds_without_a_dead_break_hook(self):
+        for button, ask, action, end in (("mouse4", False, "talk", "talk-end"),
+                                         ("headset_call", True, "ask", "ask-end")):
+            with self.subTest(button=button):
+                presses = queue.Queue()
+                hold = button_hold(presses, button, ask=ask)
+                hold.feed("b", button)
+                self.assertEqual(self.drain(presses), ["warm", action])
+                hold.feed("B", button)
+                self.assertEqual(self.drain(presses), [end])
+                self.assertFalse(hasattr(hold, "break_action"))
+
     def test_mac_protocol_carries_only_allowed_button_identity(self):
         helper = Helper("/nonexistent", own_pid=999)
         helper.keys = "ready"
@@ -46,10 +58,14 @@ class TestButtonHolds(unittest.TestCase):
         self.assertEqual(hotkeys.drain(), ["warm", "talk"])
         helper._line("B mouse4\n")
         self.assertEqual(hotkeys.drain(), ["talk-end"])
+        self.assertEqual(helper.button_events.get_nowait(), ("b", "mouse4"))
+        self.assertEqual(helper.button_events.get_nowait(), ("B", "mouse4"))
         helper._line("b headset_call 17\n")
         self.assertEqual(hotkeys.drain(), ["warm", "ask"])
+        self.assertEqual(helper.button_events.get_nowait(), ("b", "headset_call"))
         helper._line("B headset_call\n")
         self.assertEqual(hotkeys.drain(), ["ask-end"])
+        self.assertEqual(helper.button_events.get_nowait(), ("B", "headset_call"))
         helper._line("b mouse9 23\n")
         self.assertEqual(hotkeys.drain(), [])
         helper._line("c 23\n")
@@ -120,6 +136,10 @@ class TestButtonHolds(unittest.TestCase):
         self.assertIn('emit("B \\(name)")', source)
         self.assertIn(".otherMouseUp", source)
         self.assertIn("leftMouseDown, .rightMouseDown", source)
+        self.assertIn("SYSTEM_DEFINED", source)
+        self.assertIn("NX_KEYTYPE_PLAY", source)
+        self.assertIn('emit("b headset_call")', source)
+        self.assertIn('emit("B headset_call")', source)
 
 
 if __name__ == "__main__":

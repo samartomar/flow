@@ -16,7 +16,7 @@ HEARING = "#3ECF8E"
 WAITING = "#7AA2F7"
 ERROR = "#F2584A"
 RECOVER = "#F68C36"
-TYPE = "#E6E8ED"
+DICTATE = "#E6E8ED"
 REFINE = "#E1B75C"
 ASK = "#B48EF5"
 DIMBAR_ERROR = "#4A2F2D"
@@ -93,6 +93,8 @@ LIGHT = {
     "dictate-mark": "#24211C",
     "destructive": "#B52B23",
     "destructive-tint": "#FFF8F7",
+    "preview-bg": "#1E1F22",
+    "preview-ink": "#C9CDD3",
     "control-edge": "#847F7A",
 }
 DARK = {
@@ -140,6 +142,8 @@ DARK = {
     "dictate-mark": "#FDFAF6",
     "destructive": "#FEC2B8",
     "destructive-tint": "#372926",
+    "preview-bg": "#1E1F22",
+    "preview-ink": "#C9CDD3",
     "control-edge": "#898581",
 }
 MOTION_MS = {"instant": 80, "quick": 140, "settle": 220, "exit": 160, "count": 600, "meter": 150}

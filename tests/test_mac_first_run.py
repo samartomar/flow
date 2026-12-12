@@ -88,7 +88,7 @@ class TheFirstRunStep(unittest.TestCase):
         self.assertIn("const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, "
                       "stepLanguages, stepStyle, stepPractice, stepHistory, stepDone]", JS)
         self.assertIn('elif step == "permissions" and action == "verify"',
-                      (ROOT / "flow" / "home" / "api.py").read_text(encoding="utf-8"))
+                      (ROOT / "flow" / "home" / "page_services.py").read_text(encoding="utf-8"))
 
     def test_the_microphone_test_starts_and_stops_with_the_mic_step(self):
         self.assertIn('if (from === 3 && startStep !== 3)', JS)

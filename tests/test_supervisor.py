@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from flow.supervisor import run_supervised
+from flow.supervisor import render_swift, run_supervised
 
 
 class Clock:
@@ -70,6 +70,15 @@ class TestCrashSupervision(unittest.TestCase):
         status, started, stopped, notified = self.run_crashes(
             [(1, 30), (1, 601), (0, 1)])
         self.assertEqual((status, started, stopped, notified), (0, 3, [], []))
+
+class TestOneGeneratedCrashPolicy(unittest.TestCase):
+    def test_the_native_decision_equals_the_supervisor_source(self):
+        generated = Path(__file__).resolve().parent.parent / "native" / "crash_policy.swift"
+        self.assertEqual(generated.read_text(encoding="utf-8"), render_swift())
+        swift = (generated.parent / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("CrashPolicy.mayRestart", swift)
+        self.assertIn("CrashPolicy.windowSeconds", swift)
+
 
 class TestTheWindowsLauncherOwnsRecovery(unittest.TestCase):
     def test_the_packaged_parent_supervises_and_serves_stopped(self):

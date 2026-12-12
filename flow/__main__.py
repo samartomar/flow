@@ -162,9 +162,9 @@ def _chord(profile, hotkeys, Chord, parse_chord, echo, ignored_line,
     from .recorder import BUTTONS
 
     if wanted in BUTTONS:
-        from .buttons import ButtonHold
+        from .buttons import button_hold
 
-        chord = ButtonHold(hotkeys.presses, wanted)
+        chord = button_hold(hotkeys.presses, wanted)
         chord.start()
         hotkeys.button_hook.listeners.append(chord)
         hotkeys.chord = chord
@@ -224,11 +224,9 @@ def _ask_chord(profile, hotkeys, Chord, parse_chord, echo, default):
     from .recorder import BUTTONS
 
     if wanted in BUTTONS:
-        from .buttons import ButtonHold
+        from .buttons import button_hold
 
-        chord = ButtonHold(hotkeys.presses, wanted, action=ASK_ACTIONS["action"],
-                           end_action=ASK_ACTIONS["end_action"],
-                           break_action=ASK_ACTIONS["break_action"])
+        chord = button_hold(hotkeys.presses, wanted, ask=True)
         chord.start()
         hotkeys.button_hook.listeners.append(chord)
         hotkeys.ask_chord = chord

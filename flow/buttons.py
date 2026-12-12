@@ -7,14 +7,12 @@ class ButtonHold:
     """The chord surface for a native `b`/`B` button-down/up stream."""
 
     def __init__(self, presses, button: str, *, action: str = "talk",
-                 warm_action: str = "warm", end_action: str = "talk-end",
-                 break_action: str = "talk-break") -> None:
+                 warm_action: str = "warm", end_action: str = "talk-end") -> None:
         self.presses = presses
         self.button = button
         self.action = action
         self.warm_action = warm_action
         self.end_action = end_action
-        self.break_action = break_action
         self.gesture = "hold"
         self.installed = False
         self.mods = frozenset()
@@ -42,3 +40,12 @@ class ButtonHold:
         elif kind == "B" and self._down:
             self._down = False
             self.presses.put(self.end_action)
+
+
+def button_hold(presses, button: str, *, ask: bool = False) -> ButtonHold:
+    return ButtonHold(
+        presses,
+        button,
+        action="ask" if ask else "talk",
+        end_action="ask-end" if ask else "talk-end",
+    )

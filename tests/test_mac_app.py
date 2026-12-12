@@ -173,7 +173,9 @@ class WhatTheMenuShows(unittest.TestCase):
         lk.attach(s)
         lk.report()
         lk.report()
-        self.assertEqual(out.getvalue().splitlines(),
+        lines = [line for line in out.getvalue().splitlines()
+                 if not line.startswith("@flow-app failure-info ")]
+        self.assertEqual(lines,
                          ["@flow-app ready", "@flow-app mode dictate", "@flow-app last 0",
                           "@flow-app fn 0", "@flow-app state idle", "@flow-app pill 0",
                           "@flow-app pin -", "@flow-app target -",
@@ -219,6 +221,28 @@ class WhatTheMenuShows(unittest.TestCase):
         lk.report()
         self.assertIn("@flow-app health listening", out.getvalue().splitlines())
         self.assertIn("@flow-app fixed permission_off", out.getvalue().splitlines())
+
+    def test_ladder_records_reach_the_native_surface_over_the_existing_pipe(self):
+        import base64
+
+        from flow.failure import CODES, ladder
+
+        lk, out = link()
+        lk.attach(FakeSurface())
+        lines = out.getvalue().splitlines()
+        for code in CODES:
+            expected = ladder(code, True)
+            prefix = f"@flow-app failure-info {code} "
+            row = next(line for line in lines if line.startswith(prefix))
+            parts = row.split(" ")
+            sentence, label, action = parts[3], parts[4], parts[5]
+            self.assertEqual(base64.b64decode(sentence).decode(), expected["sentence"])
+            self.assertEqual(base64.b64decode(label).decode(), expected["fix"]["label"])
+            self.assertEqual(action, expected["fix"]["action"])
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn("failureRecords", swift)
+        self.assertIn('case "failure-info":', swift)
+        self.assertNotIn('func failureInfo(_ code: String) -> (sentence: String, label: String, action: String) {\n        switch code', swift)
 
     def test_a_missing_agent_never_emits_a_red_health_state(self):
         lk, out = link()
@@ -314,7 +338,7 @@ class WhatTheMenuShows(unittest.TestCase):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
         for bit in ("UNUserNotificationCenter", "removeDeliveredNotifications",
                     "removePendingNotificationRequests", "activeFailures",
-                    "notificationCategories", "core_crashed", "30", "600", "crashDates"):
+                    "notificationCategories", "core_crashed", "CrashPolicy", "crashDates"):
             self.assertIn(bit, swift)
         legacy_state = swift.split('case "state":', 1)[1].split('case "health":', 1)[0]
         self.assertNotIn("showState", legacy_state)

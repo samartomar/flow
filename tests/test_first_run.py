@@ -146,13 +146,14 @@ class TestTheEightSteps(unittest.TestCase):
             actions = [
                 {"step": "welcome", "action": "continue"},
                 {"step": "permissions", "action": "verify"},
-                {"step": "keys", "action": "pressed", "combo": "ctrl+cmd"},
+                {"step": "keys", "action": "pressed", "shortcut": "ctrl+cmd"},
             ]
             for action in actions:
                 status, page = h.call("/api/start/step", action)
                 self.assertEqual(status, 200, page)
         h.home.voice.listen.heard = True
-        status, page = h.call("/api/start/step", {"step": "mic", "action": "verify"})
+        with mock.patch("flow.audio.input_devices", return_value=[{"name": "Room Mic"}]):
+            status, page = h.call("/api/start/step", {"step": "mic", "action": "verify"})
         self.assertEqual(page["first_run"]["current"], "languages")
         status, page = h.call("/api/start/step", {
             "step": "languages", "action": "save", "selected": ["en", "fr"]})
@@ -162,12 +163,23 @@ class TestTheEightSteps(unittest.TestCase):
             "step": "style", "action": "choose", "key": "email"})
         self.assertEqual(h.profile.refine_kind, "email")
         h.home.voice.chain.state = "done"
+        h.home.voice.chain.practice = True
+        h.home.voice.chain.fixed = "a practice prompt"
         status, page = h.call("/api/start/step", {"step": "practice", "action": "land"})
         self.assertEqual(page["first_run"]["current"], "practice")
         self.assertEqual(page["first_run"]["last"]["outcome"], "landed")
+        h.session.rewrite_last = mock.Mock()
+        def refine_practice(text, style, complete):
+            self.assertEqual((text, style), ("a practice prompt", "email"))
+            complete("Refined practice prompt", "")
+            return True
+        h.session.refine_writing = refine_practice
         status, page = h.call("/api/start/step", {
             "step": "practice", "action": "refine", "key": "email"})
-        self.assertEqual(h.session.one_off_styles, ["email"])
+        h.session.rewrite_last.assert_not_called()
+        self.assertEqual(h.session.one_off_styles, [])
+        self.assertEqual(page["practice"]["fixed"], "Refined practice prompt")
+        self.assertEqual(page["practice"]["state"], "done")
         status, page = h.call("/api/start/step", {
             "step": "history", "action": "choose", "choice": "off"})
         self.assertEqual(h.profile.history, "off")
@@ -186,7 +198,9 @@ class TestTheEightSteps(unittest.TestCase):
     def test_practice_lands_on_a_fresh_profile_with_no_corrections_file(self):
         h = Pumped(self)
         h.home.mic_factory = lambda: ReadingMic(rate=20.0)
-        status, _page = h.call("/api/dictate/chain", {"action": "start"})
+        h.home.surface = mock.Mock()
+        h.session.delivered = mock.Mock()
+        status, _page = h.call("/api/dictate/chain", {"action": "start", "practice": True})
         self.assertEqual(status, 200)
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -196,6 +210,9 @@ class TestTheEightSteps(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(page["practice"]["state"], "done", page["practice"]["error"])
         self.assertTrue(page["practice"]["fixed"])
+        self.assertTrue(page["practice"]["practice"])
+        h.home.surface._paste_last.assert_not_called()
+        h.session.delivered.assert_not_called()
 
     def test_permission_key_and_mic_failures_have_stable_names(self):
         h = Pumped(self)
@@ -214,9 +231,9 @@ class TestTheEightSteps(unittest.TestCase):
             chord=SimpleNamespace(describe=lambda: "ctrl+win", gesture="hold"),
             ask_chord=None, chosen={}, hook=None)
         page = h.call("/api/start/step", {
-            "step": "keys", "action": "pressed", "combo": "ctrl+alt"})[1]
+            "step": "keys", "action": "pressed", "shortcut": "ctrl+alt"})[1]
         self.assertEqual(page["first_run"]["last"]["failure"], "key_mismatch")
-        h.call("/api/start/step", {"step": "keys", "action": "pressed", "combo": "ctrl+win"})
+        h.call("/api/start/step", {"step": "keys", "action": "pressed", "shortcut": "ctrl+win"})
         with mock.patch("flow.audio.input_devices", return_value=[]):
             page = h.call("/api/start/step", {"step": "mic", "action": "verify"})[1]
         self.assertEqual(page["first_run"]["last"]["failure"], "mic_gone")
@@ -606,9 +623,9 @@ class TestHandsFreeIsSaidWhereTheKeysAlreadyAre(unittest.TestCase):
         # The page reads `d.send.word`, so the payload has to carry it or the sentence
         # silently falls back to the shipped default - which is the bug this half exists
         # to prevent.
-        api = (Path(__file__).resolve().parent.parent / "flow" / "home" / "api.py"
-               ).read_text(encoding="utf-8")
-        self.assertIn('"send": {"word": self._send_word()}', api)
+        api = (Path(__file__).resolve().parent.parent / "flow" / "home" /
+               "page_services.py").read_text(encoding="utf-8")
+        self.assertIn('"send": {"word": self.api._send_word()}', api)
         self.assertIn("def _send_word", api)
 
     def test_and_a_session_carrying_nothing_still_gets_the_shipped_word(self):

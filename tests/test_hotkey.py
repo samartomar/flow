@@ -734,6 +734,15 @@ class TestMouseAndHeadsetHolds(unittest.TestCase):
             keys._register_style_keys()
             self.assertNotIn("style:email", keys.chosen)
 
+    def test_windows_media_play_pause_is_a_native_headset_event(self):
+        from flow.hotkey import headset_event, WM_KEYDOWN, WM_KEYUP, VK_MEDIA_PLAY_PAUSE
+
+        self.assertEqual(headset_event(WM_KEYDOWN, VK_MEDIA_PLAY_PAUSE),
+                         ("b", "headset_call"))
+        self.assertEqual(headset_event(WM_KEYUP, VK_MEDIA_PLAY_PAUSE),
+                         ("B", "headset_call"))
+        self.assertIsNone(headset_event(WM_KEYDOWN, 0x41))
+
     def test_mouse_messages_keep_button_identity_and_headset_events_share_the_hold(self):
         from flow.buttons import ButtonHold
         from flow.hotkey import (MouseHook, WM_MBUTTONDOWN, WM_MBUTTONUP,

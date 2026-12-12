@@ -62,6 +62,11 @@ def build_snapshot(session, surface=None, *, access: dict | None = None,
     if not mic_name:
         entries.append({"code": "mic_gone",
                         "holding": bool(getattr(session, "capturing", False))})
+    hotkeys = getattr(surface, "hotkeys", None)
+    helper = getattr(hotkeys, "helper", None)
+    if (helper is not None and getattr(helper, "proc", None) is not None
+            and getattr(helper, "alive", True) is False):
+        entries.append({"code": "key_helper_exited"})
     failures = []
     seen = set()
     for entry in entries:
