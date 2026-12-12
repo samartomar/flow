@@ -609,6 +609,43 @@ def _no_activate(win) -> bool:
         return False
 
 
+def _allow_activate(win) -> bool:
+    """Let a deliberately clicked Flow window take keyboard input on Windows."""
+    if sys.platform != "win32":
+        return False
+    try:
+        win.update_idletasks()
+        hwnd = toplevel_hwnd(win)
+        if not hwnd:
+            return False
+        _set_style(hwnd, GWL_EXSTYLE, _get_style(hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE)
+        return not bool(_get_style(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
+    except (AttributeError, OSError, tk.TclError):
+        return False
+
+
+def mac_allow_activation(win) -> bool:
+    """Reverse only the panel's activation prevention after the user's click."""
+    if sys.platform != "darwin":
+        return False
+    got = _objc_send(ctypes.c_void_p)
+    responds = _objc_send(ctypes.c_bool, ctypes.c_void_p)
+    set_bool = _objc_send(None, ctypes.c_bool)
+    if None in (got, responds, set_bool):
+        return False
+    send, cls, sel = got
+    try:
+        win.update_idletasks()
+        ns = _ns_window_of(win)
+        if not ns or not responds[0](ns, sel(b"respondsToSelector:"),
+                                     sel(b"_setPreventsActivation:")):
+            return False
+        set_bool[0](ns, sel(b"_setPreventsActivation:"), False)
+        return True
+    except (OSError, ValueError, AttributeError, tk.TclError):
+        return False
+
+
 def _bare_window(win) -> None:
     """Take the frame off, by the means the platform will accept.
 

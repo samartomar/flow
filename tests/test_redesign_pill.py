@@ -1,0 +1,522 @@
+"""The redesign's split pill, exercised through its draw and frame seams."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import flow.ui_compact as uc  # noqa: E402
+from flow.profile import Profile  # noqa: E402
+from flow.session import CONVERSE, DICTATE, Event, REFINE, Session, State  # noqa: E402
+from test_ui_compact import bodies, panel_pill, pill  # noqa: E402
+from test_job_card import card_pill as job_card_pill, news as job_news, waiting_job  # noqa: E402
+from test_busy_card import busy as busy_news, card_pill as busy_card_pill  # noqa: E402
+from test_menu import FakeMenu, FakeVar  # noqa: E402
+
+
+class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
+    def test_three_icon_capsules_have_six_pixel_keyed_gaps(self):
+        p = pill(State.IDLE, armed=False, _split=True, _shell_w=192)
+        p._draw()
+        self.assertEqual(
+            [bbox for _points, bbox in bodies(p, uc.SHELL)],
+            [(0, 0, 44, 34), (50, 0, 118, 34), (124, 0, 192, 34)],
+        )
+        self.assertEqual(p._mac_pieces(), [
+            (0, 0, 44, 34, 17, "all"),
+            (50, 0, 68, 34, 17, "all"),
+            (124, 0, 68, 34, 17, "all"),
+        ])
+
+    def test_capsules_use_mic_pen_and_bubble_in_their_mode_tints(self):
+        p = pill(State.IDLE, armed=False, _split=True, _shell_w=192)
+        with mock.patch.object(uc.glyphs, "mic", wraps=uc.glyphs.mic) as mic, \
+                mock.patch.object(uc.glyphs, "mode", wraps=uc.glyphs.mode) as mode:
+            p._draw()
+        self.assertEqual(mic.call_args.args[3], uc.MODE_TINT[DICTATE])
+        self.assertEqual(
+            [(call.args[3], call.args[4]) for call in mode.call_args_list],
+            [(uc.MODE_TINT[REFINE], "refine"), (uc.MODE_TINT[CONVERSE], CONVERSE)])
+
+    def test_frame_opens_at_150ms_and_closes_at_300ms(self):
+        p = pill(State.IDLE, armed=False)
+        with mock.patch.object(uc.time, "perf_counter", return_value=10.0):
+            p._on_enter()
+            p._frame()
+        self.assertFalse(p._split)
+        with mock.patch.object(uc.time, "perf_counter", return_value=10.149):
+            p._frame()
+        self.assertFalse(p._split)
+        with mock.patch.object(uc.time, "perf_counter", return_value=10.150):
+            p._frame()
+        self.assertTrue(p._split)
+        with mock.patch.object(uc.time, "perf_counter", return_value=11.0):
+            p._on_leave()
+            p._frame()
+        with mock.patch.object(uc.time, "perf_counter", return_value=11.299):
+            p._frame()
+        self.assertTrue(p._split)
+        with mock.patch.object(uc.time, "perf_counter", return_value=11.300):
+            p._frame()
+        self.assertFalse(p._split)
+
+    def test_tooltip_names_the_mode_and_its_current_keys(self):
+        p = pill(State.IDLE, armed=False, _split=True, _shell_w=192,
+                 _hover_part="refine", _split_hint=True)
+        p.hotkeys = SimpleNamespace(
+            chord=SimpleNamespace(describe=lambda: "⌃⌘"),
+            ask_chord=SimpleNamespace(describe=lambda: "⌃⌥⌘"),
+            rewrite_chord=SimpleNamespace(describe=lambda: "⌥⇧X"),
+        )
+        p._draw()
+        said = [item[1] for item in p.canvas.texts]
+        self.assertIn("Refine ⌥⇧X", said)
+        self.assertIn("Drag to move", said)
+        self.assertNotIn("Refine ⌥⇧X\nDrag to move", said)
+
+    def test_drag_hint_is_only_for_the_first_hover(self):
+        p = pill(State.IDLE, armed=False)
+        p.session.profile = mock.Mock(split_hint_seen=False)
+        p._on_enter()
+        self.assertTrue(p._split_hint)
+        self.assertTrue(p.session.profile.split_hint_seen)
+        p.session.profile.save.assert_called_once_with()
+        p._on_leave()
+        p._on_enter()
+        self.assertFalse(p._split_hint)
+
+    def test_first_hover_seen_survives_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "profile.json"
+            p = pill(State.IDLE, armed=False)
+            p.session.profile = Profile(path)
+            p._on_enter()
+            later = pill(State.IDLE, armed=False)
+            later.session.profile = Profile(path)
+            later._on_enter()
+            self.assertFalse(later._split_hint)
+
+
+class TestACapsuleClickIsOneUtterance(unittest.TestCase):
+    def started(self, mode=REFINE):
+        p = pill(State.LISTENING, mode=DICTATE, panel_flows=False,
+                 _split=True, _shell_w=192)
+        p.session.toggle_mode.side_effect = lambda to=None: setattr(
+            p.session, "mode", to or DICTATE)
+        p._activate_capsule(mode)
+        return p
+
+    def test_refine_borrows_the_mode_and_second_click_restores_it(self):
+        p = self.started()
+        self.assertTrue(p._click_utterance)
+        self.assertEqual(p.session.mode, REFINE)
+        p.session.talk_start.assert_called_once_with()
+        p._tap()
+        p.session.talk_end.assert_called_once_with()
+        self.assertEqual(p.session.mode, REFINE, "restore after the words go to Refine")
+        p.session.draft.text = "make this concise"
+        p._pump_send()
+        self.assertEqual(p.session.mode, DICTATE)
+        self.assertFalse(p._click_utterance)
+
+    def test_handsfree_pause_ends_the_same_utterance(self):
+        p = self.started(CONVERSE)
+        p._hold_words = "what changed"
+        p.session.draft.text = "what changed"
+        p.session.state = State.DRAFT
+        p.session.busy = False
+        p._pump_click_utterance()
+        p.session.talk_end.assert_called_once_with()
+
+    def test_escape_cancels_and_keeps_a_recoverable_copy(self):
+        p = self.started()
+        p._hold_words = "words not to lose"
+        p.hotkeys = mock.Mock()
+        p.hotkeys.drain.return_value = ["cancel"]
+        p._drain_hotkeys()
+        p.session.pause.assert_called_once_with()
+        p.session.talk_end.assert_not_called()
+        self.assertEqual(p._cancelled_words, "words not to lose")
+        self.assertEqual(p.session.mode, DICTATE)
+        self.assertIn("Recover", p._notice_text)
+        self.assertFalse(p._click_utterance)
+
+    def test_pointer_press_on_refine_starts_but_its_chevron_does_not(self):
+        p = pill(State.IDLE, mode=DICTATE, panel_flows=False,
+                 _split=True, _shell_w=192)
+        p.session.toggle_mode.side_effect = lambda to=None: setattr(
+            p.session, "mode", to or DICTATE)
+        p._open_capsule_menu = mock.Mock()
+        p._on_press(mock.Mock(x=65, y=17, x_root=65, y_root=17))
+        p._on_release()
+        self.assertEqual(p.session.mode, REFINE)
+        p._open_capsule_menu.assert_not_called()
+        p._set_split(False)
+        p._split = True
+        p._on_press(mock.Mock(x=105, y=17, x_root=105, y_root=17))
+        p._on_release()
+        p._open_capsule_menu.assert_called_once_with(REFINE)
+
+    def test_chevron_menu_leading_edge_is_its_centre_and_clamps(self):
+        p = pill(State.IDLE, armed=False, _split=True, _shell_w=192)
+        p._shell_xy = (500, 600)
+        p._capsule_y = 600
+        p.work = (100, 0, 1000, 800)
+        self.assertEqual(p._capsule_menu_origin(REFINE, 252, 200),
+                         (606, 388))
+        p._shell_xy = (900, 600)
+        self.assertEqual(p._capsule_menu_origin(REFINE, 252, 200),
+                         (748, 388))
+
+
+class TestTheStripStaysPlainAndUseful(unittest.TestCase):
+    def test_hold_names_the_actual_target_even_after_words_arrive(self):
+        p = panel_pill(State.LISTENING, mode=DICTATE, panel_flows=False)
+        p._press_talking = True
+        p.on_send = mock.Mock(return_value="")
+        p._hold_words = "words arriving"
+        p.session.target_app = "Terminal"
+        self.assertEqual(p._listening_text(), "Pasting in Terminal")
+        p.pinned = 1
+        p.pinned_name = "Editor"
+        self.assertEqual(p._listening_text(), "Pasting in Editor")
+
+    def test_strip_is_ui_face_and_under_75_characters(self):
+        p = panel_pill(_notice=2, _shell_h=uc.PILL_H + uc.NOTICE_H)
+        p._say("x" * 100)
+        self.assertLess(len(p._notice_text), 75)
+        p._draw()
+        notice = next(item for item in p.canvas.texts if item[1] == p._notice_text)
+        self.assertEqual(notice[3], uc.FONT_CHIP)
+        self.assertNotEqual(notice[3][0], uc.FONT_MONO)
+
+    def test_raw_agent_failure_never_reaches_the_strip(self):
+        p = panel_pill()
+        p.session.events.return_value = [Event(
+            "error", "codex exited 1: Traceback (most recent call last): secret path")]
+        p._pump_events()
+        self.assertNotIn("Traceback", p._notice_text)
+        self.assertNotIn("secret path", p._notice_text)
+        self.assertLess(len(p._notice_text), 75)
+
+    def test_held_draft_has_a_mark_without_a_new_ring_meaning(self):
+        p = pill(State.IDLE, armed=False, _drafting=1)
+        p._draw()
+        mark = [line for line in p.canvas.lines
+                if line[1] == uc.MUTED and len(line[0]) == 4
+                and min(line[0][0::2]) >= uc.PIN_X - 2]
+        self.assertTrue(mark, "the draft document glyph was not drawn")
+        self.assertEqual(p._ring_colour(), "")
+
+
+class TestRefineOutcomes(unittest.TestCase):
+    def landed(self, text="The release will move to Tuesday."):
+        p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
+        p.on_send = mock.Mock(return_value="")
+        p._landing = (1, "The release is gonna move to Tuesday.")
+        p.paste_target = 1
+        p.session.refine_kind = "email"
+        p._land(text)
+        return p
+
+    def test_landed_refine_offers_changes_original_words_and_again_as(self):
+        p = self.landed()
+        self.assertEqual(p._panel_mode, uc.REFINE_OUTCOME)
+        p._draw()
+        said = [item[1] for item in p.canvas.texts]
+        self.assertIn("See changes", said)
+        self.assertIn("My words back", said)
+        self.assertIn("Again as", said)
+        self.assertIn("2 changes.", said)
+        p._run_card_action("see_changes")
+        self.assertTrue(p._changes_open)
+        p._run_card_action("my_words_back")
+        p.session.restore_refine.assert_called_once_with()
+        p._run_card_action("again_as")
+        # Again as is a style choice, never a silent change of the default.
+        self.assertTrue(p._split)
+
+    def test_noop_says_nothing_to_change_without_repasting(self):
+        p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
+        p.on_send = mock.Mock(return_value="")
+        p._landing = (1, "Already clear.")
+        p.paste_target = 1
+        p._land("Already clear.")
+        p.on_send.assert_not_called()
+        self.assertEqual(p._notice_text, "Nothing to change")
+
+    def test_failure_lands_original_words_and_offers_try_again(self):
+        p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
+        p.on_send = mock.Mock(return_value="")
+        p._landing = (1, "Words as said.")
+        p.paste_target = 1
+        p._land("", failed="refine failed (timed out) — draft unchanged")
+        p.on_send.assert_called_once_with("Words as said.", 1)
+        self.assertEqual(p._panel_mode, uc.REFINE_OUTCOME)
+        self.assertNotIn("timed out", " ".join(
+            [p._panel_heard, p._panel_result]))
+        self.assertEqual(p._card_actions()[-1][0], "Try again")
+
+    def test_piece_card_can_start_fresh(self):
+        p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
+        p.session.refine_kind = "email"
+        p._show_piece()
+        self.assertEqual(p._card_title, "Still writing this email")
+        p._run_card_action("start_fresh")
+        p.session.end_piece.assert_called_once_with()
+        self.assertFalse(p._panel_open)
+
+    def test_restore_refine_emits_a_landing_change_to_the_heard_words(self):
+        s = Session.__new__(Session)
+        top = SimpleNamespace(heard="words as said", text="rewritten words")
+        run = SimpleNamespace(top=top, pastes=[top])
+        s._paste_run = run
+        s._emit = mock.Mock()
+        with mock.patch.object(Session, "paste_run",
+                               new=mock.PropertyMock(return_value=run)):
+            self.assertTrue(s.restore_refine())
+        fix = s.take_paste_fix()
+        self.assertEqual(fix.after, "words as said")
+        self.assertEqual(fix.kind, "change")
+
+
+class TestRecoveryCards(unittest.TestCase):
+    def test_not_pasted_uses_ladder_sentence_and_paste_last_action(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.failures = [{"code": "not_pasted"}]
+        p._paste_last = mock.Mock()
+        p._sync_failures()
+        self.assertEqual(p._panel_heard, p._failure_card["sentence"])
+        self.assertEqual(p._card_actions()[-1][1], "paste_last")
+        p._run_card_action("paste_last")
+        p._paste_last.assert_called_once_with()
+
+    def test_secure_input_offers_help_and_paste_again(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.failures = [{"code": "secure_input"}]
+        p._sync_failures()
+        self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
+                         [("How to turn it off", "secure_input_help"),
+                          ("Paste again", "paste_last")])
+        self.assertEqual(p._panel_w(), 300)
+
+    def test_mic_gone_keeps_words_and_can_hold_a_draft(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.failures = [{"code": "mic_gone", "holding": True}]
+        p.session.draft.text = "twelve words"
+        p._sync_failures()
+        self.assertIn("Hold as draft", [a[0] for a in p._card_actions()])
+        self.assertIn("Paste what I heard", [a[0] for a in p._card_actions()])
+        layout = p._panel_layout()
+        rects = p._card_action_rects(layout.footer_y)
+        self.assertTrue(all(rect[0] >= 0 for rect in rects.values()))
+        self.assertEqual(p._card_action_rows(), 2)
+        p._toggle_landing = mock.Mock()
+        p._run_card_action("hold_draft")
+        p._toggle_landing.assert_called_once_with()
+
+    def test_level_three_failure_is_not_an_automatic_card_but_details_can_open(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.failures = [{"code": "key_helper_exited"}]
+        p._sync_failures()
+        self.assertFalse(p._panel_open)
+        card = p._snapshot["failures"][0]
+        p._show_failure_details(card)
+        self.assertTrue(p._panel_open)
+        self.assertEqual(p._card_actions()[-1][1], "restart_dictation")
+
+    def test_escape_recover_restores_the_cancelled_words_as_a_draft(self):
+        p = panel_pill(State.LISTENING, mode=REFINE, panel_flows=False)
+        p._press_talking = True
+        p._hold_words = "recover these words"
+        p._cancel()
+        self.assertEqual(p._panel_mode, uc.CANCELLED)
+        p._run_card_action("recover_cancelled")
+        p.session.draft.set.assert_called_with("recover these words")
+
+    def test_broken_hold_and_ceiling_keep_words_with_discard_and_paste(self):
+        for kind in (uc.BROKEN_HOLD, uc.HOLD_CEILING):
+            with self.subTest(kind=kind):
+                p = panel_pill(State.IDLE, panel_flows=False)
+                p.on_send = mock.Mock(return_value="")
+                p.session.draft.text = "kept words"
+                p._show_hold_recovery(kind)
+                self.assertEqual([a[1] for a in p._card_actions()],
+                                 ["discard_recovery", "paste_recovery"])
+                p._run_card_action("paste_recovery")
+                p.session.delivered.assert_called_once_with("kept words", "", False)
+
+    def test_correction_offer_requires_yes_and_can_be_dismissed(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.profile = mock.Mock()
+        p._offer_correction("Kubernetes", "Kubernetes")
+        self.assertEqual(p._panel_mode, uc.CORRECTION)
+        p.session.profile.learn_pair.assert_not_called()
+        p._run_card_action("dismiss_correction")
+        p.session.profile.dismiss_pair.assert_called_once_with(
+            "Kubernetes", "Kubernetes")
+        with mock.patch.object(uc, "append_pair", return_value="") as append:
+            p._offer_correction("Kubernetes", "Kubernetes")
+            p._run_card_action("accept_correction")
+        append.assert_called_once_with(p.settings_path, "Kubernetes", "Kubernetes")
+
+    def test_hand_edit_can_raise_the_existing_profile_offer(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.profile = mock.Mock()
+        p.session.profile.offered_pairs.return_value = [("kubernete", "Kubernetes")]
+        p._editor = p._editor_win = None
+        p._close_editor(commit=True)
+        self.assertEqual(p._correction_pair, ("kubernete", "Kubernetes"))
+        self.assertEqual(p._panel_mode, uc.CORRECTION)
+
+    def test_flow_in_this_app_uses_existing_profile_and_pin_paths(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.target_app = "Terminal"
+        p._show_app_settings()
+        self.assertEqual(p._panel_mode, uc.APP_SETTINGS)
+        self.assertIn("How Flow works in Terminal", p._card_title)
+        p._toggle_landing = mock.Mock()
+        p._toggle_pin = mock.Mock()
+        p._run_card_action("toggle_landing")
+        p._run_card_action("toggle_pin")
+        p._toggle_landing.assert_called_once_with()
+        p._toggle_pin.assert_called_once_with()
+
+    def test_flow_in_this_app_changes_the_apps_style_not_the_default(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.target_app = "Terminal"
+        p.session.profile = mock.Mock(kinds={}, landing={})
+        p._select_app_style("email")
+        self.assertEqual(p.session.profile.kinds, {"terminal": "email"})
+        p.session.profile.save.assert_called_once_with()
+        p.session.select_style.assert_not_called()
+
+    def test_job_card_offers_plan_go_ahead_and_not_this(self):
+        p = job_card_pill(waiting_job())
+        job_news(p)
+        p._draw()
+        self.assertEqual(p._panel_w(), 300)
+        self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
+                         [("See the plan", "job_plan"),
+                          ("Not this", "job_decline"),
+                          ("Go ahead", "job_go")])
+        p._run_card_action("job_go")
+        p.session.answer_job.assert_called_once_with(1, "exit-plan-default")
+
+    def test_busy_card_offers_wait_side_chat_and_copy_anyway(self):
+        p = busy_card_pill()
+        busy_news(p)
+        p._draw()
+        self.assertEqual(p._panel_w(), 300)
+        self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
+                         [("Wait", "busy_wait"), ("Copy anyway", "busy_copy"),
+                          ("Side chat", "busy_side")])
+        p._run_card_action("busy_side")
+        p.session.choose_busy.assert_called_once_with("side")
+
+
+class TestThePillMenuAndHourHide(unittest.TestCase):
+    def test_right_click_has_the_decided_pill_and_app_choices(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.profile = mock.Mock(landing={})
+        p.session.target_app = "Terminal"
+        menu = FakeMenu()
+        with mock.patch.object(uc.tk, "BooleanVar", FakeVar), \
+                mock.patch.object(uc.tk, "StringVar", FakeVar):
+            p._populate_menu(menu)
+        for label in ("Paste last", "Pin to Terminal", "Hold drafts in Terminal",
+                      "Flow in this app…", "Microphone", "Hide the pill for an hour",
+                      "Open Flow", "Open notes", "Quit Flow"):
+            with self.subTest(label=label):
+                self.assertTrue(label in menu.commands or label in menu.cascades)
+        menu.commands["Flow in this app…"]()
+        self.assertEqual(p._panel_mode, uc.APP_SETTINGS)
+
+    def test_hour_hide_leaves_hotkeys_alive_and_returns_at_the_deadline(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.withdraw = mock.Mock()
+        p.deiconify = mock.Mock()
+        p.lift = mock.Mock()
+        p.geometry = mock.Mock()
+        p.hotkeys = mock.Mock()
+        p.hotkeys.drain.return_value = ["talk"]
+        with mock.patch.object(uc.time, "monotonic", return_value=100.0):
+            p._hide_for_hour()
+        self.assertTrue(p._hidden)
+        self.assertFalse(p._snapshot["pill"]["shown"])
+        p._drain_hotkeys()
+        p.session.talk_start.assert_called_once_with()
+        p.session.pause.assert_not_called()
+        with mock.patch.object(uc.time, "monotonic", return_value=3699.9):
+            p._sync_hour_hide()
+        self.assertTrue(p._hidden)
+        p.armed = False
+        p._press_talking = False
+        with mock.patch.object(uc.time, "monotonic", return_value=3700.0):
+            p._sync_hour_hide()
+        self.assertFalse(p._hidden)
+        p.deiconify.assert_called_once_with()
+
+
+class TestSharedLandingChecks(unittest.TestCase):
+    def test_delivery_probes_before_pasting_and_opens_the_ladder_card(self):
+        from flow import landing
+
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.landing_probe = mock.Mock(return_value=landing.NOT_PASTED)
+        p.on_send = mock.Mock(return_value="")
+        with mock.patch.object(uc, "_copy_to_clipboard", return_value="") as copy:
+            p._deliver("words to keep")
+        p.on_send.assert_not_called()
+        copy.assert_called_once_with(p, "words to keep")
+        p.session.delivered.assert_called_once()
+        self.assertIn("not pasted", p.session.delivered.call_args.args[1])
+        self.assertEqual(landing.check(p.landing_probe, 1), landing.NOT_PASTED)
+        p._sync_failures()
+        self.assertEqual(p._failure_card["code"], "not_pasted")
+
+    def test_secure_input_is_distinct_and_unknown_is_not_a_refusal(self):
+        from flow import landing
+
+        self.assertEqual(landing.check(lambda _target: landing.SECURE_INPUT, 1),
+                         landing.SECURE_INPUT)
+        self.assertEqual(landing.check(lambda _target: None, 1), "")
+        self.assertEqual(landing.check(lambda _target: True, 1), "")
+        self.assertEqual(landing.check(None, 1), "")
+
+    def test_mac_focus_role_distinguishes_non_editable_and_unknown(self):
+        from flow import windows_mac
+
+        cf = mock.Mock()
+        ax = mock.Mock()
+        ax.AXIsProcessTrusted.return_value = True
+        ax.AXUIElementCreateSystemWide.return_value = 1
+        with mock.patch.object(windows_mac, "_lib", return_value=(cf, None, ax)), \
+                mock.patch.object(windows_mac, "_ax_copy",
+                                  side_effect=lambda _el, attr: 2 if attr == "AXFocusedUIElement" else 3), \
+                mock.patch.object(windows_mac, "_string", return_value="AXStaticText"):
+            self.assertFalse(windows_mac.focused_editable())
+        with mock.patch.object(windows_mac, "_lib", return_value=(cf, None, ax)), \
+                mock.patch.object(windows_mac, "_ax_copy",
+                                  side_effect=lambda _el, attr: 2 if attr == "AXFocusedUIElement" else 3), \
+                mock.patch.object(windows_mac, "_string", return_value="AXTextArea"):
+            self.assertTrue(windows_mac.focused_editable())
+
+    def test_mac_no_focused_editable_element_is_not_pasted(self):
+        from flow import inject_mac
+
+        with mock.patch.object(inject_mac.windows_mac, "focused_editable",
+                               return_value=False):
+            self.assertEqual(inject_mac.target_problem(1), "not_pasted")
+        with mock.patch.object(inject_mac.windows_mac, "focused_editable",
+                               return_value=None):
+            self.assertEqual(inject_mac.target_problem(1), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1518,6 +1518,18 @@ def _run_app(args, desktop_launch=None) -> int:
         # trace belongs to the run, and `build` is the one place that knows what the run
         # turned out to be. Re-run on a design switch, so both designs trace alike.
         surface.trace = diag.write if diag is not None else None
+        if type(surface) is cls and hasattr(surface, "deliver_to"):
+            from .flow_notes import NoteStore
+            from .flow_window import FlowWindow, PillLanding, attach_tk
+
+            flow_window = getattr(session, "flow_window", None)
+            if flow_window is None:
+                flow_window = FlowWindow(session, NoteStore(), PillLanding(surface))
+                session.flow_window = flow_window
+            else:
+                flow_window.landing = PillLanding(surface)
+            attach_tk(flow_window, surface)
+            home.flow_window = flow_window
         if app_link is not None:
             app_link.attach(surface)
             mac_app.hide_from_dock()

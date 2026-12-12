@@ -2000,7 +2000,14 @@ class Session:
         return out
 
     def _emit(self, kind: str, text: str = "") -> None:
-        self._events.append(Event(kind, text))
+        event = Event(kind, text)
+        self._events.append(event)
+        window = getattr(self, "flow_window", None)
+        offer = getattr(window, "offer_event", None)
+        if callable(offer):
+            # The pill still owns the Session queue. The Flow window gets its own
+            # non-Tk queue, so draining either surface cannot steal the other's events.
+            offer(event)
 
     def _set_state(self, state: State) -> None:
         if state != self.state:
@@ -5157,6 +5164,18 @@ class Session:
             else kinds.PROMPT,
         )
 
+    def refine_writing(self, text: str, kind: str = kinds.PROMPT) -> bool:
+        """Refine explicit writing without changing the dictation draft.
+
+        The Flow window owns the reply and turns it into a note version. The
+        existing refine worker supplies the same agent, style and cancellation
+        rules as a hold.
+        """
+        if not (text or "").strip() or not kinds.valid(kind):
+            return False
+        self._start_refine("", text=text, polish=True, kind=kind, reply=True)
+        return self._refine_op is not None
+
     def _start_refine(self, instruction: str, *, polish: bool = False,
                       text: str | None = None, reply: bool = False,
                       kind: str | None = None) -> None:
@@ -5546,6 +5565,16 @@ class Session:
             return 0.0
         return max(0.0, time.perf_counter() - self._cli_started)
 
+    def stop_ask(self) -> bool:
+        """Stop the current agent answer and ignore anything it returns afterwards."""
+        if self._ask_op is None:
+            return False
+        self._ask_op = None
+        self._ask_stop.set()
+        self._emit("note", "answer stopped")
+        self._settle_state()
+        return True
+
     def ask(self, question: str) -> str:
         """Flow Home's composer: a typed question, into the conversation on screen.
 
@@ -5729,6 +5758,15 @@ class Session:
         email" leaves it the first hold's words. Read by the panel's heard block, so
         what is on screen under "heard" is what was sent and not only the last hold."""
         return self._refine_before
+
+    def restore_refine(self) -> bool:
+        """Replace the newest landed Refine with the words it was made from."""
+        run = self.paste_run
+        top = run.top if run is not None and run.pastes else None
+        if top is None or not top.heard:
+            return False
+        self._fix_paste(run, "change", top.heard, "my words back")
+        return True
 
     def end_refine(self) -> None:
         """The surface has put the last Refine result away, so the next hold starts
@@ -6366,8 +6404,14 @@ class Session:
 
     def _partial_reply(self, op, typed: bool, text: str) -> None:
         """The answer so far, for the surface that asked: shown while it grows."""
-        if op != self._ask_op or not text or typed:
-            # Dropped, or asked from Flow Home, whose page shows the finished answer.
+        if op != self._ask_op or not text:
+            return
+        if typed:
+            # Flow Home still shows only the finished answer. The core Flow window,
+            # when present, has its own streaming event so the pill does not open a
+            # second answer surface for a typed question.
+            if getattr(self, "flow_window", None) is not None:
+                self._emit("window_partial", text)
             return
         self._emit("reply_partial", text)
 

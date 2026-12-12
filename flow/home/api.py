@@ -62,6 +62,7 @@ HOTKEY_LABELS = {
     "mode": "Switch mode",
     "paste_last": "Paste last",
     "rewrite": "Rewrite what I just said",
+    "open_notes": "Open notes",
     "quit": "Quit Flow",
 }
 
@@ -457,6 +458,7 @@ class Api:
             ("POST", "/api/settings/flows"): self.set_flows,
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
+            ("POST", "/api/flow-window/open"): self.open_flow_window,
         }
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, dict]:
@@ -3144,6 +3146,17 @@ class Api:
     def update(self, _body: dict) -> dict:
         line, ran = check_update()
         return {"line": line, "ran": ran}
+
+    def open_flow_window(self, body: dict) -> dict:
+        tab = body.get("tab")
+        item = body.get("item", "")
+        if tab not in ("notes", "conversations") or not isinstance(item, str):
+            raise ApiError("choose Notes or Conversations")
+        window = getattr(self.home, "flow_window", None)
+        if window is None:
+            raise ApiError("the Flow window is not available in this session")
+        self._call(lambda: window.open(tab, item))
+        return {"ok": True}
 
     def open_folder(self, body: dict) -> dict:
         """Open one of Flow's own folders in the file manager. Only these, never a path

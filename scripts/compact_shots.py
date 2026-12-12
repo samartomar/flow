@@ -47,6 +47,11 @@ Everything above the last six is the panel flow, which since 2026-11-22 is a set
                   the conversation - up until it is closed
   flow-keys       a tap on the pill, with keys to hold: what the keys are
 
+The redesign walk adds the split capsules and their native menus, target read-back,
+waiting, Refine outcomes, and every recovery card. Those captures are named
+`40-redesign-*` through `63-redesign-*`; each also gets a nearest-neighbour 300%
+detail made from the real screenshot, never a separately drawn mock-up.
+
 The gestures (tap cycles, hold talks) are logic, pinned headless in
 `tests/test_ui_compact.py`; what only pixels can prove is that the ring, the
 tint and the meter land where `design/compact/Main.dc.html` says they do.
@@ -61,6 +66,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -277,6 +283,45 @@ def main() -> None:
             daemon=True).start()
         return done
 
+    def capsule_menu(mode, name):
+        done = threading.Event()
+        attempts = SimpleNamespace(n=0)
+
+        def capture():
+            attempts.n += 1
+            rects = shots.mac_capture.menu_rects() if sys.platform == "darwin" else []
+            if sys.platform == "darwin" and not rects and attempts.n < 20:
+                pill.after(150, capture)
+                return
+            if sys.platform == "darwin" and not rects:
+                print(f"  ! {name}: native menu did not open", flush=True)
+                done.set()
+                return
+            pill.update_idletasks()
+            px, py = pill.winfo_rootx(), pill.winfo_rooty()
+            pill_rect = (px, py, px + pill.winfo_width(), py + pill.winfo_height())
+            if rects:
+                rect = rects[-1]
+            else:
+                w = max(1, pill._capsule_menu.winfo_reqwidth())
+                h = max(1, pill._capsule_menu.winfo_reqheight())
+                x, y = pill._capsule_menu_origin(mode, round(w / pill.k), round(h / pill.k))
+                rect = (x, y, x + w, y + h)
+            bbox = (min(rect[0], pill_rect[0]) - 26, min(rect[1], pill_rect[1]) - 26,
+                    max(rect[2], pill_rect[2]) + 26, max(rect[3], pill_rect[3]) + 26)
+            shots._grab(bbox, name)
+            detail_300(name)
+            if sys.platform == "darwin":
+                shots.mac_capture.post_key(shots.mac_capture.KEY_ESCAPE)
+                shots.mac_capture.post_key(shots.mac_capture.KEY_ESCAPE)
+            else:
+                pill._capsule_menu.grab_release()
+            done.set()
+
+        pill.after(700, capture)
+        pill._open_capsule_menu(mode)
+        return done
+
     def palette_open():
         # Mid-search: three recorded folders, "flo" typed, the top hit lit.
         sess.profile.workspaces = ["~/dev/products/flow",
@@ -348,6 +393,139 @@ def main() -> None:
         pill.hotkeys = None
         pill._notice = 0
         pill._sync_shell()
+
+    def redesign_reset():
+        pill._close_panel()
+        pill._set_split(False)
+        sess.failures = []
+        sess.state, sess.mode = State.IDLE, DICTATE
+        sess.capturing = False
+        sess.waiting_on = None
+        if getattr(sess, "jobs", None) is not None and hasattr(sess.jobs, "jobs"):
+            sess.jobs.jobs.clear()
+        sess.target_app = "Terminal"
+        pill.armed = False
+        pill._press_talking = False
+        pill._hold_words = ""
+        pill._notice = 0
+        pill._drafting = None
+        pill._sync_shell()
+
+    def redesign_split():
+        redesign_reset()
+        pill.hotkeys = SimpleNamespace(
+            chord=SimpleNamespace(describe=lambda: "⌃⌘"),
+            ask_chord=SimpleNamespace(describe=lambda: "⌃⌥⌘"),
+            rewrite_chord=SimpleNamespace(describe=lambda: "⌥⇧X"),
+            drain=lambda: [], stop=lambda: None, hook=None)
+        pill._split_hint = True
+        pill._set_split(True)
+        pill._hover_part = "refine"
+        pill._sync_shell()
+
+    def redesign_talking():
+        redesign_reset()
+        sess.state = State.LISTENING
+        sess.capturing = True
+        pill.armed = True
+        pill._press_talking = True
+        pill._hold_words = "the release moves"
+        pill._pump_listening()
+
+    def redesign_waiting():
+        redesign_reset()
+        sess.state, sess.mode = State.REFINING, REFINE
+        sess.refine_kind = kinds.EMAIL
+        sess.refine_doing = kinds.KINDS[kinds.EMAIL].doing
+        sess.waited = 4.0
+        pill.armed = True
+        pill._pump_waiting()
+
+    def redesign_landed():
+        redesign_reset()
+        sess.mode, sess.refine_kind = REFINE, kinds.EMAIL
+        pill._show_refine_outcome(
+            "Hi Ines, so basically the invoice is gonna go out tomorrow, yeah.",
+            "Hi Ines, the invoice will go out tomorrow. Thanks for waiting.")
+
+    def redesign_noop():
+        redesign_reset()
+        sess.mode = REFINE
+        pill._say("Nothing to change")
+
+    def redesign_refine_failed():
+        redesign_reset()
+        sess.mode = REFINE
+        pill._show_refine_outcome("words as said", "words as said", "refine failed")
+
+    def redesign_piece():
+        redesign_reset()
+        sess.mode, sess.refine_kind = REFINE, kinds.EMAIL
+        pill._show_piece()
+
+    def redesign_failure(code, holding=False):
+        def fn():
+            redesign_reset()
+            sess.failures = [{"code": code, "holding": holding}]
+            pill._sync_failures()
+            card = next(card for card in pill._snapshot["failures"]
+                        if card["code"] == code)
+            if not pill._panel_open:
+                pill._show_failure_details(card)
+        return fn
+
+    def redesign_cancel():
+        redesign_reset()
+        pill._cancelled_words = "the words said before Escape"
+        pill._show_cancelled()
+
+    def redesign_hold(kind):
+        def fn():
+            redesign_reset()
+            sess.draft.text = "the words Flow heard before the hold ended"
+            pill._show_hold_recovery(kind)
+        return fn
+
+    def redesign_correction():
+        redesign_reset()
+        pill._offer_correction("Kubernetes", "Kubernetes")
+
+    def redesign_app():
+        redesign_reset()
+        sess.profile.landing = {}
+        pill._show_app_settings()
+
+    def redesign_job():
+        redesign_reset()
+        from flow import jobs
+
+        sess.jobs = jobs.Jobs(lambda job: None, resolver=lambda name: None)
+        job = jobs.Job(1, "claude", "Change 3 files in billing",
+                       "the billing change", "~/billing")
+        job.state = jobs.NEEDS_YOU
+        job.question = jobs.Question(
+            "Change 3 files in billing?", "scheduler.py and two tests.",
+            (jobs.Option("allow", "Go ahead", "allow_once"),
+             jobs.Option("reject", "Not this", "reject_once")), True, 1)
+        sess.jobs.jobs.append(job)
+        pill._show_job(job)
+
+    def redesign_busy():
+        redesign_reset()
+        from flow.sessions import Open
+
+        sess.mode = CONVERSE
+        sess._last_question = "why did the deploy stop"
+        sess.waiting_on = Open("claude", "term-busy", "~/billing", True,
+                               "interactive", "the release", 1.0)
+        pill._busy_news("claude\tthe release")
+
+    def redesign_draft():
+        redesign_reset()
+        pill._drafting = 1
+
+    def redesign_shot(name):
+        return lambda: (shot(pill, name), detail_300(name))
 
     PRIYA = ("hey so um I need to write to Priya about the the release we were "
              "supposed to ship on Thursday but uh the migration is not done so "
@@ -585,11 +763,60 @@ def main() -> None:
         (0, flow_keys),
         (500, lambda: shot(pill, "35-flow-keys")),
         (0, flow_done),
+        # The redesign's real-Tk visual gate: split, menus, talking/waiting,
+        # Refine outcomes, and every card, each with a 300% detail from the capture.
+        (0, redesign_draft),
+        (400, redesign_shot("40-redesign-draft")),
+        (0, redesign_split),
+        (500, redesign_shot("41-redesign-split")),
+        (0, lambda: capsule_menu(REFINE, "42-redesign-refine-menu")),
+        (0, lambda: capsule_menu(CONVERSE, "43-redesign-ask-menu")),
+        (0, redesign_talking),
+        (400, redesign_shot("44-redesign-talking")),
+        (0, redesign_waiting),
+        (400, redesign_shot("45-redesign-waiting")),
+        (0, redesign_landed),
+        (400, redesign_shot("46-redesign-landed")),
+        (0, lambda: pill._run_card_action("see_changes")),
+        (300, redesign_shot("47-redesign-changes")),
+        (0, redesign_noop),
+        (300, redesign_shot("48-redesign-noop")),
+        (0, redesign_refine_failed),
+        (300, redesign_shot("49-redesign-refine-failed")),
+        (0, redesign_piece),
+        (300, redesign_shot("50-redesign-piece")),
+        (0, redesign_failure("permission_off")),
+        (300, redesign_shot("51-redesign-permission")),
+        (0, redesign_correction),
+        (300, redesign_shot("52-redesign-correction")),
+        (0, redesign_hold(uc.BROKEN_HOLD)),
+        (300, redesign_shot("53-redesign-broken-hold")),
+        (0, redesign_failure("not_pasted")),
+        (300, redesign_shot("54-redesign-not-pasted")),
+        (0, redesign_failure("secure_input")),
+        (300, redesign_shot("55-redesign-secure-input")),
+        (0, redesign_job),
+        (300, redesign_shot("56-redesign-job")),
+        (0, redesign_busy),
+        (300, redesign_shot("57-redesign-busy")),
+        (0, redesign_failure("key_helper_exited")),
+        (300, redesign_shot("58-redesign-key-helper")),
+        (0, redesign_failure("mic_gone", holding=True)),
+        (300, redesign_shot("59-redesign-mic-gone")),
+        (0, redesign_failure("mic_gone")),
+        (300, redesign_shot("60-redesign-no-mic")),
+        (0, redesign_hold(uc.HOLD_CEILING)),
+        (300, redesign_shot("61-redesign-hold-ceiling")),
+        (0, redesign_cancel),
+        (300, redesign_shot("62-redesign-cancelled")),
+        (0, redesign_app),
+        (300, redesign_shot("63-redesign-app")),
         (0, flow(True)),
         (0, reset_fallbacks),
         (0, lambda: setattr(sess, "target_app", "claude.exe")),
         (0, state(State.IDLE, armed=False)),
         (400, menu),
+        (0, lambda: detail_300("06-compact-menu")),
     ]
 
     def run(i=0):
@@ -620,7 +847,7 @@ def main() -> None:
 
         pill.after(delay, go)
 
-    pill.after(60_000, pill.quit_app)  # hard stop, whatever happens
+    pill.after(180_000, pill.quit_app)  # hard stop, whatever happens
     run()
     pill.mainloop()
     print(f"\n{len(shots._taken)} shots in {shots.OUT}")
