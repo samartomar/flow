@@ -5,7 +5,7 @@ import struct
 import wave
 from pathlib import Path
 
-RATE = 22050
+RATE = 16000
 OUT = Path(__file__).resolve().parent.parent / "flow" / "assets"
 
 
