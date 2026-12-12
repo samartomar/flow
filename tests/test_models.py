@@ -6,7 +6,9 @@ commit and a load at another would fetch three gigabytes and then fetch them aga
 """
 
 import sys
+import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,6 +51,41 @@ class TestTheDownloadIsPinned(unittest.TestCase):
         self.assertEqual(snap.call_args.args[0], spec.repo)
         self.assertEqual(snap.call_args.kwargs["revision"], spec.revision)
 
+    def test_pause_leaves_the_whisper_prefix_for_the_same_snapshot_to_resume(self):
+        spec = models.BY_NAME["base.en"]
+        with tempfile.TemporaryDirectory() as tmp:
+            partial = Path(tmp) / "model.bin.incomplete"
+            partial.write_bytes(b"abcd")
+            d = models.Downloader()
+            progressed = threading.Event()
+
+            def pause_after_four(*_args, **kwargs):
+                bar = kwargs["tqdm_class"](desc="Reconstructing model", total=10)
+                bar.update(4)
+                progressed.set()
+                deadline = time.monotonic() + 2
+                while not d.jobs()[spec.name].pause_requested and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                bar.update(1)
+
+            with mock.patch("huggingface_hub.snapshot_download", side_effect=pause_after_four):
+                job = d.start(spec)
+                self.assertTrue(progressed.wait(2))
+                self.assertTrue(d.pause(spec.name))
+                self.assertTrue(job.finished.wait(2))
+            self.assertEqual(job.state, "paused")
+            self.assertEqual(job.done, 4)
+            self.assertEqual(partial.read_bytes(), b"abcd")
+
+            # huggingface_hub 1.x resumes its .incomplete files by default. The contract
+            # here is that Flow hands the untouched prefix back to the same pinned snapshot.
+            with mock.patch("huggingface_hub.snapshot_download") as resumed:
+                second = d.resume(spec.name)
+                self.assertTrue(second.finished.wait(2))
+            self.assertEqual(resumed.call_args.args[0], spec.repo)
+            self.assertEqual(resumed.call_args.kwargs["revision"], spec.revision)
+            self.assertEqual(partial.read_bytes(), b"abcd")
+
     def test_a_finished_copy_is_looked_for_at_the_pinned_commit(self):
         # A download by commit hash writes no `refs/main`, so the default lookup would
         # report the model the page just fetched as missing.
@@ -57,6 +94,40 @@ class TestTheDownloadIsPinned(unittest.TestCase):
                         return_value="x/model.bin") as look:
             self.assertTrue(models.complete(spec.repo))
         self.assertEqual(look.call_args.kwargs["revision"], spec.revision)
+
+
+class TestTheStallRule(unittest.TestCase):
+    def test_no_bytes_is_slow_at_exactly_fifteen_seconds_not_before(self):
+        clock = [0.0]
+        job = models.Download("large-v3", total=1000, clock=lambda: clock[0])
+        clock[0] = 14.999
+        self.assertFalse(job.public()["slow"])
+        clock[0] = 15.0
+        page = job.public()
+        self.assertTrue(page["slow"])
+        self.assertEqual(page["actions"], ["keep_going", "pause"])
+
+    def test_projected_completion_is_slow_only_beyond_ten_minutes(self):
+        clock = [0.0]
+        job = models.Download("large-v3", total=1000, clock=lambda: clock[0])
+        clock[0] = 100.0
+        job.progress(500, 1000)
+        self.assertFalse(job.public()["slow"])
+        clock[0] = 200.0
+        job.progress(200, 1000)
+        self.assertTrue(job.public()["slow"])
+        self.assertGreater(job.public()["projected_seconds"], 600)
+
+    def test_a_slow_download_can_be_kept_going_without_changing_its_bytes(self):
+        clock = [0.0]
+        job = models.Download("large-v3", total=1000, clock=lambda: clock[0])
+        clock[0] = 15.0
+        self.assertTrue(job.public()["slow"])
+        job.keep_going()
+        page = job.public()
+        self.assertFalse(page["slow"])
+        self.assertEqual(page["state"], "running")
+        self.assertEqual(page["done"], 0)
 
 
 if __name__ == "__main__":

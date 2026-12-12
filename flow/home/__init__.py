@@ -19,6 +19,7 @@ import threading
 from . import window
 from .api import Api
 from .bridge import Bridge
+from .firstrun import FirstRun
 from .models import ModelManager
 from .server import HomeServer
 
@@ -58,6 +59,8 @@ class Home:
         self.requested_build = ""
         self.bridge = Bridge(session.post)
         self.models = ModelManager(session, on_downloaded=self._downloaded)
+        self.firstrun = FirstRun(profile.path.parent / "firstrun.json") \
+            if profile is not None else None
         #: What the Voice page's listening tasks open instead of a real microphone, or
         #: None for the real one. The demo and the suite set it.
         self.mic_factory = None

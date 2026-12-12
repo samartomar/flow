@@ -591,7 +591,10 @@ class ChainTest(_Task):
             from ..lexicon import entries, substitute
 
             path = self.home.lexicon_path
-            text = path.read_text(encoding="utf-8", errors="replace") if path else ""
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace") if path else ""
+            except FileNotFoundError:
+                text = ""
             self.fixed = substitute(self.heard, entries(text)[1])
             self._step(2, "done", "Corrections applied")
             self._step(3, "active")

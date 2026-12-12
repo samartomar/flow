@@ -38,7 +38,8 @@ def _failure(entry, shown: bool) -> dict:
     )
 
 
-def build_snapshot(session, surface=None, *, access: dict | None = None) -> dict:
+def build_snapshot(session, surface=None, *, access: dict | None = None,
+                   extra_failures=()) -> dict:
     """Read one consistent, JSON-safe picture without choosing surface loudness."""
     asr = getattr(session, "asr", None)
     names = getattr(asr, "names", None)
@@ -53,6 +54,7 @@ def build_snapshot(session, surface=None, *, access: dict | None = None) -> dict
     shown = _shown(surface)
     active = getattr(session, "failures", ())
     entries = list(active) if isinstance(active, (list, tuple)) else []
+    entries.extend(extra_failures)
     if access and any(access.get(name) == "off" for name in ("mic", "listen", "ax")):
         entries.append({"code": "permission_off"})
     if asr is not None and not loading and not loaded:

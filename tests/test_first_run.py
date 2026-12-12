@@ -19,12 +19,14 @@ Nothing here opens a real microphone, loads a model, starts a download or opens 
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -101,6 +103,153 @@ def wait_for(test, check, timeout=5.0):
             return
         time.sleep(0.02)
     test.fail("it never happened")
+
+
+# ------------------------------------------------------------------------------ the eight steps
+
+
+class TestTheEightSteps(unittest.TestCase):
+    def test_the_order_is_fixed_and_a_finished_action_writes_no_text(self):
+        h = Pumped(self)
+        status, page = h.call("/api/start", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["first_run"]["steps"], [
+            "welcome", "permissions", "keys", "mic", "languages", "style",
+            "practice", "history",
+        ])
+        self.assertEqual(page["first_run"]["current"], "welcome")
+
+        status, page = h.call("/api/start/step", {
+            "step": "welcome", "action": "continue",
+            "text": "private practice words must never reach the record",
+        })
+        self.assertEqual(status, 200, page)
+        self.assertEqual(page["first_run"]["current"], "permissions")
+        record_path = h.profile.path.parent / "firstrun.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["steps"], [{
+            "step": "welcome", "outcome": "passed", "at": record["steps"][0]["at"],
+        }])
+        self.assertIsInstance(record["steps"][0]["at"], float)
+        for field in ("os", "flow", "mic", "model"):
+            self.assertTrue(record[field])
+        self.assertNotIn("private practice words", record_path.read_text(encoding="utf-8"))
+
+    def test_each_step_is_proved_through_its_own_public_action(self):
+        h = Pumped(self)
+        h.home.hotkeys = SimpleNamespace(
+            chord=SimpleNamespace(describe=lambda: "ctrl+cmd", gesture="hold"),
+            ask_chord=None, chosen={}, hook=None)
+        with mock.patch.object(h.home.api, "_mac_access", return_value={
+                "mic": "on", "listen": "on", "ax": "on"}):
+            actions = [
+                {"step": "welcome", "action": "continue"},
+                {"step": "permissions", "action": "verify"},
+                {"step": "keys", "action": "pressed", "combo": "ctrl+cmd"},
+            ]
+            for action in actions:
+                status, page = h.call("/api/start/step", action)
+                self.assertEqual(status, 200, page)
+        h.home.voice.listen.heard = True
+        status, page = h.call("/api/start/step", {"step": "mic", "action": "verify"})
+        self.assertEqual(page["first_run"]["current"], "languages")
+        status, page = h.call("/api/start/step", {
+            "step": "languages", "action": "save", "selected": ["en", "fr"]})
+        self.assertEqual(h.profile.languages, ["en", "fr"])
+        self.assertTrue(page["languages"]["note"])
+        status, page = h.call("/api/start/step", {
+            "step": "style", "action": "choose", "key": "email"})
+        self.assertEqual(h.profile.refine_kind, "email")
+        h.home.voice.chain.state = "done"
+        status, page = h.call("/api/start/step", {"step": "practice", "action": "land"})
+        self.assertEqual(page["first_run"]["current"], "practice")
+        self.assertEqual(page["first_run"]["last"]["outcome"], "landed")
+        status, page = h.call("/api/start/step", {
+            "step": "practice", "action": "refine", "key": "email"})
+        self.assertEqual(h.session.one_off_styles, ["email"])
+        status, page = h.call("/api/start/step", {
+            "step": "history", "action": "choose", "choice": "off"})
+        self.assertEqual(h.profile.history, "off")
+        self.assertEqual(page["first_run"]["current"], "done")
+        outcomes = [(row["step"], row["outcome"]) for row in page["first_run"]["records"]]
+        self.assertEqual(outcomes, [
+            ("welcome", "passed"), ("permissions", "passed"), ("keys", "passed"),
+            ("mic", "passed"), ("languages", "passed"), ("style", "passed"),
+            ("practice", "landed"), ("practice", "passed"), ("history", "passed"),
+        ])
+        today = h.call("/api/home", method="GET")[1]
+        setup = {row["id"]: row["done"] for row in today["setup"]}
+        for step in ("mic", "permissions", "languages", "history"):
+            self.assertTrue(setup[step], step)
+
+    def test_practice_lands_on_a_fresh_profile_with_no_corrections_file(self):
+        h = Pumped(self)
+        h.home.mic_factory = lambda: ReadingMic(rate=20.0)
+        status, _page = h.call("/api/dictate/chain", {"action": "start"})
+        self.assertEqual(status, 200)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            page = h.call("/api/start", method="GET")[1]
+            if page["practice"]["state"] in ("done", "failed"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(page["practice"]["state"], "done", page["practice"]["error"])
+        self.assertTrue(page["practice"]["fixed"])
+
+    def test_permission_key_and_mic_failures_have_stable_names(self):
+        h = Pumped(self)
+        h.call("/api/start/step", {"step": "welcome", "action": "continue"})
+        with mock.patch.object(h.home.api, "_mac_access", return_value={
+                "mic": "off", "listen": "off", "ax": "off"}):
+            page = h.call("/api/start/step", {"step": "permissions", "action": "verify"})[1]
+        self.assertEqual(page["first_run"]["last"]["failure"], "permission_off")
+        self.assertEqual(page["first_run"]["current"], "permissions")
+        with mock.patch.object(h.home.api, "_mac_access", return_value={
+                "mic": "on", "listen": "on", "ax": "on"}):
+            h.call("/api/start/step", {"step": "permissions", "action": "verify"})
+        h.home.hotkeys = SimpleNamespace(
+            chord=SimpleNamespace(describe=lambda: "ctrl+win", gesture="hold"),
+            ask_chord=None, chosen={}, hook=None)
+        page = h.call("/api/start/step", {
+            "step": "keys", "action": "pressed", "combo": "ctrl+alt"})[1]
+        self.assertEqual(page["first_run"]["last"]["failure"], "key_mismatch")
+        h.call("/api/start/step", {"step": "keys", "action": "pressed", "combo": "ctrl+win"})
+        with mock.patch("flow.audio.input_devices", return_value=[]):
+            page = h.call("/api/start/step", {"step": "mic", "action": "verify"})[1]
+        self.assertEqual(page["first_run"]["last"]["failure"], "mic_gone")
+        with mock.patch("flow.audio.input_devices", return_value=[{"name": "Room Mic"}]):
+            page = h.call("/api/start/step", {"step": "mic", "action": "verify"})[1]
+        self.assertEqual(page["first_run"]["last"]["failure"], "mic_silent")
+        h.home.voice.listen.error = "the microphone is busy in another app"
+        with mock.patch("flow.audio.input_devices", return_value=[{"name": "Room Mic"}]):
+            page = h.call("/api/start/step", {"step": "mic", "action": "verify"})[1]
+        self.assertEqual(page["first_run"]["last"]["failure"], "mic_busy")
+
+    def test_skip_setup_records_the_unfinished_steps_and_still_ends_once(self):
+        h = Pumped(self)
+        h.call("/api/start/step", {"step": "welcome", "action": "continue"})
+        status, page = h.call("/api/start/done", {"skipped": True})
+        self.assertEqual(status, 200, page)
+        self.assertTrue(Profile(h.profile.path).welcomed)
+        outcomes = [(row["step"], row["outcome"]) for row in page["first_run"]["records"]]
+        self.assertEqual(outcomes[0], ("welcome", "passed"))
+        self.assertEqual(outcomes[1:], [(step, "skipped") for step in (
+            "permissions", "keys", "mic", "languages", "style", "practice", "history")])
+
+
+    def test_guide_and_shortcut_comments_describe_the_eight_step_design(self):
+        root = Path(__file__).resolve().parent.parent
+        guide = (root / "docs" / "guide.md").read_text(encoding="utf-8")
+        self.assertNotIn(": five steps", guide)
+        self.assertNotIn("at five steps", guide)
+        self.assertNotIn("no shortcut editor", guide)
+        self.assertNotIn("words to listen for", guide.lower())
+        for text in ("Welcome", "Permissions", "Languages", "Practice", "History",
+                     "Settings › Shortcuts", "Undo"):
+            self.assertIn(text, guide)
+        shortcuts = (root / "flow" / "shortcuts.py").read_text(encoding="utf-8")
+        self.assertIn("Settings › Shortcuts", shortcuts)
+        self.assertNotIn("five steps", (root / "flow" / "__main__.py").read_text(encoding="utf-8"))
 
 
 # ------------------------------------------------------------------------------ the mic test
@@ -217,6 +366,62 @@ class TestTheModelsStep(unittest.TestCase):
     def test_an_unknown_action_is_refused(self):
         h = Pumped(self)
         self.assertEqual(h.call("/api/start/models", {"action": "everything"})[0], 400)
+
+    def test_pause_is_public_and_resume_restarts_from_the_same_byte_count(self):
+        from flow.home.models import Download
+
+        h = Pumped(self)
+        job = Download("large-v3", done=123, total=1000, cancel=threading.Event())
+        h.home.models.downloads._jobs[job.name] = job
+        status, page = h.call("/api/start/models", {"action": "pause", "name": job.name})
+        self.assertEqual(status, 200, page)
+        download = page["model"]["final"]["download"]
+        self.assertEqual(download["state"], "paused")
+        self.assertEqual(download["done"], 123)
+        self.assertEqual(download["actions"], ["resume"])
+        with mock.patch.object(h.home.models.downloads, "start", return_value=job) as start:
+            h.call("/api/start/models", {"action": "resume", "name": job.name})
+        self.assertEqual(start.call_args.kwargs["resume_from"], 123)
+
+    def test_smaller_parakeet_choice_is_offered_only_when_it_is_validated(self):
+        from flow.home.models import BY_VARIANT, Download
+
+        h = Pumped(self)
+        h.home.build_choices = ("int8", "fp32")
+        h.home.default_build = "fp32"
+        clock = [0.0]
+        name = BY_VARIANT["fp32"].name
+        job = Download(name, total=1000, cancel=threading.Event(), clock=lambda: clock[0])
+        h.home.models.downloads._jobs[name] = job
+        clock[0] = 15.0
+        page = h.call("/api/start", method="GET")[1]
+        self.assertIn("smaller", page["model"]["final"]["download"]["actions"])
+        with mock.patch.object(h.home, "stage_build") as stage:
+            h.call("/api/start/models", {"action": "smaller"})
+        stage.assert_called_once_with("int8")
+
+        h.home.default_build = "int8"
+        h.home.build_choices = ("int8",)
+        page = h.call("/api/start", method="GET")[1]
+        self.assertNotIn("smaller", str(page["model"]["final"]["download"]))
+
+    def test_a_slow_download_offers_the_smaller_validated_build_and_keep_going(self):
+        from flow.home.models import Download
+
+        h = Pumped(self)
+        clock = [0.0]
+        job = Download("large-v3", total=1000, cancel=threading.Event(),
+                       clock=lambda: clock[0])
+        h.home.models.downloads._jobs[job.name] = job
+        clock[0] = 15.0
+        page = h.call("/api/start", method="GET")[1]
+        download = page["model"]["final"]["download"]
+        self.assertEqual(download["actions"], ["keep_going", "pause", "smaller"])
+        _c, state = h.call("/api/state", method="GET")
+        self.assertIn("download_stalled", [f["code"] for f in state["failures"]])
+        self.assertNotIn("large-v3", str(state["failures"]))
+        h.call("/api/start/models", {"action": "keep", "name": job.name})
+        self.assertFalse(job.public()["slow"])
 
 
 # ------------------------------------------------------------------------------ done
