@@ -400,6 +400,39 @@ def window_title(wid) -> str:
         _lib()[0].CFRelease(app)
 
 
+def focused_editable() -> bool | None:
+    """Whether Accessibility proves a focused editable element, or None if unknown."""
+    lib = _lib()
+    if lib is None or not lib[2].AXIsProcessTrusted():
+        return None
+    cf, _cg, ax = lib
+    system = ax.AXUIElementCreateSystemWide()
+    if not system:
+        return None
+    try:
+        ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
+        focused = _ax_copy(system, "AXFocusedUIElement")
+        if not focused:
+            return False
+        try:
+            role_value = _ax_copy(focused, "AXRole")
+            try:
+                role = _string(role_value) if role_value else ""
+            finally:
+                if role_value:
+                    cf.CFRelease(role_value)
+            if role in {
+                    "AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXWebArea"}:
+                return True
+            return False if role else None
+        finally:
+            cf.CFRelease(focused)
+    except (OSError, ValueError, TypeError):
+        return None
+    finally:
+        cf.CFRelease(system)
+
+
 #: How long bring-forward waits for the switch by default: `inject.FORWARD_WAIT_SEC`'s
 #: value, so both platforms give up on a refused switch at the same moment.
 FORWARD_WAIT_SEC = 0.3

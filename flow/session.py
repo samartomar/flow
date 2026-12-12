@@ -5691,6 +5691,15 @@ class Session:
         what is on screen under "heard" is what was sent and not only the last hold."""
         return self._refine_before
 
+    def restore_refine(self) -> bool:
+        """Replace the newest landed Refine with the words it was made from."""
+        run = self.paste_run
+        top = run.top if run is not None and run.pastes else None
+        if top is None or not top.heard:
+            return False
+        self._fix_paste(run, "change", top.heard, "my words back")
+        return True
+
     def end_refine(self) -> None:
         """The surface has put the last Refine result away, so the next hold starts
         again.

@@ -1019,7 +1019,7 @@ class TestPasteLast(unittest.TestCase):
         p._drain_tray()
         p._paste_last.assert_called_with(restore=True)
 
-    def test_the_menu_row_quotes_what_it_would_paste(self):
+    def test_the_menu_row_pastes_last_without_a_second_transcript_row(self):
         p, _sent = self.pasting(last="Thanks, I will send the updated figures by Friday.")
         p.session.workspace = "~/dev/products/flow"
         m = FakeMenu()
@@ -1027,8 +1027,7 @@ class TestPasteLast(unittest.TestCase):
                 mock.patch.object(uc, "_dark_menu", FakeMenu):
             p._populate_menu(m)
         i = m.order.index("Paste last")
-        self.assertTrue(m.order[i + 1].startswith("\u201cThanks, I will send"))
-        self.assertTrue(m.order[i + 1].endswith("\u2026\u201d"))
+        self.assertTrue(m.order[i + 1].startswith("Pin to"))
         self.assertIsNotNone(m.commands["Paste last"])
 
     @unittest.skipUnless(sys.platform == "win32",
