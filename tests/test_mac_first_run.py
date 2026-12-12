@@ -84,13 +84,16 @@ class HomeInFlowApp(unittest.TestCase):
 
 
 class TheFirstRunStep(unittest.TestCase):
-    def test_it_comes_after_welcome_only_while_a_permission_is_off(self):
-        self.assertIn("[stepWelcome, stepAccess, stepMic, stepModel, stepTune, stepFinish]", JS)
-        self.assertIn("d.mac_access && !accessAllOn(d.mac_access)", JS)
+    def test_permissions_follow_welcome_in_the_eight_step_order(self):
+        self.assertIn("const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, "
+                      "stepLanguages, stepStyle, stepPractice, stepHistory, stepDone]", JS)
+        self.assertIn('elif step == "permissions" and action == "verify"',
+                      (ROOT / "flow" / "home" / "api.py").read_text(encoding="utf-8"))
 
-    def test_the_microphone_test_follows_the_mic_step_wherever_it_is(self):
-        self.assertIn("onMicStep(startStep)", JS)
-        self.assertNotIn("startStep === 2", JS)
+    def test_the_microphone_test_starts_and_stops_with_the_mic_step(self):
+        self.assertIn('if (from === 3 && startStep !== 3)', JS)
+        self.assertIn('if (startStep === 3)', JS)
+        self.assertIn('api("start/listen", {action: "start"})', JS)
 
     def test_the_api_asks_flow_app_and_refuses_elsewhere(self):
         from flow.home.api import Api, ApiError
