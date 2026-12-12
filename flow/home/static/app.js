@@ -80,6 +80,9 @@
     chat: '<path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-4.5 3.5V16H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>',
     layers: '<path d="M12 3.5 20 8l-8 4.5L4 8z"/><path d="M4 12.2 12 16.7l8-4.5"/><path d="M4 16.2 12 20.7l8-4.5"/>',
     sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/>',
+    moon: '<path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5z"/>',
+    system: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
     folder: '<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
     terminal: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="m7.5 10 2.5 2-2.5 2M12.5 15h4"/>',
     download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>',
@@ -147,6 +150,8 @@
     { id: "settings", label: "Settings", icon: "sliders" },
   ];
 
+  let themeMenuOpen = false;
+
   function renderNav() {
     const here = current();
     const drawLink = (n) => {
@@ -157,6 +162,12 @@
     };
     document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
     document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
+    const theme = window.flowTheme.current();
+    const labels = { light: "Light", dark: "Dark", system: "System" };
+    const icons = { light: "sun", dark: "moon", system: "system" };
+    document.getElementById("appearance").innerHTML = `
+      <button type="button" class="btn sm appearance-toggle" data-act="theme-menu" aria-expanded="${themeMenuOpen}" aria-label="Theme: ${labels[theme]}">${icon(icons[theme], C.muted, 16)}<span>${labels[theme]}</span></button>
+      ${themeMenuOpen ? `<div class="row-menu appearance-list" role="menu" aria-label="Choose a theme">${Object.entries(labels).map(([value, label]) => `<button type="button" role="menuitemradio" aria-checked="${theme === value}" data-act="theme" data-value="${value}">${theme === value ? "✓ " : ""}${icon(icons[value], C.muted, 16)}${label}</button>`).join("")}</div>` : ""}`;
   }
 
   let live = null;
@@ -2102,9 +2113,11 @@
     learned: (el) => run(async () => { await api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }); return fetchPage(current()); },
       el.dataset.action === "fix" ? "Fixed every time from now on" : el.dataset.action === "never" ? "Flow will not ask again" : "Forgotten"),
     gesture: (el) => run(() => api("settings/gesture", { gesture: el.dataset.value }), "Changed"),
+    "theme-menu": () => { themeMenuOpen = !themeMenuOpen; renderNav(); },
     theme: (el) => {
       const previous = window.flowTheme.current();
       const choice = el.dataset.value;
+      themeMenuOpen = false;
       const apply = (theme) => { window.flowTheme.apply(theme); refreshColours(); renderNav(); };
       apply(choice);
       run(async () => {

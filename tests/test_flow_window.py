@@ -101,6 +101,52 @@ class TestWindowStates(unittest.TestCase):
         w.minimise()
         self.assertFalse(w.minimised)
 
+    def test_close_hides_the_window_without_quitting_or_losing_the_note(self):
+        s = session()
+        w = self.window(s)
+        note = w.new_note("A note that must stay")
+        w.open()
+        w.activate()
+
+        w.close()
+
+        self.assertFalse(w.visible)
+        self.assertFalse(w.activated)
+        w.open("notes")
+        self.assertTrue(w.visible)
+        self.assertFalse(w.activated)
+        self.assertEqual(w.current_note.id, note.id)
+        self.assertEqual(w.current_note.text, "A note that must stay")
+
+    def test_window_chrome_has_a_close_action_as_well_as_minimise(self):
+        w = self.window()
+        w.new_note("A note")
+        w.open()
+        canvas = Canvas()
+        w.draw(canvas)
+        self.assertIn("Close", str(canvas.texts))
+        self.assertIn("Minimise", str(canvas.texts))
+
+    def test_conversation_draws_questions_as_right_aligned_bubbles(self):
+        s = session(exchanges=[make_entry(ASKED, "Question for Flow"),
+                               make_entry(ANSWERED, "Answer from Flow")])
+        w = self.window(s)
+        w.open_conversation()
+        canvas = Canvas()
+        w.draw(canvas)
+        questions = [item for item in canvas.texts if item[1].get("text") == "Question for Flow"]
+        answers = [item for item in canvas.texts if item[1].get("text") == "Answer from Flow"]
+        self.assertEqual(questions[-1][1]["anchor"], "ne")
+        self.assertEqual(answers[-1][1]["anchor"], "nw")
+        self.assertTrue(any(item[1].get("fill") == w.palette["sheet-sunken"]
+                            for item in canvas.rects))
+
+    def test_conversation_transcript_is_scrollable(self):
+        source = (Path(__file__).resolve().parent.parent / "flow" / "flow_window_tk.py"
+                  ).read_text(encoding="utf-8")
+        self.assertIn("yscrollcommand=", source)
+        self.assertIn("class ConversationTranscript", source)
+
     def test_switching_conversation_tabs_resumes_and_draws_only_that_conversation(self):
         s = session(conversation="conv-a", exchanges=[make_entry(ASKED, "Question A", conv="conv-a")])
         w = self.window(s)
@@ -148,6 +194,26 @@ class TestWindowStates(unittest.TestCase):
                     w._text(None, dark=True)
                 self.assertEqual(text.call_args.kwargs["bg"], palette["preview-bg"])
                 self.assertEqual(text.call_args.kwargs["fg"], palette["preview-ink"])
+
+    def test_system_theme_follows_the_os_for_the_flow_window(self):
+        s = session()
+        s.profile.theme = "system"
+        w = self.window(s)
+        with mock.patch("flow.flow_window._system_dark", return_value=True):
+            self.assertEqual(w.palette, __import__("flow.theme", fromlist=["DARK"]).DARK)
+
+    def test_empty_composer_never_submits_its_placeholder_as_a_question(self):
+        from flow.flow_window_tk import TkFlowWindow
+
+        view = TkFlowWindow.__new__(TkFlowWindow)
+        view.window = mock.Mock()
+        view._entry = mock.Mock()
+        view._entry.get.return_value = ""
+        view._entry_placeholder = True
+        view._ask_entry("Ask a follow-up")
+        view.window.ask.assert_not_called()
+        view.window.ask_about_note.assert_not_called()
+        view.window.open_conversation.assert_not_called()
 
     def test_dark_theme_remaps_the_same_window_roles(self):
         from flow import theme

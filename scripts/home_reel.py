@@ -490,6 +490,15 @@ def photograph_pages(home, out: Path, scale: int = 2, tall: bool = True) -> list
                     page.screenshot(path=str(path), full_page=False)
                     taken.append(path)
                     print(f"  {path.name}", flush=True)
+            page.click('[data-act="theme-menu"]')
+            page.wait_for_selector('.appearance-list')
+            path = out / "home-theme-menu.png"
+            page.screenshot(path=str(path), full_page=False)
+            taken.append(path)
+            print(f"  {path.name}", flush=True)
+            page.click('.appearance-list [data-act="theme"][data-value="light"]')
+            page.wait_for_timeout(3200)
+            assert page.evaluate("document.documentElement.dataset.theme") == "light"
             page.emulate_media(color_scheme="dark")
             page.evaluate("location.hash = '#/settings'")
             page.click('[data-act="settings-section"][data-value="everyday"]')

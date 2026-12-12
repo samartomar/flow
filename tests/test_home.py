@@ -206,6 +206,18 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
         self.assertIn('localStorage.getItem("flow-theme")', bootstrap)
         self.assertIn('"light"', bootstrap)
 
+    def test_light_dark_and_system_are_always_available_outside_settings(self):
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        js = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn('id="appearance"', html)
+        nav = js[js.index("function renderNav"):js.index("let live = null;")]
+        self.assertIn('getElementById("appearance")', nav)
+        self.assertIn('data-act="theme-menu"', nav)
+        self.assertIn('Object.entries(labels)', nav)
+        self.assertIn('data-value="${value}"', nav)
+        for choice in ("light", "dark", "system"):
+            self.assertIn(f'{choice}: "{choice.capitalize()}"', nav)
+
     def test_system_theme_changes_recolour_the_svg_icons_without_a_restart(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn('matchMedia("(prefers-color-scheme: dark)")', js)

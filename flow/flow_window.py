@@ -10,7 +10,9 @@ from __future__ import annotations
 import queue
 import re
 import secrets
+import subprocess
 import sys
+import time
 import webbrowser
 from dataclasses import dataclass, field
 from typing import Callable
@@ -19,8 +21,34 @@ from . import theme
 from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
 
 WINDOW_W, WINDOW_H, STRIP_H = 460, 640, 44
+_SYSTEM_THEME = [0.0, False]
 _LINK = re.compile(r"\[([^]]+)]\((https?://[^)]+)\)")
 _INLINE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*)")
+
+
+def _system_dark() -> bool:
+    now = time.monotonic()
+    if now - _SYSTEM_THEME[0] < 1:
+        return _SYSTEM_THEME[1]
+    dark = False
+    try:
+        if sys.platform == "darwin":
+            answer = subprocess.run(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                capture_output=True, text=True, timeout=1, check=False,
+            )
+            dark = answer.returncode == 0 and answer.stdout.strip() == "Dark"
+        elif sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                dark = winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        dark = False
+    _SYSTEM_THEME[:] = [now, dark]
+    return dark
 
 
 def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
@@ -184,7 +212,8 @@ class FlowWindow:
     @property
     def palette(self):
         profile = getattr(self.session, "profile", None)
-        return theme.DARK if getattr(profile, "theme", "light") == "dark" else theme.LIGHT
+        choice = getattr(profile, "theme", "light")
+        return theme.DARK if choice == "dark" or (choice == "system" and _system_dark()) else theme.LIGHT
 
     def _capture_target(self):
         capture = getattr(self.landing, "capture", None)
@@ -415,6 +444,7 @@ class FlowWindow:
     def open(self, tab: str = "", item: str = "") -> None:
         self.visible = True
         self.activated = False
+        self.minimised = False
         if item:
             found = next((t for t in self.tabs if t.id == item), None)
             if found is None and tab == "notes":
@@ -456,6 +486,15 @@ class FlowWindow:
     def minimise(self) -> None:
         self.minimised = not self.minimised
         self._refresh()
+
+    def close(self) -> None:
+        self.visible = False
+        self.activated = False
+        self.minimised = False
+        if self.view is not None:
+            self.view.hide()
+        else:
+            self._refresh()
 
     @property
     def job_rows(self) -> list:
@@ -617,13 +656,15 @@ class FlowWindow:
                                fill=colors["ink"] if tab is self.current else colors["ink-2"],
                                font=("IBM Plex Sans", 13))
             x += 150
-        canvas.create_text(WINDOW_W - 70, 22, text="+", anchor="center",
+        canvas.create_text(WINDOW_W - 144, 22, text="+", anchor="center",
                            fill=colors["ink-2"], font=("IBM Plex Sans", 16))
-        canvas.create_text(WINDOW_W - 28, 22,
+        canvas.create_text(WINDOW_W - 92, 22,
                            text="Show" if self.minimised else "Minimise",
                            anchor="e", fill=colors["ink-2"], font=("IBM Plex Sans", 10))
+        canvas.create_text(WINDOW_W - 12, 22, text="Close", anchor="e",
+                           fill=colors["ink-2"], font=("IBM Plex Sans", 10))
         if self.windows:
-            canvas.create_text(WINDOW_W - 132, 22, text="—   □   ×", anchor="center",
+            canvas.create_text(WINDOW_W - 198, 22, text="—   □", anchor="center",
                                fill=colors["ink-2"], font=("IBM Plex Sans", 12))
         if self.minimised:
             return
@@ -675,10 +716,22 @@ class FlowWindow:
         else:
             y = 100
             for entry in self.current_exchanges:
-                canvas.create_text(16, y, text=entry.get("text", ""), anchor="nw",
-                                   width=WINDOW_W - 32, fill=colors["ink-2"],
-                                   font=("IBM Plex Sans", 13))
-                y += 70
+                text = entry.get("text", "")
+                if entry.get("kind") == "asked":
+                    lines = max(1, (len(text) + 43) // 44)
+                    height = 26 + lines * 20
+                    canvas.create_rectangle(WINDOW_W - 374, y - 8, WINDOW_W - 16,
+                                            y + height, fill=colors["sheet-sunken"],
+                                            outline=colors["line"])
+                    canvas.create_text(WINDOW_W - 28, y + 8, text=text, anchor="ne",
+                                       width=326, fill=colors["ink"],
+                                       font=("IBM Plex Sans", 13))
+                    y += height + 22
+                else:
+                    canvas.create_text(16, y, text=text, anchor="nw",
+                                       width=WINDOW_W - 32, fill=colors["ink-2"],
+                                       font=("IBM Plex Sans", 13))
+                    y += 70
             for job in self.job_rows:
                 question = getattr(job, "question", None)
                 if question is not None:
