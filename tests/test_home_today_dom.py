@@ -227,6 +227,14 @@ class TestTodayRealDom(unittest.TestCase):
         overlaps = heading["x"] < count["x"] + count["width"] and count["x"] < heading["x"] + heading["width"] and heading["y"] < count["y"] + count["height"] and count["y"] < heading["y"] + heading["height"]
         self.assertFalse(overlaps)
 
+    def test_200_percent_text_reflows_rail_below_the_complete_main_column(self):
+        self.load()
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        main = self.page.locator(".today-main").bounding_box()
+        rail = self.page.locator(".today-rail").bounding_box()
+        self.assertGreaterEqual(rail["y"], main["y"] + main["height"] - 1)
+        self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1440)
+
     def test_light_dark_and_system_dark_remap_real_tokens(self):
         colours = {}
         for theme, system in (("light", "light"), ("dark", "dark"), ("system", "dark")):

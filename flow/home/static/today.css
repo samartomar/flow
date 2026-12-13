@@ -1,7 +1,7 @@
 /* Today owns its page geometry; the shared shell and tokens own the window and controls. */
 #page:has(> .today-page), #page:has(> .today-loading) { gap: 20px; }
 #page:has(> .today-page) > .failure-banners { display: none; }
-.today-page, .today-loading { display: grid; gap: 20px; align-content: start; width: 100%; }
+.today-page, .today-loading { display: grid; gap: 20px; align-content: start; width: 100%; container-type: inline-size; }
 .today-page .page-head, .today-loading .page-head { padding-right: 0; }
 .today-page .page-head > .grow, .today-loading .page-head > .grow { flex: 1; }
 .today-page .page-head .btn, .today-loading .page-head .btn { align-self: flex-start; margin-top: 4px; }
@@ -115,6 +115,12 @@
 .today-loading .summary-card { gap: 14px; }
 @keyframes today-shimmer { to { background-position: -200% 0; } }
 @media (max-width: 1080px) {
+  .today-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .today-rail { grid-template-columns: 1fr 1fr; padding-top: 0; }
+  .today-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .summary-card { padding: 16px; }
+}
+@container (max-width: 1080px) {
   .today-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .today-rail { grid-template-columns: 1fr 1fr; padding-top: 0; }
   .today-row { grid-template-columns: 44px minmax(0, 1fr); }
