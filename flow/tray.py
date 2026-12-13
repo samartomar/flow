@@ -486,17 +486,20 @@ class Tray:
 
         Everything it decides goes on the queue; the UI acts on it from its own loop.
         """
-        if message == _WM_TOAST_SHOW:
-            self._create_stopped_toast()
-            return 0
-        if message == _WM_TOAST_HIDE:
-            self._destroy_stopped_toast()
-            return 0
-        if message == _WM_COMMAND and hwnd == getattr(self, "_toast_hwnd", 0):
-            command = wparam & 0xFFFF
-            if command in (_ID_TOAST_REPORT, _ID_TOAST_RESTART):
-                self.events.put(REPORT if command == _ID_TOAST_REPORT else RESTART)
-                self.withdraw(self._notification_code)
+        if message in (_WM_TOAST_SHOW, _WM_TOAST_HIDE) or (
+                message == _WM_COMMAND and hwnd == getattr(self, "_toast_hwnd", 0)):
+            try:
+                if message == _WM_TOAST_SHOW:
+                    self._create_stopped_toast()
+                elif message == _WM_TOAST_HIDE:
+                    self._destroy_stopped_toast()
+                else:
+                    command = wparam & 0xFFFF
+                    if command in (_ID_TOAST_REPORT, _ID_TOAST_RESTART):
+                        self.events.put(REPORT if command == _ID_TOAST_REPORT else RESTART)
+                        self.withdraw(self._notification_code)
+            except Exception as exc:  # pragma: no cover - belt for a callback
+                print(f"flow: tray toast failed: {exc}", file=sys.stderr, flush=True)
             return 0
         if message == _WM_TRAY:
             event = lparam & 0xFFFF

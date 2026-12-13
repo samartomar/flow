@@ -370,6 +370,12 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
             icon._on_message(100, tray._WM_COMMAND, action, 0)
         return icon, user32
 
+    def test_a_toast_callback_error_cannot_escape_into_windows(self):
+        icon = self.icon()
+        with mock.patch.object(icon, "_create_stopped_toast",
+                               side_effect=OSError("no window")):
+            self.assertEqual(icon._on_message(icon.hwnd, tray._WM_TOAST_SHOW, 0, 0), 0)
+
     def test_stopped_toast_report_and_restart_are_independent_actions(self):
         for command, expected in ((tray._ID_TOAST_REPORT, tray.REPORT),
                                   (tray._ID_TOAST_RESTART, tray.RESTART)):
