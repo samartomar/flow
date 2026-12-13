@@ -908,13 +908,7 @@ class TkFlowWindow:
         home = getattr(self.session, "home", None)
         if home is None:
             return "Flow Home is not available"
-        open_settings = getattr(home, "open_settings", None)
-        if callable(open_settings):
-            return open_settings("agent")
-        try:
-            return home.open("settings", section="agent")
-        except TypeError:
-            return home.open("settings")
+        return home.open("settings", section="agent")
 
     def _provider(self):
         name = str(getattr(self.session, "cli", "") or getattr(self.session, "provider", "") or "Flow")

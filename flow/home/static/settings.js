@@ -155,12 +155,12 @@
     if (context) context.location.hash = "#/home";
     scheduleRestore();
   };
-  const select = (name, context = shared, focus = false) => {
+  const select = (name, context = shared, focus = false, refresh = true) => {
     if (!assets[name]) return false;
     selected = name;
     layer = null;
     if (focus) pendingFocus = `[data-settings-nav="${root(name)}"]`;
-    context?.show();
+    if (refresh) context?.show();
     return true;
   };
   const modal = ({title, body = "", confirmLabel = "Save", cancelLabel = "Cancel", onConfirm, onCancel, danger = false}) => {
@@ -257,7 +257,7 @@
       handler(element, shared);
     }
   });
-  window.FlowSettings = Object.freeze({registerSection, ensure, render: renderSection, action,
+  window.FlowSettings = Object.freeze({registerSection, ensure, render: renderSection, action, select,
     valueRow, switchRow, modal, confirm, toast, close});
   window.FlowPages.register("settings", page);
 })();

@@ -14,7 +14,10 @@
   const start = new URLSearchParams(location.hash.slice(1));
   if (start.get("token")) {
     try { sessionStorage.setItem("flow-token", start.get("token")); } catch (_) { /* private */ }
-    history.replaceState(null, "", "#/" + (PAGES.includes(start.get("page")) ? start.get("page") : "home"));
+    const initialPage = PAGES.includes(start.get("page")) ? start.get("page") : "home";
+    const initialSection = initialPage === "settings" && /^[a-z]+$/.test(start.get("section") || "") ?
+      "/" + start.get("section") : "";
+    history.replaceState(null, "", "#/" + initialPage + initialSection);
   }
   // The machine this page describes. Home is served on 127.0.0.1 only (server.py), so the
   // browser showing it runs on the machine Flow runs on, and its own platform is the
@@ -32,6 +35,7 @@
     const m = location.hash.match(/^#\/([a-z]+)/);
     return m && PAGES.includes(m[1]) ? m[1] : "home";
   };
+  const currentSettingsSection = () => location.hash.match(/^#\/settings\/([a-z]+)/)?.[1] || "";
 
   // ------------------------------------------------------------------ the API
   class Gone extends Error {}
@@ -1688,6 +1692,10 @@
     const name = current();
     await window.FlowPages.ensure(name).catch(() => undefined);
     if (current() !== name) return;
+    if (name === "settings" && currentSettingsSection()) {
+      settingsSection = currentSettingsSection();
+      window.FlowSettings?.select?.(settingsSection, null, false, false);
+    }
     clearTimeout(loadingTimer);
     if (name === "history" || name === "home") {
       loadingTimer = setTimeout(() => {

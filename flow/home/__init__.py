@@ -27,6 +27,14 @@ from .server import HomeServer
 #: run, which the rail does not list: it is opened once, by `__main__`, and left for good.
 PAGES = ("home", "history", "notes", "dictate", "refine", "voice", "styles", "ask",
          "lenses", "models", "settings", "start")
+SETTINGS_SECTIONS = frozenset({"everyday", "microphone", "languages", "shortcuts", "speech",
+                               "agent", "mac", "data", "updates"})
+
+
+def _route(page: str, section: str | None = None) -> str:
+    if page == "settings" and section in SETTINGS_SECTIONS:
+        return f"settings/{section}"
+    return page
 
 
 class Home:
@@ -91,12 +99,14 @@ class Home:
                 self._server = server
             return self._server
 
-    def url(self, page: str = "home") -> str:
+    def url(self, page: str = "home", *, section: str | None = None) -> str:
         server = self.server()
         page = page if page in PAGES else "home"
-        return f"{server.origin}/#token={server.token}&page={page}"
+        route = _route(page, section)
+        selected = f"&section={section}" if route != page else ""
+        return f"{server.origin}/#token={server.token}&page={page}{selected}"
 
-    def open(self, page: str = "home") -> str:
+    def open(self, page: str = "home", *, section: str | None = None) -> str:
         """Open the window at `page`, or bring the open one forward there.
 
         Returns "" when a window is on its way, or a sentence saying why not — which the
@@ -104,6 +114,7 @@ class Home:
         product is being rebuilt to stop.
         """
         page = page if page in PAGES else "home"
+        route = _route(page, section)
         try:
             server = self.server()
         except OSError as exc:
@@ -113,17 +124,17 @@ class Home:
             # Under Flow.app, Home is a window of the app's own (WKWebView), not a
             # browser: a Mac app's settings live in the app (Mac parity slice 4).
             if self._opened_window:
-                self._navigate = page
-            url = self.url(page)
+                self._navigate = route
+            url = self.url(page, section=section)
             link.emit("home", url.replace("/#", f"/?{server.window_query}#", 1))
             self._opened_window = True
             return ""
         if self._opened_window and window.focus(server.window_title):
             # A minimized browser can pause polling. Use its window to decide
             # whether to reopen, then navigate when polling resumes.
-            self._navigate = page
+            self._navigate = route
             return ""
-        url = self.url(page)
+        url = self.url(page, section=section)
         app_url = url.replace("/#", f"/?{server.window_query}#", 1)
         how = window.launch(url, app_url=app_url)
         if how == window.ISOLATED:
@@ -141,7 +152,7 @@ class Home:
         return f"could not open a window - Flow Home's address is on the console ({server.origin})"
 
     def take_navigate(self) -> str | None:
-        """The page an open window should move to, once. Read by the page's poll."""
+        """The page or Settings section an open window should move to, once."""
         page, self._navigate = self._navigate, None
         return page
 

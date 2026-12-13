@@ -205,7 +205,8 @@ class RealTkFlowWindowTest(unittest.TestCase):
         home = mock.Mock()
         self.s.home = home
         self.view.widget("choose-agent").invoke()
-        self.assertTrue(home.open.called or home.open_settings.called)
+        home.open.assert_called_once_with("settings", section="agent")
+        home.open_settings.assert_not_called()
 
     def test_job_files_and_minimised_strip_are_real_native_states(self):
         option = SimpleNamespace(id="allow", label="Go ahead")
