@@ -176,7 +176,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("version-current").cget("text"), "✓ Current")
         self.assertIsNotNone(self.view.widget("version-restore"))
         restores = [child for child in self.view.widget("versions-popover").winfo_children()
-                    if isinstance(child, tk.Button) and child.cget("text") == self.w.restore_label]
+                    if getattr(child, "text", None) == self.w.restore_label]
         self.assertEqual(len(restores), 1)
 
     def test_conversation_has_actions_more_suggestions_and_stable_streaming_stop(self):
@@ -334,11 +334,11 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.w.open("conversation")
         self.update()
         action = self.view.widget("use-as-prompt")
-        self.assertEqual(action.cget("bg"), self.view.palette["sheet"])
-        self.assertEqual(action.cget("fg"), self.view.palette["ink"])
+        self.assertEqual(action.fill, self.view.palette["sheet"])
+        self.assertEqual(action.foreground, self.view.palette["ink"])
         self.w.activate()
         self.update()
-        self.assertEqual(self.view.widget("use-as-prompt").cget("bg"), self.view.palette["primary"])
+        self.assertEqual(self.view.widget("use-as-prompt").fill, self.view.palette["primary"])
 
     def test_empty_draft_and_windows_caption_have_their_drawn_structure(self):
         self.store.create("A recent note")
@@ -376,6 +376,49 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertIn("Move retry and add coverage.", self.view.widget("job-changes").cget("text"))
         self.s.answer_job.assert_not_called()
+
+    def test_answer_overflow_handles_first_click_and_keyboard_at_double_text_size(self):
+        self.s.exchanges = [make_entry(ASKED, "Where?"), make_entry(ANSWERED, "Here.")]
+        self.s.reply = "Here."
+        self.w.open("conversation")
+        self.view.set_text_scale(2)
+        self.update()
+        for key in ("use-as-prompt", "to-a-note", "keep", "answer-more", "composer-entry"):
+            button = self.view.widget(key)
+            self.assertTrue(button.winfo_ismapped(), key)
+            self.assertGreater(button.winfo_width(), 18, key)
+        more = self.view.widget("answer-more")
+        more.event_generate("<ButtonPress-1>", x=8, y=8)
+        self.update()
+        more.event_generate("<ButtonRelease-1>", x=8, y=8)
+        self.update()
+        self.assertTrue(self.w.activated)
+        self.assertTrue(self.view.widget("read-aloud").winfo_ismapped())
+        more = self.view.widget("answer-more")
+        more.focus_force()
+        self.update()
+        more.event_generate("<Return>")
+        self.update()
+        self.assertIsNone(self.view.widget("read-aloud"))
+
+    def test_native_footer_and_drawer_actions_remain_visible_at_both_text_scales(self):
+        self.w.new_note("A note")
+        self.w.open("notes")
+        for scale in (1, 2):
+            self.view.set_text_scale(scale)
+            self.w.preview_send()
+            self.update()
+            self.assertTrue(self.view.widget("back-to-editing").winfo_ismapped())
+            self.assertTrue(self.view.widget("composer-entry").winfo_ismapped())
+            self.w.back_to_editing()
+            self.w.ask_about_note("What is missing?")
+            self.s.events.return_value = [SimpleNamespace(kind="reply", text="An audit trail.")]
+            self.w.pump_events()
+            self.s.events.return_value = []
+            self.update()
+            for key in ("drawer-add", "drawer-close", "drawer-copy", "composer-entry"):
+                self.assertTrue(self.view.widget(key).winfo_ismapped(), key)
+            self.w.close_ask_drawer()
 
     def test_text_scale_200_changes_real_font_metrics_without_changing_window_width(self):
         self.w.new_note("Readable at twice the size")

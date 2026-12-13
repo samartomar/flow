@@ -19,34 +19,36 @@ import tempfile
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
 import flow.flow_window as flow_window_module  # noqa: E402
-from flow.flow_notes import NoteStore  # noqa: E402
-from flow.flow_window import FlowWindow, attach_tk  # noqa: E402
+from flow.flow_notes import ASK_LINE, REFINE_PROMPT, YOU_SAID, NoteStore  # noqa: E402
+from flow.flow_window import FlowTab, FlowWindow, attach_tk  # noqa: E402
 from flow.history import ANSWERED, ASKED, make_entry  # noqa: E402
 
-ANSWER = """## Retry belongs in the scheduler
-
-- Move `retry_budget` into `Scheduler`.
-- Return an acknowledgement token.
-
-```python
-if not batch.acked:
-    self.retry(batch)
+QUESTION = "Should the retry live in the worker or in the scheduler?"
+ANSWER = """Put it in the **scheduler**. The worker can’t tell a slow batch from a lost one, but the scheduler sees both, so it can back off per customer.
+- Move `retry_budget` from `worker.py` into `Scheduler`.
+- Have the worker return an acknowledgement token.
+- Retry only batches without one.
 ```
-
-[Runbook](https://example.com/runbook)"""
-NOTE = """# Audit logging prompt
+if not batch.acked:
+    self.retry(
+        batch,
+        backoff=self.budget.for_(customer),
+    )
+```"""
+NOTE = """Add audit logging to every write path
 
 Writes go through store.py and the two importers. The ingest loop must not slow down.
 
 - Which writes count, and who reads the log?
 - Is async logging acceptable?
-- If logging fails, the write still succeeds."""
+- If logging fails, the write still succeeds and the failure is counted."""
 ROWS = {
     1: "conversation", 2: "streaming", 3: "unfocused", 4: "lens-list",
     5: "note", 6: "note-ask-drawer", 7: "send-preview", 8: "versions",
@@ -58,13 +60,13 @@ ROWS = {
 def capture_cases(platform: str) -> list[dict]:
     cases = []
     for number, name in ROWS.items():
-        host = "macos" if platform == "darwin" else platform
+        host = {"darwin": "macos", "win32": "windows"}.get(platform, platform)
         platforms = ("windows",) if number == 14 else (host,)
         for native_platform in platforms:
             for theme in ("light", "dark", "system"):
                 for text_scale in (100, 200):
                     for device_scale in (1, 2):
-                        windows = native_platform == "windows"
+                        windows = native_platform == "windows" and host != "windows"
                         unavailable_backing = native_platform == "macos" and device_scale == 1
                         blocked = windows or unavailable_backing
                         reason = ("Windows-only native capture is unavailable on macOS."
@@ -243,6 +245,9 @@ def grab(window, path: Path) -> tuple[tuple[int, int], str] | None:
 class NativeWalk:
     def __init__(self):
         import shots
+        from flow.ui import _load_fonts
+
+        _load_fonts()
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -262,14 +267,6 @@ class NativeWalk:
         self.session.reply = ANSWER
         self.window = FlowWindow(self.session, NoteStore(Path(self.tmp.name)), landing=Landing())
         attach_tk(self.window, self.root)
-        self.note = self.window.new_note(NOTE, target=99, target_app="Terminal")
-        self.window.notes.create("# Release note\n\nA small note")
-        self.window.open_conversation()
-        self.session.exchanges = [
-            make_entry(ASKED, "Should retry live in the worker or scheduler?"),
-            make_entry(ANSWERED, ANSWER),
-        ]
-        self.window.answer = ANSWER
 
     def close(self):
         flow_window_module._system_dark = self.system_dark
@@ -292,25 +289,60 @@ class NativeWalk:
         w.notes = NoteStore(Path(self.tmp.name) / case["id"])
         w.tabs = []
         w.current = None
+        number = int(case["row"][2:])
         s.conversation = "conv-retry"
-        s.exchanges = [
-            make_entry(ASKED, "Should retry live in the worker or scheduler?"),
-            make_entry(ANSWERED, ANSWER),
-        ]
-        self.note = w.new_note(NOTE, target=99, target_app="Terminal")
-        w.notes.create("# Release note\n\nA small note")
-        w.open_conversation()
-        w.answer = ANSWER
+        s.workspace = "billing"
+        w.visible = False
+        w.streaming = ""
+        w.answer = s.reply = ""
+        w.conversations = None
+        asked_at = datetime.datetime.now().replace(hour=14, minute=20)
+        s.exchanges = [make_entry(ASKED, QUESTION, at=asked_at.timestamp())]
+        if number == 10:
+            s.exchanges = [make_entry(ASKED, "Go do it: move the retry into the scheduler and add the test.",
+                                      at=asked_at.replace(hour=15, minute=10).timestamp()),
+                           make_entry(ANSWERED, "", at=asked_at.replace(hour=15, minute=12).timestamp())]
+        elif number not in (2, 12):
+            s.exchanges.append(make_entry(ANSWERED, ANSWER, at=asked_at.timestamp()))
+            w.answer = s.reply = ANSWER
+        conversation = w.open_conversation()
+        conversation.title = "Move the retry into the scheduler" if number == 10 else "Retry: worker or scheduler?"
+        # Keep fixture timestamps deterministic without replacing the real NoteStore.
+        def clock(hour, minute, days=0):
+            instant = asked_at.replace(hour=hour, minute=minute) - datetime.timedelta(days=days)
+            return patch("flow.flow_notes.time", SimpleNamespace(time=instant.timestamp))
+
+        if number == 11:
+            with clock(9, 40):
+                self.note = w.notes.create("Audit logging prompt")
+            with clock(8, 0, 12):
+                w.notes.create("Release note, 0.9")
+            w.conversations = SimpleNamespace(list=lambda: [{
+                "conv": "conv-cache", "title": "Cache key and platform",
+                "last": (asked_at - datetime.timedelta(days=1)).timestamp(),
+            }])
+        else:
+            with clock(14, 2):
+                self.note = w.notes.create("add audit logging to every write path but not in the hot loop", YOU_SAID)
+            with clock(14, 3):
+                w.notes.update(self.note.id, "Writes go through store.py and the two importers.")
+            with clock(14, 4):
+                w.notes.update(self.note.id, NOTE.rsplit("\n", 1)[0], REFINE_PROMPT)
+            with clock(14, 6):
+                self.note = w.notes.update(self.note.id, NOTE, ASK_LINE)
+        if number != 9:
+            w.tabs.append(FlowTab(self.note.id, "note", "Audit logging prompt", 99, "Terminal"))
+        if number not in (9, 10):
+            w.tabs.append(FlowTab("conv-cache", "conversation", "Cache key and platform"))
         s.profile.theme = case["theme"]
         flow_window_module._system_dark = (lambda: True) if case["theme"] == "system" else self.system_dark
         case["system_color_scheme"] = "dark (controlled OS remap)" if case["theme"] == "system" else "host"
-        s.profile.lens = "architecture"
-        s.profile.lens_keys = lambda: ("none", "architecture", "business")
+        s.profile.lens = "business" if number == 6 else "architecture"
+        s.profile.lens_keys = lambda: ("architecture", "business", "none")
         s.profile.lens_label = lambda key: {
             "none": "Plain", "architecture": "Architect", "business": "Sceptic",
         }[key]
-        conversation = next((tab for tab in w.tabs if tab.kind == "conversation"), None)
-        w.current = conversation or w.open_conversation()
+        w.current = conversation
         w.visible = True
         w.activated = False
         w.minimised = False
@@ -322,7 +354,7 @@ class NativeWalk:
         w.job_changes_open = False
         w.ask_drawer = False
         w.streaming = ""
-        w.windows = False
+        w.windows = sys.platform == "win32"
         s.cli = "claude"
         s._provider = lambda: "claude"
         s.jobs.jobs = []
@@ -347,13 +379,14 @@ class NativeWalk:
     def set_state(self, number, case):
         w, s = self.window, self.session
         self.reset(case)
-        if number == 1:
+        if number in (1, 14):
             self.activate()
         elif number == 2:
             self.activate()
             s.events = lambda: [SimpleNamespace(
-                kind="window_partial", text="## Retry\n- Moving it into the scheduler")]
+                kind="window_partial", text=ANSWER.split("back off")[0])]
             w.pump_events()
+            s.events = lambda: []
             self.update()
             case["interactions"].append("pumped a controlled real streaming event")
         elif number == 3:
@@ -385,6 +418,11 @@ class NativeWalk:
             self.update()
             if "Persistence probe." not in w.notes.get(self.note.id).text:
                 raise RuntimeError("close/reopen did not flush the real editor")
+            if not case.get("nested_markdown_fixture"):
+                at = datetime.datetime.now().replace(hour=14, minute=6)
+                with patch("flow.flow_notes.time", SimpleNamespace(time=at.timestamp)):
+                    w.notes.update(self.note.id, NOTE, ASK_LINE)
+                w.current.title = "Audit logging prompt"
             self.activate()
             case["interactions"].append("edited, closed, reopened and verified NoteStore persistence")
             case["close_reopen_persistence"] = True
@@ -393,7 +431,8 @@ class NativeWalk:
             self.activate()
             w.ask_about_note("What is missing?")
             s.events = lambda: [SimpleNamespace(
-                kind="reply", text="Keep the log for 90 days. The support team reads it.")]
+                kind="reply", text=("It never says who reads the log. If it’s an auditor, logs must be kept "
+                                   "a year and can’t be edited. Add a line saying who reads it and for how long."))]
             w.pump_events()
             s.events = lambda: []
             self.update()
@@ -407,14 +446,13 @@ class NativeWalk:
         elif number == 8:
             self.note_state()
             self.activate()
-            w.type_note(NOTE + "\n\nWho owns retention?")
-            w.add_line_to_note("Ask added the retention question.")
             w.show_versions()
+            w.select_version(w.version_rows()[-1].id)
             self.update()
             case["interactions"].append("created real versions and opened their popover")
         elif number == 9:
             s.draft.text = ("can you look at why the nightly export skips the last batch "
-                            "and add a test that drains the queue")
+                            "when the queue drains early and maybe add a test that drains it in one tick")
             w.expand_draft()
             self.activate()
             case["interactions"].append("expanded the controlled held draft")
@@ -422,7 +460,9 @@ class NativeWalk:
             option = SimpleNamespace(id="allow", label="Go ahead")
             question = SimpleNamespace(
                 title="Ready to change 3 files",
-                detail="`scheduler.py` `worker.py` `tests/test_retry.py`\nMove retry and add its test.",
+                detail=("`scheduler.py` `worker.py` `tests/test_retry.py`\n"
+                        "Moves the retry budget into the scheduler, returns an acknowledgement "
+                        "from the worker, and adds a test that drains the queue in one tick."),
                 options=(option,),
             )
             s.jobs.jobs = [SimpleNamespace(
@@ -434,11 +474,9 @@ class NativeWalk:
             w._refresh()
             self.activate()
         elif number == 12:
-            w.current = None
-            w.tabs = []
             s.cli = None
             s._provider = lambda: ""
-            w.open_conversation()
+            self.activate()
             w.visible = True
             w._refresh()
             self.update()
@@ -446,6 +484,7 @@ class NativeWalk:
                 raise RuntimeError("no-agent composer is not disabled")
             case["interactions"].append("verified disabled no-agent composer")
         elif number == 13:
+            self.activate()
             w.minimise()
             self.update()
             case["interactions"].append("minimised the real window to its tab strip")
@@ -493,6 +532,14 @@ class NativeWalk:
                 raise RuntimeError("native capture has no pixel variation (locked or blank framebuffer)")
         case["production_dimensions"] = list(dimensions)
         self.after_capture(number, case)
+        if number in (2, 6, 7, 13):
+            after = path.with_name("after-operation.png")
+            result = grab(self.window, after)
+            if not result or result[0] != (460 * case["device_scale"], 640 * case["device_scale"]):
+                raise RuntimeError("post-operation capture missing or unexpected size")
+            case["after_operation_png"] = str(after)
+            if not all(value for key, value in case.items() if key.endswith("_interaction")):
+                raise RuntimeError("post-operation state probe failed")
         return dimensions
 
 
@@ -511,7 +558,17 @@ def reference_shot(browser, case, path):
             document.head.appendChild(style);
         }""")
         if case["text_scale"] != 100:
-            page.evaluate("scale => { document.body.style.zoom = `${scale}%`; }", case["text_scale"])
+            # Enlarge type inside the same 460px window as Tk. Zooming the
+            # document would double both the window and its backing dimensions.
+            page.evaluate("""scale => {
+                const sizes = Array.from(document.querySelectorAll('.fw, .fw *, .minbar, .minbar *'))
+                    .filter(el => el instanceof HTMLElement)
+                    .map(el => [el, getComputedStyle(el).fontSize, getComputedStyle(el).lineHeight]);
+                for (const [el, size, line] of sizes) {
+                    el.style.fontSize = parseFloat(size) * scale + 'px';
+                    if (line !== 'normal') el.style.lineHeight = parseFloat(line) * scale + 'px';
+                }
+            }""", case["text_scale"] / 100)
         page.evaluate("document.fonts.ready")
         page.locator(".fw, .minbar").screenshot(
             path=str(path), animations="disabled", caret="initial", timeout=15000)
