@@ -1,0 +1,48 @@
+{
+  "populated": {
+    "date": "Friday 12 December",
+    "stats": {"today_words": 1284, "today_count": 41, "apps": 6},
+    "accuracy": {"percent": 94, "previous_percent": 91, "trend": "up", "measured_at": 1765483200, "previous_at": 1762113600, "series": [{"at": 1762113600, "errors_per_hundred": 9}, {"at": 1762800000, "errors_per_hundred": 8.4}, {"at": 1763400000, "errors_per_hundred": 7.8}, {"at": 1764000000, "errors_per_hundred": 8}, {"at": 1764600000, "errors_per_hundred": 6.9}, {"at": 1765200000, "errors_per_hundred": 6.4}, {"at": 1765483200, "errors_per_hundred": 6}]},
+    "receipt": {"texts": 9, "audio": 0, "sentence": "Your audio never left this Mac. 9 texts went to Claude Code."},
+    "setup": [], "history": {"choice": "keep", "days": 30},
+    "recent": [
+      {"id": "r1", "time": "16:42", "text": "Look at why the export job skips the final batch when the queue drains early, and add a test that drains it in one tick.", "outcome": "refined", "style": "Prompt", "app": "Terminal", "recover": false},
+      {"id": "r2", "time": "16:31", "text": "Tomasz, the review moves to Thursday at two. Could you send the updated figures before then?", "outcome": "dictated", "app": "Slack", "recover": false},
+      {"id": "r3", "time": "16:20", "text": "Should the retry live in the worker or in the scheduler?", "answer": "In the scheduler. The worker can’t tell a slow batch from a lost one; the scheduler sees both and can back off per customer.", "outcome": "asked", "workspace": "billing", "recover": false},
+      {"id": "r4", "time": "16:02", "text": "and the cache key should still", "outcome": "set_aside", "why": "Too quiet to be sure it was you", "recover": true},
+      {"id": "r5", "time": "15:48", "text": "Ask the build team whether the cache key includes the platform name.", "outcome": "not_pasted", "note": "Terminal was blocking typing", "recover": true},
+      {"id": "r6", "time": "15:30", "text": "Danke, Ines. Die Rechnung kommt morgen früh, mit den neuen Zahlen.", "outcome": "dictated", "language": "German", "app": "Mail", "recover": false},
+      {"id": "r7", "time": "15:12", "text": "Hi Kenji, thanks for the quick turnaround on the migration. I’ve left two small notes on the pull request; neither blocks the merge.", "outcome": "refined", "style": "Email", "app": "Mail", "recover": false}
+    ],
+    "running": true, "health": "ready", "agent_available": true, "day_one": false,
+    "model": {"state": "ready", "progress": 1}, "failures": [],
+    "shortcuts": {"dictate": "Ctrl+Command"},
+    "tips": [{"id": "fix-word", "title": "Try this:", "text": "said Tuesday, meant Thursday? Hold the keys again and say change Tuesday to Thursday."}]
+  },
+  "day_one": {
+    "date": "Friday 12 December", "stats": {"today_words": 0, "today_count": 0, "apps": 0},
+    "accuracy": {"percent": null, "previous_percent": null}, "receipt": {"texts": 0, "audio": 0, "sentence": "Your audio never left this Mac. No texts left this Mac."},
+    "setup": [
+      {"id": "mic", "title": "Microphone", "done": true, "detail": "MacBook Pro Microphone heard you at 09:02", "page": "settings"},
+      {"id": "permissions", "title": "Permissions", "done": true, "detail": "Microphone, Input Monitoring and Accessibility are on", "page": "settings"},
+      {"id": "agent", "title": "Claude Code", "done": true, "detail": "Found on this Mac, for rewriting and questions", "page": "settings"},
+      {"id": "languages", "title": "Languages you speak", "done": false, "detail": "All 25 for now. Hindi and Hinglish aren’t supported.", "page": "settings", "action": "Choose languages"},
+      {"id": "model", "title": "Speech model", "done": false, "detail": "Downloading, 400 of 640 MB", "page": "models"},
+      {"id": "workspace", "title": "A folder for Ask", "done": false, "detail": "The project your questions are about", "page": "settings", "action": "Choose folder"},
+      {"id": "history", "title": "History", "done": false, "detail": "Off. Keeping it lets you find and paste things again.", "page": "history", "action": "Keep 30 days"}
+    ],
+    "history": {"choice": "", "days": 30}, "recent": [], "running": true, "health": "ready", "agent_available": true,
+    "day_one": true, "model": {"state": "loading", "progress": 0.62, "downloaded_bytes": 400000000, "total_bytes": 640000000},
+    "failures": [], "shortcuts": {"dictate": "Ctrl+Command"}, "tips": []
+  },
+  "long_text": {
+    "date": "Friday 12 December", "stats": {"today_words": 1284, "today_count": 41, "apps": 6},
+    "accuracy": {"percent": 94, "previous_percent": 91, "trend": "up", "measured_at": 1765483200, "series": []},
+    "receipt": {"texts": 9, "audio": 0, "sentence": "Your audio never left this Mac. 9 texts went to Claude Code."},
+    "setup": [], "history": {"choice": "keep", "days": 30}, "recent": [
+      {"id": "german", "time": "16:44", "text": "Bitte prüf die Abrechnungsdienstleistungskonfigurationsdatei im Staging, bevor wir die Mandantenfähigkeitsprüfung freigeben.", "outcome": "dictated", "language": "German", "app": "Slack", "recover": false},
+      {"id": "long", "time": "16:39", "text": "Okay so the thing I keep coming back to is that the scheduler owns the retry budget per tenant, but the worker is the only place that knows whether the upstream actually accepted the batch, so either we pass an acknowledgement token back up or we accept that the scheduler will sometimes retry work that already landed, which is fine for idempotent exports but not for the invoice run, and I’d rather we decide that explicitly than find out in production.", "words": 81, "outcome": "refined", "style": "Prompt", "app": "Terminal", "recover": false}
+    ],
+    "running": true, "health": "ready", "agent_available": true, "day_one": false, "model": {"state": "ready", "progress": 1}, "failures": [], "shortcuts": {"dictate": "Ctrl+Command"}, "tips": []
+  }
+}

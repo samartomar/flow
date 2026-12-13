@@ -1,3 +1,4 @@
+import json
 import time
 import unittest
 
@@ -11,6 +12,49 @@ class TestTodayApi(unittest.TestCase):
         self.assertEqual(status, 200)
         expected = time.strftime("%A %d %B").replace(" 0", " ")
         self.assertEqual(page["date"], expected)
+
+    def test_day_one_setup_has_the_drawn_seven_steps_in_order(self):
+        h = Pumped(self)
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual([step["id"] for step in page["setup"]],
+                         ["mic", "permissions", "agent", "languages", "model", "workspace", "history"])
+        self.assertEqual(len(page["setup"]), 7)
+        self.assertEqual(page["setup"][3]["action"], "Choose languages")
+        self.assertEqual(page["setup"][5]["action"], "Choose folder")
+        self.assertEqual(page["setup"][6]["action"], "Keep 30 days")
+
+    def test_counts_apps_and_ask_answers_come_from_real_kept_entries(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        now = time.time()
+        h.session.history.add("dictated", "one", at=now, app="SLACK.EXE")
+        h.session.history.add("refined", "two", at=now + 1, app="OUTLOOK.EXE", cli="claude")
+        h.session.history.add("asked", "question", at=now + 2, conv="c1", ws="/work/billing")
+        h.session.history.add("answered", "real answer", at=now + 3, conv="c1", cli="claude")
+        h.session.history.add("dictated", "three", at=now + 4, app="SLACK.EXE")
+        h.session.history.flush()
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(page["stats"]["today_count"], 4)
+        self.assertEqual(page["stats"]["apps"], 2)
+        asked = next(row for row in page["recent"] if row["outcome"] == "asked")
+        self.assertEqual(asked["answer"], "real answer")
+        self.assertEqual(asked["workspace"], "billing")
+
+    def test_accuracy_series_and_failure_details_feed_the_drawn_states(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        now = time.time()
+        (h.folder / "accuracy.json").write_text(json.dumps([
+            {"at": now - 100, "errors_per_hundred": 9},
+            {"at": now, "errors_per_hundred": 6},
+        ]), encoding="utf-8")
+        h.session.failures = [{"code": "permission_off"}]
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(len(page["accuracy"]["series"]), 2)
+        self.assertEqual(page["accuracy"]["previous_at"], now - 100)
+        self.assertEqual(page["failures"][0]["code"], "permission_off")
+        h.session.failures = [{"code": "core_crashed"}]
+        self.assertEqual(h.call("GET", "/api/home")[1]["failures"][0]["code"], "core_crashed")
 
 
 if __name__ == "__main__":

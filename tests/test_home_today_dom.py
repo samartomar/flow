@@ -1,0 +1,228 @@
+import copy
+import json
+import unittest
+import time
+from pathlib import Path
+
+from flow.home.server import HomeServer
+from test_home import Pumped
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = json.loads((ROOT / "tests" / "fixtures" / "today.json").read_text(encoding="utf-8"))
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+@unittest.skipUnless(sync_playwright is not None and CHROME.exists(), "Playwright and installed Chrome")
+class TestTodayRealDom(unittest.TestCase):
+    def setUp(self):
+        self.h = Pumped(self)
+        self.server = HomeServer(self.h.home.api.handle)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.playwright = sync_playwright().start()
+        self.addCleanup(self.playwright.stop)
+        self.browser = self.playwright.chromium.launch(executable_path=str(CHROME), headless=True)
+        self.addCleanup(self.browser.close)
+        self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        self.page.set_default_timeout(4000)
+
+    def load(self, fixture="populated", change=None):
+        data = copy.deepcopy(FIXTURES[fixture])
+        if change:
+            change(data)
+        self.page.route("**/api/home", lambda route: route.fulfill(json=data))
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
+        self.page.wait_for_selector("#page h1")
+
+    def test_dated_header_opens_native_notes_without_navigation_or_theme_chrome(self):
+        self.load()
+        self.assertEqual(self.page.locator(".today-date").inner_text(), "Friday 12 December")
+        self.assertEqual(self.page.locator(".appearance-toggle").count(), 0)
+        self.page.route("**/api/flow-window/open", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/flow-window/open") as requested:
+            self.page.locator(".page-head [data-tab='notes']").click()
+        self.assertEqual(json.loads(requested.value.post_data), {"tab": "notes", "item": ""})
+        self.assertEqual(self.page.evaluate("location.hash"), "#/home")
+
+    def test_populated_rows_counts_answer_and_recovery_use_real_actions(self):
+        self.load()
+        rows = self.page.locator(".today-row")
+        self.assertEqual(rows.count(), 7)
+        self.assertEqual(rows.nth(0).locator(".today-time").inner_text(), "16:42")
+        self.assertEqual(rows.nth(2).locator(".today-answer").inner_text(), FIXTURES["populated"]["recent"][2]["answer"])
+        self.assertEqual(self.page.locator(".today-count").inner_text(), "41 today")
+        self.assertIn("34 more today", self.page.locator(".today-list-foot").inner_text())
+        self.page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: (text) => { window.copied = text; return Promise.resolve(); }}})")
+        rows.nth(0).hover()
+        rows.nth(0).locator("[data-act='history-copy']").click()
+        self.assertEqual(self.page.evaluate("window.copied"), FIXTURES["populated"]["recent"][0]["text"])
+        self.page.route("**/api/history/recover", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/history/recover") as pasted:
+            rows.nth(1).locator("[data-act='history-recover']").click()
+        self.assertEqual(json.loads(pasted.value.post_data)["id"], "r2")
+        with self.page.expect_request("**/api/history/recover") as recovered:
+            rows.nth(3).locator("[data-act='history-recover']").click()
+        self.assertEqual(json.loads(recovered.value.post_data)["id"], "r4")
+        self.assertEqual(rows.nth(3).locator("[data-act='history-recover']").inner_text(), "Paste it")
+        rows.nth(2).locator("summary").click()
+        self.assertTrue(rows.nth(2).locator("[data-act='history-heard']").is_visible())
+
+    def test_cancelled_and_kept_as_said_offer_their_real_recovery_actions(self):
+        def change(data):
+            data["recent"][0].update(outcome="cancelled", recover=True, note="Cancelled before anything was pasted")
+            data["recent"][1].update(outcome="kept_as_said", recover=True, app="", note="Your words stayed as said")
+        self.load(change=change)
+        cancelled = self.page.locator("[data-row='r1']")
+        self.assertIn("Cancelled", cancelled.locator(".today-outcome").inner_text())
+        self.assertEqual(cancelled.locator("[data-act='history-recover']").inner_text(), "Recover")
+        kept = self.page.locator("[data-row='r2']")
+        self.assertIn("Kept as said", kept.locator(".today-outcome").inner_text())
+        self.assertIn("Paste again", kept.locator("[data-act='history-recover']").inner_text())
+
+    def test_complete_rail_uses_real_measurements_receipt_and_dismissal(self):
+        self.load()
+        self.assertEqual(self.page.locator(".accuracy-number").inner_text(), "94%")
+        self.assertEqual(self.page.locator(".today-trend").inner_text().strip(), "Up from 91% on 3 Nov")
+        self.assertEqual(self.page.locator(".today-spark path").get_attribute("d").count("L"), 6)
+        self.assertEqual(self.page.locator(".today-words").inner_text(), "1,284")
+        self.assertEqual(self.page.locator(".today-apps").inner_text(), "6")
+        self.assertIn("Your audio never left this Mac", self.page.locator(".today-privacy").inner_text())
+        self.page.route("**/api/home/receipt", lambda route: route.fulfill(json={"items": [{"agent": "Claude Code", "kind": "refine", "text": "Real receipt text"}]}))
+        self.page.locator("[data-act='receipt-open']").click()
+        self.assertIn("Real receipt text", self.page.locator(".receipt-detail").inner_text())
+        self.page.locator("[data-act='tip-dismiss']").click()
+        self.assertEqual(self.page.locator(".today-tip").count(), 0)
+        self.assertEqual(self.page.evaluate("localStorage.getItem('flow-tip-dismissed')"), "fix-word")
+
+    def test_day_one_has_three_of_seven_download_example_and_real_choices(self):
+        self.load("day_one")
+        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
+        self.assertEqual(self.page.locator(".setup-today .check").count(), 7)
+        self.assertIn("400 of 640 MB", self.page.locator(".setup-download").inner_text())
+        self.assertEqual(self.page.locator(".page-head [data-tab='notes']").count(), 0)
+        self.assertIn("Nothing said yet", self.page.locator(".today-empty").inner_text())
+        self.assertEqual(self.page.locator(".example-row .today-row").count(), 1)
+        self.page.route("**/api/settings/workspace/add", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/settings/workspace/add"):
+            self.page.locator("[data-act='today-workspace']").click()
+        self.page.route("**/api/history/choice", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/history/choice") as kept:
+            self.page.locator("[data-act='today-history-keep']").click()
+        self.assertEqual(json.loads(kept.value.post_data), {"choice": "keep"})
+        self.assertEqual(self.page.locator("[data-act='today-languages']").get_attribute("href"), "#/settings")
+
+    def test_no_agent_keeps_dictation_ready_and_opens_agent_settings(self):
+        self.load(change=lambda data: data.update(agent_available=False))
+        banner = self.page.locator(".today-banner.info")
+        self.assertIn("Refine and Ask are off.", banner.inner_text())
+        self.assertEqual(banner.locator("a").get_attribute("href"), "#/settings")
+        self.assertIn("Ready for dictation", self.page.locator("#status").inner_text())
+        self.assertIn("No agent: Refine and Ask are off", self.page.locator("#status").inner_text())
+
+    def test_needs_you_banner_and_health_use_the_real_permission_fix(self):
+        failure = {"code": "permission_off", "level": 3, "sentence": "Input Monitoring is off",
+                   "fix": {"label": "Open Input Monitoring", "action": "open_permissions"}}
+        self.load(change=lambda data: data.update(health="needs_you", failures=[failure]))
+        banner = self.page.locator(".today-banner.needs-you")
+        self.assertIn("Input Monitoring is off.", banner.inner_text())
+        self.assertIn("Your shortcut does nothing until it’s on.", banner.inner_text())
+        self.assertIn("Needs you", self.page.locator("#status").inner_text())
+        self.page.route("**/api/failure/fix", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/failure/fix") as fixed:
+            banner.locator("[data-action='open_permissions']").click()
+        self.assertEqual(json.loads(fixed.value.post_data), {"action": "open_permissions"})
+
+    def test_stopped_preserves_recent_words_and_disables_every_paste(self):
+        failure = {"code": "core_crashed", "level": 4, "sentence": "Flow quit at 16:58",
+                   "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        self.load(change=lambda data: data.update(health="stopped", running=False, failures=[failure]))
+        self.assertEqual(self.page.locator(".today-row").count(), 7)
+        self.assertIn("Dictation has stopped.", self.page.locator(".today-banner.wrong").inner_text())
+        self.assertIn("Stopped", self.page.locator("#status").inner_text())
+        self.assertEqual(self.page.locator("[data-act='history-recover']:disabled").count(), 7)
+        self.page.route("**/api/failure/fix", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/failure/fix") as restarted:
+            self.page.locator("[data-action='restart_dictation']").click()
+        self.assertEqual(json.loads(restarted.value.post_data), {"action": "restart_dictation"})
+        self.assertEqual(self.page.locator("[data-action='report_crash']").inner_text(), "Report the crash…")
+
+    def test_long_text_clamps_and_expands_without_hyphenation(self):
+        self.load("long_text")
+        long_row = self.page.locator("[data-row='long']")
+        text = long_row.locator(".today-text")
+        self.assertEqual(text.evaluate("(el) => getComputedStyle(el).webkitLineClamp"), "3")
+        self.assertNotEqual(text.evaluate("(el) => getComputedStyle(el).hyphens"), "auto")
+        long_row.locator("[data-act='row-expand']").click()
+        self.assertNotIn("clamped", text.get_attribute("class"))
+        long_row.locator("[data-act='row-expand']").click()
+        self.assertIn("clamped", text.get_attribute("class"))
+        german = self.page.locator("[data-row='german'] .today-text")
+        self.assertNotEqual(german.evaluate("(el) => getComputedStyle(el).hyphens"), "auto")
+        self.assertLessEqual(german.evaluate("(el) => el.scrollWidth"), german.evaluate("(el) => el.clientWidth"))
+
+    def test_keyboard_focus_rings_the_row_and_reveals_actions(self):
+        self.load()
+        focused = self.page.locator("[data-row='r3']")
+        focused.focus()
+        self.page.keyboard.press("Tab")
+        self.page.keyboard.press("Shift+Tab")
+        self.assertEqual(focused.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
+        time.sleep(0.2)
+        self.assertEqual(focused.locator(".today-actions").evaluate("(el) => getComputedStyle(el).opacity"), "1")
+
+    def test_loading_after_300ms_preserves_header_seven_rows_and_rail(self):
+        data = copy.deepcopy(FIXTURES["populated"])
+        def delayed(route):
+            time.sleep(0.65)
+            route.fulfill(json=data)
+        self.page.route("**/api/home", delayed)
+        self.page.add_init_script("""
+          window.todayLoadingProof = null;
+          new MutationObserver(() => {
+            const loading = document.querySelector('.today-loading');
+            if (loading && !window.todayLoadingProof) window.todayLoadingProof = {
+              at: performance.now(), rows: loading.querySelectorAll('.today-row').length,
+              date: !!loading.querySelector('.today-date'),
+              notes: loading.querySelectorAll('[data-tab="notes"]').length,
+              rail: loading.querySelectorAll('.summary-card').length,
+            };
+          }).observe(document, {childList: true, subtree: true});
+        """)
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home", wait_until="commit")
+        self.page.wait_for_selector(".today-page:not(.today-loading)")
+        proof = self.page.evaluate("window.todayLoadingProof")
+        self.assertGreaterEqual(proof.pop("at"), 250)
+        self.assertEqual(proof, {"rows": 7, "date": True, "notes": 1, "rail": 1})
+
+    def test_1024_reflows_rail_below_list_without_horizontal_overflow(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.load()
+        self.assertEqual(self.page.locator(".today-layout").evaluate("(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"), 1)
+        self.assertEqual(self.page.locator(".today-rail").evaluate("(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"), 2)
+        self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1024)
+        self.page.locator(".today-rail").scroll_into_view_if_needed()
+        self.assertTrue(self.page.locator(".summary-card").is_visible())
+
+    def test_light_dark_and_system_dark_remap_real_tokens(self):
+        colours = {}
+        for theme, system in (("light", "light"), ("dark", "dark"), ("system", "dark")):
+            self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+            self.page.set_default_timeout(4000)
+            self.page.emulate_media(color_scheme=system)
+            self.page.add_init_script(f"localStorage.setItem('flow-theme', '{theme}')")
+            self.load()
+            expected = theme
+            self.assertEqual(self.page.locator("html").get_attribute("data-theme"), expected)
+            colours[theme] = self.page.locator(".summary-card").evaluate("(el) => getComputedStyle(el).backgroundColor")
+            self.assertEqual(self.page.locator(".appearance-toggle").count(), 0)
+        self.assertNotEqual(colours["light"], colours["dark"])
+        self.assertEqual(colours["dark"], colours["system"])
+
+
+if __name__ == "__main__":
+    unittest.main()

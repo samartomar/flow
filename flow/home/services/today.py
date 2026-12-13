@@ -1,6 +1,7 @@
 """Today service behind Home's public API router."""
 
 from .. import api as _api
+from ..voice import accuracy_measurements
 from . import SERVICES
 
 
@@ -37,6 +38,8 @@ class TodayService:
                 "mic": getattr(getattr(s, "mic", None), "device_name", "") or "",
                 "loaded": bool(getattr(asr, "loaded", False)),
                 "loading": bool(getattr(asr, "loading", False)),
+                "downloaded_bytes": getattr(asr, "downloaded_bytes", None),
+                "total_bytes": getattr(asr, "total_bytes", None),
                 # The Speech model row's name, which reads ", on the CPU" after it: an
                 # engine with no tier names (Parakeet, Apple's) is named as itself.api.
                 "final": names[1] if isinstance(names, tuple)
@@ -62,40 +65,38 @@ class TodayService:
         tuned = ""
         if calibrated and profile.calibrated_at:
             tuned = time.strftime("%d %b", time.localtime(profile.calibrated_at))
+        permissions_done = proved("permissions") or older_profile
+        languages_done = proved("languages") or older_profile and bool(getattr(profile, "languages", ()))
+        history_done = proved("history") or older_profile and getattr(profile, "history", None) is not None
+        agent_name = AGENT_NAMES.get(live["cli"], live["cli"]) if live["cli"] else "Ask and Refine"
+        downloading = (live["downloaded_bytes"] is not None and live["total_bytes"])
+        download_detail = (f"Downloading, {round(live['downloaded_bytes'] / 1e6)} of "
+                           f"{round(live['total_bytes'] / 1e6)} MB") if downloading else "Downloading"
         setup = [
             {"id": "mic", "title": "Microphone",
              "done": proved("mic") or older_profile and bool(live["mic"]),
              "detail": live["mic"] or "no microphone found", "page": "settings"},
+            {"id": "permissions", "title": "Permissions", "done": permissions_done,
+             "detail": ("Microphone, Input Monitoring and Accessibility are on" if permissions_done
+                        else "Microphone, Input Monitoring and Accessibility"), "page": "settings"},
+            {"id": "agent", "title": agent_name, "done": bool(live["cli"]),
+             "detail": (f"Found on {HERE}, for rewriting and questions" if live["cli"]
+                        else "install claude or codex to ask questions and refine prompts"),
+             "page": "settings"},
+            {"id": "languages", "title": "Languages you speak", "done": languages_done,
+             "detail": "All 25 for now. Hindi and Hinglish aren’t supported.",
+             "page": "settings", "action": "Choose languages"},
             {"id": "model", "title": "Speech model", "done": live["loaded"],
              "detail": (_loaded_detail(live) if live["loaded"]
-                        else "loading" if live["loading"] else "not loaded yet"),
+                        else download_detail if live["loading"] else "not loaded yet"),
              "page": "models"},
-            {"id": "agent", "title": "Ask and Refine", "done": bool(live["cli"]),
-             "detail": (f"{live['cli']} found on {HERE}" if live["cli"]
-                        else "install claude or codex to ask questions and refine prompts"),
-             "page": "models"},
-            {"id": "workspace", "title": "A workspace for Ask", "done": bool(live["workspace"]),
-             "detail": live["workspace"] or "the project folder answers are about",
-             "page": "settings"},
-            {"id": "voice", "title": "Tune Flow to your voice", "done": calibrated,
-             "detail": f"tuned {tuned}" if tuned else "60 seconds of reading aloud",
-             "page": "voice"},
-            {"id": "words", "title": "Fix the names Flow mishears",
-             "done": live["corrections"] > 0,
-             "detail": (f"{live['corrections']} correction"
-                        + ("" if live["corrections"] == 1 else "s") if live["corrections"]
-                        else 'say "change X to Y", or add a correction on Dictate'),
-             "page": "dictate"},
-            {"id": "permissions", "title": "Permissions",
-             "done": proved("permissions") or older_profile,
-             "detail": "checked during the first run", "page": "settings"},
-            {"id": "languages", "title": "Languages you speak",
-             "done": proved("languages") or older_profile and bool(getattr(profile, "languages", ())),
-             "detail": "your answer is saved, but does not narrow detection yet",
-             "page": "settings"},
-            {"id": "history", "title": "History",
-             "done": proved("history") or older_profile and getattr(profile, "history", None) is not None,
-             "detail": "your keeping choice from the first run", "page": "history"},
+            {"id": "workspace", "title": "A folder for Ask", "done": bool(live["workspace"]),
+             "detail": live["workspace"] or "The project your questions are about",
+             "page": "settings", "action": "Choose folder"},
+            {"id": "history", "title": "History", "done": history_done,
+             "detail": ("On, on this device only" if history_done and getattr(profile, "history", None) == KEEP
+                        else "Off. Keeping it lets you find and paste things again."),
+             "page": "history", "action": "Keep 30 days"},
         ]
         # Both paths passed, never defaulted: the files this session actually uses, which
         # under a test or the demo are not the ones in the user's home folder.
@@ -106,10 +107,22 @@ class TodayService:
         now = time.time()
         h = self.api._history()
         if h.choice == KEEP:
-            recent = [_entry_view(e, now) for e in h.entries(HISTORY_FILTERS["all"])
-                      if e["at"] >= _midnight(now)][:7]
-            for row in recent:
+            today_entries = [e for e in h.entries(HISTORY_FILTERS["all"])
+                             if e["at"] >= _midnight(now)]
+            answers = {}
+            for answer in reversed(h.entries((ANSWERED,))):
+                if answer["at"] >= _midnight(now) and answer.get("conv"):
+                    answers[answer["conv"]] = answer["text"]
+            views = [_entry_view(e, now) for e in today_entries]
+            for row in views:
                 row["side"] = "ask" if row["kind"] == ASKED else "dictate"
+                if row["kind"] == ASKED:
+                    row["answer"] = answers.get(row.get("conv"), "")
+                    row["workspace"] = str(row.get("ws", "")).replace("\\", "/").rstrip("/").split("/")[-1]
+                    row["agent"] = AGENT_NAMES.get(row.get("cli"), row.get("cli", ""))
+            recent = views[:7]
+            today_count = len(views)
+            apps = len({row["app"] for row in views if row.get("app") and row["kind"] != ASKED})
         else:
             recent = []
             for index, item in enumerate(live["recent"]):
@@ -118,11 +131,19 @@ class TodayService:
                                "kind": item["kind"], "text": item["text"],
                                "outcome": "asked" if side == "ask" else "dictated",
                                "recover": False})
+            today_count = len(recent)
+            apps = 0
         snapshot = build_snapshot(s, self.api.home.surface)
+        accuracy = accuracy_summary(self.api.home)
+        series = accuracy_measurements(self.api.home)
+        accuracy["series"] = series
+        accuracy["previous_at"] = series[-2]["at"] if len(series) > 1 else None
         return {
             "date": time.strftime("%A %d %B").replace(" 0", " "),
             "stats": {
                 "today_words": today.words,
+                "today_count": today_count,
+                "apps": apps,
                 "today_minutes": round(today.ms / 60000, 1),
                 "saved_minutes": saved,
                 "typing_wpm": stats.TYPING_WPM,
@@ -142,9 +163,12 @@ class TodayService:
             "receipt": self.api._receipt_summary(),
             "running": snapshot["health"] != "stopped",
             "health": snapshot["health"],
-            "accuracy": accuracy_summary(self.api.home),
+            "failures": snapshot["failures"],
+            "status": snapshot,
+            "accuracy": accuracy,
             "day_one": not recent,
-            "model": snapshot["model"],
+            "model": {**snapshot["model"], "downloaded_bytes": live["downloaded_bytes"],
+                      "total_bytes": live["total_bytes"]},
             "agent_available": bool(live["cli"]),
             "tips": ([] if not recent else [{
                 "id": "fix-word", "title": "Fix a word by saying it",
