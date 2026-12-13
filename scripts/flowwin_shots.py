@@ -20,10 +20,45 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
-import shots  # noqa: E402
 from flow.flow_notes import NoteStore  # noqa: E402
 from flow.flow_window import FlowWindow, attach_tk  # noqa: E402
 from flow.history import ANSWERED, ASKED, make_entry  # noqa: E402
+
+ROWS = {
+    1: "conversation", 2: "streaming", 3: "unfocused", 4: "lens-list",
+    5: "note", 6: "note-ask-drawer", 7: "send-preview", 8: "versions",
+    9: "expand-draft", 10: "job", 11: "empty", 12: "no-agent",
+    13: "minimised", 14: "windows",
+}
+
+
+def capture_cases(platform: str) -> list[dict]:
+    cases = []
+    for number, name in ROWS.items():
+        host = "macos" if platform == "darwin" else platform
+        platforms = ("windows",) if number == 14 else (host,)
+        for native_platform in platforms:
+            for theme in ("light", "dark", "system"):
+                for text_scale in (100, 200):
+                    for device_scale in (1, 2):
+                        windows = native_platform == "windows"
+                        unavailable_backing = native_platform == "macos" and device_scale == 1
+                        blocked = windows or unavailable_backing
+                        reason = ("Windows-only native capture is unavailable on macOS."
+                                  if windows else
+                                  "This Retina host has no real 1x backing; resampling is not a native capture."
+                                  if unavailable_backing else "")
+                        cases.append({
+                            "id": f"FW{number:02d}-{native_platform}-{theme}-{text_scale}-{device_scale}x",
+                            "row": f"FW{number:02d}", "name": name,
+                            "reference_html": f"design/redesign/screens/flowwin/{number}-{name}.html",
+                            "platform": native_platform, "viewport": (1440, 900),
+                            "native_size": (460, 44 if number == 13 else 640),
+                            "theme": theme, "text_scale": text_scale,
+                            "device_scale": device_scale, "blocked": blocked, "reason": reason,
+                            "status": "unverified" if blocked else "pending",
+                        })
+    return cases
 
 ANSWER = """## Retry belongs in the scheduler
 
@@ -78,6 +113,8 @@ def capture(window, path: Path) -> bool:
 
 
 def main() -> int:
+    import shots
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=Path(".shots/flowwin"))
     args = parser.parse_args()
