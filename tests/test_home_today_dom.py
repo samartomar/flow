@@ -71,6 +71,9 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(rows.nth(3).locator("[data-act='history-recover']").inner_text(), "Paste it")
         rows.nth(2).locator("summary").click()
         self.assertTrue(rows.nth(2).locator("[data-act='history-heard']").is_visible())
+        time.sleep(2.2)
+        self.assertTrue(rows.nth(2).locator("[data-act='history-heard']").is_visible())
+        expect(rows.nth(2).locator(".today-actions")).to_have_css("opacity", "1")
 
     def test_cancelled_and_kept_as_said_offer_their_real_recovery_actions(self):
         def change(data):
