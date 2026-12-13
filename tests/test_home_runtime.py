@@ -10,6 +10,71 @@ from test_home import TestTheServerAnswersOnlyItsOwnWindow
 STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
 
 
+class TestGeneratedHomeIcons(unittest.TestCase):
+    def test_icon_api_uses_the_generated_drawings_and_legacy_names(self):
+        import importlib.util
+
+        source = (STATIC / "app.js").read_text(encoding="utf-8")
+        icons_path = STATIC.parents[2] / "design" / "redesign" / "system" / "icons.py"
+        spec = importlib.util.spec_from_file_location("home_generated_icons", icons_path)
+        icons = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(icons)
+        self.assertNotIn("const PATHS = {", source)
+        for name, (body, _use) in icons.ICONS.items():
+            with self.subTest(icon=name):
+                key = f'"{name}"' if "-" in name else name
+                self.assertIn(f'{key}: \'{body}\'', source)
+        for legacy, drawn in {
+            "wave": "voice", "chat": "ask", "layers": "models", "sliders": "settings",
+            "system": "app", "chip": "app", "lock": "shield", "warn": "warning",
+            "circle": "info", "circlecheck": "success", "refresh": "retry",
+            "arrow": "send", "pencil": "refine", "bookmark": "keep", "aside": "warning",
+            "x": "close",
+        }.items():
+            with self.subTest(legacy=legacy):
+                self.assertIn(f'{legacy}: "{drawn}"', source)
+        self.assertIn('viewBox="0 0 16 16"', source)
+        self.assertIn("sw = STROKE", source)
+        self.assertIn("GENERATED_PATHS[ICON_ALIASES[name] || name]", source)
+
+
+class TestHomeShellComposition(unittest.TestCase):
+    def setUp(self):
+        self.source = (STATIC / "app.js").read_text(encoding="utf-8")
+
+    def test_rail_uses_drawn_names_real_badges_and_compact_hooks(self):
+        for drawn in ('icon: "note"', 'icon: "mic"', 'icon: "refine"',
+                      'icon: "ask"', 'icon: "settings"'):
+            self.assertIn(drawn, self.source)
+        self.assertIn("live?.badges?.[n.id]", self.source)
+        self.assertIn('class="count"', self.source)
+        self.assertIn('data-route="${n.id}"', self.source)
+        poll = self.source[self.source.index("async function poll()"):]
+        self.assertIn("renderNav();", poll)
+
+    def test_status_names_health_microphone_engine_and_agent_without_a_mode_action(self):
+        status = self.source[self.source.index("function renderStatus()"):]
+        status = status[:status.index("\n  }\n")]
+        for content in ('class="row health health-', 'class="row line"', '"mic-off"', 'icon("models"',
+                        'icon("terminal"', "live.agent", "live.model"):
+            self.assertIn(content, status)
+        self.assertNotIn('class="mode ', status)
+        self.assertNotIn("MODE_WORD", status)
+        self.assertNotIn("glyph(", status)
+
+    def test_native_open_is_shared_and_ask_rows_do_not_enter_legacy_ask(self):
+        self.assertIn("function openFlowWindow(tab, item = \"\")", self.source)
+        self.assertIn('api("flow-window/open", {tab, item})', self.source)
+        context = self.source[self.source.index("function pageContext()"):]
+        context = context[:context.index("\n  }\n")]
+        self.assertIn("openFlowWindow", context)
+        ask = self.source[self.source.index("function renderAskHome(d)"):]
+        ask = ask[:ask.index("\n  }\n")]
+        self.assertIn('data-act="flow-window-open" data-tab="conversations"', ask)
+        self.assertNotIn('data-act="conv-open"', ask)
+        self.assertIn('el.dataset.conv || el.dataset.item || ""', self.source)
+
+
 class TestPageRuntime(unittest.TestCase):
     def test_register_ensure_render_and_action_delegate_with_shared_context(self):
         script = r"""
