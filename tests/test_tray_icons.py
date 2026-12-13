@@ -2,8 +2,10 @@ import hashlib
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from flow import tray_icons
+from scripts import make_tray_icons
 
 
 ORACLE = json.loads((Path(__file__).with_name("tray_icon_oracle.json")).read_text())
@@ -30,6 +32,13 @@ class TestRuntimeTrayIcons(unittest.TestCase):
                             self.assertEqual(pixels.dtype.name, "uint8")
                             self.assertEqual(hashlib.sha256(pixels.tobytes()).hexdigest(),
                                              expected["frames"][str(size)])
+
+    def test_the_developer_exporter_uses_the_runtime_generator(self):
+        with mock.patch.object(tray_icons, "ico", return_value=b"runtime resource") as ico:
+            files = make_tray_icons.wanted()
+        self.assertEqual(len(files), 10)
+        self.assertEqual(set(files.values()), {b"runtime resource"})
+        self.assertEqual(ico.call_count, 10)
 
 
 if __name__ == "__main__":
