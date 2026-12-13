@@ -182,6 +182,9 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
         icon.health = "ready"
         icon.failure = None
         icon.events = queue.Queue()
+        icon._notification_code = ""
+        icon._notification_action = ""
+        icon._toast_hwnd = 0
         return icon
 
     def test_all_five_health_states_have_words_and_modify_the_real_icon_record(self):
@@ -339,6 +342,60 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
                 mock.patch.object(entrypoint.webbrowser, "open") as opened:
             self.assertIsNone(entrypoint._recover(2))
         self.assertIn("page=settings", opened.call_args.args[0])
+
+    def stopped_toast(self, action):
+        icon = self.icon()
+        user32 = mock.Mock()
+        user32.CreateWindowExW.side_effect = (100, 101, 102, 103, 104, 105)
+        user32.GetDpiForWindow.return_value = 96
+
+        def workarea(_action, _param, rect, _flags):
+            rect._obj.right = 1440
+            rect._obj.bottom = 900
+
+        user32.SystemParametersInfoW.side_effect = workarea
+        failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
+                   "draft": "private dictated words",
+                   "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+            icon.notify(failure)
+            self.assertEqual(user32.PostMessageW.call_args.args[1], tray._WM_TOAST_SHOW)
+            icon._on_message(icon.hwnd, tray._WM_TOAST_SHOW, 0, 0)
+            texts = [call.args[2] for call in user32.CreateWindowExW.call_args_list]
+            self.assertIn("Dictation has stopped", texts)
+            self.assertIn("Holding your shortcut does nothing until it restarts.", texts)
+            self.assertIn("Report the crash…", texts)
+            self.assertIn("Restart dictation", texts)
+            self.assertNotIn("private dictated words", " ".join(texts))
+            icon._on_message(100, tray._WM_COMMAND, action, 0)
+        return icon, user32
+
+    def test_stopped_toast_report_and_restart_are_independent_actions(self):
+        for command, expected in ((tray._ID_TOAST_REPORT, tray.REPORT),
+                                  (tray._ID_TOAST_RESTART, tray.RESTART)):
+            with self.subTest(expected=expected):
+                icon, _user32 = self.stopped_toast(command)
+                self.assertEqual(icon.events.get_nowait(), expected)
+                self.assertTrue(icon.events.empty())
+
+    def test_stopped_toast_is_once_per_cause_and_withdraws_when_fixed(self):
+        from flow.notifications import Notifications
+
+        icon = self.icon()
+        user32 = mock.Mock()
+        failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
+                   "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        notifications = Notifications(icon)
+        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+            notifications.sync({"failures": [failure]})
+            notifications.sync({"failures": [failure]})
+            shows = [call for call in user32.PostMessageW.call_args_list
+                     if call.args[1] == tray._WM_TOAST_SHOW]
+            self.assertEqual(len(shows), 1)
+            notifications.sync({"failures": []})
+            self.assertEqual(user32.PostMessageW.call_args.args[1], tray._WM_TOAST_HIDE)
+        self.assertEqual(icon._notification_code, "")
+        self.assertEqual(icon._notification_action, "")
 
     def test_a_toast_contains_only_the_failure_and_is_withdrawn_by_cause(self):
         icon = self.icon()

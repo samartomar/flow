@@ -55,6 +55,8 @@ HIDE_HOUR = "hide_hour"
 #: reserved for an application's own use, which is exactly what this is.
 _WM_APP = 0x8000
 _WM_TRAY = _WM_APP + 1
+_WM_TOAST_SHOW = _WM_APP + 2
+_WM_TOAST_HIDE = _WM_APP + 3
 
 #: Menu command ids. Any positive int the popup can return; they mean nothing outside it.
 _ID_SHOW = 1
@@ -67,6 +69,8 @@ _ID_OPEN_NOTES = 7
 _ID_SETTINGS = 8
 _ID_MICROPHONE = 9
 _ID_HIDE_HOUR = 10
+_ID_TOAST_REPORT = 1001
+_ID_TOAST_RESTART = 1002
 
 _WM_DESTROY = 0x0002
 _WM_RBUTTONUP = 0x0205
@@ -91,6 +95,14 @@ _MF_SEPARATOR = 0x0800
 _MF_CHECKED = 0x8
 _TPM_RETURNCMD = 0x0100
 _TPM_RIGHTBUTTON = 0x0002
+_WS_POPUP = 0x80000000
+_WS_CHILD = 0x40000000
+_WS_VISIBLE = 0x10000000
+_WS_EX_TOPMOST = 0x8
+_WS_EX_TOOLWINDOW = 0x80
+_WM_SETFONT = 0x0030
+_SPI_GETWORKAREA = 0x0030
+_DEFAULT_GUI_FONT = 17
 
 _LRESULT = ctypes.c_ssize_t
 
@@ -189,6 +201,8 @@ def _declare() -> None:
     u.DestroyIcon.restype = wintypes.BOOL
     u.DestroyIcon.argtypes = [wintypes.HICON]
     u.CreatePopupMenu.restype = wintypes.HMENU
+    u.GetSysColorBrush.restype = wintypes.HBRUSH
+    u.GetSysColorBrush.argtypes = [ctypes.c_int]
     u.TrackPopupMenu.restype = wintypes.BOOL
     u.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int,
                                  ctypes.c_int, ctypes.c_int, wintypes.HWND,
@@ -196,6 +210,14 @@ def _declare() -> None:
     u.DestroyWindow.argtypes = [wintypes.HWND]
     u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
                                wintypes.WPARAM, wintypes.LPARAM]
+    u.SendMessageW.restype = _LRESULT
+    u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                               wintypes.WPARAM, wintypes.LPARAM]
+    u.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT,
+                                        wintypes.LPVOID, wintypes.UINT]
+    if hasattr(u, "GetDpiForWindow"):
+        u.GetDpiForWindow.restype = wintypes.UINT
+        u.GetDpiForWindow.argtypes = [wintypes.HWND]
     ctypes.windll.kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
     ctypes.windll.kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 
@@ -230,6 +252,7 @@ class Tray:
         self.failure = None
         self._notification_code = ""
         self._notification_action = ""
+        self._toast_hwnd = 0
 
     # -- the thread that owns the window ------------------------------------
 
@@ -253,6 +276,7 @@ class Tray:
         if not self.hwnd:
             return
         try:
+            self._destroy_stopped_toast()
             _shell().Shell_NotifyIconW(_NIM_DELETE, ctypes.byref(self._icon_data()))
             ctypes.windll.user32.DestroyWindow(self.hwnd)
             if self._hicon:
@@ -343,25 +367,80 @@ class Tray:
         _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
 
     def notify(self, failure: dict) -> None:
-        """Show a Windows notification-area toast with a safe fixing action."""
-        self._notification_code = failure["code"]
+        """Show a cause-only notification, with two independent actions for a crash."""
+        code = failure["code"]
+        if code == "core_crashed" and code == self._notification_code:
+            return
+        if self._notification_code == "core_crashed" and code != "core_crashed":
+            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
+        self._notification_code = code
         self._notification_action = failure["fix"]["action"]
+        if code == "core_crashed":
+            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_TOAST_SHOW, 0, 0)
+            return
         data = self._icon_data()
         data.uFlags |= _NIF_INFO
         data.szInfo = failure["sentence"]
         data.szInfoTitle = f"Flow: {self._HEALTH_WORD[self.health]}"
-        data.dwInfoFlags = _NIIF_ERROR if failure["code"] == "core_crashed" else _NIIF_WARNING
+        data.dwInfoFlags = _NIIF_WARNING
         _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
 
     def withdraw(self, code: str) -> None:
         if code != self._notification_code:
             return
-        data = self._icon_data()
-        data.uFlags |= _NIF_INFO
-        data.szInfo = ""
-        data.szInfoTitle = ""
-        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+        if code == "core_crashed":
+            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
+        else:
+            data = self._icon_data()
+            data.uFlags |= _NIF_INFO
+            data.szInfo = ""
+            data.szInfoTitle = ""
+            _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
         self._notification_code = self._notification_action = ""
+
+    def _destroy_stopped_toast(self) -> None:
+        hwnd = getattr(self, "_toast_hwnd", 0)
+        if hwnd:
+            ctypes.windll.user32.DestroyWindow(hwnd)
+            self._toast_hwnd = 0
+
+    def _create_stopped_toast(self) -> None:
+        """Create a native topmost toast on the tray thread, never with dictated text."""
+        self._destroy_stopped_toast()
+        u = ctypes.windll.user32
+        dpi = u.GetDpiForWindow(self.hwnd) if hasattr(u, "GetDpiForWindow") else 96
+        scale = (dpi or 96) / 96
+        size = lambda value: round(value * scale)
+        width, height = size(364), size(166)
+        work = wintypes.RECT()
+        u.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(work), 0)
+        x, y = work.right - width - size(12), work.bottom - height - size(60)
+        toast = u.CreateWindowExW(
+            _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW, getattr(self, "_class", "FlowTray"),
+            "Flow", _WS_POPUP, x, y, width, height, None, None, None, None)
+        if not toast:
+            return
+        self._toast_hwnd = toast
+        font = u.GetStockObject(_DEFAULT_GUI_FONT)
+        controls = []
+        for text, left, top, w, h in (
+                ("Flow", 16, 10, 332, 18),
+                ("Dictation has stopped", 16, 34, 332, 22),
+                ("Holding your shortcut does nothing until it restarts.", 16, 61, 332, 38)):
+            controls.append(u.CreateWindowExW(
+                0, "Static", text, _WS_CHILD | _WS_VISIBLE,
+                size(left), size(top), size(w), size(h), toast, None, None, None))
+        for text, command, left in (("Report the crash…", _ID_TOAST_REPORT, 16),
+                                    ("Restart dictation", _ID_TOAST_RESTART, 188)):
+            controls.append(u.CreateWindowExW(
+                0, "Button", text, _WS_CHILD | _WS_VISIBLE,
+                size(left), size(116), size(160), size(32), toast,
+                wintypes.HMENU(command), None, None))
+        for control in controls:
+            if control:
+                u.SendMessageW(control, _WM_SETFONT, font, 1)
+        u.ShowWindow(toast, 1)
+        u.UpdateWindow(toast)
 
     def _serve(self) -> None:
         """Register, create, add the icon, then pump messages until the window dies."""
@@ -386,6 +465,7 @@ class Tray:
         cls.cbSize = ctypes.sizeof(_WNDCLASSEXW)
         cls.lpfnWndProc = self._proc
         cls.hInstance = ctypes.windll.kernel32.GetModuleHandleW(None)
+        cls.hbrBackground = user32.GetSysColorBrush(5)
         cls.lpszClassName = self._class
         if not user32.RegisterClassExW(ctypes.byref(cls)):
             return False
@@ -406,6 +486,18 @@ class Tray:
 
         Everything it decides goes on the queue; the UI acts on it from its own loop.
         """
+        if message == _WM_TOAST_SHOW:
+            self._create_stopped_toast()
+            return 0
+        if message == _WM_TOAST_HIDE:
+            self._destroy_stopped_toast()
+            return 0
+        if message == _WM_COMMAND and hwnd == getattr(self, "_toast_hwnd", 0):
+            command = wparam & 0xFFFF
+            if command in (_ID_TOAST_REPORT, _ID_TOAST_RESTART):
+                self.events.put(REPORT if command == _ID_TOAST_REPORT else RESTART)
+                self.withdraw(self._notification_code)
+            return 0
         if message == _WM_TRAY:
             event = lparam & 0xFFFF
             try:
@@ -424,7 +516,10 @@ class Tray:
                 print(f"flow: tray click failed: {exc}", file=sys.stderr, flush=True)
             return 0
         if message == _WM_DESTROY:
-            ctypes.windll.user32.PostQuitMessage(0)
+            if hwnd == getattr(self, "_toast_hwnd", 0):
+                self._toast_hwnd = 0
+            elif hwnd == self.hwnd:
+                ctypes.windll.user32.PostQuitMessage(0)
             return 0
         return ctypes.windll.user32.DefWindowProcW(
             wintypes.HWND(hwnd), wintypes.UINT(message),
