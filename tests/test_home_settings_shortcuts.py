@@ -213,7 +213,9 @@ class TestShortcutRecorderStyles(unittest.TestCase):
                      "padding: 12px 16px", "line-height: 18px"):
             self.assertIn(text, css)
         self.assertNotIn("body:has(.settings-shortcut-row) .settings-dialog", css)
-        self.assertNotIn("flex-wrap: wrap", css)
+        self.assertNotRegex(css, r"\.settings-shortcut-row[^{}]*\{[^}]*flex-wrap: wrap")
+        self.assertIn(".recorder .keys { flex-wrap: wrap;", css)
+        self.assertIn(".recorder .kbd.lit { white-space: nowrap;", css)
 
 
 class TestNativeButtonRecorderQueue(unittest.TestCase):
