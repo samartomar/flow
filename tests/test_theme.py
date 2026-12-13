@@ -130,10 +130,10 @@ class TestOneTokenSource(unittest.TestCase):
         self.assertNotIn('>Type</b>', source)
         self.assertNotIn("Type mode", source)
 
-    def test_the_pill_keeps_its_rest_geometry_and_decided_constants(self):
+    def test_the_pill_keeps_its_primary_geometry_and_decided_constants(self):
         from flow import theme
 
-        self.assertEqual((theme.PILL_W, theme.PILL_H, theme.PILL_RADIUS), (120, 34, 17))
+        self.assertEqual((theme.PRIMARY_PILL_W, theme.PILL_H, theme.PILL_RADIUS), (192, 34, 17))
         self.assertEqual(theme.RECOVER, "#F68C36")
         self.assertEqual(theme.DIMBAR_RECOVER, "#4D3324")
         self.assertEqual(theme.STROKE, 1.4)
@@ -145,7 +145,7 @@ class TestOneTokenSource(unittest.TestCase):
         self.assertIs(ui_compact.RECOVER, theme.RECOVER)
         self.assertIs(ui.RECOVER_ACCENT, theme.RECOVER)
         self.assertIs(ui_compact.STRIP, theme.STRIP)
-        self.assertEqual(ui_compact.PILL_W, theme.PILL_W)
+        self.assertEqual(ui_compact.PILL_W, theme.PRIMARY_PILL_W)
 
 
 class TestMeaningColourContrast(unittest.TestCase):

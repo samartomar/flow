@@ -1,4 +1,4 @@
-"""The compact pill's whole vocabulary: two colours, a meter, three gestures.
+"""The compact primary capsules, their state rings and complete interaction lifecycle.
 
 Everything here goes through `CompactPill._draw` and `_frame` on a fake canvas
 and a fake session rather than through a real window, for the reason
@@ -208,12 +208,11 @@ def mic_items(p, y0: int = 0) -> list:
     """Every item drawn inside the mic glyph's own 14×18 box, as
     `(kind, colour, filled)`.
 
-    The box is the frame `_draw_face` reserves (`MIC_X`, `MIC_Y`), and nothing
-    else on the pill fits inside it: the meter starts at `METER_X`, and the
-    capsule, its ring and the inset highlight all span the whole window. So
+    The box is the Dictate capsule's microphone frame. The capsule body, ring
+    and highlight have different extents, so
     "what is in the box" is exactly "what the mic drew".
     """
-    x1, y1 = uc.MIC_X, y0 + uc.MIC_Y
+    x1, y1 = 15, y0 + 8
     x2, y2 = x1 + uc.glyphs.MIC_UNIT_W, y1 + uc.glyphs.MIC_UNIT_H
 
     def inside(coords) -> bool:
@@ -256,28 +255,6 @@ def glyph_stroke(p) -> str:
     return colour
 
 
-def meter_bars(p, colour) -> list:
-    """The meter's bars as `(x1, y1, x2, y2)`, whichever primitive drew them.
-
-    Rounded above their own cap diameter and squared below it (`_draw_face`,
-    ui.py:5056's rule), so a bar is a polygon at some levels and a rectangle
-    at others — the bbox is the thing the geometry assertions are about.
-    `BAR_W` wide, which is also what tells a bar from the pin's body, the one
-    other fill on the face that can wear the same grey."""
-    out = [tuple(r[:4]) for r in p.canvas.rects if r[4] == colour]
-    for coords, fill, _outline in p.canvas.polys:
-        if fill != colour:
-            continue
-        # `create_polygon(pts, **kw)` — the fake keeps `*a`, so the flat point
-        # list arrives wrapped in a one-tuple, or loose when a glyph passes it.
-        pts = coords[0] if len(coords) == 1 else coords
-        xs, ys = pts[0::2], pts[1::2]
-        if max(xs) - min(xs) > uc.BAR_W + 1e-6:
-            continue
-        out.append((min(xs), min(ys), max(xs), max(ys)))
-    return sorted(out)
-
-
 class TestTheGlyphCarriesTheMode(unittest.TestCase):
     def test_type_is_white(self):
         p = pill(State.LISTENING, mode=DICTATE)
@@ -288,8 +265,9 @@ class TestTheGlyphCarriesTheMode(unittest.TestCase):
 
     def test_ask_is_violet(self):
         p = pill(State.LISTENING, mode=CONVERSE)
-        p._draw()
-        self.assertEqual(glyph_stroke(p), uc.MODE_TINT[CONVERSE])
+        with mock.patch.object(uc.glyphs, "mode", wraps=uc.glyphs.mode) as mode:
+            p._draw()
+        self.assertEqual(mode.call_args_list[-1].args[3], uc.MODE_TINT[CONVERSE])
         self.assertEqual(uc.MODE_TINT[CONVERSE], "#B48EF5")
 
     def test_refines_gold_joined_the_map_with_the_mode(self):
@@ -300,8 +278,9 @@ class TestTheGlyphCarriesTheMode(unittest.TestCase):
 
     def test_refine_is_gold(self):
         p = pill(State.LISTENING, mode=REFINE)
-        p._draw()
-        self.assertEqual(glyph_stroke(p), uc.REFINE_GOLD)
+        with mock.patch.object(uc.glyphs, "mode", wraps=uc.glyphs.mode) as mode:
+            p._draw()
+        self.assertEqual(mode.call_args_list[0].args[3], uc.REFINE_GOLD)
 
 
 class TestTheRingCarriesTheState(unittest.TestCase):
@@ -330,19 +309,18 @@ class TestTheRingCarriesTheState(unittest.TestCase):
         self.assertTrue(ring_items(p))
         self.assertTrue(all(w == 1 for _c, w in ring_items(p)))
 
-    def test_needs_you_is_orange_with_its_dimmed_meter(self):
+    def test_needs_you_is_orange_on_the_active_capsule(self):
         p = pill(State.IDLE, armed=False, _recover=2)
         p._draw()
         self.assertEqual(rings(p), ["#F68C36"])
-        self.assertTrue(meter_bars(p, "#4D3324"))
-        self.assertEqual(uc.DIMBAR[uc.RECOVER], "#4D3324")
+        self.assertEqual(len(strokes(p, uc.RECOVER)), 1)
 
-    def test_rest_keeps_the_decided_geometry(self):
-        self.assertEqual((uc.PILL_W, uc.PILL_H), (120, 34))
+    def test_rest_keeps_the_decided_primary_geometry(self):
+        self.assertEqual((uc.PILL_W, uc.PILL_H), (192, 34))
         p = pill(State.IDLE, armed=False)
         p._draw()
         self.assertEqual(rings(p), [])
-        self.assertTrue(meter_bars(p, uc.DIM))
+        self.assertEqual(len(bodies(p, uc.SHELL)), 3)
 
     def test_rest_is_no_ring(self):
         for state in (State.IDLE, State.DRAFT):
@@ -483,11 +461,11 @@ class TestTheCapsuleIsFilled(unittest.TestCase):
     right-click meant for the menu fell through to whatever was behind.
     """
 
-    def test_the_shell_covers_the_pill(self):
+    def test_the_shell_covers_all_three_capsules(self):
         p = pill(State.IDLE, armed=False)
         p._draw()
-        (_pts, bbox), = bodies(p, uc.SHELL)
-        self.assertEqual(bbox, (0, 0, uc.PILL_W, uc.PILL_H))
+        self.assertEqual([bbox for _pts, bbox in bodies(p, uc.SHELL)], [
+            (0, 0, 44, 34), (50, 0, 118, 34), (124, 0, 192, 34)])
 
 
 class TestTheCapsuleMatchesTheCanvas(unittest.TestCase):
@@ -495,85 +473,51 @@ class TestTheCapsuleMatchesTheCanvas(unittest.TestCase):
     when the canvas and memory disagree. The photographs in `.shots/` are the
     visual gate; these pin the geometry headless."""
 
-    def test_the_body_is_a_true_stadium(self):
-        # Every point on the body is on the stadium: semicircular ends of
-        # radius h/2 and straight runs between them. `_round_rect` at r = h/2
-        # is a rounded rectangle and misses by several pixels, which is what
-        # `.shots/01-compact-rest.png` showed before `_capsule` existed.
+    def test_each_primary_body_is_a_true_stadium(self):
         p = pill(State.IDLE, armed=False)
         p._draw()
-        (pts, _bbox), = bodies(p, uc.SHELL)
-        self.assertLess(off_stadium(pts, 0, 0, uc.PILL_W, uc.PILL_H), 0.01)
-        # And it really is round at the ends: the leftmost point is on the
-        # vertical centre line, where only a semicircle puts it.
-        left = min(pts)
-        self.assertEqual(left[0], 0)
-        self.assertAlmostEqual(left[1], uc.PILL_H / 2)
+        drawn = bodies(p, uc.SHELL)
+        for (pts, _bbox), (x1, y1, x2, y2) in zip(drawn, uc.SPLIT_RECTS and [
+                (0, 0, 44, 34), (50, 0, 118, 34), (124, 0, 192, 34)]):
+            self.assertLess(off_stadium(pts, x1, y1, x2, y2), 0.01)
+            left = min(pts)
+            self.assertEqual(left[0], x1)
+            self.assertAlmostEqual(left[1], uc.PILL_H / 2)
 
-    def test_the_ring_traces_the_body_it_is_drawn_on(self):
-        # Fill and stroke come from one point run, inset by half the stroke.
-        # They were a pieslice and an arc, which do not rasterize onto the
-        # same pixels: the ring stood a pixel outside the body and a dark halo
-        # ran round the inside of both caps, with a step where each straight
-        # run met its arc (`.shots/02-compact-hearing.png`, zoomed).
+    def test_the_state_ring_traces_the_active_capsule(self):
         p = pill(State.LISTENING)
         p._draw()
         (ring, width), = strokes(p, uc.HEARING)
         self.assertEqual(width, 1)
-        self.assertLess(
-            off_stadium(ring, 0.5, 0.5, uc.PILL_W - 0.5, uc.PILL_H - 0.5),
-            0.01)
-        # Closed: a box-shadow wraps all four sides.
+        self.assertLess(off_stadium(ring, 0.5, 0.5, 43.5, 33.5), 0.01)
         self.assertEqual(ring[0], ring[-1])
 
-    def test_the_chrome_is_the_three_hairlines(self):
-        # gen.py's `.pill`: a 1 px RING_OUTER border and an inset RING_TOP
-        # highlight, always; the state ring one pixel further out when armed.
+    def test_each_capsule_has_border_highlight_and_only_active_has_state_ring(self):
         p = pill(State.LISTENING)
         p._draw()
-        (outer, width), = strokes(p, uc.RING_OUTER)
-        # One 1 px trace, one pixel inside the state ring's.
-        self.assertEqual(width, 1)
-        self.assertLess(
-            off_stadium(outer, 1.5, 1.5, uc.PILL_W - 1.5, uc.PILL_H - 1.5),
-            0.01)
+        outer = strokes(p, uc.RING_OUTER)
+        self.assertEqual(len(outer), 3)
+        self.assertTrue(all(width == 1 for _points, width in outer))
+        self.assertLess(off_stadium(outer[0][0], 1.5, 1.5, 42.5, 32.5), 0.01)
         # `inset 0 1px 0 RING_TOP` is a straight line, not a curve: an arc
         # over the pill's own bbox is an ellipse 120 px wide, and it
         # photographed as a bulge sweeping across the capsule
         # (`.shots/01-compact-rest.png`, before this was a line).
         highlights = [a for a, _w in segments(p, uc.RING_TOP)]
-        self.assertEqual(len(highlights), 1)
+        self.assertEqual(highlights, [
+            (19, 2, 25, 2), (68, 1, 100, 1), (142, 1, 174, 1)])
         # It steps in with the border when a ring takes the edge, and spans
         # the flat run between the cap centres — the only part of a stadium a
         # horizontal inset line can sit on.
-        r = uc.PILL_H // 2
-        self.assertEqual(highlights[0], (2 + r, 2, uc.PILL_W - 2 - r, 2))
-        self.assertEqual(p.canvas.arcs and
-                         [outline for _a, _f, outline, style, *_r
-                          in p.canvas.arcs
-                          if style == uc.tk.ARC and outline == uc.RING_TOP],
-                         [])
+        self.assertEqual(len(strokes(p, uc.HEARING)), 1)
 
-    def test_the_rest_chrome_sits_on_the_outermost_pixel(self):
+
+    def test_the_rest_chrome_sits_on_each_capsules_outermost_pixel(self):
         p = pill(State.IDLE, armed=False)
         p._draw()
-        r = uc.PILL_H // 2
         highlights = [a for a, _w in segments(p, uc.RING_TOP)]
-        self.assertEqual(highlights, [(1 + r, 1, uc.PILL_W - 1 - r, 1)])
-
-    def test_the_meter_is_fifteen_two_pixel_bars_on_a_two_pixel_gap(self):
-        p = pill(State.IDLE, armed=False)
-        p._draw()
-        bars = meter_bars(p, uc.DIM)
-        self.assertEqual(len(bars), 15)
-        self.assertEqual(uc.BARS, 15)
-        for i, (x1, y1, x2, y2) in enumerate(bars):
-            self.assertEqual(x1, uc.METER_X + i * (uc.BAR_W + uc.BAR_GAP))
-            self.assertEqual(x2 - x1, 2)      # 2 px wide
-            self.assertEqual(y2 - y1, 3.0)    # 3 px at rest
-        # 2 px on a 2 px gap, and grey: rest claims no state.
-        self.assertEqual(uc.BAR_W, 2)
-        self.assertEqual(uc.BAR_GAP, 2)
+        self.assertEqual(highlights, [
+            (18, 1, 26, 1), (68, 1, 100, 1), (142, 1, 174, 1)])
 
     def test_the_mic_is_stroked_not_filled(self):
         # gen.py's `mic()`: an outlined capsule body, an arc cradle, a stem —
@@ -708,15 +652,13 @@ class TestTheClassDefaultsADrawNeeds(unittest.TestCase):
     built with `__new__` draws instead of recursing through `tk.Misc.__getattr__`
     into `self.tk` — the RecursionError flow/ui.py:2345 cites."""
 
-    def test_a_bare_instance_draws_the_resting_pill(self):
+    def test_a_bare_instance_draws_the_primary_resting_pill(self):
         p = uc.CompactPill.__new__(uc.CompactPill)
         p.paint = p.canvas = Canvas()
         p.session = session()
         p._draw()
-        # Rest: no ring, and the meter is there in its grey — rest claims no
-        # state, so the bars are gen.py's DIM, not a mode's tint.
         self.assertEqual(rings(p), [])
-        self.assertEqual(len(meter_bars(p, uc.DIM)), uc.BARS)
+        self.assertEqual(len(bodies(p, uc.SHELL)), 3)
 
     def test_every_drawn_attribute_is_a_class_attribute(self):
         for name in ("armed", "_flash", "_meter_level", "_eased_level",
@@ -1209,13 +1151,13 @@ class TestTheFootStaysHoldable(unittest.TestCase):
     """"The pill never hides and never moves" — a press in the foot band is a
     hold, which in Ask is the reply path."""
 
-    def test_a_press_in_the_foot_is_a_hold_not_a_chip(self):
+    def test_a_press_in_the_primary_capsules_is_a_hold_not_a_chip(self):
         p = panel_pill(State.IDLE, mode=CONVERSE)
         p._talk_start()
         p._talk_end(send=False)
         # Below the band, whatever height the band came out at.
-        foot = p._panel_layout().band_h + 17
-        p._on_press(mock.Mock(x=60, y=foot, x_root=0, y_root=0))
+        capsule = p._panel_layout().band_h + 17
+        p._on_press(mock.Mock(x=60, y=capsule, x_root=0, y_root=0))
         self.assertIsNotNone(p._press_at)
 
     def test_a_hold_while_the_panel_is_up_asks_a_reply(self):
@@ -1243,19 +1185,19 @@ class TestTheFootStaysHoldable(unittest.TestCase):
 
 
 class TestTheWindowGrowsAndReturns(unittest.TestCase):
-    def test_the_geometry_is_400_wide_with_the_band_120_without(self):
+    def test_the_geometry_is_400_wide_with_the_band_192_without(self):
         p = panel_pill(mode=CONVERSE, x=100, y=400)
         p._open_panel()
         # Nothing has been said, so the band is at its floor — `PANEL_H`, the
-        # resting proportions the artboards drew. The foot's bottom edge
+        # resting proportions the artboards drew. The primary pill's bottom edge
         # anchors: 400 + 34 - 234 = 200.
         self.assertEqual(p._panel_h(), uc.PANEL_H)
         p.geometry.assert_called_once_with("400x234+100+200")
         self.assertEqual((p._shell_w, p._shell_h), (uc.PANEL_W, 234))
-        # Closing returns to 120×34 on the same capsule top — which needs no
+        # Closing returns to 192×34 on the same capsule top — which needs no
         # help from the test, because the anchor never moved.
         p._close_panel()
-        p.geometry.assert_called_with("120x34+100+400")
+        p.geometry.assert_called_with("192x34+100+400")
 
     def test_the_band_grows_left_rather_than_off_the_right_edge(self):
         p = panel_pill(mode=CONVERSE, x=1800, y=400)
@@ -1326,8 +1268,7 @@ class TestThePanelsChips(unittest.TestCase):
 
 
 class TestThePanelDraws(unittest.TestCase):
-    """The band against the recording fake: strip, heard, result, footer, and
-    the foot below them — the same discipline as the capsule tests."""
+    """The band and primary capsules against the recording fake."""
 
     def open(self, **attrs):
         p = panel_pill(mode=CONVERSE, **attrs)
@@ -1343,7 +1284,7 @@ class TestThePanelDraws(unittest.TestCase):
         fills = {(fill, outline) for _a, fill, outline in p.canvas.polys}
         self.assertIn((uc.SHELL, uc.RING_OUTER), fills)
         self.assertIn((uc.STRIP, ""), fills)
-        # The seam between panel and foot, and the strip's own divider.
+        # The seam between panel and capsules, and the strip's own divider.
         seams = [fill for _a, fill, _w in p.canvas.lines if fill == uc.SEAM]
         self.assertEqual(len(seams), 2)
 
@@ -1426,37 +1367,31 @@ class TestThePanelDraws(unittest.TestCase):
         p._deliver.assert_not_called()
         p._say.assert_called_once_with("nothing to insert yet - the answer has not come back")
 
-    def test_the_foot_is_the_pill_squared_on_the_join(self):
+    def test_primary_capsules_dock_below_the_panel(self):
         p = self.open()
         p._draw()
-        # Square on the join, round below it: the foot's top corners are
-        # exactly the band's own corners, and its bottom is a pair of
-        # quarter-circles (gen.py `.foot`: border-radius 0 0 17px 17px).
-        # The join is wherever the band ended, not a constant.
         band = p._panel_layout().band_h
-        (pts, bbox), = [b for b in bodies(p, uc.SHELL) if b[1][1] == band]
-        self.assertEqual(bbox, (0, band, uc.PANEL_W, band + uc.PILL_H))
-        self.assertIn((0, band), pts)
-        self.assertIn((uc.PANEL_W, band), pts)
-        # The foot's face: forty bars, not the capsule's fifteen.
-        self.assertEqual(len(meter_bars(p, uc.DIM)), uc.BARS_FOOT)
+        capsule_bodies = [b for b in bodies(p, uc.SHELL) if b[1][1] == band]
+        self.assertEqual([bbox for _pts, bbox in capsule_bodies], [
+            (104, band, 148, band + 34),
+            (154, band, 222, band + 34),
+            (228, band, 296, band + 34),
+        ])
+        for pts, (x1, y1, x2, y2) in capsule_bodies:
+            self.assertLess(off_stadium(pts, x1, y1, x2, y2), 0.01)
 
-    def test_the_state_ring_wraps_the_foot_including_the_top(self):
+    def test_the_state_ring_wraps_only_the_active_primary_capsule(self):
         p = self.open(state=State.LISTENING)
         p._draw()
         band = p._panel_layout().band_h
-        # One closed 1 px trace round the foot — the top run included, which
-        # is the box-shadow wrapping a side that `border-top: 0` does not.
         (ring, width), = strokes(p, uc.HEARING)
         self.assertEqual(width, 1)
         self.assertEqual(ring[0], ring[-1])
-        # And the panel band above keeps its own neutral border: nothing
-        # state-coloured up there.
         self.assertTrue(all(y >= band for _x, y in ring))
-        # The foot's own border stops at the seam: open, not closed.
-        (outer, _w), = [st for st in strokes(p, uc.RING_OUTER)
-                        if st[0][0][1] >= band]
-        self.assertNotEqual(outer[0], outer[-1])
+        self.assertLess(off_stadium(ring, 228.5, band + 0.5, 295.5, band + 33.5), 0.01)
+        capsule_borders = [st for st in strokes(p, uc.RING_OUTER)
+                           if st[0][0][1] >= band]
+        self.assertEqual(len(capsule_borders), 3)
 
 
 class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
@@ -1911,8 +1846,8 @@ class TestTheMicIsGone(unittest.TestCase):
         slashes = [a for a, _w in segments(p, "#F2584A")
                    if a[0] != a[2] and a[1] != a[3]]
         coords, = slashes
-        x0, y0 = coords[0] - uc.MIC_X, coords[1] - uc.MIC_Y
-        x1, y1 = coords[2] - uc.MIC_X, coords[3] - uc.MIC_Y
+        x0, y0 = coords[0] - 15, coords[1] - 8
+        x1, y1 = coords[2] - 15, coords[3] - 8
         self.assertEqual((round(x0, 1), round(y0, 1),
                           round(x1, 1), round(y1, 1)),
                          (1.6, 1.8, 12.4, 16.4))
@@ -2126,7 +2061,7 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
         self.assertEqual(p._notice, uc.COPIED_FRAMES)
         self.assertFalse(p._panel_open)
 
-    def test_the_notice_draws_the_line_and_counts_down_to_120(self):
+    def test_the_notice_draws_the_line_and_counts_down_to_the_primary_width(self):
         p = panel_pill(x=100, y=400, _notice=2, _shell_h=uc.PILL_H + uc.NOTICE_H)
         p._draw()
         lines = [t for t in p.canvas.texts if t[1] == uc.COPIED_TEXT]
@@ -2139,17 +2074,14 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
         self.assertEqual(p._notice, 1)
         p._frame()
         self.assertEqual(p._notice, 0)
-        p.geometry.assert_called_with("120x34+100+400")
+        p.geometry.assert_called_with("192x34+100+400")
 
 
 
-def pin_items(p, y0: int = 0, w: int = uc.PILL_W) -> list:
-    """Every item drawn inside the pin's own box, as `(kind, colour, filled)` —
-    `mic_items`'s idea at the other end of the face. Nothing else fits in the
-    box: the meter ends before it, and the capsule, its rings and the highlight
-    all span the whole window."""
-    x1, y1 = w - uc.PILL_W + uc.PIN_X, y0 + uc.PIN_Y
-    x2, y2 = x1 + uc.PIN_SIZE, y1 + uc.PIN_SIZE
+def pin_items(p) -> list:
+    """Every item drawn inside the primary Dictate capsule's pin box."""
+    x1, y1 = 28, 10
+    x2, y2 = x1 + 12, y1 + 12
 
     def inside(coords) -> bool:
         pts = coords[0] if len(coords) == 1 else coords
@@ -2543,6 +2475,7 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p._say = mock.Mock()
         p.paste_target = NOTEPAD
         p.session.target_app = "Notepad.exe"
+        p._hover_part = DICTATE
         return p
 
     # -- the drawing ---------------------------------------------------------
@@ -2554,7 +2487,7 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
     def test_unpinned_the_pin_is_grey_and_slashed(self):
         # Samar's pair (2026-09-24): a solid pushpin, and the same pin slashed
         # for "not pinned" — cut into two pieces around its slash.
-        p = pill()
+        p = pill(_hover_part=DICTATE)
         p._draw()
         items = pin_items(p)
         self.assertEqual({colour for _k, colour, _f in items}, {uc.DIM})
@@ -2572,27 +2505,19 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
                 self.assertEqual(self.kinds(items), ["line", "poly"])
                 self.assertTrue(any(filled for _k, _c, filled in items))
 
-    def test_the_pin_sits_clear_of_the_meter_and_inside_the_capsule(self):
-        last_bar = uc.METER_X + (uc.BARS - 1) * (uc.BAR_W + uc.BAR_GAP) + uc.BAR_W
-        # The needle's tip is the box's bottom-left corner; photographed at 94 it
-        # touched the last bar.
-        self.assertGreaterEqual(uc.PIN_X - last_bar, 3)
-        # The head is the box's right side, and the capsule's end is a half
-        # circle: both right-hand corners stay 3 px inside it, clear of the ring.
-        cx = cy = r = uc.PILL_H / 2
-        cx = uc.PILL_W - r
-        for y in (uc.PIN_Y, uc.PIN_Y + uc.PIN_SIZE):
-            with self.subTest(y=y):
-                self.assertLessEqual(math.hypot(uc.PIN_X + uc.PIN_SIZE - cx, y - cy), r - 3)
-        self.assertLess(uc.PILL_W - uc.PIN_HIT, uc.PIN_X)  # the target covers the glyph
+    def test_the_primary_pin_mark_stays_inside_the_dictate_capsule(self):
+        p = pill(_hover_part=DICTATE)
+        rect = p._primary_mark_rect()
+        self.assertEqual(rect, (24, 0, 44, 34))
+        self.assertGreaterEqual(28 - 5 - uc.glyphs.MIC_UNIT_W, 4)
+        self.assertLessEqual(rect[2], uc.SPLIT_RECTS[0][1][2])
 
-    def test_lite_draws_no_pin_and_its_end_still_cycles_the_mode(self):
-        # Lite has no windows to tell apart, so there is nothing to pin to.
-        p = pill(lite=True)
+    def test_lite_draws_no_pin_and_its_mark_area_is_still_dictate(self):
+        p = pill(lite=True, _hover_part=DICTATE)
         p._draw()
         self.assertEqual(pin_items(p), [])
-        self.tap(p, uc.PILL_W - 6)
-        p.session.toggle_mode.assert_called_once_with()
+        event = mock.Mock(x=34, y=17)
+        self.assertEqual(p._split_hit(event), DICTATE)
 
     # -- the strip ------------------------------------------------------------
 
@@ -2635,17 +2560,12 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p.pinned = NOTEPAD
         self.assertNotEqual(p._draw_key(), before)
 
-    def test_the_foot_carries_the_pin_at_its_own_right_end(self):
-        p = pill(pinned=NOTEPAD)
-        p._draw_face(p.canvas, 200, uc.BARS_FOOT, uc.PANEL_W)
-        self.assertEqual({c for _k, c, _f in pin_items(p, 200, uc.PANEL_W)}, {uc.TEXT})
-
     # -- the tap -------------------------------------------------------------
 
     def test_a_tap_on_the_pin_pins_the_window_you_were_in(self):
         self.run_with(Desk(NOTEPAD))
         p = self.pinned_pill()
-        self.tap(p, uc.PILL_W - 10)
+        self.tap(p, 34)
         self.assertEqual((p.pinned, p.pinned_pid, p.pinned_name), (NOTEPAD, 7, "Notepad"))
         self.assertEqual(p._last_front, NOTEPAD)  # not a window from an older pin
         p.session.toggle_mode.assert_not_called()
@@ -2655,44 +2575,32 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
     def test_a_second_tap_lets_it_go(self):
         self.run_with(Desk(NOTEPAD))
         p = self.pinned_pill()
-        self.tap(p, uc.PILL_W - 10)
-        self.tap(p, uc.PILL_W - 10)
+        self.tap(p, 34)
+        self.tap(p, 34)
         self.assertEqual((p.pinned, p.pinned_pid, p.pinned_name), (0, 0, ""))
         p._say.assert_called_with("unpinned - words go where you are again")
 
-    def test_a_tap_anywhere_else_still_cycles_the_mode(self):
+    def test_a_tap_on_the_dictate_glyph_starts_dictation_not_the_pin(self):
         self.run_with(Desk(NOTEPAD))
         p = self.pinned_pill()
-        self.tap(p, uc.METER_X)
-        p.session.toggle_mode.assert_called_once_with()
+        self.tap(p, 10)
+        p.session.start.assert_called_once_with()
+        p.session.toggle_mode.assert_not_called()
         self.assertEqual(p.pinned, 0)
 
     def test_with_no_window_yet_it_says_what_to_do(self):
         self.run_with(Desk(0), alive=False)
         p = self.pinned_pill()
         p.paste_target = None
-        self.tap(p, uc.PILL_W - 10)
+        self.tap(p, 34)
         self.assertEqual(p.pinned, 0)
         p._say.assert_called_once_with("click the window to pin first, then the pin")
-
-    def test_a_hold_on_the_pin_still_talks(self):
-        self.run_with(Desk(NOTEPAD))
-        p = self.pinned_pill()
-        x = uc.PILL_W - 10
-        with mock.patch.object(uc.time, "perf_counter", return_value=100.0):
-            p._on_press(mock.Mock(x_root=x, y_root=17, x=x, y=17))
-        with mock.patch.object(uc.time, "perf_counter",
-                               return_value=100.0 + uc.PILL_HOLD_SEC + 0.01):
-            p._pump_press()
-        p._on_release()
-        p.session.talk_start.assert_called_once_with()
-        self.assertEqual(p.pinned, 0)
 
     def test_the_pin_is_hit_tested_in_design_pixels(self):
         # At 200 % the pointer reports twice the design coordinates.
         self.run_with(Desk(NOTEPAD))
         p = self.pinned_pill(k=2.0)
-        self.tap(p, 2 * (uc.PILL_W - 10))
+        self.tap(p, 2 * 34)
         self.assertEqual(p.pinned, NOTEPAD)
 
     # -- where the words go --------------------------------------------------
@@ -4068,7 +3976,7 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
         p._open_home = mock.Mock()
         p._press_at = None
         p._capsule_off = uc.NOTICE_H
-        event = mock.Mock(y=p.dev(uc.NOTICE_H - 1))
+        event = mock.Mock(x=0, y=p.dev(uc.NOTICE_H - 1))
         p._on_press(event)
         p._open_home.assert_called_once_with("settings")
         self.assertIsNone(p._press_at)

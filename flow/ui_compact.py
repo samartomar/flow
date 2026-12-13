@@ -1,36 +1,18 @@
-"""The compact pill — the second UI, drawn from design/compact.
+"""The compact pill: the primary Dictate / Refine / Ask capsules.
 
-`flow/ui.py` is the full surface: a labelled pill with a draft bubble and a
-conversation card docking to it. This module is the other design — a wordless
-120 px capsule whose entire vocabulary is two colours and a meter
-(design/compact/README.md, Main.dc.html):
+The three capsules stay mounted at rest, on hover, during capture and below
+outcome cards. Each mode keeps its drawn icon and hit area; the active capsule
+carries the state ring. Strips carry target read-back and transient actions,
+and cards carry outcomes and failures that need a choice.
 
-  glyph colour = mode     ring colour = state     meter = the level, as ever
+The UI pulls the same `Session` as the full UI: a 30 ms frame calls
+`session.tick()` while armed and `session.pump_results()` while not, drains
+`session.events()`, and reads state at draw time. DICTATE, REFINE and CONVERSE
+back the three capsules. `PANEL_SPEC` maps optional panel flows to their cards;
+Dictate has no panel.
 
-It runs the same `Session` the full UI runs, through the same contract: the UI
-pulls, the session never calls into it. A 30 ms frame calls `session.tick()`
-while armed and `session.pump_results()` while not, drains `session.events()`,
-and reads the state attributes (`state`, `mode`, `level_db`, `hearing`,
-`busy`, `draft`) at draw time.
-
-**The spec has three modes, and so does the session.** Type / Refine / Ask
-(README) map onto DICTATE / REFINE / CONVERSE: Type is dictate, Ask is
-converse, and Refine is the polish pass over the held draft with the workspace
-as the CLI's system role — an action on a draft that became a mode in
-session.py, delivered as a `reply` rather than a draft rewrite. The panel the
-Refine and Ask artboards draw the pill as the foot of is mode-driven:
-`PANEL_SPEC` maps a mode to its panel, and Type is the only mode with no
-entry (README: "Type never opens a panel"). Spoken punctuation is still a
-stub citing its artboard, not a feature.
-
-Windowing is the same five probed attributes every Flow window wears
-(`overrideredirect`, `-topmost`, `-alpha`, `-transparentcolor`, `-toolwindow`),
-applied by ui.py's own `_shell_window` rather than re-probed here. Lite means
-what it means there: nothing in this module imports `inject` — the two Win32
-reads the panel's click-outside poll needs are declared on ui.py's own
-`_user32` under the same platform guard ui.py used to declare its own
-(flow/ui.py:82-101), and every call site is `lite`-guarded, with ui.py's
-`_NoHands` (flow/ui.py:68-79) under the ones that are not.
+Windowing reuses ui.py's shell helpers. Lite keeps injection and target-window
+reads behind the same platform guards as the full surface.
 """
 
 from __future__ import annotations
@@ -64,7 +46,7 @@ from .session import CONVERSE, DICTATE, REFINE, PasteRun, Session, State
 # and a colour written down twice is a colour that drifts. `TEXT` is the
 # near-white ui.py spends on primary text — the spec's "white" for Type.
 # `SEAM` is ui.py's `RING` hairline under the name the docked design gives it:
-# the one line between the panel and its foot.
+# the one line between the panel and the primary capsules.
 from .ui import (
     _FONT_DIR,
     _FONT_FILES,
@@ -128,8 +110,8 @@ from .ui import (
 from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_panel, mac_shape
 from .ui import RING as SEAM
 from .theme import (
-    BAR_GAP, BAR_W, BARS, DIMBAR, DIMBAR_RECOVER, METER_UNLIT,
-    PANEL_W, PILL_H, PILL_W, RECOVER, STRIP, REFINE as REFINE_TINT,
+    PANEL_W, PILL_H, PRIMARY_MARK_W, PRIMARY_MARK_X, PRIMARY_PILL_W as PILL_W,
+    RECOVER, STRIP, REFINE as REFINE_TINT,
 )
 from . import kinds
 from . import live
@@ -169,14 +151,13 @@ _VK_LBUTTON = 0x01
 #: the pill ends what a spoken correction could change (`_watch_paste_run`).
 _MOUSE_BUTTONS = (0x01, 0x02, 0x04, 0x05, 0x06)
 
-#: The generated capsule anchors: 120 × 34, radius half the height.
-#: Nothing on it is text — that is the design's first decision, not an omission.
+#: The generated primary anchors: 192 × 34, three capsules with keyed gaps.
 PILL_ALPHA = 0.94
 
 SPLIT_OPEN_SEC = 0.150
 SPLIT_CLOSE_SEC = 0.300
 SPLIT_GAP = 6
-SPLIT_W = 192
+SPLIT_W = PILL_W
 TOOLTIP_H = 30
 TOOLTIP_HINT_H = 44
 SPLIT_RECTS = (
@@ -418,53 +399,22 @@ def _clip(text: str, limit: int = SAY_MAX) -> str:
     line = " ".join((text or "").split())
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "\u2026"
 
-#: The mic glyph's frame in the window, from gen.py's `.pill`: a 14×18
-#: viewBox after the 12 px left padding, centred in the 34 px height. The
-#: glyph itself is stroked, not filled — `mic()` in gen.py is 1.4 px strokes
-#: with round caps. The drawing and its stroke weight moved to `flow/glyphs.py`
-#: (`glyphs.mic`, `glyphs.STROKE`) the day the shipped surface started drawing
-#: the same mic; only the frame it sits in is this module's business.
-MIC_X = 12
+#: The shared 14×18 microphone glyph's frame inside the Dictate capsule.
+MIC_X = 15
 MIC_Y = (PILL_H - 18) // 2
-
-#: The level meter, gen.py's `.meter`: 15 bars 2 px wide on a 2 px gap, 3 px
-#: at rest, in a 14 px band, blooming around the centre line. It starts after
-#: the padding, the glyph and the 9 px gap the flex row gives them.
-METER_X = MIC_X + 14 + 9
-BAR_MAX_HALF = 7.0  # half-height at full level — 14 px of travel inside 34
-
-#: The pin (2026-09-24): a pushpin in the room the meter leaves at the capsule's right
-#: end. A tap on it pins the paste to the window you were in, and while it is pinned
-#: every paste goes to that window wherever you are, with the foreground handed back
-#: after. Slashed and grey while words go where you are; whole, in the mic's tint,
-#: while they go to one window (`glyphs.pin`, the shape Samar picked). 14 px, because
-#: at 12 the pushpin read as a smudge; `PIN_X` then sits it 9 px from the end, which
-#: keeps the needle's tip clear of the last meter bar and the head well inside the
-#: capsule's round end. `PIN_HIT` is how much of that end a tap counts as the pin
-#: rather than the mode; a hold there still talks.
-PIN_SIZE = 14
-PIN_X = PILL_W - 9 - PIN_SIZE
-PIN_Y = (PILL_H - PIN_SIZE) // 2
-PIN_HIT = 26
 #: How long a pinned window gets to take the paste's keystrokes before the foreground
 #: goes back. `SendInput` returns once they are queued, not once they have arrived, and
 #: Windows hands queued keys to whichever window is in front when it gets to them.
 PIN_SETTLE_SEC = 0.12
 
-#: The docked panel (Refine.dc.html, Ask.dc.html): 400 px of band *above* the
-#: pill, which becomes its foot — one window, one seam, the foot still
-#: holdable for "say more" / reply, closed by Send / Esc / click-outside
-#: (design/compact/README.md).
+#: The docked panel (Refine.dc.html, Ask.dc.html): 400 px of band above the
+#: primary capsules, closed by Send / Esc / click-outside (design/compact/README.md).
 #:
 #: `PANEL_H` is the band's **minimum**, not its height. The artboards grow
 #: with their text and this band now does too (`_panel_layout`); 200 is what
 #: the resting proportions were drawn at, so a panel whose blocks are short
 #: still photographs as the artboard did.
 PANEL_H = 200
-
-#: The foot's meter, gen.py's `pill(foot=True, n=40)`: the same 2 px bars on
-#: the same 2 px gap, more of them for the wider band.
-BARS_FOOT = 40
 
 #: The strip's tag labels ("heard", the workspace note), gen.py's `.tag`:
 #: mono, 10 px, grey. Tk has no letterspacing; the size carries the read.
@@ -836,7 +786,7 @@ def _unkey(win) -> None:
             pass
 
 
-def _capsule_points(x1, y1, x2, y2, square_top=False, inset=0.0) -> list:
+def _capsule_points(x1, y1, x2, y2, inset=0.0) -> list:
     """The stadium as one open point run, from its top-left to its top-right.
 
     One path, sampled, rather than the arcs-plus-rectangles this drew before —
@@ -850,12 +800,6 @@ def _capsule_points(x1, y1, x2, y2, square_top=False, inset=0.0) -> list:
     `inset` pulls the path in by that many pixels, which is how a stroke that
     centres on its path stays inside a fill that stops at it.
 
-    `square_top` is the foot (gen.py `.foot`: `border-radius: 0 0 17px 17px`)
-    — the panel docks above, so the top corners square off to meet it and only
-    the bottom quarter-circles survive. Open rather than closed because the
-    foot's border has `border-top: 0`: the caller closes the loop when it
-    wants all four sides, and does not when the seam above is somebody else's
-    line to draw.
     """
     x1, y1, x2, y2 = x1 + inset, y1 + inset, x2 - inset, y2 - inset
     r = (y2 - y1) / 2
@@ -864,20 +808,6 @@ def _capsule_points(x1, y1, x2, y2, square_top=False, inset=0.0) -> list:
     #: and cheap enough for a 30 ms frame.
     steps = 24
     pts = []
-    if square_top:
-        pts.append((x1, y1))
-        pts.append((x1, y2 - r))
-        # y grows downward, so the quarters sweep with `+ r sin a` — negating
-        # it mirrors each corner into the top half and folds the foot into a
-        # wedge, which is what `.shots/11-compact-refine-panel.png` drew.
-        for i in range(steps + 1):  # bottom-left quarter: left side to bottom
-            a = math.pi - i * (math.pi / 2) / steps
-            pts.append((x1 + r + r * math.cos(a), y2 - r + r * math.sin(a)))
-        for i in range(steps + 1):  # bottom-right quarter: bottom to right side
-            a = math.pi / 2 - i * (math.pi / 2) / steps
-            pts.append((x2 - r + r * math.cos(a), y2 - r + r * math.sin(a)))
-        pts.append((x2, y1))
-        return pts
     cy = y1 + r
     for i in range(steps * 2 + 1):  # the left cap, top tangent round to bottom
         a = math.pi / 2 + i * math.pi / (steps * 2)
@@ -893,27 +823,21 @@ def _flat(pts) -> list:
     return [v for pt in pts for v in pt]
 
 
-def _capsule(c: tk.Canvas, x1, y1, x2, y2, square_top=False, **kw) -> None:
+def _capsule(c: tk.Canvas, x1, y1, x2, y2, **kw) -> None:
     """The stadium, filled. One polygon over `_capsule_points`."""
-    c.create_polygon(_flat(_capsule_points(x1, y1, x2, y2, square_top)),
-                     **kw)
+    c.create_polygon(_flat(_capsule_points(x1, y1, x2, y2)), **kw)
 
 
-def _capsule_ring(c: tk.Canvas, x1, y1, x2, y2, colour: str, width=1,
-                  square_top=False, top=True) -> None:
+def _capsule_ring(c: tk.Canvas, x1, y1, x2, y2, colour: str, width=1) -> None:
     """The stadium as a stroke, on the same points the fill uses.
 
     Inset by half the stroke, because a Tk line centres on its path: without
     it half of every stroke falls outside the body it is meant to trace, which
     is the halo this replaced.
 
-    `top` says whether the run across the top is drawn — gen.py's `.foot` has
-    `border-top: 0`, the seam above being the panel's line, but a state ring
-    is a `box-shadow` and wraps all four sides.
     """
-    pts = _capsule_points(x1, y1, x2, y2, square_top, inset=width / 2)
-    if top:
-        pts = pts + [pts[0]]
+    pts = _capsule_points(x1, y1, x2, y2, inset=width / 2)
+    pts = pts + [pts[0]]
     c.create_line(_flat(pts), fill=colour, width=width)
 
 
@@ -1344,7 +1268,7 @@ class CompactPill(tk.Tk):
     _notice_action = ""
     _notice_action_label = ""
     _outcome_until = 0.0
-    #: How wide the strip has to be for its words. The pill is 120 px and a
+    #: How wide the strip has to be for its words. The primary pill is 192 px and a
     #: sentence is not: measured when the notice is set, because a strip that
     #: keeps the capsule's width simply cuts its own message in half — which
     #: is what `.shots/22-compact-mic-silent.png` showed the first time.
@@ -1380,14 +1304,14 @@ class CompactPill(tk.Tk):
     _failure_strip_code = ""
     _notifications = None
     _health_sent = None
-    _split = False
+    _split = True
     _hover_part = ""
     _hovering = False
     _split_open_at = None
     _split_close_at = None
     _split_hint_seen = False
     _split_hint = False
-    _shell_split = False
+    _split_tooltip_visible = False
     _click_utterance = False
     _click_return_mode = None
     _cancelled_words = ""
@@ -1521,7 +1445,7 @@ class CompactPill(tk.Tk):
         # coming off forgets it. Measured on a Mac (Tk 9.0.4, 2026-12-06):
         # `geometry` then `-stylemask ""` left the root at Tk's default
         # 200x200 in the top-left cascade slot — the pill was a square in the
-        # corner — while the other order kept 120x34 at bottom centre. A
+        # corner — while the other order kept 192x34 at bottom centre. A
         # Toplevel loses less but still loses: it slides down by the 28 px
         # title bar it no longer has. Every other window here is given its
         # geometry after `_shell_window` already; this one is placed first
@@ -1627,7 +1551,7 @@ class CompactPill(tk.Tk):
         Every size in this module is written in the units
         `design/compact/gen.py` uses, and the whole DPI story is that those are
         no longer the units the screen is measured in: on a 300 % display a
-        120 px capsule is a 360 px window holding a bitmap GDI+ drew at 360 px.
+        192 px primary pill is a 576 px window holding a bitmap GDI+ drew at 576 px.
         Rounded, not floored, so a 34 px pill at 150 % is 51 and not 50 — half
         a pixel of drift at the bottom edge is a hairline outside the window.
 
@@ -1894,7 +1818,7 @@ class CompactPill(tk.Tk):
         if self._notice:
             self._notice -= 1
             if not self._notice and not self.pinned:
-                # The notice strip's time is up; the window is 120×34 again.
+                # The notice strip's time is up; the window is 192×34 again.
                 self._sync_shell()
         if self.pinned and not self._notice:
             # Pinned, the strip is never empty (asked for 2026-09-24): where the
@@ -1965,7 +1889,7 @@ class CompactPill(tk.Tk):
         where the capsule is standing — and during a drag those two differ for
         as long as the seam takes to cross. The point asked about is the
         capsule's centre in device pixels: the window is 400 px wide with the
-        band up and the capsule is 120, so asking about the window's corner
+        band up and the primary pill is 192, so asking about the window's corner
         near a seam would hand the far monitor's rectangle to a pill standing
         on this one.
 
@@ -3197,7 +3121,7 @@ class CompactPill(tk.Tk):
         hold, and never reaches `talk_start`.
         """
         if (self._press_at is None or self._press_talking
-                or self._press_moved):
+                or self._press_moved or self._split_press):
             return
         if time.perf_counter() - self._press_at < PILL_HOLD_SEC:
             return
@@ -3212,11 +3136,10 @@ class CompactPill(tk.Tk):
     # -- the gestures --------------------------------------------------------
 
     def _set_split(self, opened: bool) -> None:
-        opened = bool(opened and not self._capture_wanted() and not self._panel_open)
-        if opened == self._split:
-            return
-        self._split = opened
-        self._hover_part = ""
+        self._split = True
+        self._split_tooltip_visible = bool(opened)
+        if not opened:
+            self._hover_part = ""
         self._sync_shell()
 
     def _on_enter(self, e=None) -> None:
@@ -3224,6 +3147,7 @@ class CompactPill(tk.Tk):
         self._hovering = True
         self._split_close_at = None
         if first:
+            self._split_tooltip_visible = False
             profile = getattr(self.session, "profile", None)
             self._split_hint = not bool(getattr(profile, "split_hint_seen", False))
             if self._split_hint and profile is not None:
@@ -3232,7 +3156,8 @@ class CompactPill(tk.Tk):
                     profile.save()
                 except Exception:
                     pass
-        if not self._split and self._split_open_at is None:
+        if self._hover_part and not self._split_tooltip_visible \
+                and self._split_open_at is None:
             self._split_open_at = time.perf_counter() + SPLIT_OPEN_SEC
         if e is not None:
             self._on_hover(e)
@@ -3247,49 +3172,48 @@ class CompactPill(tk.Tk):
         if self._split:
             self._split_close_at = time.perf_counter() + SPLIT_CLOSE_SEC
 
+    def _primary_mark_rect(self) -> tuple:
+        ox = (self._shell_w - SPLIT_W) / 2
+        return (ox + PRIMARY_MARK_X, self._capsule_off,
+                ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
+
     def _on_hover(self, e=None) -> None:
         if e is None:
-            return
-        if not self._split:
-            x = self.design(e.x)
-            y = self.design(e.y) - self._capsule_off
-            previous = self._hover_part
-            mark = PILL_W - PIN_HIT <= x < PILL_W and 0 <= y < PILL_H
-            self._hover_part = ("draft" if self._drafting is not None else "pin"
-                                if mark and self.pinned else "") if mark else ""
-            if self._hover_part:
-                self._split_open_at = None
-            elif self._hovering and self._split_open_at is None:
-                self._split_open_at = time.perf_counter() + SPLIT_OPEN_SEC
-            if previous != self._hover_part:
-                self._sync_shell()
             return
         x = self.design(e.x) - (self._shell_w - SPLIT_W) / 2
         y = self.design(e.y) - self._capsule_off
         previous = self._hover_part
         self._hover_part = ""
-        for mode, rect, chevron in SPLIT_RECTS:
-            if chevron is not None and _hit(chevron, x, y):
-                self._hover_part = f"{mode}-menu"
-                break
-            if _hit(rect, x, y):
-                self._hover_part = mode
-                break
+        if not self.lite and _hit(self._primary_mark_rect(), self.design(e.x), self.design(e.y)):
+            if self._drafting is not None:
+                self._hover_part = "draft"
+            elif self.pinned or self._hovering:
+                self._hover_part = "pin"
+        if not self._hover_part:
+            for mode, rect, chevron in SPLIT_RECTS:
+                if chevron is not None and _hit(chevron, x, y):
+                    self._hover_part = f"{mode}-menu"
+                    break
+                if _hit(rect, x, y):
+                    self._hover_part = mode
+                    break
+        if self._hover_part and not self._split_tooltip_visible \
+                and self._split_open_at is None:
+            self._split_open_at = time.perf_counter() + SPLIT_OPEN_SEC
         if previous != self._hover_part:
             self._sync_shell()
 
     def _split_tooltip(self) -> tuple[str, ...]:
         part = self._hover_part
-        if not part:
+        if not part or not self._split_tooltip_visible:
             return ()
-        if not self._split:
-            app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
-            name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
-            if part == "draft":
-                return (f"{name} holds a draft until you send it",)
-            if part == "pin":
-                return (f"Pinned: everything lands in {name}",)
-            return ()
+        app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
+        name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
+        if part == "draft":
+            return (f"{name} holds a draft until you send it",)
+        if part == "pin":
+            return ((f"Pinned: everything lands in {name}",) if self.pinned
+                    else (f"Pin to {name}",))
         if part.endswith("-menu"):
             return ("How Refine writes" if part == f"{REFINE}-menu"
                     else "How Ask answers",)
@@ -3315,6 +3239,12 @@ class CompactPill(tk.Tk):
     def _split_hit(self, e) -> str:
         if not self._split or e is None:
             return ""
+        if not self.lite and _hit(self._primary_mark_rect(),
+                                  self.design(e.x), self.design(e.y)):
+            if self._drafting is not None:
+                return "draft"
+            if self.pinned or self._hover_part in (DICTATE, "pin"):
+                return "pin"
         x = self.design(e.x) - (self._shell_w - SPLIT_W) / 2
         y = self.design(e.y) - self._capsule_off
         for mode, rect, chevron in SPLIT_RECTS:
@@ -3371,7 +3301,6 @@ class CompactPill(tk.Tk):
             return
         if mode == DICTATE:
             self._toggle()
-            self._set_split(False)
             return
         if not self._cli_offered():
             self._say(NO_CLI_LINE)
@@ -3383,7 +3312,6 @@ class CompactPill(tk.Tk):
         self._talk_start()
         if not self._press_talking:
             self._restore_click_mode()
-        self._set_split(False)
 
     def _restore_click_mode(self) -> None:
         if not self._click_utterance:
@@ -3418,22 +3346,19 @@ class CompactPill(tk.Tk):
         self._hold_since = None
         self._hold_words = ""
         self._restore_click_mode()
-        self._set_split(False)
         self._show_cancelled()
 
     def _pump_split(self) -> None:
         now = time.perf_counter()
-        if self._capture_wanted() or self._panel_open:
-            self._split_open_at = self._split_close_at = None
-            self._set_split(False)
-            return
         if self._split_open_at is not None and now >= self._split_open_at:
             self._split_open_at = None
-            self._set_split(True)
+            self._split_tooltip_visible = True
+            self._sync_shell()
         if (self._split_close_at is not None and now >= self._split_close_at
                 and not self._hovering):
             self._split_close_at = None
-            self._set_split(False)
+            self._split_tooltip_visible = False
+            self._sync_shell()
 
     def _talk_start(self, panel: bool = True) -> None:
         """The hold beginning, shared by the mouse pump and the `talk` hotkey.
@@ -3445,7 +3370,7 @@ class CompactPill(tk.Tk):
 
         A hold in a panel mode raises the panel at once — the heard block is
         where the partials land — and arms a fresh start: "the next hold
-        starts fresh" (Ask.dc.html), which is also what makes the foot's "hold
+        starts fresh" (Ask.dc.html), which is also what makes the capsule's "hold
         to reply" a reply rather than an append. Type is not in `PANEL_SPEC`,
         so its holds change nothing on screen (README: "Type never opens a
         panel").
@@ -3747,11 +3672,11 @@ class CompactPill(tk.Tk):
         """The button going down: remember when and where, decide nothing yet.
 
         Except where: with the panel open, a press in the band is a chip
-        click, never a hold — the foot is the part that stays holdable
+        click, never a hold — the primary capsules stay holdable
         (README), and the band is the part with buttons on it. The split is
         the band's *real* height, not `PANEL_H`: with a tall answer up, the
         old constant fell inside the band, so a press on the footer chips was
-        read as a press on the foot and started a hold instead of copying.
+        read as a press on a capsule and started a hold instead of copying.
         """
         if e is not None and self._notice_action and _hit(
                 self._notice_button_rect(), self.design(e.x), self.design(e.y)):
@@ -3760,6 +3685,12 @@ class CompactPill(tk.Tk):
         hit = self._split_hit(e)
         if hit:
             self._split_press = hit
+            self._press_at = time.perf_counter()
+            self._press_xy = (getattr(e, "x_root", 0), getattr(e, "y_root", 0))
+            self._drag = (getattr(e, "x", 0), getattr(e, "y", 0))
+            self._press_moved = False
+            self._press_talking = False
+            self._mac_trace_press("press")
             return
         if (e is not None and self._notice and self._notice_text == HEARD_NOTHING
                 and self._notice_top() <= self.design(e.y)
@@ -3864,8 +3795,19 @@ class CompactPill(tk.Tk):
         """
         if self._split_press:
             hit, self._split_press = self._split_press, ""
+            moved = self._press_moved
+            held = time.perf_counter() - self._press_at if self._press_at is not None else 0.0
+            self._mac_trace_press("release", held)
+            self._press_at = None
+            self._press_moved = False
+            if moved:
+                return
             if hit.endswith("-menu"):
                 self._open_capsule_menu(hit[:-5])
+            elif hit == "pin":
+                self._toggle_pin()
+            elif hit == "draft":
+                self._show_draft()
             else:
                 self._activate_capsule(hit)
             return
@@ -3879,10 +3821,7 @@ class CompactPill(tk.Tk):
         if talking:
             self._talk_end(send=True)
         elif not moved:
-            if self._on_pin():
-                self._toggle_pin()
-            else:
-                self._tap()
+            self._tap()
 
     def _tap(self) -> None:
         """A tap on the pill, which is not the mode key (decisions.md 2026-11-22).
@@ -3928,18 +3867,6 @@ class CompactPill(tk.Tk):
         return line + " - right-click for more"
 
     # -- the pin ---------------------------------------------------------------
-
-    def _on_pin(self) -> bool:
-        """Whether the press that just ended was on the pin: the last
-        `PIN_HIT` design pixels of the capsule, or of the foot when the panel
-        is open. From where the press went down, which is where the eye was;
-        a release drifts."""
-        if self.lite:
-            return False
-        x, y = (self.design(v) for v in self._drag)
-        top = self._capsule_off
-        w = PANEL_W if self._panel_open else PILL_W
-        return w - PIN_HIT <= x < w and top <= y < top + PILL_H
 
     def _toggle_pin(self) -> None:
         """Pin the paste to the window you were in, or let it go.
@@ -4483,7 +4410,7 @@ class CompactPill(tk.Tk):
         # edge; `.shots/12-compact-palette.png` was a picture of the backdrop.
         # `_shell_xy` is the anchor the window was actually placed at.
         x, y = self._shell_xy
-        # A 360 px box at a 120 px pill's x runs off the right of the display
+        # A 360 px box at a 192 px pill's x runs off the right of the display
         # whenever the pill is parked near that edge — the same clamp the band
         # gets in `_sync_shell`, for the same reason: the box is the only
         # thing on screen with the answer on it. The top is the work area's,
@@ -5105,7 +5032,7 @@ class CompactPill(tk.Tk):
         return self._panel_layout().band_h if self._panel_open else 0
 
     def _open_panel(self) -> None:
-        """Raise the band above the foot. Idempotent — a reply that reopens a
+        """Raise the band above the primary capsules. Idempotent — a reply that reopens a
         closed panel and a fresh hold that reuses an open one both land here.
 
         Only the flag and the geometry: the text blocks are their own state,
@@ -5122,7 +5049,7 @@ class CompactPill(tk.Tk):
         self._sync_shell()
 
     def _close_panel(self) -> None:
-        """Back to 120 wide. Idempotent, for the same reason `quit_app` is:
+        """Back to the 192-wide primary pill. Idempotent, for the same reason `quit_app` is:
         Esc, a click outside, a mode switch and Send can all mean the same
         close, and nothing upstream can tell which one ran.
         """
@@ -5151,7 +5078,7 @@ class CompactPill(tk.Tk):
             self._failure_card = None
 
     def _sync_shell(self) -> None:
-        """Resize the one window around the capsule: 120×34 alone, 400 wide by
+        """Resize the one window around the primary capsules: 192×34 alone, 400 wide by
         the band's own height plus 34 with the panel up, 18 px taller while
         Lite's copied notice is showing. The band's height is `_panel_h()`,
         not a constant: it is as tall as its text needs (`_panel_layout`).
@@ -5168,18 +5095,15 @@ class CompactPill(tk.Tk):
         panel_h = self._panel_h()
         notice_h = self._notice_height() if self._notice else 0
         tip_w, tip_h = self._split_tooltip_size()
-        w = self._panel_w() if self._panel_open else SPLIT_W if self._split else PILL_W
+        w = self._panel_w() if self._panel_open else PILL_W
         w = max(w, tip_w)
         if self._notice:
-            # The capsule keeps its own 120 px — `_draw` still draws it at
-            # `PILL_W` — and the window grows around it so the strip beneath
-            # has room for its sentence.
+            # The window grows around the primary capsules so the strip has
+            # room for its sentence.
             w = max(w, self._notice_w)
         h = PILL_H + panel_h + tip_h + notice_h
-        if ((w, h) == (self._shell_w, self._shell_h)
-                and self._shell_split == self._split):
+        if (w, h) == (self._shell_w, self._shell_h):
             return
-        centre_x = self._shell_xy[0] + self.dev(self._shell_w) / 2
         # Screen arithmetic is in device pixels — `geometry`, `GetCursorPos`
         # and the monitor rectangles all speak them — so design lengths are
         # converted before they meet it, never after.
@@ -5198,9 +5122,7 @@ class CompactPill(tk.Tk):
         # one in use is above the primary and its `top` is negative.
         left, top, right, bottom = self.work
         dw, dh = self.dev(w), self.dev(h)
-        wanted_x = (round(centre_x - dw / 2) if self._shell_split != self._split
-                    else self._shell_xy[0])
-        x = max(left, min(wanted_x, right - dw))
+        x = max(left, min(self._shell_xy[0], right - dw))
         # The notice strip grows *downward* from a capsule already standing
         # PANEL_BOTTOM_OFFSET above the taskbar, so it is the one thing here
         # that can leave the bottom of the work area — and it did, running
@@ -5210,7 +5132,6 @@ class CompactPill(tk.Tk):
         capsule_off = panel_h + tip_h + notice_h
         y = max(top, min(self._capsule_y - self.dev(capsule_off), bottom - dh))
         self._shell_w, self._shell_h = w, h
-        self._shell_split = self._split
         self._capsule_off = capsule_off
         self._shell_xy = (x, y)
         # Where the capsule actually ended up, which is only where it was when
@@ -5225,37 +5146,25 @@ class CompactPill(tk.Tk):
         self._mac_reshape()
 
     def _mac_pieces(self) -> list[tuple]:
-        """What of the window is the pill, in its own points: the capsule (or the foot,
-        with the band above it) and the notice strip above it. The same arithmetic
+        """What of the window is the pill: primary capsules, any panel above them,
+        and any notice strip. The same arithmetic
         `_draw`, `_draw_panel` and `_draw_notice` lay those down with."""
         w, h = self._shell_w, self._shell_h
         band_h = self._capsule_off
         pieces = []
-        if self._split and not self._panel_open:
-            ox = (w - SPLIT_W) / 2
-            pieces = [(ox + x1, band_h + y1, x2 - x1, y2 - y1, PILL_H / 2, "all")
-                      for _mode, (x1, y1, x2, y2), _chevron in SPLIT_RECTS]
-            tip_w, tip_h = self._split_tooltip_size()
-            if tip_h:
-                hovered = next((rect for mode, rect, _chevron in SPLIT_RECTS
-                                if self._hover_part in (mode, f"{mode}-menu")),
-                               SPLIT_RECTS[0][1])
-                centre = ox + (hovered[0] + hovered[2]) / 2
-                tx = max(0, min(centre - tip_w / 2, w - tip_w))
-                pieces.append((tx, 0, tip_w, tip_h, tip_h / 2, "all"))
-            return pieces
-        if self._panel_open and band_h:
-            panel_w = self._panel_w()
-            panel_h = self._panel_h()
-            notice_h = self._notice_height() if self._notice else 0
-            pieces.append((0, 0, panel_w, panel_h, 18, "top"))
-            pieces.append((0, panel_h + notice_h, panel_w, PILL_H, PILL_H / 2, "bottom"))
-        else:
-            pieces.append((0, band_h, PILL_W, PILL_H, PILL_H / 2, "all"))
-            tip_w, tip_h = self._split_tooltip_size()
-            if tip_h:
-                tx = max(0, min((PILL_W - tip_w) / 2, w - tip_w))
-                pieces.append((tx, 0, tip_w, tip_h, tip_h / 2, "all"))
+        ox = (w - SPLIT_W) / 2
+        if self._panel_open:
+            pieces.append((0, 0, self._panel_w(), self._panel_h(), 18, "top"))
+        pieces.extend((ox + x1, band_h + y1, x2 - x1, y2 - y1, PILL_H / 2, "all")
+                      for _mode, (x1, y1, x2, y2), _chevron in SPLIT_RECTS)
+        tip_w, tip_h = self._split_tooltip_size()
+        if tip_h:
+            hovered = next((rect for mode, rect, _chevron in SPLIT_RECTS
+                            if self._hover_part in (mode, f"{mode}-menu")),
+                           SPLIT_RECTS[0][1])
+            centre = ox + (hovered[0] + hovered[2]) / 2
+            tx = max(0, min(centre - tip_w / 2, w - tip_w))
+            pieces.append((tx, 0, tip_w, tip_h, tip_h / 2, "all"))
         if self._notice:
             notice_h = self._notice_height()
             pieces.append((0, self._notice_top(), w, notice_h, notice_h / 2, "all"))
@@ -5864,10 +5773,6 @@ class CompactPill(tk.Tk):
           because they are countdowns and the frame they reach zero on is a
           frame that changes.
 
-          `_draw_face` reads the level, rounded to the thousandth here — a
-          thousandth of `BAR_MAX_HALF` is seven thousandths of a pixel of bar —
-          and whether the pin holds a window, which is its colour.
-
           `_draw_panel` reads `_panel_mode` (through `_spec`), the session's
           `workspace`, both heard fields, the result and `_panel_failed`;
           `_draw_notice` reads `_notice_text` and the two shell dimensions.
@@ -5883,7 +5788,7 @@ class CompactPill(tk.Tk):
         session = self.session
         return (
             self._ring_colour(), self._glyph_tint(),
-            round(self._meter_level, 3), self._mic_gone, bool(self.pinned),
+            self._mic_gone, bool(self.pinned),
             bool(self._flash), bool(self._recover),
             self._panel_open, self._panel_mode,
             self._panel_heard, self._panel_heard_final,
@@ -5902,8 +5807,6 @@ class CompactPill(tk.Tk):
             # while the CLI is out - whose seconds are the one thing here that
             # moves on its own, once a second, for as long as a call is waiting.
             self._result_tag(), self._waiting_line(), self._eye(),
-            int((time.perf_counter() % 10.0) / 10.0 * BARS_FOOT)
-            if self._ring_colour() == WAITING else 0,
             (self.paste_target, self.pinned_name, getattr(session, "target_app", ""))
             if self._panel_open else None,
         )
@@ -5917,7 +5820,7 @@ class CompactPill(tk.Tk):
         """
         c = self.paint
         c.delete("all")
-        if self._split and not self._panel_open:
+        if not self._panel_open:
             self._draw_split(c)
             if self._notice:
                 self._draw_notice(c)
@@ -5934,61 +5837,11 @@ class CompactPill(tk.Tk):
             self._sync_shell()
             layout = self._panel_layout()
             self._draw_panel(c, layout)
-            notice_h = self._notice_height() if self._notice else 0
-            self._draw_foot(c, layout.band_h + notice_h, self._panel_w())
+            self._draw_split(c)
             if self._notice:
                 self._draw_notice(c)
             self._present()
             return
-        # The capsule body first, and it is load-bearing rather than cosmetic:
-        # `_shell_window` keyed the canvas background out with
-        # `-transparentcolor`, and on Windows a keyed pixel is a *click-through*
-        # pixel — an unfilled pill is invisible against the desktop and lets the
-        # press fall to whatever is behind it, which is exactly what the first
-        # photographed run did to the right-click that was meant to open the
-        # menu. A true stadium, as Main.dc.html's `.pill` has it — see
-        # `_capsule` for why not `_round_rect`.
-        if self._hover_part:
-            lines = self._split_tooltip()
-            if lines:
-                tip_w, tip_h = self._split_tooltip_size()
-                tx = max(0, min((PILL_W - tip_w) / 2, self._shell_w - tip_w))
-                _round_rect(c, tx, 0, tx + tip_w, tip_h, tip_h / 2,
-                            fill=SHELL, outline=RING_OUTER)
-                c.create_text(tx + tip_w / 2, tip_h / 2, text=lines[0],
-                              font=FONT_BODY, fill=TEXT)
-        y0 = self._capsule_off
-        _capsule(c, 0, y0, PILL_W, y0 + PILL_H, fill=SHELL, outline="")
-        # The chrome, gen.py's `.pill`: a 1 px `RING_OUTER` border and an inset
-        # `RING_TOP` highlight, plus the state ring one pixel further out when
-        # there is one (`box-shadow: 0 0 0 1px <state>` — 1 px, not 2). The
-        # window is exactly the capsule, so "further out" does not exist and
-        # the stack shifts in instead: the ring takes the outermost pixel, the
-        # border steps one in, the highlight one more. `_panel_chrome`
-        # (flow/ui.py:2269) is the same idea for the shipped surface — three
-        # opaque hairlines instead of a shadow no keyed window could composite.
-        ring = self._ring_colour()
-        inset = 0
-        if ring:
-            _capsule_ring(c, 0, y0, PILL_W, y0 + PILL_H, ring)
-            inset = 1
-        _capsule_ring(c, inset, y0 + inset, PILL_W - inset,
-                      y0 + PILL_H - inset, RING_OUTER)
-        hi = inset + 1
-        # `inset 0 1px 0 RING_TOP` is a *straight* line along the top, the way
-        # `_panel_chrome` draws its own (flow/ui.py:2301) — not a curve. This
-        # was an arc over the full 120×32 bbox, which is an ellipse the width
-        # of the pill: it photographed as a bulge sweeping across the capsule
-        # and reading as the shape's own edge. It spans the flat run between
-        # the two end-cap centres, because that is the only part of a stadium
-        # a horizontal inset line can sit on.
-        c.create_line(hi + PILL_H // 2, y0 + hi, PILL_W - hi - PILL_H // 2, y0 + hi,
-                      fill=RING_TOP)
-        self._draw_face(c, y0, BARS, dim=DIMBAR_RECOVER if ring == RECOVER else DIM)
-        if self._notice:
-            self._draw_notice(c)
-        self._present()
-
     def _draw_split(self, c) -> None:
         self._sync_shell()
         ox = (self._shell_w - SPLIT_W) / 2
@@ -6009,9 +5862,15 @@ class CompactPill(tk.Tk):
             x1, y1, x2, y2 = rect
             x1, x2, y1, y2 = ox + x1, ox + x2, oy + y1, oy + y2
             _capsule(c, x1, y1, x2, y2, fill=SHELL, outline="")
-            _capsule_ring(c, x1, y1, x2, y2, RING_OUTER)
-            c.create_line(x1 + PILL_H // 2 + 1, y1 + 2,
-                          x2 - PILL_H // 2 - 1, y1 + 2, fill=RING_TOP)
+            ring = self._ring_colour() if mode == self.session.mode else ""
+            inset = 1 if ring else 0
+            if ring:
+                _capsule_ring(c, x1, y1, x2, y2, ring)
+            _capsule_ring(c, x1 + inset, y1 + inset, x2 - inset, y2 - inset,
+                          RING_OUTER)
+            hi = inset + 1
+            c.create_line(x1 + PILL_H // 2 + hi, y1 + hi,
+                          x2 - PILL_H // 2 - hi, y1 + hi, fill=RING_TOP)
             if self._hover_part in (mode, f"{mode}-menu"):
                 if self._hover_part == mode:
                     segment = (x1 + 3, y1 + 3, x1 + 41, y1 + 31)
@@ -6024,9 +5883,21 @@ class CompactPill(tk.Tk):
                     sx1, sy1, sx2, sy2 = segment
                     _round_rect(c, sx1, sy1, sx2, sy2, 13,
                                 fill=CHIP, outline=RING_OUTER)
-            tint = MODE_TINT[mode]
+            tint = self._glyph_tint() if mode == self.session.mode else MODE_TINT[mode]
             if mode == DICTATE:
-                glyphs.mic(c, x1 + 15, y1 + 8, tint)
+                mark = ("draft" if self._drafting is not None else
+                        "pin" if not self.lite and (self.pinned or self._hover_part in
+                                                   (DICTATE, "pin")) else "")
+                glyphs.mic(c, x1 + (5 if mark else 15), y1 + 8, tint,
+                           slash=self._mic_gone and mode == self.session.mode)
+                if mark == "draft":
+                    glyphs.draft(c, x1 + 27, y1 + 9,
+                                 MODE_TINT.get(self.session.mode, MUTED)
+                                 if self.pinned else MUTED, size=14)
+                elif mark == "pin":
+                    glyphs.pin(c, x1 + 28, y1 + 10,
+                               self._glyph_tint() if self.pinned else DIM,
+                               slash=not self.pinned, size=12)
             else:
                 glyphs.mode(c, x1 + 13, y1 + 8, tint,
                             "refine" if mode == REFINE else CONVERSE, size=18)
@@ -6142,98 +6013,6 @@ class CompactPill(tk.Tk):
             _round_rect(c, x1, y1, x2, y2, 12, fill=CHIP, outline="")
             c.create_text((x1 + x2) / 2, (y1 + y2) / 2,
                           text=self._notice_action_label, font=FONT_CHIP, fill=TEXT)
-
-    def _draw_foot(self, c, y0: int, w: int = PANEL_W) -> None:
-        """The pill as the panel's foot: the same face, 400 wide, squared on
-        the join.
-
-        `y0` is the band's height — where the foot starts — and it is passed
-        rather than read off a constant because the band grows with its text.
-
-        gen.py's `.foot`: `border-radius: 0 0 17px 17px`, `border-top: 0`, no
-        inset highlight — the seam above is the panel's to draw, and the light
-        source would read as a second line under it. The state ring is the
-        exception to `border-top: 0`: it is a `box-shadow`, and a box-shadow
-        wraps all four sides. The ring is the foot's, not the window's — the
-        panel band above keeps its own neutral border.
-        """
-        _capsule(c, 0, y0, w, y0 + PILL_H, square_top=True,
-                 fill=SHELL, outline="")
-        ring = self._ring_colour()
-        inset = 0
-        if ring:
-            _capsule_ring(c, 0, y0, w, y0 + PILL_H, ring,
-                          square_top=True, top=True)
-            inset = 1
-        _capsule_ring(c, inset, y0 + inset, w - inset,
-                      y0 + PILL_H - inset, RING_OUTER,
-                      square_top=True, top=False)
-        self._draw_face(c, y0, BARS_FOOT, w,
-                        dim=DIMBAR_RECOVER if ring == RECOVER else DIM)
-
-    def _draw_face(self, c, y0: int, bars: int, w: int = PILL_W, dim: str = DIM) -> None:
-        """The mic, the meter and the pin, shared by the capsule (y0=0, 15
-        bars, 120 wide) and the foot (y0=PANEL_H, 40 bars, 400 wide): one
-        face, two window sizes. The pin keeps its place at the right end of
-        either."""
-        tint = self._glyph_tint()
-        # The mic, stroked not filled — gen.py's `mic()`: a capsule, an arc
-        # cradle, a stem, in a 14×18 viewBox with round caps, and the slashed
-        # variant (States.dc.html) when the device is gone: one diagonal across
-        # the glyph, "the one gesture the pill refuses outright", in the same
-        # red the ring wears. `flow/glyphs.py` draws it for both surfaces now —
-        # the shipped row drew a filled capsule with a stroked cradle, which was
-        # two mics for one microphone.
-        glyphs.mic(c, MIC_X, y0 + MIC_Y, tint, slash=self._mic_gone)
-        # The meter (R13's live level, restated wordless): 2 px bars on a 2 px
-        # gap, 3 px at rest, blooming around the centre line so quiet reads as
-        # a flat line rather than an empty box. Rest is gen.py's `DIM` — grey
-        # claims no state — hearing is green in every mode, waiting is one blue run.
-        mid = y0 + PILL_H // 2
-        lvl = self._meter_level
-        ring = self._ring_colour() if "session" in self.__dict__ else ""
-        waiting_fill = int((time.perf_counter() % 10.0) / 10.0 * bars) \
-            if ring == WAITING else 0
-        centre = (bars - 1) / 2
-        for i in range(bars):
-            envelope = 1.0 - 0.6 * abs(i - centre) / centre
-            h = 1.5 + lvl * BAR_MAX_HALF * envelope
-            if ring == WAITING:
-                shade, h = (WAITING if i < waiting_fill else METER_UNLIT), 1.5
-            elif ring == HEARING and lvl > 0.04:
-                shade = HEARING
-            else:
-                shade = DIMBAR.get(ring, dim)
-            x = METER_X + i * (BAR_W + BAR_GAP)
-            # gen.py's `.meter i` carries `border-radius: 1px`, so the caps
-            # are round — the same call ui.py:5060 makes for its own bars, and
-            # squared off below the cap's own diameter for its reason: a
-            # smoothed polygon pinches into a lozenge there.
-            if h * 2 > BAR_W:
-                _round_rect(c, x, mid - h, x + BAR_W, mid + h, BAR_W / 2,
-                            fill=shade, outline="")
-            else:
-                c.create_rectangle(x, mid - h, x + BAR_W, mid + h,
-                                   fill=shade, outline="")
-        if self._drafting is not None:
-            glyphs.draft(c, w - PILL_W + PIN_X - 1, y0 + PIN_Y - 1,
-                         MODE_TINT.get(self.session.mode, MUTED) if self.pinned else MUTED,
-                         size=16)
-        elif not self.lite:
-            # Last, so the mic stays the face's first drawing (test_glyphs holds
-            # the two surfaces' mics to one). Not in Lite: with no windows to tell
-            # apart there is nothing to pin to. Unpinned, the pin is slashed and
-            # grey, a state that claims nothing; pinned, it is whole and wears
-            # the mic's tint, because the paste is going somewhere you are not.
-            glyphs.pin(c, w - PILL_W + PIN_X, y0 + PIN_Y,
-                       tint if self.pinned else DIM, slash=not self.pinned,
-                       size=PIN_SIZE)
-            jobs = self._jobs()
-            if jobs is not None and jobs.working():
-                # Hand-off jobs at work in the background: a dot by the pin, in the
-                # waiting blue. Needing you is the orange ring instead (`_ring_colour`).
-                x, y = w - PILL_W + PIN_X - 4, y0 + 7
-                c.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=WAITING, outline="")
 
     def _show_failure_details(self, card: dict) -> None:
         code = card["code"]
@@ -6427,7 +6206,6 @@ class CompactPill(tk.Tk):
             return
         if action == "again_as":
             self._close_panel()
-            self._set_split(True)
             if "tk" in self.__dict__:
                 self.after(60, lambda: self._open_capsule_menu(REFINE))
             return
@@ -6628,11 +6406,11 @@ class CompactPill(tk.Tk):
                           fill=PRIMARY_TEXT if primary else CODE)
 
     def _draw_panel(self, c, layout: _Layout) -> None:
-        """The band above the foot: strip, heard, result, footer.
+        """The band above the primary capsules: strip, heard, result, footer.
 
         gen.py's `.shell`: SHELL fill, a 1 px `RING_OUTER` border on the
         rounded top corners (18 px) and the sides, and a `SEAM`-coloured
-        bottom border that is the one line between panel and foot — the join
+        bottom border that is the one line between panel and capsules — the join
         reads as an internal divider, not two windows touching
         (flow/ui.py:4985-5000's `seam="top"`, adapted to the capsule).
 
@@ -6646,7 +6424,7 @@ class CompactPill(tk.Tk):
             return
         spec = self._spec()
         band_h = layout.band_h
-        # The band, then the seam, then the strip — the foot's fill, drawn
+        # The band, then the seam, then the strip — the panel's fill, drawn
         # after this, covers the border's bottom stroke, which is why the
         # seam is a line of its own rather than the border's fourth side.
         _round_rect(c, 0, 0, PANEL_W - 1, band_h, (18, 18, 0, 0),
@@ -6690,7 +6468,7 @@ class CompactPill(tk.Tk):
         # The result block: the answer, on its accent bar (Ask.dc.html's
         # card) or under its tag (Refine.dc.html). While the CLI is still
         # working the tag's row says what it is doing and for how long
-        # (`_waiting_line`): the foot's blue ring says *that* something is out,
+        # (`_waiting_line`): the active capsule's blue ring says *that* something is out,
         # and for a wait measured in tens of seconds that was not enough.
         result = layout.result
         waiting = self._waiting_line()

@@ -1,6 +1,6 @@
 """Flow's generated theme. Edit design/redesign/system/tokens.py, not this file."""
 
-# The pill (dark in every theme; its resting geometry is unchanged)
+# The pill (dark in every theme; generated primary-capsule anchors)
 BG = "#16181D"
 SHELL = "#1A1D23"
 TEXT = "#E6E8ED"
@@ -36,6 +36,9 @@ STAGE_LIGHT = "#ECE9E4"
 TOOLTIP = "#0E1013"
 STAGE_CAPTION = "#A5A9B2"
 PILL_W = 120
+PRIMARY_PILL_W = 192
+PRIMARY_MARK_X = 24
+PRIMARY_MARK_W = 20
 PILL_H = 34
 PILL_RADIUS = 17
 PILL_PAD_X = 12
