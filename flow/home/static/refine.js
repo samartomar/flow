@@ -1,0 +1,244 @@
+"use strict";
+
+(() => {
+  let latestData = null;
+  const TUNE_LABELS = {
+    keep: "Keep my wording where it already works",
+    shorter: "Shorter",
+    separate: "Put each ask on its own line",
+    like: "Write like me",
+  };
+  const TUNE_CLAUSES = {
+    keep: "Keep my wording where it already works.",
+    shorter: "Make it shorter without dropping any facts or requests.",
+    separate: "Put each ask on its own line.",
+    like: "Write like me, preserving my usual vocabulary and tone.",
+  };
+
+  function tunedInstructions(text, switches) {
+    if (!switches) return text;
+    const lines = text.split("\n").filter((line) => !Object.values(TUNE_CLAUSES).includes(line.trim()) && line.trim());
+    for (const [key, clause] of Object.entries(TUNE_CLAUSES)) if (switches[key]) lines.push(clause);
+    return lines.join("\n");
+  }
+
+  const view = (context) => context.state.refine || {};
+  const field = (id) => typeof document === "undefined" ? null : document.getElementById(id);
+  const value = (id) => field(id)?.value;
+  const focus = (id) => field(id)?.focus();
+  const keyName = (shortcut) => shortcut.split("+").map((part) => ({
+    alt: "⌥", option: "⌥", shift: "⇧", ctrl: "⌃", control: "⌃", cmd: "⌘", command: "⌘",
+  }[part] || part.toUpperCase())).join("");
+
+  function syncDraft(context) {
+    const state = view(context);
+    if (!state.open) return;
+    const instructions = value("style-text");
+    if (instructions !== undefined) state.draft = instructions;
+    const name = value("style-name");
+    if (name !== undefined) state.name = name;
+  }
+
+  function options(data, selected, esc) {
+    return data.kinds.map((kind) => `<option value="${esc(kind.key)}" ${kind.key === selected ? "selected" : ""}>${esc(kind.label)}</option>`).join("");
+  }
+
+  function appGroups(data) {
+    const names = { "terminal.exe": "Terminal", "cursor.exe": "Cursor", "mail.exe": "Mail",
+      "outlook.exe": "Mail", "slack.exe": "Slack", "messages.exe": "Messages" };
+    const groups = new Map();
+    for (const app of data.apps) {
+      if (!groups.has(app.kind)) groups.set(app.kind, []);
+      groups.get(app.kind).push({...app, label: names[app.exe] || app.exe});
+    }
+    return [...groups.values()].map((apps) => ({kind: apps[0].kind,
+      exes: apps.map((app) => app.exe), name: apps.map((app) => app.label).join(", ")}));
+  }
+
+  function editor(data, context) {
+    const state = view(context);
+    const {esc} = context;
+    const style = data.styles.find((row) => row.key === state.open);
+    if (!style) return "";
+    const tune = state.tune || style.tune || {};
+    const instructions = state.draft ?? style.instructions;
+    const switches = Object.entries(TUNE_LABELS).map(([key, label]) => `<label class="switch-row"><button type="button" class="switch ${tune[key] ? "on" : ""}" role="switch" aria-checked="${tune[key] ? "true" : "false"}" aria-label="${esc(label)}" data-act="tune-toggle" data-switch="${key}"><span></span></button><span>${esc(label)}</span></label>`).join("");
+    return `<section class="card refine-tune"><h3>Tune ${esc(style.label)}</h3><div class="tune-switches">${switches}</div></section><section class="card refine-instructions"><h3>${esc(style.label)} instructions</h3><div class="field"><label for="style-text">Instructions</label>${style.builtin ? "" : `<input id="style-name" class="input" value="${esc(state.name ?? style.label)}" aria-label="Style name" maxlength="40">`}<textarea id="style-text" class="input" rows="8" maxlength="4000" aria-label="Instructions for ${esc(style.label)}">${esc(instructions)}</textarea></div><div class="editor-actions"><button type="button" class="btn btn-quiet sm" data-act="style-reset" data-key="${esc(style.key)}">Back to the original</button><span><button type="button" class="btn btn-secondary sm" data-act="style-try" data-key="${esc(style.key)}">Try it on what you said</button><button type="button" class="btn btn-primary sm" data-act="style-save" data-key="${esc(style.key)}">Save</button></span></div></section>`;
+  }
+
+  function render(data, context) {
+    latestData = data;
+    const {esc, icon, C} = context;
+    const state = view(context);
+    const cards = data.styles.map((style) => {
+      const selected = data.selected === style.key;
+      const pending = (data.preview_pending || []).includes(style.key);
+      const error = (data.preview_errors || {})[style.key];
+      const result = pending ? "Trying this style…" : error || style.result || "Try this style on what you said.";
+      const recorder = state.key === style.key ? `<div class="key-editor"><input id="refine-key-${esc(style.key)}" class="input" data-refine-key-recorder value="${esc(state.keyDraft ?? style.shortcut ?? "")}" placeholder="Press a shortcut" aria-label="Shortcut for ${esc(style.label)}"><button type="button" class="btn sm" data-act="key-save" data-key="${esc(style.key)}">Save key</button><span class="note">Clear it to leave this style unbound.</span></div>` : "";
+      return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(style.key)}"><button type="button" class="stylecard-main" data-act="style-select" data-key="${esc(style.key)}" aria-pressed="${selected ? "true" : "false"}"><span class="top">${icon("refine", C.soft, 16)}<b>${esc(style.label)}</b>${selected ? `<span class="tag">${icon("check", C.soft, 14)} Default</span>` : ""}</span><span class="out ${!style.result ? "empty" : ""}">${esc(result)}</span><span class="where">${style.shortcut ? esc(keyName(style.shortcut)) : "no key"}</span></button><div class="stylecard-actions"><button type="button" class="quiet-link" data-act="key-open" data-key="${esc(style.key)}">${style.shortcut ? "Change key" : "Add a key"}</button><button type="button" class="quiet-link" data-act="style-open" data-key="${esc(style.key)}">Edit</button></div>${recorder}</article>`;
+    }).join("");
+    const apps = appGroups(data).map((app) => {
+      const identity = app.exes.join(",");
+      const open = state.app === identity;
+      return `<div class="row"><span class="name">${esc(app.name)}</span>${open ? `<select id="app-kind-${esc(app.exes[0])}" aria-label="Style for ${esc(app.name)}">${options(data, app.kind, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="app-save" data-exes="${esc(identity)}">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === app.kind)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="app-change" data-exes="${esc(identity)}">Change</button>`}</div>`;
+    }).join("");
+    const styleComposer = state.composer ? `<section class="card refine-composer"><h2>A style of your own</h2><div class="field"><label for="style-new-name">Name</label><input id="style-new-name" class="input" placeholder="Standup update" aria-label="Name of the new style" maxlength="40"><label for="style-new-text">Instructions</label><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style" maxlength="4000"></textarea></div>${state.error ? `<p class="note warn" role="alert">${esc(state.error)}</p>` : ""}<div class="row"><button type="button" class="btn btn-primary sm" data-act="style-new">Add style</button><button type="button" class="btn btn-quiet sm" data-act="style-new-close">Cancel</button></div></section>` : "";
+    const appComposer = state.appComposer ? `<div class="row app-composer"><input id="app-exe" class="input grow" placeholder="App.exe" aria-label="App file name" maxlength="80"><select id="app-kind" aria-label="Style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="app-add">Add</button></div>${state.appError ? `<p class="note warn" role="alert">${esc(state.appError)}</p>` : ""}` : "";
+    const fallback = data.fallback || data.selected;
+    const everywhere = state.defaultOpen ? `<select id="refine-default" aria-label="Default style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === fallback)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
+    return `<div class="page-head"><div><h1>Refine</h1><div class="sub">One thing you said, four ways it can land. Click the one you want.</div></div><div class="right"><button type="button" class="btn btn-secondary" data-act="style-new-focus">${icon("plus", C.text, 16)} New style</button></div></div><div class="page-body refine-page">${styleComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}You said, once</div>${esc(data.sample)}</div><div class="stylegrid">${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn btn-secondary sm more" data-act="app-add-focus">${icon("plus", C.text, 14)} Add an app</button></div><div class="rows">${apps}<div class="row"><span class="name">Everywhere else</span>${everywhere}</div></div>${appComposer}</section></div>`;
+  }
+
+  const refresh = (context) => context.fetchPage("refine");
+  const actions = {
+    "style-select": (element, context) => context.run(async () => {
+      await context.api("settings/writing", {default: element.dataset.key});
+      return refresh(context);
+    }, "Default style changed"),
+    "style-open": (element, context) => {
+      const style = latestData.styles.find((row) => row.key === element.dataset.key);
+      context.state.refine = {...view(context), open: style.key, draft: style.instructions,
+        name: style.label, tune: {...style.tune}, error: ""};
+      context.redraw();
+      focus("style-text");
+    },
+    "style-close": (_element, context) => {
+      context.state.refine = {...view(context), open: null, draft: null};
+      context.redraw();
+    },
+    "tune-toggle": (element, context) => {
+      syncDraft(context);
+      const state = view(context);
+      state.tune[element.dataset.switch] = !state.tune[element.dataset.switch];
+      context.redraw();
+    },
+    "style-save": (element, context) => {
+      syncDraft(context);
+      const state = view(context);
+      const body = {key: element.dataset.key,
+        instructions: tunedInstructions(state.draft || "", state.tune)};
+      if (!latestData.styles.find((row) => row.key === element.dataset.key)?.builtin) body.name = state.name;
+      return context.run(async () => {
+        await context.api("settings/style", body);
+        context.state.refine = {...view(context), open: null, draft: null};
+        return refresh(context);
+      }, "Saved");
+    },
+    "style-reset": (element, context) => context.run(async () => {
+      await context.api("settings/style", {key: element.dataset.key, reset: true});
+      const state = view(context);
+      context.state.refine = {...state, draft: null, tune: null};
+      return refresh(context);
+    }, "Back to the original"),
+    "style-try": (element, context) => {
+      syncDraft(context);
+      const state = view(context);
+      return context.run(async () => {
+        const page = await context.api("refine/run", {style: element.dataset.key, preview: true,
+          instructions: tunedInstructions(state.draft || "", state.tune)});
+        if (page.preview_pending?.length && typeof setTimeout === "function") {
+          setTimeout(() => context.run(refresh), 500);
+        }
+        return page;
+      });
+    },
+    "style-new-focus": (_element, context) => {
+      context.state.refine = {...view(context), composer: true, error: ""};
+      context.redraw();
+      focus("style-new-name");
+    },
+    "style-new-close": (_element, context) => {
+      context.state.refine = {...view(context), composer: false, error: ""};
+      context.redraw();
+    },
+    "style-new": (_element, context) => {
+      const name = value("style-new-name") || "", instructions = value("style-new-text") || "";
+      if (!name.trim() || !instructions.trim()) {
+        context.state.refine = {...view(context), composer: true,
+          error: !name.trim() ? "Give the style a name." : "Write its instructions."};
+        context.redraw();
+        focus(!name.trim() ? "style-new-name" : "style-new-text");
+        return;
+      }
+      return context.run(async () => {
+        await context.api("settings/style/new", {name, instructions});
+        context.state.refine = {...view(context), composer: false, error: ""};
+        return refresh(context);
+      }, "Style added");
+    },
+    "key-open": (element, context) => {
+      context.state.refine = {...view(context), key: element.dataset.key, keyDraft: null};
+      context.redraw();
+      focus(`refine-key-${element.dataset.key}`);
+    },
+    "key-save": (element, context) => context.run(async () => {
+      await context.api("refine/key", {key: element.dataset.key,
+        shortcut: value(`refine-key-${element.dataset.key}`) || ""});
+      context.state.refine = {...view(context), key: null, keyDraft: null};
+      return refresh(context);
+    }, "Style key saved"),
+    "app-change": (element, context) => {
+      context.state.refine = {...view(context), app: element.dataset.exes};
+      context.redraw();
+    },
+    "app-save": (element, context) => context.run(async () => {
+      const exes = element.dataset.exes.split(",");
+      const kind = value(`app-kind-${exes[0]}`) ?? value("app-kind") ?? "prompt";
+      for (const exe of exes) await context.api("settings/apps", {exe, kind});
+      context.state.refine = {...view(context), app: null};
+      return refresh(context);
+    }, "App style saved"),
+    "app-add-focus": (_element, context) => {
+      context.state.refine = {...view(context), appComposer: true, appError: ""};
+      context.redraw();
+      focus("app-exe");
+    },
+    "app-add": (_element, context) => {
+      const exe = value("app-exe") || "", kind = value("app-kind") || "prompt";
+      if (!exe.trim().toLowerCase().endsWith(".exe")) {
+        context.state.refine = {...view(context), appComposer: true,
+          appError: "Name the app as its file is called, like code.exe."};
+        context.redraw();
+        focus("app-exe");
+        return;
+      }
+      return context.run(async () => {
+        await context.api("settings/apps", {exe, kind});
+        context.state.refine = {...view(context), appComposer: false, appError: ""};
+        return refresh(context);
+      }, "App added");
+    },
+    "default-change": (_element, context) => {
+      context.state.refine = {...view(context), defaultOpen: true};
+      context.redraw();
+      focus("refine-default");
+    },
+    "default-save": (_element, context) => context.run(async () => {
+      await context.api("settings/writing", {default: value("refine-default") || "prompt"});
+      context.state.refine = {...view(context), defaultOpen: false};
+      return refresh(context);
+    }, "Default style changed"),
+  };
+
+  if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
+    const input = event.target?.closest?.("[data-refine-key-recorder]");
+    if (!input) return;
+    event.preventDefault();
+    if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
+    if (["Backspace", "Delete"].includes(event.key) && !event.ctrlKey && !event.altKey
+        && !event.shiftKey && !event.metaKey) {
+      input.value = "";
+      return;
+    }
+    const parts = [];
+    if (event.ctrlKey) parts.push("ctrl");
+    if (event.altKey) parts.push("alt");
+    if (event.shiftKey) parts.push("shift");
+    if (event.metaKey) parts.push("cmd");
+    parts.push(event.key === " " ? "space" : event.key.toLowerCase());
+    input.value = parts.join("+");
+  });
+
+  window.FlowPages.register("refine", {load: "refine", render, actions});
+})();
