@@ -16,6 +16,7 @@ import json
 import shlex
 import sys
 import tempfile
+import time
 import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
@@ -454,6 +455,7 @@ class NativeWalk:
         elif number == 9:
             s.draft.text = ("can you look at why the nightly export skips the last batch "
                             "when the queue drains early and maybe add a test that drains it in one tick")
+            s.draft.held_since = time.monotonic() - 120
             w.expand_draft()
             self.activate()
             case["interactions"].append("expanded the controlled held draft")

@@ -57,8 +57,18 @@ def lens_rows(profile) -> list[LensRow]:
 def version_rows(note) -> list[VersionRow]:
     current = note.versions[-1].id
     rows = []
-    for version in reversed(note.versions):
-        first = next((line.strip() for line in version.text.splitlines() if line.strip()), "Empty note")
+    for index in reversed(range(len(note.versions))):
+        version = note.versions[index]
+        previous = note.versions[index - 1].text if index else ""
+        # Show the changed passage even when every snapshot has the same title.
+        offset = next((i for i, (a, b) in enumerate(zip(previous, version.text)) if a != b),
+                      min(len(previous), len(version.text)))
+        start = version.text.rfind("\n", 0, offset + 1) + 1
+        if offset - start > 12:
+            start = version.text.rfind(" ", start, offset + 1) + 1
+        first = " ".join(version.text[start:].split()) or "Empty note"
+        if previous.startswith(version.text) and previous != version.text:
+            first = "Removed “" + " ".join(previous[offset:].split()) + "”"
         snippet = first if len(first) <= 52 else first[:51] + "…"
         rows.append(VersionRow(version.id, version.label, snippet,
                                time.strftime("%H:%M", time.localtime(version.at)),

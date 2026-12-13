@@ -285,6 +285,11 @@ class FlowWindow:
         note = self.new_note(text, YOU_SAID, target, target_app)
         if self.current is not None:
             self.current.subtitle = "From the held draft"
+            since = getattr(draft, "held_since", None)
+            if since is not None and text == draft.text:
+                minutes = int((time.monotonic() - since) // 60)
+                if minutes > 0:
+                    self.current.subtitle = f"From the draft held {minutes} min ago"
             if self.current.target_app:
                 self.current.title = f"Draft for {self.current.target_app}"
         clear = getattr(draft, "clear", None)

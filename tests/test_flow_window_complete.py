@@ -122,6 +122,31 @@ class CompleteWindowTest(unittest.TestCase):
         w.answer_job(4, "allow")
         w.session.answer_job.assert_called_once_with(4, "allow")
 
+    def test_version_snippets_distinguish_edits_after_a_shared_title(self):
+        w = self.window()
+        w.new_note("Long title" * 10)
+        w.add_line_to_note("First addition")
+        w.add_line_to_note("Second addition")
+        current, previous, _ = w.version_rows()
+        self.assertIn("Second addition", current.snippet)
+        self.assertIn("First addition", previous.snippet)
+
+    def test_held_age_starts_with_first_words_and_resets_after_clear(self):
+        from unittest.mock import patch
+        from flow.session import Draft
+
+        draft = Draft()
+        w = self.window(session(draft=draft))
+        with patch("time.monotonic", return_value=10):
+            draft.append("First")
+        with patch("time.monotonic", return_value=132):
+            draft.append("More")
+            w.expand_draft()
+            self.assertEqual(w.current.subtitle, "From the draft held 2 min ago")
+            draft.set("New draft")
+            w.expand_draft()
+            self.assertEqual(w.current.subtitle, "From the held draft")
+
     def test_expand_draft_marks_its_origin_without_a_second_banner(self):
         s = session()
         s.draft.text = "Look at the skipped final batch"

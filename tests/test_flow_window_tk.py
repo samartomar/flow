@@ -165,6 +165,26 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertIsNotNone(self.view.widget("composer"))
 
+    def test_large_text_history_scrolls_without_hiding_restore_or_clipping_refine(self):
+        self.w.new_note("One")
+        self.w.open("notes")
+        for index in range(12):
+            self.w.add_line_to_note(f"Change {index}")
+        self.view.set_text_scale(2)
+        self.w.show_versions()
+        self.update()
+        refine = self.view.widget("note-refine")
+        self.assertEqual(refine.winfo_width(), refine.winfo_reqwidth())
+        restore = self.view.widget("version-restore")
+        self.assertLessEqual(restore.winfo_rooty() + restore.winfo_height(),
+                             self.view.tk.winfo_rooty() + self.view.tk.winfo_height())
+        history = self.view.widget("version-current").master.master
+        self.assertGreater(history.winfo_height(), history.master.winfo_height())
+        previous = history.winfo_children()[1]
+        previous.event_generate("<Button-1>", x=2, y=2)
+        self.update()
+        self.assertEqual(self.w.selected_version, self.w.version_rows()[1].id)
+
     def test_versions_popover_marks_current_and_has_only_one_restore(self):
         self.w.new_note("One")
         self.w.open("notes")

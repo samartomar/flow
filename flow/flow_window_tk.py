@@ -204,6 +204,22 @@ class WindowChrome:
         c.tag_bind(tag, "<Button-1>", lambda _e, a=action: a.invoke())
 
 
+def _panel(parent, colour, outline, *, inset=12, **pack):
+    """Fit the rounded background to the content, including after text reflows."""
+    edge = tk.Canvas(parent, bg=parent["bg"], highlightthickness=0, bd=0, width=1, height=1)
+    edge.pack(**pack)
+    inside = tk.Frame(edge, bg=colour)
+    inside.pack(fill="both", expand=True, padx=inset, pady=inset)
+
+    def paint(event):
+        edge.delete("face")
+        _rounded(edge, 1, 1, event.width - 1, event.height - 1, 12,
+                 fill=colour, outline=outline, tags="face")
+
+    edge.bind("<Configure>", paint)
+    return inside
+
+
 class ConversationTranscript:
     def __init__(self, parent, palette, owner=None):
         self.palette = palette
@@ -213,14 +229,33 @@ class ConversationTranscript:
             self.frame, bg=palette["sheet"], highlightthickness=0, bd=0,
             yscrollcommand=None,
         )
-        scrollbar = tk.Scrollbar(self.frame, orient="vertical", command=self.canvas.yview)
+        scrollbar = tk.Canvas(self.frame, width=9, height=1, bg=palette["sheet"],
+                              highlightthickness=0, bd=0)
+
+        def move(event):
+            track = scrollbar.winfo_height()
+            self.canvas.yview_moveto((event.y - scrollbar.grab_offset) / track)
+
+        def grab(event):
+            first, last = self.canvas.yview()
+            track = scrollbar.winfo_height()
+            scrollbar.grab_offset = (event.y - first * track if first * track <= event.y <= last * track
+                                     else (last - first) * track / 2)
+            move(event)
+
+        scrollbar.bind("<Button-1>", grab)
+        scrollbar.bind("<B1-Motion>", move)
 
         def scroll(first, last):
-            scrollbar.set(first, last)
+            scrollbar.delete("all")
             if float(last) - float(first) < 1:
                 scrollbar.pack(side="right", fill="y")
+                track = scrollbar.winfo_height()
+                _rounded(scrollbar, 2, float(first) * track, 8, float(last) * track, 3,
+                         fill=palette["line-strong"], outline="")
             else:
                 scrollbar.pack_forget()
+        scrollbar.bind("<Configure>", lambda _: scroll(*self.canvas.yview()))
         self.canvas.configure(yscrollcommand=scroll)
         self.inner = tk.Frame(self.canvas, bg=palette["sheet"])
         self.window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
@@ -271,7 +306,8 @@ class ConversationTranscript:
         self.plain.append(text.get("1.0", "end-1c"))
 
         def fit(_event):
-            lines = text.count("1.0", "end-1c", "displaylines")
+            end = "end-2c" if text.get("end-2c", "end-1c") == "\n" else "end-1c"
+            lines = text.count("1.0", end, "displaylines")
             height = max(1, (lines[0] if lines else 0) + 1)
             if text.cget("height") != height:
                 text.configure(height=height)
@@ -287,14 +323,13 @@ class ConversationTranscript:
         for entry in entries:
             kind = entry.get("kind")
             if kind == ASKED:
-                bubble = tk.Frame(self.inner, bg=self.palette["sheet-sunken"], padx=12, pady=9,
-                                  highlightthickness=1, highlightbackground=self.palette["line"])
-                bubble.pack(anchor="e", padx=(48, 0), pady=(0, 14))
+                bubble = _panel(self.inner, self.palette["sheet-sunken"], self.palette["line"],
+                                anchor="e", padx=(32, 0), pady=(0, 14))
                 stamp = self.owner._stamp(entry.get("at"))
                 self.owner._label(bubble, "You said" + (f" · {stamp}" if stamp else ""),
                                   size=12, role="ink-3").pack(anchor="w")
                 text = entry.get("text", "")
-                self.owner._label(bubble, text, size=14, wrap=340).pack(anchor="w")
+                self.owner._label(bubble, text, size=14, wrap=333 if self.owner.text_scale > 1 else 345).pack(anchor="w")
                 self.plain.append(text)
             elif kind == ANSWERED:
                 streaming = bool(entry.get("streaming"))
@@ -307,11 +342,11 @@ class ConversationTranscript:
                                             size=12, role="ink-3")
                 if streaming:
                     self.owner._register("answer-elapsed", caption)
-                    self.owner._update_elapsed()
                     self.owner._register("stop-streaming", self.owner._button(
                         meta, "■  Stop", window.stop_streaming,
                     ))
                     self.owner.widgets["stop-streaming"].pack(side="right")
+                    self.owner._update_elapsed()
                 caption.pack(side="left", fill="x", expand=True)
                 self.owner._register("answer-meta", meta)
                 if entry.get("text"):
@@ -410,7 +445,11 @@ class TkFlowWindow:
             return
         waited = getattr(self.session, "waited", 0)
         if isinstance(waited, (float, int)):
-            text = f"{self._provider()} · answering · {int(waited)} s"
+            suffix = f" · answering · {int(waited)} s"
+            font = self._font(12)
+            room = WINDOW_W - 64 - self.widgets["stop-streaming"].winfo_reqwidth()
+            provider = self._shorten(self._provider(), font, room - self.tk.tk.call("font", "measure", font, suffix))
+            text = provider + suffix
             if label.cget("text") != text:
                 label.configure(text=text)
 
@@ -610,7 +649,7 @@ class TkFlowWindow:
         widget.tag_config("heading", font=self._font(16, True), spacing1=0)
         widget.tag_config("bold", font=self._font(14, True))
         widget.tag_config("code", font=self._font(13, mono=True))
-        widget.tag_config("list", lmargin1=2, lmargin2=18)
+        widget.tag_config("list", lmargin1=4, lmargin2=20, spacing1=3)
         widget.tag_config("code-block", lmargin1=12, lmargin2=12)
 
     def _show_empty(self):
@@ -683,17 +722,25 @@ class TkFlowWindow:
             tools = tk.Frame(self.body, bg=self.palette["sheet"])
             tools.pack(fill="x", pady=(0, 8))
             current = self.window.version_rows()[0]
-            self._button(tools, f"↶  {current.label}, {current.time}  ▾",
-                         self.window.show_versions, quiet=True).pack(side="left")
-            self._button(tools, "Refine ▾", self.window.refine_current_note,
-                         quiet=True).pack(side="right")
+            refine = self._register("note-refine", self._button(
+                tools, "Refine ▾", self.window.refine_current_note, quiet=True, icon=glyphs.edit,
+            ))
+            refine.pack(side="right")
+            font = self._font(13)
+            suffix = f", {current.time} ▾"
+            room = WINDOW_W - 54 - refine.winfo_reqwidth()
+            prefix = "↶  " if self.text_scale == 1 else ""
+            label = self._shorten(prefix + current.label, font,
+                                  room - self.tk.tk.call("font", "measure", font, suffix))
+            self._button(tools, label + suffix, self.window.show_versions, quiet=True).pack(side="left")
         if self.window.previewing:
             app = tab.target_app or "the target window"
             self._label(self.body, f"Preview: lands in {app} exactly like this",
                         size=12, role="ink-3", wrap=WINDOW_W - 32).pack(anchor="w")
-            preview = self._register("send-preview", self._text(self.body, disabled=True, dark=True, size=12))
-            preview.pack(fill="x", pady=12, anchor="n")
-            preview.configure(font=self._font(13, mono=True), state="normal", height=5 if self.text_scale > 1 else 9)
+            terminal = _panel(self.body, self.palette["preview-bg"], "", inset=7, fill="x", pady=10)
+            preview = self._register("send-preview", self._text(terminal, disabled=True, dark=True, size=12))
+            preview.pack(fill="x")
+            preview.configure(font=self._font(13, mono=True), state="normal", height=4 if self.text_scale > 1 else 9)
             preview.insert("1.0", self.window.current_note.text)
             preview.configure(state="disabled")
             self._register("back-to-editing", self._button(
@@ -702,8 +749,13 @@ class TkFlowWindow:
         else:
             self._editor = self._register("note-editor", self._text(self.body, size=15))
             self._editor.pack(fill="both", expand=True)
-            self._editor.configure(state="normal", spacing2=4)
+            self._editor.configure(state="normal", spacing2=4, insertbackground=self.palette["focus"])
             self._render(self._editor, self.window.current_note.text)
+            if not tab.subtitle and "\n\n" in self.window.current_note.text:
+                self._editor.tag_config("lead", font=self._font(15, True), spacing1=6)
+                self._editor.tag_add("lead", "1.0", "1.end")
+                self._editor.tag_lower("lead")
+            self._editor.mark_set("insert", "end-1c")
             self._editor.edit_modified(False)
             self._editor.bind("<KeyRelease>", self._edited)
             self._editor.bind("<FocusOut>", self._flush_editor)
@@ -729,9 +781,7 @@ class TkFlowWindow:
         self._label(heading, f"Ask about this note · {lens}", size=13, bold=True).pack(side="left")
         answer = self.window.drawer_answer
         if answer:
-            card = tk.Frame(drawer, bg=self.palette["sheet"], padx=8, pady=8,
-                            highlightthickness=1, highlightbackground=self.palette["line"])
-            card.pack(fill="x", pady=8)
+            card = _panel(drawer, self.palette["sheet"], self.palette["line"], inset=8, fill="x", pady=8)
             text = self._text(card, disabled=True, size=14)
             text.pack(fill="x")
             text.configure(state="normal", height=5 if self.text_scale > 1 else 3)
@@ -743,7 +793,7 @@ class TkFlowWindow:
                 actions, "+  Add to note", self.window.add_drawer_answer_to_note,
             )).pack(side="left", padx=(0, 4))
             self._register("drawer-copy", self._button(
-                actions, "Copy", lambda: self._copy(answer),
+                actions, "Copy", lambda: self._copy(answer), icon=glyphs.copy,
             )).pack(side="left")
         self._make_composer("Ask about this note", parent=drawer, drawer=True)
 
@@ -754,19 +804,38 @@ class TkFlowWindow:
         ))
         pop._flow_overlay = True
         pop.place(x=12, y=136, width=330 if self.text_scale == 1 else WINDOW_W - 24)
+        history = ConversationTranscript(pop, {**self.palette, "sheet": self.palette["raised"]})
+        history.frame.pack(fill="x")
+        history.inner.bind("<Configure>", lambda _: history.canvas.configure(
+            height=min(416, history.inner.winfo_reqheight())), add="+")
         for row in self.window.version_rows():
-            frame = tk.Frame(pop, bg=self.palette["selected"] if row.current else self.palette["raised"])
+            frame = tk.Frame(history.inner, bg=self.palette["selected"] if row.current else self.palette["raised"])
             frame.pack(fill="x", pady=1, ipady=7)
-            self._label(frame, row.time, size=12, role="ink-3").pack(side="left", padx=4)
+            self._label(frame, row.time, size=12, role="ink-3").pack(side="left", padx=4, anchor="n")
             text = tk.Frame(frame, bg=frame["bg"])
-            self._label(text, row.label, size=13, bold=row.current).pack(anchor="w")
-            self._label(text, self._shorten(row.snippet, self._font(12), 182),
-                        size=12, role="ink-2").pack(anchor="w")
+            self._label(text, row.label, size=13, bold=True, wrap=220).pack(anchor="w")
+            snippet = self._shorten(row.snippet, self._font(12), 350 if self.text_scale == 1 else 440)
+            self._label(text, snippet, size=12, role="ink-2", wrap=180 if self.text_scale == 1 else 230).pack(anchor="w")
             if row.current:
-                self._register("version-current", self._label(frame, "✓ Current", size=10, role="ink-2")).pack(side="right")
+                self._register("version-current", self._label(frame, "✓ Current", size=10, role="ink-2")).pack(
+                    side="right", anchor="n")
             else:
-                self._button(frame, "Choose", lambda i=row.id: self.window.select_version(i), quiet=True).pack(side="right")
+                def choose(_event, i=row.id):
+                    self.window.select_version(i)
+                    return "break"
+
+                frame.configure(takefocus=True, highlightthickness=1, highlightcolor=self.palette["focus"],
+                                highlightbackground=frame["bg"])
+                frame.bind("<FocusIn>", history._reveal)
+                frame.bind("<Return>", choose)
+                frame.bind("<space>", choose)
+                if row.id == self.window.selected_version:
+                    self._label(frame, "✓", size=12).pack(side="right", padx=4)
+                for child in (frame, *frame.winfo_children(), *text.winfo_children()):
+                    child.configure(cursor="hand2")
+                    child.bind("<Button-1>", choose)
             text.pack(side="left", fill="x", expand=True, padx=4)
+        history.bind_scrolling(history.canvas)
         self._register("version-restore", self._button(
             pop, self.window.restore_label, self.window.restore_selected_version, enabled=bool(self.window.selected_version),
         )).pack(anchor="e", pady=(6, 0))
@@ -787,11 +856,12 @@ class TkFlowWindow:
         self.transcript.frame.pack(fill="both", expand=True)
         self.transcript.render(self.window)
         if not self.window.can_ask:
-            banner = tk.Frame(self.transcript.inner, bg=self.palette["needs-you-tint"], padx=10, pady=10,
-                              highlightthickness=1, highlightbackground=self.palette["needs-you-tint-line"])
-            banner.pack(fill="x", pady=6)
+            banner = _panel(self.transcript.inner, self.palette["needs-you-tint"],
+                            self.palette["needs-you-tint-line"], fill="x", pady=6)
             self._label(banner, "⚠  No agent to answer.", size=14, role="needs-you-text", bold=True).pack(anchor="w")
-            self._label(banner, "The agent isn’t available on this computer.", size=14,
+            provider = self._provider()
+            agent = "The agent" if provider == "Flow" else provider
+            self._label(banner, f"{agent} isn’t available on this computer.", size=14,
                         role="ink-2", wrap=WINDOW_W - 80).pack(anchor="w")
             self._register("choose-agent", self._button(
                 banner, "Choose an agent", self._choose_agent, primary=True,
@@ -821,14 +891,17 @@ class TkFlowWindow:
 
     def _job_card(self, job):
         view = self.window.job_view(job)
-        card = tk.Frame(self.transcript.inner, bg=self.palette["sheet"], padx=14, pady=14,
-                        highlightthickness=1, highlightbackground=self.palette["line"])
-        card.pack(fill="x", pady=6)
+        card = _panel(self.transcript.inner, self.palette["sheet"], self.palette["line"],
+                      inset=14, fill="x", pady=6)
         self._label(card, view.title, size=14, bold=True).pack(anchor="w", pady=(0, 6))
         files = self._register("job-files", tk.Frame(card, bg=self.palette["sheet"]))
         files.pack(fill="x", pady=5)
+        total = sum(self.tk.tk.call("font", "measure", self._font(12, mono=True), name) + 16
+                    for name in view.files)
         for name in view.files:
-            self._label(files, name, size=12, role="ink-2").pack(side="top" if self.text_scale > 1 else "left", padx=3)
+            chip = self._label(files, name, size=12, role="ink-2", wrap=WINDOW_W - 100)
+            chip.configure(bg=self.palette["sheet-sunken"], font=self._font(12, mono=True), padx=5, pady=2)
+            chip.pack(side="top" if total > WINDOW_W - 90 else "left", anchor="w", padx=3, pady=1)
         detail = re.sub(r"`[^`\n]+`", "", view.detail).strip(" ;,.")
         self._label(card, detail, size=14, role="ink-2", wrap=WINDOW_W - 80).pack(anchor="w", pady=6)
         if self.window.job_changes_open:

@@ -812,6 +812,7 @@ class Draft:
     #: this is how the caller can tell without keeping a copy of it.
     revision: int = 0
     _history: list[str] = field(default_factory=list)
+    held_since: float | None = field(default=None, init=False, compare=False)
     MAX_HISTORY = 30
     #: R8: 30 snapshots of a very long draft is the one place undo can quietly become
     #: megabytes, so the history is bounded by total characters as well as by count.
@@ -820,6 +821,8 @@ class Draft:
     def _remember(self) -> None:
         # Every mutation but `undo` snapshots first, so this is also the one place
         # that knows the text is about to change. `undo` bumps the revision itself.
+        if not self.text:
+            self.held_since = time.monotonic()
         self._history.append(self.text)
         self.revision += 1
         while len(self._history) > self.MAX_HISTORY or (
