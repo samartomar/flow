@@ -89,16 +89,19 @@ class TestFirstRunSurface(unittest.TestCase):
                     reference = browser.new_page(viewport={"width": 1440, "height": 900})
                     production.goto(home.url("start"), wait_until="load")
                     production.wait_for_selector(".fr-body")
-                    for state in ("2-permissions-asking", "5-keys-waiting", "10b-style", "14-history"):
+                    for state in ("2-permissions-asking", "5-keys-waiting", "10b-style",
+                                  "11-practice-empty", "12-practice-landed", "13-practice-refined", "14-history"):
                         reference.goto((STATIC.parent.parent.parent / "design" / "redesign" /
                                         "screens" / "firstrun" / f"{state}.html").as_uri(),
                                        wait_until="load")
                         production.evaluate("state => window.flowFirstRunCapture(state)", state)
+                        production.wait_for_timeout(200)
                         for scale in (100, 200):
                             for page in (production, reference):
                                 page.evaluate("scale => { document.body.style.zoom = `${scale}%`; }", scale)
                             selectors = (".frcard, .perm, .frcard > .lede, .frcard > .t-caption, "
-                                         ".choice, .choice .c, .frcard > .hint, .frfoot, .frfoot .btn")
+                                         ".choice, .choice .c, .practice, .practice .c, .frcard > .hint, "
+                                         ".frfoot, .frfoot .btn")
                             actual = production.locator(selectors).evaluate_all(
                                 "els => els.map(el => { const r = el.getBoundingClientRect(); "
                                 "return [r.x, r.y, r.width, r.height]; })")
@@ -106,6 +109,11 @@ class TestFirstRunSurface(unittest.TestCase):
                                 "els => els.map(el => { const r = el.getBoundingClientRect(); "
                                 "return [r.x, r.y, r.width, r.height]; })")
                             self.assertEqual(actual, expected, f"{state} at {scale}%")
+                            if "practice" in state:
+                                background = "el => getComputedStyle(el).backgroundColor"
+                                self.assertEqual(production.locator(".practice").evaluate(background),
+                                                 reference.locator(".practice").evaluate(background),
+                                                 f"{state} terminal at {scale}%")
                     production.close()
                     reference.close()
                 finally:

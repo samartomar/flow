@@ -105,7 +105,7 @@ body.first .appearance { display: none; }
 .fr .choice .c p { margin: 0; color: var(--ink-2); }
 .said-fr { display: grid; gap: 2px; padding: 10px 14px; border-radius: 10px; background: var(--sheet-sunken); box-shadow: 0 0 0 1px var(--line); color: var(--ink-2); }
 .fr-style-question { margin-bottom: -8px; }
-.practice { border-radius: 12px; background: var(--base-pill-stage-dark); padding: 16px 18px; font: var(--size-body)/20px var(--font-code); color: var(--base-pill-muted); min-height: 120px; cursor: text; white-space: pre-wrap; }
+.practice { border-radius: 12px; background: var(--preview-bg); padding: 16px 18px; font: 13px/21px var(--font-code); color: var(--base-pill-muted); min-height: 120px; cursor: text; }
 .practice .p { color: var(--base-pill-hearing); }
 .practice .c { display: inline-block; width: 8px; height: 16px; background: var(--base-pill-muted); vertical-align: -3px; }
 .practice .landed { color: var(--base-pill-text); }
