@@ -90,12 +90,13 @@ class TestFirstRunSurface(unittest.TestCase):
                     production.goto(home.url("start"), wait_until="load")
                     production.wait_for_selector(".fr-body")
                     for state in ("2-permissions-asking", "5-keys-waiting", "10b-style",
-                                  "11-practice-empty", "12-practice-landed", "13-practice-refined", "14-history"):
+                                  "11-practice-empty", "12-practice-landed", "13-practice-refined", "14-history",
+                                  "15-done"):
                         reference.goto((STATIC.parent.parent.parent / "design" / "redesign" /
                                         "screens" / "firstrun" / f"{state}.html").as_uri(),
                                        wait_until="load")
                         production.evaluate("state => window.flowFirstRunCapture(state)", state)
-                        production.wait_for_timeout(200)
+                        production.wait_for_timeout(1200 if state == "10b-style" else 200)
                         for scale in (100, 200):
                             for page in (production, reference):
                                 page.evaluate("scale => { document.body.style.zoom = `${scale}%`; }", scale)

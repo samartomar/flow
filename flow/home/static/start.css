@@ -114,7 +114,6 @@ body.first .appearance { display: none; }
 .fr-help { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; padding: 12px; border-radius: var(--radius-card); background: var(--sheet); color: var(--ink-2); box-shadow: 0 0 0 1px var(--line); }
 .fr-help .btn { display: flex; width: max-content; margin-top: 8px; }
 .fr-help p { margin: 4px 0 8px; }
-.fr-sendoff { display: grid; gap: 16px; }
 .fr-model-card { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 16px; }
 .fr-model-card h2 { font-size: 16px; }
 .fr-download { display: grid; gap: 10px; }
