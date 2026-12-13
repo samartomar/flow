@@ -27,7 +27,7 @@
 .refine-tune .switch[role="switch"] { margin-right: 0; flex: none; }
 .refine-tune .switch[role="switch"]::before { content: none; }
 .refine-instructions .field { gap: 8px; }
-.refine-instructions textarea { min-height: 136px; line-height: 20px; }
+.refine-instructions textarea { min-height: 40px; max-height: 240px; field-sizing: content; line-height: 20px; }
 .editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 .editor-actions > span { display: flex; gap: 8px; }
 .refine-composer .field { margin-bottom: 12px; }
