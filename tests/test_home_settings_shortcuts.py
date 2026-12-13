@@ -64,9 +64,9 @@ const window = {
 };
 const context = {
   esc: (s) => String(s), icon: () => '', C: {}, redraw: () => { redraws++; },
-  run: async (fn) => await fn(),
+  run: async (fn) => { await fn(); },
   api: async (route, body) => {
-    if (route === 'state') { nativeReads++; return {button_event: nativeReads === 3 ? 'mouse2' : ''}; }
+    if (route === 'settings') { nativeReads++; return {recorder: {event: nativeReads === 3 ? 'mouse2' : ''}}; }
     if (route === 'settings/recorder/validate') {
       if (body.shortcut === 'ctrl+alt+x') return {accepted: false, code: 'voiceover', reason: 'VoiceOver'};
       if (body.shortcut === 'mouse2') return {accepted: false, code: 'mouse_right', reason: 'right'};
@@ -143,6 +143,8 @@ class TestNativeButtonRecorderQueue(unittest.TestCase):
         helper._line("b mouse2 17\n")
         self.assertEqual(helper.button_events.get_nowait(), ("b", "mouse1"))
         self.assertEqual(helper.button_events.get_nowait(), ("b", "mouse2"))
+        self.assertEqual(helper.recorder_events.get_nowait(), ("b", "mouse1"))
+        self.assertEqual(helper.recorder_events.get_nowait(), ("b", "mouse2"))
 
         source = (Path(__file__).resolve().parent.parent / "native" / "flow_keys.swift").read_text()
         self.assertIn('let name = type == .leftMouseDown ? "mouse1" : "mouse2"', source)

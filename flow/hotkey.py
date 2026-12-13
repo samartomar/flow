@@ -965,6 +965,7 @@ class MouseHook:
         self.presses = presses
         self.listeners = []
         self.button_events = queue.Queue()
+        self.recorder_events = queue.Queue()
         self.installed = False
         self._hook = None
         self._key_hook = None
@@ -985,6 +986,7 @@ class MouseHook:
 
     def feed(self, kind: str, name: str) -> None:
         self.button_events.put((kind, name))
+        self.recorder_events.put((kind, name))
         for listener in list(self.listeners):
             listener.feed(kind, name)
 

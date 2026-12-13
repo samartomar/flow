@@ -433,6 +433,7 @@ class Helper:
         #: Called as `listener(kind, name)` for every key line, on the reader thread.
         self.listeners: list = []
         self.button_events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.recorder_events: queue.Queue[tuple[str, str]] = queue.Queue()
         #: Whether VoiceOver is on, as the helper last said (`vo 0|1`); None before.
         self.voiceover: bool | None = None
         #: Called when a restore found somebody had copied since (`kept`).
@@ -539,6 +540,7 @@ class Helper:
             name = rest.split(" ", 1)[0].strip()
             if name in ("mouse1", "mouse2", "mouse3", "mouse4", "mouse5", "headset_call"):
                 self.button_events.put((head, name))
+                self.recorder_events.put((head, name))
                 self._tell(head, name)
         elif head == "c":
             # A mouse button went down, over this window number. Anything else on the
@@ -863,6 +865,7 @@ class MacHotkeys:
     def __init__(self, helper: Helper) -> None:
         self.helper = helper
         self.button_events = helper.button_events
+        self.recorder_events = helper.recorder_events
         self._hook = MacHook()
         self.presses: queue.Queue[str] = queue.Queue()
         self.chord: MacChord | None = None

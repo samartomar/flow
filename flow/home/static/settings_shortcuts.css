@@ -22,7 +22,7 @@
 .recorder.listening { border-style: solid; border-color: var(--focus); background: var(--waiting-tint); }
 .recorder.warn { border-style: solid; border-color: var(--needs-you-mark); background: var(--needs-you-tint); }
 .recorder.ok { border-style: solid; border-color: var(--hearing-mark); background: var(--hearing-tint); }
-.recorder .say { flex: 1; min-width: 0; color: var(--ink-2); }
+.recorder .say { display: block; flex: 1; min-width: 0; color: var(--ink-2); }
 .recorder .say strong { color: var(--ink); font-weight: 500; }
 .settings-recorder-icon { flex: none; width: 16px; color: var(--ink-3); text-align: center; }
 .recorder.warn .settings-recorder-icon { color: var(--needs-you-mark); }

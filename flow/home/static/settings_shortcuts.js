@@ -40,7 +40,7 @@
       fixed.find(([action]) => action === recorder.action)?.[1] || "this style";
     if (recorder.phase === "success") {
       const hold = ["dictate", "ask"].includes(recorder.action);
-      return `<div class="recorder ok" role="status" aria-live="polite"><span class="settings-recorder-icon">✓</span>` +
+      return `<div class="recorder ok" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("check", shared?.C.soft, 16) || "✓"}</span>` +
         `<span class="say">${esc(label)} is now <strong>${esc(shortcutName(recorder.result.binding))}</strong>. ` +
         `${hold ? `Hold it to ${recorder.action === "ask" ? "ask" : "talk"}.` : "Press it when you need it."}</span>` +
         `<button type="button" class="btn btn-secondary sm" data-act="shortcut-undo">Undo</button></div>`;
@@ -48,12 +48,12 @@
     if (recorder.phase === "refused") {
       const override = recorder.result.code === "voiceover" ?
         '<button type="button" class="btn btn-secondary sm" data-act="shortcut-use-anyway">Use anyway</button>' : "";
-      return `<div class="recorder warn" role="alert"><span class="settings-recorder-icon">!</span>` +
+      return `<div class="recorder warn" role="alert"><span class="settings-recorder-icon">${shared?.icon("warning", shared?.C.soft, 16) || "!"}</span>` +
         `<span class="say">${warning(recorder.result)}</span>${override}` +
         `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">` +
         `${override ? "Try other keys" : "Try again"}</button></div>`;
     }
-    return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">⌨</span>` +
+    return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +
       `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span>` +
       `<span class="settings-recorder-target">Mouse side, middle and headset call buttons work too.</span></span>` +
       `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
@@ -98,14 +98,15 @@
     if (!recorder) return;
     const current = recorder, serial = ++sequence;
     try {
-      const out = await shared.run(() => shared.api("settings/recorder", {
+      const out = await shared.api("settings/recorder", {
         action: current.action, shortcut, force,
-      }));
+      });
       if (!recorder || recorder !== current || serial !== sequence) return;
       recorder.phase = "success";
       recorder.result = {accepted: true, binding: out.recorder?.binding || shortcut,
         undo: out.recorder?.undo};
       stop();
+      await shared.run(async () => out);
       redraw();
     } catch (error) {
       if (!recorder || recorder !== current || serial !== sequence) return;
@@ -142,8 +143,8 @@
     if (polling || !recorder || recorder.phase !== "listening") return;
     polling = true;
     try {
-      const live = await shared.api("state");
-      if (live.button_event) await record(live.button_event);
+      const live = await shared.api("settings");
+      if (live.recorder?.event) await record(live.recorder.event);
     } catch (_) {
     } finally {
       polling = false;
@@ -154,10 +155,10 @@
     stop();
     recorder = {action: element.dataset.action, phase: "listening", result: null, mods: []};
     const current = recorder;
-    listen();
-    try { await shared.api("state"); } catch (_) {}
+    try { await shared.api("settings"); } catch (_) {}
     if (recorder !== current || recorder.phase !== "listening") return;
-    timer = setInterval(poll, 150);
+    listen();
+    timer = setInterval(poll, 50);
     Promise.resolve().then(() => document.querySelector?.('[data-act="shortcut-cancel"]')?.focus());
   };
   const undo = async (_element, context) => {

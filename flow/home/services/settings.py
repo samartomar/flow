@@ -1,5 +1,7 @@
 """Settings service behind Home's public API router."""
 
+import queue
+
 from .. import api as _api
 from . import SERVICES
 
@@ -54,6 +56,14 @@ class SettingsService:
                                       if dev["name"] in mic_order else len(mic_order),
                                       not dev.get("default", False), dev["name"]))
         listen = self.api.home.voice.listen.public()
+        events = getattr(hotkeys, "recorder_events", None)
+        if events is None:
+            events = getattr(getattr(hotkeys, "button_hook", None), "recorder_events", None)
+        try:
+            kind, name = events.get_nowait() if events is not None else ("", "")
+        except queue.Empty:
+            kind, name = "", ""
+        button_event = name if kind == "b" else ""
         paths = {
             "settings": str(profile.path.parent) if profile is not None else "",
             "trace": str(Path(self.api.home.trace_path).parent) if self.api.home.trace_path else "",
@@ -126,7 +136,8 @@ class SettingsService:
             "version": version(),
             "history": self.api._history_state(),
             "languages": self.api._languages(),
-            "recorder": {"undo": getattr(self.api.home, "recorder_undo_token", None)},
+            "recorder": {"undo": getattr(self.api.home, "recorder_undo_token", None),
+                         "event": button_event},
             "speech_model": self.api._speech_card(),
             "agent": {"current": live["agent"],
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
