@@ -16,11 +16,12 @@
   };
   const meter = (device, active = false) => {
     const live = !!device.listening || active;
-    const level = device.level_db == null && live ? .55 : Math.max(0, Math.min(1, ((device.level_db ?? -90) + 60) / 50));
+    const level = Math.max(0, Math.min(1, ((device.level_db ?? -90) + 60) / 50));
+    const strength = active && level <= 0 ? .55 : level;
     return `<span class="meter${live ? " live" : ""}"${live ? " data-meter" : ""} aria-label="${live ? "Live microphone level" : "Microphone level"}">` +
       Array.from({length: 9}, (_, index) => {
         const shape = .45 + .55 * Math.sin(((index + 1) / 10) * Math.PI);
-        const height = live ? Math.max(3, Math.round(3 + 15 * level * shape)) : 3;
+        const height = live ? Math.max(3, Math.round(3 + 15 * strength * shape)) : 3;
         return `<i style="height:${height}px"></i>`;
       }).join("") + "</span>";
   };

@@ -114,7 +114,6 @@
       const currentBody = document.querySelector("[data-settings-body]");
       if (currentBody) currentBody.scrollTop = scrollTop;
     });
-    if (first) pendingFocus = '[data-settings-body]';
     if (pendingFocus) {
       const target = pendingFocus;
       pendingFocus = "";

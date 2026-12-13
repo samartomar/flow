@@ -111,7 +111,7 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, 2));
 (async () => {
   page.render(data, context);
   await delay();
-  assert.equal(document.activeElement, body);
+  assert.equal(document.activeElement, opener);
   body.scrollTop = 120;
   page.render(data, context);
   body = Object.assign(focus('body'), {scrollTop: 0, closest: () => targets['.settings-dialog']});

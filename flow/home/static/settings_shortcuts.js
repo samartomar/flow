@@ -55,7 +55,8 @@
         `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">Try again</button></div>`;
     }
     const partial = recorder.mods?.length ? `<span class="say">Holding <span class="keys">${recorder.mods.map((part) =>
-      `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` :
+      `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` : recorder.buttonPrompt ?
+      `<span class="say">Hold keys, or press a mouse or headset button <span class="caret"></span></span>` :
       `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span></span>`;
     return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +
       partial + `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
@@ -92,6 +93,7 @@
   };
   const listen = () => {
     if (!recorder) return;
+    recorder.buttonPrompt = ["mouse_left", "mouse_right"].includes(recorder.result?.code);
     recorder.phase = "listening";
     recorder.result = null;
     recorder.mods = [];

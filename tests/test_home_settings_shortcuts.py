@@ -182,6 +182,8 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   html = definition.render(base, context);
   assert.match(html, /The right button opens menus/);
   assert.match(html, /Try again/);
+  await definition.actions['shortcut-retry']({dataset: {}}, context);
+  assert.match(definition.render(base, context), /Hold keys, or press a mouse or headset button/);
   listeners.keydown.at(-1)(key('Escape'));
   assert.ok(!definition.render(base, context).includes('class="recorder'));
   await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
@@ -202,7 +204,7 @@ class TestShortcutRecorderStyles(unittest.TestCase):
                      "var(--waiting-tint)", "var(--needs-you-tint)", "var(--hearing-tint)",
                      ":focus-visible", "@media (max-width: 800px)",
                      "@media (prefers-reduced-motion: reduce)", "min-height: 52px",
-                     "padding: 8px 12px", "line-height: 16px"):
+                     "padding: 12px 16px", "line-height: 18px"):
             self.assertIn(text, css)
         self.assertNotIn("body:has(.settings-shortcut-row) .settings-dialog", css)
         self.assertNotIn("flex-wrap: wrap", css)

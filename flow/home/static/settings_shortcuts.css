@@ -1,6 +1,7 @@
-.settings-shortcut-row { min-height: 52px; padding: 8px 12px; }
+.settings-body > .settings-group > h4 { line-height: 18px; }
+.settings-shortcut-row { min-height: 52px; padding: 12px 16px; }
 .settings-shortcut-row .settings-value { color: var(--ink); }
-.settings-shortcut-row .settings-detail { line-height: 16px; }
+.settings-shortcut-row .settings-detail { margin-top: 0; line-height: 16px; }
 .settings-shortcut-none { color: var(--ink-3); }
 .settings-shortcut-button { display: inline-flex; padding: 0 8px; }
 .settings-shortcut-row:hover { background: var(--row-hover); }
@@ -42,6 +43,7 @@
 }
 @keyframes settings-shortcut-blink { 50% { opacity: 0; } }
 .recorder button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+body[style*="zoom"] .recorder.warn button { margin-right: 24px; }
 @media (prefers-reduced-motion: reduce) {
   .caret { animation: none; }
 }

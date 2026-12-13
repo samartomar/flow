@@ -30,7 +30,7 @@ const sandbox = {window, document, console, setTimeout, clearTimeout};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const data = {
-  mic: {current: 'MacBook Pro Microphone', devices: [], order: ['AirPods Pro']},
+  mic: {current: 'MacBook Pro Microphone', devices: [{name: 'MacBook Pro Microphone', level_db: -90}], order: ['AirPods Pro']},
   languages: {selected: ['en', 'es'], unsupported: 'Hindi and Hinglish speech isn’t supported. English with an Indian accent is.'},
   send: {word: 'boom', enter_word: 'enter boom'},
   this_mac: {sounds: true, pause_media: false}, pill: {shown: true},
