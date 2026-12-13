@@ -116,7 +116,9 @@ class TestButtonHolds(unittest.TestCase):
         with mock.patch("flow.ui_compact.tk.StringVar", return_value=object()):
             pill._add_style_rows(menu)
         labels = [call.kwargs["label"] for call in menu.add_radiobutton.call_args_list]
-        self.assertIn("Email · alt+shift+E", labels)
+        self.assertIn("Email", labels)
+        shortcuts = [call.kwargs["accelerator"] for call in menu.add_radiobutton.call_args_list]
+        self.assertIn("alt+shift+E", shortcuts)
 
         pill._refine_outcome = None
         pill._changes_open = False

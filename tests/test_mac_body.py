@@ -269,11 +269,12 @@ class TestThePillIsCutToItsShape(unittest.TestCase):
         self.assertEqual(self.shape(size=(uc.PILL_W, uc.PILL_H)),
                          [(0, 0, uc.PILL_W, uc.PILL_H, uc.PILL_H / 2, "all")])
 
-    def test_a_notice_adds_its_strip_under_the_capsule(self):
-        got = self.shape(size=(300, uc.PILL_H + uc.NOTICE_H), notice=5)
-        self.assertEqual(got[0][:4], (0, 0, uc.PILL_W, uc.PILL_H))
-        self.assertEqual(got[1], (0, uc.PILL_H, 300, uc.NOTICE_H, uc.NOTICE_H / 2,
-                                  "bottom"))
+    def test_a_notice_adds_its_strip_above_the_capsule(self):
+        got = self.shape(size=(300, uc.PILL_H + uc.NOTICE_H),
+                         band=uc.NOTICE_H, notice=5)
+        self.assertEqual(got[0][:4], (0, uc.NOTICE_H, uc.PILL_W, uc.PILL_H))
+        self.assertEqual(got[1], (0, 0, 300, uc.NOTICE_H, uc.NOTICE_H / 2,
+                                  "all"))
 
     def test_the_panel_is_a_band_on_a_foot(self):
         got = self.shape(size=(uc.PANEL_W, 200 + uc.PILL_H), band=200, panel=True)
@@ -423,6 +424,7 @@ class TestTheBlockedStripGoesToTheSwitch(unittest.TestCase):
         p._notice = uc.ERROR_FRAMES
         p._notice_text = uc.MIC_BLOCKED
         p._shell_h = uc.PILL_H + uc.NOTICE_H
+        p._capsule_off = uc.NOTICE_H
         with mock.patch.object(uc, "_open_mac_mic_settings") as opened:
-            p._on_press(mock.Mock(y=p.dev(p._shell_h - 1)))
+            p._on_press(mock.Mock(y=p.dev(uc.NOTICE_H - 1)))
         opened.assert_called_once_with()

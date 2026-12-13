@@ -106,7 +106,7 @@ class TestWithThePanelFlowOn(unittest.TestCase):
         with mock.patch.object(uc.tk, "BooleanVar", return_value=mock.Mock()):
             p._add_landing_row(menu)
         label = menu.add_checkbutton.call_args.kwargs["label"]
-        self.assertEqual(label, "Hold a draft for windowsterminal")
+        self.assertEqual(label, "Hold drafts in WindowsTerminal")
 
 
 class TestRefineRewritesTheDraft(unittest.TestCase):

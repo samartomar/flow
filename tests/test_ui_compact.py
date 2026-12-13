@@ -1506,7 +1506,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
             m.order,
             ["Paste last", "Pin to this app", "Hold drafts in this app",
              "Flow in this app…", "Microphone", "Hide the pill for an hour",
-             "Open Flow", "Open notes", "Quit Flow"])
+             "Open Flow", "Open notes", "Hide the pill", "Quit Flow"])
         self.assertIsNotNone(m.commands["Open notes"])
 
     def test_open_flow_opens_home(self):
@@ -1534,12 +1534,8 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         self.assertEqual(m.cascades, {})
 
     def test_the_menu_ends_where_the_artboard_ends(self):
-        # "There is no preferences window and no tray menu. The pill is the
-        # only thing you can right-click, and this is everything it offers"
-        # (Workspace.dc.html). Hide to tray and Quit were rows here and are
-        # not on the canvas; they live on the tray icon, which `_start_tray`
-        # raises at launch so that removing them costs nobody the way out.
-        # Open Flow is the last row: the door to everything else.
+        # The redesign adds Hide the pill beside the hour hide; the tray remains
+        # the escape hatch, and Quit Flow is still the final row.
         _p, m = self.build()
         self.assertEqual(m.order[-1], "Quit Flow")
         for gone in ("Hide to tray", "Quit", "Design", "Workbench setup"):
@@ -1548,14 +1544,25 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
     def test_a_style_is_selected_from_the_menu(self):
         # decisions.md 2026-11-24: the same setting as Flow Home's Styles page.
         p, m = self.build()
+        p.session.profile.style_shortcuts = {"prompt": "⌥⇧1"}
         with mock.patch.object(uc.tk, "StringVar", FakeVar):
             p._add_style_rows(m)
+        self.assertEqual(m.options["Prompt"]["accelerator"], "⌥⇧1")
+        self.assertNotIn("Prompt · ⌥⇧1", m.commands)
         m.commands["Email"]()
         p.session.select_style.assert_called_once_with("email")
         p.session.home = mock.Mock()
         p.session.home.open.return_value = ""
-        m.commands["Styles..."]()
+        m.commands["Edit styles…"]()
         p.session.home.open.assert_called_once_with("styles")
+
+    def test_refine_menu_names_the_drawn_draft_choice(self):
+        p, m = self.build()
+        p.session.target_app = "Terminal"
+        p.session.profile.landing = {}
+        with mock.patch.object(uc.tk, "BooleanVar", FakeVar):
+            p._add_landing_row(m)
+        self.assertIn("Hold drafts in Terminal", m.commands)
 
     def test_a_lens_is_selected_from_the_menu(self):
         # decisions.md 2026-11-24: the Styles rows' twin for Ask.
@@ -1568,9 +1575,9 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         m = FakeMenu()
         with mock.patch.object(uc.tk, "StringVar", FakeVar),                 mock.patch.object(uc, "_dark_menu", FakeMenu):
             p._add_lens_rows(m)
-        at = m.order.index("Ask answers through")
+        at = m.order.index("Ask answers as")
         self.assertEqual(m.order[at + 1:at + 5],
-                         ["No lens", "Architecture", "Business", "Lenses..."])
+                         ["No lens", "Architecture", "Business", "Edit lenses…"])
         m.commands["Business"]()
         p.session.select_lens.assert_called_once_with("business")
 
@@ -2071,7 +2078,7 @@ class TestTheWorkspaceIsGone(unittest.TestCase):
 
 class TestLiteCopiesAndSaysSo(unittest.TestCase):
     """States.dc.html, last case: the clipboard, plus `copied — press Ctrl+V`
-    under the pill. Not an error state."""
+    above the pill. Not an error state."""
 
     def test_a_send_with_no_handler_copies_and_shows_the_line(self):
         s = session(state=State.DRAFT)
@@ -2091,7 +2098,8 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
         geom = p.geometry.call_args.args[0]
         size, x, y = geom.split("+")
         w, h = (int(v) for v in size.split("x"))
-        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H, "100", "400"))
+        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H, "100",
+                                      str(400 - uc.NOTICE_H)))
         self.assertGreaterEqual(w, uc.PILL_W)
         self.assertEqual(w, p._notice_w)
 
@@ -3091,7 +3099,7 @@ class TestAChosenModeSaysItsName(unittest.TestCase):
 
     def test_a_mode_the_keys_change_for_one_hold_says_nothing(self):
         # The Ask keys switch to Ask and back on every use. That is the hand choosing,
-        # and a sentence under the pill each time would be the noise the strip was
+        # and a sentence above the pill each time would be the noise the strip was
         # kept quiet to avoid.
         p = chosen(pill(mode=DICTATE))
         p._to_side(ask=True)
@@ -3187,8 +3195,7 @@ class TestAFailureSaysWhy(unittest.TestCase):
 
 
 class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
-    """The blue ring said *that* something was out. For a wait measured in tens of
-    seconds the panel now says what, who, and for how long."""
+    """The blue ring and waiting strip name the outcome and elapsed seconds."""
 
     def waiting(self, state=State.REFINING, mode=REFINE, kind=None, waited=0.0):
         p = panel_pill(state, mode=mode)
@@ -3205,19 +3212,19 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
         p._draw()
         return [t[1] for t in p.canvas.texts]
 
-    def test_refine_says_what_is_being_written_and_by_whom(self):
+    def test_refine_says_it_is_rewriting(self):
         p = self.waiting(kind=kinds.EMAIL)
-        self.assertIn("writing that as an email via claude", self.texts(p))
+        self.assertIn("Rewriting your words", self.texts(p))
 
-    def test_ask_says_who_is_being_asked(self):
+    def test_ask_says_it_is_answering(self):
         p = self.waiting(State.ASKING, CONVERSE)
-        self.assertIn("asking claude", self.texts(p))
+        self.assertIn("Answering", self.texts(p))
 
     def test_the_seconds_appear_once_there_are_some(self):
         p = self.waiting(kind=kinds.EMAIL, waited=1.4)
-        self.assertEqual(p._waiting_line(), "writing that as an email via claude")
+        self.assertEqual(p._waiting_line(), "Rewriting your words")
         p.session.waited = 7.9
-        self.assertEqual(p._waiting_line(), "writing that as an email via claude - 7 s")
+        self.assertEqual(p._waiting_line(), "Rewriting your words · 7 s")
 
     def test_a_new_second_is_a_frame_worth_drawing(self):
         # The one thing on the panel that moves on its own.
@@ -3229,7 +3236,7 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
     def test_it_is_drawn_in_the_waiting_colour_not_the_results(self):
         p = self.waiting(kind=kinds.EMAIL)
         p._draw()
-        line = [t for t in p.canvas.texts if t[1].startswith("writing that")]
+        line = [t for t in p.canvas.texts if t[1].startswith("Rewriting")]
         self.assertEqual(line[0][2], uc.WAITING)
 
     def test_nothing_is_out_when_nothing_is_out(self):
@@ -3260,7 +3267,7 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
         texts = self.texts(p)
         self.assertNotIn("Hi Priya,", texts)
         self.assertIn("tell priya it moved and thank her", texts)
-        self.assertIn("writing that as an email via claude", texts)
+        self.assertIn("Rewriting your words", texts)
         self.assertNotIn("written as an email", texts)
 
     def test_a_session_that_cannot_answer_still_draws(self):
@@ -3268,8 +3275,7 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
         p.session.provider = None
         p.session.waited = None
         p.session.refine_kind = None
-        self.assertEqual(p._waiting_line(),
-                         "shaping that into a prompt via the agent CLI")
+        self.assertEqual(p._waiting_line(), "Rewriting your words")
 
 
 class TestTheTagSaysWhatTheResultIs(unittest.TestCase):
@@ -3514,7 +3520,7 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
         p = self.released()
         self.reply(p, self.EMAIL)
         self.assertEqual(p._card_title, "Rewritten as an email")
-        self.assertIn("My words back", [a[0] for a in p._card_actions()])
+        self.assertIn("Undo", [a[0] for a in p._card_actions()])
         self.assertEqual(p._flash, 0)
 
     def test_in_a_terminal_no_undo_is_promised(self):
@@ -3601,26 +3607,26 @@ class TestTheWaitIsSaidUnderThePill(unittest.TestCase):
         p.session.waited = waited
         return p
 
-    def test_while_a_rewrite_is_out_the_strip_says_what_and_who(self):
+    def test_while_a_rewrite_is_out_the_strip_names_the_outcome(self):
         p = self.waiting()
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "writing that as an email via claude")
+        self.assertEqual(p._notice_text, "Rewriting your words")
         self.assertGreater(p._notice, 0)
 
     def test_and_how_long_once_there_is_something_to_count(self):
         p = self.waiting(waited=6.7)
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "writing that as an email via claude - 6 s")
+        self.assertEqual(p._notice_text, "Rewriting your words · 6 s")
 
-    def test_an_instruction_is_not_called_writing_as_anything(self):
+    def test_an_instruction_uses_the_same_outcome_first_line(self):
         p = self.waiting(doing="rewriting that as asked")
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "rewriting that as asked via claude")
+        self.assertEqual(p._notice_text, "Rewriting your words")
 
-    def test_a_question_says_who_is_being_asked(self):
+    def test_a_question_says_it_is_being_answered(self):
         p = self.waiting(State.ASKING, waited=14.2)
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "asking claude - 14 s")
+        self.assertEqual(p._notice_text, "Answering · 14 s")
 
     def test_it_stays_for_as_long_as_the_call_is_out(self):
         p = self.waiting()
@@ -3936,7 +3942,7 @@ class TestAReleaseNeverSwitchesOffTheHoldAfterIt(unittest.TestCase):
 
 class TestAHoldAnswersWhileItIsDown(unittest.TestCase):
     """With the panel gone, a hold changed a ring a pixel and a half wide and nothing
-    else. The line under the pill says it is listening, what letting go will do, and
+    else. The line above the pill says it is listening, what letting go will do, and
     then the words as they are heard."""
 
     def held(self, mode=DICTATE, panel_flows=False):
@@ -3953,10 +3959,10 @@ class TestAHoldAnswersWhileItIsDown(unittest.TestCase):
         p.on_send = None
         self.assertEqual(p._listening_text(), "listening - let go to copy")
 
-    def test_ask_names_who_will_answer(self):
+    def test_ask_names_the_project(self):
         p = self.held(CONVERSE)
         p.session.provider = "claude"
-        self.assertEqual(p._listening_text(), "listening - let go to ask claude")
+        self.assertEqual(p._listening_text(), "A question about flow")
 
     def test_refine_names_the_style_it_will_write_in(self):
         p = self.held(REFINE)
@@ -4061,7 +4067,8 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
         p._notice_text = uc.HEARD_NOTHING
         p._open_home = mock.Mock()
         p._press_at = None
-        event = mock.Mock(y=p.dev(p._shell_h - 1))
+        p._capsule_off = uc.NOTICE_H
+        event = mock.Mock(y=p.dev(uc.NOTICE_H - 1))
         p._on_press(event)
         p._open_home.assert_called_once_with("settings")
         self.assertIsNone(p._press_at)
@@ -4082,7 +4089,7 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
         self.assertNotIn(mock.call(uc.HEARD_NOTHING, uc.ERROR_FRAMES), p._say.mock_calls)
 
     def test_it_is_said_over_the_holds_own_listening_line(self):
-        # As it happens at a desk: the listening line is still under the pill when the
+        # As it happens at a desk: the listening line is still above the pill when the
         # keys come up. It is the hold talking, not an answer to it - and treating it
         # as one is how the first cut of this said nothing in the real app.
         p = direct(mode=CONVERSE)
