@@ -36,15 +36,14 @@ class TestTheCardSaysSo(unittest.TestCase):
         p = card_pill()
         busy(p)
         self.assertTrue(p._panel_open)
-        self.assertEqual(p._panel_heard, "why does the fallback key not register")
-        self.assertIn('Your claude session "the release" is working in the terminal',
-                      p._panel_result)
+        self.assertEqual(p._panel_heard, "Ask again when it’s done, or stop it now.")
+        self.assertEqual(p._panel_result, "")
         spec = p._spec()
-        self.assertTrue(spec["send"] and spec["decline"])
+        self.assertTrue(spec["send"])
+        self.assertFalse(spec["decline"])
         self.assertFalse(spec["insert"] or spec["continue"])
         self.assertFalse(p._can_edit(), "nothing to edit in a question being asked")
-        self.assertEqual((p._send_label(), p._decline_label()),
-                         (uc.SIDE_LABEL, uc.COPY_LABEL))
+        self.assertEqual(p._send_label(), "Stop it")
 
     def test_when_the_wait_ends_the_card_is_an_ask_again(self):
         p = card_pill()
@@ -56,19 +55,20 @@ class TestTheCardSaysSo(unittest.TestCase):
 
 
 class TestTheChoices(unittest.TestCase):
-    def test_side_chat_is_the_send_slot(self):
+    def test_stop_it_cancels_the_waiting_question(self):
         p = card_pill()
         busy(p)
         p._panel_send()
-        p.session.choose_busy.assert_called_once_with("side")
+        p.session.stop_ask.assert_called_once_with()
 
-    def test_copy_anyway_is_beside_copy(self):
+    def test_stop_it_is_the_only_card_action(self):
         p = card_pill()
         busy(p)
         layout = p._panel_layout()
-        x1, y1, x2, y2 = p._card_action_rects(layout.footer_y)["busy_copy"]
+        x1, y1, x2, y2 = p._card_action_rects(layout.footer_y)["busy_stop"]
         p._panel_click(mock.Mock(x=p.dev((x1 + x2) // 2), y=p.dev((y1 + y2) // 2)))
-        p.session.choose_busy.assert_called_once_with("copy")
+        p.session.stop_ask.assert_called_once_with()
+        p.session.choose_busy.assert_not_called()
 
     def test_an_ordinary_answer_card_has_neither(self):
         p = card_pill()

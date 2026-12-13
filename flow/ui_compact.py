@@ -217,21 +217,22 @@ RECOVER_FRAMES = 300
 #: once in a strip under the pill, never in an error colour. The strip's
 #: height in the window, and how long it stays (~3 s).
 NOTICE_H = 18
+NOTICE_ACTION_H = 30
 COPIED_FRAMES = 100
 #: The keys the strip tells somebody to press, by the platform's own name for
 #: them: on a Mac the paste is Command-V, and "Ctrl+V" there is a keystroke
 #: that does nothing in most apps — the one instruction this strip gives,
 #: wrong. `⌘` rather than "Cmd" because it is what the Mac's own menus print.
 PASTE_KEYS = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
-COPIED_TEXT = f"copied — press {PASTE_KEYS}"
+COPIED_TEXT = f"Copied. Press {PASTE_KEYS} to paste."
 #: The same line for the enter-variant of the spoken trigger, on ui.py's
 #: `COPIED_ENTER` argument (flow/ui.py:1085): "enter boom" collapses to a copy
 #: here like every other send, and the Enter it asked for is the one step the
 #: clipboard cannot take for you. Said rather than dropped — a suffix that
 #: sometimes does something with no signal either way is how somebody learns
 #: to distrust the one that does.
-COPIED_ENTER_TEXT = f"copied — press {PASTE_KEYS}, then Return" if sys.platform == "darwin" \
-    else "copied — press Ctrl+V, then Enter"
+COPIED_ENTER_TEXT = f"Copied. Press {PASTE_KEYS} to paste, then Return." if sys.platform == "darwin" \
+    else "Copied. Press Ctrl+V to paste, then Enter."
 #: Air either side of a notice's words. The strip is as wide as it needs
 #: to be and never narrower than the pill.
 NOTICE_PAD = 14
@@ -765,8 +766,7 @@ CARD_ACTION_SPECS = {
     REFINE_PIECE: lambda _pill: [("See it", "see_piece", False),
                                  ("Start fresh", "start_fresh", False)],
     JOB: lambda pill: [] if pill._job_shown() is None or pill._job_shown().question is None else [
-        ("See the plan", "job_plan", False), ("Not this", "job_decline", False),
-        ("Go ahead", "job_go", True)],
+        ("See the plan", "job_plan", False), ("Go ahead", "job_go", True)],
     FAILURE: _failure_actions,
     CANCELLED: lambda _pill: [("Recover", "recover_cancelled", True)],
     BROKEN_HOLD: _recovery_actions,
@@ -1343,6 +1343,9 @@ class CompactPill(tk.Tk):
     #: with one hardcoded sentence; the strip is the same strip.
     _notice = 0
     _notice_text = COPIED_TEXT
+    _notice_action = ""
+    _notice_action_label = ""
+    _outcome_until = 0.0
     #: How wide the strip has to be for its words. The pill is 120 px and a
     #: sentence is not: measured when the notice is set, because a strip that
     #: keeps the capsule's width simply cuts its own message in half — which
@@ -1487,6 +1490,9 @@ class CompactPill(tk.Tk):
         self._recover = 0
         self._notice = 0
         self._notice_text = COPIED_TEXT
+        self._notice_action = ""
+        self._notice_action_label = ""
+        self._outcome_until = 0.0
         self._panel_failed = False
         self._capsule_off = 0
 
@@ -1847,6 +1853,8 @@ class CompactPill(tk.Tk):
             self.session.tick()
             hearing = getattr(self.session, "hearing", True)
             target = self._norm(self.session.level_db) if hearing else 0.0
+            if self._finishing():
+                target = 0.08
             self._meter_level = self._eased(target)
         else:
             # Still collect what the CLI owes us. Disarming must not strand an
@@ -1880,6 +1888,7 @@ class CompactPill(tk.Tk):
             # the cancel key, or the next time you talk.
             self._pump_listening()
             self._pump_waiting()
+            self._pump_outcome()
         if self._flash:
             self._flash -= 1
         if self._recover:
@@ -1922,6 +1931,8 @@ class CompactPill(tk.Tk):
         strip = next((f for f in failures if f["level"] == 1), None)
         if strip is not None:
             self._failure_strip_code = strip["code"]
+            if strip["code"] == "mic_silent":
+                self._recover = max(self._recover, 2)
             self._say(strip["sentence"], frames=2)
         elif self._failure_strip_code:
             self._failure_strip_code = ""
@@ -2812,6 +2823,11 @@ class CompactPill(tk.Tk):
             self._handed_over(text, problem,
                               window=self.paste_target if hook is not None else None,
                               submitted=submit)
+            if not problem and getattr(self.session, "mode", DICTATE) == DICTATE:
+                app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
+                if isinstance(app, str) and app:
+                    name = app[:-4] if app.lower().endswith(".exe") else app
+                    self._say(f"Pasted in {name}")
             return
         problem = _copy_to_clipboard(self, text)
         if problem:
@@ -3380,7 +3396,6 @@ class CompactPill(tk.Tk):
         self._hold_words = ""
         self._restore_click_mode()
         self._set_split(False)
-        self._say("Cancelled · Recover", ERROR_FRAMES)
         self._show_cancelled()
 
     def _pump_split(self) -> None:
@@ -3442,12 +3457,18 @@ class CompactPill(tk.Tk):
             self.session.talk_start()
         except Exception as exc:
             self._press_talking = False
+            self.armed = False
+            message = str(exc)
+            if message.startswith("Flow ignores "):
+                app = getattr(self.session, "target_app", "this app")
+                self._say(f"Flow doesn’t listen in {app}")
+                return
             self._flash = FLASH_FRAMES
             loan = getattr(self.session, "mic_on_loan", "")
             if isinstance(loan, str) and loan:
                 # Flow Home is tuning to this voice: the microphone is fine and busy,
                 # so the strip says why instead of the slash that means "gone".
-                self._say(str(exc))
+                self._say(message)
             else:
                 self._mic_gone = True
             return
@@ -3709,16 +3730,22 @@ class CompactPill(tk.Tk):
         old constant fell inside the band, so a press on the footer chips was
         read as a press on the foot and started a hold instead of copying.
         """
+        if e is not None and self._notice_action and _hit(
+                self._notice_button_rect(), self.design(e.x), self.design(e.y)):
+            self._run_notice_action()
+            return
         hit = self._split_hit(e)
         if hit:
             self._split_press = hit
             return
         if (e is not None and self._notice and self._notice_text == HEARD_NOTHING
-                and self.design(e.y) >= self._shell_h - NOTICE_H):
+                and self._notice_top() <= self.design(e.y)
+                < self._notice_top() + self._notice_height()):
             self._open_home("settings")
             return
         if (e is not None and self._notice and self._notice_text == MIC_BLOCKED
-                and self.design(e.y) >= self._shell_h - NOTICE_H):
+                and self._notice_top() <= self.design(e.y)
+                < self._notice_top() + self._notice_height()):
             _open_mac_mic_settings()
             return
         if (self._panel_open and e is not None
@@ -3887,7 +3914,7 @@ class CompactPill(tk.Tk):
         if self.lite:
             return False
         x, y = (self.design(v) for v in self._drag)
-        top = self._panel_h() if self._panel_open else 0
+        top = self._capsule_off
         w = PANEL_W if self._panel_open else PILL_W
         return w - PIN_HIT <= x < w and top <= y < top + PILL_H
 
@@ -4574,9 +4601,7 @@ class CompactPill(tk.Tk):
             waiting = job is not None and job.question is not None
             return {**PANEL_SPEC[JOB], "send": waiting, "decline": waiting}
         if self._busy_shown():
-            # A question waiting for a busy session: Side chat where Send sits, Copy
-            # anyway beside Copy; Insert and Continue have nothing to act on yet.
-            return {**PANEL_SPEC[CONVERSE], "send": True, "decline": True,
+            return {**PANEL_SPEC[CONVERSE], "send": True, "decline": False,
                     "insert": False, "continue": False}
         if self._panel_mode in CARD_MODES:
             return CARD_SPEC
@@ -4624,18 +4649,14 @@ class CompactPill(tk.Tk):
         state = getattr(session, "state", None)
         if state not in (State.REFINING, State.ASKING):
             return ""
-        who = getattr(session, "provider", "")
-        who = who if isinstance(who, str) and who else "the agent CLI"
-        if state is State.REFINING:
-            doing = getattr(session, "refine_doing", None)
-            if not isinstance(doing, str) or not doing:
-                doing = kinds.get(getattr(session, "refine_kind", kinds.PROMPT)).doing
-            head = f"{doing} via {who}"
-        else:
-            head = f"asking {who}"
+        head = "Rewriting your words" if state is State.REFINING else "Answering"
         waited = getattr(session, "waited", 0.0)
         secs = int(waited) if isinstance(waited, (int, float)) else 0
-        return f"{head} - {secs} s" if secs >= 2 else head
+        return f"{head} · {secs} s" if secs >= 2 else head
+
+    def _finishing(self) -> bool:
+        return (not self._press_talking and bool(getattr(self.session, "busy", False))
+                and (self._send_pending or self._ask_pending))
 
     def _listening_text(self) -> str:
         """What the strip says while the keys are down: what letting go will do, and
@@ -4649,7 +4670,21 @@ class CompactPill(tk.Tk):
         which is also the one place a mode is named at the moment it matters.
         """
         if getattr(self.session, "opening_mic", False) is True:
-            return "opening the microphone"
+            return "Opening the microphone…"
+        if self._capture_wanted() and bool(getattr(self.session.asr, "loading", False)):
+            return "Starting up. Listening in a moment."
+        failures = getattr(self.session, "failures", ())
+        codes = {entry.get("code") for entry in failures if isinstance(entry, dict)} \
+            if isinstance(failures, (list, tuple)) else set()
+        if self._capture_wanted() and "mic_silent" in codes:
+            mic = getattr(self.session, "mic", None)
+            name = getattr(mic, "device_name", "")
+            name = name if isinstance(name, str) and name else "microphone"
+            return f"Hearing nothing from {name}"
+        if self._finishing():
+            return "Finishing what you said"
+        if self._handsfree and not self._press_talking:
+            return "Hands-free"
         if self._free_talking() and not self._press_talking:
             return self._free_talk_text()
         if not self._capture_wanted() or self.panel_flows:
@@ -4661,6 +4696,11 @@ class CompactPill(tk.Tk):
             return ""
         session = self.session
         mode = getattr(session, "mode", DICTATE)
+        if mode == CONVERSE:
+            workspace = getattr(session, "workspace", "")
+            project = Path(workspace).name if isinstance(workspace, str) and workspace else ""
+            if project:
+                return f"A question about {project}"
         if mode in (DICTATE, REFINE) and not self.lite and self.on_send:
             app = self.pinned_name if self.pinned else getattr(session, "target_app", "")
             if isinstance(app, str) and app:
@@ -4670,7 +4710,7 @@ class CompactPill(tk.Tk):
                     here = getattr(session, "kind_here", None)
                     key = here() if callable(here) else kinds.PROMPT
                     suffix = f", {kinds.written(key)}"
-                return _clip(f"Pasting in {name}{suffix}")
+                return _clip(f"Into {name}{suffix}")
         heard = " ".join((self._hold_words or "").split())
         if heard:
             return heard if len(heard) <= HEARD_TAIL else "\u2026" + heard[-HEARD_TAIL:]
@@ -4713,13 +4753,20 @@ class CompactPill(tk.Tk):
         at a time, as the waiting line is, so it cannot outlive the hold."""
         text = self._listening_text()
         if text and (text != self._notice_text or self._notice < 2):
-            self._say(text, 3)
+            handsfree = text == "Hands-free" and self._handsfree
+            self._say(text, 3, action="stop_handsfree" if handsfree else "",
+                      action_label="Stop" if handsfree else "")
             self._listening_said = text
 
     def _strip_is_free(self) -> bool:
         """Whether the strip has nothing on it that answers the hold just ended: empty,
         or still carrying that hold's own listening line."""
         return not self._notice or self._notice_text == self._listening_said
+
+    def _pump_outcome(self) -> None:
+        if (self._panel_open and self._panel_mode == REFINE_OUTCOME
+                and self._outcome_until and time.monotonic() >= self._outcome_until):
+            self._close_panel()
 
     def _pump_waiting(self) -> None:
         """Keep the waiting line under the pill for as long as a call is out and no
@@ -4827,6 +4874,7 @@ class CompactPill(tk.Tk):
         self._deliver(text, submit=submit)
 
     def _show_piece(self) -> None:
+        self._outcome_until = 0.0
         kind = kinds.get(getattr(self.session, "refine_kind", kinds.PROMPT))
         self._card_title = f"Still writing this {kind.label.lower()}"
         self._panel_mode = REFINE_PIECE
@@ -4842,6 +4890,7 @@ class CompactPill(tk.Tk):
         self._panel_heard_final = True
         self._panel_result = ""
         self._panel_failed = False
+        self._outcome_until = 0.0 if failed else time.monotonic() + 8.0
         if failed:
             self._card_title = "Pasted as you said it"
             self._panel_heard = "Refine didn’t finish in time."
@@ -5065,6 +5114,7 @@ class CompactPill(tk.Tk):
             getattr(self, close)()
         self._panel_open = False
         self._ask_pending = False
+        self._outcome_until = 0.0
         # The one door, so the one place the session is told a Refine result has gone
         # from the screen (`Session.end_refine`). Without it a Send that does not
         # begin with a hold - the `send` key, the spoken trigger after hands-free
@@ -5097,7 +5147,7 @@ class CompactPill(tk.Tk):
         taskbar's face.
         """
         panel_h = self._panel_h()
-        notice_h = NOTICE_H if self._notice else 0
+        notice_h = self._notice_height() if self._notice else 0
         tip_w, tip_h = self._split_tooltip_size() if self._split else (0, 0)
         w = self._panel_w() if self._panel_open else SPLIT_W if self._split else PILL_W
         w = max(w, tip_w)
@@ -5138,16 +5188,17 @@ class CompactPill(tk.Tk):
         # under the taskbar with its sentence half-covered. Shifted up by the
         # overflow instead: a capsule that moved a few pixels is a smaller lie
         # than a message nobody can read at all.
-        y = max(top, min(self._capsule_y - self.dev(panel_h + tip_h), bottom - dh))
+        capsule_off = panel_h + tip_h + notice_h
+        y = max(top, min(self._capsule_y - self.dev(capsule_off), bottom - dh))
         self._shell_w, self._shell_h = w, h
         self._shell_split = self._split
-        self._capsule_off = panel_h + tip_h
+        self._capsule_off = capsule_off
         self._shell_xy = (x, y)
         # Where the capsule actually ended up, which is only where it was when
         # no clamp bit. The anchor has to be re-derived rather than kept, or
         # the next sync grows its band from a capsule that is no longer there
         # and walks the window off the edge the clamp just pulled it back from.
-        self._capsule_y = y + self.dev(panel_h)
+        self._capsule_y = y + self.dev(capsule_off)
         self.geometry(f"{dw}x{dh}+{x}+{y}")
         resize = getattr(self.paint, "resize", None)
         if resize is not None:
@@ -5176,12 +5227,15 @@ class CompactPill(tk.Tk):
             return pieces
         if self._panel_open and band_h:
             panel_w = self._panel_w()
-            pieces.append((0, 0, panel_w, band_h, 18, "top"))
-            pieces.append((0, band_h, panel_w, PILL_H, PILL_H / 2, "bottom"))
+            panel_h = self._panel_h()
+            notice_h = self._notice_height() if self._notice else 0
+            pieces.append((0, 0, panel_w, panel_h, 18, "top"))
+            pieces.append((0, panel_h + notice_h, panel_w, PILL_H, PILL_H / 2, "bottom"))
         else:
             pieces.append((0, band_h, PILL_W, PILL_H, PILL_H / 2, "all"))
         if self._notice:
-            pieces.append((0, h - NOTICE_H, w, NOTICE_H, NOTICE_H / 2, "bottom"))
+            notice_h = self._notice_height()
+            pieces.append((0, self._notice_top(), w, notice_h, notice_h / 2, "all"))
         return pieces
 
     def _mac_menu_origin(self, x: int) -> tuple[int, int]:
@@ -5568,7 +5622,10 @@ class CompactPill(tk.Tk):
         q = job.question
         self._card_title = q.title if q is not None else f"{job.agent} {where}"
         if q is not None:
-            body = f"{q.title}\n\n{q.detail}" if q.detail else q.title
+            agent = "Claude Code" if job.agent == "claude" else job.agent
+            self._panel_heard = f"{q.detail} {agent} waits for you." \
+                if q.detail else f"{agent} waits for you."
+            body = ""
         elif job.state == WORKING:
             body = job.doing or "working on it"
         else:
@@ -5715,7 +5772,11 @@ class CompactPill(tk.Tk):
             return RECOVER
         if self._mic_gone:
             return ERROR
+        if getattr(self.session, "opening_mic", False) is True:
+            return ""
         loading = bool(getattr(self.session.asr, "loading", False))
+        if loading and self._capture_wanted():
+            return ""
         if self.armed:
             state = RING.get(self.session.state, "")
             if state:
@@ -5805,6 +5866,7 @@ class CompactPill(tk.Tk):
             self._panel_heard, self._panel_heard_final,
             self._panel_result, self._panel_failed, self._card_title, self._changes_open,
             bool(self._notice), self._notice_text, self._notice_w,
+            self._notice_action, self._notice_action_label,
             self._shell_w, self._shell_h, self._split, self._hover_part,
             self._drafting is not None,
             # The two the drawing reads off the session directly: the strip
@@ -5847,7 +5909,8 @@ class CompactPill(tk.Tk):
             self._sync_shell()
             layout = self._panel_layout()
             self._draw_panel(c, layout)
-            self._draw_foot(c, layout.band_h, self._panel_w())
+            notice_h = self._notice_height() if self._notice else 0
+            self._draw_foot(c, layout.band_h + notice_h, self._panel_w())
             if self._notice:
                 self._draw_notice(c)
             self._present()
@@ -5860,7 +5923,8 @@ class CompactPill(tk.Tk):
         # photographed run did to the right-click that was meant to open the
         # menu. A true stadium, as Main.dc.html's `.pill` has it — see
         # `_capsule` for why not `_round_rect`.
-        _capsule(c, 0, 0, PILL_W, PILL_H, fill=SHELL, outline="")
+        y0 = self._capsule_off
+        _capsule(c, 0, y0, PILL_W, y0 + PILL_H, fill=SHELL, outline="")
         # The chrome, gen.py's `.pill`: a 1 px `RING_OUTER` border and an inset
         # `RING_TOP` highlight, plus the state ring one pixel further out when
         # there is one (`box-shadow: 0 0 0 1px <state>` — 1 px, not 2). The
@@ -5872,9 +5936,10 @@ class CompactPill(tk.Tk):
         ring = self._ring_colour()
         inset = 0
         if ring:
-            _capsule_ring(c, 0, 0, PILL_W, PILL_H, ring)
+            _capsule_ring(c, 0, y0, PILL_W, y0 + PILL_H, ring)
             inset = 1
-        _capsule_ring(c, inset, inset, PILL_W - inset, PILL_H - inset, RING_OUTER)
+        _capsule_ring(c, inset, y0 + inset, PILL_W - inset,
+                      y0 + PILL_H - inset, RING_OUTER)
         hi = inset + 1
         # `inset 0 1px 0 RING_TOP` is a *straight* line along the top, the way
         # `_panel_chrome` draws its own (flow/ui.py:2301) — not a curve. This
@@ -5883,9 +5948,9 @@ class CompactPill(tk.Tk):
         # and reading as the shape's own edge. It spans the flat run between
         # the two end-cap centres, because that is the only part of a stadium
         # a horizontal inset line can sit on.
-        c.create_line(hi + PILL_H // 2, hi, PILL_W - hi - PILL_H // 2, hi,
+        c.create_line(hi + PILL_H // 2, y0 + hi, PILL_W - hi - PILL_H // 2, y0 + hi,
                       fill=RING_TOP)
-        self._draw_face(c, 0, BARS, dim=DIMBAR_RECOVER if ring == RECOVER else DIM)
+        self._draw_face(c, y0, BARS, dim=DIMBAR_RECOVER if ring == RECOVER else DIM)
         if self._notice:
             self._draw_notice(c)
         self._present()
@@ -5958,7 +6023,8 @@ class CompactPill(tk.Tk):
             # there is no window left to composite onto.
             self._alive = False
 
-    def _say(self, text: str, frames: int = COPIED_FRAMES) -> None:
+    def _say(self, text: str, frames: int = COPIED_FRAMES,
+             action: str = "", action_label: str = "") -> None:
         """Put one sentence under the pill for `frames` frames.
 
         The wordless pill's only words, and it has them for the same reason
@@ -5969,7 +6035,11 @@ class CompactPill(tk.Tk):
         text = _clip(text)
         self._notice_text = text
         self._notice = frames
+        self._notice_action = action
+        self._notice_action_label = action_label
         self._notice_w = self._text_width(text, FONT_CHIP) + 2 * NOTICE_PAD
+        if action_label:
+            self._notice_w += self._text_width(action_label, FONT_CHIP) + 32
         self._sync_shell()
 
     def _text_width(self, text: str, spec) -> int:
@@ -6001,22 +6071,43 @@ class CompactPill(tk.Tk):
                 pass
         return int(len(text) * abs(spec[1]) * 0.55)
 
+    def _notice_height(self) -> int:
+        return NOTICE_ACTION_H if self._notice_action else NOTICE_H
+
+    def _notice_top(self) -> int:
+        return max(0, self._capsule_off - self._notice_height())
+
+    def _notice_button_rect(self) -> tuple:
+        if not self._notice_action:
+            return (0, 0, 0, 0)
+        width = max(58, self._text_width(self._notice_action_label, FONT_CHIP) + 20)
+        y = self._notice_top() + 3
+        return (self._shell_w - width - 6, y, self._shell_w - 6, y + 24)
+
+    def _run_notice_action(self) -> None:
+        action = self._notice_action
+        if action == "stop_handsfree":
+            self._notice = 0
+            self._handsfree_off()
+        elif action == "recover_cancelled":
+            self._notice = 0
+            self._run_card_action(action)
+
     def _draw_notice(self, c) -> None:
-        """Lite's last inch, said once and never in an error colour
-        (States.dc.html): the words are on the clipboard and the last step is
-        the user's. The strip has a body, not just floating glyphs: Tk
-        anti-aliases text against the canvas behind it, and on the keyed-out
-        region that background is the magenta the window is keyed by — text
-        drawn without one photographed as the key colour itself
-        (`.shots/19-compact-copied.png` before this strip had a fill)."""
-        y = self._shell_h - NOTICE_H
+        """The strip's quiet sentence and, where the drawing has one, its action."""
+        h = self._notice_height()
+        y = self._notice_top()
         w = self._shell_w
-        _capsule(c, 0, y, w, self._shell_h, square_top=True,
-                 fill=SHELL, outline="")
-        _capsule_ring(c, 0, y, w, self._shell_h, RING_OUTER,
-                      square_top=True, top=False)
-        c.create_text(w // 2, y + NOTICE_H // 2, text=self._notice_text,
-                      font=FONT_CHIP, fill=NOTICE_TEXT)
+        _capsule(c, 0, y, w, y + h, fill=SHELL, outline="")
+        _capsule_ring(c, 0, y, w, y + h, RING_OUTER)
+        c.create_text(NOTICE_PAD if self._notice_action else w // 2, y + h // 2,
+                      anchor="w" if self._notice_action else "center",
+                      text=self._notice_text, font=FONT_CHIP, fill=NOTICE_TEXT)
+        if self._notice_action:
+            x1, y1, x2, y2 = self._notice_button_rect()
+            _round_rect(c, x1, y1, x2, y2, 12, fill=CHIP, outline="")
+            c.create_text((x1 + x2) / 2, (y1 + y2) / 2,
+                          text=self._notice_action_label, font=FONT_CHIP, fill=TEXT)
 
     def _draw_foot(self, c, y0: int, w: int = PANEL_W) -> None:
         """The pill as the panel's foot: the same face, 400 wide, squared on
@@ -6162,10 +6253,11 @@ class CompactPill(tk.Tk):
     def _show_cancelled(self) -> None:
         self._card_title = "Cancelled"
         self._panel_mode = CANCELLED
-        self._panel_heard = "Your words are kept. Recover puts them back as a draft."
+        self._panel_heard = ""
         self._panel_heard_final = True
         self._panel_result = ""
-        self._open_panel()
+        self._say("Cancelled", ERROR_FRAMES,
+                  action="recover_cancelled", action_label="Recover")
 
     def _offer_correction(self, wrong: str, right: str) -> None:
         self._correction_pair = (wrong, right)
@@ -6271,6 +6363,7 @@ class CompactPill(tk.Tk):
             return
         if action == "see_changes":
             self._changes_open = not self._changes_open
+            self._outcome_until = 0.0
             outcome = self._refine_outcome or {}
             self._panel_result = ("Before: " + outcome.get("heard", "")
                                   + "\nAfter: " + outcome.get("landed", "")
@@ -6318,6 +6411,9 @@ class CompactPill(tk.Tk):
             return
         if action == "job_plan":
             self._changes_open = True
+            job = self._job_shown()
+            if job is not None and job.question is not None:
+                self._panel_result = job.question.detail
             return
         if action == "busy_stop":
             stop = getattr(self.session, "stop_ask", None)

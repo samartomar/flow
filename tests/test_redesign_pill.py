@@ -143,7 +143,7 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         p.session.talk_end.assert_not_called()
         self.assertEqual(p._cancelled_words, "words not to lose")
         self.assertEqual(p.session.mode, DICTATE)
-        self.assertIn("Recover", p._notice_text)
+        self.assertEqual(p._notice_action_label, "Recover")
         self.assertFalse(p._click_utterance)
         p.session.delivered.assert_called_once_with(
             "words not to lose", "cancelled", False)
@@ -202,10 +202,84 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         p.on_send = mock.Mock(return_value="")
         p._hold_words = "words arriving"
         p.session.target_app = "Terminal"
-        self.assertEqual(p._listening_text(), "Pasting in Terminal")
+        self.assertEqual(p._listening_text(), "Into Terminal")
         p.pinned = 1
         p.pinned_name = "Editor"
-        self.assertEqual(p._listening_text(), "Pasting in Editor")
+        self.assertEqual(p._listening_text(), "Into Editor")
+
+    def test_refine_and_ask_name_style_and_project_while_hearing(self):
+        p = panel_pill(State.LISTENING, mode=REFINE, panel_flows=False)
+        p._press_talking = True
+        p.on_send = mock.Mock(return_value="")
+        p.session.target_app = "Terminal"
+        p.session.kind_here = lambda: "prompt"
+        self.assertEqual(p._listening_text(), "Into Terminal, as a prompt")
+        p.session.mode = CONVERSE
+        p.session.workspace = "~/work/billing"
+        self.assertEqual(p._listening_text(), "A question about billing")
+
+    def test_opening_and_starting_have_words_but_no_ring(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p._press_talking = True
+        p.armed = True
+        p.session.opening_mic = True
+        self.assertEqual(p._listening_text(), "Opening the microphone…")
+        self.assertEqual(p._ring_colour(), "")
+        p.session.opening_mic = False
+        p.session.asr.loading = True
+        self.assertEqual(p._listening_text(), "Starting up. Listening in a moment.")
+        self.assertEqual(p._ring_colour(), "")
+
+    def test_finishing_is_green_with_a_low_meter(self):
+        p = panel_pill(State.LISTENING, panel_flows=False, armed=True)
+        p.session.busy = True
+        p.session.capturing = True
+        p._send_pending = True
+        self.assertEqual(p._listening_text(), "Finishing what you said")
+        self.assertEqual(p._ring_colour(), uc.HEARING)
+        p._frame()
+        self.assertLessEqual(p._meter_level, 0.08)
+
+    def test_waiting_lines_name_the_outcome_and_elapsed_seconds(self):
+        p = panel_pill(State.REFINING, mode=REFINE, panel_flows=False)
+        p.session.waited = 4.0
+        self.assertEqual(p._waiting_text(), "Rewriting your words · 4 s")
+        p.session.state = State.ASKING
+        p.session.mode = CONVERSE
+        p.session.waited = 9.0
+        self.assertEqual(p._waiting_text(), "Answering · 9 s")
+
+    def test_silence_names_the_mic_and_uses_needs_you_orange(self):
+        p = panel_pill(State.LISTENING, panel_flows=False, armed=True)
+        p._press_talking = True
+        p.session.failures = [{"code": "mic_silent", "holding": True}]
+        p.session.mic = SimpleNamespace(device_name="AirPods Pro")
+        p._sync_failures()
+        self.assertEqual(p._listening_text(), "Hearing nothing from AirPods Pro")
+        self.assertEqual(p._ring_colour(), uc.RECOVER)
+
+    def test_ignored_app_refuses_capture_without_a_mic_failure(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.target_app = "1Password"
+        p.session.talk_start.side_effect = RuntimeError(
+            "Flow ignores 1Password; change it in Settings › This Mac")
+        p._talk_start()
+        self.assertFalse(p.armed)
+        self.assertFalse(p._mic_gone)
+        self.assertEqual(p._flash, 0)
+        self.assertEqual(p._notice_text, "Flow doesn’t listen in 1Password")
+
+    def test_strip_sits_above_the_anchored_capsule(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p._capsule_y = 600
+        p._say("Opening the microphone…")
+        self.assertEqual(p._capsule_off, uc.NOTICE_H)
+        self.assertEqual(p._capsule_y, 600)
+        p._draw()
+        self.assertEqual(p._notice_button_rect(), (0, 0, 0, 0))
+        body = [bbox for _points, bbox in bodies(p, uc.SHELL)]
+        self.assertIn((0, 0, p._shell_w, uc.NOTICE_H), body)
+        self.assertIn((0, uc.NOTICE_H, uc.PILL_W, uc.NOTICE_H + uc.PILL_H), body)
 
     def test_strip_is_ui_face_and_under_75_characters(self):
         p = panel_pill(_notice=2, _shell_h=uc.PILL_H + uc.NOTICE_H)
@@ -215,6 +289,22 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         notice = next(item for item in p.canvas.texts if item[1] == p._notice_text)
         self.assertEqual(notice[3], uc.FONT_CHIP)
         self.assertNotEqual(notice[3][0], uc.FONT_MONO)
+
+    def test_handsfree_stop_is_a_real_strip_button(self):
+        p = panel_pill(State.LISTENING, panel_flows=False, armed=True)
+        p._handsfree = True
+        p._pump_listening()
+        self.assertEqual(p._notice_text, "Hands-free")
+        self.assertEqual(p._notice_action_label, "Stop")
+        p._draw()
+        rect = p._notice_button_rect()
+        p._on_press(mock.Mock(x=p.dev((rect[0] + rect[2]) // 2),
+                              y=p.dev((rect[1] + rect[3]) // 2)))
+        p.session.pause.assert_called_once_with()
+        self.assertFalse(p._handsfree)
+
+    def test_lite_copied_strip_uses_sentence_case_and_paste_keys(self):
+        self.assertEqual(uc.COPIED_TEXT, f"Copied. Press {uc.PASTE_KEYS} to paste.")
 
     def test_raw_agent_failure_never_reaches_the_strip(self):
         p = panel_pill()
@@ -259,6 +349,22 @@ class TestRefineOutcomes(unittest.TestCase):
         self.assertEqual([a[0] for a in p._card_actions()], ["Undo", "Done"])
         p._run_card_action("my_words_back")
         p.session.restore_refine.assert_called_once_with()
+
+    def test_landed_card_leaves_after_eight_seconds_but_changes_stay(self):
+        with mock.patch.object(uc.time, "monotonic", return_value=100.0):
+            p = self.landed()
+        with mock.patch.object(uc.time, "monotonic", return_value=107.999):
+            p._pump_outcome()
+        self.assertTrue(p._panel_open)
+        with mock.patch.object(uc.time, "monotonic", return_value=108.0):
+            p._pump_outcome()
+        self.assertFalse(p._panel_open)
+        with mock.patch.object(uc.time, "monotonic", return_value=100.0):
+            p = self.landed()
+        p._run_card_action("see_changes")
+        with mock.patch.object(uc.time, "monotonic", return_value=1000.0):
+            p._pump_outcome()
+        self.assertTrue(p._panel_open)
 
     def test_noop_says_already_reads_well_without_repasting(self):
         p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
@@ -391,9 +497,14 @@ class TestRecoveryCards(unittest.TestCase):
         p._press_talking = True
         p._hold_words = "recover these words"
         p._cancel()
-        self.assertEqual(p._panel_mode, uc.CANCELLED)
-        p._run_card_action("recover_cancelled")
+        self.assertFalse(p._panel_open)
+        self.assertEqual(p._notice_text, "Cancelled")
+        self.assertEqual(p._notice_action_label, "Recover")
+        rect = p._notice_button_rect()
+        p._on_press(mock.Mock(x=p.dev((rect[0] + rect[2]) // 2),
+                              y=p.dev((rect[1] + rect[3]) // 2)))
         p.session.draft.set.assert_called_with("recover these words")
+        self.assertEqual(p._panel_mode, uc.DRAFTING)
 
     def test_broken_hold_and_ceiling_keep_words_with_discard_and_paste(self):
         for kind in (uc.BROKEN_HOLD, uc.HOLD_CEILING):
@@ -465,15 +576,13 @@ class TestRecoveryCards(unittest.TestCase):
         p.session.profile.save.assert_called_once_with()
         p.session.select_style.assert_not_called()
 
-    def test_job_card_offers_plan_go_ahead_and_not_this(self):
+    def test_job_card_offers_plan_and_go_ahead(self):
         p = job_card_pill(waiting_job())
         job_news(p)
         p._draw()
         self.assertEqual(p._panel_w(), 300)
         self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
-                         [("See the plan", "job_plan"),
-                          ("Not this", "job_decline"),
-                          ("Go ahead", "job_go")])
+                         [("See the plan", "job_plan"), ("Go ahead", "job_go")])
         p._run_card_action("job_go")
         p.session.answer_job.assert_called_once_with(1, "exit-plan-default")
 
@@ -534,6 +643,13 @@ class TestThePillMenuAndHourHide(unittest.TestCase):
 
 
 class TestSharedLandingChecks(unittest.TestCase):
+    def test_successful_dictate_landing_says_where_it_pasted(self):
+        p = panel_pill(State.IDLE, mode=DICTATE, panel_flows=False)
+        p.session.target_app = "Slack"
+        p.on_send = mock.Mock(return_value="")
+        p._deliver("landed words")
+        self.assertEqual(p._notice_text, "Pasted in Slack")
+
     def test_delivery_probes_before_pasting_and_opens_the_ladder_card(self):
         from flow import landing
 

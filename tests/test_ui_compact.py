@@ -2091,7 +2091,8 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
         geom = p.geometry.call_args.args[0]
         size, x, y = geom.split("+")
         w, h = (int(v) for v in size.split("x"))
-        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H, "100", "400"))
+        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H, "100",
+                                      str(400 - uc.NOTICE_H)))
         self.assertGreaterEqual(w, uc.PILL_W)
         self.assertEqual(w, p._notice_w)
 
@@ -3205,19 +3206,19 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
         p._draw()
         return [t[1] for t in p.canvas.texts]
 
-    def test_refine_says_what_is_being_written_and_by_whom(self):
+    def test_refine_says_it_is_rewriting(self):
         p = self.waiting(kind=kinds.EMAIL)
-        self.assertIn("writing that as an email via claude", self.texts(p))
+        self.assertIn("Rewriting your words", self.texts(p))
 
-    def test_ask_says_who_is_being_asked(self):
+    def test_ask_says_it_is_answering(self):
         p = self.waiting(State.ASKING, CONVERSE)
-        self.assertIn("asking claude", self.texts(p))
+        self.assertIn("Answering", self.texts(p))
 
     def test_the_seconds_appear_once_there_are_some(self):
         p = self.waiting(kind=kinds.EMAIL, waited=1.4)
-        self.assertEqual(p._waiting_line(), "writing that as an email via claude")
+        self.assertEqual(p._waiting_line(), "Rewriting your words")
         p.session.waited = 7.9
-        self.assertEqual(p._waiting_line(), "writing that as an email via claude - 7 s")
+        self.assertEqual(p._waiting_line(), "Rewriting your words · 7 s")
 
     def test_a_new_second_is_a_frame_worth_drawing(self):
         # The one thing on the panel that moves on its own.
@@ -3229,7 +3230,7 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
     def test_it_is_drawn_in_the_waiting_colour_not_the_results(self):
         p = self.waiting(kind=kinds.EMAIL)
         p._draw()
-        line = [t for t in p.canvas.texts if t[1].startswith("writing that")]
+        line = [t for t in p.canvas.texts if t[1].startswith("Rewriting")]
         self.assertEqual(line[0][2], uc.WAITING)
 
     def test_nothing_is_out_when_nothing_is_out(self):
@@ -3260,7 +3261,7 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
         texts = self.texts(p)
         self.assertNotIn("Hi Priya,", texts)
         self.assertIn("tell priya it moved and thank her", texts)
-        self.assertIn("writing that as an email via claude", texts)
+        self.assertIn("Rewriting your words", texts)
         self.assertNotIn("written as an email", texts)
 
     def test_a_session_that_cannot_answer_still_draws(self):
@@ -3268,8 +3269,7 @@ class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
         p.session.provider = None
         p.session.waited = None
         p.session.refine_kind = None
-        self.assertEqual(p._waiting_line(),
-                         "shaping that into a prompt via the agent CLI")
+        self.assertEqual(p._waiting_line(), "Rewriting your words")
 
 
 class TestTheTagSaysWhatTheResultIs(unittest.TestCase):
@@ -3514,7 +3514,7 @@ class TestARefineLandsWhereItWasSaid(unittest.TestCase):
         p = self.released()
         self.reply(p, self.EMAIL)
         self.assertEqual(p._card_title, "Rewritten as an email")
-        self.assertIn("My words back", [a[0] for a in p._card_actions()])
+        self.assertIn("Undo", [a[0] for a in p._card_actions()])
         self.assertEqual(p._flash, 0)
 
     def test_in_a_terminal_no_undo_is_promised(self):
@@ -3601,26 +3601,26 @@ class TestTheWaitIsSaidUnderThePill(unittest.TestCase):
         p.session.waited = waited
         return p
 
-    def test_while_a_rewrite_is_out_the_strip_says_what_and_who(self):
+    def test_while_a_rewrite_is_out_the_strip_names_the_outcome(self):
         p = self.waiting()
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "writing that as an email via claude")
+        self.assertEqual(p._notice_text, "Rewriting your words")
         self.assertGreater(p._notice, 0)
 
     def test_and_how_long_once_there_is_something_to_count(self):
         p = self.waiting(waited=6.7)
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "writing that as an email via claude - 6 s")
+        self.assertEqual(p._notice_text, "Rewriting your words · 6 s")
 
-    def test_an_instruction_is_not_called_writing_as_anything(self):
+    def test_an_instruction_uses_the_same_outcome_first_line(self):
         p = self.waiting(doing="rewriting that as asked")
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "rewriting that as asked via claude")
+        self.assertEqual(p._notice_text, "Rewriting your words")
 
-    def test_a_question_says_who_is_being_asked(self):
+    def test_a_question_says_it_is_being_answered(self):
         p = self.waiting(State.ASKING, waited=14.2)
         p._pump_waiting()
-        self.assertEqual(p._notice_text, "asking claude - 14 s")
+        self.assertEqual(p._notice_text, "Answering · 14 s")
 
     def test_it_stays_for_as_long_as_the_call_is_out(self):
         p = self.waiting()
@@ -3953,10 +3953,10 @@ class TestAHoldAnswersWhileItIsDown(unittest.TestCase):
         p.on_send = None
         self.assertEqual(p._listening_text(), "listening - let go to copy")
 
-    def test_ask_names_who_will_answer(self):
+    def test_ask_names_the_project(self):
         p = self.held(CONVERSE)
         p.session.provider = "claude"
-        self.assertEqual(p._listening_text(), "listening - let go to ask claude")
+        self.assertEqual(p._listening_text(), "A question about flow")
 
     def test_refine_names_the_style_it_will_write_in(self):
         p = self.held(REFINE)
@@ -4061,7 +4061,8 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
         p._notice_text = uc.HEARD_NOTHING
         p._open_home = mock.Mock()
         p._press_at = None
-        event = mock.Mock(y=p.dev(p._shell_h - 1))
+        p._capsule_off = uc.NOTICE_H
+        event = mock.Mock(y=p.dev(uc.NOTICE_H - 1))
         p._on_press(event)
         p._open_home.assert_called_once_with("settings")
         self.assertIsNone(p._press_at)

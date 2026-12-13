@@ -674,14 +674,15 @@ class TestHandsFreeOnlyDictates(unittest.TestCase):
         p.session.pause.assert_called_once_with()
         p._say.assert_called_once_with(uc.HANDSFREE_IDLE_TEXT)
 
-    def test_the_strip_says_it_is_on_and_then_shows_the_words(self):
+    def test_the_strip_keeps_handsfree_and_its_stop_visible(self):
         p = self.surface()
         p.panel_flows, p.lite, p.on_send = False, False, lambda *a, **k: ""
         p.session.state = State.LISTENING
+        p.session.asr.loading = False
         p._hold_words = ""
-        self.assertEqual(p._listening_text(), uc.HANDSFREE_TEXT)
+        self.assertEqual(p._listening_text(), "Hands-free")
         p._hold_words = "the plan for"
-        self.assertEqual(p._listening_text(), "the plan for")
+        self.assertEqual(p._listening_text(), "Hands-free")
 
     def test_off_it_says_nothing(self):
         p = self.surface()
