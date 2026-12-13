@@ -1,0 +1,321 @@
+"""Real Tk behavior for the native Flow window; no screenshots or visual acceptance."""
+
+import functools
+import os
+import subprocess
+import sys
+import tempfile
+import tkinter as tk
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from flow.flow_notes import NoteStore
+from flow.flow_window import FlowWindow, attach_tk
+from flow.history import ANSWERED, ASKED, make_entry
+from test_flow_window import Landing, session
+
+_CHILD = os.environ.get("FLOW_WINDOW_TK_CHILD") == "1"
+try:
+    _ROOT = tk.Tk() if _CHILD else None
+    if _ROOT is not None:
+        _ROOT.withdraw()
+    _ROOT_ERROR = None
+except tk.TclError as error:
+    _ROOT = None
+    _ROOT_ERROR = error
+
+
+class RealTkFlowWindowTest(unittest.TestCase):
+    def setUp(self):
+        if not _CHILD:
+            return
+        if _ROOT is None:
+            self.skipTest(f"real Tk display unavailable: {_ROOT_ERROR}")
+        self.root = _ROOT
+        self.addCleanup(self._destroy)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = NoteStore(Path(self.tmp.name))
+        self.s = session()
+        self.w = FlowWindow(self.s, self.store, Landing())
+        attach_tk(self.w, self.root)
+        self.view = self.w.view
+
+    def _destroy(self):
+        try:
+            self.view.tk.destroy()
+        except tk.TclError:
+            pass
+
+    def update(self):
+        self.root.update_idletasks()
+        self.root.update()
+
+    def test_open_selected_items_uses_one_window_one_selected_tab_and_one_editor(self):
+        first = self.store.create("# First note")
+        second = self.store.create("# Second note")
+        self.w.open("notes", first.id)
+        self.w.open("conversation")
+        self.w.open("notes", second.id)
+        self.update()
+
+        self.assertIs(self.w.current.id, second.id)
+        self.assertEqual(len([w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]), 1)
+        self.assertEqual(self.view.widget("note-editor").get("1.0", "end-1c").rstrip("\n"), "Second note")
+        editors = [w for w in self.view.body.winfo_children() if isinstance(w, tk.Text)]
+        self.assertEqual(len(editors), 1)
+        self.assertFalse(self.w.activated)
+        if sys.platform == "darwin":
+            self.assertTrue(self.view.mac_panel)
+
+    def test_rich_note_editor_round_trips_markdown_and_close_flushes_real_edits(self):
+        source = "# Audit\n\nAdd **audit logging** to writes.\n\n- Who reads it?\n- How long?"
+        note = self.w.new_note(source)
+        self.w.open("notes", note.id)
+        self.update()
+        editor = self.view.widget("note-editor")
+
+        self.assertNotIn("**", editor.get("1.0", "end-1c"))
+        self.assertIn("• Who reads it?", editor.get("1.0", "end-1c"))
+        self.assertTrue(editor.tag_names("1.0"))
+        self.assertEqual(self.view.note_markdown(), source)
+
+        editor.insert("end", "\nKeep failures visible.")
+        editor.edit_modified(True)
+        self.w.close()
+        self.assertIn("Keep failures visible.", self.store.get(note.id).text)
+        self.w.open("notes", note.id)
+        self.update()
+        reopened = self.view.widget("note-editor").get("1.0", "end-1c")
+        self.assertIn("Keep failures visible.", reopened)
+        self.assertNotIn("**", reopened)
+
+    def test_send_preview_is_exact_plain_text_and_back_restores_rich_editor(self):
+        self.w.new_note("# Title\n\n- Exact **text**")
+        self.w.open("notes")
+        self.w.preview_send()
+        self.update()
+        preview = self.view.widget("send-preview")
+        self.assertEqual(preview.get("1.0", "end-1c"), "# Title\n\n- Exact **text**")
+        self.view.widget("back-to-editing").invoke()
+        self.update()
+        self.assertIsNotNone(self.view.widget("note-editor"))
+
+    def test_drawer_has_close_add_copy_and_its_own_composer_only(self):
+        self.w.new_note("# Audit")
+        self.w.open("notes")
+        self.w.ask_about_note("What is missing?")
+        self.s.events.return_value = [SimpleNamespace(kind="reply", text="Name the reader.")]
+        self.w.pump_events()
+        self.update()
+
+        self.assertIsNotNone(self.view.widget("drawer-close"))
+        self.assertIsNotNone(self.view.widget("drawer-add"))
+        self.assertIsNotNone(self.view.widget("drawer-copy"))
+        self.assertIsNotNone(self.view.widget("drawer-composer"))
+        self.assertIsNone(self.view.widget("composer"))
+        self.view.widget("drawer-close").invoke()
+        self.update()
+        self.assertIsNotNone(self.view.widget("composer"))
+
+    def test_versions_popover_marks_current_and_has_only_one_restore(self):
+        self.w.new_note("One")
+        self.w.open("notes")
+        self.w.type_note("Two")
+        self.w.add_line_to_note("Three")
+        self.w.show_versions()
+        self.update()
+
+        self.assertEqual(self.view.widget("version-current").cget("text"), "✓ Current")
+        self.assertIsNotNone(self.view.widget("version-restore"))
+        restores = [child for child in self.view.widget("versions-popover").winfo_children()
+                    if isinstance(child, tk.Button) and child.cget("text") == self.w.restore_label]
+        self.assertEqual(len(restores), 1)
+
+    def test_conversation_has_actions_more_suggestions_and_stable_streaming_stop(self):
+        self.s.exchanges = [make_entry(ASKED, "Where should retry live?"),
+                            make_entry(ANSWERED, "In the **scheduler**.")]
+        self.s.reply = "In the **scheduler**."
+        self.w.open("conversation")
+        self.update()
+        for name in ("use-as-prompt", "to-a-note", "keep", "answer-more"):
+            self.assertIsNotNone(self.view.widget(name))
+        self.assertEqual(len(self.view.widget("suggestions").winfo_children()), 2)
+        self.view.widget("answer-more").invoke()
+        self.update()
+        self.assertIsNotNone(self.view.widget("read-aloud"))
+        self.assertIsNotNone(self.view.widget("again-as"))
+
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the")]
+        self.w.pump_events()
+        self.update()
+        first = self.view.widget("answer-meta").winfo_reqheight()
+        self.assertIsNotNone(self.view.widget("stop-streaming"))
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the scheduler")]
+        self.w.pump_events()
+        self.update()
+        self.assertEqual(self.view.widget("answer-meta").winfo_reqheight(), first)
+
+    def test_slash_lens_list_keeps_question_and_marks_current(self):
+        self.s.profile.lens = "architecture"
+        self.s.profile.lens_keys = lambda: ("none", "architecture", "business")
+        self.s.profile.lens_label = lambda key: {
+            "none": "Plain", "architecture": "Architect", "business": "Sceptic"
+        }[key]
+        self.w.open("conversation")
+        self.update()
+        entry = self.view.widget("composer-entry")
+        entry.focus_set()
+        self.update()
+        entry.insert(0, "/")
+        entry.event_generate("<KeyRelease>", keysym="slash")
+        self.update()
+
+        self.assertEqual(self.view.widget("composer-entry").get(), "/")
+        self.assertEqual(self.view.widget("lens-current").cget("text"), "✓")
+        self.view.widget("lens-business").invoke()
+        self.s.select_lens.assert_called_once_with("business")
+
+    def test_no_agent_shows_question_and_disables_composer(self):
+        self.s.provider = ""
+        self.s.cli = None
+        self.s.exchanges = [make_entry(ASKED, "Keep this question visible")]
+        self.w.open("conversation")
+        self.update()
+        self.assertIn("Keep this question visible", self.view.transcript_text())
+        self.assertEqual(self.view.widget("composer-entry").cget("state"), "disabled")
+        home = mock.Mock()
+        self.s.home = home
+        self.view.widget("choose-agent").invoke()
+        self.assertTrue(home.open.called or home.open_settings.called)
+
+    def test_job_files_and_minimised_strip_are_real_native_states(self):
+        option = SimpleNamespace(id="allow", label="Go ahead")
+        question = SimpleNamespace(title="Ready to change 3 files",
+                                   detail="`scheduler.py` `worker.py` `tests/test_retry.py`",
+                                   options=(option,))
+        self.s.jobs.jobs = [SimpleNamespace(num=1, question=question)]
+        self.w.open("conversation")
+        self.update()
+        self.assertEqual(len(self.view.widget("job-files").winfo_children()), 3)
+        self.w.minimise()
+        self.update()
+        self.assertEqual(self.view.tk.winfo_reqheight(), 44)
+        self.assertIsNotNone(self.view.widget("restore-window"))
+        self.view.widget("restore-window").invoke()
+        self.update()
+        self.assertFalse(self.w.minimised)
+
+    def test_streaming_redraw_preserves_composer_text_focus_and_new_turns(self):
+        self.s.exchanges = [make_entry(ASKED, "First question")]
+        self.w.open("conversation")
+        self.update()
+        self.w.activate()
+        self.update()
+        entry = self.view.widget("composer-entry")
+        entry.focus_set()
+        self.update()
+        entry.insert(0, "A follow-up I am still typing")
+        self.s.exchanges.append(make_entry(ANSWERED, "First answer"))
+        self.s.reply = "First answer"
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the")]
+        self.w.pump_events()
+        self.update()
+
+        self.assertIn("First answer", self.view.transcript_text())
+        self.assertEqual(self.view.widget("composer-entry").get(), "A follow-up I am still typing")
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("composer-entry"))
+
+    def test_unfocused_primary_action_becomes_secondary_without_losing_contrast(self):
+        self.s.exchanges = [make_entry(ANSWERED, "Use this")]
+        self.s.reply = "Use this"
+        self.w.open("conversation")
+        self.update()
+        action = self.view.widget("use-as-prompt")
+        self.assertEqual(action.cget("bg"), self.view.palette["sheet"])
+        self.assertEqual(action.cget("fg"), self.view.palette["ink"])
+        self.w.activate()
+        self.update()
+        self.assertEqual(self.view.widget("use-as-prompt").cget("bg"), self.view.palette["primary"])
+
+    def test_empty_draft_and_windows_caption_have_their_drawn_structure(self):
+        self.store.create("A recent note")
+        self.w.conversations = mock.Mock()
+        self.w.conversations.list.return_value = [{"conv": "recent-conv", "title": "Recent Ask"}]
+        self.w.open()
+        self.update()
+        self.assertIsNotNone(self.view.widget("composer"))
+        self.assertIn("Recent", [child.cget("text") for child in self.view.body.winfo_children()[0].winfo_children()
+                                 if isinstance(child, tk.Label)])
+
+        self.s.draft.text = "Held words"
+        self.w.expand_draft()
+        self.w.open("notes")
+        self.update()
+        subtitles = [child.cget("text") for child in self.view.widget("note-title").master.winfo_children()]
+        self.assertIn("From the held draft", subtitles)
+        self.assertIsNone(self.view.widget("send-preview"))
+
+        self.w.windows = True
+        self.view.refresh()
+        self.update()
+        for name in ("windows-min", "windows-max", "windows-close"):
+            self.assertIsNotNone(self.view.widget(name))
+        self.assertEqual(self.view.tk.winfo_height(), 640)
+
+    def test_job_see_changes_is_available_with_only_a_go_ahead_agent_option(self):
+        option = SimpleNamespace(id="allow", label="Go ahead")
+        question = SimpleNamespace(title="Ready to change 1 file",
+                                   detail="`worker.py`\n\nMove retry and add coverage.", options=(option,))
+        self.s.jobs.jobs = [SimpleNamespace(num=3, question=question)]
+        self.w.open("conversation")
+        self.update()
+        self.view.widget("job-see-changes").invoke()
+        self.update()
+        self.assertIn("Move retry and add coverage.", self.view.widget("job-changes").cget("text"))
+        self.s.answer_job.assert_not_called()
+
+    def test_text_scale_200_changes_real_font_metrics_without_changing_window_width(self):
+        self.w.new_note("Readable at twice the size")
+        self.w.open("notes")
+        self.update()
+        before = self.view.widget("note-title").cget("font")
+        self.view.set_text_scale(2.0)
+        self.update()
+        after = self.view.widget("note-title").cget("font")
+        self.assertNotEqual(before, after)
+        self.assertEqual(self.view.text_scale, 2.0)
+        self.assertEqual(self.view.tk.winfo_width(), 460)
+        self.assertGreater(self.view.widget("note-editor").winfo_reqheight(), 24)
+
+
+def _real_tk_in_subprocess(method):
+    @functools.wraps(method)
+    def run(self):
+        if _CHILD:
+            return method(self)
+        env = os.environ.copy()
+        env["FLOW_WINDOW_TK_CHILD"] = "1"
+        root = str(Path(__file__).resolve().parent.parent)
+        env["PYTHONPATH"] = os.pathsep.join((root, str(Path(__file__).parent, ), env.get("PYTHONPATH", "")))
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", f"test_flow_window_tk.RealTkFlowWindowTest.{method.__name__}"],
+            cwd=Path(__file__).parent, env=env, capture_output=True, text=True, timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    return run
+
+
+for _name in tuple(vars(RealTkFlowWindowTest)):
+    if _name.startswith("test_"):
+        setattr(RealTkFlowWindowTest, _name, _real_tk_in_subprocess(vars(RealTkFlowWindowTest)[_name]))
+
+
+if __name__ == "__main__":
+    unittest.main()

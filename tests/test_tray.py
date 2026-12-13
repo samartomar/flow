@@ -16,6 +16,7 @@ the decision Flow makes around it.
 import importlib.util
 import queue
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -223,21 +224,27 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
                     icon.health = health
                     user32 = mock.Mock()
                     user32.GetSystemMetrics.return_value = 24
-                    user32.LoadImageW.return_value = 0x1234
+                    user32.CreateIconFromResourceEx.return_value = 0x1234
                     with mock.patch.object(tray.ctypes, "windll",
                                            mock.Mock(user32=user32), create=True), \
-                            mock.patch.object(tray, "_windows_theme", return_value=theme):
+                            mock.patch.object(tray, "_windows_theme", return_value=theme), \
+                            mock.patch.object(tray, "icon_resource", return_value=b"DIB") as resource:
                         handle = icon._load_health_icon()
                     self.assertEqual(handle, 0x1234)
-                    args = user32.LoadImageW.call_args.args
-                    self.assertTrue(args[1].endswith(f"tray-{theme}-{health}.ico"))
-                    self.assertEqual(args[3:], (24, 24, tray._LR_LOADFROMFILE))
+                    resource.assert_called_once_with(health, theme, 24)
+                    args = user32.CreateIconFromResourceEx.call_args.args
+                    self.assertEqual(tray.ctypes.string_at(args[0], args[1]), b"DIB")
+                    self.assertEqual(args[1:], (3, True, 0x00030000, 24, 24, 0))
+                    user32.LoadImageW.assert_not_called()
                     self.assertEqual(icon._hicon, 0x1234)
 
-    def test_the_drawn_tray_assets_match_their_export_source(self):
+    def test_the_developer_exporter_round_trips_runtime_icons_without_packaged_assets(self):
         from scripts import make_tray_icons
 
-        self.assertEqual(make_tray_icons.main(["--check"]), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(make_tray_icons.main(["--output", directory]), 0)
+            self.assertEqual(make_tray_icons.main(["--output", directory, "--check"]), 0)
+            self.assertEqual(len(list(Path(directory).glob("*.ico"))), 10)
 
     def menu(self, icon, chosen=0):
         user32 = mock.Mock()

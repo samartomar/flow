@@ -34,6 +34,7 @@ import threading
 from ctypes import wintypes
 
 from . import ICON
+from .tray_icons import icon_resource
 
 #: What the icon puts on the queue. Strings rather than callbacks, because the callback
 #: would then run on this module's thread — and the one rule here is that nothing this
@@ -196,6 +197,11 @@ def _declare() -> None:
     u.LoadImageW.restype = wintypes.HANDLE
     u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
                              ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    u.CreateIconFromResourceEx.restype = wintypes.HICON
+    u.CreateIconFromResourceEx.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
     u.GetSystemMetrics.restype = ctypes.c_int
     u.GetSystemMetrics.argtypes = [ctypes.c_int]
     u.DestroyIcon.restype = wintypes.BOOL
@@ -344,14 +350,13 @@ class Tray:
             self._hicon = 0
         u = ctypes.windll.user32
         side = u.GetSystemMetrics(_SM_CXSMICON) or 16
-        path = ICON.with_name("tray").joinpath(
-            f"tray-{_windows_theme()}-{self.health}.ico")
-        if path.is_file():
-            handle = u.LoadImageW(None, str(path), _IMAGE_ICON, side, side,
-                                  _LR_LOADFROMFILE)
-            if handle:
-                self._hicon = handle
-                return handle
+        data = icon_resource(self.health, _windows_theme(), side)
+        buffer = ctypes.create_string_buffer(data)
+        handle = u.CreateIconFromResourceEx(
+            buffer, len(data), True, 0x00030000, side, side, 0)
+        if handle:
+            self._hicon = handle
+            return handle
         return self._load_icon()
 
     def set_health(self, health: str, failure: dict | None = None) -> None:
