@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import api as _api
 from .services import SERVICES
 from .services.today import TodayService
+from .services.dictate import DictateService
 
 
 @SERVICES.register
@@ -248,8 +249,8 @@ class HistoryService:
         return self.api._history_view(body)
 
 @SERVICES.register
-class WritingService:
-    METHODS = ('dictate_page', 'dictate_correction', 'chain_test', '_lexicon_path', '_writable_lexicon', 'voice_page', 'add_word', 'remove_word', 'add_correction', 'remove_correction', 'learned', 'tune', 'check', 'refine_page', '_refresh_style_keys', 'set_refine_key', 'run_refine')
+class RefineService:
+    METHODS = ('refine_page', '_refresh_style_keys', 'set_refine_key', 'run_refine')
 
     def __init__(self, api) -> None:
         self.api = api
