@@ -1,6 +1,7 @@
 "use strict";
 
 (() => {
+  let latestData = null;
   const TUNE_LABELS = {
     keep: "Keep my wording where it already works",
     shorter: "Shorter",
@@ -53,6 +54,7 @@
   }
 
   function render(data, context) {
+    latestData = data;
     const {esc, icon, C} = context;
     const state = view(context);
     const cards = data.styles.map((style) => {
@@ -82,7 +84,7 @@
       return refresh(context);
     }, "Default style changed"),
     "style-open": (element, context) => {
-      const style = context.data.styles.find((row) => row.key === element.dataset.key);
+      const style = latestData.styles.find((row) => row.key === element.dataset.key);
       context.state.refine = {...view(context), open: style.key, draft: style.instructions,
         name: style.label, tune: {...style.tune}, error: ""};
       context.redraw();
@@ -102,7 +104,7 @@
       syncDraft(context);
       const state = view(context);
       const body = {key: element.dataset.key, instructions: state.draft || "", tune: state.tune};
-      if (!context.data.styles.find((row) => row.key === element.dataset.key)?.builtin) body.name = state.name;
+      if (!latestData.styles.find((row) => row.key === element.dataset.key)?.builtin) body.name = state.name;
       return context.run(async () => {
         await context.api("settings/style", body);
         context.state.refine = {...view(context), open: null, draft: null};
@@ -210,6 +212,11 @@
     if (!input) return;
     event.preventDefault();
     if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
+    if (["Backspace", "Delete"].includes(event.key) && !event.ctrlKey && !event.altKey
+        && !event.shiftKey && !event.metaKey) {
+      input.value = "";
+      return;
+    }
     const parts = [];
     if (event.ctrlKey) parts.push("ctrl");
     if (event.altKey) parts.push("alt");

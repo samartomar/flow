@@ -62,8 +62,9 @@ const fields = {
   'app-exe': {value: 'Slack.exe', focus() { this.focused = true; }},
   'app-kind': {value: 'message', focus() { this.focused = true; }},
 };
+let keyListener;
 const document = {
-  addEventListener: () => {},
+  addEventListener: (_name, listener) => { keyListener = listener; },
   getElementById: (id) => fields[id] || null,
 };
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, setTimeout: () => {}});
@@ -78,7 +79,7 @@ const data = {sample: 'said once', styles: [style, other], selected: 'prompt',
   preview_pending: [], preview_errors: {}};
 const calls = [];
 const context = {
-  esc: String, icon: () => '', C: {}, state: {}, data,
+  esc: String, icon: () => '', C: {}, state: {},
   api: async (path, body) => { calls.push([path, body]); return data; },
   run: async (fn) => await fn(), fetchPage: async () => data,
   redraw: () => { calls.push(['redraw']); }, toast: () => {},
@@ -127,6 +128,12 @@ assert.equal(JSON.stringify(calls.find(([path]) => path === 'refine/key')[1]),
 fields['refine-key-message'].value = '';
 await page.actions['key-save']({dataset: {key: 'message'}}, context);
 assert.equal(calls.filter(([path]) => path === 'refine/key')[1][1].shortcut, '');
+const keyInput = fields['refine-key-message'];
+keyInput.value = 'alt+shift+9';
+keyListener({target: {closest: () => keyInput}, key: 'Backspace', preventDefault: () => {}});
+assert.equal(keyInput.value, '');
+keyListener({target: {closest: () => keyInput}, key: '9', altKey: true, shiftKey: true, preventDefault: () => {}});
+assert.equal(keyInput.value, 'alt+shift+9');
 page.actions['style-open']({dataset: {key: 'prompt'}}, context);
 await page.actions['style-try']({dataset: {key: 'prompt'}}, context);
 const attempt = calls.find(([path]) => path === 'refine/run');
