@@ -1263,6 +1263,8 @@ class CompactPill(tk.Tk):
     #: The window's current size: PILL_W × PILL_H alone, PANEL_W ×
     #: (PANEL_H + PILL_H) with the band. `_sync_shell` no-ops on equality,
     #: which is what a bare fixture's values describe.
+    _flow_bounds = None
+    _saved_row_anchor = None
     _shell_w = PILL_W
     _shell_h = PILL_H
     #: The outside-click poll's edge detector: the button's last read.
@@ -1982,16 +1984,18 @@ class CompactPill(tk.Tk):
         if self.hotkeys is None:
             return True
         for name in self.hotkeys.drain():
+            # A one-shot owns its microphone until the final decode settles.
+            # A tap chord is a sequence of talk, talk-end and toggle events.
+            if self._click_utterance and name in (
+                    "talk", "talk-end", "talk-break", "ask", "ask-end", "ask-break",
+                    "toggle", "ask-toggle", "mode"):
+                if name in ("talk", "ask", "mode"):
+                    self._say("Finish the current recording first")
+                continue
             if name == "toggle":
                 self._toggle()
             elif name in ("refine_once", "ask_once"):
-                mode = REFINE if name == "refine_once" else CONVERSE
-                if self._click_utterance and self.session.mode == mode:
-                    self._activate_capsule(mode)
-                elif self._handsfree or self._press_talking or self._click_utterance:
-                    self._say("Finish the current recording first")
-                elif not self._send_pending and not self._ask_pending:
-                    self._activate_capsule(mode)
+                self._toggle_capture(REFINE if name == "refine_once" else CONVERSE)
             elif name == "warm":
                 # The chord's press-down, one put ahead of `talk`, so the
                 # models load during the hold instead of inside the sentence.
@@ -2479,6 +2483,10 @@ class CompactPill(tk.Tk):
                     # running, and a device that left cannot answer the next
                     # double tap correctly if the flag still says it is up.
                     self._handsfree = False
+                    if self._click_utterance:
+                        self._press_talking = False
+                        self._hold_since = None
+                        self._restore_click_mode()
             elif ev.kind == "send":
                 # The spoken trigger — "boom", or "enter boom" for a paste
                 # that presses Enter after itself (`edits.enter_word`). It
@@ -2572,7 +2580,9 @@ class CompactPill(tk.Tk):
                 if self.session.draft.revision != self._handsfree_revision:
                     self._land_handsfree()
                 return
-            if not self.session.draft.text.strip():
+            if (not self.session.draft.text.strip() or
+                    (self._click_utterance and self.session.draft.text == self._draft_at_hold)):
+                self._restore_click_mode()
                 if not self.panel_flows and self._strip_is_free():
                     # Sound came in and no words came out, and the session has not
                     # said why (a rejected utterance says its own reason). Never
@@ -2587,6 +2597,7 @@ class CompactPill(tk.Tk):
                     self._show_draft()
                 else:
                     self._refine_into_draft()
+                    self._restore_click_mode()
                 return
             if paste:
                 self._send()
@@ -2604,6 +2615,7 @@ class CompactPill(tk.Tk):
             # loud, in the strip it keeps for facts no colour can carry.
             self._send_pending = self._ask_pending = False
             self._send_since = None
+            self._restore_click_mode()
             self._say(f"still decoding after {PTT_PASTE_WAIT_SEC:.0f}s — "
                       "press send when it lands")
 
@@ -2612,8 +2624,8 @@ class CompactPill(tk.Tk):
 
         `session.send()` in converse starts the ask and returns "" — the words
         are never pasted, which is the Type-only paste rule `_talk_end`'s gate
-        states: Ask results land here, not in the window you were in. The
-        answer itself arrives 4-20 s later as a `reply` event.
+        states. The conversation window owns Ask when it is attached.
+        Otherwise the pill displays the answer.
 
         The other end of `_talk_start`'s deferred clear: the question is
         leaving, so the exchange before it goes now if no partial already took
@@ -2624,6 +2636,15 @@ class CompactPill(tk.Tk):
         self._send_since = None
         self._hold_fresh = False
         self._panel_failed = False
+        window = vars(self.session).get("flow_window")
+        if self.session.mode == CONVERSE and window is not None:
+            # Wait for a real question before showing the conversation. Send
+            # adds the turn, so the first frame has its title and transcript.
+            self._landing = None
+            self.session.send()
+            self._restore_click_mode()
+            window.open("conversation")
+            return
         if not self.panel_flows:
             # Decided now, at the release: which window a Refine was said into, and
             # the words as said. Both are needed when it comes back - the first to know
@@ -3431,11 +3452,21 @@ class CompactPill(tk.Tk):
                 _user32.SetForegroundWindow(previous)
 
     def _activate_capsule(self, mode: str) -> None:
-        if self._click_utterance:
-            self._talk_end(send=True)
-            return
         if mode == DICTATE:
             self._toggle()
+        else:
+            self._toggle_capture(mode)
+
+    def _toggle_capture(self, mode: str) -> None:
+        """One start/stop path for a shortcut, the pill and the conversation mic."""
+        if self._send_pending or self._ask_pending:
+            return
+        if self._click_utterance and self.session.mode == mode:
+            if self._press_talking:
+                self._talk_end(send=True)
+            return
+        if self._handsfree or self._press_talking or self._click_utterance:
+            self._say("Finish the current recording first")
             return
         if not self._cli_offered():
             self._say(NO_CLI_LINE)
@@ -3452,12 +3483,21 @@ class CompactPill(tk.Tk):
         if not self._click_utterance:
             return
         self._click_utterance = False
+        self._send_pending = self._ask_pending = False
+        self._send_since = None
         mode, self._click_return_mode = self._click_return_mode, None
         if mode is not None and self.session.mode != mode:
             self.session.toggle_mode(to=mode)
 
     def _pump_click_utterance(self) -> None:
-        if not self._click_utterance or self.session.busy:
+        if not self._click_utterance:
+            return
+        if not self._press_talking:
+            # Closing the panel can dismiss a pending send during final decode.
+            if not (self._ask_pending or self._send_pending):
+                self._restore_click_mode()
+            return
+        if self.session.busy:
             return
         if self.session.state is not State.DRAFT:
             return
@@ -3589,7 +3629,8 @@ class CompactPill(tk.Tk):
         self._draft_at_hold = self.session.draft.text
         self._recover = 0  # a hold ends the launch notice: seen, and moved on
         self._hold_words = ""
-        if not self.panel_flows:
+        window_ask = self.session.mode == CONVERSE and vars(self.session).get("flow_window") is not None
+        if window_ask or not self.panel_flows:
             # Nothing rises while you talk. An answer card still up goes now: the pill
             # is the pill again for as long as it is listening.
             self._close_panel()
@@ -3668,9 +3709,13 @@ class CompactPill(tk.Tk):
         self._hold_words = ""
         pending = self.session.talk_end()
         draft = self.session.draft.text
-        words = bool(pending or (draft.strip()
-                                 and draft != self._draft_at_hold))
-        self._draft_at_hold = draft
+        # The gate can already have queued a final before the stop press.
+        # Keep the original baseline until that final is in, so silence cannot
+        # send an older draft or leave the borrowed mode stuck.
+        words = bool(pending or (self._click_utterance and self.session.busy)
+                     or (draft.strip() and draft != self._draft_at_hold))
+        if not self._click_utterance:
+            self._draft_at_hold = draft
         read_audio = getattr(self.session, "hold_audio", None)
         audio = read_audio() if callable(read_audio) else None
         if self.trace is not None:
@@ -3698,18 +3743,15 @@ class CompactPill(tk.Tk):
                 self._send_pending = True
             elif self.session.mode in PANEL_SPEC:
                 self._ask_pending = True
-                if self.session.mode == CONVERSE:
-                    window = vars(self.session).get("flow_window")
-                    if window is not None:
-                        window.open("conversation")
             # The 5 ms clock again, for the other half of the gesture: the
             # decode landing. On the frame alone the release-to-paste path
             # carries up to two more repaints of latency, which the
             # 2026-09-01 felt-latency pass measured and refused.
             self._quicken()
-        elif (not words and self._panel_open
-                and not (self._panel_heard or self._panel_result)):
-            self._close_panel()
+        else:
+            if not words and self._panel_open and not (self._panel_heard or self._panel_result):
+                self._close_panel()
+            self._restore_click_mode()
 
     def _toggle(self) -> None:
         """The arm/disarm click's logic, shared by the hotkey of the same name.
@@ -3730,6 +3772,8 @@ class CompactPill(tk.Tk):
         for the length of the hold. Hands-free is a *session* state, and a tap that is
         on its way to becoming one must not be mistaken for one that already is.
         """
+        if self._click_utterance:
+            return
         if self._handsfree:
             self._handsfree_off()
         else:
@@ -3914,6 +3958,7 @@ class CompactPill(tk.Tk):
                 or abs(y - self._press_xy[1]) > slop):
             return
         self._press_moved = True
+        self._saved_row_anchor = None
         self._move_window(x - self._drag[0], y - self._drag[1])
 
     def _move_window(self, x: int, y: int) -> None:
@@ -5318,7 +5363,13 @@ class CompactPill(tk.Tk):
             and self._notice_text == self._pin_line() and not self._notice_action
         )
 
-    def _sync_shell(self) -> None:
+    def _reserve_flow_window(self, bounds):
+        """Keep the pill and its expanding card clear of the Mac side window."""
+        if bounds != self._flow_bounds:
+            self._flow_bounds = bounds
+            self._sync_shell(reposition=True)
+
+    def _sync_shell(self, *, reposition=False) -> None:
         """Resize the one window around the primary capsules: 192×34 alone, 400 wide by
         the band's own height plus 34 with the panel up, one strip and gap taller while
         Lite's copied notice is showing. The band's height is `_panel_h()`,
@@ -5350,7 +5401,7 @@ class CompactPill(tk.Tk):
         recording = self._recording()
         changed = recording != self._recording_shape
         self._recording_shape = recording
-        if (w, h) == (self._shell_w, self._shell_h):
+        if not reposition and (w, h) == (self._shell_w, self._shell_h):
             if changed:
                 self._mac_reshape()
             return
@@ -5374,9 +5425,6 @@ class CompactPill(tk.Tk):
         dw, dh = self.dev(w), self.dev(h)
         # Keep the row under the pointer as a tooltip, notice or panel
         # changes width. At a desktop edge offset the row inside the shell.
-        anchor = self._shell_xy[0] + self.dev(self._row_x())
-        x = max(left, min(anchor - self.dev((w - SPLIT_W) / 2), right - dw))
-        self._row_offset = max(0, min(self.design(anchor - x), w - SPLIT_W))
         # The notice strip grows *downward* from a capsule already standing
         # PANEL_BOTTOM_OFFSET above the taskbar, so it is the one thing here
         # that can leave the bottom of the work area — and it did, running
@@ -5385,6 +5433,18 @@ class CompactPill(tk.Tk):
         # than a message nobody can read at all.
         capsule_off = panel_h + tip_h + notice_h
         y = max(top, min(self._capsule_y - self.dev(capsule_off), bottom - dh))
+        anchor = self._saved_row_anchor
+        if anchor is None:
+            anchor = self._shell_xy[0] + self.dev(self._row_x())
+        self._saved_row_anchor = None
+        x = max(left, min(anchor - self.dev((w - SPLIT_W) / 2), right - dw))
+        if self._flow_bounds:
+            wx, wy, wr, wb = self._flow_bounds
+            limit = wx - self.dev(12) - dw
+            if y < wb and y + dh > wy and left <= limit < x < wr:
+                self._saved_row_anchor = anchor
+                x = limit
+        self._row_offset = max(0, min(self.design(anchor - x), w - SPLIT_W))
         self._shell_w, self._shell_h = w, h
         self._capsule_off = capsule_off
         self._shell_xy = (x, y)

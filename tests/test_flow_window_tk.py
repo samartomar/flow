@@ -199,6 +199,26 @@ class RealTkFlowWindowTest(unittest.TestCase):
                     if getattr(child, "text", None) == self.w.restore_label]
         self.assertEqual(len(restores), 1)
 
+    def test_follow_up_answer_is_visible_after_the_transcript_reflows(self):
+        self.w.open("conversation")
+        for turn in range(5):
+            question = f"Where is the folder {turn}?"
+            answer = f"The blue folder {turn} is on the table." + " Check the second page." * turn
+            self.s.exchanges.extend([make_entry(ASKED, question), make_entry(ANSWERED, answer)])
+            self.s.events.return_value = [SimpleNamespace(kind="reply", text=answer)]
+            self.w.pump_events()
+            self.s.events.return_value = []
+            self.update()
+
+            transcript = self.view.transcript
+            texts = [w for w in transcript.inner.winfo_children() if isinstance(w, tk.Text)]
+            last = texts[-1]
+            self.assertIn(answer, last.get("1.0", "end"))
+            self.assertTrue(last.winfo_ismapped(), turn)
+            y = last.winfo_rooty() - transcript.canvas.winfo_rooty()
+            self.assertGreaterEqual(y, 0, turn)
+            self.assertLessEqual(y + last.winfo_height(), transcript.canvas.winfo_height(), turn)
+
     def test_conversation_has_actions_more_suggestions_and_stable_streaming_stop(self):
         self.s.exchanges = [make_entry(ASKED, "Where should retry live?"),
                             make_entry(ANSWERED, "In the **scheduler**.")]
@@ -303,6 +323,58 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("lens-current").cget("text"), "✓")
         self.view.widget("lens-business").invoke()
         self.s.select_lens.assert_called_once_with("business")
+
+    def test_ask_mic_click_stays_on_through_mode_events_and_releases_on_second_click(self):
+        from flow.flow_window import PillLanding
+        s = self.s
+        s.mode = "dictate"
+        pill = SimpleNamespace(session=s, _press_talking=False, _click_utterance=False)
+
+        def toggle(mode):
+            self.assertEqual(mode, "converse")
+            s.mode = mode
+            pill._press_talking = pill._click_utterance = not pill._press_talking
+
+        pill._toggle_capture = mock.Mock(side_effect=toggle)
+        self.w.landing = PillLanding(pill)
+        self.w.open("conversation")
+        self.update()
+        mic = self.view.widget("composer-mic")
+        mic.event_generate("<ButtonPress-1>", x=10, y=10)
+        s.events.return_value = [SimpleNamespace(kind="mode", text="converse")]
+        self.w.pump_events()
+        s.events.return_value = []
+        self.assertTrue(mic.winfo_exists())
+        mic.event_generate("<ButtonRelease-1>", x=10, y=10)
+        self.assertTrue(pill._press_talking)
+        self.assertEqual(mic.itemcget("stop", "state"), "normal")
+        self.view.refresh()
+        self.update()
+        mic = self.view.widget("composer-mic")
+        mic.event_generate("<ButtonPress-1>", x=10, y=10)
+        mic.event_generate("<ButtonRelease-1>", x=10, y=10)
+        self.assertFalse(pill._press_talking)
+        self.assertEqual(pill._toggle_capture.call_count, 2)
+        self.assertEqual(mic.itemcget("stop", "state"), "hidden")
+
+    def test_ask_mic_hold_and_shortcut_share_the_recording_state(self):
+        self.w.landing.ask_recording = False
+        self.w.landing.start_ask = lambda: setattr(self.w.landing, "ask_recording", True)
+        self.w.landing.stop_ask = lambda: setattr(self.w.landing, "ask_recording", False)
+        self.w.open("conversation")
+        self.update()
+        mic = self.view.widget("composer-mic")
+        mic.event_generate("<ButtonPress-1>", x=10, y=10)
+        self.assertTrue(self.w.landing.ask_recording)
+        mic.pressed_at -= 1
+        mic.event_generate("<ButtonRelease-1>", x=10, y=10)
+        self.assertFalse(self.w.landing.ask_recording)
+        self.w.landing.ask_recording = True
+        mic.sync()
+        self.assertEqual(mic.itemcget("stop", "state"), "normal")
+        self.w.landing.ask_recording = False
+        mic.sync()
+        self.assertEqual(mic.itemcget("stop", "state"), "hidden")
 
     def test_no_agent_shows_question_and_disables_composer(self):
         self.s.provider = ""

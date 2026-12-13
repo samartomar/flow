@@ -14,6 +14,7 @@ from . import glyphs
 from .flow_window import FlowTab, STRIP_H, WINDOW_H, WINDOW_W, render_answer
 from .history import ANSWERED, ASKED
 from .ui import (
+    PILL_HOLD_SEC,
     _allow_activate,
     _bare_window,
     _load_fonts,
@@ -112,6 +113,49 @@ class WindowAction(tk.Canvas):
             if not self.owner.window.activated:
                 self.owner.window.activate()
             return self.command()
+
+
+class AskMic(WindowAction):
+    """Tap to toggle, or hold to ask. The pill owns the recording state."""
+
+    def __init__(self, parent, owner, enabled):
+        super().__init__(parent, owner, "", self.toggle, False, True, enabled, False, None)
+        self.pressed_at = None
+        self.recording = None
+        y = int(self.cget("height")) / 2
+        glyphs.mic(self, 7, y - 9, self.foreground, size=14, tags=("mic",))
+        _rounded(self, 8, y - 6, 20, y + 6, 2, fill=owner.palette["wrong-mark"],
+                 outline="", tags="stop")
+        self.sync()
+        if enabled:
+            self.bind("<ButtonPress-1>", self._press)
+            self.bind("<ButtonRelease-1>", self._release)
+
+    def sync(self):
+        recording = self.owner.window.ask_recording
+        if recording != self.recording:
+            self.recording = recording
+            self.itemconfigure("mic", state="hidden" if recording else "normal")
+            self.itemconfigure("stop", state="normal" if recording else "hidden")
+
+    def toggle(self):
+        window = self.owner.window
+        if window.ask_recording:
+            window.stop_conversation_dictation()
+        else:
+            window.start_conversation_dictation()
+        if self.winfo_exists():
+            self.sync()
+
+    def _press(self, event):
+        self.pressed_at = None if self.owner.window.ask_recording else time.monotonic()
+        self.toggle()
+
+    def _release(self, event):
+        started, self.pressed_at = self.pressed_at, None
+        if (started is not None and time.monotonic() - started >= PILL_HOLD_SEC
+                and self.owner.window.ask_recording):
+            self.toggle()
 
 
 class WindowChrome:
@@ -295,6 +339,10 @@ class ConversationTranscript:
 
     def _answer_text(self, markdown, streaming=False):
         text = self.owner._text(self.inner, disabled=True, size=14)
+        # Start at one line and grow to fit the wrapped answer. Otherwise
+        # follow_tail scrolls past the real content using Tk's 24-line
+        # placeholder, unmapping the entire transcript before it can resize.
+        text.configure(height=1)
         text.pack(fill="x", pady=(5, 6))
         text.configure(state="normal")
         self.owner._render(text, markdown)
@@ -458,10 +506,19 @@ class TkFlowWindow:
         if not self.tk.winfo_exists():
             return
         self.window.pump_events()
+        mic = self.widget("composer-mic")
+        if mic is not None:
+            mic.sync()
         self._update_elapsed()
         if self._sync_palette():
             self.refresh()
         self._tick_after = self.tk.after(50, self._tick)
+
+    def _reserve_space(self, bounds):
+        if sys.platform == "darwin":
+            reserve = getattr(self.tk.master, "_reserve_flow_window", None)
+            if reserve:
+                reserve(bounds)
 
     def hide(self):
         self._flush_editor()
@@ -469,6 +526,7 @@ class TkFlowWindow:
         self.window.activated = False
         self.window.minimised = False
         self.tk.withdraw()
+        self._reserve_space(None)
 
     def activate(self):
         if sys.platform == "win32":
@@ -551,6 +609,8 @@ class TkFlowWindow:
             height = STRIP_H if self.window.minimised else self._expanded_height
             x, y = self._spot
             self.tk.geometry(f"{WINDOW_W}x{height}+{x}+{y}")
+            self._reserve_space((x, y, x + WINDOW_W, y + height)
+                                if self.window.visible else None)
             if not self.window.visible:
                 self.tk.withdraw()
                 self.chrome.draw()
@@ -1002,13 +1062,16 @@ class TkFlowWindow:
         self._entry.bind("<FocusOut>", self._restore_entry_placeholder)
         self._entry.bind("<KeyRelease>", self._composer_changed)
         self._entry.bind("<Return>", lambda _event: self._ask_entry(placeholder))
-        mic = self._button(box, "", lambda: None, quiet=True, enabled=enabled, icon=glyphs.mic)
+        if self.window.current is None or self.window.current.kind == "conversation":
+            mic = self._register("composer-mic", AskMic(box, self, enabled))
+        else:
+            mic = self._button(box, "", lambda: None, quiet=True, enabled=enabled, icon=glyphs.mic)
+            if enabled:
+                mic.bind("<ButtonPress-1>", self._start_mic)
+                mic.bind("<ButtonRelease-1>", self._stop_mic)
+                mic.bind("<KeyPress-space>", self._start_mic)
+                mic.bind("<KeyRelease-space>", self._stop_mic)
         mic.pack(side="left", padx=2)
-        if enabled:
-            mic.bind("<ButtonPress-1>", self._start_mic)
-            mic.bind("<ButtonRelease-1>", self._stop_mic)
-            mic.bind("<KeyPress-space>", self._start_mic)
-            mic.bind("<KeyRelease-space>", self._stop_mic)
         self._button(box, "", lambda: self._ask_entry(placeholder), enabled=enabled, icon=_arrow).pack(side="left")
 
     def _show_lenses(self, parent):

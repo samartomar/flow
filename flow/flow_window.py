@@ -166,12 +166,18 @@ class PillLanding:
     def stop_dictation(self) -> None:
         self.pill._talk_end(send=False)
 
+    @property
+    def ask_recording(self) -> bool:
+        return (self.pill._click_utterance and self.pill._press_talking
+                and self.pill.session.mode == "converse")
+
     def start_ask(self) -> None:
-        self.pill._to_side(ask=True)
-        self.pill._talk_start()
+        if not self.ask_recording:
+            self.pill._toggle_capture("converse")
 
     def stop_ask(self) -> None:
-        self.pill._talk_end(send=True)
+        if self.ask_recording:
+            self.pill._toggle_capture("converse")
 
 
 @dataclass
@@ -266,9 +272,14 @@ class FlowWindow:
             stop()
         self._dictation_stopping = True
 
+    @property
+    def ask_recording(self) -> bool:
+        return getattr(self.landing, "ask_recording", False) is True
+
     def start_conversation_dictation(self) -> bool:
         start = getattr(self.landing, "start_ask", None)
-        if self.current is None or self.current.kind != "conversation" or not callable(start):
+        # The empty window has an "Ask anything" composer too.
+        if (self.current is not None and self.current.kind != "conversation") or not callable(start):
             return False
         self._streaming_stopped = False
         start()
@@ -722,7 +733,8 @@ class FlowWindow:
 
     def pump_events(self) -> None:
         pending = []
-        if getattr(self.session, "flow_window", None) is self:
+        attached = getattr(self.session, "flow_window", None) is self
+        if attached:
             while True:
                 try:
                     pending.append(self._events.get_nowait())
@@ -751,6 +763,10 @@ class FlowWindow:
                 tab = next((t for t in self.tabs if t.id == note_id), None)
                 if tab is not None:
                     tab.title = changed.title
+            elif attached and kind in ("reply", "reply_partial"):
+                # Attached Ask uses answer/window_partial. A pill result
+                # must never replace the text used by conversation actions.
+                continue
             elif kind in ("reply_partial", "window_partial"):
                 if self._streaming_stopped:
                     continue
@@ -769,6 +785,9 @@ class FlowWindow:
             elif kind == "conversation":
                 self.answer = ""
                 self.streaming = ""
+            elif kind == "mode" and self.ask_recording:
+                # Rebuilding the mic under a held press loses its release on Aqua.
+                continue
             elif kind in ("state", "draft", "partial", "disarm", "note"):
                 # The pill owns these updates. Rebuilding Notes on every
                 # dictation frame destroys the focused editor before delivery.

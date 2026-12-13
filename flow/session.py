@@ -6441,14 +6441,12 @@ class Session:
         """The answer so far, for the surface that asked: shown while it grows."""
         if op != self._ask_op or not text:
             return
-        if typed:
-            # Flow Home still shows only the finished answer. The core Flow window,
-            # when present, has its own streaming event so the pill does not open a
-            # second answer surface for a typed question.
-            if getattr(self, "flow_window", None) is not None:
-                self._emit("window_partial", text)
-            return
-        self._emit("reply_partial", text)
+        # The shortcut may already have returned to Dictate. Route by the
+        # answer surface, independent of the current recording mode.
+        if not self._ask_live and getattr(self, "flow_window", None) is not None:
+            self._emit("window_partial", text)
+        elif not typed:
+            self._emit("reply_partial", text)
 
     def _pump_ask(self) -> None:
         with self._ask_lock:
@@ -6488,10 +6486,10 @@ class Session:
                                secs=secs)
             self.exchanges.append(entry)
             self.history.keep(entry)
-            # A typed question is answered on the page it was typed on. As a `reply` it
-            # would raise the pill's panel under whatever question the panel last
-            # heard, and read aloud to somebody who is reading it already.
-            self._emit("answer" if typed else "reply", answer)
+            # Spoken questions share the conversation transcript with typed
+            # questions. Keep the speech policy separate from where we render.
+            in_window = not for_voice and getattr(self, "flow_window", None) is not None
+            self._emit("answer" if typed or in_window else "reply", answer)
             if for_voice:
                 # The voice says it, in its own words: the prompt has it summarise
                 # anything long, which is on the card in full.
