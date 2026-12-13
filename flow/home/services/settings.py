@@ -153,6 +153,8 @@ class SettingsService:
                 "ignored_apps": list(getattr(profile, "ignored_apps", []) or []) if profile else [],
                 "sound_files": ["start.wav", "stop.wav"],
             },
+            "pill": {"shown": not bool(getattr(self.api.home.surface, "_hidden", False))
+                     and getattr(self.api.home.surface, "pill_wanted", True) is not False},
         }
 
     def _speech_card(self) -> dict:
@@ -345,6 +347,17 @@ class SettingsService:
                 profile.sounds = bool(body["sounds"])
             if "pause_media" in body:
                 profile.pause_media = bool(body["pause_media"])
+            if "pill_shown" in body:
+                surface = self.api.home.surface
+                if surface is None:
+                    raise ApiError("the pill is not available")
+                surface.pill_wanted = bool(body["pill_shown"])
+                if surface.pill_wanted:
+                    surface.show_from_tray()
+                elif getattr(surface, "menu_bar", False):
+                    surface.hide_pill()
+                else:
+                    surface.hide_to_tray()
             profile.ignored_apps = list(dict.fromkeys(app.strip().lower() for app in ignored))
 
         self.api._call(apply)
