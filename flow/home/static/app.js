@@ -287,22 +287,22 @@
 
   // ------------------------------------------------------------------ toast, gone
   let toastTimer = 0;
-  function toast(text, bad = false, {title = "", undo} = {}) {
+  function toast(text, bad = false, {title = "", action, label} = {}) {
     const el = document.getElementById("toast");
     el.className = bad ? "toast error" : "toast success";
     el.innerHTML = `${icon(bad ? "warning" : "check", bad ? C.red : C.green, 18)}
       <div>${title ? `<b>${esc(title)}</b>` : ""}<span class="msg">${esc(text)}</span>
-      ${undo ? '<div class="act"><button type="button" class="btn btn-secondary sm">Undo</button></div>' : ""}</div>
+      ${action ? `<div class="act"><button type="button" class="btn btn-secondary sm">${esc(label)}</button></div>` : ""}</div>
       <button type="button" class="icon-btn" aria-label="Dismiss notification">${icon("x", C.muted, 14)}</button>`;
     const dismiss = () => { clearTimeout(toastTimer); el.hidden = true; };
     el.querySelector(".icon-btn").onclick = dismiss;
-    if (undo) el.querySelector(".act button").onclick = () => {
+    if (action) el.querySelector(".act button").onclick = () => {
       dismiss();
-      undo();
+      action();
     };
     el.hidden = false;
     clearTimeout(toastTimer);
-    if (!bad && !undo) toastTimer = setTimeout(dismiss, 3000);
+    if (!bad || !action) toastTimer = setTimeout(dismiss, 3000);
   }
   function gone(why) {
     document.getElementById("gone-why").textContent = why;
@@ -1825,7 +1825,7 @@
   // opening a folder, previewing the voice. Drawn as if it were the page, `{ok: true}`
   // is a page with no microphone and no models - "Cannot read properties of undefined
   // (reading 'chosen')" on Settings, Models and Voice alike.
-  async function run(fn, done, redraws = true) {
+  async function run(fn, done, redraws = true, errorNotice) {
     // The page this was pressed on: its answer is that page's data. Drawn into whatever
     // page is showing when it lands, a voice change on Models followed by a click on
     // Settings drew Settings from Models' payload. A page left behind is re-read by its
@@ -1837,7 +1837,7 @@
           && current() === page) redrawWith(out);
       if (done) toast(done);
     } catch (e) {
-      if (e instanceof Gone) gone(e.message); else toast(e.message, true);
+      if (e instanceof Gone) gone(e.message); else toast(e.message, true, errorNotice);
     }
   }
   const redraw = () => { if (data) draw(current(), false, true); };

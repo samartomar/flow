@@ -97,14 +97,19 @@
       return context.run(async () => {
         const page = await context.api("dictate/correction", {wrong, right});
         view(context).adding = false;
-        context.toast(`${wrong} becomes ${right} from now on`, false, {
+        context.toast(`Flow writes ${right} when it hears “${wrong}”.`, false, {
           title: "Correction added",
-          undo: () => context.run(async () => {
+          label: "Undo",
+          action: () => context.run(async () => {
             await context.api("voice/correction/remove", {wrong, expected_right: right});
             return context.fetchPage(context.current());
           }, "Correction removed"),
         });
         return page;
+      }, "", true, {
+        title: "Couldn’t add the correction",
+        label: "Review correction",
+        action: () => document.getElementById("dictate-fix-wrong")?.focus(),
       });
     },
     learned: (element, context) => {

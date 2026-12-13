@@ -200,7 +200,8 @@ const data = {
   assert.equal(calls[calls.length - 2][0], 'dictate/correction');
   assert.equal(JSON.stringify(calls[calls.length - 2][1]), JSON.stringify({wrong: 'Kubernetis', right: 'Kubernetes'}));
   assert.equal(context.notice.title, 'Correction added');
-  await context.notice.undo();
+  assert.equal(context.notice.label, 'Undo');
+  await context.notice.action();
   assert.equal(calls[calls.length - 2][0], 'voice/correction/remove');
   assert.equal(calls[calls.length - 2][1].expected_right, 'Kubernetes');
   page.actions['dictate-tab']({dataset: {value: 'say'}}, context);
