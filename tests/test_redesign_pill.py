@@ -513,6 +513,8 @@ class TestRecoveryCards(unittest.TestCase):
         self.assertEqual(p._card_title, "AirPods disconnected")
         self.assertEqual(p._panel_heard, "Your 2 words are kept.")
         self.assertEqual(p._ring_colour(), uc.RECOVER)
+        self.assertTrue(p._mic_gone)
+        self.assertEqual(p._glyph_tint(), uc.RECOVER)
         self.assertIn("Use MacBook mic", [a[0] for a in p._card_actions()])
         self.assertIn("Paste them", [a[0] for a in p._card_actions()])
         layout = p._panel_layout()
@@ -540,6 +542,19 @@ class TestRecoveryCards(unittest.TestCase):
             p._run_card_action("open_permissions")
         link.emit.assert_called_once_with("ask", "listen")
         home.assert_not_called()
+
+    def test_no_microphone_is_red_and_offers_a_choice(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.failures = [{"code": "mic_gone", "holding": False}]
+        p._sync_failures()
+        card = p._snapshot["failures"][0]
+        p._show_failure_details(card)
+        self.assertEqual(p._card_title, "No microphone")
+        self.assertEqual(p._panel_heard, "Plug one in, or pick another.")
+        self.assertEqual(p._card_actions(),
+                         [("Choose microphone", "choose_microphone", True)])
+        self.assertEqual(p._ring_colour(), uc.ERROR)
+        self.assertTrue(p._mic_gone)
 
     def test_real_key_helper_exit_produces_the_standing_failure(self):
         p = panel_pill(State.IDLE, panel_flows=False)

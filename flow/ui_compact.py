@@ -6268,6 +6268,8 @@ class CompactPill(tk.Tk):
         self._panel_heard_final = True
         self._panel_result = ""
         self._panel_failed = False
+        if code == "mic_gone":
+            self._mic_gone = True
         if code in {"permission_off", "not_pasted", "secure_input"} \
                 or (code == "mic_gone" and card.get("level", 2) == 2):
             self._recover = RECOVER_FRAMES
