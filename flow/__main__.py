@@ -1531,6 +1531,10 @@ def _run_app(args, desktop_launch=None) -> int:
         if app_link is not None:
             app_link.attach(surface)
             mac_app.hide_from_dock()
+        if sys.platform == "win32" and name == "compact":
+            from . import tray
+
+            tray.bind(surface)
         return surface
 
     say_gesture(design, args.arm)

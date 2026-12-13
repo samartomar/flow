@@ -13,13 +13,16 @@ around `Shell_NotifyIconW`, verified against the real shell by hand; what these 
 the decision Flow makes around it.
 """
 
+import importlib.util
 import queue
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import flow.tray as tray
 import flow.ui as ui
+import flow.ui_compact as compact
 
 
 #: Constructing a `Tray` needs `_WNDPROC`, which exists only on Windows — see
@@ -233,20 +236,109 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
 
         self.assertEqual(make_tray_icons.main(["--check"]), 0)
 
+    def menu(self, icon, chosen=0):
+        user32 = mock.Mock()
+        user32.CreatePopupMenu.side_effect = (9, 10)
+        user32.TrackPopupMenu.return_value = chosen
+        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+            icon._popup()
+        return user32
+
+    def labels(self, user32, menu=9):
+        return [call.args[3] for call in user32.AppendMenuW.call_args_list
+                if call.args[0] == menu and call.args[3] is not None]
+
+    def test_the_ready_menu_is_complete_and_in_the_drawn_order(self):
+        icon = self.icon()
+        user32 = self.menu(icon)
+        self.assertEqual(self.labels(user32), [
+            "Ready", "Open Flow", "Open notes\tAlt+Shift+S",
+            "Paste last\tAlt+Shift+Z", "Show the pill", "Microphone",
+            "Hide the pill for an hour", "Settings", "Quit Flow",
+        ])
+        show = next(call for call in user32.AppendMenuW.call_args_list
+                    if call.args[3] == "Show the pill")
+        self.assertTrue(show.args[1] & tray._MF_CHECKED)
+
+    def test_the_needs_you_menu_puts_its_cause_and_fix_first(self):
+        icon = self.icon()
+        icon.health = "needs_you"
+        icon.failure = {
+            "code": "mic_gone", "sentence": "Windows privacy settings block it.",
+            "fix": {"label": "Open microphone settings", "action": "choose_microphone"},
+        }
+        user32 = self.menu(icon)
+        self.assertEqual(self.labels(user32)[:4], [
+            "Microphone blocked", "Windows privacy settings block it.",
+            "Open microphone settings", "Open Flow",
+        ])
+        self.assertEqual(self.labels(user32)[4:], [
+            "Open notes\tAlt+Shift+S", "Paste last\tAlt+Shift+Z", "Show the pill",
+            "Microphone", "Hide the pill for an hour", "Settings", "Quit Flow",
+        ])
+
     def test_a_stopped_menu_offers_the_two_decided_recovery_actions(self):
         icon = self.icon()
         icon.health = "stopped"
         icon.failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
                         "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
-        user32 = mock.Mock()
-        user32.CreatePopupMenu.return_value = 9
-        user32.TrackPopupMenu.return_value = 0
-        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
-            icon._popup()
-        labels = [call.args[3] for call in user32.AppendMenuW.call_args_list]
-        self.assertIn("Stopped", labels)
-        self.assertIn("Restart dictation", labels)
-        self.assertIn("Report the crash…", labels)
+        user32 = self.menu(icon)
+        self.assertEqual(self.labels(user32), [
+            "Dictation has stopped", "Restart dictation", "Report the crash…",
+            "Open Flow", "Settings", "Quit Flow",
+        ])
+
+    def test_the_complete_menu_actions_reach_the_existing_ui_queue(self):
+        expected = {
+            tray._ID_OPEN_NOTES: tray.OPEN_NOTES,
+            tray._ID_SETTINGS: tray.SETTINGS,
+            tray._ID_MICROPHONE: tray.MICROPHONE,
+            tray._ID_HIDE_HOUR: tray.HIDE_HOUR,
+        }
+        for command, event in expected.items():
+            with self.subTest(event=event):
+                icon = self.icon()
+                self.menu(icon, command)
+                self.assertEqual(icon.events.get_nowait(), event)
+
+    def test_the_windows_action_queue_reaches_real_compact_pill_methods(self):
+        p = compact.CompactPill.__new__(compact.CompactPill)
+        icon = self.icon()
+        p._tray = icon
+        p._tray_events = icon.events
+        p._hidden = False
+        p._open_notes = mock.Mock()
+        p._open_home = mock.Mock()
+        p._hide_for_hour = mock.Mock()
+        tray.bind(p)
+        for event in (tray.OPEN_NOTES, tray.SETTINGS, tray.MICROPHONE, tray.HIDE_HOUR):
+            p._tray_events.put(event)
+            p._drain_tray()
+        p._open_notes.assert_called_once_with()
+        self.assertEqual(p._open_home.call_args_list, [mock.call("settings")] * 2)
+        p._hide_for_hour.assert_called_once_with()
+
+    def test_the_stopped_supervisor_opens_settings_from_the_new_menu(self):
+        from flow import recovery
+
+        path = Path(tray.__file__).resolve().parent.parent / "packaging" / "entrypoint.py"
+        spec = importlib.util.spec_from_file_location("flow_test_entrypoint", path)
+        entrypoint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entrypoint)
+        icon = mock.Mock()
+        icon.events = queue.Queue()
+        icon.events.put(tray.SETTINGS)
+        icon.events.put(tray.RESTART)
+        icon.start.return_value = True
+        server = mock.Mock()
+        with mock.patch.object(entrypoint, "_connection",
+                               return_value={"token": "secret", "port": 8765}), \
+                mock.patch.object(recovery, "RecoveryServer", return_value=server), \
+                mock.patch.object(tray, "Tray", return_value=icon), \
+                mock.patch.object(tray, "available", return_value=True), \
+                mock.patch.object(entrypoint.webbrowser, "open") as opened:
+            self.assertIsNone(entrypoint._recover(2))
+        self.assertIn("page=settings", opened.call_args.args[0])
 
     def test_a_toast_contains_only_the_failure_and_is_withdrawn_by_cause(self):
         icon = self.icon()

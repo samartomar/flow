@@ -46,6 +46,10 @@ HOME = "home"
 PASTE_LAST = "paste_last"
 RESTART = "restart"
 REPORT = "report"
+OPEN_NOTES = "open_notes"
+SETTINGS = "settings"
+MICROPHONE = "microphone"
+HIDE_HOUR = "hide_hour"
 
 #: The message the shell sends us for every click on the icon. `WM_APP` and above are
 #: reserved for an application's own use, which is exactly what this is.
@@ -59,6 +63,10 @@ _ID_HOME = 3
 _ID_PASTE_LAST = 4
 _ID_FIX = 5
 _ID_REPORT = 6
+_ID_OPEN_NOTES = 7
+_ID_SETTINGS = 8
+_ID_MICROPHONE = 9
+_ID_HIDE_HOUR = 10
 
 _WM_DESTROY = 0x0002
 _WM_RBUTTONUP = 0x0205
@@ -77,6 +85,10 @@ _LR_LOADFROMFILE = 0x10
 _SM_CXSMICON = 49
 _HWND_MESSAGE = -3
 _MF_STRING = 0x0
+_MF_GRAYED = 0x1
+_MF_POPUP = 0x10
+_MF_SEPARATOR = 0x0800
+_MF_CHECKED = 0x8
 _TPM_RETURNCMD = 0x0100
 _TPM_RIGHTBUTTON = 0x0002
 
@@ -419,31 +431,57 @@ class Tray:
             wintypes.WPARAM(wparam), wintypes.LPARAM(lparam))
 
     def _popup(self) -> None:
-        """The right-click menu: Flow Home, Paste last, and the two things a hidden app
-        has to offer.
-
-        `SetForegroundWindow` first, and the `PostMessage` after, are both from the
-        documented recipe: a popup owned by a window that is not foreground never
-        receives the click that dismisses it, and stays on screen until something else
-        is clicked.
-        """
+        """Show the complete menu; its command becomes one UI-queue event."""
         user32 = ctypes.windll.user32
         menu = user32.CreatePopupMenu()
         if not menu:
             return
+        microphones = None
         try:
-            user32.AppendMenuW(menu, 0x1, 0, self._HEALTH_WORD[self.health])
+            stopped = self.health == "stopped"
+            if stopped:
+                heading = "Dictation has stopped"
+            elif self.failure:
+                heading = self._CAUSE_WORD.get(self.failure["code"],
+                                               self._HEALTH_WORD[self.health]).capitalize()
+            else:
+                heading = self._HEALTH_WORD[self.health]
+            user32.AppendMenuW(menu, _MF_STRING | _MF_GRAYED, 0, heading)
+            details = " · ".join(value for value in (
+                getattr(self, "mic_name", ""), getattr(self, "agent_name", "")) if value)
+            if details and not self.failure:
+                user32.AppendMenuW(menu, _MF_STRING | _MF_GRAYED, 0, details)
+            if self.failure and not stopped:
+                user32.AppendMenuW(menu, _MF_STRING | _MF_GRAYED, 0,
+                                   self.failure["sentence"])
             if self.failure is not None:
                 user32.AppendMenuW(menu, _MF_STRING, _ID_FIX,
                                    self.failure["fix"]["label"])
                 if self.failure["code"] == "core_crashed":
                     user32.AppendMenuW(menu, _MF_STRING, _ID_REPORT, "Report the crash…")
-            if self.health != "stopped":
-                user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
-                user32.AppendMenuW(menu, _MF_STRING, _ID_PASTE_LAST, "Paste last")
-                user32.AppendMenuW(menu, _MF_STRING, _ID_SHOW, "Show the pill")
-            else:
-                user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
+            user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
+            if not stopped:
+                user32.AppendMenuW(menu, _MF_STRING, _ID_OPEN_NOTES,
+                                   "Open notes\tAlt+Shift+S")
+                user32.AppendMenuW(menu, _MF_STRING, _ID_PASTE_LAST,
+                                   "Paste last\tAlt+Shift+Z")
+                show_flags = _MF_STRING | (_MF_CHECKED if getattr(self, "pill_visible", True) else 0)
+                user32.AppendMenuW(menu, show_flags, _ID_SHOW, "Show the pill")
+                microphones = user32.CreatePopupMenu()
+                if microphones:
+                    if getattr(self, "mic_name", ""):
+                        user32.AppendMenuW(microphones, _MF_STRING | _MF_GRAYED,
+                                           0, self.mic_name)
+                        user32.AppendMenuW(microphones, _MF_SEPARATOR, 0, None)
+                    user32.AppendMenuW(microphones, _MF_STRING, _ID_MICROPHONE,
+                                       "Choose microphone…")
+                    user32.AppendMenuW(menu, _MF_STRING | _MF_POPUP,
+                                       microphones, "Microphone")
+                user32.AppendMenuW(menu, _MF_STRING, _ID_HIDE_HOUR,
+                                   "Hide the pill for an hour")
+            user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(menu, _MF_STRING, _ID_SETTINGS, "Settings")
             user32.AppendMenuW(menu, _MF_STRING, _ID_QUIT, "Quit Flow")
             point = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(point))
@@ -451,28 +489,64 @@ class Tray:
             chosen = user32.TrackPopupMenu(
                 menu, _TPM_RETURNCMD | _TPM_RIGHTBUTTON,
                 point.x, point.y, 0, self.hwnd, None)
-            # `PostMessageW`, with the W. There is no bare `PostMessage` export in
-            # user32 — the name is a macro in C that resolves to one of the two — so
-            # asking for it raised `AttributeError: function 'PostMessage' not found`
-            # *after* the menu had been chosen from and before anything acted on the
-            # choice. Right-clicking the icon showed the menu and then did nothing.
             user32.PostMessageW(self.hwnd, 0, 0, 0)
         finally:
+            if microphones:
+                user32.DestroyMenu(microphones)
             user32.DestroyMenu(menu)
-        if chosen == _ID_SHOW:
-            self.events.put(SHOW)
-        elif chosen == _ID_QUIT:
-            self.events.put(QUIT)
-        elif chosen == _ID_HOME:
-            self.events.put(HOME)
-        elif chosen == _ID_PASTE_LAST:
-            self.events.put(PASTE_LAST)
-        elif chosen == _ID_FIX:
-            self.events.put(RESTART if self.failure and
-                            self.failure["fix"]["action"] == "restart_dictation"
-                            else "fix:" + self.failure["fix"]["action"])
-        elif chosen == _ID_REPORT:
-            self.events.put(REPORT)
+        events = {
+            _ID_SHOW: SHOW, _ID_QUIT: QUIT, _ID_HOME: HOME,
+            _ID_PASTE_LAST: PASTE_LAST, _ID_OPEN_NOTES: OPEN_NOTES,
+            _ID_SETTINGS: SETTINGS, _ID_MICROPHONE: MICROPHONE,
+            _ID_HIDE_HOUR: HIDE_HOUR, _ID_REPORT: REPORT,
+        }
+        if chosen in events:
+            self.events.put(events[chosen])
+        elif chosen == _ID_FIX and self.failure:
+            action = self.failure["fix"]["action"]
+            self.events.put(RESTART if action == "restart_dictation" else "fix:" + action)
+
+
+class _ActionQueue:
+    """Resolve tray-only actions on the UI thread, then preserve the legacy contract."""
+
+    def __init__(self, events: queue.Queue, surface) -> None:
+        self._events = events
+        self._surface = surface
+
+    def put(self, event) -> None:
+        self._events.put(event)
+
+    def empty(self) -> bool:
+        return self._events.empty()
+
+    def get_nowait(self):
+        icon = self._surface._tray
+        snapshot = getattr(self._surface, "_snapshot", None) or {}
+        if icon is not None:
+            icon.pill_visible = snapshot.get("pill", {}).get(
+                "shown", not self._surface._hidden)
+            icon.mic_name = snapshot.get("mic", {}).get("name", "")
+            icon.agent_name = snapshot.get("agent", {}).get("name", "")
+        while True:
+            event = self._events.get_nowait()
+            if event == OPEN_NOTES:
+                self._surface._open_notes()
+            elif event in (SETTINGS, MICROPHONE):
+                self._surface._open_home("settings")
+            elif event == HIDE_HOUR:
+                self._surface._hide_for_hour()
+                if icon is not None:
+                    icon.pill_visible = False
+            else:
+                return event
+
+
+def bind(surface) -> None:
+    """Add Windows tray actions without changing the shared pill's event loop."""
+    if isinstance(surface._tray_events, _ActionQueue):
+        return
+    surface._tray_events = _ActionQueue(surface._tray_events, surface)
 
 
 def _shell():
