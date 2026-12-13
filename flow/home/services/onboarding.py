@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import sys
-import time
-from pathlib import Path
 
-from .. import api as _api
 from ..api import (
-    DICTATE, MODE_KEYS, SPECS, ApiError, _key_name, _shortcut, access_all,
+    DICTATE,
+    MODE_KEYS,
+    SPECS,
+    ApiError,
+    _key_name,
+    _shortcut,
+    access_all,
 )
 from ..models import BY_NAME, BY_VARIANT, human
 from . import SERVICES
@@ -149,7 +152,7 @@ class OnboardingService:
     def _mac_link():
         if sys.platform != "darwin":
             return None
-        from ... import mac_app  # noqa: PLC0415
+        from ... import mac_app
 
         return mac_app.current
 
@@ -160,7 +163,7 @@ class OnboardingService:
 
     def start_access(self, body: dict) -> dict:
         """Ask Flow.app to ask macOS for one permission, or to relaunch Flow."""
-        from ... import mac_app  # noqa: PLC0415
+        from ... import mac_app
 
         which = body.get("which")
         link = self.api._mac_link()

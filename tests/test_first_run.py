@@ -634,7 +634,7 @@ class TestHandsFreeIsSaidWhereTheKeysAlreadyAre(unittest.TestCase):
         # silently falls back to the shipped default - which is the bug this half exists
         # to prevent.
         api = (Path(__file__).resolve().parent.parent / "flow" / "home" /
-               "page_services.py").read_text(encoding="utf-8")
+               "services" / "onboarding.py").read_text(encoding="utf-8")
         self.assertIn('"send": {"word": self.api._send_word()}', api)
         self.assertIn("def _send_word", api)
 

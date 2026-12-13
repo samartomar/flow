@@ -3,7 +3,6 @@ import subprocess
 import unittest
 from pathlib import Path
 
-
 STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
 
 
@@ -48,7 +47,7 @@ console.log(JSON.stringify(output));
 """
         result = subprocess.run(
             ["node", "-e", script, str(STATIC / "start.js"), json.dumps(states)],
-            capture_output=True, text=True, timeout=10)
+            check=False, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
         self.assertEqual(set(views), set(states))
@@ -71,6 +70,41 @@ console.log(JSON.stringify(output));
         self.assertIn("Keep 30 days", views["14-history"])
         self.assertIn("Start using Flow", views["15-done"])
         self.assertIn("Your speech model", views["15-done"])
+
+    def test_live_mic_failures_offer_the_drawn_recovery_action(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+let page;
+const window = {FlowPages: {register(_name, value) { page = value; }}};
+const document = {addEventListener() {}};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document,
+  navigator: {platform: 'MacIntel'}, setTimeout, clearTimeout});
+const context = {esc: String, icon: () => '', C: {}, HERE: 'this Mac', redraw() {}, toast() {}};
+const data = {first_run: {current: 'mic', last: null}, keys: {},
+  mic: {current: 'AirPods Pro', chosen: 'AirPods Pro', devices: [{name: 'AirPods Pro'}],
+    listen: {state: 'failed', heard: false, error: 'busy in another app', level_db: -90}},
+  languages: {}, writing: {}, practice: {}, history: {}, model: {}};
+const output = [];
+output.push(page.render(data, context));
+data.first_run.last = {step: 'mic', outcome: 'failed', failure: 'mic_silent'};
+data.mic.listen.error = '';
+output.push(page.render(data, context));
+data.first_run.last = {step: 'mic', outcome: 'failed', failure: 'mic_gone'};
+data.mic.current = '';
+data.mic.devices = [];
+output.push(page.render(data, context));
+console.log(JSON.stringify(output));
+"""
+        result = subprocess.run(["node", "-e", script, str(STATIC / "start.js")],
+                                check=False, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        busy, silent, none = json.loads(result.stdout)
+        self.assertIn("Continue with the built-in mic", busy)
+        self.assertIn('data-act="fr-listen"', silent)
+        self.assertIn("Try again", silent)
+        self.assertIn('data-act="fr-listen"', none)
+        self.assertIn("Try again", none)
+        self.assertIn("No microphone found", none)
 
     def test_surface_is_a_real_route_module_with_scoped_responsive_styles(self):
         source = (STATIC / "start.js").read_text(encoding="utf-8")

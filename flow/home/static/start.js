@@ -179,8 +179,12 @@
     }
     if (state.step === 2) return state.keysLit ? {label: "Continue", action: "fr-next"} : null;
     if (state.step === 3) {
-      if (state.mic === "busy") return {label: "Continue with the built-in mic", action: "fr-next"};
-      if (state.mic === "silent") return {label: "Try again", action: "fr-listen"};
+      const failure = d.first_run.last?.step === "mic" ? d.first_run.last.failure : "";
+      const busy = state.mic === "busy" || (!state.mic && /busy|in use|another app/i.test(d.mic.listen.error || ""));
+      const retry = state.mic === "silent" || ["mic_silent", "mic_gone"].includes(failure)
+        || (!d.mic.devices.length && !d.mic.current);
+      if (busy) return {label: "Continue with the built-in mic", action: "fr-next"};
+      if (retry) return {label: "Try again", action: "fr-listen"};
       return {label: d.mic.listen.heard || state.mic === "heard" ? "Continue" : "I spoke — check the mic", action: "fr-next"};
     }
     if (state.step === 4) return {label: `Use these ${d.languages.selected.length}`, action: "fr-next"};
@@ -251,7 +255,12 @@
       } else if (state.step === 2) {
         await goStep(3);
       } else if (state.step === 3) {
-        if (state.mic === "busy") state.data.mic.chosen = "";
+        const busy = /busy|in use|another app/i.test(state.data.mic.listen.error || "");
+        if (busy && state.data.mic.chosen) {
+          await request("start/mic", {name: null});
+          await request("start/listen", {action: "start"});
+          return;
+        }
         if ((await sendStep({step: "mic", action: "verify"}))?.outcome === "passed") await goStep(4);
       } else if (state.step === 4) {
         if ((await sendStep({step: "languages", action: "save", selected: state.data.languages.selected}))?.outcome === "passed") await goStep(5);
