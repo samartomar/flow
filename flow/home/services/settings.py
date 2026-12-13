@@ -145,20 +145,9 @@ class SettingsService:
         }
 
     def _speech_card(self) -> dict:
-        asr = getattr(self.api.session, "asr", None)
-        engine = getattr(asr, "engine", "") or ""
-        variant = getattr(asr, "variant", "") or getattr(self.api.profile, "speech_build", "") \
-            if self.api.profile is not None else getattr(asr, "variant", "") or ""
-        names = getattr(asr, "names", ()) if engine == "whisper" else ()
-        active = variant or (names[-1] if names else ENGINE_NAMES.get(engine, engine or "Speech model"))
-        spec = BY_VARIANT.get(variant)
-        choices = list(getattr(self.api.home, "build_choices", ()) or ())
-        return {"active": active, "engine": engine,
-                "state": "loading" if getattr(asr, "loading", False)
-                else "ready" if getattr(asr, "loaded", False) else "not loaded",
-                "size_text": human(spec.size) if spec is not None else "",
-                "choices": choices if len(choices) >= 2 else [],
-                "show_selector": len(choices) >= 2}
+        from .services.settings_speech_agent import speech_card
+
+        return speech_card(self.api)
 
     def _owned_bindings(self) -> list[str]:
         profile = self.api.profile
@@ -310,7 +299,9 @@ class SettingsService:
             self.api.profile.style_shortcuts = table
 
     def settings_build(self, body: dict) -> dict:
-        self.api.model_build(body)
+        from .services.settings_speech_agent import change_build
+
+        change_build(self.api, body)
         return self.api.settings({})
 
     def report_preview(self, _body: dict) -> dict:
