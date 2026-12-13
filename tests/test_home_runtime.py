@@ -141,7 +141,8 @@ const html = page.render({
 }, context);
 assert.match(html, /<h1>Today<\/h1>/);
 assert.match(html, /hello world/);
-assert.match(html, /3 words today/);
+assert.match(html, /class="today-words">3</);
+assert.match(html, /class="note today-count">1 today/);
 page.actions['tip-dismiss']({dataset: {id: 'tip'}}, context);
 assert.deepEqual(stored, [['flow-tip-dismissed', 'tip'], ['redraw', '']]);
 assert.equal(context.state.dismissedTip, 'tip');

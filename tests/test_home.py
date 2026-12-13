@@ -427,16 +427,6 @@ class TestTheRedesignedRail(unittest.TestCase):
 
 
 class TestTodayAndHistorySurface(unittest.TestCase):
-    def test_today_has_rows_actions_accuracy_receipt_and_one_tip(self):
-        home = (STATIC / "today.js").read_text(encoding="utf-8") + (STATIC / "app.js").read_text(encoding="utf-8")
-        for words in ("<h1>Today</h1>", "Dictated", "Refined as", "Asked", "Set aside",
-                      "Not pasted", "Cancelled", "Kept as said", "Copy", "Paste again", "More",
-                      "How well Flow hears you", "Measure again", "What left ${HERE} today",
-                      "Show all ${wordCount(r)} words", "What Flow heard"):
-            self.assertIn(words, home)
-        self.assertIn("today-actions", home)
-        self.assertIn("receipt-open", home)
-
     def test_history_skeleton_waits_300ms_and_long_rows_clamp_to_three_lines(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         css = (STATIC / "app.css").read_text(encoding="utf-8")
@@ -494,8 +484,7 @@ class TestTheHomePage(unittest.TestCase):
         status, page = h.call("GET", "/api/home")
         self.assertEqual(status, 200)
         self.assertEqual([s["id"] for s in page["setup"]],
-                         ["mic", "model", "agent", "workspace", "voice", "words",
-                          "permissions", "languages", "history"])
+                         ["mic", "permissions", "agent", "languages", "model", "workspace", "history"])
         self.assertEqual({r["side"] for r in page["recent"]}, {"dictate", "ask"})
 
     def test_the_counts_come_from_this_sessions_files_and_not_the_home_folder(self):
@@ -508,34 +497,6 @@ class TestTheHomePage(unittest.TestCase):
         _args, kwargs = read.call_args
         self.assertEqual(Path(kwargs["profile"]), h.profile.path)
         self.assertEqual(Path(kwargs["trace"]), h.folder / "diag.jsonl")
-
-    def _words_step(self, h, engine_cls, lines):
-        from flow.home.demo import FakeParakeet, FakeTranscriber
-        from flow.lexicon import Lexicon
-        path = h.folder / "lexicon.txt"
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        asr = {"parakeet": FakeParakeet, "whisper": FakeTranscriber}[engine_cls]()
-        asr.lexicon = Lexicon(path)
-        h.session.asr = asr
-        return {s["id"]: s for s in h.call("GET", "/api/home")[1]["setup"]}["words"]
-
-    def test_even_on_whisper_the_setup_teaches_corrections_not_plain_words(self):
-        step = self._words_step(Pumped(self), "whisper", ["kubectl"])
-        self.assertEqual(step["title"], "Fix the names Flow mishears")
-        self.assertFalse(step["done"])
-
-    def test_on_parakeet_a_plain_word_does_not_finish_the_words_step(self):
-        # Parakeet ignores the word list (decisions.md 2026-12-11), so the step asks for a
-        # correction and a plain word cannot mark it done.
-        step = self._words_step(Pumped(self), "parakeet", ["kubectl"])
-        self.assertEqual(step["title"], "Fix the names Flow mishears")
-        self.assertFalse(step["done"])
-        self.assertIn("change X to Y", step["detail"])
-
-    def test_on_parakeet_a_correction_finishes_the_words_step(self):
-        step = self._words_step(Pumped(self), "parakeet", ["cube cuttle -> kubectl"])
-        self.assertTrue(step["done"])
-        self.assertEqual(step["detail"], "1 correction")
 
     def test_today_uses_kept_rows_and_counts_egress_without_previewing_content(self):
         h = Pumped(self)

@@ -1,0 +1,34 @@
+{
+  "count": 4,
+  "shortcut": "opt+shift+s",
+  "notes": [
+    {
+      "id": "111111111111111111111111",
+      "title": "Audit logging prompt",
+      "excerpt": "Add audit logging to every write path. Writes go through store.py and the two importers; the ingest loop must not slow down.",
+      "label": "Sent to Terminal",
+      "edited": "09:40"
+    },
+    {
+      "id": "222222222222222222222222",
+      "title": "Standup",
+      "excerpt": "Done: retry moved into the scheduler. Next: the Monday export slowdown. Blocked: nothing.",
+      "label": "Sent to Slack",
+      "edited": "09:15"
+    },
+    {
+      "id": "333333333333333333333333",
+      "title": "Release note, 0.9",
+      "excerpt": "Flow now hears 25 languages and tells you which ones it can’t. Corrections work as pairs.",
+      "label": "Not sent · edited yesterday",
+      "edited": ""
+    },
+    {
+      "id": "444444444444444444444444",
+      "title": "Kept: retry in the scheduler",
+      "excerpt": "Put it in the scheduler. The worker can’t tell a slow batch from a lost one…",
+      "label": "From Ask",
+      "edited": "11 Dec"
+    }
+  ]
+}
