@@ -110,7 +110,7 @@
   function style() {
     const writing = state.data.writing, target = targetName(state.data.target_app);
     return `${heading("How should Refine write?")}<div class="said-fr"><span class="t-caption">You said, once</span>${esc(writing.sample)}</div>
-      <div class="t-caption">How should Refine write in ${esc(target)}, where you work most?</div><div class="choice four">${writing.styles.map((item) =>
+      <div class="t-caption fr-style-question">How should Refine write in ${esc(target)}, where you work most?</div><div class="choice four">${writing.styles.map((item) =>
         `<button type="button" class="c ${state.style === item.key ? "on" : ""}" data-act="fr-style" data-key="${esc(item.key)}" aria-pressed="${state.style === item.key}"><b>${esc(item.label)}</b><p>${esc(item.result)}</p></button>`).join("")}</div>
       <div class="hint">${icon("refine")}<span>Mail, Slack and other apps get their own style. Change any of them on the Refine page.</span></div>`;
   }
