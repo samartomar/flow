@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import api as _api
 from .services import SERVICES
 from .services.today import TodayService
+from .services.notes import NotesService  # noqa: F401 - self-registering compatibility import
 
 
 @SERVICES.register
