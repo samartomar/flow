@@ -11,7 +11,7 @@
   const MAC = /Mac/.test(navigator.platform || navigator.userAgent || "");
   const state = {step: null, style: "prompt", keysLit: false, presses: new Set(),
     access: null, accessHelp: false, mic: "", practice: "", languages: false,
-    history: "keep", languageSelection: null, data: null, context: null, busy: false};
+    history: null, languageSelection: null, data: null, context: null, busy: false};
 
   const esc = (value) => state.context.esc(value == null ? "" : value);
   const icon = (name, cls = "") => `<span class="fr-icon ${cls}" aria-hidden="true">${state.context.icon(name, "currentColor", 16)}</span>`;
@@ -104,7 +104,7 @@
     return `${heading("Which languages do you speak?", "Flow writes the language you spoke. It doesn’t translate.")}<div class="langs">${shown.map((language) =>
       `<label class="lang ${selected.has(language.code) ? "on" : ""}"><input type="checkbox" value="${esc(language.code)}" data-fr-language ${selected.has(language.code) ? "checked" : ""}><span class="box">${selected.has(language.code) ? icon("check") : ""}</span>${esc(language.name)}</label>`).join("")}</div>
       <button type="button" class="btn sm fr-show-langs" data-act="fr-languages">${state.languages ? "Show fewer" : `Show all ${all.length} ${icon("chevron-down")}`}</button>
-      <div class="hint">${icon("info")}<span>${esc(state.data.languages.unsupported)}</span></div>`;
+      <div class="hint">${icon("info")}<span>${esc(state.data.languages.note)} ${esc(state.data.languages.unsupported)}</span></div>`;
   }
 
   function style() {
@@ -194,7 +194,7 @@
       return {label: `Use ${selected?.label || "Prompt"} in ${targetName(d.target_app)}`, action: "fr-next"};
     }
     if (state.step === 6) return {label: practiceRefined() ? "Continue" : "Skip practice", action: practiceRefined() ? "fr-next" : "fr-skip-practice"};
-    if (state.step === 7) return {label: state.history === "keep" ? `Keep ${d.history.days || 30} days` : "Don’t keep", action: "fr-next"};
+    if (state.step === 7) return state.history ? {label: state.history === "keep" ? `Keep ${d.history.days || 30} days` : "Don’t keep", action: "fr-next"} : null;
     return {label: "Start using Flow", action: "fr-next"};
   }
 
@@ -275,6 +275,7 @@
       } else if (state.step === 6 && practiceRefined()) {
         await goStep(7);
       } else if (state.step === 7) {
+        if (!state.history) return;
         if ((await sendStep({step: "history", action: "choose", choice: state.history}))?.outcome === "passed") await goStep(8);
       }
     } finally { state.busy = false; }
@@ -383,7 +384,7 @@
     state.practice = {"12-practice-landed": "landed", "13-practice-refined": "refined"}[name] || "";
     state.languages = false;
     state.languageSelection = null;
-    state.history = "keep";
+    state.history = null;
     state.style = "prompt";
     if (state.data) {
       state.data.mic.listen.state = ["heard", "busy"].includes(state.mic) ? "listening" : "idle";

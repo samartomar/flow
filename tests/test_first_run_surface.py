@@ -108,6 +108,10 @@ for (const state of states) {
 }
 data.model.ready = false;
 output['model-pending'] = page.render(data, context);
+window.flowFirstRunCapture('14-history');
+page.render(data, context);
+page.actions['fr-history']({dataset: {value: 'off'}}, context);
+output['history-explicit'] = page.render(data, context);
 console.log(JSON.stringify(output));
 """
         result = subprocess.run(
@@ -115,7 +119,7 @@ console.log(JSON.stringify(output));
             check=False, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
-        self.assertEqual(set(views), {*states, "model-pending"})
+        self.assertEqual(set(views), {*states, "model-pending", "history-explicit"})
         self.assertIn("Talk, and Flow writes it", views["1-welcome"])
         self.assertIn("Open Input Monitoring", views["2-permissions-asking"])
         self.assertNotIn("fr-access-help", views["2-permissions-asking"])
@@ -129,7 +133,7 @@ console.log(JSON.stringify(output));
         self.assertIn("AirPods are busy.", views["8-mic-busy"])
         self.assertIn("Nothing heard from this mic.", views["9-mic-silent"])
         self.assertIn("Show all 25", views["10-languages"])
-        self.assertNotIn("doesn’t narrow detection yet", views["10-languages"])
+        self.assertIn("doesn’t narrow detection yet", views["10-languages"])
         language_names = ["English", "Español", "Deutsch", "Français", "Italiano",
                           "Português", "Polski", "Русский", "Українська"]
         positions = [views["10-languages"].index(name) for name in language_names]
@@ -143,6 +147,11 @@ console.log(JSON.stringify(output));
         self.assertNotIn("Refine within practice", views["12-practice-landed"])
         self.assertIn("Rewritten as a prompt", views["13-practice-refined"])
         self.assertIn("Keep 30 days", views["14-history"])
+        self.assertEqual(views["14-history"].count('aria-pressed="false"'), 2)
+        self.assertNotIn('aria-pressed="true"', views["14-history"])
+        self.assertNotIn('data-act="fr-next"', views["14-history"])
+        self.assertIn('aria-pressed="true"', views["history-explicit"])
+        self.assertIn("Don’t keep</button>", views["history-explicit"])
         self.assertIn("Start using Flow", views["15-done"])
         self.assertNotIn("Your speech model", views["15-done"])
         self.assertIn("Your speech model", views["model-pending"])
