@@ -412,6 +412,12 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
     def test_nor_are_the_design_sources(self):
         self.assertEqual(self.carried("/design/"), [])
 
+    def test_nor_are_the_capture_evidence_tools(self):
+        for name in ("compact_shots.py", "flowwin_shots.py", "reference_shots.py"):
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / "scripts" / name).is_file())
+                self.assertEqual(self.carried(f"/scripts/{name}"), [])
+
     def test_the_thing_being_installed_is_still_in_it(self):
         # The half a whitelist gets wrong. An sdist that excludes the package is a
         # smaller failure to notice than one that ships too much.
