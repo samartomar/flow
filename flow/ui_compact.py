@@ -3484,6 +3484,14 @@ class CompactPill(tk.Tk):
         self._show_cancelled()
 
     def _pump_split(self) -> None:
+        # Aqua can miss Leave when the window is reshaped under the pointer.
+        # Only poll while a hover is active, using the actual mapped position.
+        if sys.platform == "darwin" and self._hovering and "tk" in vars(self):
+            px, py = self.winfo_pointerxy()
+            x = px - self.winfo_rootx() - self.dev(self._row_x())
+            y = py - self.winfo_rooty() - self.dev(self._capsule_off)
+            if not (0 <= x < self.dev(SPLIT_W) and 0 <= y < self.dev(PILL_H)):
+                self._on_leave()
         now = time.perf_counter()
         if self._split_open_at is not None and now >= self._split_open_at:
             self._split_open_at = None

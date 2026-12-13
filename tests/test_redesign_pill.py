@@ -20,6 +20,19 @@ from test_menu import FakeMenu, FakeVar  # noqa: E402
 
 
 class TestPrimaryPill(unittest.TestCase):
+    def test_aqua_drops_hover_when_a_resized_window_misses_leave(self):
+        p = pill(State.IDLE, _hovering=True, _hover_part="pin",
+                 _split=True, _split_tooltip_visible=True)
+        p.tk = mock.Mock()
+        p._sync_shell = mock.Mock()
+        p.winfo_pointerxy = lambda: (740, 495)
+        p.winfo_rootx = lambda: 477
+        p.winfo_rooty = lambda: 624
+        with mock.patch.object(uc.sys, "platform", "darwin"):
+            p._pump_split()
+        self.assertFalse(p._hovering)
+        self.assertFalse(p._split_tooltip())
+
     def test_open_panel_reserves_no_space_for_hover_tooltips(self):
         p = panel_pill(State.IDLE, mode=REFINE)
         p._panel_open = True
