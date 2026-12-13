@@ -109,6 +109,34 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertNotIn("https://example.com/runbook", reopened)
         self.assertEqual(self.view.note_markdown(), expected)
 
+    def test_rich_note_headings_lists_and_fences_survive_close_and_reopen(self):
+        source = ("# **Bold** `code` [heading](https://example.com/heading)\n"
+                  "- **Item** `value` [first](https://example.com/first)\n"
+                  "- [second](https://example.com/second) **tail**\n\n"
+                  "```\n**literal** `code` [link](https://example.com/fenced)\n```")
+        note = self.w.new_note(source)
+        self.w.open("notes", note.id)
+        self.update()
+        editor = self.view.widget("note-editor")
+
+        self.assertEqual(self.view.note_markdown(), source)
+        editor.insert("end", "\nPersisted edit")
+        editor.edit_modified(True)
+        self.w.close()
+        expected = source + "\n\nPersisted edit"
+        reopened_store = NoteStore(Path(self.tmp.name))
+        self.assertEqual(reopened_store.get(note.id).text, expected)
+
+        self.w.open("notes", note.id)
+        self.update()
+        reopened = self.view.widget("note-editor")
+        self.assertEqual(self.view.note_markdown(), expected)
+        self.assertEqual(set(reopened._flow_links.values()), {
+            "https://example.com/heading",
+            "https://example.com/first",
+            "https://example.com/second",
+        })
+
     def test_send_preview_is_exact_plain_text_and_back_restores_rich_editor(self):
         self.w.new_note("# Title\n\n- Exact **text**")
         self.w.open("notes")
