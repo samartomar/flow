@@ -10,7 +10,7 @@ Use the Light/Dark switch, or add `#dark` to the URL.
 | `tokens.css` | generated: layer 1 ramps (`--base-*`), layer 2 roles (light default; `[data-theme=dark]` and `[data-theme=system]` remap), layer 3 components (`--btn-*`, `--row-*`, `--pill-*`), with measured ratios as comments | no |
 | `flow_palette.py` | generated design-time Python palette + LIGHT/DARK roles + motion ms | no |
 | `flow/home/static/tokens.css` | generated Home variables, with `/fonts/...` URLs | no |
-| `home.css` → `flow/home/static/app.css` | Home layout template plus generated pixel geometry from `HOME_PX` | template only |
+| `home.css` + `components.css` → `flow/home/static/app.css` | generated Home layout and the complete component layer; edit the two sources, never the bundled output | sources only |
 | `flow/theme.py` | generated runtime palette and geometry for the Tk surfaces | no |
 | `design/compact/theme.py` | generated constants consumed by `design/compact/gen.py` | no |
 | `contrast.md` | generated: every meaning colour on its real background, measured. **Failures: none** | no |
