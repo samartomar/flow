@@ -320,6 +320,10 @@ class TestTheReleaseWorkflow(unittest.TestCase):
         self.assertIn("copy_metadata", spec)
         self.assertIn('copy_metadata("flow")', spec)
 
+    def test_tray_health_icons_are_generated_instead_of_bundled(self):
+        spec = self.SPEC.read_text(encoding="utf-8")
+        self.assertNotIn('os.path.join(ROOT, "flow", "assets", "tray")', spec)
+
     def test_and_the_models_are_not_in_it(self):
         # 605 MiB of weights that every other install downloads on first use. If a
         # future spec starts bundling them, the README's "not in the zip" paragraph is
@@ -422,6 +426,10 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
                        "/flow/assets/fonts/IBMPlexSans-Regular.ttf"):
             with self.subTest(needed=needed):
                 self.assertTrue(self.carried(needed), f"{needed} was excluded")
+
+    def test_tray_health_icons_are_generated_instead_of_shipped(self):
+        self.assertEqual(self.carried("/flow/assets/tray/"), [])
+        self.assertTrue(self.carried("/flow/tray_icons.py"))
 
     def test_it_is_small_enough_that_nobody_has_to_think_about_it(self):
         size = self.tarball.stat().st_size

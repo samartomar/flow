@@ -19,6 +19,7 @@ from typing import Callable
 
 from . import theme
 from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
+from .flow_window_model import JobView, job_view, lens_rows, version_rows
 
 WINDOW_W, WINDOW_H, STRIP_H = 460, 640, 44
 _SYSTEM_THEME = [0.0, False]
@@ -180,6 +181,8 @@ class FlowTab:
     exchanges: list = field(default_factory=list)
     answer: str = ""
     streaming: str = ""
+    subtitle: str = ""
+    drawer_answer: str = ""
 
 
 class FlowWindow:
@@ -198,7 +201,12 @@ class FlowWindow:
         self.previewing = False
         self.ask_drawer = False
         self.versions_open = False
+        self.selected_version = ""
         self.lenses_open = False
+        self.lens_repeat = False
+        self.more_open = False
+        self.composer_text = ""
+        self.job_changes_open = False
         self.streaming = ""
         self.answer = ""
         self.notice = ""
@@ -270,8 +278,10 @@ class FlowWindow:
         draft = getattr(self.session, "draft", None)
         text = text or getattr(draft, "text", "")
         note = self.new_note(text, YOU_SAID, target, target_app)
-        if self.current is not None and self.current.target_app:
-            self.current.title = f"Draft for {self.current.target_app}"
+        if self.current is not None:
+            self.current.subtitle = "From the held draft"
+            if self.current.target_app:
+                self.current.title = f"Draft for {self.current.target_app}"
         clear = getattr(draft, "clear", None)
         if callable(clear):
             clear()
@@ -392,6 +402,24 @@ class FlowWindow:
         return self.ask(prompt)
 
     @property
+    def drawer_answer(self) -> str:
+        return self.current.drawer_answer if self.current is not None else ""
+
+    def close_ask_drawer(self) -> None:
+        self.ask_drawer = False
+        if self.current is not None:
+            self.current.drawer_answer = ""
+        self.answer = ""
+        self.streaming = ""
+        self._refresh()
+
+    def add_drawer_answer_to_note(self):
+        answer = self.drawer_answer
+        if not answer:
+            raise ValueError("ask about the note first")
+        return self.add_line_to_note(answer)
+
+    @property
     def current_exchanges(self) -> list:
         if self.current is not None and self.current.kind == "conversation":
             return self.current.exchanges
@@ -405,8 +433,45 @@ class FlowWindow:
             (e.get("text", "") for e in reversed(self.current_exchanges)
              if e.get("kind") == "answered" and e.get("text")), "")
 
+    def toggle_more(self) -> None:
+        self.more_open = not self.more_open
+        self.lenses_open = False
+        self._refresh()
+
+    def suggestions(self) -> list[str]:
+        if self.streaming or not self.current_answer:
+            return []
+        return ["What breaks if the worker crashes?", "Write the test first"]
+
+    def update_composer(self, text: str) -> None:
+        self.composer_text = text
+        self.lenses_open = text == "/" and self.current is not None \
+            and self.current.kind == "conversation"
+        if self.lenses_open:
+            self.lens_repeat = False
+        self._refresh()
+
+    def lens_rows(self):
+        return lens_rows(getattr(self.session, "profile", None))
+
+    def choose_lens(self, lens: str) -> bool:
+        if not self.session.select_lens(lens):
+            return False
+        self.lenses_open = False
+        self.more_open = False
+        self._refresh()
+        return True
+
     def toggle_lenses(self) -> None:
         self.lenses_open = not self.lenses_open
+        self.lens_repeat = self.lenses_open
+        self.more_open = False
+        self._refresh()
+
+    def toggle_lens_choices(self) -> None:
+        self.lenses_open = not self.lenses_open
+        self.lens_repeat = False
+        self.more_open = False
         self._refresh()
 
     def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
@@ -425,6 +490,9 @@ class FlowWindow:
             return "ask something first"
         if not self.session.select_lens(lens):
             return "that lens is not available"
+        self.lenses_open = False
+        self.lens_repeat = False
+        self.more_open = False
         return self.ask(question)
 
     def restore_version(self, version_id: str):
@@ -437,19 +505,65 @@ class FlowWindow:
         self._refresh()
         return restored
 
+    def version_rows(self):
+        note = self.current_note
+        return version_rows(note) if note is not None else []
+
+    @property
+    def restore_label(self) -> str:
+        row = next((row for row in self.version_rows() if row.id == self.selected_version), None)
+        return f"Restore {row.time}" if row is not None else "Restore"
+
+    def select_version(self, version_id: str) -> None:
+        if version_id not in {row.id for row in self.version_rows()}:
+            raise KeyError(version_id)
+        self.selected_version = version_id
+        self._refresh()
+
+    def restore_selected_version(self):
+        if not self.selected_version:
+            raise ValueError("choose a version first")
+        return self.restore_version(self.selected_version)
+
     def show_versions(self) -> None:
         self.versions_open = not self.versions_open
+        if self.versions_open:
+            noncurrent = [row for row in self.version_rows() if not row.current]
+            self.selected_version = noncurrent[-1].id if noncurrent else ""
         self._refresh()
+
+    def job_view(self, job) -> JobView:
+        return job_view(job)
+
+    def show_job_changes(self, number: int) -> str:
+        job = next((job for job in self.job_rows if job.num == number), None)
+        if job is None or getattr(job, "question", None) is None:
+            raise KeyError(number)
+        self.job_changes_open = not self.job_changes_open
+        self._refresh()
+        return job.question.detail if self.job_changes_open else ""
+
+    def _close_transients(self) -> None:
+        self.previewing = False
+        self.ask_drawer = False
+        self.versions_open = False
+        self.lenses_open = False
+        self.more_open = False
+        self.selected_version = ""
+        self.job_changes_open = False
 
     def open(self, tab: str = "", item: str = "") -> None:
         self.visible = True
         self.activated = False
         self.minimised = False
+        self._close_transients()
         if item:
-            found = next((t for t in self.tabs if t.id == item), None)
-            if found is None and tab == "notes":
+            kind = "note" if tab == "notes" else "conversation"
+            found = next((t for t in self.tabs if t.id == item and t.kind == kind), None)
+            known_other_kind = any(t.id == item for t in self.tabs)
+            if found is None and not known_other_kind and tab == "notes":
                 found = self.open_note(item)
-            elif found is None and tab == "conversations":
+            elif found is None and not known_other_kind and tab == "conversations":
                 found = self.open_conversation(item)
             if found is not None:
                 self.current = found
@@ -519,6 +633,7 @@ class FlowWindow:
     def select_tab(self, tab: FlowTab) -> None:
         if tab not in self.tabs:
             raise ValueError("that tab is not open")
+        self._close_transients()
         if tab is self.current:
             self._refresh()
             return
@@ -618,9 +733,13 @@ class FlowWindow:
                 self.streaming = text
                 if self.ask_drawer:
                     self.answer = text
+                    if self.current is not None:
+                        self.current.drawer_answer = text
             elif kind in ("reply", "answer"):
                 self.streaming = ""
                 self.answer = text
+                if self.ask_drawer and self.current is not None:
+                    self.current.drawer_answer = text
             elif kind == "error":
                 self.notice = text
             elif kind == "conversation":
@@ -761,6 +880,7 @@ class FlowWindow:
                         x += 86
 
     def _refresh(self) -> None:
+        self._keep_current_conversation()
         self._sync()
 
 
