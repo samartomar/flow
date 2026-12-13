@@ -193,8 +193,9 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 2)
+        self.assertEqual(html.count("<script"), 3)
         self.assertIn('<script src="/theme.js"></script>', html)
+        self.assertIn('<script src="/runtime.js" defer></script>', html)
         self.assertIn('<script src="/app.js" defer></script>', html)
 
     def test_the_saved_theme_is_applied_before_styles_and_the_first_draw(self):
@@ -427,8 +428,7 @@ class TestTheRedesignedRail(unittest.TestCase):
 
 class TestTodayAndHistorySurface(unittest.TestCase):
     def test_today_has_rows_actions_accuracy_receipt_and_one_tip(self):
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        home = js[js.index("const OUTCOME_WORD"):js.index("// ------------------------------------------------------------------ Models")]
+        home = (STATIC / "today.js").read_text(encoding="utf-8") + (STATIC / "app.js").read_text(encoding="utf-8")
         for words in ("<h1>Today</h1>", "Dictated", "Refined as", "Asked", "Set aside",
                       "Not pasted", "Cancelled", "Kept as said", "Copy", "Paste again", "More",
                       "How well Flow hears you", "Measure again", "What left ${HERE} today",
