@@ -412,11 +412,9 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
     def test_nor_are_the_design_sources(self):
         self.assertEqual(self.carried("/design/"), [])
 
-    def test_nor_are_the_capture_evidence_tools(self):
-        for name in ("compact_shots.py", "flowwin_shots.py", "reference_shots.py"):
-            with self.subTest(name=name):
-                self.assertTrue((ROOT / "scripts" / name).is_file())
-                self.assertEqual(self.carried(f"/scripts/{name}"), [])
+    def test_nor_are_the_development_tools(self):
+        self.assertTrue(any((ROOT / "scripts").glob("*.py")))
+        self.assertEqual(self.carried("/scripts/"), [])
 
     def test_the_thing_being_installed_is_still_in_it(self):
         # The half a whitelist gets wrong. An sdist that excludes the package is a
@@ -455,8 +453,9 @@ class TestThePyprojectSaysSoOutLoud(unittest.TestCase):
         return sdist["exclude"]
 
     def test_every_directory_the_item_named_is_excluded(self):
-        for path in (".bench/", ".claude/", ".serena/", "tests/", "LOOP_PLAN.md",
-                     "NEEDS_YOU.md", "design/", "docs/decisions.md", "docs/history/"):
+        for path in (".bench/", ".claude/", ".serena/", "tests/", "scripts/",
+                     "LOOP_PLAN.md", "NEEDS_YOU.md", "design/", "docs/decisions.md",
+                     "docs/history/"):
             with self.subTest(path=path):
                 self.assertIn(path, self.excluded())
 
