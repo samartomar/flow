@@ -88,6 +88,10 @@
     "kiro-cli": "Kiro CLI", opencode: "OpenCode", copilot: "Copilot", gemini: "Gemini",
   };
   const leaf = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "No project";
+  const compactPath = (path) => {
+    const parts = String(path || "").split(/[\\/]/).filter(Boolean);
+    return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
+  };
   let agentChoosing = false;
   let projectPicker = false;
   let projectQuery = "";
@@ -120,7 +124,10 @@
         return `<button type="button" class="settings-project-row ${selected ? "on" : ""}" data-act="project-select" ` +
           `data-path="${esc(path)}" data-project-name="${esc(`${name} ${path}`.toLowerCase())}" aria-pressed="${selected}">` +
           `${context.icon(path ? "folder" : "x", selected ? context.C.text : context.C.soft, 16)}` +
-          `<span><strong>${esc(name)}</strong><span class="settings-detail">${esc(path || "Ask answers about anything")}</span></span>` +
+          `<span><strong>${esc(name)}</strong>${path ?
+            `<span class="settings-detail settings-project-path-full" title="${esc(path)}">${esc(path)}</span>` +
+            `<span class="settings-detail settings-project-path-compact">${esc(compactPath(path))}</span>` :
+            '<span class="settings-detail">Ask answers about anything</span>'}</span>` +
           `${selected ? context.icon("check", context.C.text, 16) : ""}</button>`;
       };
       const search = projectPicker || projectQuery ?

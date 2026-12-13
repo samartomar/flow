@@ -249,6 +249,22 @@ assert.equal(document.body.classList.contains('flow-text-size-200'), false);
 
 
 class TestMacDataLayout(unittest.TestCase):
+    def test_zoomed_dialog_uses_the_available_viewport(self):
+        css = (STATIC / "settings_mac_data.css").read_text(encoding="utf-8")
+        zoomed = css.split('html[data-flow-text-size="200"] .settings-dialog {', 1)[1].split("}", 1)[0]
+        self.assertIn("width: 100%", zoomed)
+        self.assertIn("height: 100%", zoomed)
+        self.assertIn("max-width: 100%", zoomed)
+        self.assertIn("max-height: 100%", zoomed)
+
+    def test_compact_zoom_rows_keep_values_and_controls_readable(self):
+        css = (STATIC / "settings_mac_data.css").read_text(encoding="utf-8")
+        compact = css.split("@media (max-width: 1100px)", 1)[1]
+        self.assertIn('html[data-flow-text-size="200"] .settings-dialog', compact)
+        self.assertIn('html[data-flow-text-size="200"] .settings-value-row', compact)
+        self.assertIn("grid-template-columns: minmax(104px, .8fr) minmax(0, 1.2fr)", compact)
+        self.assertIn("grid-column: 2", compact)
+
     def test_theme_has_one_home_and_long_dialog_content_is_scrollable(self):
         css = (STATIC / "settings_mac_data.css").read_text(encoding="utf-8")
         self.assertIn(".appearance { display: none; }", css)
