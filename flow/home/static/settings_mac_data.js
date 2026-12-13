@@ -21,7 +21,7 @@
   const applyTextSize = (size) => {
     if (![100, 200].includes(size)) throw new Error("Text size is 100 or 200");
     document.documentElement.dataset.flowTextSize = String(size);
-    document.body.style.zoom = `${size}%`;
+    document.body.classList.toggle("flow-text-size-200", size === 200);
     try { localStorage.setItem("flow-text-size", String(size)); } catch (_) { /* storage can be unavailable */ }
     return size;
   };

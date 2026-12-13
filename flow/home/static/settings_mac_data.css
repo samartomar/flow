@@ -100,6 +100,8 @@
   .settings-segment button { transition: none; }
 }
 
+body.flow-text-size-200 { zoom: 200%; }
+
 html[data-flow-text-size="200"] .settings-scrim { padding: 12px; }
 
 html[data-flow-text-size="200"] .settings-dialog {

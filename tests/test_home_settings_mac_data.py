@@ -34,7 +34,11 @@ const window = {
   },
 };
 const listeners = {};
-const document = {documentElement: {dataset: {}, style: {}}, body: {style: {}}, querySelector: () => null,
+const bodyClasses = new Set();
+const document = {documentElement: {dataset: {}, style: {}}, body: {style: {}, classList: {
+  toggle: (name, force) => { if (force) bodyClasses.add(name); else bodyClasses.delete(name); },
+  contains: (name) => bodyClasses.has(name),
+}}, querySelector: () => null,
   addEventListener: (name, handler) => { (listeners[name] ||= []).push(handler); }};
 const stored = {};
 const localStorage = {getItem: (key) => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }};
@@ -211,10 +215,20 @@ assert.equal(sections.mac.title, 'This Mac');
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_text_size_uses_csp_safe_stylesheet_classes(self):
+        result = run_script(r"""
+sections.mac.actions['mac-text-size']({dataset: {value: '200'}}, context);
+assert.equal(document.body.classList.contains('flow-text-size-200'), true);
+assert.equal(document.body.style.zoom, undefined);
+sections.mac.actions['mac-text-size']({dataset: {value: '100'}}, context);
+assert.equal(document.body.classList.contains('flow-text-size-200'), false);
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_text_size_is_100_or_200_and_survives_reload(self):
         result = run_script(r"""
 (async () => {
-  assert.equal(document.body.style.zoom, '100%');
+  assert.equal(document.body.classList.contains('flow-text-size-200'), false);
   document.querySelector = () => ({focus: () => {}});
   sections.mac.actions['mac-text-size-open']({}, context);
   assert.match(modalCalls[0].body, /100%/);
@@ -222,13 +236,13 @@ assert.equal(sections.mac.title, 'This Mac');
   listeners.change[0]({target: {id: 'mac-text-size-choice', value: '200'}});
   document.querySelector = () => null;
   await modalCalls[0].onConfirm();
-  assert.equal(document.body.style.zoom, '200%');
+  assert.equal(document.body.classList.contains('flow-text-size-200'), true);
   assert.equal(stored['flow-text-size'], '200');
   const html = sections.mac.render({this_mac: {}, updates: {}}, context);
   assert.match(html, /200%/);
   assert.match(html, /data-act="mac-text-size-open"/);
   assert.throws(() => sections.mac.actions['mac-text-size']({dataset: {value: '150'}}, context), /100 or 200/);
-  assert.equal(document.body.style.zoom, '200%');
+  assert.equal(document.body.classList.contains('flow-text-size-200'), true);
 })().catch((error) => { console.error(error); process.exit(1); });
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
