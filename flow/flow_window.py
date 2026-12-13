@@ -203,6 +203,7 @@ class FlowWindow:
         self.versions_open = False
         self.selected_version = ""
         self.lenses_open = False
+        self.lens_repeat = False
         self.more_open = False
         self.composer_text = ""
         self.streaming = ""
@@ -445,6 +446,8 @@ class FlowWindow:
         self.composer_text = text
         self.lenses_open = text == "/" and self.current is not None \
             and self.current.kind == "conversation"
+        if self.lenses_open:
+            self.lens_repeat = False
         self._refresh()
 
     def lens_rows(self):
@@ -460,6 +463,13 @@ class FlowWindow:
 
     def toggle_lenses(self) -> None:
         self.lenses_open = not self.lenses_open
+        self.lens_repeat = self.lenses_open
+        self.more_open = False
+        self._refresh()
+
+    def toggle_lens_choices(self) -> None:
+        self.lenses_open = not self.lenses_open
+        self.lens_repeat = False
         self.more_open = False
         self._refresh()
 
@@ -479,6 +489,9 @@ class FlowWindow:
             return "ask something first"
         if not self.session.select_lens(lens):
             return "that lens is not available"
+        self.lenses_open = False
+        self.lens_repeat = False
+        self.more_open = False
         return self.ask(question)
 
     def restore_version(self, version_id: str):
