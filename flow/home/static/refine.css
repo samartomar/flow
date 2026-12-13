@@ -35,7 +35,7 @@
 .refine-page section > .section-head { display: flex; align-items: center; gap: 12px; }
 .refine-page section > .section-head h2 { flex: 1; margin: 0; }
 .refine-page section > .section-head .more { margin-left: auto; }
-.refine-page .rows .row .name { min-width: 0; }
+.refine-page .rows .row .name { min-width: 0; overflow-wrap: anywhere; }
 .refine-page .rows .row .value { flex: 1; }
 .refine-page .rows select { max-width: 220px; }
 .app-composer { border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; background: var(--sheet); }

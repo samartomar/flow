@@ -42,16 +42,35 @@
     return data.kinds.map((kind) => `<option value="${esc(kind.key)}" ${kind.key === selected ? "selected" : ""}>${esc(kind.label)}</option>`).join("");
   }
 
-  function appGroups(data) {
-    const names = { "terminal.exe": "Terminal", "cursor.exe": "Cursor", "mail.exe": "Mail",
-      "outlook.exe": "Mail", "slack.exe": "Slack", "messages.exe": "Messages" };
+  function appRows(data, state, esc) {
+    const labels = new Map(Object.entries(data.mac_apps || {}).map(([name, exe]) => [exe.toLowerCase(), name]));
     const groups = new Map();
     for (const app of data.apps) {
+      if (app.kind === "auto") continue;
+      const label = labels.get(app.exe) || app.exe.replace(/\.exe$/i, "").replace(/^./, c => c.toUpperCase());
       if (!groups.has(app.kind)) groups.set(app.kind, []);
-      groups.get(app.kind).push({...app, label: names[app.exe] || app.exe});
+      groups.get(app.kind).push({...app, label});
     }
-    return [...groups.values()].map((apps) => ({kind: apps[0].kind,
-      exes: apps.map((app) => app.exe), name: apps.map((app) => app.label).join(", ")}));
+    return [...groups].map(([kind, apps]) => {
+      if (state.app === kind) return apps.map(({exe, label}) =>
+        `<div class="row"><span class="name">${esc(label)}</span>
+          <select id="app-kind-${esc(exe)}" aria-label="Style for ${esc(label)}">${options(data, kind, esc)}</select>
+          <button type="button" class="btn btn-secondary sm" data-act="app-save" data-exe="${esc(exe)}">Save</button>
+          <button type="button" class="btn btn-quiet sm" data-act="app-remove" data-exe="${esc(exe)}">Remove</button></div>`
+      ).join("");
+      const style = data.kinds.find(k => k.key === kind)?.label || "Prompt";
+      return `<div class="row"><span class="name">${esc(apps.map(a => a.label).join(", "))}</span>
+        <span class="value">${esc(style)}</span>
+        <button type="button" class="btn btn-secondary sm" data-act="app-change" data-kind="${esc(kind)}">Change</button></div>`;
+    }).join("");
+  }
+
+  function saveApp(context, exe, kind) {
+    return context.run(async () => {
+      await context.api("settings/apps", {exe, kind});
+      context.state.refine = {...view(context), app: null};
+      return refresh(context);
+    }, kind ? "App style saved" : "App style removed");
   }
 
   function editor(data, context) {
@@ -78,13 +97,15 @@
       const recorder = state.key === style.key ? `<div class="key-editor"><input id="refine-key-${esc(style.key)}" class="input" data-refine-key-recorder value="${esc(state.keyDraft ?? style.shortcut ?? "")}" placeholder="Press a shortcut" aria-label="Shortcut for ${esc(style.label)}"><button type="button" class="btn sm" data-act="key-save" data-key="${esc(style.key)}">Save key</button><span class="note">Clear it to leave this style unbound.</span></div>` : "";
       return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(style.key)}"><button type="button" class="stylecard-edit" data-act="style-open" data-key="${esc(style.key)}" aria-label="Edit ${esc(style.label)}">${icon("refine", C.soft, 16)}</button><button type="button" class="stylecard-main" data-act="style-select" data-key="${esc(style.key)}" aria-pressed="${selected ? "true" : "false"}"><span class="top"><b>${esc(style.label)}</b>${selected ? `<span class="tag">${icon("check", C.soft, 14)} Default</span>` : ""}</span><span class="out ${!style.result ? "empty" : ""}">${esc(result)}</span></button><button type="button" class="where" data-act="key-open" data-key="${esc(style.key)}" aria-label="Change shortcut for ${esc(style.label)}">${style.shortcut ? esc(keyName(style.shortcut)) : "no key"}</button>${recorder}</article>`;
     }).join("");
-    const apps = appGroups(data).map((app) => {
-      const identity = app.exes.join(",");
-      const open = state.app === identity;
-      return `<div class="row"><span class="name">${esc(app.name)}</span>${open ? `<select id="app-kind-${esc(app.exes[0])}" aria-label="Style for ${esc(app.name)}">${options(data, app.kind, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="app-save" data-exes="${esc(identity)}">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === app.kind)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="app-change" data-exes="${esc(identity)}">Change</button>`}</div>`;
-    }).join("");
+    const apps = appRows(data, state, esc);
     const styleComposer = state.composer ? `<section class="card refine-composer"><h2>A style of your own</h2><div class="field"><label for="style-new-name">Name</label><input id="style-new-name" class="input" value="${esc(state.newName || "")}" placeholder="Standup update" aria-label="Name of the new style" maxlength="40"><label for="style-new-text">Instructions</label><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style" maxlength="4000">${esc(state.newText || "")}</textarea></div>${state.error ? `<p class="note warn" role="alert">${esc(state.error)}</p>` : ""}<div class="row"><button type="button" class="btn btn-primary sm" data-act="style-new">Add style</button><button type="button" class="btn btn-quiet sm" data-act="style-new-close">Cancel</button></div></section>` : "";
-    const appComposer = state.appComposer ? `<div class="row app-composer"><input id="app-exe" class="input grow" placeholder="App.exe" aria-label="App file name" maxlength="80"><select id="app-kind" aria-label="Style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="app-add">Add</button></div>${state.appError ? `<p class="note warn" role="alert">${esc(state.appError)}</p>` : ""}` : "";
+    const appComposer = state.appComposer ? `<div class="row app-composer">
+      <input id="app-exe" class="input grow" placeholder="${data.mac_apps ? "App name, e.g. Mail" : "App.exe"}" aria-label="App name" maxlength="80" value="${esc(state.appName || "")}" list="app-names">
+      <datalist id="app-names">${Object.keys(data.mac_apps || {}).sort().map(name => `<option value="${esc(name)}"></option>`).join("")}</datalist>
+      <select id="app-kind" aria-label="Style">${options(data, state.appKind || data.selected, esc)}</select>
+      <button type="button" class="btn btn-secondary sm" data-act="app-add">Add</button>
+      <button type="button" class="btn btn-quiet sm" data-act="app-cancel">Cancel</button></div>
+      ${state.appError ? `<p class="note warn" role="alert">${esc(state.appError)}</p>` : ""}` : "";
     const fallback = data.fallback || data.selected;
     const everywhere = state.defaultOpen ? `<select id="refine-default" aria-label="Default style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === fallback)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
     const capture = data.shortcuts?.refine_once;
@@ -193,33 +214,37 @@
       return refresh(context);
     }, "Style key saved"),
     "app-change": (element, context) => {
-      context.state.refine = {...view(context), app: element.dataset.exes};
+      context.state.refine = {...view(context), app: element.dataset.kind};
       context.redraw();
     },
-    "app-save": (element, context) => context.run(async () => {
-      const exes = element.dataset.exes.split(",");
-      const kind = value(`app-kind-${exes[0]}`) ?? value("app-kind") ?? "prompt";
-      for (const exe of exes) await context.api("settings/apps", {exe, kind});
-      context.state.refine = {...view(context), app: null};
-      return refresh(context);
-    }, "App style saved"),
+    "app-save": (element, context) => {
+      const exe = element.dataset.exe;
+      const kind = value(`app-kind-${exe}`);
+      if (kind) return saveApp(context, exe, kind);
+    },
+    "app-remove": (element, context) => saveApp(context, element.dataset.exe, ""),
     "app-add-focus": (_element, context) => {
       context.state.refine = {...view(context), appComposer: true, appError: ""};
       context.redraw();
       focus("app-exe");
     },
+    "app-cancel": (_element, context) => {
+      context.state.refine = {...view(context), appComposer: false, appName: "", appKind: ""};
+      context.redraw();
+    },
     "app-add": (_element, context) => {
-      const exe = value("app-exe") || "", kind = value("app-kind") || "prompt";
-      if (!exe.trim().toLowerCase().endsWith(".exe")) {
-        context.state.refine = {...view(context), appComposer: true,
-          appError: "Name the app as its file is called, like code.exe."};
+      const exe = (value("app-exe") || "").trim(), kind = value("app-kind") || "prompt";
+      const mac = !!latestData.mac_apps;
+      if (!exe || /[\\/]/.test(exe) || (mac ? /^(\.app|.*\.exe)$/i.test(exe) : !/\.exe$/i.test(exe))) {
+        context.state.refine = {...view(context), appComposer: true, appName: exe, appKind: kind,
+          appError: mac ? "Enter a Mac app name, like Mail or Google Chrome." : "Name the app as its file is called, like code.exe."};
         context.redraw();
         focus("app-exe");
         return;
       }
       return context.run(async () => {
-        await context.api("settings/apps", {exe, kind});
-        context.state.refine = {...view(context), appComposer: false, appError: ""};
+        await context.api("settings/apps", mac ? {exe, kind, app_name: true} : {exe, kind});
+        context.state.refine = {...view(context), appComposer: false, appError: "", appName: "", appKind: ""};
         return refresh(context);
       }, "App added");
     },

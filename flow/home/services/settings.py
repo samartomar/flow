@@ -655,11 +655,18 @@ class SettingsService:
         kinds existed.
         """
         profile = self.api._need_profile()
-        exe = str(body.get("exe") or "").strip().lower()
+        raw = body.get("exe")
+        exe = raw.strip().lower() if isinstance(raw, str) else ""
         text = body.get("instruction")
         kind = body.get("kind")
-        if not exe.endswith(".exe") or len(exe) > 80 or "\\" in exe or "/" in exe:
-            raise ApiError("name the program as its file is called, like code.exe")
+        mac = sys.platform == "darwin"
+        if mac and (body.get("app_name") or exe.endswith(".app")):
+            from flow.home.mac_apps import executable
+            exe = executable(exe)
+        if (exe in ("", ".", "..") or len(exe) > 80 or not exe.isprintable()
+                or "/" in exe or "\\" in exe or (not mac and not exe.endswith(".exe"))):
+            raise ApiError("Enter an app name, like Mail or Google Chrome." if mac else
+                           "name the program as its file is called, like code.exe")
         if text is not None and (not isinstance(text, str) or len(text) > 400):
             raise ApiError("keep the instruction to a sentence or two")
         if kind is not None and kind not in ("", kinds.AUTO) and not kinds.valid(kind):

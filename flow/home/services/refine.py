@@ -50,6 +50,9 @@ class RefineService:
                    "shortcut": shortcuts.get(row["key"]) or None,
                    "tune": tuning(row)} for row in writing["styles"]]
         pending = getattr(self.api.home, "refine_preview_pending", set())
+        if sys.platform == "darwin":
+            from flow.home.mac_apps import suggestions
+            writing["mac_apps"] = suggestions()
         return {**writing, "styles": styles, "sample": SAMPLE,
                 "shortcuts": self.api._shortcut_names(),
                 "apps": _app_rows(self.api.profile),

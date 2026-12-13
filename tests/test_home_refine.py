@@ -220,7 +220,8 @@ page.actions['app-add-focus']({}, context);
 await page.actions['app-add']({}, context);
 assert.equal(JSON.stringify(calls.find(([path]) => path === 'settings/apps')[1]),
   JSON.stringify({exe: 'Slack.exe', kind: 'message'}));
-await page.actions['app-save']({dataset: {exes: 'slack.exe'}}, context);
+fields['app-kind-slack.exe'] = {value: 'prompt'};
+await page.actions['app-save']({dataset: {exe: 'slack.exe'}}, context);
 assert.equal(calls.filter(([path]) => path === 'settings/apps').length, 2);
 await page.actions['key-save']({dataset: {key: 'message'}}, context);
 assert.equal(JSON.stringify(calls.find(([path]) => path === 'refine/key')[1]),
@@ -350,3 +351,29 @@ class RefineApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MacAppStyles(unittest.TestCase):
+    @mock.patch("sys.platform", "darwin")
+    def test_mac_names_match_real_processes(self):
+        from flow import kinds
+        h = Pumped(self)
+        for name in ("Mail.app", "Google Chrome", "Editor, Beta"):
+            status, _ = h.call("POST", "/api/settings/apps", {"exe": name, "kind": "email"})
+            self.assertEqual(status, 200)
+            self.assertEqual(kinds.resolve(name.removesuffix(".app"), "", h.profile.kinds), "email")
+        for name in ("", " ", ".app", "../Mail.app", "C:\\Mail", "A\nB", 123):
+            status, _ = h.call("POST", "/api/settings/apps", {"exe": name, "kind": "email"})
+            self.assertEqual(status, 400)
+
+    @mock.patch("sys.platform", "darwin")
+    @mock.patch("flow.home.mac_apps.applications", return_value={
+        "Example URL Handler": "example", "Example": "Example", "Visual Studio Code": "Code"})
+    def test_suggest_one_label_per_process_and_save_its_real_name(self, _apps):
+        h = Pumped(self)
+        page = h.call("GET", "/api/refine")[1]
+        self.assertEqual(set(page["mac_apps"]), {"Example", "Visual Studio Code"})
+        status, _ = h.call("POST", "/api/settings/apps", {
+            "exe": "Visual Studio Code", "app_name": True, "kind": "prompt"})
+        self.assertEqual(status, 200)
+        self.assertEqual(h.profile.kinds, {"code": "prompt"})
