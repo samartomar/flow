@@ -303,13 +303,16 @@ class ConversationTranscript:
                 meta.pack_propagate(False)
                 provider = self.owner._provider()
                 stamp = "answering" if streaming else self.owner._stamp(entry.get("at"))
-                self.owner._label(meta, provider + (f" · {stamp}" if stamp else ""),
-                                  size=12, role="ink-3").pack(side="left")
+                caption = self.owner._label(meta, provider + (f" · {stamp}" if stamp else ""),
+                                            size=12, role="ink-3")
                 if streaming:
+                    self.owner._register("answer-elapsed", caption)
+                    self.owner._update_elapsed()
                     self.owner._register("stop-streaming", self.owner._button(
                         meta, "■  Stop", window.stop_streaming,
                     ))
                     self.owner.widgets["stop-streaming"].pack(side="right")
+                caption.pack(side="left", fill="x", expand=True)
                 self.owner._register("answer-meta", meta)
                 if entry.get("text"):
                     self._answer_text(entry["text"], streaming)
@@ -366,7 +369,7 @@ class TkFlowWindow:
 
     def _font(self, size, bold=False, mono=False):
         return ("IBM Plex Mono" if mono else "IBM Plex Sans",
-                -max(1, round(size * self.text_scale)), "bold" if bold else "normal")
+                -max(1, round(size * getattr(self, "text_scale", 1.0))), "bold" if bold else "normal")
 
     def set_text_scale(self, scale):
         self.text_scale = min(2.0, max(1.0, float(scale)))
@@ -401,11 +404,22 @@ class TkFlowWindow:
                     pass
                 setattr(self, name, None)
 
+    def _update_elapsed(self):
+        label = self.widget("answer-elapsed")
+        if not self.window.streaming or label is None or not label.winfo_exists():
+            return
+        waited = getattr(self.session, "waited", 0)
+        if isinstance(waited, (float, int)):
+            text = f"{self._provider()} · answering · {int(waited)} s"
+            if label.cget("text") != text:
+                label.configure(text=text)
+
     def _tick(self):
         self._tick_after = None
         if not self.tk.winfo_exists():
             return
         self.window.pump_events()
+        self._update_elapsed()
         if self._sync_palette():
             self.refresh()
         self._tick_after = self.tk.after(50, self._tick)

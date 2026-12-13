@@ -572,6 +572,11 @@ class FlowWindow:
                 found = self.open_note(item)
             elif found is None and not known_other_kind and tab == "conversations":
                 found = self.open_conversation(item)
+            if found is not None and found.kind == "conversation":
+                # A Home deep link must switch the live session and answer
+                # actions along with the tab shown in the transcript.
+                self.select_tab(found)
+                return
             if found is not None:
                 self.current = found
         elif tab == "notes":

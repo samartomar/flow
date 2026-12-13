@@ -383,6 +383,7 @@ class NativeWalk:
             self.activate()
         elif number == 2:
             self.activate()
+            s.waited = 6.0
             s.events = lambda: [SimpleNamespace(
                 kind="window_partial", text=ANSWER.split("back off")[0])]
             w.pump_events()

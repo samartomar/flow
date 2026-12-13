@@ -583,6 +583,7 @@ HOLD_CEILING = "hold-ceiling"
 CORRECTION = "correction"
 APP_SETTINGS = "app-settings"
 CARD_W = 300
+CARD_GAP = 8
 CARD_MODES = {FAILURE, REFINE_OUTCOME, REFINE_PIECE, CANCELLED, BROKEN_HOLD, HOLD_CEILING,
               CORRECTION, APP_SETTINGS, "job"}
 
@@ -5137,10 +5138,12 @@ class CompactPill(tk.Tk):
         taskbar's face.
         """
         panel_h = self._panel_h()
+        if panel_h and self._redesign_card():
+            panel_h += CARD_GAP
         notice_h = self._notice_height() if self._notice_visible() else 0
         tip_w, tip_h = self._split_tooltip_size()
         if tip_h:
-            tip_h += 8  # Space between the tooltip and its capsule.
+            tip_h += CARD_GAP  # Space between the tooltip and its capsule.
         w = self._panel_w() if self._panel_open else PILL_W
         w = max(w, tip_w)
         if self._notice_visible():
@@ -5200,7 +5203,8 @@ class CompactPill(tk.Tk):
         pieces = []
         ox = (w - SPLIT_W) / 2
         if self._panel_open:
-            pieces.append((0, 0, self._panel_w(), self._panel_h(), 18, "top"))
+            pieces.append((0, 0, self._panel_w(), self._panel_h(), 18,
+                           "all" if self._redesign_card() else "top"))
         pieces.extend((ox + x1, band_h + y1, x2 - x1, y2 - y1, PILL_H / 2, "all")
                       for _mode, (x1, y1, x2, y2), _chevron in SPLIT_RECTS)
         tip_w, tip_h = self._split_tooltip_size()
@@ -6423,9 +6427,20 @@ class CompactPill(tk.Tk):
 
     def _draw_card(self, c, layout: _Layout) -> None:
         w = self._panel_w()
-        _round_rect(c, 0, 0, w - 1, layout.band_h, (18, 18, 0, 0),
+        _round_rect(c, 0, 0, w - 1, layout.band_h - 1, 18,
                     fill=SHELL, outline=RING_OUTER)
-        c.create_text(16, 20, anchor="w", text=self._card_title,
+        title_x = 16
+        if self._text_width(self._card_title, FONT_CHIP_PRIMARY) <= layout.close[0] - 40:
+            if self._panel_mode in (FAILURE, BROKEN_HOLD, HOLD_CEILING) or self._panel_failed:
+                c.create_line(16, 26, 23, 13, 30, 26, 16, 26, width=1.5, fill=CODE)
+                c.create_line(23, 18, 23, 21, width=1.5, fill=CODE)
+                c.create_line(23, 23, 23, 24, width=1.5, fill=CODE)
+            else:
+                icon = {APP_SETTINGS: glyphs.gear, JOB: glyphs.agent,
+                        CONVERSE: glyphs.agent}.get(self._panel_mode, glyphs.edit)
+                icon(c, 16, 12, CODE, size=16)
+            title_x = 38
+        c.create_text(title_x, 20, anchor="w", text=self._card_title,
                       font=FONT_CHIP_PRIMARY, fill=TEXT)
         glyphs.close(c, layout.close[0] + 4, 8, MUTED, size=16)
         if self._panel_mode == APP_SETTINGS:
@@ -6441,8 +6456,8 @@ class CompactPill(tk.Tk):
         rects = self._card_action_rects(layout.footer_y)
         for label, action, primary in self._card_actions():
             x1, y1, x2, y2 = rects[action]
-            _round_rect(c, x1, y1, x2, y2, CHIP_H / 2,
-                        fill=PRIMARY_FILL if primary else CHIP, outline="")
+            _capsule(c, x1, y1, x2, y2,
+                     fill=PRIMARY_FILL if primary else CHIP, outline="")
             c.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=label,
                           font=FONT_CHIP_PRIMARY if primary else FONT_CHIP,
                           fill=PRIMARY_TEXT if primary else CODE)

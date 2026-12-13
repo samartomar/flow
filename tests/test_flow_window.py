@@ -174,6 +174,24 @@ class TestWindowStates(unittest.TestCase):
         self.assertNotIn("Question A", body)
         self.assertIn("Question B", body)
 
+    def test_home_reopens_an_existing_tab_without_another_conversations_answer(self):
+        s = session(conversation="conv-a", exchanges=[make_entry(ASKED, "Unanswered")])
+        w = self.window(s)
+        w.open_conversation()
+        s.conversation = "conv-b"
+        s.exchanges = [make_entry(ASKED, "Question B"), make_entry(ANSWERED, "Answer B")]
+        s.reply = "Answer B"
+        w.open_conversation()
+
+        w.open("conversations", "conv-a")
+
+        self.assertEqual(s.conversation, "conv-a")
+        self.assertEqual(w.current_answer, "")
+        self.assertEqual(w.suggestions(), [])
+        self.assertEqual([entry["text"] for entry in s.exchanges], ["Unanswered"])
+        w.open("conversations", "conv-b")
+        self.assertEqual(w.current_answer, "Answer B")
+
     def test_open_notes_selects_a_note_even_when_a_conversation_was_current(self):
         w = self.window()
         note = w.new_note("Note to reopen")

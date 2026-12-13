@@ -98,6 +98,8 @@ class TestPrimaryPillStates(unittest.TestCase):
         p._draw()
         self.assertTrue(p._split)
         self.assertTrue(p._panel_open)
+        self.assertEqual(p._capsule_off - p._panel_h(), 8)
+        self.assertEqual(p._mac_pieces()[0][-1], "all")
         capsule_boxes = [bbox for _points, bbox in bodies(p, uc.SHELL)]
         self.assertEqual(capsule_boxes[-3:], [
             ((p._shell_w - 192) / 2, p._capsule_off,

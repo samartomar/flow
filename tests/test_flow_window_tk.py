@@ -197,6 +197,13 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.w.pump_events()
         self.update()
         first = self.view.widget("answer-meta").winfo_reqheight()
+        self.s.waited = 6.2
+        self.view._update_elapsed()
+        label = self.view.widget("answer-elapsed")
+        self.assertIn("answering · 6 s", label.cget("text"))
+        self.s.waited = 7.1
+        self.view._update_elapsed()
+        self.assertIn("answering · 7 s", label.cget("text"))
         self.assertIsNotNone(self.view.widget("stop-streaming"))
         self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the scheduler")]
         self.w.pump_events()
