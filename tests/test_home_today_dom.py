@@ -283,13 +283,24 @@ class TestTodayRealDom(unittest.TestCase):
         section_parts = [self.page.locator(".today-main > .section-head h2").bounding_box(),
                          self.page.locator(".today-count").bounding_box(),
                          self.page.locator(".today-main > .section-head a").bounding_box()]
+        section_heading = self.page.locator(".today-main > .section-head h2")
+        self.assertLessEqual(section_heading.evaluate("(el) => el.scrollWidth"), section_heading.evaluate("(el) => el.clientWidth"))
         section = self.page.locator(".today-main > .section-head").bounding_box()
         self.assertLessEqual(section["height"], 72)
         self.assertTrue(all(part["y"] >= section["y"] and part["y"] + part["height"] <= section["y"] + section["height"] + 1 for part in section_parts))
+        for index, left in enumerate(section_parts):
+            for right in section_parts[index + 1:]:
+                self.assertFalse(left["x"] < right["x"] + right["width"] and right["x"] < left["x"] + left["width"],
+                                 str((left, right)))
         self.load("day_one")
         self.page.evaluate("document.body.style.zoom = '200%'")
         count = self.page.locator(".setup-count").bounding_box()
+        heading = self.page.locator(".setup-progress h2").bounding_box()
         self.assertLessEqual(count["height"], 40)
+        self.assertLessEqual(count["x"] + count["width"], 1024)
+        self.assertGreaterEqual(count["x"], heading["x"] + heading["width"])
+        self.assertLessEqual(self.page.locator(".setup-count").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-count").evaluate("(el) => el.clientWidth"))
+        self.assertLessEqual(self.page.locator(".setup-progress").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-progress").evaluate("(el) => el.clientWidth"))
         self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
 
     def test_1024_at_200_percent_keeps_stopped_actions_visible_and_outside_message(self):
