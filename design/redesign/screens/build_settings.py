@@ -191,7 +191,7 @@ def this_mac(compact=False, update=False):
             + row("Apps Flow ignores", "1Password, Keychain Access", "Flow never listens or pastes there")
             + row("Look", "", ctrl=seg)
             + row("Text size", "100%")
-            + (row("Updates", "Flow 0.9.3 is ready", "Restarting waits until you’re not holding the keys.", ctrl='<button class="btn btn-primary sm">Restart to update</button>') if update
+            + (row("Updates", "Flow 0.9.3 is available", "Download and install the update to use it.", ctrl='<button class="btn btn-primary sm">Download</button>') if update
                else row("Updates", "Flow 0.9.2", ctrl='<button class="btn btn-secondary sm">Check now</button>'))
             + "</div></div>")
     return dialog("mac", "This Mac", body, compact)

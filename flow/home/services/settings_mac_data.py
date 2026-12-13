@@ -73,8 +73,8 @@ class MacDataService:
 
             hotkeys = self.api.home.hotkeys
             if self.api._call(lambda: modifiers_held(hotkeys)):
-                raise ApiError("let go of the keys, then press Restart to update again", 409)
-            self.api.failure_fix({"action": "restart_dictation"})
+                raise ApiError("let go of the keys, then choose Download again", 409)
+            raise ApiError("this copy cannot install an update itself; choose Download instead", 409)
         if body.get("start_over"):
             if body.get("confirmation") != "START OVER":
                 raise ApiError("confirm Start over before forgetting your data")

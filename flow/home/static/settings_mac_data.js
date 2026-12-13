@@ -46,8 +46,8 @@
       row({name: "Text size", value: `${textSize()}%`, action: "mac-text-size-open"}) +
       toggle({name: "Pause media", value: "Music and video pause while you talk", on: !!mac.pause_media, action: "mac-pause-media"}) +
       toggle({name: "Sounds", value: "A tick when Flow starts and stops listening", on: !!mac.sounds, action: "mac-sounds"}) +
-      `<div class="settings-value-row"><span class="settings-name">Updates</span><span class="settings-value">${updates.ready ? `Flow ${esc(updates.ready)} is ready` : `Flow ${esc(updates.version || data.version || "")}`}${updates.ready ? '<span class="settings-detail">Restarting waits until you’re not holding the keys.</span>' : ""}</span>` +
-      `<button type="button" class="btn ${updates.ready ? "btn-primary" : "btn-secondary"} sm" data-act="${updates.ready ? "mac-restart-update" : "mac-check-update"}">${updates.ready ? "Restart to update" : "Check now"}</button></div>` +
+      `<div class="settings-value-row"><span class="settings-name">Updates</span><span class="settings-value">${updates.ready ? `Flow ${esc(updates.ready)} is available` : `Flow ${esc(updates.version || data.version || "")}`}</span>` +
+      `<button type="button" class="btn ${updates.ready ? "btn-primary" : "btn-secondary"} sm" data-act="${updates.ready ? "mac-download-update" : "mac-check-update"}">${updates.ready ? "Download" : "Check now"}</button></div>` +
       `</div>${updateLine ? `<p id="mac-update-line" class="note" role="status">${esc(updateLine)}</p>` : ""}</div>`;
   }
 
@@ -105,7 +105,19 @@
         throw error;
       }
     }),
-    "mac-restart-update": (_element, context) => saveMac(context, {restart_update: true}, "Restarting to update"),
+    "mac-download-update": (_element, context) => context.run(async () => {
+      updateLine = "Opening the download page…";
+      context.redraw();
+      try {
+        const result = await context.api("update", {download: true});
+        updateLine = result.line;
+        return context.fetchPage(context.current());
+      } catch (error) {
+        updateLine = error.message;
+        context.redraw();
+        throw error;
+      }
+    }),
     "mac-theme": (element, context) => {
       const previous = window.flowTheme.current();
       const choice = element.dataset.value;
