@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import api as _api
 from .services import SERVICES
+from .services import refine as _refine
 from .services.today import TodayService
 
 
@@ -249,7 +250,7 @@ class HistoryService:
 
 @SERVICES.register
 class WritingService:
-    METHODS = ('dictate_page', 'dictate_correction', 'chain_test', '_lexicon_path', '_writable_lexicon', 'voice_page', 'add_word', 'remove_word', 'add_correction', 'remove_correction', 'learned', 'tune', 'check', 'refine_page', '_refresh_style_keys', 'set_refine_key', 'run_refine')
+    METHODS = ('dictate_page', 'dictate_correction', 'chain_test', '_lexicon_path', '_writable_lexicon', 'voice_page', 'add_word', 'remove_word', 'add_correction', 'remove_correction', 'learned', 'tune', 'check')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -511,73 +512,6 @@ class WritingService:
         if why:
             raise ApiError(why)
         return self.api.voice_page({})
-
-    def refine_page(self, _body: dict) -> dict:
-        writing = _writing(self.api.profile)
-        shortcuts = getattr(self.api.profile, "style_shortcuts", {}) \
-            if self.api.profile is not None else {}
-        results = {
-            "prompt": "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.\nAsk who can pair on it tomorrow.",
-            "email": "Hi team,\n\nThe release is moving to Thursday because the decode bug isn’t fixed yet. Could someone pair with me on it tomorrow?\n\nThanks",
-            "message": "heads up: release slips to Thursday, decode bug isn’t fixed yet. anyone free to pair tomorrow?",
-            "tidy": "The release is slipping to Thursday because the decode bug isn’t fixed yet. Can you tell the team and ask who can pair on it tomorrow?",
-        }
-        styles = [{**row, "result": results.get(row["key"],
-                   f"See how {row['label']} writes the sentence with Preview."),
-                   "shortcut": shortcuts.get(row["key"]) or None}
-                  for row in writing["styles"]]
-        return {**writing, "styles": styles,
-                "sample": "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know and ask if anyone can pair on it tomorrow",
-                "apps": _app_rows(self.api.profile)}
-
-    def _refresh_style_keys(self) -> None:
-        from ..shortcuts import DEFAULT_BINDINGS, with_style_keys
-
-        hotkeys = self.api.home.hotkeys
-        if hotkeys is None:
-            return
-        table = getattr(hotkeys, "shortcuts", None)
-        if table is not None:
-            table.bindings = with_style_keys(DEFAULT_BINDINGS, self.api.profile.style_shortcuts)
-            table.register()
-        elif callable(getattr(hotkeys, "rebind_styles", None)):
-            hotkeys.rebind_styles(self.api.profile.style_shortcuts)
-
-    def set_refine_key(self, body: dict) -> dict:
-        from ..recorder import validate
-
-        profile = self.api._need_profile()
-        key, shortcut = body.get("key"), _shortcut(body)
-        if key not in profile.style_keys():
-            raise ApiError("that is not one of your styles")
-        if not isinstance(shortcut, str):
-            raise ApiError("record a shortcut, or leave it unbound")
-        shortcut = shortcut.strip().lower()
-        if shortcut:
-            result = validate(shortcut, owned=self.api._owned_bindings())
-            if not result["accepted"]:
-                raise ApiError(result["reason"])
-            shortcut = result["binding"]
-
-        def apply() -> None:
-            table = dict(profile.style_shortcuts)
-            if shortcut:
-                table[key] = shortcut
-            else:
-                table.pop(key, None)
-            profile.style_shortcuts = table
-
-        self.api._call(apply)
-        self.api._save()
-        self.api._refresh_style_keys()
-        return self.api.refine_page({})
-
-    def run_refine(self, body: dict) -> dict:
-        style = body.get("style")
-        if style not in self.api._need_profile().style_keys():
-            raise ApiError("that is not one of your styles")
-        self.api._call(lambda: self.api.session.rewrite_last(style))
-        return self.api.refine_page({})
 
 @SERVICES.register
 class AskService:
@@ -1164,7 +1098,7 @@ class OnboardingService:
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
+    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_lens', 'new_lens', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -1782,132 +1716,6 @@ class SettingsService:
         self.api._save()
         return self.api.settings({})
 
-    def set_app(self, body: dict) -> dict:
-        """One program's two settings: the kind Refine writes there, and an extra
-        instruction for it. Each is changed only when the request names it, so the
-        page's kind picker cannot wipe an instruction and the reverse.
-
-        An instruction that is absent keeps its old meaning - remove the entry - only
-        when no kind is named either, which is the request every caller made before
-        kinds existed.
-        """
-        profile = self.api._need_profile()
-        exe = str(body.get("exe") or "").strip().lower()
-        text = body.get("instruction")
-        kind = body.get("kind")
-        if not exe.endswith(".exe") or len(exe) > 80 or "\\" in exe or "/" in exe:
-            raise ApiError("name the program as its file is called, like code.exe")
-        if text is not None and (not isinstance(text, str) or len(text) > 400):
-            raise ApiError("keep the instruction to a sentence or two")
-        if kind is not None and kind not in ("", kinds.AUTO) and not kinds.valid(kind):
-            raise ApiError("that is not one of your styles")
-
-        def apply() -> None:
-            if text is not None or kind is None:
-                table = dict(profile.apps)
-                if text and text.strip():
-                    table[exe] = text.strip()
-                else:
-                    table.pop(exe, None)
-                profile.apps = table
-            if kind is not None:
-                chosen = dict(getattr(profile, "kinds", {}) or {})
-                if kinds.valid(kind):
-                    chosen[exe] = kind
-                else:
-                    # "" and "auto" both mean: let Flow work it out from the window.
-                    chosen.pop(exe, None)
-                profile.kinds = chosen
-
-        self.api._call(apply)
-        self.api._save()
-        return self.api.settings({})
-
-    def _styles_changed(self) -> None:
-        """A style was added, renamed or deleted: every caller of `kinds` sees it now."""
-        kinds.register(getattr(self.api.profile, "styles", None))
-
-    def set_style(self, body: dict) -> dict:
-        """Change one style (decisions.md 2026-11-24): its instructions, a built-in back
-        to the original, one of yours renamed, or one of yours deleted.
-
-        A deleted style that was selected, or chosen for a program, falls back to Prompt
-        there, as `kinds.resolve` would read it anyway - said by the page, not guessed.
-        """
-        profile = self.api._need_profile()
-        key = body.get("key")
-        text, name = body.get("instructions"), body.get("name")
-        if key not in profile.style_keys():
-            raise ApiError("that is not one of your styles")
-        if text is not None and (not isinstance(text, str) or not text.strip()
-                                 or len(text) > STYLE_MAX):
-            raise ApiError(f"a style needs instructions, at most {STYLE_MAX} characters")
-        builtin = key in kinds.ORDER
-        if name is not None:
-            if builtin:
-                raise ApiError("a built-in style keeps its name")
-            if not isinstance(name, str) or not name.strip() or len(name.strip()) > kinds.NAME_MAX:
-                raise ApiError(f"give it a name of at most {kinds.NAME_MAX} characters")
-        if body.get("delete") and builtin:
-            raise ApiError("a built-in style cannot be deleted - put it back to the original")
-
-        def apply() -> None:
-            if body.get("delete"):
-                profile.styles = [e for e in profile.styles if e["key"] != key]
-                profile.kinds = {exe: k for exe, k in profile.kinds.items() if k != key}
-                profile.style_used.pop(key, None)
-                if profile.refine_kind == key:
-                    profile.refine_kind = kinds.PROMPT
-                return
-            if builtin:
-                edits = dict(profile.style_edits)
-                if body.get("reset"):
-                    edits.pop(key, None)
-                elif text is not None:
-                    edits[key] = text.strip()
-                profile.style_edits = edits
-                return
-            for entry in profile.styles:
-                if entry["key"] == key:
-                    if text is not None:
-                        entry["instructions"] = text.strip()
-                    if name is not None:
-                        entry["name"] = " ".join(name.split())
-
-        self.api._call(apply)
-        self.api._styles_changed()
-        self.api._save()
-        return self.api.settings({})
-
-    def new_style(self, body: dict) -> dict:
-        """A style of your own: a name you can pick it by, and instructions."""
-        profile = self.api._need_profile()
-        name, text = body.get("name"), body.get("instructions")
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > kinds.NAME_MAX:
-            raise ApiError(f"give it a name of at most {kinds.NAME_MAX} characters")
-        if not isinstance(text, str) or not text.strip() or len(text) > STYLE_MAX:
-            raise ApiError(f"a style needs instructions, at most {STYLE_MAX} characters")
-        if len(profile.styles) >= STYLES_MAX:
-            raise ApiError(f"that is {STYLES_MAX} styles already - delete one first")
-        clean = " ".join(name.split())
-        if any(e["name"].lower() == clean.lower() for e in profile.styles) or any(
-                kinds.KINDS[k].label.lower() == clean.lower() for k in kinds.ORDER):
-            raise ApiError("there is a style with that name already")
-        base = key = kinds.custom_key(clean)
-        n = 2
-        while key in profile.style_keys():
-            key = f"{base}-{n}"
-            n += 1
-
-        def apply() -> None:
-            profile.styles = [*profile.styles,
-                              {"key": key, "name": clean, "instructions": text.strip()}]
-
-        self.api._call(apply)
-        self.api._styles_changed()
-        self.api._save()
-        return self.api.settings({})
-
     def set_lens(self, body: dict) -> dict:
         """Select a lens, change its instructions, put a built-in back, or rename or
         delete one of yours (decisions.md 2026-11-24). No lens has nothing to change."""
@@ -1982,26 +1790,6 @@ class SettingsService:
         def apply() -> None:
             profile.lenses = [*profile.lenses,
                               {"key": key, "name": clean, "instructions": text.strip()}]
-
-        self.api._call(apply)
-        self.api._save()
-        return self.api.settings({})
-
-    def set_writing(self, body: dict) -> dict:
-        """What Refine writes when no program's own entry decides it, and the name an
-        email is signed with."""
-        profile = self.api._need_profile()
-        default, name = body.get("default"), body.get("name")
-        if default is not None and default not in profile.style_keys():
-            raise ApiError("that is not one of your styles")
-        if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
-            raise ApiError(f"keep the name under {NAME_MAX} characters")
-
-        def apply() -> None:
-            if default is not None:
-                profile.refine_kind = default
-            if name is not None:
-                profile.name = " ".join(name.split())
 
         self.api._call(apply)
         self.api._save()
