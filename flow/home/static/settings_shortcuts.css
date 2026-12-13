@@ -1,0 +1,55 @@
+.settings-shortcut-row .settings-value { color: var(--ink); }
+.settings-shortcut-row .settings-detail { line-height: 18px; }
+.settings-shortcut-none { color: var(--ink-3); }
+.settings-shortcut-button { display: inline-flex; padding: 0 8px; }
+.settings-shortcut-row:hover { background: var(--row-hover); }
+.settings-shortcut-row button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 800px) {
+  body:has(.settings-shortcut-row) .settings-dialog {
+    width: calc(100vw - 48px);
+    height: calc(100vh - 48px);
+  }
+  .settings-shortcut-row { grid-template-columns: minmax(90px, .8fr) minmax(0, 1.2fr); }
+  .settings-shortcut-row > :last-child { grid-column: 2; justify-self: start; }
+}
+
+.settings-body > .recorder {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  height: max-content;
+  padding: 12px 16px;
+  border: 1px dashed var(--control-edge);
+  border-radius: 12px;
+  background: var(--sheet-sunken);
+  font: var(--text-body);
+}
+.recorder.listening { border-style: solid; border-color: var(--focus); background: var(--waiting-tint); }
+.recorder.warn { border-style: solid; border-color: var(--needs-you-mark); background: var(--needs-you-tint); }
+.recorder.ok { border-style: solid; border-color: var(--hearing-mark); background: var(--hearing-tint); }
+.recorder .say { display: block; flex: 1; min-width: 0; color: var(--ink-2); }
+.recorder .say strong { color: var(--ink); font-weight: 500; }
+.settings-recorder-icon { flex: none; width: 16px; color: var(--ink-3); text-align: center; }
+.recorder.warn .settings-recorder-icon { color: var(--needs-you-mark); }
+.recorder.ok .settings-recorder-icon { color: var(--hearing-mark); }
+.settings-recorder-target { display: block; margin-top: 2px; color: var(--ink-3); font: var(--text-caption); }
+.settings-shortcut-row.is-recording { background: var(--row-hover); }
+.caret {
+  display: inline-block;
+  width: 1.4px;
+  height: 18px;
+  margin-left: 3px;
+  vertical-align: middle;
+  background: var(--focus);
+  animation: settings-shortcut-blink 1s steps(1) infinite;
+}
+@keyframes settings-shortcut-blink { 50% { opacity: 0; } }
+.recorder button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 800px) {
+  .settings-body > .recorder { flex-wrap: wrap; gap: 10px; }
+  .recorder .say { flex-basis: calc(100% - 32px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .caret { animation: none; }
+}
