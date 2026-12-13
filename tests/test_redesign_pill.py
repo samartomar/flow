@@ -678,8 +678,10 @@ class TestRecoveryCards(unittest.TestCase):
         p.session.failures = [{"code": "key_helper_exited"}]
         p._sync_failures()
         self.assertFalse(p._panel_open)
-        card = p._snapshot["failures"][0]
-        p._show_failure_details(card)
+        menu = FakeMenu()
+        with mock.patch.object(uc.tk, "BooleanVar", FakeVar):
+            p._populate_menu(menu)
+        menu.commands["Your shortcut stopped working…"]()
         self.assertTrue(p._panel_open)
         p._sync_failures()
         self.assertTrue(p._panel_open, "the next frame must keep requested details visible")

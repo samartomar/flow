@@ -3957,7 +3957,29 @@ class CompactPill(tk.Tk):
                 if foreground_hwnd() == pinned:
                     bring_forward(back)
 
+    @staticmethod
+    def _failure_title(card, name="", mic_name="Microphone"):
+        code = card["code"]
+        titles = {
+            "permission_off": "Your shortcut can’t reach Flow",
+            "not_pasted": "Not pasted",
+            "secure_input": f"{name} is blocking typing" if name else "Secure Keyboard Entry",
+            "mic_gone": (f"{mic_name} disconnected" if card.get("level", 2) == 2
+                         else "No microphone"),
+            "key_helper_exited": "Your shortcut stopped working",
+            "cli_missing": "Refine and Ask are off",
+        }
+        return titles.get(code, "Flow needs you")
+
     def _populate_menu(self, m) -> None:
+        # Standing problems never interrupt a hold. Offer their recovery
+        # cards on request, including on systems without a tray.
+        standing = [f for f in (self._snapshot or {}).get("failures", []) if f["level"] >= 3]
+        for card in standing:
+            m.add_command(label=self._failure_title(card) + "…",
+                          command=lambda item=card: self._show_failure_details(item))
+        if standing:
+            m.add_separator()
         last = getattr(self.session, "last_handed", "")
         m.add_command(label="Paste last", command=lambda: self.after(60, self._paste_last),
                       state="normal" if isinstance(last, str) and last else "disabled")
@@ -6052,15 +6074,6 @@ class CompactPill(tk.Tk):
         mic_name = mic_name if isinstance(mic_name, str) and mic_name else "Microphone"
         words = getattr(self.session.draft, "text", "")
         count = len(words.split()) if isinstance(words, str) else 0
-        titles = {
-            "permission_off": "Your shortcut can’t reach Flow",
-            "not_pasted": "Not pasted",
-            "secure_input": f"{name} is blocking typing",
-            "mic_gone": (f"{mic_name} disconnected" if card.get("level", 2) == 2
-                         else "No microphone"),
-            "key_helper_exited": "Your shortcut stopped working",
-            "cli_missing": "Refine and Ask are off",
-        }
         sentences = {
             "permission_off": "Input Monitoring is off. Clicking the pill still works.",
             "not_pasted": f"{name} blocked typing. Your words are on the clipboard.",
@@ -6070,7 +6083,7 @@ class CompactPill(tk.Tk):
             "key_helper_exited": "Restart to use it again.",
         }
         self._failure_card = card
-        self._card_title = titles.get(code, "Flow needs you")
+        self._card_title = self._failure_title(card, name, mic_name)
         self._panel_mode = FAILURE
         self._panel_heard = sentences.get(code, card["sentence"])
         self._panel_heard_final = True
