@@ -126,19 +126,24 @@ class PillMenu(tk.Menu):
             if index is not None:
                 self.invoke(index)
 
-        panel.bind("<Escape>", lambda _: panel.destroy())
-        panel.bind("<Down>", lambda _: move(1))
-        panel.bind("<Up>", lambda _: move(-1))
-        panel.bind("<Return>", lambda _: choose(active))
         def hover(event):
             # Aqua sends motion outside a grabbed window while it redraws.
             # Keep keyboard selection until the pointer enters the menu.
             if x <= event.x_root < x + w and y <= event.y_root < y + h:
                 select(hit(event))
 
+        def dismiss_if_unfocused():
+            # Focus can leave transiently as Aqua raises a new panel.
+            if panel.winfo_exists() and panel.focus_displayof() is not panel:
+                panel.destroy()
+
+        panel.bind("<Escape>", lambda _: panel.destroy())
+        panel.bind("<Down>", lambda _: move(1))
+        panel.bind("<Up>", lambda _: move(-1))
+        panel.bind("<Return>", lambda _: choose(active))
         panel.bind("<Motion>", hover)
         panel.bind("<ButtonPress-1>", lambda e: choose(hit(e)))
-        panel.bind("<FocusOut>", lambda _: panel.destroy())
+        panel.bind("<FocusOut>", lambda _: panel.after_idle(dismiss_if_unfocused))
         try:
             panel.deiconify()
             panel.update_idletasks()
