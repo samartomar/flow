@@ -10,12 +10,16 @@
     ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];
-  let recorder = null, shared = null, timer = null, polling = false, sequence = 0;
-  const shortcutName = (shortcut) => buttons[shortcut] || String(shortcut || "").split("+")
+  let recorder = null, shared = null, timer = null, polling = false, sequence = 0, currentData = {};
+  const deviceName = () => currentData.recorder?.device_name || recorder?.device_name || "";
+  const buttonName = (shortcut) => shortcut === "headset_call" && deviceName() ?
+    `${deviceName()} · call button` : buttons[shortcut];
+  const shortcutName = (shortcut) => shortcut === "headset_call" && deviceName() ?
+    `the call button on ${deviceName()}` : buttons[shortcut] || String(shortcut || "").split("+")
     .map((part) => names[part] || part.toUpperCase()).join(" ");
   const keys = (shortcut) => {
     if (!shortcut) return '<span class="settings-shortcut-none">No key</span>';
-    if (buttons[shortcut]) return `<span class="kbd settings-shortcut-button">${esc(buttons[shortcut])}</span>`;
+    if (buttons[shortcut]) return `<span class="kbd settings-shortcut-button">${esc(buttonName(shortcut))}</span>`;
     return `<span class="keys">${shortcut.toLowerCase().split("+").map((part) =>
       `<span class="kbd">${esc(names[part] || part.toUpperCase())}</span>`).join("")}</span>`;
   };
@@ -51,14 +55,15 @@
         `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">Try again</button></div>`;
     }
     const partial = recorder.mods?.length ? `<span class="say">Holding <span class="keys">${recorder.mods.map((part) =>
-      `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` :
-      `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span>` +
-      `<span class="settings-recorder-target">Mouse side, middle and headset call buttons work too.</span></span>`;
+      `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` : recorder.buttonPrompt ?
+      `<span class="say">Hold keys, or press a mouse or headset button <span class="caret"></span></span>` :
+      `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span></span>`;
     return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +
       partial + `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
   };
   const render = (data, context) => {
     shared = context;
+    currentData = data;
     const shortcuts = data.shortcuts || {};
     const chord = shortcuts.chord || {}, ask = shortcuts.ask_chord || {};
     const holds = row("dictate", "Dictate", chord.keys || chord.describe || "",
@@ -88,6 +93,7 @@
   };
   const listen = () => {
     if (!recorder) return;
+    recorder.buttonPrompt = ["mouse_left", "mouse_right"].includes(recorder.result?.code);
     recorder.phase = "listening";
     recorder.result = null;
     recorder.mods = [];
@@ -143,7 +149,10 @@
     polling = true;
     try {
       const live = await shared.api("settings");
-      if (live.recorder?.event) await record(live.recorder.event);
+      if (live.recorder?.event) {
+        recorder.device_name = live.recorder.device_name || "";
+        await record(live.recorder.event);
+      }
     } catch (_) {
     } finally {
       polling = false;

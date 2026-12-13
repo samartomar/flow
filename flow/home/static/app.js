@@ -156,8 +156,10 @@
     }).join("")}</div>`;
   const bars = (n = 12, cls = "") => `<span class="meter ${cls}" data-meter="${n}">${"<i></i>".repeat(n)}</span>`;
   const human = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
-  // What the rail's footer and the Models page call an engine that has no tier names.
-  const ENGINE_WORD = { parakeet: "Parakeet", native: "Apple speech" };
+  const AGENT_WORD = {
+    claude: "Claude Code", codex: "Codex", kimi: "Kimi Code",
+    opencode: "OpenCode", copilot: "Copilot", "kiro-cli": "Kiro CLI",
+  };
   // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
   // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
   const wordsSteer = () => !live || live.engine === "whisper";
@@ -239,17 +241,13 @@
     const heard = live.capturing ? C.green : C.muted;
     const healthColor = live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard;
     const healthIcon = live.health === "stopped" ? "stopped" : live.health === "needs_you" ? "warning" : live.health === "working" ? "working" : "voice";
-    const modelState = live.model?.state || (live.loading ? "loading" : "");
-    const model = modelState === "loading" ? "loading the speech model"
-      : live.models ? `${live.models[1]} for your words`
-        : ENGINE_WORD[live.engine] ? `${ENGINE_WORD[live.engine]} for your words` : "speech model not loaded yet";
-    const agentName = live.agent?.label || live.agent?.name || live.cli;
+    const agentName = live.agent?.label || AGENT_WORD[live.agent?.name] || live.agent?.name
+      || AGENT_WORD[live.cli] || live.cli;
     const agentState = live.agent?.state ? `, ${live.agent.state.replaceAll("_", " ")}` : "";
     const agent = agentName ? `${agentName}${agentState}` : "no agent CLI";
     el.innerHTML = `
       <div class="row health health-${esc(live.health)}">${icon(healthIcon, healthColor, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong></div>
-      <div class="row line">${icon(live.mic.name ? "mic" : "mic-off", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
-      <div class="row line">${icon("models", C.muted, 15)}<span class="grow ellipsis">${esc(model)}</span></div>
+      <div class="row line">${icon(live.mic.name ? "mic" : "mic-off", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(9, live.capturing ? "live" : "")}</div>
       <div class="row line">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(agent)}</span></div>
       ${live.lent ? `<div class="row line">${icon("voice", C.amber, 15)}<span class="fine grow">${esc(live.lent)}; the pill waits</span></div>` : ""}`;
     level(el, live.capturing ? live.level_db : -90);
@@ -320,13 +318,28 @@
       const index = remaining.findIndex((w) => w.word.toLocaleLowerCase() === plain);
       if (index < 0) return esc(part);
       const w = remaining.splice(index, 1)[0];
-      return w.unsure ? `<button type="button" class="unsure-word" data-act="heard-correction" data-wrong="${esc(w.word)}" title="Always write it as…">${esc(part)}</button>` : `<span>${esc(part)}</span>`;
+      if (!w.unsure) return `<span>${esc(part)}</span>`;
+      const confidence = w.scale === "token" ? Math.exp(Number(w.score)) : Number(w.score);
+      const percent = Math.round(confidence * 100);
+      return `<button type="button" class="unsure-word" data-act="heard-correction" data-wrong="${esc(w.word)}" title="Not sure: ${percent}%" aria-label="${esc(part)}, unsure, ${percent}% confidence">${esc(part)}<span class="history-unsure-score">${percent}%</span></button>`;
     }).join("");
+    const heardWords = String(detail.heard || "").split(/\s+/).filter(Boolean);
+    const correctedWords = String(detail.corrected || "").split(/\s+/).filter(Boolean);
+    const plain = (word) => word.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
+    const changes = [];
+    for (let index = 0; index < Math.max(heardWords.length, correctedWords.length); index += 1) {
+      if (plain(heardWords[index] || "") !== plain(correctedWords[index] || "")) {
+        changes.push([heardWords[index] || "", correctedWords[index] || ""]);
+      }
+    }
+    const fixed = changes.length
+      ? `${changes.length} word${changes.length === 1 ? "" : "s"} fixed: ` + changes.map(([wrong, right]) => `${esc(wrong)} → ${esc(right)}`).join(", ")
+      : heardWords.join(" ") === correctedWords.join(" ") ? "No word changed." : "Capitals and full stops. No word changed.";
     return `<section class="heard-detail" aria-label="What Flow heard">
       <div class="row"><h3 class="grow">What Flow heard</h3><button type="button" class="icon-btn" data-act="heard-close" aria-label="Close What Flow heard">${icon("x", C.soft, 14)}</button></div>
       <div class="heard-layer"><span class="note">Heard</span><p>${words}</p></div>
-      <div class="heard-layer"><span class="note">Flow’s fixes</span><p>${esc(detail.corrected)}</p></div>
-      <div class="heard-layer"><span class="note">Landed</span><p>${esc(detail.landed)}</p></div>
+      <div class="heard-layer"><span class="note">Flow’s fixes</span><p>${fixed}</p></div>
+      <div class="heard-layer"><span class="note">${detail.outcome === "refined" || detail.kind === "refined" ? "Refine wrote" : "Landed"}</span><p>${esc(detail.landed)}</p></div>
       ${fixing && fixing.id === detail.id ? fixForm({id: detail.id}, detail.lexicon) : ""}
     </section>`;
   }
@@ -2025,8 +2038,11 @@
       redraw();
     },
     "history-heard": async (el) => {
-      try { homeState.heardView = await api("history/heard", {id: el.dataset.id}); redraw(); }
-      catch (e) { toast(e.message, true); }
+      try {
+        homeState.heardView = {...(findEntry(el.dataset.id) || {}),
+          ...(await api("history/heard", {id: el.dataset.id}))};
+        redraw();
+      } catch (e) { toast(e.message, true); }
     },
     "heard-close": () => { homeState.heardView = null; fixing = null; redraw(); },
     "heard-correction": (el) => {
@@ -2058,7 +2074,9 @@
       const id = el.dataset.id;
       fixing = { id, wrong: lastPick.id === id ? lastPick.text : "", right: "" };
       lastPick = { id: "", text: "" };
-      try { homeState.heardView = await api("history/heard", {id}); } catch (e) { toast(e.message, true); }
+      try {
+        homeState.heardView = {...(findEntry(id) || {}), ...(await api("history/heard", {id}))};
+      } catch (e) { toast(e.message, true); }
       redraw();
       const field = document.getElementById(fixing.wrong ? "fix-said" : "fix-was");
       if (field) field.focus();

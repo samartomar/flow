@@ -11,9 +11,11 @@
 .history-list { background: var(--sheet); border-radius: 12px; box-shadow: var(--elev-0); overflow: hidden; }
 .history-day + .history-day .history-daybar { border-top: 1px solid var(--line); }
 .history-daybar { padding: 8px 20px; font: 500 12px/16px var(--font-ui); color: var(--ink-3); background: var(--sheet-sunken); }
-.history-item { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding: 14px 20px; align-items: start; position: relative; outline: none; }
+.history-item { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding: 12px 16px; align-items: start; position: relative; outline: none; }
 .history-item + .history-item { border-top: 1px solid var(--line); }
 .history-item:hover { background: var(--row-hover); }
+.history-item.is-set-aside, .history-item.is-set-aside:hover { background: var(--needs-you-tint); }
+.history-item.is-wrong, .history-item.is-wrong:hover { background: var(--wrong-tint); }
 .history-item:focus-visible, .history-item.is-focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .history-time { font: var(--text-caption); color: var(--ink-3); padding-top: 2px; font-variant-numeric: tabular-nums; }
 .history-row-body { min-width: 0; }
@@ -43,6 +45,7 @@
 .history-layer-name { color: var(--ink-3); font: var(--text-caption); padding-top: 2px; }
 .history-unsure { display: inline; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted var(--needs-you-mark) 2px; text-underline-offset: 3px; }
 .history-unsure:hover, .history-unsure:focus-visible { background: var(--needs-you-tint); border-radius: 3px; }
+.history-unsure-score { margin-left: 5px; color: var(--needs-you-text); font: 500 11px/14px var(--font-ui); font-variant-numeric: tabular-nums; text-decoration: none; }
 .history-fix-mark { background: var(--hearing-tint); border-radius: 3px; padding: 0 2px; }
 .history-suggestions { display: flex; gap: 6px; flex-wrap: wrap; }
 .history-suggestions:not(:empty) { padding: 10px 14px 0; }
@@ -60,23 +63,24 @@
 .history-list-foot { padding: 10px 20px; color: var(--ink-3); font: var(--text-caption); }
 .history-choice { align-self: start; max-width: 620px; }
 .history-skeleton-row { pointer-events: none; }
+.history-skeleton-row .skel { background: linear-gradient(90deg, var(--pressed), var(--line), var(--pressed)); background-size: 200% 100%; }
 .history-skeleton-body { display: grid; gap: 8px; padding: 3px 0; }
 .history-sk-time { height: 12px; width: 36px; }
 .history-sk-words { height: 15px; width: 90%; }
 .history-sk-meta { height: 22px; width: 150px; }
 
-.history-head h1 { font: 600 1.75rem/2.25rem var(--font-ui); }
-.history-head .sub, .history-search input, .history-answer, .history-heard, .history-empty, .history-correction .input { font-size: .875rem; line-height: 1.25rem; }
-.history-head-actions .btn { font-size: .875rem; }
-.history-daybar, .history-time, .history-meta, .history-layer-name, .history-list-foot, .history-filters button, .history-actions .btn, .history-show-all, .history-correction label { font-size: .75rem; line-height: 1rem; }
-.history-words { font-size: var(--size-lead); line-height: 24px; }
+.history-head h1 { font: var(--text-page); }
+.history-head .sub, .history-search input, .history-answer, .history-heard, .history-empty, .history-correction .input { font-size: 14px; line-height: 20px; }
+.history-head-actions .btn { font-size: 14px; }
+.history-daybar, .history-time, .history-meta, .history-layer-name, .history-list-foot, .history-filters button, .history-actions .btn, .history-show-all, .history-correction label { font-size: 12px; line-height: 16px; }
+.history-words { font-size: 15px; line-height: 22px; }
 
 @media (max-width: 1100px) {
   #page:has(.history-page), #page:has(.history-choice) { padding: 24px 28px 32px; }
   .history-head { padding-right: 118px; }
   .history-search { width: 230px; min-width: 200px; }
   .history-filters button { padding: 0 7px; }
-  .history-item { grid-template-columns: 44px minmax(0, 1fr); padding: 12px 16px; }
+  .history-item { grid-template-columns: 44px minmax(0, 1fr); }
   .history-daybar { padding-left: 16px; padding-right: 16px; }
 }
 

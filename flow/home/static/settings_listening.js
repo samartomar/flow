@@ -17,17 +17,18 @@
   const meter = (device, active = false) => {
     const live = !!device.listening || active;
     const level = Math.max(0, Math.min(1, ((device.level_db ?? -90) + 60) / 50));
+    const strength = active && level <= 0 ? .55 : level;
     return `<span class="meter${live ? " live" : ""}"${live ? " data-meter" : ""} aria-label="${live ? "Live microphone level" : "Microphone level"}">` +
       Array.from({length: 9}, (_, index) => {
         const shape = .45 + .55 * Math.sin(((index + 1) / 10) * Math.PI);
-        const height = live ? Math.max(3, Math.round(3 + 15 * level * shape)) : 3;
+        const height = live ? Math.max(3, Math.round(3 + 15 * strength * shape)) : 3;
         return `<i style="height:${height}px"></i>`;
       }).join("") + "</span>";
   };
   const microphoneValueRow = (data) => {
     const device = (data.mic?.devices || []).find((item) => item.name === data.mic?.current) || {name: data.mic?.current};
     return `<div class="settings-value-row"><span class="settings-name">Microphone</span>` +
-      `<span class="settings-value">${esc(data.mic?.current || "System default")} ${meter(device)}` +
+      `<span class="settings-value">${esc(data.mic?.current || "System default")} ${meter(device, true)}` +
       `<span class="settings-detail">${esc(preferred(data))}</span></span>` +
       `<button type="button" class="btn btn-secondary sm" data-act="listening-mic-open">Change</button></div>`;
   };
@@ -41,7 +42,7 @@
       ` data-act="listening-mic-select" data-name="${esc(device.name)}"${device.busy ? " disabled" : ""}>` +
       `<span class="listening-mic-check">${selected ? context.icon("check", context.C.green, 16) : ""}</span>` +
       `<span>${esc(device.name)}<span class="settings-detail">${esc(detail)}</span></span>` +
-      (device.busy ? `<span class="settings-busy">${context.icon("warning", context.C.amber, 14)} Busy</span>` : meter(device, selected && !!popover)) +
+      (device.busy ? `<span class="tag needs-you">${context.icon("warning", context.C.amber, 14)} Busy</span>` : meter(device, selected && !!popover)) +
       `</button>`;
   }).join("") || '<p class="note">No microphones found.</p>';
   const microphonePopover = (data, context) => {

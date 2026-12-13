@@ -56,8 +56,8 @@
     const recoverWord = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" :
       row.outcome === "kept_as_said" ? "Paste again" : "Recover";
     return `<div class="history-actions">
-      <button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 14)} Copy</button>
-      <button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(row.id)}">${icon("paste", C.muted, 14)} Paste again</button>
+      <button type="button" class="btn btn-quiet sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 14)} Copy</button>
+      <button type="button" class="btn btn-quiet sm" data-act="history-recover" data-id="${esc(row.id)}">${icon("paste", C.muted, 14)} Paste again</button>
       <details class="history-more"><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 16)}</summary><div class="row-menu history-menu" role="menu">
         <button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button>
         <button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button>
@@ -80,20 +80,26 @@
       const raw = Number(word.score);
       const confidence = word.scale === "token" ? Math.exp(raw) : raw;
       const percent = Math.round(confidence * 100);
-      return `<button type="button" class="history-unsure" data-act="heard-correction" data-wrong="${esc(word.word)}" title="Not sure: ${percent}%" aria-label="${esc(part)}, unsure, ${percent}% confidence">${esc(part)}</button>`;
+      return `<button type="button" class="history-unsure" data-act="heard-correction" data-wrong="${esc(word.word)}" title="Not sure: ${percent}%" aria-label="${esc(part)}, unsure, ${percent}% confidence">${esc(part)}<span class="history-unsure-score">${percent}%</span></button>`;
     }).join("");
   }
 
   function fixedWords(detail, context) {
     const esc = context.esc;
-    const heard = String(detail.heard || "").toLocaleLowerCase().split(/\s+/);
-    return String(detail.corrected || "").split(/(\s+)/).map((part) => {
-      if (!part || /^\s+$/.test(part)) return esc(part);
-      const plain = part.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
-      const index = heard.indexOf(plain);
-      if (index >= 0) heard.splice(index, 1);
-      return index < 0 && plain ? `<span class="history-fix-mark">${esc(part)}</span>` : esc(part);
-    }).join("");
+    const heard = String(detail.heard || "").split(/\s+/).filter(Boolean);
+    const corrected = String(detail.corrected || "").split(/\s+/).filter(Boolean);
+    const plain = (word) => word.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
+    const changes = [];
+    for (let index = 0; index < Math.max(heard.length, corrected.length); index += 1) {
+      if (plain(heard[index] || "") !== plain(corrected[index] || "")) {
+        changes.push([heard[index] || "", corrected[index] || ""]);
+      }
+    }
+    if (changes.length) {
+      return `${changes.length} word${changes.length === 1 ? "" : "s"} fixed: ` + changes.map(([wrong, right]) =>
+        `<span class="history-fix-mark">${esc(wrong)} <span aria-hidden="true">→</span> ${esc(right)}</span>`).join(", ");
+    }
+    return esc(heard.join(" ") === corrected.join(" ") ? "No word changed." : "Capitals and full stops. No word changed.");
   }
 
   function correctionSuggestions(detail, context) {
@@ -122,7 +128,7 @@
     return `<section class="history-heard" aria-label="What Flow heard">
       <div class="history-layer"><span class="history-layer-name">What Flow heard</span><span>${heardWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">Flow fixed</span><span>${fixedWords(heardView, context)}</span></div>
-      <div class="history-layer"><span class="history-layer-name">Landed</span><span>${context.esc(heardView.landed)}</span></div>
+      <div class="history-layer"><span class="history-layer-name">${heardView.outcome === "refined" || heardView.kind === "refined" ? "Refine wrote" : "Landed"}</span><span>${context.esc(heardView.landed)}</span></div>
       <div class="history-suggestions">${correctionSuggestions(heardView, context)}</div>
       ${correctionForm(context)}
     </section>`;
@@ -136,7 +142,7 @@
     const isExpanded = expanded.has(key);
     const tone = row.outcome === "set_aside" ? "needs-you" : ["not_pasted", "cancelled"].includes(row.outcome) ? "wrong" : row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : "";
     const glyph = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "set_aside" ? "warning" : ["not_pasted", "cancelled"].includes(row.outcome) ? "error" : "mic";
-    return `<article class="history-item${["set_aside", "not_pasted"].includes(row.outcome) ? " is-recoverable" : ""}${heardView && heardView.id === row.id ? " is-focus" : ""}" tabindex="0" data-row="${esc(key)}">
+    return `<article class="history-item${["set_aside", "not_pasted"].includes(row.outcome) ? " is-recoverable" : ""}${row.outcome === "set_aside" ? " is-set-aside" : ""}${["not_pasted", "cancelled"].includes(row.outcome) ? " is-wrong" : ""}${heardView && heardView.id === row.id ? " is-focus" : ""}" tabindex="0" data-row="${esc(key)}">
       <span class="history-time">${esc(row.time || "")}</span><div class="history-row-body">
         <div class="history-words${long && !isExpanded ? " is-clamped" : ""}" data-text="${esc(row.id)}">${highlight(row.text, data.query, esc)}</div>
         ${row.answer ? `<div class="history-answer">${highlight(row.answer, data.query, esc)}</div>` : ""}
@@ -148,15 +154,14 @@
 
   function header(data, context, loading = false) {
     const total = Number(data.total_count || 0);
-    const subtitle = loading && !currentData ? "Loading your kept words…" :
-      `${total.toLocaleString()} ${total === 1 ? "thing" : "things"} you said in the last ${context.esc(data.days || 30)} days, kept on ${context.HERE}`;
+    const subtitle = `${total.toLocaleString()} ${total === 1 ? "thing" : "things"} you said in the last ${context.esc(data.days || 30)} days, kept on ${context.HERE}`;
     return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div><div class="history-head-actions"><button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div></div>`;
   }
 
   function toolbar(data, context, loading = false) {
     const esc = context.esc;
-    return `<div class="history-toolbar"><label class="history-search">${context.icon("search", context.C.soft, 16)}<input id="history-q" type="search" value="${esc(view.query)}" placeholder="Search what you said" aria-label="Search history" ${loading ? "disabled" : ""}></label>
-      <div class="seg history-filters" role="group" aria-label="Filter History">${FILTERS.map(([kind, label]) => `<button type="button" aria-pressed="${view.kind === kind}" data-act="history-kind" data-value="${kind}" ${loading ? "disabled" : ""}>${label}<span class="count">${loading && !currentData ? "—" : Number(data.counts?.[kind] || 0).toLocaleString()}</span></button>`).join("")}</div></div>`;
+    return `<div class="history-toolbar"><label class="history-search">${context.icon("search", context.C.soft, 16)}<input id="history-q" type="text" role="searchbox" value="${esc(view.query)}" placeholder="Search what you said" aria-label="Search history" ${loading ? "disabled" : ""}></label>
+      <div class="seg history-filters" role="group" aria-label="Filter History">${FILTERS.map(([kind, label]) => `<button type="button" aria-pressed="${view.kind === kind}" data-act="history-kind" data-value="${kind}" ${loading ? "disabled" : ""}>${label}<span class="count">${Number(data.counts?.[kind] || 0).toLocaleString()}</span></button>`).join("")}</div></div>`;
   }
 
   function render(data, context) {
@@ -174,7 +179,7 @@
     const list = groups.map((group) => `<section class="history-day"><div class="history-daybar">${context.esc(group.day)} · ${group.count.toLocaleString()}${data.query ? ` ${group.count === 1 ? "match" : "matches"}` : ""}</div>${group.entries.map((row) => historyRow(row, data, context)).join("")}</section>`).join("");
     const empty = data.query ? `<div class="history-empty"><strong>Nothing you said matches “${context.esc(data.query)}”</strong><p>Searched the last ${context.esc(data.days)} days.</p><button type="button" class="btn sm" data-act="history-clear-search">Clear search</button></div>` :
       `<div class="history-empty"><strong>${data.total_count ? "Nothing of this kind is kept yet." : "Nothing kept yet."}</strong><p>Dictate something, and it shows up here the moment it lands.</p></div>`;
-    return `${header(data, context)}${data.paused ? `<section class="history-paused" role="status">${context.icon("pause", context.C.amber, 16)}<span>Paused: nothing you say is kept until you resume, or until Flow restarts.</span><button type="button" class="btn sm" data-act="history-resume">Resume</button></section>` : ""}${data.error ? `<section class="history-error" role="alert">${context.esc(data.error)}</section>` : ""}<div class="history-page">${toolbar(data, context)}<div class="history-list">${list || empty}</div>${data.match_count ? `<div class="history-list-foot">Showing ${data.entries.length.toLocaleString()} of ${data.match_count.toLocaleString()}${data.more ? " · search to find the rest" : ""}</div>` : ""}</div>`;
+    return `${header(data, context)}${data.paused ? `<section class="history-paused" role="status">${context.icon("pause", context.C.amber, 16)}<span>Paused: nothing you say is kept until you resume, or until Flow restarts.</span><button type="button" class="btn sm" data-act="history-resume">Resume</button></section>` : ""}${data.error ? `<section class="history-error" role="alert">${context.esc(data.error)}</section>` : ""}<div class="history-page">${toolbar(data, context)}<div class="history-list">${list || empty}</div>${data.more ? `<div class="history-list-foot">Showing ${data.entries.length.toLocaleString()} of ${data.match_count.toLocaleString()} · search to find the rest</div>` : ""}</div>`;
   }
 
   function loading(context) {
@@ -193,10 +198,13 @@
 
   async function openHeard(element, context, fix = false) {
     try {
-      heardView = await context.api("history/heard", {id: element.dataset.id});
+      heardView = {...(findEntry(element.dataset.id) || {}),
+        ...(await context.api("history/heard", {id: element.dataset.id}))};
       correction = fix ? {id: heardView.id, wrong: "", right: ""} : null;
       pendingCorrection = null;
       context.redraw();
+      const page = document.getElementById("page");
+      if (page) page.scrollTop = 0;
       if (fix) document.querySelector("[data-history-fix='wrong']")?.focus();
     } catch (error) { context.toast(error.message, true); }
   }

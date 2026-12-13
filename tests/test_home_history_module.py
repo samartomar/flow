@@ -18,7 +18,12 @@ const document = {addEventListener: () => {}, getElementById: () => null};
 class MutationObserver { constructor() {} observe() {} }
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, MutationObserver, navigator: {}, setTimeout, clearTimeout});
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const context = {esc, icon: () => '', C: {}, HERE: 'this Mac', redraw: () => {}, toast: () => {}};
+const context = {esc, icon: () => '', C: {}, HERE: 'this Mac', redraw: () => {}, toast: () => {}, api: () => new Promise(() => {})};
+page.load(context);
+const loadingHtml = window.FlowHistory.loading();
+assert.ok(loadingHtml.includes('0 things you said in the last 30 days'));
+assert.ok(!loadingHtml.includes('Loading your kept words'));
+assert.ok(!loadingHtml.includes('>—</span>'));
 const row = {id: 'one', kind: 'refined', outcome: 'refined', style: 'Prompt', text: 'the cache key drains', day: 'Today', time: '16:42', app: 'Terminal'};
 const html = page.render({choice: 'keep', days: 30, total_count: 2, match_count: 1, counts: {all: 1, dictated: 0, refined: 1, asked: 0, set_aside: 0}, entries: [row], groups: [{day: 'Today', count: 1, entries: [row]}], query: 'cache key', kind: 'all', today: {}}, context);
 for (const expected of ['Pause history', 'Asked', 'Set aside', 'Today · 1 match', '<mark>cache key</mark>', 'Copy', 'Paste again', 'More actions', 'What Flow heard']) assert.ok(html.includes(expected), expected);
@@ -27,9 +32,12 @@ page.actions['history-heard']({dataset: {id: 'one'}}, {...context, api: async ()
 setTimeout(() => {
   const expanded = page.render({choice: 'keep', days: 30, total_count: 1, match_count: 1, counts: {all: 1}, entries: [row], groups: [{day: 'Today', count: 1, entries: [row]}], query: '', kind: 'all', today: {}}, context);
   assert.ok(expanded.includes('Not sure: 58%'));
+  assert.ok(expanded.includes('<span class="history-unsure-score">58%</span>'));
   assert.ok(expanded.includes('What Flow heard'));
   assert.ok(expanded.includes('Flow fixed'));
-  assert.ok(expanded.includes('Landed'));
+  assert.ok(expanded.includes('cue <span aria-hidden="true">→</span> queue'));
+  assert.ok(expanded.includes('Refine wrote'));
+  assert.ok(!expanded.includes('>Landed</span>'));
   assert.ok(expanded.includes('Always write “queue” for “cue”'));
   console.log('history module ok');
 }, 0);

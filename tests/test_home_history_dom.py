@@ -119,8 +119,8 @@ class HistoryRealDomTest(unittest.TestCase):
 
     def test_text_scale_and_dark_theme_keep_rows_readable(self):
         words = self.page.locator('[data-row="refined"] .history-words')
-        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '16px')
-        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).lineHeight'), '24px')
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '15px')
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).lineHeight'), '22px')
         original = words.bounding_box()
         self.page.evaluate("document.body.style.zoom = '200%'")
         scaled = words.bounding_box()
@@ -132,6 +132,31 @@ class HistoryRealDomTest(unittest.TestCase):
         self.page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
         self.assertEqual(self.page.locator('.history-item').count(), 5)
         self.assertEqual(self.page.locator('.history-list').evaluate('(el) => getComputedStyle(el).backgroundColor'), 'rgb(41, 38, 34)')
+
+    def test_drawn_density_recovery_washes_and_search_chrome_survive_text_scaling(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        words = self.page.locator('[data-row="refined"] .history-words')
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '15px')
+        self.assertEqual(self.page.locator('.history-head h1').evaluate(
+            '(el) => getComputedStyle(el).fontSize'), '28px')
+        self.assertEqual(self.page.locator('.history-head .sub').evaluate(
+            '(el) => getComputedStyle(el).fontSize'), '14px')
+        self.assertLessEqual(self.page.locator('.history-filters').evaluate(
+            '(el) => el.getBoundingClientRect().right'), 1024)
+        aside = self.page.locator('[data-row="aside"]')
+        failed = self.page.locator('[data-row="failed"]')
+        self.assertNotEqual(aside.evaluate('(el) => getComputedStyle(el).backgroundColor'), 'rgba(0, 0, 0, 0)')
+        self.assertNotEqual(failed.evaluate('(el) => getComputedStyle(el).backgroundColor'), 'rgba(0, 0, 0, 0)')
+        for row in (aside, failed):
+            time_box = row.locator('.history-time').bounding_box()
+            words_box = row.locator('.history-words').bounding_box()
+            self.assertLessEqual(time_box['x'] + time_box['width'], words_box['x'])
+        self.page.locator('#history-q').fill('cache key')
+        self.page.wait_for_selector('.history-words mark')
+        self.assertEqual(self.page.locator('.history-list-foot').count(), 0)
+        self.assertEqual(self.page.locator('#history-q').get_attribute('type'), 'text')
+        self.assertEqual(self.page.locator('#history-q').get_attribute('role'), 'searchbox')
 
     def test_no_results_clear_and_long_row_expansion(self):
         self.page.locator('#history-q').fill('quarterly forecast')

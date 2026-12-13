@@ -1,14 +1,12 @@
+.settings-body > .settings-group > h4 { line-height: 18px; }
+.settings-shortcut-row { min-height: 52px; padding: 12px 16px; }
 .settings-shortcut-row .settings-value { color: var(--ink); }
-.settings-shortcut-row .settings-detail { line-height: 18px; }
+.settings-shortcut-row .settings-detail { margin-top: 0; line-height: 16px; }
 .settings-shortcut-none { color: var(--ink-3); }
 .settings-shortcut-button { display: inline-flex; padding: 0 8px; }
 .settings-shortcut-row:hover { background: var(--row-hover); }
 .settings-shortcut-row button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 @media (max-width: 800px) {
-  body:has(.settings-shortcut-row) .settings-dialog {
-    width: calc(100vw - 48px);
-    height: calc(100vh - 48px);
-  }
   .settings-shortcut-row { grid-template-columns: minmax(90px, .8fr) minmax(0, 1.2fr); }
   .settings-shortcut-row > :last-child { grid-column: 2; justify-self: start; }
 }
@@ -33,7 +31,6 @@
 .settings-recorder-icon { flex: none; width: 16px; color: var(--ink-3); text-align: center; }
 .recorder.warn .settings-recorder-icon { color: var(--needs-you-mark); }
 .recorder.ok .settings-recorder-icon { color: var(--hearing-mark); }
-.settings-recorder-target { display: block; margin-top: 2px; color: var(--ink-3); font: var(--text-caption); }
 .settings-shortcut-row.is-recording { background: var(--row-hover); }
 .caret {
   display: inline-block;
@@ -46,10 +43,7 @@
 }
 @keyframes settings-shortcut-blink { 50% { opacity: 0; } }
 .recorder button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-@media (max-width: 800px) {
-  .settings-body > .recorder { flex-wrap: wrap; gap: 10px; }
-  .recorder .say { flex-basis: calc(100% - 32px); }
-}
+body[style*="zoom"] .recorder.warn button { margin-right: 24px; }
 @media (prefers-reduced-motion: reduce) {
   .caret { animation: none; }
 }

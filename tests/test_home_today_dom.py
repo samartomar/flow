@@ -110,6 +110,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(self.page.locator(".page-head [data-tab='notes']").count(), 0)
         self.assertIn("Nothing said yet", self.page.locator(".today-empty").inner_text())
         self.assertEqual(self.page.locator(".example-row .today-row").count(), 1)
+        self.assertEqual(self.page.locator(".example-row .today-time").inner_text(), "09:14")
         self.page.route("**/api/settings/workspace/add", lambda route: route.fulfill(json={"ok": True}))
         with self.page.expect_request("**/api/settings/workspace/add"):
             self.page.locator("[data-act='today-workspace']").click()
@@ -156,6 +157,8 @@ class TestTodayRealDom(unittest.TestCase):
 
     def test_long_text_clamps_and_expands_without_hyphenation(self):
         self.load("long_text")
+        self.assertEqual(self.page.locator(".today-row").count(), 7)
+        self.assertIn("34 more today", self.page.locator(".today-list-foot").inner_text())
         long_row = self.page.locator("[data-row='long']")
         text = long_row.locator(".today-text")
         self.assertEqual(text.evaluate("(el) => getComputedStyle(el).webkitLineClamp"), "3")
@@ -167,6 +170,26 @@ class TestTodayRealDom(unittest.TestCase):
         german = self.page.locator("[data-row='german'] .today-text")
         self.assertNotEqual(german.evaluate("(el) => getComputedStyle(el).hyphens"), "auto")
         self.assertLessEqual(german.evaluate("(el) => el.scrollWidth"), german.evaluate("(el) => el.clientWidth"))
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        self.assertEqual(self.page.locator(".today-row").count(), 7)
+        self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1024)
+        self.assertLessEqual(german.evaluate("(el) => el.scrollWidth"), german.evaluate("(el) => el.clientWidth"))
+
+    def test_rows_and_summary_use_the_drawn_type_geometry(self):
+        self.load()
+        expectations = {
+            ".today-text": ("15px", "22px"),
+            ".today-answer": ("15px", "22px"),
+            ".today-main > .section-head h2": ("15px", "22px"),
+            ".summary-card h2": ("15px", "22px"),
+            ".today-figures strong": ("24px", "30px"),
+        }
+        for selector, (font_size, line_height) in expectations.items():
+            with self.subTest(selector=selector):
+                style = self.page.locator(selector).first.evaluate("(el) => ({font: getComputedStyle(el).fontSize, line: getComputedStyle(el).lineHeight})")
+                self.assertEqual(style, {"font": font_size, "line": line_height})
+        self.assertEqual(self.page.locator(".today-spark").evaluate("(el) => getComputedStyle(el).height"), "40px")
 
     def test_keyboard_focus_rings_the_row_and_reveals_actions(self):
         self.load()
@@ -178,6 +201,24 @@ class TestTodayRealDom(unittest.TestCase):
         time.sleep(1.2)
         self.assertEqual(self.page.evaluate("document.activeElement.dataset.row"), "r3")
         expect(focused.locator(".today-actions")).to_have_css("opacity", "1")
+
+    def test_1024_at_200_percent_focused_third_row_stays_visible(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.load()
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        focused = self.page.locator("[data-row='r3']")
+        focused.focus()
+        box = focused.bounding_box()
+        self.assertGreaterEqual(box["y"], 0)
+        geometry = self.page.evaluate("""() => ({
+          sectionMin: getComputedStyle(document.querySelector('.today-main > .section-head')).minHeight,
+          sectionMargin: getComputedStyle(document.querySelector('.today-main > .section-head')).marginBottom,
+          pageGap: getComputedStyle(document.querySelector('.today-page')).gap,
+          scrollY: window.scrollY, pageScroll: document.querySelector('#page').scrollTop,
+          pageHeight: document.querySelector('#page').clientHeight,
+        })""")
+        self.assertLessEqual(box["y"] + box["height"], 768, str((box, geometry)))
+        self.assertEqual(focused.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
 
     def test_loading_after_300ms_preserves_header_seven_rows_and_rail(self):
         data = copy.deepcopy(FIXTURES["populated"])
@@ -226,6 +267,81 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertGreaterEqual(listing["y"], section["y"] + section["height"] - 1)
         overlaps = heading["x"] < count["x"] + count["width"] and count["x"] < heading["x"] + heading["width"] and heading["y"] < count["y"] + count["height"] and count["y"] < heading["y"] + heading["height"]
         self.assertFalse(overlaps)
+
+    def test_200_percent_text_reflows_rail_below_the_complete_main_column(self):
+        self.load()
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        main = self.page.locator(".today-main").bounding_box()
+        rail = self.page.locator(".today-rail").bounding_box()
+        self.assertGreaterEqual(rail["y"], main["y"] + main["height"] - 1)
+        self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1440)
+
+    def test_1024_at_200_percent_keeps_section_and_setup_progress_on_one_line(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.load()
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        section_parts = [self.page.locator(".today-main > .section-head h2").bounding_box(),
+                         self.page.locator(".today-count").bounding_box(),
+                         self.page.locator(".today-main > .section-head a").bounding_box()]
+        section_heading = self.page.locator(".today-main > .section-head h2")
+        self.assertLessEqual(section_heading.evaluate("(el) => el.scrollWidth"), section_heading.evaluate("(el) => el.clientWidth"))
+        section = self.page.locator(".today-main > .section-head").bounding_box()
+        self.assertLessEqual(section["height"], 72)
+        self.assertTrue(all(part["y"] >= section["y"] and part["y"] + part["height"] <= section["y"] + section["height"] + 1 for part in section_parts))
+        for index, left in enumerate(section_parts):
+            for right in section_parts[index + 1:]:
+                self.assertFalse(left["x"] < right["x"] + right["width"] and right["x"] < left["x"] + left["width"],
+                                 str((left, right)))
+        self.load("day_one")
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        count = self.page.locator(".setup-count").bounding_box()
+        heading = self.page.locator(".setup-progress h2").bounding_box()
+        self.assertLessEqual(count["height"], 40)
+        self.assertLessEqual(count["x"] + count["width"], 1024)
+        self.assertGreaterEqual(count["x"], heading["x"] + heading["width"])
+        self.assertLessEqual(self.page.locator(".setup-count").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-count").evaluate("(el) => el.clientWidth"))
+        self.assertLessEqual(self.page.locator(".setup-progress").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-progress").evaluate("(el) => el.clientWidth"))
+        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
+
+    def test_1024_at_200_percent_keeps_stopped_actions_visible_and_outside_message(self):
+        failure = {"code": "core_crashed", "level": 4, "sentence": "Flow quit at 16:58",
+                   "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.load(change=lambda data: data.update(health="stopped", running=False, failures=[failure]))
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        message = self.page.locator(".today-banner > div").first.bounding_box()
+        controls = [self.page.locator(".page-head [data-tab='notes']").bounding_box(),
+                    self.page.locator("[data-action='report_crash']").bounding_box(),
+                    self.page.locator("[data-action='restart_dictation']").bounding_box()]
+        for control in controls:
+            self.assertGreaterEqual(control["x"], 0)
+            self.assertLessEqual(control["x"] + control["width"], 1024)
+            self.assertGreaterEqual(control["width"], 1)
+        for control in controls[1:]:
+            overlaps = (message["x"] < control["x"] + control["width"] and
+                        control["x"] < message["x"] + message["width"] and
+                        message["y"] < control["y"] + control["height"] and
+                        control["y"] < message["y"] + message["height"])
+            self.assertFalse(overlaps)
+
+    def test_1024_at_200_percent_permission_and_agent_actions_do_not_cover_messages(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        failure = {"code": "permission_off", "level": 3, "sentence": "Input Monitoring is off",
+                   "fix": {"label": "Open Input Monitoring", "action": "open_permissions"}}
+        changes = (lambda data: data.update(health="needs_you", failures=[failure]),
+                   lambda data: data.update(agent_available=False))
+        for change in changes:
+            self.load(change=change)
+            self.page.evaluate("document.body.style.zoom = '200%'")
+            message = self.page.locator(".today-banner > div").first.bounding_box()
+            action = self.page.locator(".today-banner > :last-child").bounding_box()
+            self.assertGreaterEqual(action["x"], 0)
+            self.assertLessEqual(action["x"] + action["width"], 1024)
+            overlaps = (message["x"] < action["x"] + action["width"] and
+                        action["x"] < message["x"] + message["width"] and
+                        message["y"] < action["y"] + action["height"] and
+                        action["y"] < message["y"] + message["height"])
+            self.assertFalse(overlaps)
 
     def test_light_dark_and_system_dark_remap_real_tokens(self):
         colours = {}

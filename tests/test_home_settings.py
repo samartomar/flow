@@ -74,7 +74,7 @@ const listeners = {};
 const focus = (name) => ({name, isConnected: true, focus() { document.activeElement = this; }});
 const opener = focus('opener'), closeButton = focus('close'), route = focus('route');
 const first = focus('first'), last = focus('last'), nextNav = focus('shortcuts');
-let body = {scrollTop: 0};
+let body = Object.assign(focus('body'), {scrollTop: 0, closest: () => targets['.settings-dialog']});
 const dialog = {contains: (el) => [first, last].includes(el), querySelectorAll: () => [first, last]};
 const targets = {
   '[data-act="settings-close"]': closeButton,
@@ -111,10 +111,10 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, 2));
 (async () => {
   page.render(data, context);
   await delay();
-  assert.equal(document.activeElement, closeButton);
+  assert.equal(document.activeElement, opener);
   body.scrollTop = 120;
   page.render(data, context);
-  body = {scrollTop: 0};
+  body = Object.assign(focus('body'), {scrollTop: 0, closest: () => targets['.settings-dialog']});
   targets['[data-settings-body]'] = body;
   await delay();
   assert.equal(body.scrollTop, 120, 'a settings redraw preserves section scrolling');

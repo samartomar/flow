@@ -1,9 +1,12 @@
+import queue
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from flow.keys_mac import Helper
+from test_home import Pumped
 
 
 STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
@@ -44,6 +47,60 @@ for (const text of ['Talking', 'One press', 'Refine as a style', 'Dictate', 'Ask
 assert.equal((html.match(/data-act="shortcut-record"/g) || []).length, 9);
 assert.ok(html.includes('data-action="style:chat"'));
 assert.ok(!html.includes('Refine as Chat message'));
+"""
+        result = run_node(script, STATIC / "settings_shortcuts.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_headset_uses_supplied_device_identity_and_generic_fallback(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const timers = [];
+let definition;
+const window = {FlowSettings: {esc: String, registerSection: (_name, value) => {
+  definition = value;
+}}, addEventListener: () => {}};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
+  window, document: {addEventListener: () => {}}, console, navigator: {platform: 'MacIntel'},
+  setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => {},
+});
+const data = {
+  shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {keys: 'ctrl+alt+win'}, hotkeys: []},
+  writing: {styles: []}, recorder: {device_name: 'Jabra Evolve2'},
+};
+const context = {
+  esc: String, icon: () => '', C: {}, redraw: () => {}, run: async (fn) => { await fn(); },
+  api: async (route, body) => {
+    if (route === 'settings') return data;
+    if (route === 'settings/recorder/validate') return {accepted: true, binding: body.shortcut};
+    if (route === 'settings/recorder') return {
+      ...data,
+      shortcuts: {...data.shortcuts, ask_chord: {keys: body.shortcut}},
+      recorder: {...data.recorder, undo: 'token', accepted: true, binding: body.shortcut},
+    };
+    throw new Error(route);
+  },
+};
+(async () => {
+  await definition.actions['shortcut-record']({dataset: {action: 'ask'}}, context);
+  data.recorder.event = 'headset_call';
+  await timers.at(-1)();
+  await new Promise((resolve) => setImmediate(resolve));
+  let html = definition.render({
+    ...data, shortcuts: {...data.shortcuts, ask_chord: {keys: 'headset_call'}},
+  }, context);
+  assert.match(html, /the call button on Jabra Evolve2/);
+  assert.match(html, /Jabra Evolve2 · call button/);
+  data.recorder.device_name = '';
+  await definition.actions['shortcut-record']({dataset: {action: 'ask'}}, context);
+  data.recorder.event = 'headset_call';
+  await timers.at(-1)();
+  await new Promise((resolve) => setImmediate(resolve));
+  html = definition.render(data, context);
+  assert.match(html, /Headset call button/);
+  assert.doesNotMatch(html, /undefined/);
+})().catch((error) => { console.error(error); process.exit(1); });
 """
         result = run_node(script, STATIC / "settings_shortcuts.js")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -94,6 +151,7 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
   assert.match(definition.render(base, context), /Hold the keys you want for Dictate/);
   assert.match(definition.render(base, context), /class="recorder listening"/);
+  assert.doesNotMatch(definition.render(base, context), /Mouse side, middle and headset call buttons work too/);
   const key = (key, mods = {}) => ({key, ...mods, repeat: false,
     preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }});
   listeners.keydown.at(-1)(key('Control', {ctrlKey: true}));
@@ -124,6 +182,8 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   html = definition.render(base, context);
   assert.match(html, /The right button opens menus/);
   assert.match(html, /Try again/);
+  await definition.actions['shortcut-retry']({dataset: {}}, context);
+  assert.match(definition.render(base, context), /Hold keys, or press a mouse or headset button/);
   listeners.keydown.at(-1)(key('Escape'));
   assert.ok(!definition.render(base, context).includes('class="recorder'));
   await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
@@ -143,11 +203,21 @@ class TestShortcutRecorderStyles(unittest.TestCase):
         for text in (".recorder.listening", ".recorder.warn", ".recorder.ok",
                      "var(--waiting-tint)", "var(--needs-you-tint)", "var(--hearing-tint)",
                      ":focus-visible", "@media (max-width: 800px)",
-                     "@media (prefers-reduced-motion: reduce)"):
+                     "@media (prefers-reduced-motion: reduce)", "min-height: 52px",
+                     "padding: 12px 16px", "line-height: 18px"):
             self.assertIn(text, css)
+        self.assertNotIn("body:has(.settings-shortcut-row) .settings-dialog", css)
+        self.assertNotIn("flex-wrap: wrap", css)
 
 
 class TestNativeButtonRecorderQueue(unittest.TestCase):
+    def test_settings_exposes_supplied_recorder_device_identity(self):
+        h = Pumped(self)
+        h.home.hotkeys = SimpleNamespace(recorder_events=queue.Queue(), recorder_device_name="Jabra Evolve2")
+        status, page = h.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["recorder"]["device_name"], "Jabra Evolve2")
+
     def test_primary_buttons_reach_validation_without_dom_keyboard_events(self):
         helper = Helper("/nonexistent", own_pid=999)
         helper.keys = "ready"

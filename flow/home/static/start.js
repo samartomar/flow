@@ -11,12 +11,26 @@
   const MAC = /Mac/.test(navigator.platform || navigator.userAgent || "");
   const state = {step: null, style: "prompt", keysLit: false, presses: new Set(),
     access: null, accessHelp: false, mic: "", practice: "", languages: false,
-    history: null, languageSelection: null, data: null, context: null, busy: false};
+    history: null, languageSelection: null, data: null, context: null, busy: false, capture: null};
 
   const esc = (value) => state.context.esc(value == null ? "" : value);
   const icon = (name, cls = "") => `<span class="fr-icon ${cls}" aria-hidden="true">${state.context.icon(name, "currentColor", 16)}</span>`;
   const accessAll = (access) => Boolean(access) && ["mic", "listen", "ax"].every((key) => access[key] === "on");
   const targetName = (target) => /terminal|wt\.exe|windowsterminal/i.test(target || "") ? "Terminal" : (target || "your apps");
+  const applyCaptureData = (name, data) => {
+    data.mic.listen.state = ["heard", "busy"].includes(state.mic) ? "listening" : "idle";
+    data.mic.listen.level_db = state.mic === "heard" ? -25 : -90;
+    data.mic.listen.heard = state.mic === "heard";
+    if (name === "10-languages") data.languages.selected = ["en", "es"];
+    if (name === "10b-style") {
+      data.writing.sample = "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know";
+      const results = {Prompt: "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.",
+        Email: "Hi team, the release is moving to Thursday because the decode bug isn’t fixed yet.",
+        "Chat message": "heads up: release slips to Thursday, decode bug isn’t fixed yet",
+        "Tidy up": "The release is slipping to Thursday because the decode bug isn’t fixed yet."};
+      data.writing.styles.forEach((item) => { if (results[item.label]) item.result = results[item.label]; });
+    }
+  };
   const keyPart = (part) => {
     const names = MAC ? {ctrl: "⌃ control", cmd: "⌘ command", opt: "⌥ option", alt: "⌥ option", shift: "⇧ shift", win: "⌘ command"}
       : {ctrl: "Ctrl", win: "Windows", alt: "Alt", shift: "Shift"};
@@ -110,7 +124,7 @@
   function style() {
     const writing = state.data.writing, target = targetName(state.data.target_app);
     return `${heading("How should Refine write?")}<div class="said-fr"><span class="t-caption">You said, once</span>${esc(writing.sample)}</div>
-      <div class="t-caption">How should Refine write in ${esc(target)}, where you work most?</div><div class="choice four">${writing.styles.map((item) =>
+      <div class="t-caption fr-style-question">How should Refine write in ${esc(target)}, where you work most?</div><div class="choice four">${writing.styles.map((item) =>
         `<button type="button" class="c ${state.style === item.key ? "on" : ""}" data-act="fr-style" data-key="${esc(item.key)}" aria-pressed="${state.style === item.key}"><b>${esc(item.label)}</b><p>${esc(item.result)}</p></button>`).join("")}</div>
       <div class="hint">${icon("refine")}<span>Mail, Slack and other apps get their own style. Change any of them on the Refine page.</span></div>`;
   }
@@ -162,10 +176,10 @@
 
   function done() {
     const model = state.data.model;
-    return `${heading("You’re set")}<div class="fr-sendoff"><div class="hint">${icon("terminal")}<span>Open your terminal or editor and click where you’d type.</span></div>
+    return `${heading("You’re set")}<div class="hint">${icon("terminal")}<span>Open your terminal or editor and click where you’d type.</span></div>
       <div class="hint">${icon("mic")}<span>Hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span> and talk. Let go, and the words land.</span></div>
       <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, Refine or Ask.</span></div>
-      <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div></div>
+      <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div>
       ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelLine(model.final, "writes the words that get pasted and draws the live preview") : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
       ${model.alternative && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`}`;
   }
@@ -199,6 +213,7 @@
   }
 
   function render(data, context) {
+    if (state.capture) applyCaptureData(state.capture, data);
     state.data = data;
     state.context = context;
     if (state.step === null) {
@@ -217,6 +232,7 @@
   }
 
   async function request(path, body) {
+    state.capture = null;
     const out = await state.context.api(path, body);
     state.data = out;
     await state.context.run(() => Promise.resolve(out));
@@ -231,6 +247,7 @@
   }
 
   async function goStep(next) {
+    state.capture = null;
     const previous = state.step;
     state.step = Math.max(0, Math.min(8, next));
     state.keysLit = false;
@@ -386,20 +403,8 @@
     state.languageSelection = null;
     state.history = null;
     state.style = "prompt";
-    if (state.data) {
-      state.data.mic.listen.state = ["heard", "busy"].includes(state.mic) ? "listening" : "idle";
-      state.data.mic.listen.level_db = state.mic === "heard" ? -25 : -90;
-      state.data.mic.listen.heard = state.mic === "heard";
-      if (name === "10-languages") state.data.languages.selected = ["en", "es"];
-      if (name === "10b-style") {
-        state.data.writing.sample = "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know";
-        const results = {Prompt: "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.",
-          Email: "Hi team, the release is moving to Thursday because the decode bug isn’t fixed yet.",
-          "Chat message": "heads up: release slips to Thursday, decode bug isn’t fixed yet",
-          "Tidy up": "The release is slipping to Thursday because the decode bug isn’t fixed yet."};
-        state.data.writing.styles.forEach((item) => { if (results[item.label]) item.result = results[item.label]; });
-      }
-    }
+    state.capture = name;
+    if (state.data) applyCaptureData(name, state.data);
     state.context?.redraw();
   };
 

@@ -102,6 +102,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.settings-project-path-compact { display: none; }
+html[data-flow-text-size="200"] .settings-project-path-full { display: none; }
+html[data-flow-text-size="200"] .settings-project-path-compact { display: block; }
 .settings-project-row:focus-visible,
 .settings-value-row select:focus-visible,
 .settings-switch:focus-visible {

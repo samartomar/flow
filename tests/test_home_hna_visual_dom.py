@@ -1,0 +1,143 @@
+import json
+import unittest
+from pathlib import Path
+
+from flow.home.server import HomeServer
+from test_home import Pumped
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+
+ROOT = Path(__file__).resolve().parent.parent
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+@unittest.skipUnless(sync_playwright is not None and CHROME.exists(), "Playwright and installed Chrome")
+class TestHistoryNotesAskVisualDom(unittest.TestCase):
+    def setUp(self):
+        self.h = Pumped(self)
+        self.server = HomeServer(self.h.home.api.handle)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.playwright = sync_playwright().start()
+        self.addCleanup(self.playwright.stop)
+        self.browser = self.playwright.chromium.launch(executable_path=str(CHROME), headless=True)
+        self.addCleanup(self.browser.close)
+        self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        self.page.set_default_timeout(4000)
+
+    def load_history(self):
+        state = {
+            "health": "ready", "capturing": False, "level_db": -42,
+            "mic": {"name": "MacBook Pro Microphone", "level": 0.36},
+            "agent": {"name": "claude", "state": "ready"},
+            "model": {"build": "large-v3", "state": "ready"},
+            "badges": {"notes": 4, "ask": 11}, "failures": [], "version": "test",
+        }
+        history = {
+            "choice": "keep", "profile": True, "days": 30, "kind": "all", "query": "",
+            "total_count": 1, "match_count": 1,
+            "counts": {"all": 1, "dictated": 0, "refined": 1, "asked": 0, "set_aside": 0},
+            "entries": [{"id": "one", "kind": "refined", "outcome": "refined", "style": "Prompt",
+                         "text": "A kept sentence.", "time": "16:42", "app": "Terminal"}],
+            "groups": [{"day": "Today", "count": 1, "entries": [
+                {"id": "one", "kind": "refined", "outcome": "refined", "style": "Prompt",
+                 "text": "A kept sentence.", "time": "16:42", "app": "Terminal"}]}],
+            "today": {"words": 1, "pastes": 1},
+        }
+        self.page.route("**/api/state", lambda route: route.fulfill(json=state))
+        self.page.route("**/api/history/list", lambda route: route.fulfill(json=history))
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
+        self.page.wait_for_selector(".history-item")
+
+    def test_compact_rail_uses_real_mic_agent_and_drawn_density(self):
+        self.load_history()
+        status = self.page.locator("#status")
+        self.assertEqual(status.locator(".line").count(), 2)
+        self.assertIn("MacBook Pro Microphone", status.inner_text())
+        self.assertIn("Claude Code, ready", status.inner_text())
+        self.assertNotIn("for your words", status.inner_text())
+        self.assertLess(status.bounding_box()["height"], 100)
+        self.assertEqual(status.locator(".line").first.evaluate(
+            "(el) => getComputedStyle(el).paddingTop"), "0px")
+        self.assertEqual(status.locator(".line").first.evaluate(
+            "(el) => getComputedStyle(el).borderTopWidth"), "0px")
+        selected = self.page.locator('[data-route="history"] .nav-text')
+        self.assertEqual(selected.inner_text(), "History")
+        self.assertEqual(selected.evaluate("(el) => getComputedStyle(el).textTransform"), "none")
+        self.assertNotIn("Mono", selected.evaluate("(el) => getComputedStyle(el).fontFamily"))
+
+    def load_module(self, name, data):
+        self.page.set_content('<!doctype html><html><head></head><body><main id="page" class="page"></main></body></html>')
+        for asset in ("tokens.css", "app.css", f"{name}.css"):
+            self.page.add_style_tag(path=str(ROOT / "flow/home/static" / asset))
+        self.page.add_script_tag(path=str(ROOT / "flow/home/static/runtime.js"))
+        self.page.add_script_tag(path=str(ROOT / "flow/home/static" / f"{name}.js"))
+        self.page.evaluate("""
+        ({name, data}) => {
+          const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+          window.context = {esc, icon: () => '<svg class="icon"></svg>', C: {}, HERE: 'this Mac'};
+          document.getElementById('page').innerHTML = FlowPages.render(name, data, context);
+        }
+        """, {"name": name, "data": data})
+
+    def test_notes_drawn_titles_borders_density_and_empty_shortcut_line(self):
+        notes = json.loads((ROOT / "tests/fixtures/notes_index.json").read_text(encoding="utf-8"))
+        self.load_module("notes", notes)
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        self.assertEqual(self.page.locator('.notes-head h1').evaluate(
+            '(el) => getComputedStyle(el).fontSize'), '28px')
+        card = self.page.locator('.notecard').first
+        self.assertEqual(card.evaluate('(el) => getComputedStyle(el).borderTopWidth'), '1px')
+        self.assertEqual(card.evaluate('(el) => getComputedStyle(el).minHeight'), '132px')
+        self.assertEqual(card.locator('strong').evaluate('(el) => getComputedStyle(el).fontSize'), '14px')
+        self.assertEqual(card.locator('p').evaluate('(el) => getComputedStyle(el).lineHeight'), '20px')
+        self.assertEqual(card.locator('.m').evaluate('(el) => getComputedStyle(el).fontSize'), '12px')
+        page_box = self.page.locator('#page').bounding_box()
+        new_box = self.page.locator('.notes-head [data-act="note-new"]').bounding_box()
+        self.assertAlmostEqual(new_box['x'] + new_box['width'], page_box['x'] + page_box['width'] - 40, delta=2)
+        heights = [card.evaluate('(el) => el.getBoundingClientRect().height')
+                   for card in self.page.locator('.notecard').all()]
+        self.assertEqual(len(set(heights[:3])), 1)
+        self.assertTrue(all(132 <= height <= 140 for height in heights))
+        empty = json.loads((ROOT / "tests/fixtures/notes_empty.json").read_text(encoding="utf-8"))
+        self.load_module("notes", empty)
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        copy_box = self.page.locator('.notes-empty-copy').first.bounding_box()
+        keys = self.page.locator('.notes-empty-keys')
+        self.assertEqual(keys.locator('.kbd').count(), 3)
+        self.assertGreaterEqual(keys.bounding_box()['y'], copy_box['y'] + copy_box['height'])
+
+    def test_ask_drawn_title_separate_keycaps_borders_and_spacing(self):
+        data = {
+            "shortcuts": {"ask": "ctrl+opt+cmd"}, "cli": "claude",
+            "project": {"current": "/work/billing", "recent": ["/work/billing"]},
+            "conversations": {"count": 1, "current": {
+                "conv": "retry", "title": "Retry: worker or scheduler?", "when": "14:20",
+                "turns": 4, "ws_leaf": "billing", "lens": "Architect"}, "past": []},
+            "history": {"choice": "keep", "keeping": True},
+            "lenses": {"selected": "architecture", "lenses": [
+                {"key": "architecture", "label": "Architect", "summary": "How it fits together."},
+                {"key": "business", "label": "Sceptic", "summary": "What could go wrong."},
+                {"key": "none", "label": "Plain", "summary": "Short and direct."}]},
+        }
+        self.load_module("ask", data)
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        self.assertEqual(self.page.locator('.ask-head h1').evaluate(
+            '(el) => getComputedStyle(el).fontSize'), '28px')
+        keys = self.page.locator('.ask-head .kbd')
+        self.assertEqual(keys.count(), 3)
+        self.assertEqual(keys.all_inner_texts(), ['⌃', '⌥', '⌘'])
+        self.assertEqual(self.page.locator('.ask-conversations').evaluate(
+            '(el) => getComputedStyle(el).borderTopWidth'), '1px')
+        self.assertEqual(self.page.locator('.ask-lens').first.evaluate(
+            '(el) => getComputedStyle(el).borderTopWidth'), '1px')
+        self.assertEqual(self.page.locator('.ask-home').evaluate(
+            '(el) => getComputedStyle(el).rowGap'), '24px')
+
+
+if __name__ == "__main__":
+    unittest.main()

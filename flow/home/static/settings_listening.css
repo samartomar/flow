@@ -67,10 +67,11 @@
   border-top: 1px solid var(--line);
 }
 .listening-popover-foot .settings-switch { color: var(--ink-2); }
+.settings-body:has(.listening-back) { position: static; }
 .listening-back {
-  position: fixed;
-  top: calc(50% - 304px);
-  left: calc(50% - 190px);
+  position: absolute;
+  top: 16px;
+  left: 220px;
   z-index: 61;
 }
 .settings-main:has(.listening-back) .settings-head h3 { margin-left: 92px; }
@@ -155,15 +156,13 @@
 }
 @media (max-width: 1100px) {
   .listening-popover { left: max(16px, calc(50% - 45px)); }
-  .listening-back { top: calc(50% - 284px); left: calc(50% - 180px); }
+  .listening-back { left: 200px; }
 }
 @media (max-width: 700px) {
   .listening-popover { top: 76px; left: 16px; }
   .listening-languages { grid-template-columns: 1fr; }
   .listening-language { min-height: 40px; height: auto; }
   .listening-language-actions { flex-wrap: wrap; }
-  .settings-main:has(.listening-back) .settings-head h3 { margin-left: 0; }
-  .listening-back { position: static; justify-self: start; margin-bottom: -8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .listening-language, .listening-mic-option { transition: none; }
