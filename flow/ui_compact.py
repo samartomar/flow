@@ -129,7 +129,7 @@ from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_panel, mac_shape
 from .ui import RING as SEAM
 from .theme import (
     BAR_GAP, BAR_W, BARS, DIMBAR, DIMBAR_RECOVER, METER_UNLIT,
-    PANEL_W, PILL_H, PILL_W, RECOVER, STRIP, REFINE as REFINE_TINT,
+    PANEL_W, PILL_H, PRIMARY_PILL_W as PILL_W, RECOVER, STRIP, REFINE as REFINE_TINT,
 )
 from . import kinds
 from . import live
@@ -176,7 +176,7 @@ PILL_ALPHA = 0.94
 SPLIT_OPEN_SEC = 0.150
 SPLIT_CLOSE_SEC = 0.300
 SPLIT_GAP = 6
-SPLIT_W = 192
+SPLIT_W = PILL_W
 TOOLTIP_H = 30
 TOOLTIP_HINT_H = 44
 SPLIT_RECTS = (
@@ -1380,7 +1380,7 @@ class CompactPill(tk.Tk):
     _failure_strip_code = ""
     _notifications = None
     _health_sent = None
-    _split = False
+    _split = True
     _hover_part = ""
     _hovering = False
     _split_open_at = None

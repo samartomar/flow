@@ -20,17 +20,22 @@ from test_busy_card import busy as busy_news, card_pill as busy_card_pill  # noq
 from test_menu import FakeMenu, FakeVar  # noqa: E402
 
 
-class TestRestingPillRegression(unittest.TestCase):
-    def test_rest_draw_and_geometry_match_the_integration_baseline(self):
+class TestPrimaryPill(unittest.TestCase):
+    def test_rest_is_the_three_capsule_control_without_hover(self):
         p = pill(State.IDLE, armed=False)
         p._draw()
-        c = p.canvas
-        self.assertEqual((uc.PILL_W, uc.PILL_H), (120, 34))
-        self.assertFalse(p._split)
+        self.assertEqual((uc.PILL_W, uc.PILL_H), (192, 34))
+        self.assertTrue(p._split)
         self.assertEqual(p._capsule_off, 0)
-        payload = repr((c.polys, c.rects, c.lines, c.arcs, c.ovals, c.texts)).encode()
-        self.assertEqual(hashlib.sha256(payload).hexdigest(),
-                         "fa1852ea723c194c51f55d3302d081e71d4bf69938550a1870c1ca737c581fd0")
+        self.assertEqual(
+            [bbox for _points, bbox in bodies(p, uc.SHELL)],
+            [(0, 0, 44, 34), (50, 0, 118, 34), (124, 0, 192, 34)],
+        )
+        self.assertEqual(p._mac_pieces(), [
+            (0, 0, 44, 34, 17, "all"),
+            (50, 0, 68, 34, 17, "all"),
+            (124, 0, 68, 34, 17, "all"),
+        ])
 
 
 class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
