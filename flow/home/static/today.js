@@ -1,40 +1,154 @@
 "use strict";
 
 (() => {
-  let storedDismissedTip = "";
+  let storedDismissedTip = "", currentData = null, currentContext = null;
+  const openMenus = new Set();
   try { storedDismissedTip = localStorage.getItem("flow-tip-dismissed") || ""; } catch (_) { /* private */ }
 
+  const OUTCOMES = {dictated: "Dictated", asked: "Asked", set_aside: "Set aside",
+    not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said"};
+  const wordCount = (row) => row.words || String(row.text || "").trim().split(/\s+/).filter(Boolean).length;
+  const project = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
+  const shortDate = (seconds) => seconds ? new Date(seconds * 1000).toLocaleDateString("en-GB", {day: "numeric", month: "short"}) : "Earlier";
+
+  function sparkline(series) {
+    if (!series || series.length < 2) return "";
+    const values = series.map((item) => Math.max(0, Math.min(100, 100 - Number(item.errors_per_hundred || 0))));
+    const low = Math.min(...values), high = Math.max(...values), range = high - low || 1;
+    const points = values.map((value, index) => `${index ? "L" : "M"}${Math.round(index * 260 / (values.length - 1))} ${Math.round(36 - (value - low) / range * 28)}`).join(" ");
+    return `<svg class="today-spark" viewBox="0 0 260 44" preserveAspectRatio="none" aria-label="Accuracy over time"><path d="${points}" fill="none" stroke="var(--hearing-mark)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="today-spark-axis"><span>${shortDate(series[0].at)}</span><span>Today</span></div>`;
+  }
+
+  function outcome(row) {
+    if (row.outcome === "refined") return `Refined as ${row.style || "a style"}`;
+    if (row.outcome === "dictated" && row.language) return `Dictated in ${row.language}`;
+    return OUTCOMES[row.outcome] || "Dictated";
+  }
+
+  function where(row) {
+    if (row.outcome === "set_aside") return row.why || "Too quiet to be sure it was you";
+    if (row.outcome === "not_pasted") return row.note || "Nothing was pasted";
+    if (row.outcome === "asked") return row.workspace ? `About the ${row.workspace} project` : row.ws ? `About the ${project(row.ws)} project` : row.agent || row.cli || "Agent";
+    if (row.outcome === "cancelled") return row.note || "Cancelled before anything was pasted";
+    if (row.outcome === "kept_as_said") return row.note || "Your words stayed as said";
+    return row.app ? `Pasted in ${row.app}` : "";
+  }
+
+  function rowActions(row, running, context) {
+    const {esc, icon, C} = context;
+    const stopped = !running;
+    const recovery = row.recover && row.outcome !== "kept_as_said";
+    const word = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" : "Recover";
+    if (recovery) return `<div class="today-actions keep"><button type="button" class="btn sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? 'disabled title="Start Flow to paste"' : ""}>${word}</button></div>`;
+    return `<div class="today-actions"><button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 13)}Copy</button><button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${icon("paste", C.muted, 13)}Paste again</button><details class="row-more" data-row-menu="${esc(row.id || row.text)}" ${openMenus.has(row.id || row.text) ? "open" : ""}><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 14)}</summary><div class="row-menu today-menu" role="menu"><button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button><button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button><button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button></div></details></div>`;
+  }
+
+  function todayRow(row, data, context, example = false) {
+    const {esc, icon, C, state} = context;
+    const key = row.id || row.text, expanded = state.expandedRows.has(key);
+    const long = wordCount(row) > 40 || String(row.text || "").length > 260;
+    const bad = ["set_aside", "not_pasted", "cancelled"].includes(row.outcome);
+    const kind = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "not_pasted" ? "error" : bad ? "warning" : "mic";
+    const colour = row.outcome === "asked" ? C.ask : row.outcome === "refined" ? C.refine : C.muted;
+    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}"><span class="today-time">${esc(row.time || (example ? "Example" : ""))}</span><div class="today-row-body"><div class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id || "")}">${esc(row.text)}</div>${row.answer ? `<div class="today-answer">${esc(row.answer)}</div>` : ""}${long ? `<button type="button" class="quiet-link today-show-all" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}${icon(expanded ? "chevron-up" : "chevron-down", C.muted, 13)}</button>` : ""}<div class="today-meta"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${example ? "Example" : `${icon(kind, colour, 13)}${esc(outcome(row))}`}</span><span class="today-where">${esc(where(row))}</span>${example ? "" : rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
+  }
+
+  function banners(data, context) {
+    const {esc, icon, C, HERE} = context;
+    const failure = (data.failures || []).find((item) => item.level >= 3);
+    if (failure) {
+      const stopped = failure.code === "core_crashed" || data.health === "stopped";
+      const permission = failure.code === "permission_off";
+      const title = stopped ? "Dictation has stopped." : permission ? "Input Monitoring is off." : "Flow needs you.";
+      const quit = /quit at \d{1,2}:\d{2}/.exec(failure.sentence || "");
+      const sentence = stopped ? quit ? `Flow’s background part ${quit[0]}.` : "Flow’s background part quit. Your recent words are still here." : permission ? "Your shortcut does nothing until it’s on." : failure.sentence;
+      return `<section class="today-banner banner ${stopped ? "wrong" : "needs-you"}" data-failure="${esc(failure.code)}">${icon(stopped ? "stopped" : "warning", stopped ? C.red : C.amber, 18)}<div><strong>${esc(title)}</strong> ${esc(sentence)}</div><div class="today-banner-actions">${stopped ? '<button type="button" class="btn sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}<button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(failure.fix.action)}">${esc(failure.fix.label)}</button></div></section>`;
+    }
+    if (!data.agent_available) return `<section class="today-banner banner info">${icon("terminal", C.muted, 18)}<div><strong>Refine and Ask are off.</strong> No Claude Code or Codex on ${esc(HERE)}.</div><a class="btn sm" href="#/settings">Choose an agent</a></section>`;
+    return "";
+  }
+
+  function statusMarkup(data, context) {
+    const {esc, icon, C} = context;
+    const status = data.status || {}, steps = data.setup || [];
+    const done = steps.filter((step) => step.done).length;
+    const micStep = steps.find((step) => step.id === "mic");
+    const mic = status.mic?.name || (micStep?.done ? micStep.detail : "");
+    const health = data.day_one ? `Setting up · ${done} of ${steps.length}` : !data.agent_available ? "Ready for dictation" : ({ready: "Ready", listening: "Listening", working: "Working", needs_you: "Needs you", stopped: "Stopped"}[data.health] || "Ready");
+    const healthIcon = data.day_one ? "working" : data.health === "stopped" ? "stopped" : data.health === "needs_you" ? "warning" : "voice";
+    const colour = data.health === "stopped" ? C.red : data.health === "needs_you" ? C.amber : C.green;
+    const meter = `<span class="meter ${["ready", "listening"].includes(data.health) ? "live" : ""}" data-meter="9">${"<i></i>".repeat(9)}</span>`;
+    const lines = [];
+    if (data.day_one) lines.push(`<div class="row line">${icon("download", C.muted, 15)}<span>Speech model ${esc((steps.find((step) => step.id === "model")?.detail || "").replace(/^Downloading,?\s*/, ""))}</span></div>`);
+    if (data.health === "needs_you") lines.push(`<div class="row line">${icon("keyboard", C.amber, 15)}<span>Input Monitoring is off</span></div>`);
+    if (data.health === "stopped") lines.push(`<div class="row line">${icon("info", C.red, 15)}<span>${esc(data.failures?.[0]?.sentence || "Dictation has stopped")}</span></div>`);
+    if (mic && data.health !== "stopped") lines.push(`<div class="row line">${icon("mic", C.muted, 15)}<span class="grow">${esc(mic)}</span>${meter}</div>`);
+    if (!data.day_one && data.health !== "stopped") lines.push(`<div class="row line">${icon("terminal", C.muted, 15)}<span>${data.agent_available ? `${esc(status.agent?.label || status.agent?.name || data.cli || "Agent")}, ${esc(status.agent?.state || "ready")}` : "No agent: Refine and Ask are off"}</span></div>`);
+    return `<div class="row health">${icon(healthIcon, colour, 15)}<strong class="grow">${esc(health)}</strong></div>${lines.join("")}`;
+  }
+
+  function setupCard(data, steps, done, nextStep, context) {
+    const {esc, icon, C} = context;
+    return `<section class="card setup-today"><div class="setup-progress"><h2 class="grow">Finish setting up</h2><div class="progress green"><div data-w="${Math.round(done / steps.length * 100)}"></div></div><span class="note setup-count">${done} of ${steps.length}</span></div><div class="setup-checklist">
+      ${steps.map((item) => `<div class="check ${item.done ? "done" : ""} ${item.id === "model" && data.model.state === "loading" ? "setup-download" : ""}"><span class="tick">${item.done ? icon("check", "#FFFFFF", 14) : ""}</span><div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : item.id === "model" && data.model.state === "loading" ? `<div class="progress setup-download-bar"><div data-w="${Math.round((data.model.progress || 0) * 100)}"></div></div>` : item.id === "languages" ? `<a class="btn sm ${item === nextStep ? "primary" : ""}" data-act="today-languages" href="#/settings">${esc(item.action)}</a>` : item.id === "workspace" ? `<button type="button" class="btn sm" data-act="today-workspace">${esc(item.action)}</button>` : item.id === "history" ? `<button type="button" class="btn sm" data-act="today-history-keep">${esc(item.action)}</button>` : `<a class="btn sm" href="#/${esc(item.page)}">${esc(item.action || "Open")}</a>`}</div>`).join("")}</div></section>`;
+  }
+
+  function shortcut(shortcut, esc) {
+    const symbols = {ctrl: "⌃", control: "⌃", cmd: "⌘", command: "⌘", meta: "⌘", alt: "⌥", option: "⌥", shift: "⇧"};
+    return `<span class="keys">${String(shortcut || "your dictation keys").split("+").map((key) => `<span class="kbd">${esc(symbols[key.trim().toLowerCase()] || key.trim())}</span>`).join("")}</span>`;
+  }
+
+  function loadingMarkup() {
+    const fixture = typeof window !== "undefined" && window.flowTodayFixture || {};
+    const date = fixture.date || new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
+    const count = fixture.stats?.today_count;
+    const note = currentContext ? currentContext.icon("note", currentContext.C.text, 14) : "";
+    const chevron = currentContext ? currentContext.icon("chevron-right", currentContext.C.muted, 13) : "";
+    const widths = [55, 35, 0, 0, 0, 0, 60];
+    const rows = widths.map((width) => `<article class="today-row"><span><i class="today-skel h12 w36"></i></span><div><i class="today-skel h15 w94"></i>${width ? `<i class="today-skel h15 w${width}"></i>` : ""}<i class="today-skel h22 w150"></i></div></article>`).join("");
+    const rail = [20, 44, 14, 44, 14, 28, 1, 44, 1, 14, 28].map((height, index) => `<i class="today-skel h${height} w${[60, 45, 80, 100, 60, 130, 100, 80, 100, 90, 120][index]}"></i>`).join("");
+    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${note}Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">What you said</h2>${count == null ? "" : `<span class="note today-count">${count} today</span>`}<a class="btn ghost sm" href="#/history">All history${chevron}</a></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
+  }
+
   function render(data, context) {
+    currentData = data;
+    currentContext = context;
     const {esc, icon, C, HERE, state} = context;
     const s = data.stats || {}, a = data.accuracy || {}, receipt = data.receipt || {};
-    const done = data.setup.filter((item) => item.done).length + (data.history.choice ? 1 : 0);
-    const steps = [...data.setup, {id: "history", title: "History", done: Boolean(data.history.choice),
-      detail: data.history.choice === "keep" ? "On, on this device only" : data.history.choice === "off" ? "Off" : "Choose whether to keep your words", page: "history"}];
-    const rows = (data.recent || []).map((row) => context.todayRow(row, data.running)).join("");
-    const example = context.todayRow({id: "", text: "Rename the config flag and keep the old name working.", outcome: "dictated", app: "VS Code", time: "Example"});
+    const steps = data.setup || [];
+    const done = steps.filter((item) => item.done).length;
+    const nextStep = steps.find((item) => !item.done && item.action && item.id !== "model");
+    const rows = (data.recent || []).map((row) => todayRow(row, data, context)).join("");
+    const example = todayRow({id: "", text: "Remind the team the demo starts at ten.", outcome: "dictated", app: "Slack"}, data, context, true);
     const dismissedTip = state.dismissedTip || storedDismissedTip;
     const tips = (data.tips || []).filter((tip) => tip.id !== dismissedTip).slice(0, 1);
-    return `<div class="page-head"><div class="grow"><h1>Today</h1><p class="sub">${data.day_one ? "Welcome to Flow. Your first words will appear here." : "What you said today, and where it landed."}</p></div><a class="btn ghost sm" href="#/history">All history</a></div>
-      ${!data.agent_available ? `<section class="card tight no-agent"><div class="row">${icon("chat", C.muted, 18)}<strong class="grow">Dictation is ready. Refine and Ask are off.</strong><a class="btn sm" href="#/models">Choose an agent</a></div></section>` : ""}
-      ${data.day_one ? `<section class="card setup-today"><div class="row"><h2 class="grow">Finish setting up</h2><span class="note">${done} of ${steps.length}</span></div>
-        <div class="progress green"><div data-w="${Math.round(done / steps.length * 100)}"></div></div>
-        ${steps.map((item) => `<div class="check ${item.done ? "done" : ""}">${icon(item.done ? "circlecheck" : "circle", item.done ? C.green : C.dim, 18)}<div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : `<a class="btn sm" href="#/${esc(item.page)}">Open</a>`}</div>`).join("")}
-        ${data.model.state === "loading" ? `<div class="row"><span class="note grow">Downloading the speech model</span><span class="note">${Math.round((data.model.progress || 0) * 100)}%</span></div><div class="progress"><div data-w="${Math.round((data.model.progress || 0) * 100)}"></div></div>` : ""}
-      </section>` : ""}
-      <div class="today-layout"><section class="today-list"><div class="row section-head"><h2 class="grow">Your words</h2><span class="note">${Number(s.today_words || 0).toLocaleString()} words today</span></div>
-        ${rows || (data.day_one ? `<div class="example-row"><span class="badge">Example</span>${example}</div>` : '<p class="note empty-list">Nothing yet. Hold your dictation keys and say something.</p>')}
-      </section><aside class="today-rail"><section class="card summary-card">
-        <h2>How well Flow hears you</h2><div class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</div>
-        <p class="note">of your words come out right the first time${a.previous_percent != null ? `, ${a.trend === "steady" ? "unchanged" : a.trend === "down" ? "down" : "up"} from ${a.previous_percent}% last time` : ""}.</p>
-        <button type="button" class="btn sm" data-act="check-start">Measure again</button>
-        <hr class="rule"><h2>What left ${HERE} today</h2><p class="note">${esc(receipt.sentence || "")}</p>
-        <button type="button" class="quiet-link" data-act="receipt-open">Show what left</button>
+    return `<div class="today-page"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${esc(data.date || "")}</p></div>${data.day_one ? "" : `<button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes" title="Open notes">${icon("note", C.text, 14)}Open notes</button>`}</div>
+      ${banners(data, context)}
+      <div class="today-layout"><section class="today-main">${data.day_one ? setupCard(data, steps, done, nextStep, context) : ""}<div class="section-head"><h2 class="grow">What you said</h2>${data.day_one ? "" : `<span class="note today-count">${Number(s.today_count ?? (data.recent || []).length).toLocaleString()} today</span><a class="btn ghost sm" href="#/history">All history${icon("chevron-right", C.muted, 13)}</a>`}</div><div class="today-list ${data.running ? "" : "stopped"}">
+        ${rows || (data.day_one ? `<div class="today-empty"><strong>Nothing said yet</strong><p>Click where you’d type in any app, hold ${shortcut(data.shortcuts?.dictate, esc)} and talk. Let go, and the words land there and show up here.</p><div class="example-row">${example}</div></div>` : '<p class="note empty-list">Nothing yet. Hold your dictation keys and say something.</p>')}
+        ${!data.day_one && Number(s.today_count || 0) > (data.recent || []).length ? `<div class="today-list-foot"><span>${Number(s.today_count) - (data.recent || []).length} more today</span><a class="btn ghost sm" href="#/history">Show all${icon("chevron-down", C.muted, 13)}</a></div>` : ""}
+      </div></section><aside class="today-rail">${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Rewrite what you said</h2><p>After a rough line lands, hold the keys again and say <strong>polish that</strong>. Flow rewrites it in place and shows what changed.</p></section>` : `<section class="card summary-card">
+        <h2>${icon("chart", C.muted, 15)}How well Flow hears you</h2><div class="today-accuracy"><span class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</span><span>of your words come out right the first time</span></div>
+        ${sparkline(a.series)}
+        ${a.previous_percent != null ? `<div class="today-trend">${icon("check", C.green, 13)} ${a.trend === "steady" ? "Unchanged" : a.trend === "down" ? "Down" : "Up"} from ${a.previous_percent}% on ${shortDate(a.previous_at)}</div>` : ""}
+        <button type="button" class="btn sm" data-act="check-start" title="Read one paragraph aloud, under a minute">${icon("retry", C.text, 13)}Measure again</button>
+        <hr class="rule"><div class="today-figures"><div><strong class="today-words">${Number(s.today_words || 0).toLocaleString()}</strong><span>words today</span></div><div><strong class="today-apps">${Number(s.apps || 0).toLocaleString()}</strong><span>apps you dictated into</span></div></div>
+        <hr class="rule"><div class="today-privacy">${icon("shield", C.muted, 15)}<span>${esc(receipt.sentence || `Your audio never left ${HERE}.`)}</span></div>
+        <button type="button" class="quiet-link" data-act="receipt-open">${receipt.texts ? `See the ${receipt.texts} texts` : "Show what left"}${icon("chevron-right", C.muted, 13)}</button>
         ${state.receiptItems ? `<div class="receipt-detail">${state.receiptItems.map((item) => `<p><span class="note">${esc(item.agent)} · ${esc(item.kind)}</span>${esc(item.text)}</p>`).join("") || '<p class="note">Nothing left this machine today.</p>'}<button type="button" class="quiet-link" data-act="receipt-close">Hide the texts</button></div>` : ""}
-        ${tips.map((tip) => `<hr class="rule"><div class="tip-line"><strong>${esc(tip.title)}</strong><button type="button" class="icon-btn" aria-label="Dismiss tip" data-act="tip-dismiss" data-id="${esc(tip.id)}">${icon("x", C.soft, 13)}</button><p class="note">${esc(tip.text)}</p></div>`).join("")}
-      </section></aside></div>`;
+        ${tips.map((tip) => `<hr class="rule"><div class="today-tip"><span><strong>${esc(tip.title)}</strong> ${esc(tip.text)}</span><button type="button" class="icon-btn sm" aria-label="Dismiss tip" title="Dismiss" data-act="tip-dismiss" data-id="${esc(tip.id)}">${icon("x", C.soft, 13)}</button></div>`).join("")}
+      </section>`}</aside></div></div>`;
   }
 
   const actions = {
+    "today-workspace": (_element, context) => context.run(async () => {
+      await context.api("settings/workspace/add", {});
+      return context.fetchPage("home");
+    }),
+    "today-history-keep": (_element, context) => context.run(async () => {
+      await context.api("history/choice", {choice: "keep"});
+      return context.fetchPage("home");
+    }, "History is on, on this device only"),
     "check-start": (_element, context) => {
       if (context.current() === "home") {
         context.location.hash = "#/dictate";
@@ -64,8 +178,42 @@
     },
   };
 
+  if (typeof document !== "undefined") {
+    document.addEventListener("toggle", (event) => {
+      const menu = event.target.closest?.(".row-more[data-row-menu]");
+      if (menu) {
+        if (menu.open) openMenus.add(menu.dataset.rowMenu);
+        else openMenus.delete(menu.dataset.rowMenu);
+      }
+    }, true);
+    const sync = () => {
+      const page = document.getElementById("page");
+      if (page.querySelector(".history-skeleton[aria-label='Loading Today']")) {
+        page.innerHTML = loadingMarkup();
+        return;
+      }
+      if (!currentData || !currentContext || !document.querySelector("#page > .today-page, #page > .today-loading")) return;
+      const status = document.getElementById("status");
+      if (!status) return;
+      const html = statusMarkup(currentData, currentContext);
+      if (status.dataset.todayDesired !== html || status.innerHTML !== status.dataset.todayNormalized) {
+        status.innerHTML = html;
+        status.dataset.todayDesired = html;
+        status.dataset.todayNormalized = status.innerHTML;
+      }
+      status.dataset.todayHealth = currentData.day_one ? "setting-up" : currentData.health;
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(document.getElementById("page"), {childList: true});
+    observer.observe(document.getElementById("status"), {childList: true});
+  }
+
   window.FlowPages.register("home", {
-    load: "home",
+    load: (context) => {
+      currentContext = context;
+      if (typeof window !== "undefined" && window.flowTodayFixture) currentData = window.flowTodayFixture;
+      return context.api("home");
+    },
     render,
     actions,
   });
