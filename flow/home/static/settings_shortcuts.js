@@ -56,8 +56,7 @@
     }
     const partial = recorder.mods?.length ? `<span class="say">Holding <span class="keys">${recorder.mods.map((part) =>
       `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` :
-      `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span>` +
-      `<span class="settings-recorder-target">Mouse side, middle and headset call buttons work too.</span></span>`;
+      `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span></span>`;
     return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +
       partial + `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
   };

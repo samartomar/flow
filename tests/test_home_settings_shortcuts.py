@@ -1,9 +1,12 @@
+import queue
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from flow.keys_mac import Helper
+from test_home import Pumped
 
 
 STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
@@ -148,6 +151,7 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
   assert.match(definition.render(base, context), /Hold the keys you want for Dictate/);
   assert.match(definition.render(base, context), /class="recorder listening"/);
+  assert.doesNotMatch(definition.render(base, context), /Mouse side, middle and headset call buttons work too/);
   const key = (key, mods = {}) => ({key, ...mods, repeat: false,
     preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }});
   listeners.keydown.at(-1)(key('Control', {ctrlKey: true}));
@@ -197,11 +201,21 @@ class TestShortcutRecorderStyles(unittest.TestCase):
         for text in (".recorder.listening", ".recorder.warn", ".recorder.ok",
                      "var(--waiting-tint)", "var(--needs-you-tint)", "var(--hearing-tint)",
                      ":focus-visible", "@media (max-width: 800px)",
-                     "@media (prefers-reduced-motion: reduce)"):
+                     "@media (prefers-reduced-motion: reduce)", "min-height: 52px",
+                     "padding: 8px 12px", "line-height: 16px"):
             self.assertIn(text, css)
+        self.assertNotIn("body:has(.settings-shortcut-row) .settings-dialog", css)
+        self.assertNotIn("flex-wrap: wrap", css)
 
 
 class TestNativeButtonRecorderQueue(unittest.TestCase):
+    def test_settings_exposes_supplied_recorder_device_identity(self):
+        h = Pumped(self)
+        h.home.hotkeys = SimpleNamespace(recorder_events=queue.Queue(), recorder_device_name="Jabra Evolve2")
+        status, page = h.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["recorder"]["device_name"], "Jabra Evolve2")
+
     def test_primary_buttons_reach_validation_without_dom_keyboard_events(self):
         helper = Helper("/nonexistent", own_pid=999)
         helper.keys = "ready"

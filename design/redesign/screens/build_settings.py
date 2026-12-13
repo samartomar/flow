@@ -76,6 +76,7 @@ def dialog(active, title, body, compact=False, extra=""):
 
 MIC = "MacBook Pro Microphone"
 HINDI = "Hindi and Hinglish speech isn’t supported. English with an Indian accent is."
+RECORD_ONLY = "Your answer is saved, but it doesn’t narrow detection yet."
 
 
 def every_day(compact=False):
@@ -120,7 +121,7 @@ def languages(compact=False):
     body = (f'<div class="searchbox">{I("search")} Search 25 languages</div>'
             '<div class="sgroup"><h4>Which languages do you speak?</h4>'
             f'<div class="langs">{ls}</div><button class="btn btn-secondary sm" style="margin-top:6px">Show 13 more {I("chevron-down")}</button></div>'
-            f'<div class="note-line">{I("info")}<span>{HINDI}</span></div>'
+            f'<div class="note-line">{I("info")}<span>{HINDI}<br>{RECORD_ONLY}</span></div>'
             '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-secondary">Choose all 25</button><button class="btn btn-primary">Use these 2</button></div>')
     back = '<button class="btn btn-secondary sm" style="margin-right:10px">Every day</button>'
     return dialog("every", back + "Languages", body, compact)

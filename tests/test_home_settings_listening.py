@@ -46,6 +46,9 @@ assert.equal((html.match(/role="switch"/g) || []).length, 3);
 assert.ok(html.includes('data-act="listening-pill"'));
 assert.ok(html.includes('<span>On</span>'));
 assert.ok(html.includes('<span>Off</span>'));
+assert.ok(html.includes('data-meter'));
+const heights = [...html.matchAll(/<i style="height:(\d+)px"><\/i>/g)].map((match) => Number(match[1]));
+assert.ok(new Set(heights).size > 1, 'Every day microphone uses variable-height bars');
 """
         result = run_node(script, STATIC / "settings.js", STATIC / "settings_listening.js")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -149,6 +152,7 @@ const context = {
   assert.ok(html.includes('Prefer AirPods when connected'));
   assert.ok(html.indexOf('data-name="MacBook Pro Microphone"') < html.indexOf('data-name="AirPods Pro"'));
   assert.ok(html.includes('Studio USB Mic'));
+  assert.match(html, /class="tag needs-you"[^>]*> Busy</);
   assert.match(html, /data-name="Studio USB Mic"[^>]*disabled/);
   await page.actions['listening-mic-select']({dataset: {name: 'AirPods Pro'}}, context);
   await page.actions['listening-mic-prefer']({}, context);
@@ -257,8 +261,11 @@ class TestListeningGeometry(unittest.TestCase):
         for rule in ("width: 340px", "grid-template-columns: 1fr 1fr",
                      "@media (max-width: 1100px)", "@media (max-width: 700px)",
                      ":focus-visible", "prefers-reduced-motion", "var(--raised)",
-                     "var(--on-primary)"):
+                     "var(--on-primary)", "top: 16px", "left: 220px",
+                     ".settings-body:has(.listening-back)"):
             self.assertIn(rule, css)
+        self.assertNotIn("top: calc(50% - 304px)", css)
+        self.assertNotIn(".listening-back { position: static", css)
 
 
 class TestListeningApi(unittest.TestCase):
