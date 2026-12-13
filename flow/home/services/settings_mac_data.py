@@ -10,6 +10,7 @@ from ..api import ApiError, _update_ready
 
 
 LABEL = "com.samartomar.flow"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def _agent_path() -> Path:
@@ -26,15 +27,52 @@ def _run(arguments: list[str]) -> None:
         raise ApiError(f"could not change Open at login: {detail}")
 
 
+def _windows_command() -> str:
+    arguments = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "flow"]
+    return subprocess.list2cmdline(arguments)
+
+
+def _windows_open_at_login() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, LABEL)
+            return bool(value)
+    except OSError:
+        return False
+
+
+def _set_windows_open_at_login(enabled: bool) -> None:
+    import winreg
+
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            if enabled:
+                winreg.SetValueEx(key, LABEL, 0, winreg.REG_SZ, _windows_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, LABEL)
+                except FileNotFoundError:
+                    pass
+    except OSError as exc:
+        raise ApiError(f"could not change Open at login: {exc}") from exc
+
+
 def open_at_login() -> bool:
+    if sys.platform == "win32":
+        return _windows_open_at_login()
     return sys.platform == "darwin" and _agent_path().is_file()
 
 
 def set_open_at_login(enabled: bool) -> None:
     if not isinstance(enabled, bool):
         raise ApiError("Open at login is true or false")
+    if sys.platform == "win32":
+        _set_windows_open_at_login(enabled)
+        return
     if sys.platform != "darwin":
-        raise ApiError("Open at login is available on this Mac only")
+        raise ApiError("Open at login is available on macOS and Windows")
     path = _agent_path()
     domain = f"gui/{os.getuid()}"
     if not enabled:

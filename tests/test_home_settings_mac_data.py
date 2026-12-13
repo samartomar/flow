@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -265,6 +266,50 @@ class TestThisMacApi(unittest.TestCase):
             status, error = h.call("POST", "/api/settings/this-mac", {"open_at_login": "yes"})
             self.assertEqual(status, 400)
             self.assertIn("true or false", error["error"])
+
+    def test_windows_open_at_login_uses_the_per_user_run_key(self):
+        h = Pumped(self)
+        values = {}
+
+        class Key:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def query(_key, name):
+            if name not in values:
+                raise FileNotFoundError(name)
+            return values[name], 1
+
+        def delete(_key, name):
+            if name not in values:
+                raise FileNotFoundError(name)
+            del values[name]
+
+        winreg = SimpleNamespace(
+            HKEY_CURRENT_USER=object(), REG_SZ=1,
+            OpenKey=mock.Mock(return_value=Key()), CreateKey=mock.Mock(return_value=Key()),
+            QueryValueEx=mock.Mock(side_effect=query),
+            SetValueEx=mock.Mock(side_effect=lambda _key, name, _reserved, _kind, value:
+                                 values.__setitem__(name, value)),
+            DeleteValue=mock.Mock(side_effect=delete),
+        )
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.dict(sys.modules, {"winreg": winreg}), \
+                mock.patch("flow.home.services.settings._api.available", return_value=[]):
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": True})
+            self.assertEqual(status, 200)
+            self.assertTrue(page["this_mac"]["open_at_login"])
+            expected = subprocess.list2cmdline([sys.executable, "-m", "flow"])
+            self.assertEqual(values, {"com.samartomar.flow": expected})
+            winreg.CreateKey.assert_called_with(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run")
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": False})
+            self.assertEqual(status, 200)
+            self.assertFalse(page["this_mac"]["open_at_login"])
+            self.assertEqual(values, {})
 
     def test_legacy_update_restart_preserves_held_key_safety_without_faking_an_install(self):
         h = Pumped(self)
