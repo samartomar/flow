@@ -23,20 +23,20 @@ class HistoryPageTest(unittest.TestCase):
     def seed(self, h):
         h.profile.history = "keep"
         now = time.time()
-        h.session.history.add(REFINED, "Look at why the export queue drains early.",
-                              at=now, heard="look at why the export cue drains early",
-                              corrected="look at why the export queue drains early",
-                              outcome="refined", style="Prompt", app="Terminal")
+        h.session.history.add(DICTATED, "Send the staging link.", at=now - 86400,
+                              how="pasted", app="Slack")
+        h.session.history.add(DICTATED, "Ask whether the cache key includes the platform.",
+                              at=now - 3, how="not pasted", app="Terminal")
+        h.session.history.add(SET_ASIDE, "and the cache key should still",
+                              at=now - 2, reason="unconfident")
         h.session.history.add(ASKED, "Should the retry live in the scheduler?",
                               at=now - 1, outcome="asked", ws="billing", conv="conversation-1")
         h.session.history.add(ANSWERED, "In the scheduler, which sees every batch.",
                               at=now - 0.5, conv="conversation-1")
-        h.session.history.add(SET_ASIDE, "and the cache key should still",
-                              at=now - 2, reason="unconfident")
-        h.session.history.add(DICTATED, "Ask whether the cache key includes the platform.",
-                              at=now - 3, how="not pasted", app="Terminal")
-        h.session.history.add(DICTATED, "Send the staging link.", at=now - 86400,
-                              how="pasted", app="Slack")
+        h.session.history.add(REFINED, "Look at why the export queue drains early.",
+                              at=now, heard="look at why the export cue drains early",
+                              corrected="look at why the export queue drains early",
+                              outcome="refined", style="Prompt", app="Terminal")
         h.session.history.flush()
 
     def test_search_counts_groups_and_asked_filter_come_from_real_entries(self):
@@ -55,6 +55,7 @@ class HistoryPageTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([row["kind"] for row in asked["entries"]], ["asked"])
         self.assertEqual(asked["entries"][0]["answer"], "In the scheduler, which sees every batch.")
+        self.assertEqual(asked["entries"][0]["workspace"], "billing")
         _status, all_rows = h.call("POST", "/api/history/list", {})
         self.assertEqual([group["day"] for group in all_rows["groups"]],
                          ["Today", "Yesterday"])

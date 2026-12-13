@@ -47,7 +47,7 @@
     if (row.outcome === "set_aside") return row.why || "Too quiet to be sure it was you";
     if (row.outcome === "not_pasted") return row.note || "Nothing was pasted";
     if (row.outcome === "cancelled") return row.note || "Cancelled before it landed";
-    if (row.outcome === "asked") return row.ws ? `About ${row.ws}` : (row.cli || "Ask");
+    if (row.outcome === "asked") return row.workspace ? `About the ${row.workspace} project` : row.ws ? `About ${row.ws}` : (row.cli || "Ask");
     return row.app ? `${row.outcome === "not_pasted" ? "Not pasted in" : "Pasted in"} ${row.app}` : "";
   }
 
@@ -96,6 +96,18 @@
     }).join("");
   }
 
+  function correctionSuggestions(detail, context) {
+    if (correction || pendingCorrection) return "";
+    const heard = String(detail.heard || "").split(/\s+/).map((word) => word.replace(/^\W+|\W+$/g, "").toLocaleLowerCase());
+    const fixed = String(detail.corrected || "").split(/\s+/);
+    return (detail.words || []).filter((word) => word.unsure).map((word) => {
+      const index = heard.indexOf(word.word.toLocaleLowerCase());
+      const right = index >= 0 ? fixed[index]?.replace(/^\W+|\W+$/g, "") : "";
+      if (!right || right.toLocaleLowerCase() === word.word.toLocaleLowerCase()) return "";
+      return `<button type="button" class="btn sm history-suggestion" data-act="heard-suggestion" data-wrong="${context.esc(word.word)}" data-right="${context.esc(right)}">Always write “${context.esc(right)}” for “${context.esc(word.word)}”</button>`;
+    }).join("");
+  }
+
   function correctionForm(context) {
     if (!correction || !heardView || correction.id !== heardView.id) return "";
     const esc = context.esc;
@@ -111,8 +123,8 @@
       <div class="history-layer"><span class="history-layer-name">What Flow heard</span><span>${heardWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">Flow fixed</span><span>${fixedWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">Landed</span><span>${context.esc(heardView.landed)}</span></div>
+      <div class="history-suggestions">${correctionSuggestions(heardView, context)}</div>
       ${correctionForm(context)}
-      <button type="button" class="btn ghost sm history-heard-close" data-act="heard-close">Close What Flow heard</button>
     </section>`;
   }
 
@@ -124,7 +136,7 @@
     const isExpanded = expanded.has(key);
     const tone = row.outcome === "set_aside" ? "needs-you" : ["not_pasted", "cancelled"].includes(row.outcome) ? "wrong" : row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : "";
     const glyph = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "set_aside" ? "warning" : ["not_pasted", "cancelled"].includes(row.outcome) ? "error" : "mic";
-    return `<article class="history-item${["set_aside", "not_pasted"].includes(row.outcome) ? " is-recoverable" : ""}" tabindex="0" data-row="${esc(key)}">
+    return `<article class="history-item${["set_aside", "not_pasted"].includes(row.outcome) ? " is-recoverable" : ""}${heardView && heardView.id === row.id ? " is-focus" : ""}" tabindex="0" data-row="${esc(key)}">
       <span class="history-time">${esc(row.time || "")}</span><div class="history-row-body">
         <div class="history-words${long && !isExpanded ? " is-clamped" : ""}" data-text="${esc(row.id)}">${highlight(row.text, data.query, esc)}</div>
         ${row.answer ? `<div class="history-answer">${highlight(row.answer, data.query, esc)}</div>` : ""}
@@ -211,7 +223,29 @@
     }, always ? `${wrong} becomes ${right} from now on` : "Fixed in this entry");
   }
 
+  function applyTheme(context, choice) {
+    window.flowTheme.apply(choice);
+    const styles = getComputedStyle(document.documentElement);
+    const roles = {text: "--ink", primary: "--on-primary", muted: "--ink-2", dim: "--ink-3",
+      soft: "--ink-3", code: "--ink-2", green: "--hearing-text", blue: "--waiting-text",
+      red: "--wrong-text", amber: "--needs-you-text", type: "--dictate-mark",
+      refine: "--refine-text", ask: "--ask-text"};
+    for (const [name, role] of Object.entries(roles)) context.C[name] = styles.getPropertyValue(role).trim();
+  }
+
   const actions = {
+    "theme": (element, context) => {
+      const previous = window.flowTheme.current();
+      const choice = element.dataset.value;
+      const menu = document.querySelector('[data-act="theme-menu"][aria-expanded="true"]');
+      if (menu) menu.click();
+      applyTheme(context, choice);
+      context.run(async () => {
+        try { await context.api("settings/theme", {theme: choice}); }
+        catch (error) { applyTheme(context, previous); throw error; }
+        return load(context);
+      }, "Theme changed");
+    },
     "history-kind": (element, context) => {
       view.kind = element.dataset.value;
       heardView = correction = pendingCorrection = null;
@@ -255,6 +289,12 @@
       pendingCorrection = null;
       context.redraw();
       document.querySelector("[data-history-fix='right']")?.focus();
+    },
+    "heard-suggestion": (element, context) => {
+      if (!heardView) return;
+      correction = {id: heardView.id, wrong: element.dataset.wrong, right: element.dataset.right};
+      pendingCorrection = {...correction};
+      context.redraw();
     },
     "history-fix-always": (_element, context) => applyCorrection(context, true),
     "history-fix-here": (_element, context) => applyCorrection(context, false),

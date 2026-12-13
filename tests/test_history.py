@@ -1041,7 +1041,7 @@ class TestThePagesAgainstARealSession(unittest.TestCase):
         h.flush()
         code, page = call("GET", "/api/history", {})
         self.assertEqual([e["text"] for e in page["entries"]],
-                         ["how do I widen a column", "check the logs"])
+                         ["check the logs", "how do I widen a column"])
         code, state = call("GET", "/api/state", {})
         self.assertEqual(state["exchanges"], 2)
         self.assertEqual(state["conversation"], s.conversation)

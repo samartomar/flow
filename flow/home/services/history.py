@@ -26,7 +26,7 @@ class HistoryService:
         query = body.get("query") if isinstance(body.get("query"), str) else ""
         query = " ".join(query.split())[:200]
         now = time.time()
-        everything = list(reversed(h.entries(HISTORY_FILTERS["all"]))) if h.choice == KEEP else []
+        everything = h.entries(HISTORY_FILTERS["all"]) if h.choice == KEEP else []
         wanted = HISTORY_FILTERS[kind]
         matched = [e for e in everything if matches(e, query)]
         shown = [e for e in matched if e["kind"] in wanted]
@@ -36,6 +36,8 @@ class HistoryService:
 
         def view(entry):
             result = _entry_view(entry, now)
+            if entry["kind"] == ASKED and entry.get("ws"):
+                result["workspace"] = _leaf(entry["ws"])
             if entry["kind"] == ASKED and entry.get("conv") in answers:
                 result["answer"] = answers[entry["conv"]]
             return result

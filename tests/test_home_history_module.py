@@ -30,6 +30,7 @@ setTimeout(() => {
   assert.ok(expanded.includes('What Flow heard'));
   assert.ok(expanded.includes('Flow fixed'));
   assert.ok(expanded.includes('Landed'));
+  assert.ok(expanded.includes('Always write “queue” for “cue”'));
   console.log('history module ok');
 }, 0);
 """

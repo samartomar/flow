@@ -14,7 +14,7 @@
 .history-item { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; padding: 14px 20px; align-items: start; position: relative; outline: none; }
 .history-item + .history-item { border-top: 1px solid var(--line); }
 .history-item:hover { background: var(--row-hover); }
-.history-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.history-item:focus-visible, .history-item.is-focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .history-time { font: var(--text-caption); color: var(--ink-3); padding-top: 2px; font-variant-numeric: tabular-nums; }
 .history-row-body { min-width: 0; }
 .history-words { font: 400 15px/22px var(--font-ui); color: var(--ink); max-width: var(--measure); overflow-wrap: anywhere; hyphens: manual; white-space: pre-wrap; }
@@ -28,6 +28,8 @@
 .history-item:hover .history-actions, .history-item:focus-within .history-actions { opacity: 1; }
 .history-actions .history-recover { opacity: 1; order: -1; }
 .history-item.is-recoverable .history-actions { opacity: 1; }
+.history-item.is-recoverable .history-actions > :not(.history-recover) { display: none; }
+.history-item.is-recoverable:hover .history-actions > :not(.history-recover), .history-item.is-recoverable:focus-within .history-actions > :not(.history-recover) { display: flex; }
 .history-more { position: relative; }
 .history-more > summary { list-style: none; cursor: pointer; }
 .history-more > summary::-webkit-details-marker { display: none; }
@@ -42,6 +44,8 @@
 .history-unsure { display: inline; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted var(--needs-you-mark) 2px; text-underline-offset: 3px; }
 .history-unsure:hover, .history-unsure:focus-visible { background: var(--needs-you-tint); border-radius: 3px; }
 .history-fix-mark { background: var(--hearing-tint); border-radius: 3px; padding: 0 2px; }
+.history-suggestions { display: flex; gap: 6px; flex-wrap: wrap; }
+.history-suggestions:not(:empty) { padding: 10px 14px 0; }
 .history-heard-close { margin: 6px 10px 8px; }
 .history-correction, .history-correction-confirm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 12px 14px; border-top: 1px solid var(--line); background: var(--sheet-sunken); }
 .history-correction label { display: grid; gap: 4px; color: var(--ink-3); font: var(--text-caption); }
@@ -60,6 +64,12 @@
 .history-sk-time { height: 12px; width: 36px; }
 .history-sk-words { height: 15px; width: 90%; }
 .history-sk-meta { height: 22px; width: 150px; }
+
+.history-head h1 { font: 600 1.75rem/2.25rem var(--font-ui); }
+.history-head .sub, .history-search input, .history-answer, .history-heard, .history-empty, .history-correction .input { font-size: .875rem; line-height: 1.25rem; }
+.history-head-actions .btn { font-size: .875rem; }
+.history-daybar, .history-time, .history-meta, .history-layer-name, .history-list-foot, .history-filters button, .history-actions .btn, .history-show-all, .history-correction label { font-size: .75rem; line-height: 1rem; }
+.history-words { font-size: .9375rem; line-height: 1.375rem; }
 
 @media (max-width: 1100px) {
   #page:has(.history-page), #page:has(.history-choice) { padding: 24px 28px 32px; }

@@ -50,6 +50,7 @@ class HistoryRealDomTest(unittest.TestCase):
   window.currentData = allData;
   window.calls = [];
   window.copied = [];
+  window.flowTheme = {current: () => document.documentElement.dataset.theme || 'light', apply: (theme) => { document.documentElement.dataset.theme = theme; }};
   Object.defineProperty(navigator, 'clipboard', {value: {writeText: async (text) => copied.push(text)}});
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   window.draw = () => { document.getElementById('page').innerHTML = FlowPages.render('history', currentData, window.context); };
@@ -115,6 +116,17 @@ class HistoryRealDomTest(unittest.TestCase):
         self.page.evaluate("document.getElementById('page').innerHTML = '<div class=\"history-skeleton\"></div>'")
         self.page.wait_for_selector('.history-loading .history-skeleton-row')
         self.assertEqual(self.page.locator('.history-skeleton-row').count(), 8)
+
+    def test_text_scale_and_dark_theme_keep_rows_readable(self):
+        words = self.page.locator('[data-row="refined"] .history-words')
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '15px')
+        self.page.evaluate("document.documentElement.style.fontSize = '200%'")
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '30px')
+        self.page.evaluate("document.documentElement.style.fontSize = ''")
+        self.page.evaluate("const button = document.createElement('button'); button.dataset.act = 'theme'; button.dataset.value = 'dark'; document.body.appendChild(button); button.click(); button.remove();")
+        self.page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
+        self.assertEqual(self.page.locator('.history-item').count(), 5)
+        self.assertEqual(self.page.locator('.history-list').evaluate('(el) => getComputedStyle(el).backgroundColor'), 'rgb(41, 38, 34)')
 
     def test_no_results_clear_and_long_row_expansion(self):
         self.page.locator('#history-q').fill('quarterly forecast')
