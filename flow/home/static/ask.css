@@ -34,6 +34,10 @@
   .ask-lens-top { flex-wrap: wrap; }
 }
 @container home (max-width: 760px) {
+  .ask-home { grid-template-columns: minmax(0, 1fr); }
+  .ask-project .name { width: auto; }
+  .ask-project { flex-wrap: wrap; }
+  .ask-home .section-head { flex-wrap: wrap; }
   .ask-lenses { grid-template-columns: 1fr; }
   .ask-conversation { grid-template-columns: 1fr; }
   .ask-meta { white-space: normal; }

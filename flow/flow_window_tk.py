@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import os
 import re
 import sys
@@ -24,12 +25,23 @@ from .ui import (
 
 
 def _rounded(canvas, x1, y1, x2, y2, radius, **kwargs):
-    points = [
-        x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
-        x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
-        x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1,
-    ]
-    return canvas.create_polygon(points, smooth=True, splinesteps=16, **kwargs)
+    # Aqua's polygon smoothing bevels the corners on small controls. Sample
+    # the four arcs explicitly so chip ends stay round at both backing scales.
+    points = []
+    radius = min(radius, (x2 - x1) / 2, (y2 - y1) / 2)
+    for cx, cy, start in ((x2 - radius, y1 + radius, -90), (x2 - radius, y2 - radius, 0),
+                          (x1 + radius, y2 - radius, 90), (x1 + radius, y1 + radius, 180)):
+        for angle in range(start, start + 91, 15):
+            points.extend((cx + radius * math.cos(math.radians(angle)),
+                           cy + radius * math.sin(math.radians(angle))))
+    return canvas.create_polygon(points, **kwargs)
+
+
+def _arrow(canvas, x, y, colour, *, size):
+    mid = y + size / 2
+    canvas.create_line(x + 1, mid, x + size - 1, mid, width=1.5, fill=colour)
+    canvas.create_line(x + 8, mid - 5, x + size - 1, mid, x + 8, mid + 5,
+                       fill=colour, width=1.5, joinstyle=tk.ROUND)
 
 
 def _chevron(canvas, x, y, colour, down=False):
@@ -202,6 +214,7 @@ class ConversationTranscript:
             yscrollcommand=None,
         )
         scrollbar = tk.Scrollbar(self.frame, orient="vertical", command=self.canvas.yview)
+
         def scroll(first, last):
             scrollbar.set(first, last)
             if float(last) - float(first) < 1:
@@ -215,8 +228,6 @@ class ConversationTranscript:
         self.canvas.pack(side="left", fill="both", expand=True)
         self.inner.bind("<Configure>", self._region)
         self.canvas.bind("<Configure>", self._width)
-        self.canvas.bind("<Enter>", self._bind_wheel)
-        self.canvas.bind("<Leave>", self._unbind_wheel)
         self.plain = []
 
     def _region(self, _event=None):
@@ -225,25 +236,34 @@ class ConversationTranscript:
     def _width(self, event):
         self.canvas.itemconfigure(self.window, width=event.width)
 
-    def _bind_wheel(self, _event=None):
-        self.canvas.bind_all("<MouseWheel>", self._wheel)
-        self.canvas.bind_all("<Button-4>", self._wheel)
-        self.canvas.bind_all("<Button-5>", self._wheel)
+    def bind_scrolling(self, widget):
+        # Keep wheel handling local to this transcript. Global bindings can
+        # steal scrolling from the note editor and other Tk windows.
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(event, self._wheel)
+        if isinstance(widget, WindowAction):
+            widget.bind("<FocusIn>", self._reveal, add="+")
+        for child in widget.winfo_children():
+            self.bind_scrolling(child)
 
-    def _unbind_wheel(self, _event=None):
-        self.canvas.unbind_all("<MouseWheel>")
-        self.canvas.unbind_all("<Button-4>")
-        self.canvas.unbind_all("<Button-5>")
+    def _reveal(self, event):
+        top = event.widget.winfo_rooty() - self.canvas.winfo_rooty()
+        bottom = top + event.widget.winfo_height() - self.canvas.winfo_height()
+        offset = min(top, 0) or max(bottom, 0)
+        if offset:
+            self.canvas.yview_moveto((self.canvas.canvasy(0) + offset) / self.inner.winfo_height())
 
     def _wheel(self, event):
-        delta = -1 if getattr(event, "num", None) == 4 or event.delta > 0 else 1
+        delta = -1 if event.num == 4 or event.delta > 0 else 1
         self.canvas.yview_scroll(delta, "units")
+        return "break"
 
     def _answer_text(self, markdown, streaming=False):
         text = self.owner._text(self.inner, disabled=True, size=14)
-        text.pack(fill="x", pady=(0, 8))
+        text.pack(fill="x", pady=(5, 6))
         text.configure(state="normal")
         self.owner._render(text, markdown)
+        text.configure(spacing1=2, spacing3=3)
         if streaming:
             text.insert("end-2c", "▏", ("stream-cursor",))
             text.tag_config("stream-cursor", foreground=self.palette["ink"])
@@ -580,8 +600,7 @@ class TkFlowWindow:
         widget.tag_config("code-block", lmargin1=12, lmargin2=12)
 
     def _show_empty(self):
-        for child in (self.head,):
-            child.pack_forget()
+        self.head.pack_forget()
         empty = tk.Frame(self.body, bg=self.palette["sheet"], padx=4, pady=12)
         empty.pack(fill="both", expand=True)
         self._label(empty, "Nothing open", size=17, bold=True).pack(anchor="w", pady=(0, 10))
@@ -622,9 +641,9 @@ class TkFlowWindow:
         return "Yesterday" if age == 1 else then.strftime("%d %b").lstrip("0")
 
     def _heading(self):
-        self.head.pack(before=self.composer, fill="x", padx=16, pady=(12, 0))
+        self.head.pack(before=self.composer, fill="x", pady=(12, 0))
         heading = tk.Frame(self.head, bg=self.palette["sheet"])
-        heading.pack(fill="x", pady=(0, 14))
+        heading.pack(fill="x", padx=16, pady=(0, 14))
         tk.Frame(self.head, bg=self.palette["line"], height=1).pack(fill="x")
         return heading, tk.Frame(heading, bg=self.palette["sheet"])
 
@@ -642,7 +661,7 @@ class TkFlowWindow:
         subtitle = tab.subtitle or (f"Sends to {tab.target_app}" if tab.target_app else "Choose where it lands")
         self._label(titles, subtitle, size=12, role="ink-3", wrap=170 if tab.subtitle else 300).pack(anchor="w")
         send = self.window.send_note if self.window.previewing else self.window.preview_send
-        self._button(heading, "Send", send, primary=True, icon=glyphs.send).pack(side="right", padx=(8, 0))
+        self._button(heading, "Send", send, primary=True, icon=_arrow).pack(side="right", padx=(8, 0))
         if tab.subtitle:
             self._button(heading, "Refine ▾", self.window.refine_current_note).pack(side="right", padx=4)
         titles.pack(side="left", fill="x", expand=True)
@@ -657,10 +676,10 @@ class TkFlowWindow:
         if self.window.previewing:
             app = tab.target_app or "the target window"
             self._label(self.body, f"Preview: lands in {app} exactly like this",
-                        size=12, role="ink-3").pack(anchor="w")
+                        size=12, role="ink-3", wrap=WINDOW_W - 32).pack(anchor="w")
             preview = self._register("send-preview", self._text(self.body, disabled=True, dark=True, size=12))
             preview.pack(fill="x", pady=12, anchor="n")
-            preview.configure(font=self._font(13, mono=True), state="normal", height=6 if self.text_scale > 1 else 9)
+            preview.configure(font=self._font(13, mono=True), state="normal", height=5 if self.text_scale > 1 else 9)
             preview.insert("1.0", self.window.current_note.text)
             preview.configure(state="disabled")
             self._register("back-to-editing", self._button(
@@ -669,7 +688,7 @@ class TkFlowWindow:
         else:
             self._editor = self._register("note-editor", self._text(self.body, size=15))
             self._editor.pack(fill="both", expand=True)
-            self._editor.configure(state="normal")
+            self._editor.configure(state="normal", spacing2=4)
             self._render(self._editor, self.window.current_note.text)
             self._editor.edit_modified(False)
             self._editor.bind("<KeyRelease>", self._edited)
@@ -763,6 +782,7 @@ class TkFlowWindow:
             self._register("choose-agent", self._button(
                 banner, "Choose an agent", self._choose_agent, primary=True,
             )).pack(anchor="w", pady=(8, 0))
+            self.transcript.bind_scrolling(self.transcript.canvas)
             self._make_composer("Ask again once an agent is chosen", enabled=False)
             return
         for job in self.window.job_rows:
@@ -772,18 +792,17 @@ class TkFlowWindow:
         if answer and not (self.window.streaming or self.window.lenses_open or self.window.job_rows):
             actions = tk.Frame(self.transcript.inner, bg=self.palette["sheet"])
             actions.pack(fill="x", pady=(0, 6))
-            labels = (("Use as prompt", glyphs.send), ("To a note", glyphs.draft), ("▱  Keep", None))
+            labels = (("Use as prompt", _arrow), ("To a note", glyphs.draft), ("▱  Keep", None))
             for (label, icon), (name, action, primary) in zip(labels, self.window.answer_actions(answer)):
                 key = {"Use as prompt": "use-as-prompt", "To a note": "to-a-note", "Keep": "keep"}[name]
-                self._register(key, self._button(actions, label, action, primary=primary, icon=icon)).pack(side="left", padx=2)
+                self._register(key, self._button(actions, label, action, primary=primary, icon=icon))
             self._register("answer-more", self._button(
                 actions, "⋯", self.window.toggle_more,
-            )).pack(side="left", padx=2)
-            if self.text_scale > 1:
-                for button in actions.winfo_children():
-                    button.pack_forget()
-                for i, key in enumerate(("use-as-prompt", "to-a-note", "keep", "answer-more")):
-                    self.widgets[key].grid(row=i // 2, column=i % 2, padx=2, pady=2, sticky="w")
+            ))
+            columns = 2 if self.text_scale > 1 else 4
+            for i, button in enumerate(actions.winfo_children()):
+                button.grid(row=i // columns, column=i % columns, padx=2, pady=2, sticky="w")
+        self.transcript.bind_scrolling(self.transcript.canvas)
         self._make_composer("Ask a follow-up")
 
     def _job_card(self, job):
@@ -833,7 +852,7 @@ class TkFlowWindow:
             row.pack(fill="x", pady=(0, 7))
             for question in suggestions:
                 self._button(row, question, lambda q=question: self._ask_question(q), quiet=True, chip=True).pack(
-                    side="top" if self.text_scale > 1 else "left", padx=2)
+                    side="top" if self.text_scale > 1 else "left", padx=2, anchor="w")
         edge = tk.Canvas(parent, bg=parent["bg"], bd=0, highlightthickness=0)
         edge.pack(fill="x")
         box = tk.Frame(edge, bg=self.palette["sheet"] if enabled else self.palette["sheet-sunken"])
@@ -851,7 +870,11 @@ class TkFlowWindow:
             insertbackground=self.palette["ink"], relief="flat", bd=0,
             disabledbackground=box["bg"], disabledforeground=self.palette["ink-3"],
         ))
-        self._entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        if not enabled and self.text_scale > 1:
+            self._label(box, placeholder, size=14, role="ink-3", wrap=312).pack(
+                side="left", fill="x", expand=True, padx=(0, 6))
+        else:
+            self._entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self._last_placeholder = placeholder
         self._entry_placeholder = placeholder
         self._entry.insert(0, placeholder)
@@ -867,7 +890,7 @@ class TkFlowWindow:
             mic.bind("<ButtonRelease-1>", self._stop_mic)
             mic.bind("<KeyPress-space>", self._start_mic)
             mic.bind("<KeyRelease-space>", self._stop_mic)
-        self._button(box, "", lambda: self._ask_entry(placeholder), enabled=enabled, icon=glyphs.send).pack(side="left")
+        self._button(box, "", lambda: self._ask_entry(placeholder), enabled=enabled, icon=_arrow).pack(side="left")
 
     def _show_lenses(self, parent):
         panel = self._register("lens-list", tk.Frame(
