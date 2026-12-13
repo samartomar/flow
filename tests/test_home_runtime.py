@@ -50,11 +50,51 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document})
         self.assertEqual(assets, ["/today.js", "/today.css"])
 
 
+class TestTodayModule(unittest.TestCase):
+    def test_today_registers_its_renderer_and_home_actions_with_injected_dependencies(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let page;
+const window = {FlowPages: {register: (name, value) => { assert.equal(name, 'home'); page = value; }}};
+const stored = [];
+const localStorage = {getItem: () => '', setItem: (key, value) => stored.push([key, value])};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, localStorage});
+const context = {
+  esc: (value) => String(value), icon: () => '', C: {}, HERE: 'this Mac',
+  state: {expandedRows: new Set(), heardView: null, receiptItems: null, dismissedTip: ''},
+  renderHeard: () => '', redraw: () => stored.push(['redraw', '']),
+  api: async () => ({items: []}), run: () => {}, show: () => Promise.resolve(),
+  current: () => 'home', location: {hash: '#/home'},
+};
+const html = page.render({
+  stats: {today_words: 3}, accuracy: {}, receipt: {}, setup: [], history: {},
+  recent: [{id: '1', text: 'hello world', outcome: 'dictated'}], running: true,
+  agent_available: true, day_one: false, tips: [{id: 'tip', title: 'Tip', text: 'Words'}],
+}, context);
+assert.match(html, /<h1>Today<\/h1>/);
+assert.match(html, /hello world/);
+assert.match(html, /3 words today/);
+page.actions['tip-dismiss']({dataset: {id: 'tip'}}, context);
+assert.deepEqual(stored, [['flow-tip-dismissed', 'tip'], ['redraw', '']]);
+assert.equal(context.state.dismissedTip, 'tip');
+assert.match(page.loading(), /Loading Today/);
+console.log('today module ok');
+"""
+        result = subprocess.run(["node", "-e", script, str(STATIC / "today.js")],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("function renderHome(", source)
+        self.assertNotIn("function todayRow(", source)
+
+
 class TestRuntimeStaticFiles(TestTheServerAnswersOnlyItsOwnWindow):
     def test_bootstrap_and_bounded_surface_assets_are_served_safely(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
         self.assertIn('<script src="/runtime.js" defer></script>', html)
-        for name in ("runtime",):
+        for name in ("runtime", "today"):
             with self.subTest(name=name):
                 status, headers, body = self.request(f"/{name}.js")
                 self.assertEqual(status, 200)

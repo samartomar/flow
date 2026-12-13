@@ -269,23 +269,8 @@
   }
 
   // ------------------------------------------------------------------ Home
-  const expandedRows = new Set();
-  let heardView = null;
-  let receiptItems = null;
+  const homeState = {expandedRows: new Set(), heardView: null, receiptItems: null, dismissedTip: ""};
   let correctionConfirm = null;
-  let dismissedTip = "";
-  try { dismissedTip = localStorage.getItem("flow-tip-dismissed") || ""; } catch (_) { /* private */ }
-  const rowKey = (r) => r.id || r.text;
-  const wordCount = (r) => r.words || String(r.text || "").trim().split(/\s+/).filter(Boolean).length;
-  const OUTCOME_WORD = {
-    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Set aside",
-    not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said",
-  };
-
-  function outcomeLabel(r) {
-    return r.outcome === "refined" ? `Refined as ${r.style || "a style"}` :
-      OUTCOME_WORD[r.outcome] || "Dictated";
-  }
 
   function renderHeard(detail) {
     if (!detail) return "";
@@ -307,61 +292,7 @@
     </section>`;
   }
 
-  function rowActions(r, stopped) {
-    const recoverWord = ["set_aside", "not_pasted"].includes(r.outcome) ? "Paste it" :
-      r.outcome === "kept_as_said" ? "Paste again" : "Recover";
-    return `<span class="today-actions">
-      ${r.recover && r.outcome !== "kept_as_said" ? `<button type="button" class="btn sm recover-action" data-act="history-recover" data-id="${esc(r.id)}" ${stopped ? "disabled" : ""}>${recoverWord}</button>` : ""}
-      <button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(r.id)}">Copy</button>
-      <button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(r.id)}" ${stopped ? "disabled" : ""}>Paste again</button>
-      <details class="row-more"><summary class="btn ghost sm">More</summary><div class="row-menu">
-        <button type="button" data-act="history-fix" data-id="${esc(r.id)}">Fix a word</button>
-        <button type="button" data-act="history-heard" data-id="${esc(r.id)}">What Flow heard</button>
-        <button type="button" data-act="history-delete" data-id="${esc(r.id)}">Delete</button>
-      </div></details>
-    </span>`;
-  }
-
-  function todayRow(r, running = true) {
-    const key = rowKey(r), expanded = expandedRows.has(key), count = wordCount(r);
-    const long = count > 40 || String(r.text || "").length > 260;
-    const where = r.app ? `Pasted in ${r.app}` : r.outcome === "set_aside" ? "Too quiet to be sure it was you" :
-      r.outcome === "not_pasted" ? "Nothing was pasted" : r.outcome === "asked" ? (r.cli || "Agent") : "";
-    return `<article class="today-row ${["set_aside", "not_pasted"].includes(r.outcome) ? "aside" : ""}" tabindex="0" data-row="${esc(key)}">
-      <div class="today-meta"><span class="outcome ${["set_aside", "not_pasted", "cancelled"].includes(r.outcome) ? "bad" : ""}">${icon(r.outcome === "asked" ? "chat" : r.outcome === "refined" ? "pencil" : "mic", r.outcome === "asked" ? C.ask : r.outcome === "refined" ? C.refine : C.muted, 14)}${esc(outcomeLabel(r))}</span><span class="note grow">${esc(where)}</span><span class="note">${esc(r.time || "")}</span>${rowActions(r, !running)}</div>
-      <p class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(r.id)}">${esc(r.text)}</p>
-      ${long ? `<button type="button" class="quiet-link" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(r)} words`}</button>` : ""}
-      ${heardView && heardView.id === r.id ? renderHeard(heardView) : ""}
-    </article>`;
-  }
-
-  function renderHome(d) {
-    const s = d.stats || {}, a = d.accuracy || {}, receipt = d.receipt || {};
-    const done = d.setup.filter((i) => i.done).length + (d.history.choice ? 1 : 0);
-    const steps = [...d.setup, {id: "history", title: "History", done: Boolean(d.history.choice),
-      detail: d.history.choice === "keep" ? "On, on this device only" : d.history.choice === "off" ? "Off" : "Choose whether to keep your words", page: "history"}];
-    const rows = (d.recent || []).map((r) => todayRow(r, d.running)).join("");
-    const example = todayRow({id: "", text: "Rename the config flag and keep the old name working.", outcome: "dictated", app: "VS Code", time: "Example"});
-    const tips = (d.tips || []).filter((tip) => tip.id !== dismissedTip).slice(0, 1);
-    return `<div class="page-head"><div class="grow"><h1>Today</h1><p class="sub">${d.day_one ? "Welcome to Flow. Your first words will appear here." : "What you said today, and where it landed."}</p></div><a class="btn ghost sm" href="#/history">All history</a></div>
-      ${!d.agent_available ? `<section class="card tight no-agent"><div class="row">${icon("chat", C.muted, 18)}<strong class="grow">Dictation is ready. Refine and Ask are off.</strong><a class="btn sm" href="#/models">Choose an agent</a></div></section>` : ""}
-      ${d.day_one ? `<section class="card setup-today"><div class="row"><h2 class="grow">Finish setting up</h2><span class="note">${done} of ${steps.length}</span></div>
-        <div class="progress green"><div data-w="${Math.round(done / steps.length * 100)}"></div></div>
-        ${steps.map((i) => `<div class="check ${i.done ? "done" : ""}">${icon(i.done ? "circlecheck" : "circle", i.done ? C.green : C.dim, 18)}<div class="text"><b>${esc(i.title)}</b><span class="note">${esc(i.detail)}</span></div>${i.done ? "" : `<a class="btn sm" href="#/${esc(i.page)}">Open</a>`}</div>`).join("")}
-        ${d.model.state === "loading" ? `<div class="row"><span class="note grow">Downloading the speech model</span><span class="note">${Math.round((d.model.progress || 0) * 100)}%</span></div><div class="progress"><div data-w="${Math.round((d.model.progress || 0) * 100)}"></div></div>` : ""}
-      </section>` : ""}
-      <div class="today-layout"><section class="today-list"><div class="row section-head"><h2 class="grow">Your words</h2><span class="note">${Number(s.today_words || 0).toLocaleString()} words today</span></div>
-        ${rows || (d.day_one ? `<div class="example-row"><span class="badge">Example</span>${example}</div>` : '<p class="note empty-list">Nothing yet. Hold your dictation keys and say something.</p>')}
-      </section><aside class="today-rail"><section class="card summary-card">
-        <h2>How well Flow hears you</h2><div class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</div>
-        <p class="note">of your words come out right the first time${a.previous_percent != null ? `, ${a.trend === "steady" ? "unchanged" : a.trend === "down" ? "down" : "up"} from ${a.previous_percent}% last time` : ""}.</p>
-        <button type="button" class="btn sm" data-act="check-start">Measure again</button>
-        <hr class="rule"><h2>What left ${HERE} today</h2><p class="note">${esc(receipt.sentence || "")}</p>
-        <button type="button" class="quiet-link" data-act="receipt-open">Show what left</button>
-        ${receiptItems ? `<div class="receipt-detail">${receiptItems.map((item) => `<p><span class="note">${esc(item.agent)} · ${esc(item.kind)}</span>${esc(item.text)}</p>`).join("") || '<p class="note">Nothing left this machine today.</p>'}<button type="button" class="quiet-link" data-act="receipt-close">Hide the texts</button></div>` : ""}
-        ${tips.map((tip) => `<hr class="rule"><div class="tip-line"><strong>${esc(tip.title)}</strong><button type="button" class="icon-btn" aria-label="Dismiss tip" data-act="tip-dismiss" data-id="${esc(tip.id)}">${icon("x", C.soft, 13)}</button><p class="note">${esc(tip.text)}</p></div>`).join("")}
-      </section></aside></div>`;
-  }
+  const todayRow = (row, running = true) => window.FlowPages.row("home", row, running, pageContext());
 
   // ------------------------------------------------------------------ Models
   // What a switch is switching to, in the words the page uses for it.
@@ -1655,13 +1586,20 @@
 
   // ------------------------------------------------------------------ showing a page
   const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", voice: "voice", styles: "settings", ask: "ask", lenses: "settings", models: "models", settings: "settings", start: "start" };
-  const DRAW = { home: renderHome, history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, lenses: renderLenses, models: renderModels, settings: renderSettingsDialog, start: renderStart };
+  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, lenses: renderLenses, models: renderModels, settings: renderSettingsDialog, start: renderStart };
   let data = null;
   let shown = "";
 
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
-  function fetchPage(name) {
+  function pageContext() {
+    return {api, esc, icon, C, HERE, state: homeState, renderHeard, redraw, run, show,
+      current, location, toast, fetchPage};
+  }
+
+  async function fetchPage(name) {
+    const modular = window.FlowPages.load(name, pageContext());
+    if (modular !== undefined) return modular;
     if (name === "history") return api("history/list", { kind: historyView.kind, query: historyView.query });
     if (name === "ask" && askView.conv) return api("ask/view", { conv: askView.conv });
     return api(LOAD[name]);
@@ -1680,17 +1618,16 @@
     return `<div class="page-head"><div class="grow"><h1>History</h1></div></div><div class="toolbar"><div class="search"></div></div><div class="history-skeleton" aria-label="Loading History">${'<div class="skeleton-row"></div>'.repeat(5)}</div>`;
   }
 
-  function homeSkeleton() {
-    return `<div class="page-head"><div class="grow"><h1>Today</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
-  }
-
   let loadingTimer = 0;
   async function show(force = false) {
     const name = current();
+    await window.FlowPages.ensure(name).catch(() => undefined);
+    if (name === "history") await window.FlowPages.ensure("home");
+    if (current() !== name) return;
     clearTimeout(loadingTimer);
     if (name === "history" || name === "home") {
       loadingTimer = setTimeout(() => {
-        if (current() === name) document.getElementById("page").innerHTML = failureBanners() + (name === "history" ? historySkeleton() : homeSkeleton());
+        if (current() === name) document.getElementById("page").innerHTML = failureBanners() + (name === "history" ? historySkeleton() : window.FlowPages.loading(name));
       }, 300);
     }
     if (name !== "settings" && settingsMicTest) {
@@ -1746,7 +1683,8 @@
     const caret = active && HELD.has(active.id) ? [active.selectionStart, active.selectionEnd] : null;
     const top = pageEl.scrollTop;
     const bottom = pageEl.scrollHeight - pageEl.clientHeight - top < 40;
-    pageEl.innerHTML = failureBanners() + DRAW[name](data) + confirmationCard();
+    const modular = window.FlowPages.render(name, data, pageContext());
+    pageEl.innerHTML = failureBanners() + (modular !== undefined ? modular : DRAW[name](data)) + confirmationCard();
     sizes(pageEl);
     // A conversation reads downward: a page that was at its end stays at its end when an
     // answer lands, so the answer is what is on screen.
@@ -1842,7 +1780,7 @@
     run(async () => {
       await api("history/fix", { id, wrong, right, always, confirmed: true, ...historyView });
       fixing = null;
-      heardView = null;
+      homeState.heardView = null;
       return fetchPage(current());
     }, always ? `${wrong} becomes ${right} from now on` : "Fixed in this entry");
   }
@@ -2000,38 +1938,24 @@
       const last = await sendStart({step: "history", action: "choose", choice: el.dataset.value});
       if (last?.outcome === "passed") await goStep(8);
     },
-    "check-start": () => {
-      if (current() === "home") {
-        location.hash = "#/dictate";
-        show(true).then(() => run(() => api("voice/check", { action: "start" })));
-      } else run(() => here(api("voice/check", { action: "start" })));
-    },
+    "check-start": () => run(() => here(api("voice/check", { action: "start" }))),
     "check-record": () => run(() => here(api("voice/check", { action: "record" }))),
     "check-stop": () => run(() => here(api("voice/check", { action: "stop" }))),
     "check-cancel": () => run(() => here(api("voice/check", { action: "cancel" }))),
     "row-expand": (el) => {
       const key = el.dataset.rowKey;
-      if (expandedRows.has(key)) expandedRows.delete(key); else expandedRows.add(key);
+      if (homeState.expandedRows.has(key)) homeState.expandedRows.delete(key);
+      else homeState.expandedRows.add(key);
       redraw();
     },
-    "tip-dismiss": (el) => {
-      dismissedTip = el.dataset.id;
-      try { localStorage.setItem("flow-tip-dismissed", dismissedTip); } catch (_) { /* private */ }
-      redraw();
-    },
-    "receipt-open": async () => {
-      try { receiptItems = (await api("home/receipt", {})).items; redraw(); }
-      catch (e) { toast(e.message, true); }
-    },
-    "receipt-close": () => { receiptItems = null; redraw(); },
     "history-heard": async (el) => {
-      try { heardView = await api("history/heard", {id: el.dataset.id}); redraw(); }
+      try { homeState.heardView = await api("history/heard", {id: el.dataset.id}); redraw(); }
       catch (e) { toast(e.message, true); }
     },
-    "heard-close": () => { heardView = null; fixing = null; redraw(); },
+    "heard-close": () => { homeState.heardView = null; fixing = null; redraw(); },
     "heard-correction": (el) => {
-      if (!heardView) return;
-      fixing = {id: heardView.id, wrong: el.dataset.wrong, right: ""};
+      if (!homeState.heardView) return;
+      fixing = {id: homeState.heardView.id, wrong: el.dataset.wrong, right: ""};
       redraw();
       const field = document.getElementById("fix-said");
       if (field) field.focus();
@@ -2058,7 +1982,7 @@
       const id = el.dataset.id;
       fixing = { id, wrong: lastPick.id === id ? lastPick.text : "", right: "" };
       lastPick = { id: "", text: "" };
-      try { heardView = await api("history/heard", {id}); } catch (e) { toast(e.message, true); }
+      try { homeState.heardView = await api("history/heard", {id}); } catch (e) { toast(e.message, true); }
       redraw();
       const field = document.getElementById(fixing.wrong ? "fix-said" : "fix-was");
       if (field) field.focus();
@@ -2071,7 +1995,7 @@
     },
     "history-delete": (el) => run(async () => {
       await api("history/delete", {id: el.dataset.id, ...historyView});
-      heardView = null;
+      homeState.heardView = null;
       return fetchPage(current());
     }, "Deleted"),
     "history-clear": () => askConfirm("Delete every dictation entry kept so far? Conversations stay.",
@@ -2299,6 +2223,10 @@
   document.addEventListener("click", (ev) => {
     const el = ev.target.closest("[data-act]");
     if (!el || el.disabled) return;
+    if (window.FlowPages.action(current(), el.dataset.act, el, pageContext())) {
+      ev.preventDefault();
+      return;
+    }
     const fn = ACT[el.dataset.act];
     if (fn) { ev.preventDefault(); fn(el); }
   });
