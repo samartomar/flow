@@ -132,10 +132,8 @@
     "tune-finish": (_element, context) => {
       return context.run(() => context.api("voice/tune", {action: "finish", page: "dictate"}));
     },
-    "languages-change": async (_element, context) => {
-      context.location.hash = "#/settings";
-      await context.show(true);
-      document.querySelector("[data-act='settings-section'][data-value='languages']")?.click();
+    "languages-change": (_element, context) => {
+      context.location.hash = "#/settings/languages";
     },
   };
 

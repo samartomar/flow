@@ -116,14 +116,13 @@ class TestTheNoticeStripStaysOffTheTaskbar(unittest.TestCase):
     def test_the_whole_strip_and_capsule_stay_above_the_taskbar(self):
         p = screen_pill(LEFT, x=900, y=1010)
         self.notice(p)
-        h = uc.PILL_H + uc.NOTICE_H
-        self.assertEqual(p._shell_xy[1] + h, LEFT[1][3])
-        self.assertEqual(p._capsule_y, p._shell_xy[1] + uc.NOTICE_H)
+        self.assertEqual(p._capsule_y + uc.PILL_H, LEFT[1][3])
+        self.assertEqual(p._capsule_y - (p._shell_xy[1] + uc.NOTICE_H), uc.CARD_GAP)
 
     def test_a_strip_with_room_leaves_the_capsule_exactly_where_it_was(self):
         p = screen_pill(LEFT, x=900, y=400)
         self.notice(p)
-        self.assertEqual(p._shell_xy, (900, 400 - uc.NOTICE_H))
+        self.assertEqual(p._shell_xy, (900, 400 - uc.NOTICE_H - uc.CARD_GAP))
         self.assertEqual(p._capsule_y, 400)
 
 

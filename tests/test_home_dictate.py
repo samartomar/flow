@@ -191,6 +191,9 @@ const data = {
   assert.match(html, /retry_budget/);
   assert.match(html, /Not this one/);
   assert.doesNotMatch(html, /role="dialog"/);
+  page.actions['languages-change']({}, context);
+  assert.equal(context.location.hash, '#/settings/languages');
+  context.location.hash = '#/dictate';
   page.actions['correction-open']({}, context);
   assert.deepEqual(focused, ['dictate-fix-wrong']);
   html = page.render(data, context);
