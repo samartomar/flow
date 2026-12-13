@@ -83,6 +83,43 @@ assert.equal((html.match(/settings-speech-build/g) || []).length, 1);
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_download_poll_never_refreshes_another_route(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const timers = [];
+const document = {head: {appendChild() {}}, querySelector: () => null, addEventListener() {}};
+const window = {FlowPages: {register() {}}};
+const sandbox = {window, document, console,
+  setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
+const calls = [];
+const context = {
+  esc: (value) => String(value), icon: () => '', C: {}, current: () => 'home',
+  api: async (path) => { calls.push(path); return {}; },
+  run: async (fn) => await fn(),
+};
+const data = {speech_model: {state: 'downloading', download: {done: 1, total: 2}}};
+window.FlowSettings.render('speech', data, context);
+assert.equal(timers.length, 1);
+timers[0]();
+assert.deepEqual(calls, []);
+context.current = () => 'settings';
+window.FlowSettings.render('speech', data, context);
+timers[1]();
+setTimeout(() => {
+  try { assert.deepEqual(calls, ['settings']); }
+  catch (error) { console.error(error); process.exit(1); }
+}, 1);
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(STATIC / "settings.js"), str(STATIC / "settings_speech_agent.js")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class TestAgentProjectSettings(unittest.TestCase):
     def test_agent_read_aloud_projects_and_folder_actions_use_real_apis(self):

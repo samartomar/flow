@@ -18,7 +18,9 @@
     progressTimer = 0;
     if (model.state !== "downloading") return;
     progressTimer = setTimeout(() => {
-      if (currentSection === "speech") context.run(() => context.api("settings"));
+      if (currentSection === "speech" && context.current?.() === "settings") {
+        context.run(() => context.api("settings"));
+      }
     }, 1000);
   };
   const modelValue = (model) => {
