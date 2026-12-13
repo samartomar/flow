@@ -1,0 +1,9 @@
+.settings-shortcut-row .settings-value { color: var(--ink); }
+.settings-shortcut-row .settings-detail { line-height: 18px; }
+.settings-shortcut-none { color: var(--ink-3); }
+.settings-shortcut-button { display: inline-flex; padding: 0 8px; }
+.settings-shortcut-row:hover { background: var(--row-hover); }
+.settings-shortcut-row button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .settings-shortcut-row { grid-template-columns: minmax(90px, .8fr) minmax(0, 1.2fr); }
+}
