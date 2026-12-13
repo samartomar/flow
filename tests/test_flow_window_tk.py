@@ -1,5 +1,8 @@
 """Real Tk behavior for the native Flow window; no screenshots or visual acceptance."""
 
+import functools
+import os
+import subprocess
 import sys
 import tempfile
 import tkinter as tk
@@ -16,14 +19,24 @@ from flow.flow_window import FlowWindow, attach_tk
 from flow.history import ANSWERED, ASKED, make_entry
 from test_flow_window import Landing, session
 
+_CHILD = os.environ.get("FLOW_WINDOW_TK_CHILD") == "1"
+try:
+    _ROOT = tk.Tk() if _CHILD else None
+    if _ROOT is not None:
+        _ROOT.withdraw()
+    _ROOT_ERROR = None
+except tk.TclError as error:
+    _ROOT = None
+    _ROOT_ERROR = error
+
 
 class RealTkFlowWindowTest(unittest.TestCase):
     def setUp(self):
-        try:
-            self.root = tk.Tk()
-        except tk.TclError as error:
-            self.skipTest(f"real Tk display unavailable: {error}")
-        self.root.withdraw()
+        if not _CHILD:
+            return
+        if _ROOT is None:
+            self.skipTest(f"real Tk display unavailable: {_ROOT_ERROR}")
+        self.root = _ROOT
         self.addCleanup(self._destroy)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -35,7 +48,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
 
     def _destroy(self):
         try:
-            self.root.destroy()
+            self.view.tk.destroy()
         except tk.TclError:
             pass
 
@@ -279,6 +292,29 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.text_scale, 2.0)
         self.assertEqual(self.view.tk.winfo_width(), 460)
         self.assertGreater(self.view.widget("note-editor").winfo_reqheight(), 24)
+
+
+def _real_tk_in_subprocess(method):
+    @functools.wraps(method)
+    def run(self):
+        if _CHILD:
+            return method(self)
+        env = os.environ.copy()
+        env["FLOW_WINDOW_TK_CHILD"] = "1"
+        root = str(Path(__file__).resolve().parent.parent)
+        env["PYTHONPATH"] = os.pathsep.join((root, str(Path(__file__).parent, ), env.get("PYTHONPATH", "")))
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", f"test_flow_window_tk.RealTkFlowWindowTest.{method.__name__}"],
+            cwd=Path(__file__).parent, env=env, capture_output=True, text=True, timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    return run
+
+
+for _name in tuple(vars(RealTkFlowWindowTest)):
+    if _name.startswith("test_"):
+        setattr(RealTkFlowWindowTest, _name, _real_tk_in_subprocess(vars(RealTkFlowWindowTest)[_name]))
 
 
 if __name__ == "__main__":
