@@ -6,6 +6,7 @@ from . import api as _api
 from .services import SERVICES
 from .services import refine as _refine
 from .services.today import TodayService
+from .services.notes import NotesService  # noqa: F401 - self-registering compatibility import
 from .services.dictate import DictateService
 from .services.onboarding import OnboardingService
 from .services.ask import AskService
