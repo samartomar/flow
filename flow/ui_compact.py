@@ -1001,6 +1001,9 @@ def _status_icon(c, name, x, y, colour):
     if name == "send":
         line(1, 7, 13, 7)
         line(8, 2, 13, 7, 8, 12)
+    elif name == "swap":
+        line(1, 4, 13, 4, 10, 1)
+        line(13, 10, 1, 10, 4, 13)
     elif name == "check":
         line(1, 7, 5, 11, 13, 3)
     elif name == "mute":
@@ -5992,8 +5995,11 @@ class CompactPill(tk.Tk):
                     segment = None
                 if segment is not None:
                     sx1, sy1, sx2, sy2 = segment
-                    _round_rect(c, sx1, sy1, sx2, sy2, 13,
-                                fill=CHIP, outline=MUTED)
+                    if chevron and self._hover_part != mode:
+                        # A 24-point chevron needs a circular inset inside the outer cap.
+                        sx1, sy1, sx2, sy2 = sx1 - 2, sy1 + 3, sx2 - 4, sy2 - 3
+                    _capsule(c, sx1, sy1, sx2, sy2, fill=CHIP, outline="")
+                    _capsule_ring(c, sx1, sy1, sx2, sy2, RING_TOP)
             tint = self._glyph_tint() if mode == self.session.mode else MODE_TINT[mode]
             if mode == DICTATE:
                 mark = ("draft" if self._drafting is not None else
@@ -6526,23 +6532,23 @@ class CompactPill(tk.Tk):
         title_x = 16
         if self._text_width(self._card_title, FONT_CHIP_PRIMARY) <= layout.close[0] - 40:
             code = (self._failure_card or {}).get("code") if self._panel_mode == FAILURE else ""
+            timeout = self._panel_mode == REFINE_OUTCOME and (self._refine_outcome or {}).get("failed")
             if code == "mic_gone":
-                _status_icon(c, "mute", 16, 13, ERROR if self._flash else RECOVER)
+                _status_icon(c, "mute", 16, 13, TEXT)
             elif code == "key_helper_exited":
-                _status_icon(c, "error", 16, 13, ERROR)
+                _status_icon(c, "error", 16, 13, TEXT)
             elif self._panel_mode in (JOB, CONVERSE):
-                _status_icon(c, "ask", 16, 13, MODE_TINT[CONVERSE])
+                _status_icon(c, "ask", 16, 13, TEXT)
             elif self._panel_mode == APP_SETTINGS:
                 _status_icon(c, "app", 16, 13, TEXT)
-            elif self._panel_mode in (FAILURE, BROKEN_HOLD, HOLD_CEILING) or self._panel_failed:
-                c.create_line(16, 26, 23, 13, 30, 26, 16, 26, width=1.5, fill=CODE)
-                c.create_line(23, 18, 23, 21, width=1.5, fill=CODE)
-                c.create_line(23, 23, 23, 24, width=1.5, fill=CODE)
+            elif self._panel_mode in (FAILURE, BROKEN_HOLD, HOLD_CEILING) or self._panel_failed or timeout:
+                c.create_line(16, 26, 23, 13, 30, 26, 16, 26, width=1.5, fill=TEXT)
+                c.create_line(23, 18, 23, 21, width=1.5, fill=TEXT)
+                c.create_line(23, 23, 23, 24, width=1.5, fill=TEXT)
+            elif self._panel_mode == CORRECTION:
+                _status_icon(c, "swap", 16, 13, TEXT)
             else:
-                if self._panel_mode == CORRECTION:
-                    glyphs.edit(c, 16, 12, CODE, size=16)
-                else:
-                    glyphs.edit(c, 16, 12, MODE_TINT[REFINE], size=16)
+                glyphs.edit(c, 16, 12, TEXT, size=16)
             title_x = 38
         c.create_text(title_x, 20, anchor="w", text=self._card_title,
                       font=FONT_CHIP_PRIMARY, fill=TEXT)

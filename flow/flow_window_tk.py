@@ -652,6 +652,14 @@ class TkFlowWindow:
         widget.tag_config("list", lmargin1=4, lmargin2=20, spacing1=3)
         widget.tag_config("code-block", lmargin1=12, lmargin2=12)
 
+    def _document_icon(self, parent, *, conversation):
+        icon = tk.Canvas(parent, bg=parent["bg"], width=16, height=16, highlightthickness=0, bd=0)
+        if conversation:
+            glyphs.mode(icon, 0, 0, self.palette["ask-mark"], "converse", size=16)
+        else:
+            glyphs.draft(icon, 0, 0, self.palette["refine-mark"], size=16)
+        icon.pack(side="left", padx=(0, 4))
+
     def _show_empty(self):
         self.head.pack_forget()
         empty = tk.Frame(self.body, bg=self.palette["sheet"], padx=4, pady=12)
@@ -668,8 +676,7 @@ class TkFlowWindow:
             tk.Frame(empty, bg=self.palette["line"], height=1).pack(fill="x")
             row = tk.Frame(empty, bg=self.palette["sheet"])
             row.pack(fill="x", pady=3)
-            icon = "?" if kind == "conversations" else "▤"
-            self._label(row, icon, role="ask-mark" if kind == "conversations" else "refine-mark").pack(side="left")
+            self._document_icon(row, conversation=kind == "conversations")
             button = self._button(row, title, lambda k=kind, i=item: self.window.open(k, i), quiet=True)
             self._label(row, self._recent_when(times[kind, item]), size=12, role="ink-3").pack(side="right")
             button.pack(side="left", padx=5)
@@ -778,7 +785,8 @@ class TkFlowWindow:
         self._register("drawer-close", self._button(
             heading, "✕", self.window.close_ask_drawer, quiet=True,
         )).pack(side="right")
-        self._label(heading, f"Ask about this note · {lens}", size=13, bold=True).pack(side="left")
+        self._document_icon(heading, conversation=True)
+        self._label(heading, f"Ask about this note · {lens}", size=13, bold=True, wrap=342).pack(side="left")
         answer = self.window.drawer_answer
         if answer:
             card = _panel(drawer, self.palette["sheet"], self.palette["line"], inset=8, fill="x", pady=8)
