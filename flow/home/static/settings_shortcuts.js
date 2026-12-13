@@ -1,7 +1,6 @@
 "use strict";
 (() => {
-  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
-    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+  const esc = window.FlowSettings.esc;
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || "");
   const names = mac ? {ctrl: "⌃", alt: "⌥", shift: "⇧", win: "⌘", enter: "↩", space: "Space"} :
     {ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", enter: "Enter", space: "Space"};

@@ -3,8 +3,7 @@
 (() => {
   const row = window.FlowSettings.valueRow;
   const toggle = window.FlowSettings.switchRow;
-  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) =>
-    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[character]);
+  const esc = window.FlowSettings.esc;
   const dialogDraft = {};
   const rememberDraft = (event) => {
     if (["mac-ignored-apps", "data-history-choice", "mac-text-size-choice"].includes(event.target.id)) {

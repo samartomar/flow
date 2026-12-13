@@ -25,6 +25,7 @@ let page;
 const window = {FlowPages: {register: (name, value) => { assert.equal(name, 'settings'); page = value; }}};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, console, setTimeout, clearTimeout});
 (async () => {
+  assert.equal(window.FlowSettings.esc('<&>"\''), '&lt;&amp;&gt;&quot;&#39;');
   assert.equal(await window.FlowSettings.ensure('../secret'), false);
   assert.equal(await window.FlowSettings.ensure('https://evil.example/x.js'), false);
   assert.equal(added.length, 0);

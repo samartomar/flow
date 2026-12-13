@@ -21,7 +21,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 let definition;
-const window = {FlowSettings: {registerSection: (name, value) => {
+const window = {FlowSettings: {esc: String, registerSection: (name, value) => {
   assert.equal(name, 'shortcuts'); definition = value;
 }}, addEventListener: () => {}};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, console});
@@ -59,7 +59,7 @@ const listeners = {}, timers = [];
 let definition, redraws = 0, nativeReads = 0;
 const document = {addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); }};
 const window = {
-  FlowSettings: {registerSection: (_name, value) => { definition = value; }},
+  FlowSettings: {esc: String, registerSection: (_name, value) => { definition = value; }},
   addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
 };
 const context = {

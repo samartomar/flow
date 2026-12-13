@@ -20,6 +20,8 @@ const sections = {};
 const modalCalls = [], confirmCalls = [], clipboardWrites = [];
 const window = {
   FlowSettings: {
+    esc: (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
+      ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[character]),
     registerSection: (name, definition) => { sections[name] = definition; },
     valueRow: ({name, value, detail = '', action = '', actionValue = ''}) =>
       `<div class="settings-value-row"><span>${name}</span><span>${value}${detail}</span>` +

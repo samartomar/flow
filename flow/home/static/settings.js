@@ -257,7 +257,7 @@
       handler(element, shared);
     }
   });
-  window.FlowSettings = Object.freeze({registerSection, ensure, render: renderSection, action, select,
+  window.FlowSettings = Object.freeze({registerSection, ensure, render: renderSection, action, select, esc,
     valueRow, switchRow, modal, confirm, toast, close});
   window.FlowPages.register("settings", page);
 })();
