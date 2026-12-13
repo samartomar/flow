@@ -33,7 +33,7 @@ HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
 FONTS = HERE.parent / "assets" / "fonts"
 
-SURFACE_MODULES = ("today history notes dictate refine ask settings_listening settings_shortcuts "
+SURFACE_MODULES = ("today history notes dictate refine ask settings settings_listening settings_shortcuts "
                    "settings_speech_agent settings_mac_data start").split()
 
 #: Every path that serves a file, and the file. Nothing else does.

@@ -187,14 +187,10 @@ exclude = [
     # when the Parakeet engine's source took the sdist 3,811 B over the guard. It is shown
     # by GitHub from the repository, and nothing an installing machine runs reads it.
     "docs/flow.gif",
-    # The browser/pill, compact pill, Flow window, and reference/production capture tools
-    # are development evidence tooling, not something an install runs. Keeping them in
-    # the repository but out of the sdist also holds the package under its 2 MB guard as
-    # the UI grows.
-    "scripts/home_reel.py",
-    "scripts/compact_shots.py",
-    "scripts/flowwin_shots.py",
-    "scripts/reference_shots.py",
+    # Benchmarks, captures, evidence, probes, and build tools are development tooling,
+    # not something an install runs. Keeping the whole directory in the repository but
+    # out of the sdist also holds the package under its 2 MB guard as the UI grows.
+    "scripts/",
 ]
 
 [tool.uv]
