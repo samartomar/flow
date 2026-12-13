@@ -1,5 +1,7 @@
 """Settings service behind Home's public API router."""
 
+import queue
+
 from .. import api as _api
 from . import SERVICES
 from .settings_mac_data import MacDataService, open_at_login as _open_at_login
@@ -55,6 +57,14 @@ class SettingsService:
                                       if dev["name"] in mic_order else len(mic_order),
                                       not dev.get("default", False), dev["name"]))
         listen = self.api.home.voice.listen.public()
+        events = getattr(hotkeys, "recorder_events", None)
+        if events is None:
+            events = getattr(getattr(hotkeys, "button_hook", None), "recorder_events", None)
+        try:
+            kind, name = events.get_nowait() if events is not None else ("", "")
+        except queue.Empty:
+            kind, name = "", ""
+        button_event = name if kind == "b" else ""
         paths = {
             "settings": str(profile.path.parent) if profile is not None else "",
             "trace": str(Path(self.api.home.trace_path).parent) if self.api.home.trace_path else "",
@@ -127,7 +137,8 @@ class SettingsService:
             "version": version(),
             "history": self.api._history_state(),
             "languages": self.api._languages(),
-            "recorder": {"undo": getattr(self.api.home, "recorder_undo_token", None)},
+            "recorder": {"undo": getattr(self.api.home, "recorder_undo_token", None),
+                         "event": button_event},
             "speech_model": self.api._speech_card(),
             "agent": {"current": live["agent"],
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
@@ -167,7 +178,8 @@ class SettingsService:
         action = body.get("action", "")
         return validate(_shortcut(body), platform=body.get("platform"),
                         owned=self.api._owned_bindings(),
-                        allow_modifier_only=action in ("dictate", "ask"))
+                        allow_modifier_only=action in ("dictate", "ask"),
+                        allow_buttons=not action or action in ("dictate", "ask"))
 
     def _refresh_hold(self, action: str) -> bool:
         if action not in ("dictate", "ask"):
@@ -246,7 +258,9 @@ class SettingsService:
                 and not str(action).startswith("style:"):
             raise ApiError("record the Dictate or Ask hold, a Flow shortcut, or a style key")
         result = validate(_shortcut(body), owned=self.api._owned_bindings(),
-                          allow_modifier_only=action in ("dictate", "ask"))
+                          allow_modifier_only=action in ("dictate", "ask"),
+                          allow_voiceover=body.get("force") is True,
+                          allow_buttons=not action or action in ("dictate", "ask"))
         if not result["accepted"]:
             return {**self.api.settings({}), "recorder": {"undo": None, **result}}
         previous = self.api._recorded_value(action)

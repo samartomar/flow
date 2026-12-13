@@ -206,6 +206,8 @@ final class Keys {
             emit("K")
         case .leftMouseDown, .rightMouseDown:
             // An ordinary click can move the caret. Its window is all Flow may know.
+            let name = type == .leftMouseDown ? "mouse1" : "mouse2"
+            emit("b \(name) \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
             emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
         case .otherMouseDown, .otherMouseUp:
             let button = event.getIntegerValueField(.mouseEventButtonNumber)
