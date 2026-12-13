@@ -100,8 +100,9 @@ page.actions['tune-toggle']({dataset: {switch: 'shorter'}}, context);
 assert.equal(context.state.refine.tune.shorter, true);
 await page.actions['style-save']({dataset: {key: 'prompt'}}, context);
 const save = calls.find(([path]) => path === 'settings/style');
-assert.equal(save[1].instructions, 'Write a clear prompt.');
-assert.equal(save[1].tune.shorter, true);
+assert.ok(save[1].instructions.startsWith('Write a clear prompt.'));
+assert.ok(save[1].instructions.includes('Make it shorter without dropping any facts or requests.'));
+assert.equal(save[1].tune, undefined);
 
 page.actions['style-new-focus']({}, context);
 html = page.render(data, context);
@@ -138,7 +139,8 @@ page.actions['style-open']({dataset: {key: 'prompt'}}, context);
 await page.actions['style-try']({dataset: {key: 'prompt'}}, context);
 const attempt = calls.find(([path]) => path === 'refine/run');
 assert.equal(attempt[1].preview, true);
-assert.equal(attempt[1].instructions, 'Write a clear prompt.');
+assert.ok(attempt[1].instructions.startsWith('Write a clear prompt.'));
+assert.ok(attempt[1].instructions.includes('Put each ask on its own line.'));
 console.log('refine interactions ok');
 })().catch((error) => { console.error(error); process.exit(1); });
 """)
@@ -191,9 +193,14 @@ class RefineApiTest(unittest.TestCase):
 
     def test_tune_instructions_save_and_reset(self):
         h = Pumped(self)
+        instructions = "\n".join((
+            "Write clearly.",
+            "Keep my wording where it already works.",
+            "Make it shorter without dropping any facts or requests.",
+            "Write like me, preserving my usual vocabulary and tone.",
+        ))
         status, _ = h.call("POST", "/api/settings/style", {
-            "key": "prompt", "instructions": "Write clearly.",
-            "tune": {"keep": True, "shorter": True, "separate": False, "like": True}})
+            "key": "prompt", "instructions": instructions})
         self.assertEqual(status, 200)
         text = h.profile.style_edits["prompt"]
         self.assertIn("Keep my wording where it already works.", text)

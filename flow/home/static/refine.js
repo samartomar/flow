@@ -8,6 +8,19 @@
     separate: "Put each ask on its own line",
     like: "Write like me",
   };
+  const TUNE_CLAUSES = {
+    keep: "Keep my wording where it already works.",
+    shorter: "Make it shorter without dropping any facts or requests.",
+    separate: "Put each ask on its own line.",
+    like: "Write like me, preserving my usual vocabulary and tone.",
+  };
+
+  function tunedInstructions(text, switches) {
+    if (!switches) return text;
+    const lines = text.split("\n").filter((line) => !Object.values(TUNE_CLAUSES).includes(line.trim()) && line.trim());
+    for (const [key, clause] of Object.entries(TUNE_CLAUSES)) if (switches[key]) lines.push(clause);
+    return lines.join("\n");
+  }
 
   const view = (context) => context.state.refine || {};
   const field = (id) => typeof document === "undefined" ? null : document.getElementById(id);
@@ -103,7 +116,8 @@
     "style-save": (element, context) => {
       syncDraft(context);
       const state = view(context);
-      const body = {key: element.dataset.key, instructions: state.draft || "", tune: state.tune};
+      const body = {key: element.dataset.key,
+        instructions: tunedInstructions(state.draft || "", state.tune)};
       if (!latestData.styles.find((row) => row.key === element.dataset.key)?.builtin) body.name = state.name;
       return context.run(async () => {
         await context.api("settings/style", body);
@@ -122,7 +136,7 @@
       const state = view(context);
       return context.run(async () => {
         const page = await context.api("refine/run", {style: element.dataset.key, preview: true,
-          instructions: state.draft || "", tune: state.tune});
+          instructions: tunedInstructions(state.draft || "", state.tune)});
         if (page.preview_pending?.length && typeof setTimeout === "function") {
           setTimeout(() => context.run(refresh), 500);
         }
