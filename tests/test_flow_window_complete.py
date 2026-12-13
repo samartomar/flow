@@ -131,6 +131,43 @@ class CompleteWindowTest(unittest.TestCase):
         self.assertEqual(w.current.subtitle, "From the held draft")
         self.assertEqual(w.current_note.versions[-1].label, YOU_SAID)
 
+    def test_real_refresh_syncs_new_session_turns_into_the_selected_conversation(self):
+        s = session(exchanges=[make_entry(ASKED, "First question")])
+        w = self.conversation(s)
+        s.exchanges.append(make_entry(ANSWERED, "First answer"))
+        s.reply = "First answer"
+        s.events.return_value = [SimpleNamespace(kind="reply", text="First answer")]
+
+        w.pump_events()
+
+        self.assertEqual([entry["text"] for entry in w.current_exchanges],
+                         ["First question", "First answer"])
+        self.assertEqual(w.current.answer, "First answer")
+
+    def test_native_open_never_selects_an_item_of_the_other_kind(self):
+        w = self.window()
+        note = w.new_note("Only the note")
+        conversation = w.open_conversation()
+
+        w.open("notes", conversation.id)
+        self.assertEqual(w.current.kind, "conversation")
+        self.assertIs(w.current, conversation)
+        w.open("conversations", note.id)
+        self.assertIs(w.current, conversation)
+
+    def test_job_see_changes_discloses_the_agent_plan_without_approving_it(self):
+        option = SimpleNamespace(id="allow", label="Go ahead")
+        question = SimpleNamespace(title="Ready to change 1 file",
+                                   detail="The complete plan and diff", options=(option,))
+        job = SimpleNamespace(num=7, question=question)
+        w = self.conversation(session(jobs=SimpleNamespace(jobs=[job])))
+
+        self.assertEqual(w.show_job_changes(7), "The complete plan and diff")
+        self.assertTrue(w.job_changes_open)
+        w.session.answer_job.assert_not_called()
+        self.assertEqual(w.show_job_changes(7), "")
+        self.assertFalse(w.job_changes_open)
+
     def test_switching_tabs_closes_transient_overlays_and_keeps_only_the_selected_item(self):
         w = self.window()
         note = w.new_note("The one note")

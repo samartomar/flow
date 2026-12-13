@@ -182,12 +182,12 @@ class ConversationTranscript:
     def _answer_text(self, markdown, streaming=False):
         text = self.owner._text(self.inner, disabled=True, size=13)
         text.pack(fill="x", padx=(0, 8), pady=(0, 10))
+        text.configure(state="normal")
         render_answer(text, markdown, clear=False, palette=self.palette)
         if streaming:
-            text.configure(state="normal")
             text.insert("end", "▏", ("stream-cursor",))
             text.tag_config("stream-cursor", foreground=self.palette["ink"])
-            text.configure(state="disabled")
+        text.configure(state="disabled")
         self.plain.append(text.get("1.0", "end-1c"))
         self.frame.update_idletasks()
         lines = text.count("1.0", "end", "displaylines")
@@ -681,9 +681,18 @@ class TkFlowWindow:
             self._label(files, name, size=10, role="ink-2").pack(side="left", padx=3)
         detail = re.sub(r"`[^`\n]+`", "", view.detail).strip(" ;,.")
         self._label(card, detail, size=11, role="ink-2", wrap=WINDOW_W - 80).pack(anchor="w")
+        if self.window.job_changes_open:
+            self._register("job-changes", self._label(
+                card, view.detail, size=11, role="ink-2", wrap=WINDOW_W - 80,
+            )).pack(anchor="w", pady=(6, 0))
         actions = tk.Frame(card, bg=self.palette["sheet"])
         actions.pack(fill="x", pady=(6, 0))
+        self._register("job-see-changes", self._button(
+            actions, "See the changes", lambda: self.window.show_job_changes(view.number),
+        )).pack(side="left", padx=3)
         for option in view.options:
+            if option.label == "See the changes":
+                continue
             self._button(actions, option.label,
                          lambda option_id=option.id: self.window.answer_job(view.number, option_id),
                          primary=option.label == "Go ahead").pack(side="left", padx=3)

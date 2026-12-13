@@ -198,6 +198,75 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertFalse(self.w.minimised)
 
+    def test_streaming_redraw_preserves_composer_text_focus_and_new_turns(self):
+        self.s.exchanges = [make_entry(ASKED, "First question")]
+        self.w.open("conversation")
+        self.update()
+        self.w.activate()
+        self.update()
+        entry = self.view.widget("composer-entry")
+        entry.focus_set()
+        self.update()
+        entry.insert(0, "A follow-up I am still typing")
+        self.s.exchanges.append(make_entry(ANSWERED, "First answer"))
+        self.s.reply = "First answer"
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the")]
+        self.w.pump_events()
+        self.update()
+
+        self.assertIn("First answer", self.view.transcript_text())
+        self.assertEqual(self.view.widget("composer-entry").get(), "A follow-up I am still typing")
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("composer-entry"))
+
+    def test_unfocused_primary_action_becomes_secondary_without_losing_contrast(self):
+        self.s.exchanges = [make_entry(ANSWERED, "Use this")]
+        self.s.reply = "Use this"
+        self.w.open("conversation")
+        self.update()
+        action = self.view.widget("use-as-prompt")
+        self.assertEqual(action.cget("bg"), self.view.palette["sheet"])
+        self.assertEqual(action.cget("fg"), self.view.palette["ink"])
+        self.w.activate()
+        self.update()
+        self.assertEqual(self.view.widget("use-as-prompt").cget("bg"), self.view.palette["primary"])
+
+    def test_empty_draft_and_windows_caption_have_their_drawn_structure(self):
+        self.store.create("A recent note")
+        self.w.conversations = mock.Mock()
+        self.w.conversations.list.return_value = [{"conv": "recent-conv", "title": "Recent Ask"}]
+        self.w.open()
+        self.update()
+        self.assertIsNotNone(self.view.widget("composer"))
+        self.assertIn("Recent", [child.cget("text") for child in self.view.body.winfo_children()[0].winfo_children()
+                                 if isinstance(child, tk.Label)])
+
+        self.s.draft.text = "Held words"
+        self.w.expand_draft()
+        self.w.open("notes")
+        self.update()
+        subtitles = [child.cget("text") for child in self.view.widget("note-title").master.winfo_children()]
+        self.assertIn("From the held draft", subtitles)
+        self.assertIsNone(self.view.widget("send-preview"))
+
+        self.w.windows = True
+        self.view.refresh()
+        self.update()
+        for name in ("windows-min", "windows-max", "windows-close"):
+            self.assertIsNotNone(self.view.widget(name))
+        self.assertEqual(self.view.tk.winfo_height(), 640)
+
+    def test_job_see_changes_is_available_with_only_a_go_ahead_agent_option(self):
+        option = SimpleNamespace(id="allow", label="Go ahead")
+        question = SimpleNamespace(title="Ready to change 1 file",
+                                   detail="`worker.py`\n\nMove retry and add coverage.", options=(option,))
+        self.s.jobs.jobs = [SimpleNamespace(num=3, question=question)]
+        self.w.open("conversation")
+        self.update()
+        self.view.widget("job-see-changes").invoke()
+        self.update()
+        self.assertIn("Move retry and add coverage.", self.view.widget("job-changes").cget("text"))
+        self.s.answer_job.assert_not_called()
+
     def test_text_scale_200_changes_real_font_metrics_without_changing_window_width(self):
         self.w.new_note("Readable at twice the size")
         self.w.open("notes")

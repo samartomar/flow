@@ -206,6 +206,7 @@ class FlowWindow:
         self.lens_repeat = False
         self.more_open = False
         self.composer_text = ""
+        self.job_changes_open = False
         self.streaming = ""
         self.answer = ""
         self.notice = ""
@@ -534,6 +535,14 @@ class FlowWindow:
     def job_view(self, job) -> JobView:
         return job_view(job)
 
+    def show_job_changes(self, number: int) -> str:
+        job = next((job for job in self.job_rows if job.num == number), None)
+        if job is None or getattr(job, "question", None) is None:
+            raise KeyError(number)
+        self.job_changes_open = not self.job_changes_open
+        self._refresh()
+        return job.question.detail if self.job_changes_open else ""
+
     def _close_transients(self) -> None:
         self.previewing = False
         self.ask_drawer = False
@@ -541,6 +550,7 @@ class FlowWindow:
         self.lenses_open = False
         self.more_open = False
         self.selected_version = ""
+        self.job_changes_open = False
 
     def open(self, tab: str = "", item: str = "") -> None:
         self.visible = True
@@ -548,10 +558,12 @@ class FlowWindow:
         self.minimised = False
         self._close_transients()
         if item:
-            found = next((t for t in self.tabs if t.id == item), None)
-            if found is None and tab == "notes":
+            kind = "note" if tab == "notes" else "conversation"
+            found = next((t for t in self.tabs if t.id == item and t.kind == kind), None)
+            known_other_kind = any(t.id == item for t in self.tabs)
+            if found is None and not known_other_kind and tab == "notes":
                 found = self.open_note(item)
-            elif found is None and tab == "conversations":
+            elif found is None and not known_other_kind and tab == "conversations":
                 found = self.open_conversation(item)
             if found is not None:
                 self.current = found
@@ -868,6 +880,7 @@ class FlowWindow:
                         x += 86
 
     def _refresh(self) -> None:
+        self._keep_current_conversation()
         self._sync()
 
 
