@@ -197,7 +197,7 @@ RECOVER_FRAMES = 300
 #: Lite's last inch (States.dc.html): the words are on the clipboard, said
 #: once in a strip above the pill, never in an error colour. The strip's
 #: height in the window, and how long it stays (~3 s).
-NOTICE_H = 18
+NOTICE_H = 28
 NOTICE_ACTION_H = 30
 COPIED_FRAMES = 100
 #: The keys the strip tells somebody to press, by the platform's own name for
@@ -837,7 +837,10 @@ def _capsule_ring(c: tk.Canvas, x1, y1, x2, y2, colour: str, width=1) -> None:
     is the halo this replaced.
 
     """
-    pts = _capsule_points(x1, y1, x2, y2, inset=width / 2)
+    # Aqua rounds half points up, leaving the bottom and right strokes
+    # outside the layer mask. Keep the full one-point outline inside it.
+    inset = width if sys.platform == "darwin" and isinstance(c, tk.Canvas) else width / 2
+    pts = _capsule_points(x1, y1, x2, y2, inset=inset)
     pts = pts + [pts[0]]
     c.create_line(_flat(pts), fill=colour, width=width)
 
@@ -988,6 +991,35 @@ class _Palette:
         `session.set_workspace` — the path, or None for the pinned row."""
         label, is_none = self.rows()[index]
         return None if is_none else label
+
+
+def _status_icon(c, name, x, y, colour):
+    def line(*points):
+        c.create_line(*(v + (x if i % 2 == 0 else y) for i, v in enumerate(points)),
+                      fill=colour, width=1.4)
+
+    if name == "send":
+        line(1, 7, 13, 7)
+        line(8, 2, 13, 7, 8, 12)
+    elif name == "check":
+        line(1, 7, 5, 11, 13, 3)
+    elif name == "mute":
+        glyphs.mic(c, x, y, colour, size=14, slash=True)
+    elif name == "ask":
+        glyphs.mode(c, x, y, colour, CONVERSE, size=14)
+    elif name == "app":
+        _round_rect(c, x, y + 1, x + 14, y + 13, 2, fill="", outline=colour)
+        line(1, 5, 13, 5)
+    elif name in ("info", "error"):
+        c.create_oval(x + 1, y + 1, x + 13, y + 13, outline=colour, width=1.4)
+        if name == "info":
+            line(7, 4, 7, 5)
+            line(7, 6, 7, 10)
+        else:
+            line(7, 4, 7, 8)
+            line(7, 9, 7, 10)
+    else:
+        glyphs.copy(c, x, y, colour, size=14)
 
 
 class CompactPill(tk.Tk):
@@ -1507,7 +1539,7 @@ class CompactPill(tk.Tk):
         # `cancel` hotkey, which is global and does not ask who has focus.
         self.bind("<Escape>", lambda _e: self._cancel())
 
-        self._menu = _dark_menu(self)
+        self._menu = self._pill_menu()
         self._populate_menu(self._menu)
 
         # Out of the activation chain, like every Flow window (ui.py:2570). Not
@@ -3271,23 +3303,33 @@ class CompactPill(tk.Tk):
         y = round(self._capsule_y - dh - self.dev(12))
         return (max(left, min(x, right - dw)), max(top, min(y, bottom - dh)))
 
+    def _pill_menu(self):
+        if sys.platform == "darwin" and "tk" in vars(self):
+            from .pill_menu import PillMenu
+            return PillMenu(self)
+        return _dark_menu(self)
+
+    def _shortcut_hint(self, action):
+        chosen = getattr(self.hotkeys, "chosen", None)
+        return chosen.get(action, "") if isinstance(chosen, dict) else ""
+
     def _open_capsule_menu(self, mode: str) -> None:
         # The menu takes the place of the chevron tooltip.
         self._split_open_at = None
         self._set_split(False)
-        menu = _dark_menu(self)
+        menu = self._pill_menu()
         self._capsule_menu = menu
         if mode == REFINE:
-            self._add_style_rows(menu)
-            self._add_landing_row(menu)
+            self._add_style_rows(menu, landing=True)
         else:
-            self._add_lens_rows(menu)
+            self._add_lens_rows(menu, edit=False)
             workspace = getattr(self.session, "workspace", "")
             project = Path(workspace).name if isinstance(workspace, str) and workspace else "none"
             menu.add_command(label=f"Project: {project}", command=self._open_palette)
             new = getattr(self.session, "new_conversation", None)
             if callable(new):
                 menu.add_command(label="New conversation", command=new)
+            menu.add_command(label="Edit lenses…", command=lambda: self._open_home("lenses"))
         try:
             menu.update_idletasks()
             w = max(1, round(menu.winfo_reqwidth() / self.k))
@@ -3982,7 +4024,8 @@ class CompactPill(tk.Tk):
         if standing:
             m.add_separator()
         last = getattr(self.session, "last_handed", "")
-        m.add_command(label="Paste last", command=lambda: self.after(60, self._paste_last),
+        m.add_command(label="Paste last", accelerator=self._shortcut_hint("paste_last"),
+                      command=lambda: self.after(60, self._paste_last),
                       state="normal" if isinstance(last, str) and last else "disabled")
         app = getattr(self.session, "target_app", "")
         name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "this app"
@@ -4003,10 +4046,11 @@ class CompactPill(tk.Tk):
         m.add_command(label="Hide the pill for an hour", command=self._hide_for_hour)
         m.add_separator()
         m.add_command(label="Open Flow", command=self._open_home)
-        m.add_command(label="Open notes", command=self._open_notes)
+        m.add_command(label="Open notes", accelerator=self._shortcut_hint("open_notes"), command=self._open_notes)
         m.add_separator()
         m.add_command(label="Hide the pill", command=self.hide_to_tray)
-        m.add_command(label="Quit Flow", command=lambda: self.after_idle(self.quit_app))
+        m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
+                      command=lambda: self.after_idle(self.quit_app))
 
     def _open_notes(self) -> None:
         window = vars(self.session).get("flow_window")
@@ -4045,7 +4089,6 @@ class CompactPill(tk.Tk):
                           variable=self._landing_var, command=self._toggle_landing)
         if self._drafting is not None and vars(self.session).get("flow_window") is not None:
             m.add_command(label="Expand held draft", command=self._expand_draft)
-        m.add_separator()
 
     def _expand_draft(self) -> None:
         window = vars(self.session).get("flow_window")
@@ -4057,7 +4100,7 @@ class CompactPill(tk.Tk):
         self._drafting = None
         self._close_panel()
 
-    def _add_style_rows(self, m) -> None:
+    def _add_style_rows(self, m, *, landing=False) -> None:
         """The style Refine writes in, ticked (decisions.md 2026-11-24): the same setting
         as Flow Home's Styles page, a click away while moving from code to email. Absent
         when there is no profile to keep a choice in."""
@@ -4078,10 +4121,12 @@ class CompactPill(tk.Tk):
             m.add_radiobutton(label=kinds.get(key).label, value=key, variable=self._style_var,
                               accelerator=shortcut,
                               command=lambda k=key: self.session.select_style(k))
-        m.add_command(label="Edit styles…", command=lambda: self._open_home("styles"))
         m.add_separator()
+        if landing:
+            self._add_landing_row(m)
+        m.add_command(label="Edit styles…", command=lambda: self._open_home("styles"))
 
-    def _add_lens_rows(self, m) -> None:
+    def _add_lens_rows(self, m, *, edit=True) -> None:
         """The lens Ask answers through, ticked - the Styles rows' twin for Ask."""
         profile = getattr(self.session, "profile", None)
         keys = getattr(profile, "lens_keys", None) if profile is not None else None
@@ -4096,8 +4141,9 @@ class CompactPill(tk.Tk):
         for key in offered:
             m.add_radiobutton(label=profile.lens_label(key), value=key, variable=self._lens_var,
                               command=lambda k=key: self.session.select_lens(k))
-        m.add_command(label="Edit lenses…", command=lambda: self._open_home("lenses"))
         m.add_separator()
+        if edit:
+            m.add_command(label="Edit lenses…", command=lambda: self._open_home("lenses"))
 
     def _open_home(self, page: str = "home") -> None:
         """Open Flow Home, or say on the strip why it could not open.
@@ -5005,12 +5051,13 @@ class CompactPill(tk.Tk):
         room = max(PANEL_H, int(self.design(self._capsule_y - self.work[1])))
         line_chars = 40 if self._redesign_card() else LINE_CHARS
         heard = _fit(self._panel_heard, line_chars, HEARD_LINES_MAX)
-        waiting = bool(self._waiting_line())
+        card = self._redesign_card()
+        waiting = not card and bool(self._waiting_line())
 
         def lay(result_cap: int) -> _Layout:
             result = _fit(self._panel_result, line_chars, result_cap)
-            y = STRIP_H + PANEL_PAD
-            heard_tag_y = y if spec["heard_tag"] is not None else None
+            y = 36 if card else STRIP_H + PANEL_PAD
+            heard_tag_y = y if not card and spec["heard_tag"] is not None else None
             if heard_tag_y is not None:
                 y += TAG_GAP
             heard_y = y
@@ -5018,7 +5065,7 @@ class CompactPill(tk.Tk):
             result_tag_y = None
             if result or waiting:
                 y += BLOCK_GAP
-                if waiting or (spec["result_tag"] is not None
+                if waiting or (not card and spec["result_tag"] is not None
                                and not self._panel_failed):
                     # The tag's row, which the waiting line borrows while the
                     # CLI is out. Suppressed on a failure for `_draw_panel`'s
@@ -5027,12 +5074,17 @@ class CompactPill(tk.Tk):
                     result_tag_y = y
                     y += TAG_GAP
             result_y = y
+            if card and result and self._changes_open and self._refine_outcome:
+                rows = self._diff_rows(result_cap)
+                result = "\n".join(" ".join(item[1] for item in row) for row in rows)
+                y += 16
             y += _lines(result) * line_h
             action_rows = self._card_action_rows() if self._redesign_card() else 1
             # App settings has three fixed-position rows. Other compact
             # cards need only their text and the measured action rows.
-            compact = self._redesign_card() and self._panel_mode != APP_SETTINGS
-            minimum = 0 if compact else PANEL_H
+            minimum = 0 if card else PANEL_H
+            if self._panel_mode == APP_SETTINGS:
+                minimum = STRIP_H + PANEL_PAD + 2 * 34 + CHIP_H + FOOT_PAD
             band = max(minimum, y + FOOT_PAD + CHIP_H
                        + (action_rows - 1) * (CHIP_H + 8) + FOOT_PAD)
             footer_y = band - FOOT_PAD - CHIP_H
@@ -5124,7 +5176,7 @@ class CompactPill(tk.Tk):
 
     def _sync_shell(self) -> None:
         """Resize the one window around the primary capsules: 192×34 alone, 400 wide by
-        the band's own height plus 34 with the panel up, 18 px taller while
+        the band's own height plus 34 with the panel up, one strip and gap taller while
         Lite's copied notice is showing. The band's height is `_panel_h()`,
         not a constant: it is as tall as its text needs (`_panel_layout`).
 
@@ -5140,7 +5192,7 @@ class CompactPill(tk.Tk):
         panel_h = self._panel_h()
         if panel_h and self._redesign_card():
             panel_h += CARD_GAP
-        notice_h = self._notice_height() if self._notice_visible() else 0
+        notice_h = self._notice_height() + CARD_GAP if self._notice_visible() else 0
         tip_w, tip_h = self._split_tooltip_size()
         if tip_h:
             tip_h += CARD_GAP  # Space between the tooltip and its capsule.
@@ -5917,12 +5969,16 @@ class CompactPill(tk.Tk):
                 _round_rect(c, ox + sx1, oy + sy1, ox + sx2, oy + sy2, 13,
                             fill=BG, outline="")
                 c.create_line(ox + sx1, y1 + 5, ox + sx1, y2 - 5, fill=SEAM)
-            ring = self._ring_colour() if mode == self.session.mode else ""
+            busy = self._panel_open and self._busy_shown()
+            active = CONVERSE if busy or (self._panel_open and self._panel_mode == JOB) else self.session.mode
+            ring = self._ring_colour() if mode == active else ""
+            if mode == CONVERSE and busy and not ring:
+                ring = WAITING
             inset = 1 if ring else 0
-            if ring:
-                _capsule_ring(c, x1, y1, x2, y2, ring)
             _capsule_ring(c, x1 + inset, y1 + inset, x2 - inset, y2 - inset,
                           RING_OUTER)
+            if ring:
+                _capsule_ring(c, x1, y1, x2, y2, ring)
             hi = inset + 1
             c.create_line(x1 + PILL_H // 2 + hi, y1 + hi,
                           x2 - PILL_H // 2 - hi, y1 + hi, fill=RING_TOP)
@@ -5937,7 +5993,7 @@ class CompactPill(tk.Tk):
                 if segment is not None:
                     sx1, sy1, sx2, sy2 = segment
                     _round_rect(c, sx1, sy1, sx2, sy2, 13,
-                                fill=CHIP, outline=RING_OUTER)
+                                fill=CHIP, outline=MUTED)
             tint = self._glyph_tint() if mode == self.session.mode else MODE_TINT[mode]
             if mode == DICTATE:
                 mark = ("draft" if self._drafting is not None else
@@ -5953,9 +6009,10 @@ class CompactPill(tk.Tk):
                     glyphs.pin(c, x1 + 28, y1 + 10,
                                self._glyph_tint() if self.pinned else DIM,
                                slash=not self.pinned, size=12)
+            elif mode == REFINE:
+                glyphs.edit(c, x1 + 13, y1 + 8, tint, size=18)
             else:
-                glyphs.mode(c, x1 + 13, y1 + 8, tint,
-                            "refine" if mode == REFINE else CONVERSE, size=18)
+                glyphs.mode(c, x1 + 13, y1 + 8, tint, CONVERSE, size=18)
             if chevron is not None:
                 cx = x1 + (chevron[0] + chevron[2]) / 2 - rect[0]
                 c.create_line(cx - 3, y1 + 19, cx, y1 + 15, cx + 3, y1 + 19,
@@ -5998,6 +6055,8 @@ class CompactPill(tk.Tk):
         self._notice_action = action
         self._notice_action_label = action_label
         self._notice_w = self._text_width(text, FONT_CHIP) + 2 * NOTICE_PAD
+        if self._notice_icon():
+            self._notice_w += 20
         if action_label:
             self._notice_w += self._text_width(action_label, FONT_CHIP) + 32
         self._sync_shell()
@@ -6035,7 +6094,7 @@ class CompactPill(tk.Tk):
         return NOTICE_ACTION_H if self._notice_action else NOTICE_H
 
     def _notice_top(self) -> int:
-        return max(0, self._capsule_off - self._notice_height())
+        return max(0, self._capsule_off - self._notice_height() - CARD_GAP)
 
     def _notice_button_rect(self) -> tuple:
         if not self._notice_action:
@@ -6053,6 +6112,22 @@ class CompactPill(tk.Tk):
             self._notice = 0
             self._run_card_action(action)
 
+    def _notice_icon(self):
+        text = self._notice_text
+        if text.startswith("Into "):
+            return "send"
+        if text.startswith("A question"):
+            return "ask"
+        if text.startswith("Hearing nothing"):
+            return "mute"
+        if text.startswith("Flow doesn’t listen"):
+            return "info"
+        if text.startswith("Pasted in ") or text == "Already reads well":
+            return "check"
+        if text in (COPIED_TEXT, COPIED_ENTER_TEXT):
+            return "copy"
+        return ""
+
     def _draw_notice(self, c) -> None:
         """The strip's quiet sentence and, where the drawing has one, its action."""
         h = self._notice_height()
@@ -6060,8 +6135,12 @@ class CompactPill(tk.Tk):
         w = self._shell_w
         _capsule(c, 0, y, w, y + h, fill=SHELL, outline="")
         _capsule_ring(c, 0, y, w, y + h, RING_OUTER)
-        c.create_text(NOTICE_PAD if self._notice_action else w // 2, y + h // 2,
-                      anchor="w" if self._notice_action else "center",
+        icon = self._notice_icon()
+        x = NOTICE_PAD if self._notice_action else (w - self._notice_w) / 2 + NOTICE_PAD
+        if icon:
+            _status_icon(c, icon, x, y + h / 2 - 7, MUTED)
+            x += 20
+        c.create_text(x, y + h // 2, anchor="w",
                       text=self._notice_text, font=FONT_CHIP, fill=NOTICE_TEXT)
         if self._notice_action:
             x1, y1, x2, y2 = self._notice_button_rect()
@@ -6176,7 +6255,7 @@ class CompactPill(tk.Tk):
         if profile is None:
             self._say("Flow is running without a profile - nothing to remember it in")
             return
-        menu = _dark_menu(self)
+        menu = self._pill_menu()
         here = getattr(self.session, "kind_here", None)
         chosen = here() if callable(here) else kinds.PROMPT
         self._app_style_var = tk.StringVar(value=chosen)
@@ -6393,37 +6472,52 @@ class CompactPill(tk.Tk):
             c.create_text(116, y + CHIP_H / 2, anchor="w", text=value,
                           font=FONT_BODY, fill=TEXT)
 
-    def _draw_diff(self, c, y: int) -> None:
+    def _diff_rows(self, cap: int):
+        """Measure each word in its actual face. Reserve the last line for truncation."""
         outcome = self._refine_outcome or {}
-        heard = outcome.get("heard", "").split()
-        landed = outcome.get("landed", "").split()
-        x, right = 16, self._panel_w() - 16
+        heard, landed = (outcome.get(k, "").split() for k in ("heard", "landed"))
+        right = self._panel_w() - 26
         space = max(2, self._text_width(" ", FONT_BODY))
+        rows = [[]]
+        x = 26
         for op, a1, a2, b1, b2 in difflib.SequenceMatcher(None, heard, landed).get_opcodes():
-            words = heard[a1:a2] if op == "delete" else landed[b1:b2] \
-                if op == "insert" else heard[a1:a2] + landed[b1:b2] \
-                if op == "replace" else heard[a1:a2]
-            if op == "replace":
-                groups = (("delete", heard[a1:a2]), ("insert", landed[b1:b2]))
-            else:
-                groups = ((op, words),)
+            groups = []
+            if op != "insert":
+                groups.append(("delete" if op != "equal" else "equal", heard[a1:a2]))
+            if op in ("insert", "replace"):
+                groups.append(("insert", landed[b1:b2]))
             for kind, group in groups:
+                font = FONT_BODY
+                if kind != "equal":
+                    font = (*FONT_BODY[:2], "overstrike" if kind == "delete" else "bold")
                 for word in group:
-                    width = self._text_width(word, FONT_BODY)
-                    if x > 16 and x + width > right:
-                        x, y = 16, y + LINE_NOMINAL
-                    font = FONT_BODY
-                    fill = TEXT
-                    if kind == "delete":
-                        font = (FONT_BODY[0], FONT_BODY[1], "overstrike")
-                        fill = MUTED
-                    elif kind == "insert":
-                        font = (FONT_BODY[0], FONT_BODY[1], "bold")
-                    c.create_text(x, y, anchor="nw", text=word, font=font, fill=fill)
-                    if kind == "delete":
-                        c.create_line(x, y + LINE_NOMINAL // 2, x + width,
-                                      y + LINE_NOMINAL // 2, fill=MUTED)
+                    width = self._text_width(word, font)
+                    while width > right - 26:
+                        word = word[:max(1, int((len(word) - 1) * (right - 26) / width))] + "…"
+                        width = self._text_width(word, font)
+                    if x + width > right:
+                        if len(rows) == cap:
+                            rows[-1][-1] = (rows[-1][-1][0], "…", FONT_BODY, "equal", 0)
+                            return rows
+                        rows.append([])
+                        x = 26
+                    rows[-1].append((x, word, font, kind, width))
                     x += width + space
+        return rows
+
+    def _draw_diff(self, c, layout):
+        lines = _lines(layout.result)
+        y = layout.result_y
+        _round_rect(c, 16, y, self._panel_w() - 16, y + lines * layout.line_h + 16,
+                    8, fill=BG, outline="")
+        for row in self._diff_rows(lines):
+            for x, word, font, kind, width in row:
+                c.create_text(x, y + 8, anchor="nw", text=word, font=font,
+                              fill=MUTED if kind == "delete" else TEXT)
+                if kind == "delete":
+                    mid = y + 8 + layout.line_h // 2
+                    c.create_line(x, mid, x + width, mid, fill=MUTED)
+            y += layout.line_h
 
     def _draw_card(self, c, layout: _Layout) -> None:
         w = self._panel_w()
@@ -6431,14 +6525,24 @@ class CompactPill(tk.Tk):
                     fill=SHELL, outline=RING_OUTER)
         title_x = 16
         if self._text_width(self._card_title, FONT_CHIP_PRIMARY) <= layout.close[0] - 40:
-            if self._panel_mode in (FAILURE, BROKEN_HOLD, HOLD_CEILING) or self._panel_failed:
+            code = (self._failure_card or {}).get("code") if self._panel_mode == FAILURE else ""
+            if code == "mic_gone":
+                _status_icon(c, "mute", 16, 13, ERROR if self._flash else RECOVER)
+            elif code == "key_helper_exited":
+                _status_icon(c, "error", 16, 13, ERROR)
+            elif self._panel_mode in (JOB, CONVERSE):
+                _status_icon(c, "ask", 16, 13, MODE_TINT[CONVERSE])
+            elif self._panel_mode == APP_SETTINGS:
+                _status_icon(c, "app", 16, 13, TEXT)
+            elif self._panel_mode in (FAILURE, BROKEN_HOLD, HOLD_CEILING) or self._panel_failed:
                 c.create_line(16, 26, 23, 13, 30, 26, 16, 26, width=1.5, fill=CODE)
                 c.create_line(23, 18, 23, 21, width=1.5, fill=CODE)
                 c.create_line(23, 23, 23, 24, width=1.5, fill=CODE)
             else:
-                icon = {APP_SETTINGS: glyphs.gear, JOB: glyphs.agent,
-                        CONVERSE: glyphs.agent}.get(self._panel_mode, glyphs.edit)
-                icon(c, 16, 12, CODE, size=16)
+                if self._panel_mode == CORRECTION:
+                    glyphs.edit(c, 16, 12, CODE, size=16)
+                else:
+                    glyphs.edit(c, 16, 12, MODE_TINT[REFINE], size=16)
             title_x = 38
         c.create_text(title_x, 20, anchor="w", text=self._card_title,
                       font=FONT_CHIP_PRIMARY, fill=TEXT)
@@ -6447,9 +6551,9 @@ class CompactPill(tk.Tk):
             self._draw_app_settings(c)
         if layout.heard:
             c.create_text(16, layout.heard_y, anchor="nw", text=layout.heard,
-                          font=FONT_BODY, fill=TEXT)
+                          font=FONT_BODY, fill=MUTED)
         if layout.result and self._changes_open and self._refine_outcome:
-            self._draw_diff(c, layout.result_y)
+            self._draw_diff(c, layout)
         elif layout.result:
             c.create_text(16, layout.result_y, anchor="nw", text=layout.result,
                           font=FONT_BODY, fill=MUTED)

@@ -267,9 +267,7 @@ def main() -> None:
 
     def menu():
         if sys.platform == "darwin":
-            return shots.mac_capture.menu_walk(
-                pill, pill, ["06-compact-menu"],
-                lambda name, bbox: shots._grab(bbox, name))
+            return capsule_menu(None, "06-compact-menu")
         pill.lift()
         pill.update_idletasks()
         x, y = pill.winfo_rootx(), pill.winfo_rooty()
@@ -289,7 +287,13 @@ def main() -> None:
 
         def capture():
             attempts.n += 1
-            rects = shots.mac_capture.menu_rects() if sys.platform == "darwin" else []
+            model = pill._menu if mode is None else pill._capsule_menu
+            popup = getattr(model, "popup", None)
+            if popup is not None:
+                mx, my = popup.winfo_rootx(), popup.winfo_rooty()
+                rects = [(mx, my, mx + popup.winfo_width(), my + popup.winfo_height())]
+            else:
+                rects = shots.mac_capture.menu_rects() if sys.platform == "darwin" else []
             if sys.platform == "darwin" and not rects and attempts.n < 20:
                 pill.after(150, capture)
                 return
@@ -311,7 +315,9 @@ def main() -> None:
                     max(rect[2], pill_rect[2]) + 26, max(rect[3], pill_rect[3]) + 26)
             shots._grab(bbox, name)
             detail_300(name)
-            if sys.platform == "darwin":
+            if popup is not None:
+                popup.destroy()
+            elif sys.platform == "darwin":
                 shots.mac_capture.post_key(shots.mac_capture.KEY_ESCAPE)
                 shots.mac_capture.post_key(shots.mac_capture.KEY_ESCAPE)
             else:
@@ -319,7 +325,11 @@ def main() -> None:
             done.set()
 
         pill.after(700, capture)
-        pill._open_capsule_menu(mode)
+        if mode is None:
+            pill._on_menu(SimpleNamespace(x_root=pill.winfo_rootx() + 40,
+                                          y_root=pill.winfo_rooty() + 17))
+        else:
+            pill._open_capsule_menu(mode)
         return done
 
     def palette_open():

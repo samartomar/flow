@@ -67,9 +67,9 @@ class TestPrimaryPillStates(unittest.TestCase):
         ox = (p._shell_w - uc.PILL_W) / 2
         self.assertEqual([bbox for _points, bbox in bodies(p, uc.SHELL)
          if bbox[3] - bbox[1] == uc.PILL_H][-3:], [
-            (ox, uc.NOTICE_H, ox + 44, uc.NOTICE_H + 34),
-            (ox + 50, uc.NOTICE_H, ox + 118, uc.NOTICE_H + 34),
-            (ox + 124, uc.NOTICE_H, ox + 192, uc.NOTICE_H + 34),
+            (ox, uc.NOTICE_H + uc.CARD_GAP, ox + 44, uc.NOTICE_H + uc.CARD_GAP + 34),
+            (ox + 50, uc.NOTICE_H + uc.CARD_GAP, ox + 118, uc.NOTICE_H + uc.CARD_GAP + 34),
+            (ox + 124, uc.NOTICE_H + uc.CARD_GAP, ox + 192, uc.NOTICE_H + uc.CARD_GAP + 34),
         ])
 
         p._notice = 0
@@ -84,9 +84,9 @@ class TestPrimaryPillStates(unittest.TestCase):
         ox = (p._shell_w - uc.PILL_W) / 2
         self.assertEqual([bbox for _points, bbox in bodies(p, uc.SHELL)
          if bbox[3] - bbox[1] == uc.PILL_H][-3:], [
-            (ox, uc.NOTICE_H, ox + 44, uc.NOTICE_H + 34),
-            (ox + 50, uc.NOTICE_H, ox + 118, uc.NOTICE_H + 34),
-            (ox + 124, uc.NOTICE_H, ox + 192, uc.NOTICE_H + 34),
+            (ox, uc.NOTICE_H + uc.CARD_GAP, ox + 44, uc.NOTICE_H + uc.CARD_GAP + 34),
+            (ox + 50, uc.NOTICE_H + uc.CARD_GAP, ox + 118, uc.NOTICE_H + uc.CARD_GAP + 34),
+            (ox + 124, uc.NOTICE_H + uc.CARD_GAP, ox + 192, uc.NOTICE_H + uc.CARD_GAP + 34),
         ])
 
     def test_outcome_card_docks_to_capsules_instead_of_a_legacy_foot(self):
@@ -128,12 +128,12 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
     def test_capsules_use_mic_pen_and_bubble_in_their_mode_tints(self):
         p = pill(State.IDLE, armed=False, _split=True, _shell_w=192)
         with mock.patch.object(uc.glyphs, "mic", wraps=uc.glyphs.mic) as mic, \
+                mock.patch.object(uc.glyphs, "edit", wraps=uc.glyphs.edit) as pen, \
                 mock.patch.object(uc.glyphs, "mode", wraps=uc.glyphs.mode) as mode:
             p._draw()
         self.assertEqual(mic.call_args.args[3], uc.MODE_TINT[DICTATE])
-        self.assertEqual(
-            [(call.args[3], call.args[4]) for call in mode.call_args_list],
-            [(uc.MODE_TINT[REFINE], "refine"), (uc.MODE_TINT[CONVERSE], CONVERSE)])
+        self.assertEqual(pen.call_args.args[3], uc.MODE_TINT[REFINE])
+        self.assertEqual(mode.call_args.args[3:5], (uc.MODE_TINT[CONVERSE], CONVERSE))
 
     def test_primary_capsules_stay_up_while_tooltip_uses_150_and_300ms(self):
         p = pill(State.IDLE, armed=False, _hover_part=REFINE)
@@ -319,6 +319,7 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         self.assertIn("Project: billing", menu.commands)
         self.assertIn("New conversation", menu.commands)
         self.assertIn("Edit lenses…", menu.commands)
+        self.assertEqual(menu.order[-1], "Edit lenses…")
         self.assertNotIn("Switch workspace", menu.commands)
         menu.commands["Project: billing"]()
         p._open_palette.assert_called_once_with()
@@ -422,16 +423,16 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         p = panel_pill(State.IDLE, panel_flows=False)
         p._capsule_y = 600
         p._say("Opening the microphone…")
-        self.assertEqual(p._capsule_off, uc.NOTICE_H)
+        self.assertEqual(p._capsule_off, uc.NOTICE_H + uc.CARD_GAP)
         self.assertEqual(p._capsule_y, 600)
         p._draw()
         self.assertEqual(p._notice_button_rect(), (0, 0, 0, 0))
         body = [bbox for _points, bbox in bodies(p, uc.SHELL)]
         self.assertIn((0, 0, p._shell_w, uc.NOTICE_H), body)
         self.assertEqual(body[-4:-1], [
-            (0, uc.NOTICE_H, 44, uc.NOTICE_H + uc.PILL_H),
-            (50, uc.NOTICE_H, 118, uc.NOTICE_H + uc.PILL_H),
-            (124, uc.NOTICE_H, 192, uc.NOTICE_H + uc.PILL_H),
+            (0, uc.NOTICE_H + uc.CARD_GAP, 44, uc.NOTICE_H + uc.CARD_GAP + uc.PILL_H),
+            (50, uc.NOTICE_H + uc.CARD_GAP, 118, uc.NOTICE_H + uc.CARD_GAP + uc.PILL_H),
+            (124, uc.NOTICE_H + uc.CARD_GAP, 192, uc.NOTICE_H + uc.CARD_GAP + uc.PILL_H),
         ])
 
     def test_strip_is_ui_face_and_under_75_characters(self):
@@ -511,6 +512,17 @@ class TestRefineOutcomes(unittest.TestCase):
                             for item in added))
         p._run_card_action("my_words_back")
         p.session.restore_refine.assert_called_once_with()
+
+    def test_long_diff_stays_inside_the_inset_and_above_actions(self):
+        p = self.landed("Invoice " + ("f" * 400) + (" tomorrow morning" * 100))
+        p._run_card_action("see_changes")
+        layout = p._panel_layout()
+        rows = p._diff_rows(uc._lines(layout.result))
+        self.assertEqual(rows[-1][-1][1], "…")
+        self.assertTrue(all(x + width <= p._panel_w() - 26
+                            for row in rows for x, _, _, _, width in row))
+        bottom = layout.result_y + len(rows) * layout.line_h + 16
+        self.assertLess(bottom, layout.footer_y)
 
     def test_landed_card_hugs_its_summary_and_actions(self):
         layout = self.landed()._panel_layout()
@@ -797,6 +809,7 @@ class TestRecoveryCards(unittest.TestCase):
         p._draw()
         self.assertEqual(p._panel_w(), 300)
         self.assertEqual(p._card_title, "Still answering your last question")
+        self.assertIn(uc.WAITING, [line[1] for line in p.canvas.lines])
         self.assertEqual(p._panel_heard, "Ask again when it’s done, or stop it now.")
         self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
                          [("Stop it", "busy_stop")])
@@ -805,6 +818,18 @@ class TestRecoveryCards(unittest.TestCase):
 
 
 class TestThePillMenuAndHourHide(unittest.TestCase):
+    def test_native_menu_names_only_the_installed_keys(self):
+        from flow.pill_menu import key_hint
+
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p.hotkeys = SimpleNamespace(chosen={"paste_last": "opt+shift+V"})
+        p.session.profile = None
+        menu = FakeMenu()
+        p._populate_menu(menu)
+        self.assertEqual(key_hint(menu.options["Paste last"]["accelerator"]), "⌥⇧V")
+        self.assertEqual(menu.options["Open notes"]["accelerator"], "")
+        self.assertEqual(key_hint("ctrl+opt+Q"), "⌃⌥Q")
+
     def test_right_click_has_the_decided_pill_and_app_choices(self):
         p = panel_pill(State.IDLE, panel_flows=False)
         p.session.profile = mock.Mock(landing={})

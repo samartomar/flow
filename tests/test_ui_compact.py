@@ -278,9 +278,9 @@ class TestTheGlyphCarriesTheMode(unittest.TestCase):
 
     def test_refine_is_gold(self):
         p = pill(State.LISTENING, mode=REFINE)
-        with mock.patch.object(uc.glyphs, "mode", wraps=uc.glyphs.mode) as mode:
+        with mock.patch.object(uc.glyphs, "edit", wraps=uc.glyphs.edit) as pencil:
             p._draw()
-        self.assertEqual(mode.call_args_list[0].args[3], uc.REFINE_GOLD)
+        self.assertEqual(pencil.call_args.args[3], uc.REFINE_GOLD)
 
 
 class TestTheRingCarriesTheState(unittest.TestCase):
@@ -2040,14 +2040,14 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
         copy.assert_called_once_with(p, "the words")
         self.assertEqual(p._flash, 0)  # not an error state
         self.assertEqual(p._notice, uc.COPIED_FRAMES)
-        # The window grew 18 px *under* the capsule — which did not move —
+        # The window grew a strip and gap above the capsule — which did not move —
         # and out to fit the sentence, because a strip that kept the capsule's
         # 120 px simply cut its own message in half.
         geom = p.geometry.call_args.args[0]
         size, x, y = geom.split("+")
         w, h = (int(v) for v in size.split("x"))
-        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H, "100",
-                                      str(400 - uc.NOTICE_H)))
+        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H + uc.CARD_GAP, "100",
+                                      str(400 - uc.NOTICE_H - uc.CARD_GAP)))
         self.assertGreaterEqual(w, uc.PILL_W)
         self.assertEqual(w, p._notice_w)
 
