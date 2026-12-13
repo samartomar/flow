@@ -13,15 +13,14 @@ TUNE_CLAUSES = {
     "keep": "Keep my wording where it already works.",
     "shorter": "Make it shorter without dropping any facts or requests.",
     "separate": "Put each ask on its own line.",
-    "like": "Write like me, preserving my usual vocabulary and tone.",
 }
-TUNE_DEFAULT = {"keep": True, "shorter": False, "separate": True, "like": False}
+TUNE_DEFAULT = {"keep": True, "shorter": False, "separate": True}
 
 
 def tuned_instructions(text: str, switches: dict) -> str:
     if not isinstance(switches, dict) or set(switches) - set(TUNE_CLAUSES) \
             or any(not isinstance(value, bool) for value in switches.values()):
-        raise ApiError("the four tune switches are true or false")
+        raise ApiError("the three tune switches are true or false")
     chosen = {**TUNE_DEFAULT, **switches}
     lines = [line for line in text.splitlines()
              if line.strip() not in set(TUNE_CLAUSES.values())]

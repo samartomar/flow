@@ -70,10 +70,10 @@ const document = {
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, setTimeout: () => {}});
 const style = {key: 'prompt', label: 'Prompt', builtin: true, edited: false,
   instructions: 'Original prompt.', result: 'Result', shortcut: null,
-  tune: {keep: true, shorter: false, separate: true, like: false}};
+  tune: {keep: true, shorter: false, separate: true}};
 const other = {key: 'message', label: 'Chat message', builtin: false, edited: false,
   instructions: 'Chat.', result: 'Chat result', shortcut: null,
-  tune: {keep: false, shorter: false, separate: false, like: false}};
+  tune: {keep: false, shorter: false, separate: false}};
 const data = {sample: 'said once', styles: [style, other], selected: 'prompt',
   kinds: [style, other], apps: [{exe: 'slack.exe', kind: 'message'}],
   preview_pending: [], preview_errors: {}};
@@ -90,8 +90,9 @@ assert.doesNotMatch(html, /Original prompt\./);
 page.actions['style-open']({dataset: {key: 'prompt'}}, context);
 html = page.render(data, context);
 for (const label of ['Keep my wording where it already works', 'Shorter',
-                     'Put each ask on its own line', 'Write like me']) assert.ok(html.includes(label));
-assert.equal((html.match(/role="switch"/g) || []).length, 4);
+                     'Put each ask on its own line']) assert.ok(html.includes(label));
+assert.doesNotMatch(html, /Write like me/);
+assert.equal((html.match(/role="switch"/g) || []).length, 3);
 assert.match(html, /Original prompt\./);
 assert.match(html, /Back to the original/);
 assert.match(html, /Try it on what you said/);
@@ -197,7 +198,6 @@ class RefineApiTest(unittest.TestCase):
             "Write clearly.",
             "Keep my wording where it already works.",
             "Make it shorter without dropping any facts or requests.",
-            "Write like me, preserving my usual vocabulary and tone.",
         ))
         status, _ = h.call("POST", "/api/settings/style", {
             "key": "prompt", "instructions": instructions})
@@ -205,7 +205,6 @@ class RefineApiTest(unittest.TestCase):
         text = h.profile.style_edits["prompt"]
         self.assertIn("Keep my wording where it already works.", text)
         self.assertIn("Make it shorter without dropping any facts or requests.", text)
-        self.assertIn("Write like me, preserving my usual vocabulary and tone.", text)
         self.assertNotIn("Put each ask on its own line.", text)
 
         status, _ = h.call("POST", "/api/settings/style", {"key": "prompt", "reset": True})
@@ -213,7 +212,11 @@ class RefineApiTest(unittest.TestCase):
         self.assertNotIn("prompt", h.profile.style_edits)
         prompt = next(s for s in h.call("GET", "/api/refine")[1]["styles"] if s["key"] == "prompt")
         self.assertEqual(prompt["tune"], {
-            "keep": True, "shorter": False, "separate": True, "like": False})
+            "keep": True, "shorter": False, "separate": True})
+        status, _ = h.call("POST", "/api/refine/run", {
+            "style": "prompt", "preview": True,
+            "instructions": "Write clearly.", "tune": {"like": True}})
+        self.assertEqual(status, 400)
 
     def test_try_calls_the_real_refiner_without_saving_or_changing_default(self):
         h = Pumped(self)
