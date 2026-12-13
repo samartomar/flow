@@ -194,6 +194,14 @@ html[data-flow-text-size="200"] .settings-dialog {
     grid-template-columns: 140px minmax(0, 1fr);
   }
 
+  html[data-flow-text-size="200"] .settings-nav-row {
+    height: auto;
+    min-height: 32px;
+    flex-shrink: 0;
+    padding-block: 6px;
+    white-space: normal;
+  }
+
   html[data-flow-text-size="200"] .settings-body {
     padding-right: 12px;
     padding-left: 12px;

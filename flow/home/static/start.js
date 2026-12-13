@@ -116,7 +116,7 @@
       all.find((language) => language.code === code)).filter(Boolean);
     const shown = state.languages ? [...initial, ...all.filter((language) => !initial.includes(language))] : initial;
     return `${heading("Which languages do you speak?", "Flow writes the language you spoke. It doesn’t translate.")}<div class="langs">${shown.map((language) =>
-      `<label class="lang ${selected.has(language.code) ? "on" : ""}"><input type="checkbox" value="${esc(language.code)}" data-fr-language ${selected.has(language.code) ? "checked" : ""}><span class="box">${selected.has(language.code) ? icon("check") : ""}</span>${esc(language.name)}</label>`).join("")}</div>
+      `<label class="lang ${selected.has(language.code) ? "on" : ""}"><input type="checkbox" id="fr-language-${esc(language.code)}" value="${esc(language.code)}" data-fr-language ${selected.has(language.code) ? "checked" : ""}><span class="box">${selected.has(language.code) ? icon("check") : ""}</span>${esc(language.name)}</label>`).join("")}</div>
       <button type="button" class="btn sm fr-show-langs" data-act="fr-languages">${state.languages ? "Show fewer" : `Show all ${all.length} ${icon("chevron-down")}`}</button>
       <div class="hint">${icon("info")}<span>${esc(state.data.languages.note)} ${esc(state.data.languages.unsupported)}</span></div>`;
   }

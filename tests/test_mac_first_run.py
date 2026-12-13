@@ -90,9 +90,12 @@ class TheFirstRunStep(unittest.TestCase):
                       (ROOT / "flow" / "home" / "services" / "onboarding.py").read_text(encoding="utf-8"))
 
     def test_the_microphone_test_starts_and_stops_with_the_mic_step(self):
-        self.assertIn('if (previous === 3 && state.step !== 3)', JS)
-        self.assertIn('if (state.step === 3)', JS)
-        self.assertIn('request("start/listen", {action: "start"})', JS)
+        transition = JS.split("async function goStep", 1)[1].split("async function advance", 1)[0]
+        publish = transition.index("state.step = target")
+        for condition, action in (("state.step === 3 && target !== 3", "stop"),
+                                  ("target === 3", "start")):
+            self.assertIn(f'if ({condition}) await state.context.api("start/listen", '
+                          f'{{action: "{action}"}})', transition[:publish])
 
     def test_the_api_asks_flow_app_and_refuses_elsewhere(self):
         from flow.home.api import Api, ApiError

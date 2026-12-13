@@ -1,3 +1,4 @@
+import importlib.util
 import subprocess
 import unittest
 from pathlib import Path
@@ -65,6 +66,45 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, 
 
 
 class TestSettingsDialogKeyboard(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
+    def test_enlarged_settings_focus_and_navigation(self):
+        from playwright.sync_api import sync_playwright
+
+        from flow.home import demo
+        from scripts.home_reel import _channel
+
+        home, _session = demo.build()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(channel=_channel(), headless=True)
+                try:
+                    page = browser.new_page(viewport={"width": 1024, "height": 768})
+                    page.add_init_script("localStorage.setItem('flow-text-size', '200')")
+                    page.goto(home.url("home"))
+                    page.locator('[data-route="settings"]').click()
+                    page.locator(".settings-dialog").wait_for()
+                    self.assertEqual(page.locator("html").get_attribute("data-flow-text-size"), "200")
+                    with self.subTest("initial focus"):
+                        self.assertEqual(page.evaluate("document.activeElement.dataset.act"), "settings-close")
+                    agent = page.locator('[data-settings-nav="agent"]')
+                    agent.click()
+                    page.locator(".settings-project-list").wait_for()
+                    with self.subTest("full navigation label"):
+                        self.assertTrue(agent.evaluate("""row => {
+                            const label = row.querySelector('span').getBoundingClientRect();
+                            const bounds = row.getBoundingClientRect();
+                            return label.right <= bounds.right && label.bottom <= bounds.bottom &&
+                                   label.top >= bounds.top && row.scrollWidth <= row.clientWidth;
+                        }"""))
+                    page.locator('[data-act="project-select"][aria-pressed="true"]').click()
+                    search = page.locator("#settings-project-search")
+                    search.fill("demo")
+                    self.assertTrue(search.evaluate("el => document.activeElement === el"))
+                finally:
+                    browser.close()
+        finally:
+            home.close()
+
     def test_escape_layers_tab_wrapping_scroll_and_focus_restoration(self):
         script = r"""
 const assert = require('node:assert/strict');

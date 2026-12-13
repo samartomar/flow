@@ -9,6 +9,42 @@ STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
 
 class TestFirstRunSurface(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
+    def test_enlarged_first_run_step_visibility_and_keyboard_focus(self):
+        from playwright.sync_api import sync_playwright
+
+        from flow.home import demo
+        from scripts.home_reel import _channel
+
+        home, _session = demo.build()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(channel=_channel(), headless=True)
+                try:
+                    page = browser.new_page(viewport={"width": 1440, "height": 900})
+                    page.add_init_script("localStorage.setItem('flow-text-size', '200')")
+                    page.goto(home.url("start"))
+                    page.wait_for_selector(".fr-body")
+                    self.assertEqual(page.locator("html").get_attribute("data-flow-text-size"), "200")
+                    page.evaluate("window.flowFirstRunCapture('14-history')")
+                    with self.subTest("active step visible"):
+                        step = page.locator('.steps [aria-current="step"]')
+                        self.assertEqual(step.inner_text(), "History")
+                        self.assertTrue(step.evaluate("""el => {
+                            const step = el.getBoundingClientRect();
+                            const nav = el.parentElement.getBoundingClientRect();
+                            return step.left >= nav.left && step.right <= nav.right;
+                        }"""))
+                    page.evaluate("window.flowFirstRunCapture('10-languages')")
+                    german = page.locator('[data-fr-language][value="de"]')
+                    german.press("Space")
+                    self.assertTrue(german.is_checked())
+                    self.assertTrue(german.evaluate("el => document.activeElement === el"))
+                finally:
+                    browser.close()
+        finally:
+            home.close()
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
     def test_start_route_serves_and_renders_the_registered_surface(self):
         from playwright.sync_api import sync_playwright
 

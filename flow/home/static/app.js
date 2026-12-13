@@ -1784,7 +1784,16 @@
     // answer lands, so the answer is what is on screen.
     pageEl.scrollTop = fresh ? 0
       : name === "notes" && bottom ? pageEl.scrollHeight : top;
-    if (fresh && name !== "ask") {
+    if (name === "start") {
+      const step = pageEl.querySelector('.steps [aria-current="step"]');
+      if (step) {
+        const steps = step.parentElement;
+        steps.scrollLeft = Math.max(0, step.offsetLeft + step.offsetWidth - steps.clientWidth);
+      }
+    }
+    if (fresh && name === "settings" && !active?.closest?.(".settings-dialog")) {
+      pageEl.querySelector('[data-act="settings-close"]')?.focus({preventScroll: true});
+    } else if (fresh && name !== "ask" && name !== "settings") {
       pageEl.focus({ preventScroll: true });
     } else if (key) {
       const again = pageEl.querySelector(key);

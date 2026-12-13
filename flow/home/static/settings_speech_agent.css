@@ -120,7 +120,7 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
     gap: 8px;
     padding-right: 8px;
     padding-left: 8px;
-    white-space: nowrap;
+    white-space: normal;
   }
 }
 @media (max-width: 700px) {
