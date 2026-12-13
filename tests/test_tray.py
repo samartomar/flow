@@ -16,6 +16,7 @@ the decision Flow makes around it.
 import importlib.util
 import queue
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -237,10 +238,13 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
                     user32.LoadImageW.assert_not_called()
                     self.assertEqual(icon._hicon, 0x1234)
 
-    def test_the_drawn_tray_assets_match_their_export_source(self):
+    def test_the_developer_exporter_round_trips_runtime_icons_without_packaged_assets(self):
         from scripts import make_tray_icons
 
-        self.assertEqual(make_tray_icons.main(["--check"]), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(make_tray_icons.main(["--output", directory]), 0)
+            self.assertEqual(make_tray_icons.main(["--output", directory, "--check"]), 0)
+            self.assertEqual(len(list(Path(directory).glob("*.ico"))), 10)
 
     def menu(self, icon, chosen=0):
         user32 = mock.Mock()
