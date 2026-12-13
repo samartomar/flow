@@ -1,0 +1,181 @@
+.settings-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(36 33 28 / .32);
+}
+.settings-dialog {
+  position: relative;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  width: 820px;
+  max-width: 100%;
+  height: 640px;
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--sheet);
+  box-shadow: var(--elev-3);
+}
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 10px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--canvas);
+}
+.settings-nav h2 {
+  margin: 0 10px 12px;
+  font: 600 16px/24px var(--font-ui);
+}
+.settings-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 400 14px/20px var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.settings-nav-row.on {
+  background: var(--sheet);
+  box-shadow: var(--elev-1);
+  color: var(--ink);
+  font-weight: 500;
+}
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px 12px;
+}
+.settings-head h3 {
+  flex: 1;
+  margin: 0;
+  font: 600 18px/26px var(--font-ui);
+}
+.settings-body {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 18px;
+  min-height: 0;
+  padding: 2px 20px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.settings-group h4 {
+  margin: 0 0 8px;
+  color: var(--ink-3);
+  font: 500 13px/18px var(--font-ui);
+}
+.settings-rows {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--line);
+  background: var(--sheet);
+}
+.settings-value-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 58px;
+  padding: 10px 12px;
+}
+.settings-value-row + .settings-value-row { border-top: 1px solid var(--line); }
+.settings-name { color: var(--ink); font: 500 14px/20px var(--font-ui); }
+.settings-value { min-width: 0; color: var(--ink-2); font: var(--text-body); }
+.settings-detail { display: block; margin-top: 2px; color: var(--ink-3); font: var(--text-caption); }
+.settings-switch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  padding: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font: var(--text-caption);
+  cursor: pointer;
+}
+.settings-switch-track {
+  position: relative;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--control-edge);
+}
+.settings-switch-track::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--sheet);
+  content: "";
+  transition: transform var(--motion-fast, 120ms);
+}
+.settings-switch[aria-checked="true"] .settings-switch-track { background: var(--primary); }
+.settings-switch[aria-checked="true"] .settings-switch-track::after { transform: translateX(12px); }
+.settings-nav-row:focus-visible,
+.settings-value-row button:focus-visible,
+.settings-head button:focus-visible,
+.settings-modal button:focus-visible,
+.settings-body:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.settings-modal-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(36 33 28 / .32);
+}
+.settings-modal {
+  display: grid;
+  gap: 16px;
+  width: min(420px, 100%);
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--sheet);
+  box-shadow: var(--elev-3);
+}
+.settings-modal h4 { margin: 0; font: 600 18px/26px var(--font-ui); }
+.settings-modal-body { color: var(--ink-2); font: var(--text-body); }
+.settings-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 1100px) {
+  .settings-dialog {
+    grid-template-columns: 180px minmax(0, 1fr);
+    width: 760px;
+    height: 600px;
+  }
+}
+@media (max-width: 700px) {
+  .settings-scrim { padding: 12px; }
+  .settings-dialog { grid-template-columns: 156px minmax(0, 1fr); }
+  .settings-value-row { grid-template-columns: minmax(100px, .8fr) minmax(0, 1.2fr); }
+  .settings-value-row > :last-child { grid-column: 2; justify-self: start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-switch-track::after { transition: none; }
+}
