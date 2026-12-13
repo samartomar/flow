@@ -1,0 +1,31 @@
+.settings-segment {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--canvas);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.settings-segment button {
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font: var(--text-caption);
+  cursor: pointer;
+}
+
+.settings-segment button.on,
+.settings-segment button[aria-pressed="true"] {
+  background: var(--sheet);
+  box-shadow: var(--elev-1);
+  color: var(--ink);
+}
+
+.settings-segment button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
