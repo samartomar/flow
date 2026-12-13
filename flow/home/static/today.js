@@ -101,10 +101,12 @@
     const fixture = typeof window !== "undefined" && window.flowTodayFixture || {};
     const date = fixture.date || new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
     const count = fixture.stats?.today_count;
+    const note = currentContext ? currentContext.icon("note", currentContext.C.text, 14) : "";
+    const chevron = currentContext ? currentContext.icon("chevron-right", currentContext.C.muted, 13) : "";
     const widths = [55, 35, 0, 0, 0, 0, 60];
     const rows = widths.map((width) => `<article class="today-row"><span><i class="today-skel h12 w36"></i></span><div><i class="today-skel h15 w94"></i>${width ? `<i class="today-skel h15 w${width}"></i>` : ""}<i class="today-skel h22 w150"></i></div></article>`).join("");
     const rail = [20, 44, 14, 44, 14, 28, 1, 44, 1, 14, 28].map((height, index) => `<i class="today-skel h${height} w${[60, 45, 80, 100, 60, 130, 100, 80, 100, 90, 120][index]}"></i>`).join("");
-    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">What you said</h2>${count == null ? "" : `<span class="note today-count">${count} today</span>`}<a class="btn ghost sm" href="#/history">All history</a></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
+    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${note}Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">What you said</h2>${count == null ? "" : `<span class="note today-count">${count} today</span>`}<a class="btn ghost sm" href="#/history">All history${chevron}</a></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
   }
 
   function render(data, context) {
@@ -182,7 +184,7 @@
         page.innerHTML = loadingMarkup();
         return;
       }
-      if (!currentData || !currentContext || !document.querySelector("#page > .today-page")) return;
+      if (!currentData || !currentContext || !document.querySelector("#page > .today-page, #page > .today-loading")) return;
       const status = document.getElementById("status");
       if (!status) return;
       const html = statusMarkup(currentData, currentContext);
@@ -199,7 +201,11 @@
   }
 
   window.FlowPages.register("home", {
-    load: "home",
+    load: (context) => {
+      currentContext = context;
+      if (typeof window !== "undefined" && window.flowTodayFixture) currentData = window.flowTodayFixture;
+      return context.api("home");
+    },
     render,
     actions,
   });
