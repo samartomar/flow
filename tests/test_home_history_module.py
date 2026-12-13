@@ -27,9 +27,12 @@ page.actions['history-heard']({dataset: {id: 'one'}}, {...context, api: async ()
 setTimeout(() => {
   const expanded = page.render({choice: 'keep', days: 30, total_count: 1, match_count: 1, counts: {all: 1}, entries: [row], groups: [{day: 'Today', count: 1, entries: [row]}], query: '', kind: 'all', today: {}}, context);
   assert.ok(expanded.includes('Not sure: 58%'));
+  assert.ok(expanded.includes('<span class="history-unsure-score">58%</span>'));
   assert.ok(expanded.includes('What Flow heard'));
   assert.ok(expanded.includes('Flow fixed'));
-  assert.ok(expanded.includes('Landed'));
+  assert.ok(expanded.includes('cue <span aria-hidden="true">→</span> queue'));
+  assert.ok(expanded.includes('Refine wrote'));
+  assert.ok(!expanded.includes('>Landed</span>'));
   assert.ok(expanded.includes('Always write “queue” for “cue”'));
   console.log('history module ok');
 }, 0);

@@ -80,20 +80,26 @@
       const raw = Number(word.score);
       const confidence = word.scale === "token" ? Math.exp(raw) : raw;
       const percent = Math.round(confidence * 100);
-      return `<button type="button" class="history-unsure" data-act="heard-correction" data-wrong="${esc(word.word)}" title="Not sure: ${percent}%" aria-label="${esc(part)}, unsure, ${percent}% confidence">${esc(part)}</button>`;
+      return `<button type="button" class="history-unsure" data-act="heard-correction" data-wrong="${esc(word.word)}" title="Not sure: ${percent}%" aria-label="${esc(part)}, unsure, ${percent}% confidence">${esc(part)}<span class="history-unsure-score">${percent}%</span></button>`;
     }).join("");
   }
 
   function fixedWords(detail, context) {
     const esc = context.esc;
-    const heard = String(detail.heard || "").toLocaleLowerCase().split(/\s+/);
-    return String(detail.corrected || "").split(/(\s+)/).map((part) => {
-      if (!part || /^\s+$/.test(part)) return esc(part);
-      const plain = part.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
-      const index = heard.indexOf(plain);
-      if (index >= 0) heard.splice(index, 1);
-      return index < 0 && plain ? `<span class="history-fix-mark">${esc(part)}</span>` : esc(part);
-    }).join("");
+    const heard = String(detail.heard || "").split(/\s+/).filter(Boolean);
+    const corrected = String(detail.corrected || "").split(/\s+/).filter(Boolean);
+    const plain = (word) => word.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
+    const changes = [];
+    for (let index = 0; index < Math.max(heard.length, corrected.length); index += 1) {
+      if (plain(heard[index] || "") !== plain(corrected[index] || "")) {
+        changes.push([heard[index] || "", corrected[index] || ""]);
+      }
+    }
+    if (changes.length) {
+      return `${changes.length} word${changes.length === 1 ? "" : "s"} fixed: ` + changes.map(([wrong, right]) =>
+        `<span class="history-fix-mark">${esc(wrong)} <span aria-hidden="true">→</span> ${esc(right)}</span>`).join(", ");
+    }
+    return esc(heard.join(" ") === corrected.join(" ") ? "No word changed." : "Capitals and full stops. No word changed.");
   }
 
   function correctionSuggestions(detail, context) {
@@ -122,7 +128,7 @@
     return `<section class="history-heard" aria-label="What Flow heard">
       <div class="history-layer"><span class="history-layer-name">What Flow heard</span><span>${heardWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">Flow fixed</span><span>${fixedWords(heardView, context)}</span></div>
-      <div class="history-layer"><span class="history-layer-name">Landed</span><span>${context.esc(heardView.landed)}</span></div>
+      <div class="history-layer"><span class="history-layer-name">${heardView.outcome === "refined" || heardView.kind === "refined" ? "Refine wrote" : "Landed"}</span><span>${context.esc(heardView.landed)}</span></div>
       <div class="history-suggestions">${correctionSuggestions(heardView, context)}</div>
       ${correctionForm(context)}
     </section>`;
@@ -193,10 +199,13 @@
 
   async function openHeard(element, context, fix = false) {
     try {
-      heardView = await context.api("history/heard", {id: element.dataset.id});
+      heardView = {...(findEntry(element.dataset.id) || {}),
+        ...(await context.api("history/heard", {id: element.dataset.id}))};
       correction = fix ? {id: heardView.id, wrong: "", right: ""} : null;
       pendingCorrection = null;
       context.redraw();
+      const page = document.getElementById("page");
+      if (page) page.scrollTop = 0;
       if (fix) document.querySelector("[data-history-fix='wrong']")?.focus();
     } catch (error) { context.toast(error.message, true); }
   }
