@@ -271,6 +271,17 @@
   // ------------------------------------------------------------------ Home
   const homeState = {expandedRows: new Set(), heardView: null, receiptItems: null, dismissedTip: ""};
   let correctionConfirm = null;
+  const rowKey = (r) => r.id || r.text;
+  const wordCount = (r) => r.words || String(r.text || "").trim().split(/\s+/).filter(Boolean).length;
+  const OUTCOME_WORD = {
+    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Set aside",
+    not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said",
+  };
+
+  function outcomeLabel(r) {
+    return r.outcome === "refined" ? `Refined as ${r.style || "a style"}` :
+      OUTCOME_WORD[r.outcome] || "Dictated";
+  }
 
   function renderHeard(detail) {
     if (!detail) return "";
@@ -292,7 +303,33 @@
     </section>`;
   }
 
-  const todayRow = (row, running = true) => window.FlowPages.row("home", row, running, pageContext());
+  function rowActions(r, stopped) {
+    const recoverWord = ["set_aside", "not_pasted"].includes(r.outcome) ? "Paste it" :
+      r.outcome === "kept_as_said" ? "Paste again" : "Recover";
+    return `<span class="today-actions">
+      ${r.recover && r.outcome !== "kept_as_said" ? `<button type="button" class="btn sm recover-action" data-act="history-recover" data-id="${esc(r.id)}" ${stopped ? "disabled" : ""}>${recoverWord}</button>` : ""}
+      <button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(r.id)}">Copy</button>
+      <button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(r.id)}" ${stopped ? "disabled" : ""}>Paste again</button>
+      <details class="row-more"><summary class="btn ghost sm">More</summary><div class="row-menu">
+        <button type="button" data-act="history-fix" data-id="${esc(r.id)}">Fix a word</button>
+        <button type="button" data-act="history-heard" data-id="${esc(r.id)}">What Flow heard</button>
+        <button type="button" data-act="history-delete" data-id="${esc(r.id)}">Delete</button>
+      </div></details>
+    </span>`;
+  }
+
+  function todayRow(r, running = true) {
+    const key = rowKey(r), expanded = homeState.expandedRows.has(key), count = wordCount(r);
+    const long = count > 40 || String(r.text || "").length > 260;
+    const where = r.app ? `Pasted in ${r.app}` : r.outcome === "set_aside" ? "Too quiet to be sure it was you" :
+      r.outcome === "not_pasted" ? "Nothing was pasted" : r.outcome === "asked" ? (r.cli || "Agent") : "";
+    return `<article class="today-row ${["set_aside", "not_pasted"].includes(r.outcome) ? "aside" : ""}" tabindex="0" data-row="${esc(key)}">
+      <div class="today-meta"><span class="outcome ${["set_aside", "not_pasted", "cancelled"].includes(r.outcome) ? "bad" : ""}">${icon(r.outcome === "asked" ? "chat" : r.outcome === "refined" ? "pencil" : "mic", r.outcome === "asked" ? C.ask : r.outcome === "refined" ? C.refine : C.muted, 14)}${esc(outcomeLabel(r))}</span><span class="note grow">${esc(where)}</span><span class="note">${esc(r.time || "")}</span>${rowActions(r, !running)}</div>
+      <p class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(r.id)}">${esc(r.text)}</p>
+      ${long ? `<button type="button" class="quiet-link" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(r)} words`}</button>` : ""}
+      ${homeState.heardView && homeState.heardView.id === r.id ? renderHeard(homeState.heardView) : ""}
+    </article>`;
+  }
 
   // ------------------------------------------------------------------ Models
   // What a switch is switching to, in the words the page uses for it.
@@ -1593,7 +1630,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, icon, C, HERE, state: homeState, renderHeard, redraw, run, show,
+    return {api, esc, icon, C, HERE, state: homeState, todayRow, redraw, run, show,
       current, location, toast, fetchPage};
   }
 
@@ -1618,16 +1655,19 @@
     return `<div class="page-head"><div class="grow"><h1>History</h1></div></div><div class="toolbar"><div class="search"></div></div><div class="history-skeleton" aria-label="Loading History">${'<div class="skeleton-row"></div>'.repeat(5)}</div>`;
   }
 
+  function homeSkeleton() {
+    return `<div class="page-head"><div class="grow"><h1>Today</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
+  }
+
   let loadingTimer = 0;
   async function show(force = false) {
     const name = current();
     await window.FlowPages.ensure(name).catch(() => undefined);
-    if (name === "history") await window.FlowPages.ensure("home");
     if (current() !== name) return;
     clearTimeout(loadingTimer);
     if (name === "history" || name === "home") {
       loadingTimer = setTimeout(() => {
-        if (current() === name) document.getElementById("page").innerHTML = failureBanners() + (name === "history" ? historySkeleton() : window.FlowPages.loading(name));
+        if (current() === name) document.getElementById("page").innerHTML = failureBanners() + (name === "history" ? historySkeleton() : homeSkeleton());
       }, 300);
     }
     if (name !== "settings" && settingsMicTest) {

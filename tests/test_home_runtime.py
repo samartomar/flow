@@ -63,6 +63,7 @@ const localStorage = {getItem: () => '', setItem: (key, value) => stored.push([k
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, localStorage});
 const context = {
   esc: (value) => String(value), icon: () => '', C: {}, HERE: 'this Mac',
+  todayRow: (row) => row.text,
   state: {expandedRows: new Set(), heardView: null, receiptItems: null, dismissedTip: ''},
   renderHeard: () => '', redraw: () => stored.push(['redraw', '']),
   api: async () => ({items: []}), run: () => {}, show: () => Promise.resolve(),
@@ -79,7 +80,6 @@ assert.match(html, /3 words today/);
 page.actions['tip-dismiss']({dataset: {id: 'tip'}}, context);
 assert.deepEqual(stored, [['flow-tip-dismissed', 'tip'], ['redraw', '']]);
 assert.equal(context.state.dismissedTip, 'tip');
-assert.match(page.loading(), /Loading Today/);
 console.log('today module ok');
 """
         result = subprocess.run(["node", "-e", script, str(STATIC / "today.js")],
@@ -87,7 +87,6 @@ console.log('today module ok');
         self.assertEqual(result.returncode, 0, result.stderr)
         source = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("function renderHome(", source)
-        self.assertNotIn("function todayRow(", source)
 
 
 class TestRuntimeStaticFiles(TestTheServerAnswersOnlyItsOwnWindow):

@@ -428,11 +428,11 @@ class TestTheRedesignedRail(unittest.TestCase):
 
 class TestTodayAndHistorySurface(unittest.TestCase):
     def test_today_has_rows_actions_accuracy_receipt_and_one_tip(self):
-        home = (STATIC / "today.js").read_text(encoding="utf-8")
+        home = (STATIC / "today.js").read_text(encoding="utf-8") + (STATIC / "app.js").read_text(encoding="utf-8")
         for words in ("<h1>Today</h1>", "Dictated", "Refined as", "Asked", "Set aside",
                       "Not pasted", "Cancelled", "Kept as said", "Copy", "Paste again", "More",
                       "How well Flow hears you", "Measure again", "What left ${HERE} today",
-                      "Show all ${wordCount(row)} words", "What Flow heard"):
+                      "Show all ${wordCount(r)} words", "What Flow heard"):
             self.assertIn(words, home)
         self.assertIn("today-actions", home)
         self.assertIn("receipt-open", home)

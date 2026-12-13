@@ -4,55 +4,14 @@
   let storedDismissedTip = "";
   try { storedDismissedTip = localStorage.getItem("flow-tip-dismissed") || ""; } catch (_) { /* private */ }
 
-  const rowKey = (row) => row.id || row.text;
-  const wordCount = (row) => row.words || String(row.text || "").trim().split(/\s+/).filter(Boolean).length;
-  const OUTCOME_WORD = {
-    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Set aside",
-    not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said",
-  };
-
-  function outcomeLabel(row) {
-    return row.outcome === "refined" ? `Refined as ${row.style || "a style"}` :
-      OUTCOME_WORD[row.outcome] || "Dictated";
-  }
-
-  function rowActions(row, stopped, esc) {
-    const recoverWord = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" :
-      row.outcome === "kept_as_said" ? "Paste again" : "Recover";
-    return `<span class="today-actions">
-      ${row.recover && row.outcome !== "kept_as_said" ? `<button type="button" class="btn sm recover-action" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${recoverWord}</button>` : ""}
-      <button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(row.id)}">Copy</button>
-      <button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>Paste again</button>
-      <details class="row-more"><summary class="btn ghost sm">More</summary><div class="row-menu">
-        <button type="button" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button>
-        <button type="button" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button>
-        <button type="button" data-act="history-delete" data-id="${esc(row.id)}">Delete</button>
-      </div></details>
-    </span>`;
-  }
-
-  function todayRow(row, running = true, context) {
-    const {esc, icon, C, state, renderHeard} = context;
-    const key = rowKey(row), expanded = state.expandedRows.has(key), count = wordCount(row);
-    const long = count > 40 || String(row.text || "").length > 260;
-    const where = row.app ? `Pasted in ${row.app}` : row.outcome === "set_aside" ? "Too quiet to be sure it was you" :
-      row.outcome === "not_pasted" ? "Nothing was pasted" : row.outcome === "asked" ? (row.cli || "Agent") : "";
-    return `<article class="today-row ${["set_aside", "not_pasted"].includes(row.outcome) ? "aside" : ""}" tabindex="0" data-row="${esc(key)}">
-      <div class="today-meta"><span class="outcome ${["set_aside", "not_pasted", "cancelled"].includes(row.outcome) ? "bad" : ""}">${icon(row.outcome === "asked" ? "chat" : row.outcome === "refined" ? "pencil" : "mic", row.outcome === "asked" ? C.ask : row.outcome === "refined" ? C.refine : C.muted, 14)}${esc(outcomeLabel(row))}</span><span class="note grow">${esc(where)}</span><span class="note">${esc(row.time || "")}</span>${rowActions(row, !running, esc)}</div>
-      <p class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id)}">${esc(row.text)}</p>
-      ${long ? `<button type="button" class="quiet-link" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}</button>` : ""}
-      ${state.heardView && state.heardView.id === row.id ? renderHeard(state.heardView) : ""}
-    </article>`;
-  }
-
   function render(data, context) {
     const {esc, icon, C, HERE, state} = context;
     const s = data.stats || {}, a = data.accuracy || {}, receipt = data.receipt || {};
     const done = data.setup.filter((item) => item.done).length + (data.history.choice ? 1 : 0);
     const steps = [...data.setup, {id: "history", title: "History", done: Boolean(data.history.choice),
       detail: data.history.choice === "keep" ? "On, on this device only" : data.history.choice === "off" ? "Off" : "Choose whether to keep your words", page: "history"}];
-    const rows = (data.recent || []).map((row) => todayRow(row, data.running, context)).join("");
-    const example = todayRow({id: "", text: "Rename the config flag and keep the old name working.", outcome: "dictated", app: "VS Code", time: "Example"}, true, context);
+    const rows = (data.recent || []).map((row) => context.todayRow(row, data.running)).join("");
+    const example = context.todayRow({id: "", text: "Rename the config flag and keep the old name working.", outcome: "dictated", app: "VS Code", time: "Example"});
     const dismissedTip = state.dismissedTip || storedDismissedTip;
     const tips = (data.tips || []).filter((tip) => tip.id !== dismissedTip).slice(0, 1);
     return `<div class="page-head"><div class="grow"><h1>Today</h1><p class="sub">${data.day_one ? "Welcome to Flow. Your first words will appear here." : "What you said today, and where it landed."}</p></div><a class="btn ghost sm" href="#/history">All history</a></div>
@@ -108,8 +67,6 @@
   window.FlowPages.register("home", {
     load: "home",
     render,
-    row: todayRow,
-    loading: () => `<div class="page-head"><div class="grow"><h1>Today</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`,
     actions,
   });
 })();
