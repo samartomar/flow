@@ -1,0 +1,74 @@
+{
+  "sample": "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know and ask if anyone can pair on it tomorrow",
+  "selected": "prompt",
+  "default": "prompt",
+  "fallback": "tidy",
+  "name": "",
+  "profile": true,
+  "max": 12,
+  "preview_pending": [],
+  "preview_errors": {},
+  "kinds": [
+    {"key": "prompt", "label": "Prompt"},
+    {"key": "email", "label": "Email"},
+    {"key": "message", "label": "Chat message"},
+    {"key": "tidy", "label": "Tidy up"}
+  ],
+  "styles": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "builtin": true,
+      "edited": false,
+      "instructions": "Write a clear prompt for a coding agent. Keep every fact. Put each request on its own line. Don’t add anything that wasn’t said.",
+      "programs": ["terminal.exe", "cursor.exe"],
+      "used": null,
+      "shortcut": "alt+shift+1",
+      "result": "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.\nAsk who can pair on it tomorrow.",
+      "tune": {"keep": true, "shorter": false, "separate": true, "like": false}
+    },
+    {
+      "key": "email",
+      "label": "Email",
+      "builtin": true,
+      "edited": false,
+      "instructions": "Write a clear email. Keep every fact and write only the email.",
+      "programs": ["mail.exe"],
+      "used": null,
+      "shortcut": "alt+shift+2",
+      "result": "Hi team,\n\nThe release is moving to Thursday, because the decode bug isn’t fixed yet. Could someone pair with me on it tomorrow?\n\nThanks",
+      "tune": {"keep": false, "shorter": false, "separate": false, "like": false}
+    },
+    {
+      "key": "message",
+      "label": "Chat message",
+      "builtin": true,
+      "edited": false,
+      "instructions": "Write a brief, direct chat message. Keep every fact and add no greeting or sign-off.",
+      "programs": ["slack.exe", "messages.exe"],
+      "used": null,
+      "shortcut": null,
+      "result": "heads up: release slips to Thursday, decode bug isn’t fixed yet. anyone free to pair tomorrow?",
+      "tune": {"keep": false, "shorter": false, "separate": false, "like": false}
+    },
+    {
+      "key": "tidy",
+      "label": "Tidy up",
+      "builtin": true,
+      "edited": false,
+      "instructions": "Clean up the dictated text. Keep the speaker’s meaning, wording and order wherever they already work.",
+      "programs": [],
+      "used": null,
+      "shortcut": null,
+      "result": "The release is slipping to Thursday because the decode bug isn’t fixed yet. Can you tell the team and ask who can pair on it tomorrow?",
+      "tune": {"keep": true, "shorter": false, "separate": false, "like": false}
+    }
+  ],
+  "apps": [
+    {"exe": "terminal.exe", "instruction": "", "kind": "prompt"},
+    {"exe": "cursor.exe", "instruction": "", "kind": "prompt"},
+    {"exe": "mail.exe", "instruction": "", "kind": "email"},
+    {"exe": "slack.exe", "instruction": "", "kind": "message"},
+    {"exe": "messages.exe", "instruction": "", "kind": "message"}
+  ]
+}
