@@ -70,7 +70,7 @@ class TestFirstRunSurface(unittest.TestCase):
             home.close()
 
     @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
-    def test_permission_and_waiting_key_geometry_matches_drawings(self):
+    def test_drawn_geometry_matches_reference(self):
         from playwright.sync_api import sync_playwright
 
         from flow.home import demo
@@ -89,7 +89,9 @@ class TestFirstRunSurface(unittest.TestCase):
                     reference = browser.new_page(viewport={"width": 1440, "height": 900})
                     production.goto(home.url("start"), wait_until="load")
                     production.wait_for_selector(".fr-body")
-                    for state in ("2-permissions-asking", "5-keys-waiting", "10b-style",
+                    for state in ("1-welcome", "2-permissions-asking", "3-permissions-not-in-list",
+                                  "4-permissions-done", "5-keys-waiting", "6-keys-lit", "7-mic-heard",
+                                  "8-mic-busy", "9-mic-silent", "10-languages", "10b-style",
                                   "11-practice-empty", "12-practice-landed", "13-practice-refined", "14-history",
                                   "15-done"):
                         reference.goto((STATIC.parent.parent.parent / "design" / "redesign" /
@@ -100,7 +102,10 @@ class TestFirstRunSurface(unittest.TestCase):
                         for scale in (100, 200):
                             for page in (production, reference):
                                 page.evaluate("scale => { document.body.style.zoom = `${scale}%`; }", scale)
-                            selectors = (".frcard, .perm, .frcard > .lede, .frcard > .t-caption, "
+                            production.wait_for_selector(".frcard", state="visible")
+                            selectors = (".frcard, .modes, .modes .mode, .perm, .frcard > .banner, "
+                                         ".frcard > .fr-help, .bigkeys, .frcard > .lede, .answer, .mics .opt, "
+                                         ".bigmeter, .frcard > .ok, .bad, .langs, .frcard > .t-caption, "
                                          ".choice, .choice .c, .practice, .practice .c, .frcard > .hint, "
                                          ".frfoot, .frfoot .btn")
                             actual = production.locator(selectors).evaluate_all(
