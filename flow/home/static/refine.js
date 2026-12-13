@@ -136,7 +136,7 @@
         const page = await context.api("refine/run", {style: element.dataset.key, preview: true,
           instructions: tunedInstructions(state.draft || "", state.tune)});
         if (page.preview_pending?.length && typeof setTimeout === "function") {
-          setTimeout(() => context.run(refresh), 500);
+          setTimeout(() => context.run(() => refresh(context)), 500);
         }
         return page;
       });

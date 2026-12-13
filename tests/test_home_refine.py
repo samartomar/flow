@@ -46,6 +46,53 @@ assert.match(html, /Style for each app/);
 console.log('refine module ok');
 """)
 
+    def test_try_refreshes_the_visible_result_without_a_manual_reload(self):
+        self.run_page(r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+(async () => {
+  let page;
+  const window = {FlowPages: {register: (_name, value) => { page = value; }}};
+  const fields = {'style-text': {value: 'Write a terse prompt.', focus: () => {}}};
+  const document = {
+    addEventListener: () => {},
+    getElementById: (id) => fields[id] || null,
+  };
+  const timers = [];
+  vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'),
+    {window, document, setTimeout: (fn) => timers.push(fn)});
+  const style = {key: 'prompt', label: 'Prompt', builtin: true,
+    instructions: 'Original prompt.', result: '', shortcut: null,
+    tune: {keep: true, shorter: false, separate: true}};
+  const pending = {sample: 'said once', styles: [style], selected: 'email',
+    kinds: [style], apps: [], preview_pending: ['prompt'], preview_errors: {}};
+  const completed = {...pending, preview_pending: [],
+    styles: [{...style, result: 'A result returned by the agent'}]};
+  let refreshed = false;
+  let drawn = pending;
+  const context = {
+    esc: String, icon: () => '', C: {}, state: {},
+    api: async () => pending,
+    fetchPage: async (name) => { assert.equal(name, 'refine'); refreshed = true; return completed; },
+    run: async (fn) => { drawn = await fn(); },
+    redraw: () => {}, toast: () => {},
+  };
+  page.render(pending, context);
+  page.actions['style-open']({dataset: {key: 'prompt'}}, context);
+  await page.actions['style-try']({dataset: {key: 'prompt'}}, context);
+  assert.match(page.render(drawn, context), /Trying this style…/);
+  assert.equal(timers.length, 1);
+  await timers.shift()();
+  assert.equal(refreshed, true);
+  const html = page.render(drawn, context);
+  assert.match(html, /A result returned by the agent/);
+  assert.doesNotMatch(html, /Trying this style…/);
+  assert.equal(drawn.selected, 'email');
+  assert.equal(style.instructions, 'Original prompt.');
+})();
+""")
+
     def test_editor_composers_and_control_actions(self):
         self.run_page(r"""
 const assert = require('node:assert/strict');
