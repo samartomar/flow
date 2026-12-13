@@ -1534,12 +1534,8 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         self.assertEqual(m.cascades, {})
 
     def test_the_menu_ends_where_the_artboard_ends(self):
-        # "There is no preferences window and no tray menu. The pill is the
-        # only thing you can right-click, and this is everything it offers"
-        # (Workspace.dc.html). Hide to tray and Quit were rows here and are
-        # not on the canvas; they live on the tray icon, which `_start_tray`
-        # raises at launch so that removing them costs nobody the way out.
-        # Open Flow is the last row: the door to everything else.
+        # The redesign adds Hide the pill beside the hour hide; the tray remains
+        # the escape hatch, and Quit Flow is still the final row.
         _p, m = self.build()
         self.assertEqual(m.order[-1], "Quit Flow")
         for gone in ("Hide to tray", "Quit", "Design", "Workbench setup"):
@@ -1548,14 +1544,25 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
     def test_a_style_is_selected_from_the_menu(self):
         # decisions.md 2026-11-24: the same setting as Flow Home's Styles page.
         p, m = self.build()
+        p.session.profile.style_shortcuts = {"prompt": "⌥⇧1"}
         with mock.patch.object(uc.tk, "StringVar", FakeVar):
             p._add_style_rows(m)
+        self.assertEqual(m.options["Prompt"]["accelerator"], "⌥⇧1")
+        self.assertNotIn("Prompt · ⌥⇧1", m.commands)
         m.commands["Email"]()
         p.session.select_style.assert_called_once_with("email")
         p.session.home = mock.Mock()
         p.session.home.open.return_value = ""
         m.commands["Edit styles…"]()
         p.session.home.open.assert_called_once_with("styles")
+
+    def test_refine_menu_names_the_drawn_draft_choice(self):
+        p, m = self.build()
+        p.session.target_app = "Terminal"
+        p.session.profile.landing = {}
+        with mock.patch.object(uc.tk, "BooleanVar", FakeVar):
+            p._add_landing_row(m)
+        self.assertIn("Hold drafts in Terminal", m.commands)
 
     def test_a_lens_is_selected_from_the_menu(self):
         # decisions.md 2026-11-24: the Styles rows' twin for Ask.
@@ -2071,7 +2078,7 @@ class TestTheWorkspaceIsGone(unittest.TestCase):
 
 class TestLiteCopiesAndSaysSo(unittest.TestCase):
     """States.dc.html, last case: the clipboard, plus `copied — press Ctrl+V`
-    under the pill. Not an error state."""
+    above the pill. Not an error state."""
 
     def test_a_send_with_no_handler_copies_and_shows_the_line(self):
         s = session(state=State.DRAFT)
@@ -3092,7 +3099,7 @@ class TestAChosenModeSaysItsName(unittest.TestCase):
 
     def test_a_mode_the_keys_change_for_one_hold_says_nothing(self):
         # The Ask keys switch to Ask and back on every use. That is the hand choosing,
-        # and a sentence under the pill each time would be the noise the strip was
+        # and a sentence above the pill each time would be the noise the strip was
         # kept quiet to avoid.
         p = chosen(pill(mode=DICTATE))
         p._to_side(ask=True)
@@ -3188,8 +3195,7 @@ class TestAFailureSaysWhy(unittest.TestCase):
 
 
 class TestThePanelSaysWhatItIsWaitingOn(unittest.TestCase):
-    """The blue ring said *that* something was out. For a wait measured in tens of
-    seconds the panel now says what, who, and for how long."""
+    """The blue ring and waiting strip name the outcome and elapsed seconds."""
 
     def waiting(self, state=State.REFINING, mode=REFINE, kind=None, waited=0.0):
         p = panel_pill(state, mode=mode)
@@ -3936,7 +3942,7 @@ class TestAReleaseNeverSwitchesOffTheHoldAfterIt(unittest.TestCase):
 
 class TestAHoldAnswersWhileItIsDown(unittest.TestCase):
     """With the panel gone, a hold changed a ring a pixel and a half wide and nothing
-    else. The line under the pill says it is listening, what letting go will do, and
+    else. The line above the pill says it is listening, what letting go will do, and
     then the words as they are heard."""
 
     def held(self, mode=DICTATE, panel_flows=False):
@@ -4083,7 +4089,7 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
         self.assertNotIn(mock.call(uc.HEARD_NOTHING, uc.ERROR_FRAMES), p._say.mock_calls)
 
     def test_it_is_said_over_the_holds_own_listening_line(self):
-        # As it happens at a desk: the listening line is still under the pill when the
+        # As it happens at a desk: the listening line is still above the pill when the
         # keys come up. It is the hold talking, not an answer to it - and treating it
         # as one is how the first cut of this said nothing in the real app.
         p = direct(mode=CONVERSE)

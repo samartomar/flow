@@ -1,5 +1,6 @@
 """The redesign's split pill, exercised through its draw and frame seams."""
 
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,19 @@ from test_ui_compact import bodies, panel_pill, pill  # noqa: E402
 from test_job_card import card_pill as job_card_pill, news as job_news, waiting_job  # noqa: E402
 from test_busy_card import busy as busy_news, card_pill as busy_card_pill  # noqa: E402
 from test_menu import FakeMenu, FakeVar  # noqa: E402
+
+
+class TestRestingPillRegression(unittest.TestCase):
+    def test_rest_draw_and_geometry_match_the_integration_baseline(self):
+        p = pill(State.IDLE, armed=False)
+        p._draw()
+        c = p.canvas
+        self.assertEqual((uc.PILL_W, uc.PILL_H), (120, 34))
+        self.assertFalse(p._split)
+        self.assertEqual(p._capsule_off, 0)
+        payload = repr((c.polys, c.rects, c.lines, c.arcs, c.ovals, c.texts)).encode()
+        self.assertEqual(hashlib.sha256(payload).hexdigest(),
+                         "fa1852ea723c194c51f55d3302d081e71d4bf69938550a1870c1ca737c581fd0")
 
 
 class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
@@ -78,6 +92,21 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
         self.assertIn("Refine ⌥⇧X", said)
         self.assertIn("Drag to move", said)
         self.assertNotIn("Refine ⌥⇧X\nDrag to move", said)
+
+    def test_draft_and_pin_marks_have_resting_tooltips_without_splitting(self):
+        for attrs, expected in (
+                ({"_drafting": 1}, "Terminal holds a draft until you send it"),
+                ({"pinned": 1, "pinned_name": "Terminal"},
+                 "Pinned: everything lands in Terminal")):
+            with self.subTest(expected=expected):
+                p = panel_pill(State.IDLE, armed=False, **attrs)
+                p.session.target_app = "Terminal"
+                p._hovering = True
+                p._on_hover(mock.Mock(x=p.dev(uc.PILL_W - 8), y=p.dev(17)))
+                self.assertEqual(p._split_tooltip(), (expected,))
+                self.assertFalse(p._split)
+                p._draw()
+                self.assertIn(expected, [item[1] for item in p.canvas.texts])
 
     def test_drag_hint_is_only_for_the_first_hover(self):
         p = pill(State.IDLE, armed=False)
@@ -240,6 +269,25 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         p._frame()
         self.assertLessEqual(p._meter_level, 0.08)
 
+    def test_hearing_meter_is_green_in_every_mode(self):
+        from test_ui_compact import meter_bars
+        for mode in (DICTATE, REFINE, CONVERSE):
+            with self.subTest(mode=mode):
+                p = pill(State.LISTENING, mode=mode, armed=True,
+                         _meter_level=0.8)
+                p._draw()
+                self.assertTrue(meter_bars(p, uc.HEARING))
+                self.assertFalse(meter_bars(p, uc.MODE_TINT[mode])
+                                 if mode != DICTATE else False)
+
+    def test_waiting_meter_is_one_blue_run_without_a_spinner(self):
+        from test_ui_compact import meter_bars
+        p = pill(State.REFINING, mode=REFINE, armed=True)
+        with mock.patch.object(uc.time, "perf_counter", return_value=4.0):
+            p._draw()
+        self.assertEqual(len(meter_bars(p, uc.WAITING)), 6)
+        self.assertEqual(len(meter_bars(p, uc.METER_UNLIT)), uc.BARS - 6)
+
     def test_waiting_lines_name_the_outcome_and_elapsed_seconds(self):
         p = panel_pill(State.REFINING, mode=REFINE, panel_flows=False)
         p.session.waited = 4.0
@@ -343,10 +391,20 @@ class TestRefineOutcomes(unittest.TestCase):
         self.assertIn("See changes", said)
         self.assertIn("Undo", said)
         self.assertNotIn("Again as", said)
+        self.assertNotIn("Dismiss", said)
         self.assertIn("2 changes.", said)
         p._run_card_action("see_changes")
         self.assertTrue(p._changes_open)
         self.assertEqual([a[0] for a in p._card_actions()], ["Undo", "Done"])
+        p._draw()
+        said = [item[1] for item in p.canvas.texts]
+        self.assertIn("Removed words are struck through.", said)
+        self.assertNotIn("Before: The release is gonna move to Tuesday.", said)
+        removed = [item for item in p.canvas.texts if "gonna" in item[1]]
+        added = [item for item in p.canvas.texts if "will" in item[1]]
+        self.assertTrue(any("overstrike" in item[3] for item in removed))
+        self.assertTrue(any("bold" in item[3] and item[2] == uc.TEXT
+                            for item in added))
         p._run_card_action("my_words_back")
         p.session.restore_refine.assert_called_once_with()
 
@@ -441,6 +499,10 @@ class TestRecoveryCards(unittest.TestCase):
                          [("How to turn it off", "secure_input_help"),
                           ("Paste again", "paste_last")])
         self.assertEqual(p._panel_w(), 300)
+        with mock.patch.object(uc.webbrowser, "open") as opened:
+            p._run_card_action("secure_input_help")
+        opened.assert_called_once_with(
+            "https://support.apple.com/guide/mac-help/secure-keyboard-entry-mchlp1031/mac")
 
     def test_mic_gone_keeps_words_and_can_hold_a_draft(self):
         p = panel_pill(State.IDLE, panel_flows=False)
@@ -471,6 +533,13 @@ class TestRecoveryCards(unittest.TestCase):
         self.assertEqual(p._card_actions(),
                          [("Open Input Monitoring", "open_permissions", True)])
         self.assertEqual(p._ring_colour(), uc.RECOVER)
+        from flow import mac_app
+        link = SimpleNamespace(access={"listen": "off"}, emit=mock.Mock())
+        with mock.patch.object(mac_app, "current", link), \
+                mock.patch.object(p, "_open_home") as home:
+            p._run_card_action("open_permissions")
+        link.emit.assert_called_once_with("ask", "listen")
+        home.assert_not_called()
 
     def test_real_key_helper_exit_produces_the_standing_failure(self):
         p = panel_pill(State.IDLE, panel_flows=False)

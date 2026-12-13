@@ -1,7 +1,6 @@
 """An Ask waiting for a busy session, on the card (decisions.md 2026-12-04, "Companions").
 
-The question waits for the session on its own; the card says so and offers the other
-two answers - Side chat where Send sits, Copy anyway beside Copy.
+The question waits for the session on its own; the card says so and offers Stop it.
 """
 
 import unittest
