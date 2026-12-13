@@ -110,7 +110,7 @@ from .ui import (
 from .ui import PANEL_BOTTOM_OFFSET, bottom_centre, mac_panel, mac_shape
 from .ui import RING as SEAM
 from .theme import (
-    PANEL_W, PILL_H, PRIMARY_MARK_W, PRIMARY_MARK_X, PRIMARY_PILL_W as PILL_W,
+    BG, PANEL_W, PILL_H, PRIMARY_MARK_W, PRIMARY_MARK_X, PRIMARY_PILL_W as PILL_W,
     RECOVER, STRIP, REFINE as REFINE_TINT,
 )
 from . import kinds
@@ -410,10 +410,10 @@ PIN_SETTLE_SEC = 0.12
 #: The docked panel (Refine.dc.html, Ask.dc.html): 400 px of band above the
 #: primary capsules, closed by Send / Esc / click-outside (design/compact/README.md).
 #:
-#: `PANEL_H` is the band's **minimum**, not its height. The artboards grow
+#: `PANEL_H` is the panel band's **minimum**, not its height. The artboards grow
 #: with their text and this band now does too (`_panel_layout`); 200 is what
 #: the resting proportions were drawn at, so a panel whose blocks are short
-#: still photographs as the artboard did.
+#: still photographs as the artboard did. Compact cards size to their content.
 PANEL_H = 200
 
 #: The strip's tag labels ("heard", the workspace note), gen.py's `.tag`:
@@ -4957,7 +4957,8 @@ class CompactPill(tk.Tk):
         Top to bottom: the strip, the heard tag where the spec has one, the
         heard block, air, the result tag and block where there is a result,
         and the footer pinned to the band's bottom edge. `PANEL_H` is the
-        floor, so short blocks keep the resting proportions the artboards drew.
+        panel floor, so short blocks keep the artboards' resting proportions;
+        the Outcome card instead hugs its summary and actions.
 
         The one thing that shrinks it back is the screen: the band grows
         *upward* from the capsule, so the result's line budget is cut to
@@ -4996,7 +4997,8 @@ class CompactPill(tk.Tk):
             result_y = y
             y += _lines(result) * line_h
             action_rows = self._card_action_rows() if self._redesign_card() else 1
-            band = max(PANEL_H, y + FOOT_PAD + CHIP_H
+            minimum = 0 if self._panel_mode == REFINE_OUTCOME else PANEL_H
+            band = max(minimum, y + FOOT_PAD + CHIP_H
                        + (action_rows - 1) * (CHIP_H + 8) + FOOT_PAD)
             footer_y = band - FOOT_PAD - CHIP_H
             copy, send = _chip_rects(footer_y, w)
@@ -5862,6 +5864,11 @@ class CompactPill(tk.Tk):
             x1, y1, x2, y2 = rect
             x1, x2, y1, y2 = ox + x1, ox + x2, oy + y1, oy + y2
             _capsule(c, x1, y1, x2, y2, fill=SHELL, outline="")
+            if mode == REFINE and chevron is not None:
+                sx1, sy1, sx2, sy2 = chevron
+                _round_rect(c, ox + sx1, oy + sy1, ox + sx2, oy + sy2, 13,
+                            fill=BG, outline="")
+                c.create_line(ox + sx1, y1 + 5, ox + sx1, y2 - 5, fill=SEAM)
             ring = self._ring_colour() if mode == self.session.mode else ""
             inset = 1 if ring else 0
             if ring:
