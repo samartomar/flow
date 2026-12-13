@@ -287,7 +287,7 @@
     el.className = bad ? "toast error" : "toast success";
     el.innerHTML = `${icon(bad ? "warning" : "check", bad ? C.red : C.green, 18)}
       <div>${title ? `<b>${esc(title)}</b>` : ""}<span class="msg">${esc(text)}</span>
-      ${action ? `<div class="act"><button type="button" class="btn btn-secondary sm">${esc(label)}</button></div>` : ""}</div>
+      ${action ? `<div class="act"><button type="button" class="btn ${bad ? "btn-secondary" : "btn-quiet"} sm">${esc(label)}</button></div>` : ""}</div>
       <button type="button" class="icon-btn" aria-label="Dismiss notification">${icon("x", C.muted, 14)}</button>`;
     const dismiss = () => { clearTimeout(toastTimer); el.hidden = true; };
     el.querySelector(".icon-btn").onclick = dismiss;

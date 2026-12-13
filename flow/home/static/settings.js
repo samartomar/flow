@@ -87,14 +87,14 @@
     sections[name] ? sections[name].render(data, context) : fallback(name, data || {});
   const layerHtml = (context) => {
     if (!layer) return "";
-    return `<div class="settings-modal-scrim" data-settings-modal-overlay><section class="settings-modal" role="alertdialog"` +
+    return `<div class="settings-modal-scrim" data-settings-modal-overlay><section class="dialog settings-modal" role="alertdialog"` +
       ` aria-modal="true" aria-labelledby="settings-modal-title" data-settings-modal>` +
-      `<div class="settings-modal-head"><h4 id="settings-modal-title">${esc(layer.title)}</h4>` +
-      `<button type="button" class="icon-btn" aria-label="Close confirmation" data-act="settings-modal-close">${context.icon("x", context.C.soft, 16)}</button></div>` +
-      `<div class="settings-modal-body">${layer.body || ""}</div><div class="settings-modal-actions">` +
+      `<header><h2 id="settings-modal-title">${esc(layer.title)}</h2>` +
+      `<button type="button" class="icon-btn" aria-label="Close confirmation" data-act="settings-modal-close">${context.icon("x", context.C.soft, 16)}</button></header>` +
+      `<div class="body settings-modal-body">${layer.body || ""}</div><footer class="settings-modal-actions">` +
       `<button type="button" class="btn btn-secondary" data-act="settings-modal-cancel">${esc(layer.cancelLabel)}</button>` +
       `<button type="button" class="btn ${layer.danger ? "btn-danger btn-destructive solid" : "btn-primary"}" data-act="settings-modal-confirm">${esc(layer.confirmLabel)}</button>` +
-      "</div></section></div>";
+      "</footer></section></div>";
   };
   const draw = (data, context) => {
     remember(context);
