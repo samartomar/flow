@@ -1,24 +1,27 @@
-.notes-head { flex-wrap: wrap; align-items: center; }
+.notes-head { flex-wrap: wrap; align-items: center; padding-right: 0; }
+.notes-head h1 { font: var(--text-page); }
+.notes-head > .btn { margin-left: auto; }
 .notes-body { min-width: 0; }
 .notesgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
 .notecard {
-  appearance: none; width: 100%; min-width: 0; min-height: 8.25rem; margin: 0;
-  border: 0; border-radius: var(--radius-card); background: var(--sheet); box-shadow: var(--elev-0);
-  color: var(--ink); padding: 0.875rem 1rem; display: grid; gap: 0.375rem;
+  appearance: none; width: 100%; min-width: 0; min-height: 132px; margin: 0;
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--sheet); box-shadow: none;
+  color: var(--ink); padding: 14px 16px; display: grid; gap: 6px;
   align-content: start; text-align: left; cursor: pointer;
 }
 .notecard:hover { background: var(--hover); }
 .notecard:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.notecard strong { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
+.notecard strong { font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 .notecard p {
-  margin: 0; color: var(--ink-2); font-size: 0.875rem; line-height: 1.25rem;
+  margin: 0; color: var(--ink-2); font-size: 14px; line-height: 20px;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   overflow-wrap: anywhere;
 }
-.notecard .m { color: var(--ink-3); font-size: 0.75rem; line-height: 1rem; margin-top: auto; }
+.notecard .m { color: var(--ink-3); font-size: 12px; line-height: 16px; margin-top: auto; }
 .notes-empty { width: 100%; }
-.notes-empty > strong { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; }
-.notes-empty-copy { max-width: var(--measure); margin: 0; color: var(--ink-2); font-size: 0.875rem; line-height: 1.5rem; }
+.notes-empty > strong { font-size: 14px; line-height: 20px; font-weight: 600; }
+.notes-empty-copy { max-width: var(--measure); margin: 0; color: var(--ink-2); font-size: 14px; line-height: 24px; }
+.notes-empty-shortcut { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .notes-empty-copy .keys { display: inline-flex; vertical-align: middle; }
 @media (max-width: 900px) {
   .notesgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

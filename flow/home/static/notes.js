@@ -12,7 +12,8 @@
 
   const empty = (context) => `<section class="empty notes-empty">
     <strong>No notes yet</strong>
-    <p class="notes-empty-copy">Notes open in the Flow window beside your work. Start one with <span class="keys">${shortcut("opt+shift+s", context.HERE === "this Mac")}</span>, or keep an answer from Ask.</p>
+    <p class="notes-empty-copy">Notes open in the Flow window beside your work. Start one with</p>
+    <p class="notes-empty-copy notes-empty-shortcut"><span class="keys notes-empty-keys">${shortcut("opt+shift+s", context.HERE === "this Mac")}</span><span>, or keep an answer from Ask.</span></p>
     ${newButton(context, true)}
   </section>`;
 

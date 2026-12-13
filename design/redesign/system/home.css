@@ -58,10 +58,15 @@ a:hover { color: var(--waiting-text); }
 
 #settings-nav { margin-top: {{px:8}}; }
 .status {
-  margin-top: auto; background: var(--bg); border: {{px:1}} solid var(--line); border-radius: var(--radius-card);
-  padding: {{px:12}}; display: flex; flex-direction: column; gap: {{px:9}}; font-size: var(--size-caption); color: var(--code);
+  margin: auto 0 {{px:6}}; background: var(--sheet); border: 0; border-radius: var(--radius-card);
+  box-shadow: var(--elev-0); padding: {{px:10}} {{px:12}}; display: flex; flex-direction: column;
+  gap: {{px:6}}; font-size: var(--size-caption); color: var(--code);
 }
-.status .row { gap: {{px:8}}; }
+.status .row { gap: {{px:8}}; min-height: 0; padding: 0; }
+.status .row + .row { border-top: 0; }
+.status .health { font: 500 {{px:13}}/{{px:18}} var(--sans); color: var(--text); }
+.status .line { font: var(--text-caption); }
+.status .line .meter { margin-left: auto; height: {{px:12}}; gap: {{px:2}}; }
 .status .mode { font: 500 var(--size-caption) var(--sans); letter-spacing: 0; }
 
 .page {
