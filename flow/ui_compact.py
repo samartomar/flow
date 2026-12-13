@@ -3296,7 +3296,9 @@ class CompactPill(tk.Tk):
             self._add_landing_row(menu)
         else:
             self._add_lens_rows(menu)
-            menu.add_command(label="Switch workspace", command=self._open_palette)
+            workspace = getattr(self.session, "workspace", "")
+            project = Path(workspace).name if isinstance(workspace, str) and workspace else "none"
+            menu.add_command(label=f"Project: {project}", command=self._open_palette)
             new = getattr(self.session, "new_conversation", None)
             if callable(new):
                 menu.add_command(label="New conversation", command=new)
@@ -3987,6 +3989,7 @@ class CompactPill(tk.Tk):
         m.add_command(label="Open Flow", command=self._open_home)
         m.add_command(label="Open notes", command=self._open_notes)
         m.add_separator()
+        m.add_command(label="Hide the pill", command=self.hide_to_tray)
         m.add_command(label="Quit Flow", command=lambda: self.after_idle(self.quit_app))
 
     def _open_notes(self) -> None:
@@ -4048,7 +4051,7 @@ class CompactPill(tk.Tk):
         # On the instance for the reason `_mode_var` is: a Tk variable dies with the
         # frame that made it, and a radio row with no variable draws no tick.
         self._style_var = tk.StringVar(value=chosen if kinds.valid(chosen) else kinds.PROMPT)
-        m.add_command(label="Refine writes", state="disabled")
+        m.add_command(label="Refine writes as", state="disabled")
         table = getattr(profile, "style_shortcuts", {})
         shortcuts = table if isinstance(table, dict) else {}
         for key in kinds.keys():
@@ -4058,7 +4061,7 @@ class CompactPill(tk.Tk):
             label = kinds.get(key).label + (f" · {shortcut}" if shortcut else "")
             m.add_radiobutton(label=label, value=key, variable=self._style_var,
                               command=lambda k=key: self.session.select_style(k))
-        m.add_command(label="Styles...", command=lambda: self._open_home("styles"))
+        m.add_command(label="Edit styles…", command=lambda: self._open_home("styles"))
         m.add_separator()
 
     def _add_lens_rows(self, m) -> None:
@@ -4072,11 +4075,11 @@ class CompactPill(tk.Tk):
             return
         chosen = getattr(profile, "lens", "none")
         self._lens_var = tk.StringVar(value=chosen)
-        m.add_command(label="Ask answers through", state="disabled")
+        m.add_command(label="Ask answers as", state="disabled")
         for key in offered:
             m.add_radiobutton(label=profile.lens_label(key), value=key, variable=self._lens_var,
                               command=lambda k=key: self.session.select_lens(k))
-        m.add_command(label="Lenses...", command=lambda: self._open_home("lenses"))
+        m.add_command(label="Edit lenses…", command=lambda: self._open_home("lenses"))
         m.add_separator()
 
     def _open_home(self, page: str = "home") -> None:

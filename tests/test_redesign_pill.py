@@ -175,6 +175,25 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         self.assertEqual(p._capsule_menu_origin(REFINE, 252, 200),
                          (748, 388))
 
+    def test_ask_menu_has_lens_project_conversation_and_edit_actions(self):
+        p = pill(State.IDLE, armed=False, _split=True, _shell_w=192)
+        p.session.workspace = "~/work/billing"
+        p.session.profile = Profile(Path(tempfile.mkdtemp()) / "profile.json")
+        p._open_palette = mock.Mock()
+        with mock.patch.object(uc, "_dark_menu", FakeMenu), \
+                mock.patch.object(uc.tk, "StringVar", FakeVar):
+            p._open_capsule_menu(CONVERSE)
+        menu = p._capsule_menu
+        self.assertIn("Ask answers as", menu.order)
+        self.assertIn("Project: billing", menu.commands)
+        self.assertIn("New conversation", menu.commands)
+        self.assertIn("Edit lenses…", menu.commands)
+        self.assertNotIn("Switch workspace", menu.commands)
+        menu.commands["Project: billing"]()
+        p._open_palette.assert_called_once_with()
+        menu.commands["New conversation"]()
+        p.session.new_conversation.assert_called_once_with()
+
 
 class TestTheStripStaysPlainAndUseful(unittest.TestCase):
     def test_hold_names_the_actual_target_even_after_words_arrive(self):

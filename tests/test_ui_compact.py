@@ -1506,7 +1506,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
             m.order,
             ["Paste last", "Pin to this app", "Hold drafts in this app",
              "Flow in this app…", "Microphone", "Hide the pill for an hour",
-             "Open Flow", "Open notes", "Quit Flow"])
+             "Open Flow", "Open notes", "Hide the pill", "Quit Flow"])
         self.assertIsNotNone(m.commands["Open notes"])
 
     def test_open_flow_opens_home(self):
@@ -1554,7 +1554,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         p.session.select_style.assert_called_once_with("email")
         p.session.home = mock.Mock()
         p.session.home.open.return_value = ""
-        m.commands["Styles..."]()
+        m.commands["Edit styles…"]()
         p.session.home.open.assert_called_once_with("styles")
 
     def test_a_lens_is_selected_from_the_menu(self):
@@ -1568,9 +1568,9 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         m = FakeMenu()
         with mock.patch.object(uc.tk, "StringVar", FakeVar),                 mock.patch.object(uc, "_dark_menu", FakeMenu):
             p._add_lens_rows(m)
-        at = m.order.index("Ask answers through")
+        at = m.order.index("Ask answers as")
         self.assertEqual(m.order[at + 1:at + 5],
-                         ["No lens", "Architecture", "Business", "Lenses..."])
+                         ["No lens", "Architecture", "Business", "Edit lenses…"])
         m.commands["Business"]()
         p.session.select_lens.assert_called_once_with("business")
 
