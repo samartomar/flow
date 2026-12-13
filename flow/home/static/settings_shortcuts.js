@@ -10,12 +10,16 @@
     ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];
-  let recorder = null, shared = null, timer = null, polling = false, sequence = 0;
-  const shortcutName = (shortcut) => buttons[shortcut] || String(shortcut || "").split("+")
+  let recorder = null, shared = null, timer = null, polling = false, sequence = 0, currentData = {};
+  const deviceName = () => currentData.recorder?.device_name || recorder?.device_name || "";
+  const buttonName = (shortcut) => shortcut === "headset_call" && deviceName() ?
+    `${deviceName()} · call button` : buttons[shortcut];
+  const shortcutName = (shortcut) => shortcut === "headset_call" && deviceName() ?
+    `the call button on ${deviceName()}` : buttons[shortcut] || String(shortcut || "").split("+")
     .map((part) => names[part] || part.toUpperCase()).join(" ");
   const keys = (shortcut) => {
     if (!shortcut) return '<span class="settings-shortcut-none">No key</span>';
-    if (buttons[shortcut]) return `<span class="kbd settings-shortcut-button">${esc(buttons[shortcut])}</span>`;
+    if (buttons[shortcut]) return `<span class="kbd settings-shortcut-button">${esc(buttonName(shortcut))}</span>`;
     return `<span class="keys">${shortcut.toLowerCase().split("+").map((part) =>
       `<span class="kbd">${esc(names[part] || part.toUpperCase())}</span>`).join("")}</span>`;
   };
@@ -59,6 +63,7 @@
   };
   const render = (data, context) => {
     shared = context;
+    currentData = data;
     const shortcuts = data.shortcuts || {};
     const chord = shortcuts.chord || {}, ask = shortcuts.ask_chord || {};
     const holds = row("dictate", "Dictate", chord.keys || chord.describe || "",
@@ -143,7 +148,10 @@
     polling = true;
     try {
       const live = await shared.api("settings");
-      if (live.recorder?.event) await record(live.recorder.event);
+      if (live.recorder?.event) {
+        recorder.device_name = live.recorder.device_name || "";
+        await record(live.recorder.event);
+      }
     } catch (_) {
     } finally {
       polling = false;

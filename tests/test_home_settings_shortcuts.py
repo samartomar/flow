@@ -48,6 +48,60 @@ assert.ok(!html.includes('Refine as Chat message'));
         result = run_node(script, STATIC / "settings_shortcuts.js")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_headset_uses_supplied_device_identity_and_generic_fallback(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const timers = [];
+let definition;
+const window = {FlowSettings: {esc: String, registerSection: (_name, value) => {
+  definition = value;
+}}, addEventListener: () => {}};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
+  window, document: {addEventListener: () => {}}, console, navigator: {platform: 'MacIntel'},
+  setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => {},
+});
+const data = {
+  shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {keys: 'ctrl+alt+win'}, hotkeys: []},
+  writing: {styles: []}, recorder: {device_name: 'Jabra Evolve2'},
+};
+const context = {
+  esc: String, icon: () => '', C: {}, redraw: () => {}, run: async (fn) => { await fn(); },
+  api: async (route, body) => {
+    if (route === 'settings') return data;
+    if (route === 'settings/recorder/validate') return {accepted: true, binding: body.shortcut};
+    if (route === 'settings/recorder') return {
+      ...data,
+      shortcuts: {...data.shortcuts, ask_chord: {keys: body.shortcut}},
+      recorder: {...data.recorder, undo: 'token', accepted: true, binding: body.shortcut},
+    };
+    throw new Error(route);
+  },
+};
+(async () => {
+  await definition.actions['shortcut-record']({dataset: {action: 'ask'}}, context);
+  data.recorder.event = 'headset_call';
+  await timers.at(-1)();
+  await new Promise((resolve) => setImmediate(resolve));
+  let html = definition.render({
+    ...data, shortcuts: {...data.shortcuts, ask_chord: {keys: 'headset_call'}},
+  }, context);
+  assert.match(html, /the call button on Jabra Evolve2/);
+  assert.match(html, /Jabra Evolve2 · call button/);
+  data.recorder.device_name = '';
+  await definition.actions['shortcut-record']({dataset: {action: 'ask'}}, context);
+  data.recorder.event = 'headset_call';
+  await timers.at(-1)();
+  await new Promise((resolve) => setImmediate(resolve));
+  html = definition.render(data, context);
+  assert.match(html, /Headset call button/);
+  assert.doesNotMatch(html, /undefined/);
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+        result = run_node(script, STATIC / "settings_shortcuts.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class TestShortcutRecorderDom(unittest.TestCase):
     def test_keyboard_refusal_native_queue_success_and_undo(self):
