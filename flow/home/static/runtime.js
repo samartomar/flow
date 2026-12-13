@@ -40,5 +40,27 @@
     handler(element, context);
     return true;
   };
+  // Today and History share native disclosure menus inside scrolling lists.
+  const rowMenu = "details.row-more[data-row-menu], details.history-more";
+  window.document?.addEventListener("toggle", (event) => {
+    const details = event.target;
+    if (!details.open || !details.matches(rowMenu)) return;
+    const popup = details.querySelector(".row-menu");
+    popup.style.removeProperty("top");
+    popup.style.removeProperty("bottom");
+    const bounds = popup.getBoundingClientRect();
+    if (bounds.bottom > window.innerHeight && details.getBoundingClientRect().top > bounds.height + 8) {
+      popup.style.top = "auto";
+      popup.style.bottom = "30px";
+    }
+  }, true);
+  window.document?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const details = event.target.closest?.(rowMenu);
+    if (!details?.open) return;
+    event.stopPropagation();
+    details.open = false;
+    details.querySelector("summary").focus();
+  }, true);
   window.FlowPages = Object.freeze({register, ensure, load, render, action});
 })();

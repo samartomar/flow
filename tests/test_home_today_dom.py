@@ -39,6 +39,25 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
         self.page.wait_for_selector("#page h1")
 
+    def test_trailing_more_menu_reachable_by_keyboard_and_pointer(self):
+        self.load()
+        self.page.route("**/api/history/heard", lambda route: route.fulfill(json={
+            "heard": "test", "corrected": "Test.", "landed": "Test.", "words": [],
+        }))
+        foot = self.page.locator(".today-list-foot").bounding_box()
+        self.assertLessEqual(foot["y"] + foot["height"], 900)
+        row = self.page.locator(".today-row:has(summary)").last
+        summary = row.locator("summary")
+        summary.press("Enter")
+        self.page.keyboard.press("Tab")
+        self.assertTrue(row.locator('[data-act="history-fix"]').evaluate("el => el === document.activeElement"))
+        self.page.keyboard.press("Escape")
+        self.assertTrue(summary.evaluate("el => el === document.activeElement && !el.parentElement.open"))
+        summary.click()
+        row.locator('[data-act="history-delete"]').click(trial=True)
+        row.locator('[data-act="history-heard"]').click()
+        self.page.wait_for_selector(".heard-detail")
+
     def test_dated_header_opens_native_notes_without_navigation_or_theme_chrome(self):
         self.load()
         self.assertEqual(self.page.locator(".today-date").inner_text(), "Friday 12 December")

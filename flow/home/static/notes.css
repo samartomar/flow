@@ -1,6 +1,6 @@
-.notes-head { flex-wrap: wrap; align-items: center; padding-right: 0; }
+.notes-head { flex-wrap: wrap; align-items: flex-start; padding-right: 0; }
 .notes-head h1 { font: var(--text-page); }
-.notes-head > .btn { margin-left: auto; }
+.notes-head > .btn { margin-left: auto; margin-top: 4px; }
 .notes-body { min-width: 0; }
 .notesgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
 .notecard {

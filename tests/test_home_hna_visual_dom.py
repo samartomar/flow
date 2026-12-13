@@ -60,6 +60,8 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.assertIn("MacBook Pro Microphone", status.inner_text())
         self.assertIn("Claude Code, ready", status.inner_text())
         self.assertNotIn("for your words", status.inner_text())
+        self.assertEqual(status.locator(".meter i").evaluate_all(
+            "bars => bars.map(bar => bar.offsetHeight)"), [4, 7, 10, 6, 9, 5, 4, 4, 4])
         speech = status.get_by_role("link", name="Parakeet")
         self.assertEqual(speech.get_attribute("href"), "#/settings/speech")
         self.assertLess(status.bounding_box()["height"], 100)
@@ -71,6 +73,15 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.assertEqual(selected.inner_text(), "History")
         self.assertEqual(selected.evaluate("(el) => getComputedStyle(el).textTransform"), "none")
         self.assertNotIn("Mono", selected.evaluate("(el) => getComputedStyle(el).fontFamily"))
+
+    def test_narrow_history_wraps_every_filter_at_double_text_size(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.page.add_init_script("localStorage.setItem('flow-text-size', '200')")
+        self.load_history()
+        filters = self.page.locator(".history-filters")
+        self.assertTrue(filters.evaluate("(el) => el.scrollWidth <= el.clientWidth"))
+        self.assertLessEqual(filters.locator("button").last.evaluate(
+            "(el) => el.getBoundingClientRect().right"), 1024)
 
     def load_module(self, name, data):
         self.page.set_content('<!doctype html><html><head></head><body><main id="page" class="page"></main></body></html>')

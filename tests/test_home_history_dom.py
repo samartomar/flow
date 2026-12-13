@@ -89,6 +89,21 @@ class HistoryRealDomTest(unittest.TestCase):
     def tearDown(self):
         self.page.close()
 
+    def test_trailing_more_menu_reachable_by_keyboard_and_pointer(self):
+        self.page.locator('[data-act="history-kind"][data-value="asked"]').click()
+        self.page.wait_for_selector(".history-answer")
+        row = self.page.locator(".history-item").last
+        summary = row.locator("summary")
+        summary.press("Enter")
+        self.page.keyboard.press("Tab")
+        self.assertTrue(row.locator('[data-act="history-fix"]').evaluate("el => el === document.activeElement"))
+        self.page.keyboard.press("Escape")
+        self.assertTrue(summary.evaluate("el => el === document.activeElement && !el.parentElement.open"))
+        summary.click()
+        row.locator('[data-act="history-delete"]').click(trial=True)
+        row.locator('[data-act="history-heard"]').click()
+        self.page.wait_for_selector(".history-unsure")
+
     def test_filters_search_rows_heard_correction_copy_and_loading(self):
         self.page.locator('[data-act="history-kind"][data-value="asked"]').click()
         self.page.wait_for_selector('.history-answer:text("In the scheduler.")')

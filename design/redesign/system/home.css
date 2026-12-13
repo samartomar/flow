@@ -75,6 +75,10 @@ a:hover { color: var(--waiting-text); }
 .status-model:hover { text-decoration: underline; }
 .status .line { font: var(--text-caption); }
 .status .line .meter { margin-left: auto; height: {{px:12}}; gap: {{px:2}}; }
+#status .meter i:nth-child(1), #status .meter i:nth-child(7), #status .meter i:nth-child(8), #status .meter i:nth-child(9) { height: {{px:4}}; }
+#status .meter i:nth-child(2) { height: {{px:7}}; } #status .meter i:nth-child(3) { height: {{px:10}}; }
+#status .meter i:nth-child(4) { height: {{px:6}}; } #status .meter i:nth-child(5) { height: {{px:9}}; }
+#status .meter i:nth-child(6) { height: {{px:5}}; }
 .status:has(.health-needs_you) { background: var(--needs-you-tint); box-shadow: 0 0 0 {{px:1}} var(--needs-you-tint-line); }
 .status:has(.health-stopped) { background: var(--wrong-tint); box-shadow: 0 0 0 {{px:1}} var(--wrong-tint-line); }
 .status .mode { font: 500 var(--size-caption) var(--sans); letter-spacing: 0; }

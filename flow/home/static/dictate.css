@@ -1,7 +1,7 @@
-.dictate-head { align-items: flex-end; }
+.dictate-head { align-items: flex-start; }
 .dictate-head h1 { font: var(--text-page); }
 .dictate-head > .grow { flex: 0 1 auto; }
-.dictate-head .right { flex: none; margin-left: auto; }
+.dictate-head .right { padding-top: 4px; flex: none; margin-left: auto; }
 .dictate-head .sub { overflow-wrap: normal; word-break: normal; }
 .dictate-head .keys { display: inline-flex; gap: 3px; vertical-align: middle; }
 .dictate-body { display: flex; flex-direction: column; gap: 24px; min-width: 0; width: 100%; }

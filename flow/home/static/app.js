@@ -253,10 +253,10 @@
     const agent = agentName ? `${agentName}${agentState}` : "no agent CLI";
     el.innerHTML = `
       <div class="row health health-${esc(live.health)}">${icon(healthIcon, healthColor, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong>${modelLink}</div>
-      <div class="row line">${icon(live.mic.name ? "mic" : "mic-off", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(9, live.capturing ? "live" : "")}</div>
+      <div class="row line">${icon(live.mic.name ? "mic" : "mic-off", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(9, live.capturing || (live.health === "ready" && live.mic.name) ? "live" : "")}</div>
       <div class="row line">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(agent)}</span></div>
       ${live.lent ? `<div class="row line">${icon("voice", C.amber, 15)}<span class="fine grow">${esc(live.lent)}; the pill waits</span></div>` : ""}`;
-    level(el, live.capturing ? live.level_db : -90);
+    if (live.capturing) level(el, live.level_db);
   }
 
   // Heights for a meter from a level in dB: the same -60..-10 window the pill reads.

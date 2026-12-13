@@ -1,9 +1,9 @@
 .ask-head h1 { font: var(--text-page); }
 .ask-home { display: grid; gap: 24px; align-content: start; }
-.ask-home .section-head { display: flex; align-items: baseline; gap: 12px; min-height: 26px; margin: 0 0 10px; border: 0; }
+.ask-home .section-head { display: flex; align-items: baseline; gap: 12px; min-height: 22px; margin: 0 0 10px; border: 0; }
 .ask-home .section-head h2 { flex: none; }
 .ask-home .section-head .more { margin-left: auto; }
-.ask-project { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); }
+.ask-project { display: flex; align-items: center; gap: var(--space-5); min-height: var(--row-h); padding: 11px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); }
 .ask-project .name { width: 168px; flex: none; color: var(--ink); font-weight: 500; }
 .ask-project .value { flex: 1; min-width: 0; color: var(--ink-2); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask-project .btn { margin-left: auto; }
