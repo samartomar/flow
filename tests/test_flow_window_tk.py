@@ -74,26 +74,39 @@ class RealTkFlowWindowTest(unittest.TestCase):
             self.assertTrue(self.view.mac_panel)
 
     def test_rich_note_editor_round_trips_markdown_and_close_flushes_real_edits(self):
-        source = "# Audit\n\nAdd **audit logging** to writes.\n\n- Who reads it?\n- How long?"
+        source = ("# Audit\n\nAdd **audit logging**, `atomic_write`, and "
+                  "[the runbook](https://example.com/runbook) to writes.\n\n"
+                  "- Who reads it?\n- How long?")
         note = self.w.new_note(source)
         self.w.open("notes", note.id)
         self.update()
         editor = self.view.widget("note-editor")
 
-        self.assertNotIn("**", editor.get("1.0", "end-1c"))
-        self.assertIn("• Who reads it?", editor.get("1.0", "end-1c"))
+        visible = editor.get("1.0", "end-1c")
+        self.assertNotIn("**", visible)
+        self.assertNotIn("`", visible)
+        self.assertNotIn("https://example.com/runbook", visible)
+        self.assertIn("• Who reads it?", visible)
         self.assertTrue(editor.tag_names("1.0"))
         self.assertEqual(self.view.note_markdown(), source)
 
         editor.insert("end", "\nKeep failures visible.")
         editor.edit_modified(True)
         self.w.close()
-        self.assertIn("Keep failures visible.", self.store.get(note.id).text)
+        expected = source + "\n\nKeep failures visible."
+        reopened_store = NoteStore(Path(self.tmp.name))
+        persisted = reopened_store.get(note.id)
+        self.assertEqual(persisted.text, expected)
+        self.assertEqual(persisted.path.read_text(encoding="utf-8"), expected)
+        self.assertEqual([version.text for version in persisted.versions], [source, expected])
         self.w.open("notes", note.id)
         self.update()
         reopened = self.view.widget("note-editor").get("1.0", "end-1c")
         self.assertIn("Keep failures visible.", reopened)
         self.assertNotIn("**", reopened)
+        self.assertNotIn("`", reopened)
+        self.assertNotIn("https://example.com/runbook", reopened)
+        self.assertEqual(self.view.note_markdown(), expected)
 
     def test_send_preview_is_exact_plain_text_and_back_restores_rich_editor(self):
         self.w.new_note("# Title\n\n- Exact **text**")
