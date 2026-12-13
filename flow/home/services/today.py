@@ -231,6 +231,8 @@ class TodayService:
             # Ask's own hold (decisions.md 2026-09-23, "Ask's own hold"), as it
             # installed this launch — "" when it is off or its hook was refused.
             "ask": ask.describe() if ask is not None else "",
+            **{action: key for action, key in (getattr(hotkeys, "chosen", {}) or {}).items()
+               if action in ("refine_once", "ask_once")},
             # Whether a Type paste can be corrected by voice this launch: that
             # watches the keyboard through a chord's hook, so with no chord it
             # cannot (decisions.md 2026-09-23, "Correcting a Type paste").

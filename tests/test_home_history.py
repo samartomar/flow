@@ -20,6 +20,21 @@ class HistoryServiceCompositionTest(unittest.TestCase):
 
 
 class HistoryPageTest(unittest.TestCase):
+    def test_hand_overrides_content_kind_when_reporting_where_words_landed(self):
+        from flow.home.api import _entry_view
+
+        entry = dict(id="one", kind=DICTATED, text="words", at=1, outcome="dictated",
+                     app="Field", how="not pasted")
+        for outcome in ("dictated", "refined"):
+            view = _entry_view({**entry, "outcome": outcome}, 1)
+            self.assertEqual(view["outcome"], "not_pasted")
+            self.assertTrue(view["recover"])
+        for how, label in (("kept", "Kept in History"), ("inserted", "Inserted in Flow"),
+                           ("copied", "Copied to clipboard")):
+            view = _entry_view({**entry, "how": how}, 1)
+            self.assertEqual(view["landing"], label)
+            self.assertEqual(view["outcome"], "dictated")
+
     def seed(self, h):
         h.profile.history = "keep"
         now = time.time()

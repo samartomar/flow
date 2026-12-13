@@ -66,6 +66,8 @@ HOTKEY_LABELS = {
     "open_notes": "Open notes",
     "quit": "Quit Flow",
 }
+if sys.platform == "darwin":
+    HOTKEY_LABELS.update(refine_once="Start or stop Refine", ask_once="Start or stop Ask")
 
 #: What this machine is called in a sentence: "on this PC" was written on Windows and
 #: read wrong on the first Mac to open Home. One name, so a message cannot say both.
@@ -274,12 +276,19 @@ def _entry_view(e: dict, now: float) -> dict:
                 "ws", "conv", "style", "corrected"):
         if key in e:
             view[key] = e[key]
+    # "dictated" and "refined" describe the content, even on older rows
+    # whose handoff failed. Never report failure as a successful paste.
+    label = {"kept": "Kept in History", "inserted": "Inserted in Flow",
+             "copied": "Copied to clipboard"}.get(e.get("how"))
+    if label:
+        view["landing"] = label
     outcome = e.get("outcome") or (
         "set_aside" if e["kind"] == SET_ASIDE else
-        "not_pasted" if e.get("how") in ("not pasted", "not copied") else
         "refined" if e["kind"] == REFINED else
         "asked" if e["kind"] == ASKED else "dictated"
     )
+    if e.get("how") in ("not pasted", "not copied"):
+        outcome = "not_pasted"
     view["outcome"] = outcome
     view["recover"] = outcome in ("set_aside", "not_pasted", "cancelled", "kept_as_said")
     if e["kind"] == SET_ASIDE:

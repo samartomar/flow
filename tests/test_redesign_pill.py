@@ -37,11 +37,49 @@ class TestPrimaryPill(unittest.TestCase):
             p._meter_level = 0.85
             self.assertNotEqual(quiet, p._draw_key())
             p._draw()
-            self.assertEqual(len([r for r in p.paint.rects if r[4] == uc.HEARING]), 5)
+            bars = [r for r in p.paint.rects if r[4] == uc.HEARING]
+            self.assertEqual(len(bars), 15)
+            self.assertTrue(all(not bar[5] for bar in bars))
             p.session.capturing = False
             idle = p._draw_key()
             p._meter_level = 0
             self.assertEqual(idle, p._draw_key())
+
+    def test_notice_panel_and_tooltip_keep_pin_under_pointer_even_near_an_edge(self):
+        for left in (0, 650, 1728):
+            p = panel_pill(mode=DICTATE, x=left, y=800)
+            p._hover_part = "pin"
+            p._split_tooltip_visible = True
+            p.session.target_app = "A sufficiently long application name"
+            for change in (p._sync_shell, lambda: p._say("a much wider notice " * 3),
+                           p._open_panel, p._close_panel):
+                change()
+                sx, sy = p._shell_xy
+                event = SimpleNamespace(x=left + 34 - sx, y=817 - sy)
+                self.assertEqual(p._split_hit(event), "pin")
+                self.assertEqual(sx + p._primary_mark_rect()[0], left + 24)
+
+    def test_live_row_replaces_idle_modes_and_pin_does_not_end_hold(self):
+        p = panel_pill(State.LISTENING, mode=DICTATE, capturing=True, _press_talking=True)
+        p._toggle_pin = mock.Mock()
+        p._draw()
+        self.assertEqual(len(bodies(p, uc.SHELL)), 1)
+        self.assertEqual(p._mac_pieces(), [(0, 0, 192, 34, 17, "all")])
+        p._on_press(SimpleNamespace(x=34, y=17, x_root=134, y_root=417))
+        p._on_release()
+        p._toggle_pin.assert_called_once_with()
+        self.assertTrue(p._press_talking)
+        self.assertNotEqual(p._split_hit(SimpleNamespace(x=106, y=17)), "refine-menu")
+
+    def test_click_recording_finishes_from_the_visible_stop_button(self):
+        for mode in (REFINE, CONVERSE):
+            p = panel_pill(State.LISTENING, mode=mode, capturing=True,
+                           _press_talking=True, _click_utterance=True)
+            p._draw()
+            p._talk_end = mock.Mock()
+            p._on_press(SimpleNamespace(x=126, y=17, x_root=226, y_root=417))
+            p._on_release()
+            p._talk_end.assert_called_once_with(send=True)
 
     def test_rest_is_the_three_capsule_control_without_hover(self):
         p = pill(State.IDLE, armed=False)
@@ -87,7 +125,7 @@ class TestPrimaryPillStates(unittest.TestCase):
         p._draw()
         self.assertTrue(p._split)
         self.assertIn(uc.HEARING, [line[1] for line in p.canvas.lines])
-        ox = (p._shell_w - uc.PILL_W) / 2
+        ox = p._row_x()
         self.assertEqual([bbox for _points, bbox in bodies(p, uc.SHELL)
          if bbox[3] - bbox[1] == uc.PILL_H][-3:], [
             (ox, uc.NOTICE_H + uc.CARD_GAP, ox + 44, uc.NOTICE_H + uc.CARD_GAP + 34),
@@ -104,7 +142,7 @@ class TestPrimaryPillStates(unittest.TestCase):
         self.assertTrue(p._split)
         self.assertEqual(p._notice_text, "Rewriting your words · 4 s")
         self.assertIn(uc.WAITING, [line[1] for line in p.canvas.lines])
-        ox = (p._shell_w - uc.PILL_W) / 2
+        ox = p._row_x()
         self.assertEqual([bbox for _points, bbox in bodies(p, uc.SHELL)
          if bbox[3] - bbox[1] == uc.PILL_H][-3:], [
             (ox, uc.NOTICE_H + uc.CARD_GAP, ox + 44, uc.NOTICE_H + uc.CARD_GAP + 34),

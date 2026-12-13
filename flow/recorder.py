@@ -52,8 +52,9 @@ def validate(shortcut, *, platform: str | None = None, owned=(),
         return {"accepted": True, "binding": shortcut}
     canonical = _canonical(shortcut)
     owned_keys = {_canonical(str(item)) for item in owned if isinstance(item, str)}
+    defaults = shortcuts.mac_bindings(None) if platform == "darwin" else shortcuts.DEFAULT_BINDINGS
     owned_keys.update(shortcuts.describe(mods, vk)
-                      for choices in shortcuts.DEFAULT_BINDINGS.values()
+                      for choices in defaults.values()
                       for mods, vk in choices)
     if canonical in owned_keys:
         return {"accepted": False, "code": "flow_key", "reason": REFUSALS["flow_key"]}

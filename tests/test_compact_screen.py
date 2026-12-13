@@ -74,7 +74,7 @@ class TestThePanelStaysOnTheMonitorThePillIsOn(unittest.TestCase):
     def test_the_band_opens_where_the_capsule_is_standing(self):
         p = screen_pill(RIGHT, x=2820, y=900)
         p._open_panel()
-        p.geometry.assert_called_once_with("400x234+2820+700")
+        p.geometry.assert_called_once_with("400x234+2716+700")
         # Said as the property rather than only as the number: the window is
         # inside the monitor it was on, which is what the number is for.
         self.assertGreaterEqual(p._shell_xy[0], RIGHT[1][0])

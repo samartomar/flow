@@ -987,8 +987,7 @@ def _take_shortcuts(hotkeys: MacHotkeys, profile, say) -> None:
     if profile is not None and "hotkeys" in getattr(profile, "faults", ()):
         say(BAD_BLOCK_LINE)
     overrides = getattr(profile, "hotkeys", None) if profile is not None else None
-    bindings = shortcuts.with_style_keys(
-        shortcuts.DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {}))
+    bindings = shortcuts.mac_bindings(getattr(profile, "style_shortcuts", {}))
     table = hotkeys.take_shortcuts(overrides if isinstance(overrides, dict) else None,
                                    bindings)
     for line in table.lines():

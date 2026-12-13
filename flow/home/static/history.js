@@ -44,11 +44,12 @@
   }
 
   function where(row) {
+    if (row.landing) return row.landing;
     if (row.outcome === "set_aside") return row.why || "Too quiet to be sure it was you";
     if (row.outcome === "not_pasted") return row.note || "Nothing was pasted";
     if (row.outcome === "cancelled") return row.note || "Cancelled before it landed";
     if (row.outcome === "asked") return row.workspace ? `About the ${row.workspace} project` : row.ws ? `About ${row.ws}` : (row.cli || "Ask");
-    return row.app ? `${row.outcome === "not_pasted" ? "Not pasted in" : "Pasted in"} ${row.app}` : "";
+    return row.app ? `Pasted in ${row.app}` : "";
   }
 
   function actionButtons(row, context) {

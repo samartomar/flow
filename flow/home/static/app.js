@@ -372,8 +372,9 @@
   function todayRow(r, running = true) {
     const key = rowKey(r), expanded = homeState.expandedRows.has(key), count = wordCount(r);
     const long = count > 40 || String(r.text || "").length > 260;
-    const where = r.app ? `Pasted in ${r.app}` : r.outcome === "set_aside" ? "Too quiet to be sure it was you" :
-      r.outcome === "not_pasted" ? "Nothing was pasted" : r.outcome === "asked" ? (r.cli || "Agent") : "";
+    const where = r.landing || (r.outcome === "set_aside" ? "Too quiet to be sure it was you" :
+      r.outcome === "not_pasted" ? "Nothing was pasted" : r.outcome === "asked" ? (r.cli || "Agent") :
+      r.app ? `Pasted in ${r.app}` : "");
     return `<article class="today-row ${["set_aside", "not_pasted"].includes(r.outcome) ? "aside" : ""}" tabindex="0" data-row="${esc(key)}">
       <div class="today-meta"><span class="outcome ${["set_aside", "not_pasted", "cancelled"].includes(r.outcome) ? "bad" : ""}">${icon(r.outcome === "asked" ? "chat" : r.outcome === "refined" ? "pencil" : "mic", r.outcome === "asked" ? C.ask : r.outcome === "refined" ? C.refine : C.muted, 14)}${esc(outcomeLabel(r))}</span><span class="note grow">${esc(where)}</span><span class="note">${esc(r.time || "")}</span>${rowActions(r, !running)}</div>
       <p class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(r.id)}">${esc(r.text)}</p>

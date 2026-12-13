@@ -45,8 +45,10 @@
       : `${count}, this session only until you keep History`;
     const agent = data.cli === "claude" ? "Claude Code" : data.cli || "your agent";
     const hold = data.shortcuts?.ask || "your Ask keys";
+    const capture = data.shortcuts?.ask_once;
+    const press = capture ? ` or press <span class="keys">${shortcut(capture, context)}</span>` : "";
     const rows = [conversations.current, ...(conversations.past || [])].filter(Boolean).slice(0, 4);
-    return `<div class="page-head ask-head"><div class="grow"><h1>Ask</h1><p class="sub">Hold <span class="keys">${shortcut(hold, context)}</span> and ask ${esc(agent)}. Answers open in the Flow window.</p></div></div>
+    return `<div class="page-head ask-head"><div class="grow"><h1>Ask</h1><p class="sub">Hold <span class="keys">${shortcut(hold, context)}</span>${press} and ask ${esc(agent)}. Answers open in the Flow window.</p></div></div>
       <div class="ask-home">
       <section class="ask-project" aria-label="Ask project"><span class="name">Ask is about</span><span class="value">${esc(leaf(project.current) || "No project")}</span><select class="ask-project-select" data-change="ws" aria-label="Project"><option value="">No project</option>${(project.recent || []).map((path) => `<option value="${esc(path)}" ${project.current === path ? "selected" : ""}>${esc(leaf(path))}</option>`).join("")}</select><button type="button" class="btn sm" data-act="project-change">Change</button></section>
       <section><div class="section-head"><h2>Conversations</h2><span class="note">${esc(retention)}</span></div><div class="ask-conversations">${rows.map((row) => conversationRow(row, context)).join("")}</div></section>

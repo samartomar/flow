@@ -368,6 +368,11 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("use-as-prompt").fill, self.view.palette["primary"])
 
     def test_empty_draft_and_windows_caption_have_their_drawn_structure(self):
+        # The full-height caption layout needs a monitor tall enough to fit it.
+        screen = (0, 0, 1280, 900)
+        self.enterContext(mock.patch("flow.flow_window_tk._pointer_monitor",
+                                     return_value=(screen, screen)))
+        self.view._placed = False
         self.store.create("A recent note")
         self.w.conversations = mock.Mock()
         self.w.conversations.list.return_value = [{"conv": "recent-conv", "title": "Recent Ask"}]
@@ -427,6 +432,25 @@ class RealTkFlowWindowTest(unittest.TestCase):
         more.event_generate("<Return>")
         self.update()
         self.assertIsNone(self.view.widget("read-aloud"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac visible work area")
+    def test_notes_composer_clears_the_dock_on_a_short_display(self):
+        screen = (0, 0, 1147, 753)
+        work = (0, 35, 1147, 688)
+        with mock.patch("flow.flow_window_tk._pointer_monitor", return_value=(screen, work)):
+            self.view._placed = False
+            self.w.new_note("Short display")
+            self.w.open("notes")
+            for scale in (1, 2):
+                self.view.set_text_scale(scale)
+                self.update()
+                field = self.view.widget("composer-entry")
+                self.assertTrue(field.winfo_ismapped())
+                self.assertGreaterEqual(self.view.tk.winfo_rooty(), work[1])
+                self.assertLess(self.view.composer.winfo_rooty() + self.view.composer.winfo_height(),
+                                work[3])
+                self.assertLessEqual(self.view.tk.winfo_rooty() + self.view.tk.winfo_height(),
+                                     work[3])
 
     def test_native_footer_and_drawer_actions_remain_visible_at_both_text_scales(self):
         self.w.new_note("A note")

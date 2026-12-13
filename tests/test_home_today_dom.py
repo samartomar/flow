@@ -297,6 +297,19 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertGreaterEqual(proof.pop("at"), 250)
         self.assertEqual(proof, {"rows": 7, "visible": True, "date": True, "notes": 1, "count": "41 today", "allHistory": 1, "rail": 1})
 
+    def test_laptop_keeps_hearing_card_aligned_with_first_item(self):
+        self.load()
+        for width in (1081, 1147, 1200, 1440):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({"width": width, "height": 680})
+                listing = self.page.locator(".today-list").bounding_box()
+                summary = self.page.locator(".summary-card").first.bounding_box()
+                self.assertGreater(summary["x"], listing["x"] + listing["width"])
+                self.assertAlmostEqual(summary["y"], listing["y"], delta=1)
+                self.assertLessEqual(summary["x"] + summary["width"], width)
+                self.assertLessEqual(self.page.locator("#page").evaluate(
+                    "el => el.scrollWidth - el.clientWidth"), 1)
+
     def test_1024_reflows_rail_below_list_without_horizontal_overflow(self):
         self.page.set_viewport_size({"width": 1024, "height": 768})
         self.load()

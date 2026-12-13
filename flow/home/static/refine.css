@@ -2,7 +2,7 @@
 .page-head:has(+ .refine-page) > div:first-child { flex: 0 1 auto; min-width: 0; }
 .page-head:has(+ .refine-page) h1 { font: var(--text-page); }
 .page-head:has(+ .refine-page) .sub { overflow-wrap: normal; word-break: normal; }
-.page-head:has(+ .refine-page) .right { margin-left: auto; flex: none; }
+.page-head:has(+ .refine-page) .right { margin-left: auto; flex: none; display: flex; align-items: center; gap: 12px; }
 .refine-page { display: grid; gap: 20px; align-content: start; min-width: 0; width: 100%; }
 .refine-page .said { max-width: 46em; margin: 0; }
 .refine-page .said .k { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; color: var(--ink-3); font: var(--text-caption); }

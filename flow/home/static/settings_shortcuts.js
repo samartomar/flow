@@ -2,12 +2,13 @@
 (() => {
   const esc = window.FlowSettings.esc;
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || "");
-  const names = mac ? {ctrl: "⌃", alt: "⌥", shift: "⇧", win: "⌘", enter: "↩", space: "Space"} :
+  const names = mac ? {ctrl: "⌃", alt: "⌥", opt: "⌥", cmd: "⌘", shift: "⇧", win: "⌘", enter: "↩", space: "Space"} :
     {ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", enter: "Enter", space: "Space"};
   const heldNames = mac ? {ctrl: "⌃ control", alt: "⌥ option", shift: "⇧ shift", win: "⌘ command"} : names;
   const buttons = {mouse3: "Mouse middle button", mouse4: "Mouse side button (back)",
     mouse5: "Mouse side button (forward)", headset_call: "Headset call button"};
   const fixed = [
+    ...(mac ? [["refine_once", "Start or stop Refine"], ["ask_once", "Start or stop Ask"]] : []),
     ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];

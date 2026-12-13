@@ -51,19 +51,22 @@ class RefineService:
                    "tune": tuning(row)} for row in writing["styles"]]
         pending = getattr(self.api.home, "refine_preview_pending", set())
         return {**writing, "styles": styles, "sample": SAMPLE,
+                "shortcuts": self.api._shortcut_names(),
                 "apps": _app_rows(self.api.profile),
                 "preview_pending": [row["key"] for row in styles if row["key"] in pending],
                 "preview_errors": dict(getattr(self.api.home, "refine_preview_errors", {}))}
 
     def _refresh_style_keys(self) -> None:
-        from flow.shortcuts import DEFAULT_BINDINGS, with_style_keys
+        from flow.shortcuts import mac_bindings, overridden
 
         hotkeys = self.api.home.hotkeys
         if hotkeys is None:
             return
         table = getattr(hotkeys, "shortcuts", None)
         if table is not None:
-            table.bindings = with_style_keys(DEFAULT_BINDINGS, self.api.profile.style_shortcuts)
+            table.bindings, table.ignored = overridden(
+                getattr(self.api.profile, "hotkeys", {}),
+                mac_bindings(self.api.profile.style_shortcuts))
             table.register()
         elif callable(getattr(hotkeys, "rebind_styles", None)):
             hotkeys.rebind_styles(self.api.profile.style_shortcuts)

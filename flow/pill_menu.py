@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import tkinter as tk
 
 from . import glyphs
 from .ui import (CHIP, FONT_BODY, FONT_CHIP, MUTED, RING_OUTER, SHELL, TEXT,
-                 _round_rect, _shell_window, mac_panel, mac_shape)
+                 _objc_send, _round_rect, _shell_window, mac_panel, mac_shape)
 
 
 def key_hint(shortcut):
@@ -33,6 +34,29 @@ def _mark(canvas, label, y, selected):
         mark = "▣"
     if mark:
         canvas.create_text(23, y, text=mark, fill=MUTED, font=("Helvetica", -16))
+
+
+def _watch_outside(panel, width, height, buttons):
+    # Aqua can send FocusOut while a non-activating panel is mapping or
+    # as the pointer crosses to its canvas. Only a new press outside
+    # counts. Watch while the popup exists, without grabbing input.
+    was_down = bool(buttons())
+
+    def poll():
+        nonlocal was_down
+        if not panel.winfo_exists():
+            return
+        down = bool(buttons())
+        if down and not was_down:
+            x, y = panel.winfo_pointerxy()
+            if not (0 <= x - panel.winfo_rootx() < width and
+                    0 <= y - panel.winfo_rooty() < height):
+                panel.destroy()
+                return
+        was_down = down
+        panel.master.after(25, poll)
+
+    panel.master.after(25, poll)
 
 
 class PillMenu(tk.Menu):
@@ -144,18 +168,12 @@ class PillMenu(tk.Menu):
             if event.widget is canvas:
                 select(hit(event))
 
-        def dismiss_if_unfocused():
-            # Focus can leave transiently as Aqua raises a new panel.
-            if panel.winfo_exists() and panel.focus_displayof() is not panel:
-                panel.destroy()
-
         panel.bind("<Escape>", lambda _: panel.destroy())
         panel.bind("<Down>", lambda _: move(1))
         panel.bind("<Up>", lambda _: move(-1))
         panel.bind("<Return>", lambda _: choose(active))
         panel.bind("<Motion>", hover)
         panel.bind("<ButtonPress-1>", lambda e: choose(hit(e)))
-        panel.bind("<FocusOut>", lambda _: panel.after_idle(dismiss_if_unfocused))
         try:
             panel.deiconify()
             panel.update_idletasks()
@@ -164,7 +182,13 @@ class PillMenu(tk.Menu):
             # A reply can raise the pill over this popup while the target
             # application is still active. A Tk grab would redirect every
             # panel click to the covered menu, including Close and Send.
-            panel.focus_force()
+            # Do not activate Python over the destination text field.
+            panel.focus_set()
+            native = _objc_send(ctypes.c_ulong)
+            if native is not None:
+                send, cls, sel = native
+                event, pressed = cls(b"NSEvent"), sel(b"pressedMouseButtons")
+                _watch_outside(panel, w, h, lambda: send(event, pressed))
         except tk.TclError:
             self.dismiss()
             raise

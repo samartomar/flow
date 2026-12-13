@@ -1205,7 +1205,7 @@ class TestTheWindowGrowsAndReturns(unittest.TestCase):
         # resting proportions the artboards drew. The primary pill's bottom edge
         # anchors: 400 + 34 - 234 = 200.
         self.assertEqual(p._panel_h(), uc.PANEL_H)
-        p.geometry.assert_called_once_with("400x234+100+200")
+        p.geometry.assert_called_once_with("400x234+0+200")
         self.assertEqual((p._shell_w, p._shell_h), (uc.PANEL_W, 234))
         # Closing returns to 192×34 on the same capsule top — which needs no
         # help from the test, because the anchor never moved.
@@ -1386,9 +1386,9 @@ class TestThePanelDraws(unittest.TestCase):
         band = p._panel_layout().band_h
         capsule_bodies = [b for b in bodies(p, uc.SHELL) if b[1][1] == band]
         self.assertEqual([bbox for _pts, bbox in capsule_bodies], [
-            (104, band, 148, band + 34),
-            (154, band, 222, band + 34),
-            (228, band, 296, band + 34),
+            (100, band, 144, band + 34),
+            (150, band, 218, band + 34),
+            (224, band, 292, band + 34),
         ])
         for pts, (x1, y1, x2, y2) in capsule_bodies:
             self.assertLess(off_stadium(pts, x1, y1, x2, y2), 0.01)
@@ -1401,7 +1401,7 @@ class TestThePanelDraws(unittest.TestCase):
         self.assertEqual(width, 1)
         self.assertEqual(ring[0], ring[-1])
         self.assertTrue(all(y >= band for _x, y in ring))
-        self.assertLess(off_stadium(ring, 228.5, band + 0.5, 295.5, band + 33.5), 0.01)
+        self.assertLess(off_stadium(ring, 224.5, band + 0.5, 291.5, band + 33.5), 0.01)
         capsule_borders = [st for st in strokes(p, uc.RING_OUTER)
                            if st[0][0][1] >= band]
         self.assertEqual(len(capsule_borders), 3)
@@ -2046,8 +2046,9 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
         geom = p.geometry.call_args.args[0]
         size, x, y = geom.split("+")
         w, h = (int(v) for v in size.split("x"))
-        self.assertEqual((h, x, y), (uc.PILL_H + uc.NOTICE_H + uc.CARD_GAP, "100",
-                                      str(400 - uc.NOTICE_H - uc.CARD_GAP)))
+        self.assertEqual((h, int(x) + p.dev(p._row_x()), y),
+                         (uc.PILL_H + uc.NOTICE_H + uc.CARD_GAP, 100,
+                          str(400 - uc.NOTICE_H - uc.CARD_GAP)))
         self.assertGreaterEqual(w, uc.PILL_W)
         self.assertEqual(w, p._notice_w)
 
@@ -2093,8 +2094,8 @@ class TestLiteCopiesAndSaysSo(unittest.TestCase):
 
 def pin_items(p) -> list:
     """Every item drawn inside the primary Dictate capsule's pin box."""
-    x1, y1 = 28, 10
-    x2, y2 = x1 + 12, y1 + 12
+    x1, y1 = 26, 9
+    x2, y2 = x1 + 16, y1 + 16
 
     def inside(coords) -> bool:
         pts = coords[0] if len(coords) == 1 else coords
@@ -2538,7 +2539,7 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p = pill(_hover_part=DICTATE)
         p._draw()
         items = pin_items(p)
-        self.assertEqual({colour for _k, colour, _f in items}, {uc.DIM})
+        self.assertEqual({colour for _k, colour, _f in items}, {uc.MUTED})
         self.assertEqual(self.kinds(items), ["line", "line", "poly", "poly"])
 
     def test_pinned_it_is_whole_and_wears_the_mics_tint(self):

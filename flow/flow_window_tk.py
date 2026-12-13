@@ -477,14 +477,17 @@ class TkFlowWindow:
         elif sys.platform == "darwin":
             mac_allow_activation(self.tk)
             self.mac_panel = False
-        target = self._editor or self._entry or self.tk
+        # Refresh replaces the widgets, so resolve the clicked field only
+        # afterwards, never schedule focus on a destroyed instance.
+        self.refresh()
+        target = self._entry if getattr(self, "_clicked_entry", False) else self._editor
+        target = target or self._entry or self.tk
         if self._focus_after is not None:
             try:
                 self.tk.after_cancel(self._focus_after)
             except tk.TclError:
                 pass
         self._focus_after = self.tk.after(20, self._take_focus, target)
-        self.refresh()
 
     def _take_focus(self, target):
         self._focus_after = None
@@ -496,7 +499,11 @@ class TkFlowWindow:
 
     def _clicked(self, _event=None):
         if not self.window.activated:
-            self.window.activate()
+            self._clicked_entry = _event is not None and _event.widget is self._entry
+            try:
+                self.window.activate()
+            finally:
+                self._clicked_entry = False
 
     def _activate_children(self, widget):
         # Activating redraws the view. Actions must keep their press target
@@ -541,7 +548,7 @@ class TkFlowWindow:
         try:
             self._sync_palette()
             self._place()
-            height = STRIP_H if self.window.minimised else WINDOW_H
+            height = STRIP_H if self.window.minimised else self._expanded_height
             x, y = self._spot
             self.tk.geometry(f"{WINDOW_W}x{height}+{x}+{y}")
             if not self.window.visible:
@@ -561,6 +568,8 @@ class TkFlowWindow:
                 self.chrome.draw()
                 return
             composer_text, composer_focus = self._composer_snapshot()
+            editor_focus = (self._editor is not None and self.tk.focus_get() is self._editor)
+            caret = self._editor.index("insert") if editor_focus else None
             self._flush_editor()
             if not self.content.winfo_ismapped():
                 self.content.pack(fill="both", expand=True)
@@ -590,6 +599,9 @@ class TkFlowWindow:
             if composer_focus and self.window.activated and self._entry is not None:
                 self._entry.focus_set()
                 self._entry.icursor("end")
+            elif editor_focus and self.window.activated and self._editor is not None:
+                self._editor.mark_set("insert", caret)
+                self._editor.focus_set()
         finally:
             self._refreshing = False
 
@@ -598,8 +610,16 @@ class TkFlowWindow:
             return
         _full, work = _pointer_monitor(
             self.tk.winfo_screenwidth(), self.tk.winfo_screenheight(), self.tk)
-        right, top = work[2], work[1]
-        self._spot = (max(work[0] + 20, right - WINDOW_W - 40), top + 40)
+        left, top, right, bottom = work
+        self._expanded_height = WINDOW_H
+        offset = 40
+        if sys.platform == "darwin":
+            # Fit the entire window above the Dock. Take space from the
+            # margins first, then from the expanding editor, never the composer.
+            available = bottom - top
+            self._expanded_height = min(WINDOW_H, max(STRIP_H, available - 24))
+            offset = min(offset, max(0, (available - self._expanded_height) // 2))
+        self._spot = (max(left + 20, right - WINDOW_W - 40), top + offset)
         self._placed = True
 
     def _title(self, tab):
@@ -1015,6 +1035,37 @@ class TkFlowWindow:
         else:
             self.window.choose_lens(key)
 
+    def insert_dictation(self, text):
+        """Insert only in the focused field without synthesizing a global paste."""
+        target = self.tk.focus_get()
+        if target is None or target not in (self._editor, self._entry):
+            return False
+        if not target.winfo_viewable() or str(target.cget("state")) != "normal":
+            return False
+        if target is self._editor:
+            if target.tag_ranges("sel"):
+                target.delete("sel.first", "sel.last")
+            previous = target.get("insert-1c", "insert")
+            if previous and not previous.isspace() and text[:1].isalnum():
+                text = " " + text
+            target.insert("insert", text)
+            target.see("insert")
+            # Save the whole current buffer, including edits whose debounce
+            # has not fired yet. A later key belongs to a new typed version.
+            self._flush_editor(dictated=True)
+            return True
+        if target is self._entry:
+            self._edit_entry()
+            if target.selection_present():
+                target.delete("sel.first", "sel.last")
+            previous = target.get()[:target.index("insert")]
+            if previous and not previous[-1].isspace() and text[:1].isalnum():
+                text = " " + text
+            target.insert("insert", text)
+            self._composer_changed()
+            return True
+        return False
+
     def _edit_entry(self, _event=None):
         if self._entry is None or not self._entry_placeholder:
             return
@@ -1079,7 +1130,7 @@ class TkFlowWindow:
             self.tk.after_cancel(self._save_after)
         self._save_after = self.tk.after(500, self._flush_editor)
 
-    def _flush_editor(self, _event=None):
+    def _flush_editor(self, _event=None, *, dictated=False):
         if self._save_after is not None:
             try:
                 self.tk.after_cancel(self._save_after)
@@ -1090,7 +1141,10 @@ class TkFlowWindow:
             return
         text = self.note_markdown()
         self._editor.edit_modified(False)
-        self.window.type_note(text)
+        if dictated:
+            self.window.dictate_note(text)
+        else:
+            self.window.type_note(text)
 
     def note_markdown(self):
         editor = self._editor

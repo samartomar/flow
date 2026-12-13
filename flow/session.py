@@ -3239,8 +3239,8 @@ class Session:
 
     def delivered(self, text: str, problem: str = "", copied: bool = False,
                   window: int | None = None, submitted: bool = False,
-                  pinned: bool = False) -> None:
-        """A surface has put `text` where the user was, or on the clipboard.
+                  pinned: bool = False, local: str = "") -> None:
+        """A surface has kept the words in Flow or put `text` where the user was, or on the clipboard.
 
         The one door dictation takes into History, and it is the surfaces' to open
         because only they know the words left: `send()` hands text back and cannot tell
@@ -3265,13 +3265,16 @@ class Session:
         # `inject` says "not pasted: ..." for every refusal, and a warning ("your
         # clipboard held an image") for a paste that happened anyway; only the first is
         # a paste that did not land. A copy has no warnings: any problem is a failure.
-        if copied:
+        if local in ("kept", "inserted"):
+            how = local
+        elif copied:
             how = "not copied" if problem else "copied"
         elif (problem or "").strip().lower() == "cancelled":
             how = "cancelled"
         else:
             how = "not pasted" if "not pasted" in (problem or "") else "pasted"
-        fields = {"app": self.target_app if isinstance(self.target_app, str) else "",
+        app = self.target_app if isinstance(self.target_app, str) else ""
+        fields = {"app": "Flow" if local else app,
                   "words": len(text.split()), "how": how, "note": problem or ""}
         decode, self._last_decode = self._last_decode, None
         if decode:
@@ -3280,7 +3283,7 @@ class Session:
         # The trace's copy of the outcome (decisions.md 2026-11-24): `how` and a reason
         # *category*, never the note, which can quote a window title.
         self.diag.write("landed", how=how.replace(" ", "_"),
-                        ok=how in ("pasted", "copied"),
+                        ok=how in ("pasted", "copied", "kept", "inserted"),
                         reason=_landing_reason(problem) if problem else None,
                         words=fields["words"], pinned=bool(pinned))
         refined, self._refined = self._refined, None

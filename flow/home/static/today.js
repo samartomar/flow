@@ -26,6 +26,7 @@
   }
 
   function where(row) {
+    if (row.landing) return row.landing;
     if (row.outcome === "set_aside") return row.why || "Too quiet to be sure it was you";
     if (row.outcome === "not_pasted") return row.note || "Nothing was pasted";
     if (row.outcome === "asked") return row.workspace ? `About the ${row.workspace} project` : row.ws ? `About the ${project(row.ws)} project` : row.agent || row.cli || "Agent";

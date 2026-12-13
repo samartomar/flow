@@ -318,6 +318,9 @@ class FlowWindow:
     def type_note(self, text: str):
         return self._update_note(text, YOU_TYPED)
 
+    def dictate_note(self, text: str):
+        return self._update_note(text, YOU_SAID)
+
     def refine_note(self, text: str):
         return self._update_note(text, REFINE_PROMPT)
 
@@ -766,6 +769,10 @@ class FlowWindow:
             elif kind == "conversation":
                 self.answer = ""
                 self.streaming = ""
+            elif kind in ("state", "draft", "partial", "disarm", "note"):
+                # The pill owns these updates. Rebuilding Notes on every
+                # dictation frame destroys the focused editor before delivery.
+                continue
             self._refresh()
         if self._dictation_stopping and not getattr(self.session, "busy", False):
             clear = getattr(getattr(self.session, "draft", None), "clear", None)

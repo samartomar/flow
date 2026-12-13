@@ -109,7 +109,7 @@ class TestTheRestingBandIsTheArtboards(unittest.TestCase):
         p = panel_pill(mode=CONVERSE, x=100, y=400)
         p._open_panel()
         self.assertEqual(p._panel_layout().band_h, uc.PANEL_H)
-        p.geometry.assert_called_once_with("400x234+100+200")
+        p.geometry.assert_called_once_with("400x234+0+200")
 
     def test_a_one_line_exchange_still_sits_in_the_floor(self):
         p = open_panel(CONVERSE, heard="where does the pill decide?",
@@ -157,7 +157,7 @@ class TestTheBandGrowsWithItsText(unittest.TestCase):
         p._sync_shell()
         band = p._panel_layout().band_h
         p.geometry.assert_called_once_with(
-            f"400x{band + uc.PILL_H}+100+{400 - band}")
+            f"400x{band + uc.PILL_H}+0+{400 - band}")
         # The capsule never moved: the band grew upward off it (README, "the
         # pill never hides and never moves").
         self.assertEqual(p._capsule_y, 400)
@@ -336,7 +336,7 @@ class TestTheWindowFollowsTheText(unittest.TestCase):
         band = p._panel_layout().band_h
         self.assertGreater(band, uc.PANEL_H)
         p.geometry.assert_called_with(
-            f"400x{band + uc.PILL_H}+100+{400 - band}")
+            f"400x{band + uc.PILL_H}+0+{400 - band}")
 
     def test_a_partial_that_adds_lines_resizes_the_window(self):
         # A partial grows the heard block, and the blocks below it move down
@@ -353,7 +353,7 @@ class TestTheWindowFollowsTheText(unittest.TestCase):
         after = p._panel_layout().band_h
         self.assertGreater(after, before)
         p.geometry.assert_called_with(
-            f"400x{after + uc.PILL_H}+100+{600 - after}")
+            f"400x{after + uc.PILL_H}+0+{600 - after}")
 
     def test_a_band_that_did_not_change_does_not_touch_the_window(self):
         p = open_panel(CONVERSE, result="the answer")

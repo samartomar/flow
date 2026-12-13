@@ -246,6 +246,17 @@ def _flow_pids() -> set[int]:
     return pids
 
 
+def front_surface() -> str:
+    """Distinguish native Home from the Tk core and an external editor."""
+    try:
+        front = _front_pid()
+        if os.environ.get("FLOW_APP") == "1" and front == os.getppid():
+            return "home"
+        return "core" if front == os.getpid() else ""
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
 def owned_by_flow(wid) -> bool:
     return bool(wid) and window_pid(wid) in _flow_pids()
 

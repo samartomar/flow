@@ -47,7 +47,7 @@
 #page .today-list-foot .btn.ghost { border-color: transparent; background: transparent; }
 #page .today-list-foot .btn.ghost:hover { background: var(--hover); }
 .summary-card .quiet-link { color: var(--ink-2); }
-.today-rail { position: static; display: grid; gap: 16px; padding-top: 38px; }
+.today-rail { position: sticky; top: 0; display: grid; gap: 16px; padding-top: 38px; }
 .summary-card { display: grid; gap: 14px; padding: 18px 20px; border: 0; border-radius: 12px; box-shadow: var(--elev-0); }
 .summary-card h2 { display: flex; align-items: center; gap: 8px; font: 600 calc(var(--size-body) + 1px)/22px var(--sans); }
 .summary-card > .btn, .summary-card > .quiet-link { justify-self: start; }
@@ -113,19 +113,20 @@
 .today-loading .today-row > div { display: grid; gap: 8px; padding: 3px 0; }
 .today-loading .summary-card { gap: 14px; }
 @keyframes today-shimmer { to { background-position: -200% 0; } }
+/* The page container excludes the sidebar and gutters. A laptop window
+   around 1147px wide still leaves 819px for the two columns. */
+@container (max-width: 940px) {
+  .today-layout { grid-template-columns: minmax(0, 1fr) 272px; gap: 20px; }
+  .today-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .summary-card { padding: 16px; }
+}
 @media (max-width: 1080px) {
   .today-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .today-rail { grid-template-columns: 1fr 1fr; padding-top: 0; }
-  .today-row { grid-template-columns: 44px minmax(0, 1fr); }
-  .summary-card { padding: 16px; }
+  .today-rail { position: static; grid-template-columns: 1fr 1fr; padding-top: 0; }
 }
-@container (max-width: 1080px) {
+@container (max-width: 740px) {
   .today-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .today-rail { grid-template-columns: 1fr 1fr; padding-top: 0; }
-  .today-row { grid-template-columns: 44px minmax(0, 1fr); }
-  .summary-card { padding: 16px; }
-}
-@container (max-width: 760px) {
+  .today-rail { position: static; grid-template-columns: 1fr 1fr; padding-top: 0; }
   .today-page .page-head, .today-loading .page-head { flex-wrap: wrap; row-gap: 8px; }
   .today-layout { width: 100%; }
   .today-main > .section-head { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 8px; min-height: 26px; margin-bottom: 6px; }

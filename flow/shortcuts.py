@@ -140,6 +140,18 @@ def with_style_keys(bindings: dict[str, list[tuple[int, int]]], style_keys: dict
     return out
 
 
+# Register existing personal style keys first so the new capture actions
+# cannot silently take them over on upgrade.
+MAC_CAPTURE = {
+    "refine_once": [(MOD_CONTROL, ord("1")), (MOD_CONTROL | MOD_SHIFT, ord("1"))],
+    "ask_once": [(MOD_CONTROL, ord("2")), (MOD_CONTROL | MOD_SHIFT, ord("2"))],
+}
+
+
+def mac_bindings(style_keys: dict | None) -> dict:
+    return {**with_style_keys(DEFAULT_BINDINGS, style_keys), **MAC_CAPTURE}
+
+
 # -- rebinding: Home's recorder and the profile's `hotkeys` object ----------------------
 #
 # **Why the meaning is judged here and not in `flow/profile.py`.** That module validates

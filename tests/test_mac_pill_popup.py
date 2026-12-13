@@ -19,18 +19,44 @@ class MacPillPopup(unittest.TestCase):
                 mock.patch.object(pill_menu, "_shell_window"), \
                 mock.patch.object(pill_menu, "_round_rect"), \
                 mock.patch.object(pill_menu, "mac_panel"), \
+                mock.patch.object(pill_menu, "_objc_send", return_value=None), \
                 mock.patch.object(pill_menu, "mac_shape"):
             menu.tk_popup(10, 10)
         panel = top.return_value
         panel.grab_set.assert_not_called()
         panel.wait_window.assert_not_called()
         self.assertIs(menu.master._active_pill_menu, menu)
-        panel.focus_force.assert_called_once()
+        panel.focus_force.assert_not_called()
+        panel.focus_set.assert_called_once_with()
+        self.assertNotIn("<FocusOut>", [b.args[0] for b in panel.bind.call_args_list])
         destroy = next(binding.args[1] for binding in panel.bind.call_args_list
                        if binding.args[0] == "<Destroy>")
         destroy(SimpleNamespace(widget=panel))
         self.assertIsNone(menu.master._active_pill_menu)
         self.assertIsNone(menu.popup)
+
+    def test_only_an_outside_click_dismisses_the_popup(self):
+        panel = mock.Mock()
+        panel.winfo_rootx.return_value = 50
+        panel.winfo_rooty.return_value = 120
+        panel.winfo_pointerxy.return_value = (75, 145)
+        buttons = mock.Mock(side_effect=(0, 1, 0, 1))
+        pill_menu._watch_outside(panel, 252, 230, buttons)
+        for _ in range(2):
+            panel.master.after.call_args.args[1]()
+        panel.destroy.assert_not_called()
+        panel.winfo_pointerxy.return_value = (15, 80)
+        panel.master.after.call_args.args[1]()
+        panel.destroy.assert_called_once_with()
+
+    def test_repeated_not_pasted_card_does_not_dismiss_a_menu(self):
+        pill = panel_pill(State.IDLE)
+        pill.session.failures = [{"code": "not_pasted", "holding": False}]
+        pill._sync_failures()
+        self.assertTrue(pill._panel_open)
+        menu = pill._active_pill_menu = mock.Mock()
+        pill._sync_failures()
+        menu.dismiss.assert_not_called()
 
     def test_incoming_reply_dismisses_a_menu_even_if_the_panel_is_already_open(self):
         pill = panel_pill(State.REFINING, mode=REFINE)
