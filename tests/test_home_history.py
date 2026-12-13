@@ -1,6 +1,9 @@
+import time
 import unittest
 
 from test_home import Pumped
+
+from flow.history import ANSWERED, ASKED, DICTATED, REFINED, SET_ASIDE
 
 
 class HistoryServiceCompositionTest(unittest.TestCase):
@@ -14,6 +17,68 @@ class HistoryServiceCompositionTest(unittest.TestCase):
         status, page = h.call("POST", "/api/history/list", {"kind": "all", "query": ""})
         self.assertEqual(status, 200)
         self.assertIn("entries", page)
+
+
+class HistoryPageTest(unittest.TestCase):
+    def seed(self, h):
+        h.profile.history = "keep"
+        now = time.time()
+        h.session.history.add(REFINED, "Look at why the export queue drains early.",
+                              at=now, heard="look at why the export cue drains early",
+                              corrected="look at why the export queue drains early",
+                              outcome="refined", style="Prompt", app="Terminal")
+        h.session.history.add(ASKED, "Should the retry live in the scheduler?",
+                              at=now - 1, outcome="asked", ws="billing", conv="conversation-1")
+        h.session.history.add(ANSWERED, "In the scheduler, which sees every batch.",
+                              at=now - 0.5, conv="conversation-1")
+        h.session.history.add(SET_ASIDE, "and the cache key should still",
+                              at=now - 2, reason="unconfident")
+        h.session.history.add(DICTATED, "Ask whether the cache key includes the platform.",
+                              at=now - 3, how="not pasted", app="Terminal")
+        h.session.history.add(DICTATED, "Send the staging link.", at=now - 86400,
+                              how="pasted", app="Slack")
+        h.session.history.flush()
+
+    def test_search_counts_groups_and_asked_filter_come_from_real_entries(self):
+        h = Pumped(self)
+        self.seed(h)
+        status, page = h.call("POST", "/api/history/list", {"query": "cache key"})
+        self.assertEqual(status, 200)
+        self.assertEqual(page["match_count"], 2)
+        self.assertEqual(page["total_count"], 5)
+        self.assertEqual(page["counts"], {
+            "all": 2, "dictated": 1, "refined": 0, "asked": 0, "set_aside": 1,
+        })
+        self.assertEqual([(group["day"], group["count"], len(group["entries"]))
+                          for group in page["groups"]], [("Today", 2, 2)])
+        status, asked = h.call("POST", "/api/history/list", {"kind": "asked"})
+        self.assertEqual(status, 200)
+        self.assertEqual([row["kind"] for row in asked["entries"]], ["asked"])
+        self.assertEqual(asked["entries"][0]["answer"], "In the scheduler, which sees every batch.")
+        _status, all_rows = h.call("POST", "/api/history/list", {})
+        self.assertEqual([group["day"] for group in all_rows["groups"]],
+                         ["Today", "Yesterday"])
+
+    def test_no_matches_keeps_filter_counts_and_reports_zero_matches(self):
+        h = Pumped(self)
+        self.seed(h)
+        _status, page = h.call("POST", "/api/history/list", {"query": "quarterly forecast"})
+        self.assertEqual(page["match_count"], 0)
+        self.assertEqual(page["entries"], [])
+        self.assertEqual(page["counts"]["all"], 5)
+
+    def test_confirmed_heard_correction_queues_pair_when_landed_text_is_already_fixed(self):
+        h = Pumped(self)
+        self.seed(h)
+        entry = next(row for row in h.session.history.entries() if row["kind"] == REFINED)
+        body = {"id": entry["id"], "wrong": "cue", "right": "queue", "always": True}
+        status, answer = h.call("POST", "/api/history/fix", body)
+        self.assertEqual(status, 200)
+        self.assertIn("confirmation", answer)
+        status, page = h.call("POST", "/api/history/fix", {**body, "confirmed": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(page["entries"][0]["text"], "Look at why the export queue drains early.")
+        self.assertTrue((h.folder / "lexicon.txt").read_text(encoding="utf-8").endswith("\ncue -> queue\n"))
 
 
 if __name__ == "__main__":

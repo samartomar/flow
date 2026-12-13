@@ -26,9 +26,28 @@ class HistoryService:
         query = body.get("query") if isinstance(body.get("query"), str) else ""
         query = " ".join(query.split())[:200]
         now = time.time()
-        everything = h.entries(HISTORY_FILTERS["all"]) if h.choice == KEEP else []
+        everything = list(reversed(h.entries(HISTORY_FILTERS["all"]))) if h.choice == KEEP else []
         wanted = HISTORY_FILTERS[kind]
-        shown = [e for e in everything if e["kind"] in wanted and matches(e, query)]
+        matched = [e for e in everything if matches(e, query)]
+        shown = [e for e in matched if e["kind"] in wanted]
+        count_source = matched if query and matched else everything
+        answers = {entry.get("conv"): entry["text"]
+                   for entry in h.entries((ANSWERED,)) if entry.get("conv")} if h.choice == KEEP else {}
+
+        def view(entry):
+            result = _entry_view(entry, now)
+            if entry["kind"] == ASKED and entry.get("conv") in answers:
+                result["answer"] = answers[entry["conv"]]
+            return result
+
+        groups = []
+        for index, entry in enumerate(shown):
+            day = _day(entry["at"], now)
+            if not groups or groups[-1]["day"] != day:
+                groups.append({"day": day, "count": 0, "entries": []})
+            groups[-1]["count"] += 1
+            if index < HISTORY_PAGE:
+                groups[-1]["entries"].append(view(entry))
         midnight = _midnight(now)
         today = [e for e in everything if e["at"] >= midnight and e["kind"] in HANDED]
         profile = self.api.profile
@@ -47,9 +66,12 @@ class HistoryService:
             "path": str(h.path) if h.path else "",
             "kind": kind,
             "query": query,
-            "counts": {k: sum(1 for e in everything if e["kind"] in kinds)
+            "counts": {k: sum(1 for e in count_source if e["kind"] in kinds)
                        for k, kinds in HISTORY_FILTERS.items()},
-            "entries": [_entry_view(e, now) for e in shown[:HISTORY_PAGE]],
+            "entries": [view(e) for e in shown[:HISTORY_PAGE]],
+            "groups": groups,
+            "match_count": len(shown),
+            "total_count": len(everything),
             "more": max(0, len(shown) - HISTORY_PAGE),
             "today": {"words": reading.today.words, "pastes": len(today)},
             "paste_last": ((getattr(hotkeys, "chosen", {}) or {}).get("paste_last", "")
@@ -207,7 +229,9 @@ class HistoryService:
         if entry is None or (memory is None and entry["kind"] not in (*HANDED, SET_ASIDE)):
             raise ApiError("that entry is gone", 404)
         pattern = re.compile(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", re.IGNORECASE)
-        if not pattern.search(entry["text"]):
+        landed_match = pattern.search(entry["text"])
+        if not landed_match and not any(pattern.search(entry.get(key, ""))
+                                       for key in ("heard", "corrected")):
             raise ApiError(f"“{wrong}” is not in this entry")
         if body.get("always") and body.get("confirmed") is not True:
             from ..lexicon import _unwritable
@@ -225,7 +249,7 @@ class HistoryService:
                 raise ApiError(why)
         # A function, not a string: `right` is the user's text, and a replacement
         # string would read its backslashes as group references.
-        corrected = pattern.sub(lambda _m: right, entry["text"])
+        corrected = pattern.sub(lambda _m: right, entry["text"]) if landed_match else entry["text"]
         if memory is not None:
             index = int(entry_id.rsplit("-", 1)[1])
 
@@ -246,4 +270,11 @@ class HistoryService:
 
 globals().update({name: value for name, value in vars(_api).items()
                   if name not in {"Api", "_page_services"}})
+HISTORY_FILTERS = {
+    "all": (*DICTATION, ASKED),
+    "dictated": (DICTATED,),
+    "refined": (REFINED,),
+    "asked": (ASKED,),
+    "set_aside": (SET_ASIDE,),
+}
 SERVICES.register(HistoryService)
