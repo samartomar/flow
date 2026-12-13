@@ -4,7 +4,7 @@ from pathlib import Path
 from theme import (
     ASK, BG, BAR_GAP, BAR_W, BARS, CHIP, CODE, DIM, DIMBAR, ERROR, HEARING, HEARING_HIT,
     METER_REST_H, METER_UNLIT, MUTED, PANEL_W, PILL_GAP, PILL_H, PILL_PAD_X,
-    PILL_RADIUS, PILL_W, PLACEHOLDER, PRIMARY_FILL, PRIMARY_TEXT, REFINE,
+    PILL_RADIUS, PRIMARY_PILL_W, PLACEHOLDER, PRIMARY_FILL, PRIMARY_TEXT, REFINE,
     RING, RING_OUTER, RING_TOP, SHELL, TEXT, DICTATE, WAITING, RECOVER, STRIP,
     STROKE, FONT_BODY, FONT_CAPTION, FONT_LEAD, FONT_SMALL, FONT_TAG,
     RADIUS_1, RADIUS_2, RADIUS_3, RADIUS_4, RADIUS_5, RADIUS_6, RADIUS_9,
@@ -41,13 +41,15 @@ HEAD = """<!doctype html>
     .sw { width: 10px; height: 10px; border-radius: %(RADIUS_5)spx; flex-shrink: 0; }
     .chip { height: 26px; padding: 0 12px; border-radius: %(RADIUS_13)spx; background: %(CHIP)s; color: %(CODE)s; font-size: %(FONT_CAPTION)spx; display: flex; align-items: center; gap: 6px; }
     .send { height: 26px; padding: 0 14px; border-radius: %(RADIUS_13)spx; background: %(PRIMARY_FILL)s; color: %(PRIMARY_TEXT)s; font-size: %(FONT_CAPTION)spx; font-weight: 600; letter-spacing: .2px; display: flex; align-items: center; }
-    /* the pill: one window, colour-keyed, no alpha - three hairlines instead of a shadow */
-    .pill { height: %(PILL_H)spx; width: %(PILL_W)spx; box-sizing: border-box; border-radius: %(PILL_RADIUS)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s;
-            box-shadow: inset 0 1px 0 %(RING_TOP)s; display: flex; align-items: center; padding: 0 %(PILL_PAD_X)spx; gap: %(PILL_GAP)spx; flex-shrink: 0; }
-    /* docked under a panel: the top corners square off and the seam is one line, drawn by the panel */
-    .foot { width: 100%%; border-radius: 0 0 %(PILL_RADIUS)spx %(PILL_RADIUS)spx; border-top: 0; box-shadow: none; }
-    .meter { display: flex; align-items: center; gap: %(BAR_GAP)spx; height: 14px; flex-grow: 1; }
-    .meter i { display: block; width: %(BAR_W)spx; height: %(METER_REST_H)spx; border-radius: %(RADIUS_1)spx; background: %(DIM)s; }
+    /* Samar's 2026-12-13 primary control: three capsules, always mounted. */
+    .pill { height: %(PILL_H)spx; width: %(PRIMARY_PILL_W)spx; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .capsule { height: %(PILL_H)spx; box-sizing: border-box; border-radius: %(PILL_RADIUS)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s;
+               box-shadow: inset 0 1px 0 %(RING_TOP)s; display: flex; align-items: center; padding: 3px; }
+    .capsule[data-mode="dictate"] { width: 44px; justify-content: center; }
+    .capsule[data-mode="refine"], .capsule[data-mode="ask"] { width: 68px; }
+    .mode-mark { width: 38px; height: 26px; display: grid; place-items: center; flex-shrink: 0; }
+    .chevron { width: 24px; height: 26px; display: grid; place-items: center; flex-shrink: 0; }
+    .foot { align-self: center; }
     .shell { width: %(PANEL_W)spx; background: %(SHELL)s; border: 1px solid %(RING_OUTER)s; border-radius: %(RADIUS_18)spx %(RADIUS_18)spx 0 0; border-bottom: 1px solid %(RING)s; }
     .strip { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid %(RING)s; background: %(STRIP)s; border-radius: %(PILL_RADIUS)spx %(PILL_RADIUS)spx 0 0; }
     .wsname { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: %(FONT_SMALL)spx; color: %(CODE)s; letter-spacing: .2px; }
@@ -57,7 +59,8 @@ HEAD = """<!doctype html>
 </helmet>
 """ % dict(BG=BG, SHELL=SHELL, TEXT=TEXT, MUTED=MUTED, DIM=DIM, CHIP=CHIP, RING=RING, RING_TOP=RING_TOP,
            RING_OUTER=RING_OUTER, CODE=CODE, PLACEHOLDER=PLACEHOLDER, WAITING=WAITING,
-           PRIMARY_FILL=PRIMARY_FILL, PRIMARY_TEXT=PRIMARY_TEXT, PILL_H=PILL_H, PILL_W=PILL_W,
+           PRIMARY_FILL=PRIMARY_FILL, PRIMARY_TEXT=PRIMARY_TEXT, PILL_H=PILL_H,
+           PRIMARY_PILL_W=PRIMARY_PILL_W,
            PILL_RADIUS=PILL_RADIUS, PILL_PAD_X=PILL_PAD_X, PILL_GAP=PILL_GAP,
            BAR_GAP=BAR_GAP, BAR_W=BAR_W, METER_REST_H=METER_REST_H, PANEL_W=PANEL_W, STRIP=STRIP,
            FONT_BODY=FONT_BODY, FONT_CAPTION=FONT_CAPTION, FONT_LEAD=FONT_LEAD,
@@ -98,13 +101,34 @@ def bars(state=None, heights=None, n=BARS, lit=None):
     return "".join(out)
 
 
+def mode_mark(mode, slash=False):
+    if mode == DICTATE:
+        return mic(mode, slash=slash)
+    if mode == REFINE:
+        path = '<path d="M10.6 2.6 13.4 5.4 6 12.8 2.6 13.4 3.2 10Z"></path><path d="M9.2 4 12 6.8"></path>'
+    else:
+        path = '<path d="M2.6 4.4a1.8 1.8 0 0 1 1.8-1.8h7.2a1.8 1.8 0 0 1 1.8 1.8v4.8a1.8 1.8 0 0 1-1.8 1.8H7.2L4.4 13.4V11h0a1.8 1.8 0 0 1-1.8-1.8Z"></path>'
+    return (f'<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="{mode}" '
+            f'stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">{path}</svg>')
+
+
+def chevron():
+    return (f'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="{MUTED}" '
+            f'stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M4.4 9.6 8 6l3.6 3.6"></path></svg>')
+
+
 def pill(mode=DICTATE, state=None, heights=None, foot=False, n=BARS, lit=None, slash=False, extra=""):
-    ring = f"box-shadow: inset 0 1px 0 {RING_TOP}, 0 0 0 1px {state}" if state and not foot else ""
-    if foot and state:
-        ring = f"box-shadow: 0 0 0 1px {state}"
+    capsules = []
+    for item, name in ((DICTATE, "dictate"), (REFINE, "refine"), (ASK, "ask")):
+        ring = f"box-shadow: inset 0 1px 0 {RING_TOP}, 0 0 0 1px {state};" if item == mode and state else ""
+        menu = f'<span class="chevron">{chevron()}</span>' if item != DICTATE else ""
+        capsules.append(
+            f'<div class="capsule" data-mode="{name}" style="{ring}">'
+            f'<span class="mode-mark">{mode_mark(item, slash=slash and item == mode)}</span>{menu}</div>'
+        )
     cls = "pill foot" if foot else "pill"
-    return (f'<div class="{cls}" style="{ring}{extra}">{mic(mode if not slash else state)}'
-            f'<div class="meter">{bars(state, heights, n, lit)}</div></div>')
+    return f'<div class="{cls}" style="{extra}">' + "".join(capsules) + "</div>"
 
 
 def strip(ws="~/dev/products/flow", note="on mic-view", color=HEARING, empty=False):
@@ -161,26 +185,26 @@ def page(*blocks, pad="36px 34px", gap=28):
 # ---------------------------------------------------------------- Main
 main = page(
     '<div style="display: flex; flex-direction: column; gap: 8px">'
-    '<p class="h">1 &nbsp;&middot;&nbsp; Mini mic</p>'
-    '<p class="lead">Hold the pill. Speak. Let go.</p>'
-    '<p class="cap">Nothing written on it. The glyph says which of the three things you are doing; the ring says what Flow is doing right now. 120 &times; 34.</p>'
+    '<p class="h">1 &nbsp;&middot;&nbsp; Primary pill</p>'
+    '<p class="lead">Choose a capsule. Speak. Let go.</p>'
+    '<p class="cap">Samar decided on 2026-12-13: the three Dictate / Refine / Ask capsules are the primary control at rest and in every state. 192 &times; 34.</p>'
     '</div>',
 
-    section("Which of the three &mdash; the glyph",
+    section("Which of the three &mdash; the capsules",
         '<div style="display: flex; flex-direction: column; gap: 16px">'
         + row(pill(DICTATE), legend(DICTATE, f"<b style=\"color:{TEXT}; font-weight:500\">Dictate</b>&nbsp; lands in the window you were in. No panel, no CLI."))
         + row(pill(REFINE), legend(REFINE, f"<b style=\"color:{TEXT}; font-weight:500\">Refine</b>&nbsp; comes back shaped for the repo, in a panel, for you to send."))
         + row(pill(ASK), legend(ASK, f"<b style=\"color:{TEXT}; font-weight:500\">Ask</b>&nbsp; comes back to you as an answer."))
         + '</div>',
         '<div style="display: flex; align-items: center; gap: 8px">'
-        '<span class="kbd">tap</span><p class="cap">cycles Dictate &rarr; Refine &rarr; Ask.</p>'
-        '<span class="kbd" style="margin-left: 6px">right-click</span><p class="cap">picks one by name. It stays where you left it.</p>'
+        '<span class="kbd">click</span><p class="cap">starts one utterance in that capsule.</p>'
+        '<span class="kbd" style="margin-left: 6px">chevron</span><p class="cap">opens that mode&rsquo;s own menu.</p>'
         '</div>'),
 
     section("What Flow is doing &mdash; the ring",
         '<div style="display: flex; flex-direction: column; gap: 16px">'
-        + row(pill(REFINE, HEARING, HEAR), legend(HEARING, "Hearing you. The meter is the only motion."))
-        + row(pill(REFINE, WAITING, lit=4), legend(WAITING, "The CLI has it. The meter fills left to right."))
+        + row(pill(REFINE, HEARING, HEAR), legend(HEARING, "Hearing you. The active Refine capsule carries the green ring."))
+        + row(pill(REFINE, WAITING, lit=4), legend(WAITING, "The CLI has it. The same active capsule carries the blue ring."))
         + row(pill(REFINE, ERROR, slash=True), legend(ERROR, "Something is wrong. The panel says what."))
         + row(pill(REFINE), legend(DIM, "No ring &mdash; resting. Grey claims no state."))
         + '</div>'),
@@ -189,7 +213,7 @@ main = page(
         '<div style="display: flex; align-items: flex-end; gap: 28px">'
         '<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start">'
         + pill(REFINE)
-        + '<p class="cap">Dictate mode, or any mode at rest: the pill alone.</p></div>'
+        + '<p class="cap">Dictate mode, or any mode at rest: the three primary capsules alone.</p></div>'
         '<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start; flex-grow: 1">'
         '<div style="width: 100%; display: flex; flex-direction: column">'
         f'<div style="background: {SHELL}; border: 1px solid {RING_OUTER}; border-bottom: 1px solid {RING}; border-radius: {RADIUS_18}px {RADIUS_18}px 0 0; height: 96px; display: flex; flex-direction: column; justify-content: flex-end; padding: 12px 14px; gap: 5px">'
@@ -199,9 +223,9 @@ main = page(
         '</div>'
         + pill(REFINE, foot=True, n=40)
         + '</div>'
-        '<p class="cap">Refine or Ask: the panel rises above the pill and the pill becomes its foot &mdash; one window, one seam.</p></div>'
+        '<p class="cap">Refine or Ask: the panel rises above the same primary capsules &mdash; one window, one seam.</p></div>'
         '</div>',
-        '<p class="cap">The foot is still the pill. Hold it again to say more or to reply. Send, Esc, or a click anywhere else closes the panel, and the pill is 120 wide again. It never hides and never moves.</p>'),
+        '<p class="cap">The capsules stay mounted below the panel. Click one again to say more or to reply. Send, Esc, or a click anywhere else closes the panel, leaving the 192 &times; 34 primary control. It never hides and never moves.</p>'),
 
     section("Actual size",
         '<div style="height: 76px; display: flex; align-items: center"><div style="transform: scale(2); transform-origin: left center">'
@@ -226,14 +250,14 @@ refine = page(
     + strip()
     + f'<div style="padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid {RING}">'
     '<span class="tag">heard</span>'
-    '<p class="raw">make the pill not show any controls just the mic and when i let go it should paste in the window i was in before and also update the doc</p>'
+    '<p class="raw">keep dictate refine and ask as three primary capsules and when i let go it should paste in the window i was in before and also update the doc</p>'
     '</div>'
     '<div style="padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 10px">'
     f'<span class="tag" style="color: {REFINE}">refined for this repo</span>'
-    '<p class="body">Strip every control from the push-to-talk pill in <span class="mono">flow/ui.py</span> &mdash; leave the mic glyph and the meter.</p>'
+    '<p class="body">Keep the three primary Dictate / Refine / Ask capsules in <span class="mono">flow/ui_compact.py</span> mounted in every state.</p>'
     '<div style="display: flex; flex-direction: column; gap: 6px">'
     + bullet('On release, inject the draft into the window that held focus before the pill (<span class="mono">flow/inject.py</span>), not the clipboard.')
-    + bullet('Keep the 34 px height and the <span class="mono">PILL_HOLD_SEC</span> threshold as they are.')
+    + bullet('Keep the 192 &times; 34 primary geometry and the <span class="mono">PILL_HOLD_SEC</span> threshold as they are.')
     + bullet('Update <span class="mono">docs/product.md</span> to match.')
     + '</div></div>'
     '<div style="padding: 0 16px 14px; display: flex; align-items: center; gap: 8px">'
@@ -271,7 +295,7 @@ ask = page(
     + '<div style="padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 12px">'
     '<p class="body">Where does the pill decide it was a hold and not a tap?</p>'
     + card('<p class="body"><span class="mono">PILL_HOLD_SEC</span> in <span class="mono">flow/ui.py</span> &mdash; 0.30&nbsp;s, with a 4&nbsp;px drag slop beside it so a nudge while holding is not read as a move.</p>'
-           '<p class="body">Anything shorter is a tap, which now cycles the mode.</p>')
+           '<p class="body">A click starts one utterance in the chosen capsule; pointer travel still drags the control.</p>')
     + '</div>'
     '<div style="padding: 0 16px 14px; display: flex; align-items: center; gap: 8px">'
     f'<div class="chip">{COPY_ICON}Copy</div>'
@@ -310,7 +334,7 @@ menu = (
     + mrow(check, "Dictate", "", CHIP)
     + mrow(blank, "Refine")
     + mrow(blank, "Ask")
-    + '<div class="msub">tap the pill to cycle</div>'
+    + '<div class="msub">click a capsule for one utterance</div>'
     '<div class="sep"></div>'
     + mrow(FOLDER(HEARING), "Switch workspace")
     + '<div class="msub">~/dev/products/flow</div>'
@@ -418,7 +442,7 @@ states = page(
     '</div>'
     '<div style="display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 12px; margin-top: 18px">'
     + case("No agent CLI on PATH", pill(DICTATE),
-           "Dictate still works. Refine and Ask are simply not offered &mdash; tapping does not cycle to them.",
+           "Dictate still works. Refine and Ask are simply not offered &mdash; their capsules are unavailable.",
            f'Grey, not red: a smaller Flow, not a broken one. Workbench setup shows <span class="mono">Agent CLI &mdash; none found</span> and takes a path.')
     + case("Microphone blocked or unplugged", pill(DICTATE, ERROR, slash=True),
            "No input device. Holding does nothing but say so.",
