@@ -47,12 +47,9 @@
         `<button type="button" class="btn btn-secondary sm" data-act="shortcut-undo">Undo</button></div>`;
     }
     if (recorder.phase === "refused") {
-      const override = recorder.result.code === "voiceover" ?
-        '<button type="button" class="btn btn-secondary sm" data-act="shortcut-use-anyway">Use anyway</button>' : "";
       return `<div class="recorder warn" role="alert"><span class="settings-recorder-icon">${shared?.icon("warning", shared?.C.soft, 16) || "!"}</span>` +
-        `<span class="say">${warning(recorder.result)}</span>${override}` +
-        `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">` +
-        `${override ? "Try other keys" : "Try again"}</button></div>`;
+        `<span class="say">${warning(recorder.result)}</span>` +
+        `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">Try again</button></div>`;
     }
     const partial = recorder.mods?.length ? `<span class="say">Holding <span class="keys">${recorder.mods.map((part) =>
       `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` :
@@ -97,12 +94,12 @@
     recorder.mods = [];
     redraw();
   };
-  const persist = async (shortcut, force = false) => {
+  const persist = async (shortcut) => {
     if (!recorder) return;
     const current = recorder, serial = ++sequence;
     try {
       const out = await shared.api("settings/recorder", {
-        action: current.action, shortcut, force,
+        action: current.action, shortcut,
       });
       if (!recorder || recorder !== current || serial !== sequence) return;
       recorder.phase = "success";
@@ -213,7 +210,6 @@
       "shortcut-record": start,
       "shortcut-cancel": cancel,
       "shortcut-retry": listen,
-      "shortcut-use-anyway": () => recorder?.result?.code === "voiceover" && persist(recorder.result.shortcut, true),
       "shortcut-undo": undo,
     },
   });

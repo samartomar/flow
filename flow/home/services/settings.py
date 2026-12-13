@@ -259,7 +259,6 @@ class SettingsService:
             raise ApiError("record the Dictate or Ask hold, a Flow shortcut, or a style key")
         result = validate(_shortcut(body), owned=self.api._owned_bindings(),
                           allow_modifier_only=action in ("dictate", "ask"),
-                          allow_voiceover=body.get("force") is True,
                           allow_buttons=not action or action in ("dictate", "ask"))
         if not result["accepted"]:
             return {**self.api.settings({}), "recorder": {"undo": None, **result}}

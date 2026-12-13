@@ -50,7 +50,7 @@ assert.ok(!html.includes('Refine as Chat message'));
 
 
 class TestShortcutRecorderDom(unittest.TestCase):
-    def test_keyboard_refusal_override_native_queue_success_and_undo(self):
+    def test_keyboard_refusal_native_queue_success_and_undo(self):
         script = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -76,7 +76,8 @@ const context = {
       if (body.undo) return {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []},
         writing: {styles: []}, recorder: {undo: null}};
       assert.equal(body.action, 'dictate');
-      if (body.shortcut === 'ctrl+alt+x') assert.equal(body.force, true);
+      assert.equal('force' in body, false);
+      assert.notEqual(body.shortcut, 'ctrl+alt+x');
       return {shortcuts: {chord: {keys: body.shortcut}, ask_chord: {}, hotkeys: []},
         writing: {styles: []}, recorder: {undo: 'token', accepted: true, binding: body.shortcut}};
     }
@@ -103,9 +104,13 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   await new Promise((resolve) => setImmediate(resolve));
   let html = definition.render(base, context);
   assert.match(html, /VoiceOver uses/);
-  assert.match(html, /Use anyway/);
-  assert.match(html, /Try other keys/);
-  await definition.actions['shortcut-use-anyway']({dataset: {}}, context);
+  assert.doesNotMatch(html, /Use anyway/);
+  assert.doesNotMatch(html, /Try other keys/);
+  assert.match(html, /Try again/);
+  assert.equal('shortcut-use-anyway' in definition.actions, false);
+  await definition.actions['shortcut-retry']({dataset: {}}, context);
+  listeners.keydown.at(-1)(key('x', {ctrlKey: true, metaKey: true}));
+  await new Promise((resolve) => setImmediate(resolve));
   html = definition.render(base, context);
   assert.match(html, /Dictate is now/);
   assert.match(html, /Undo/);
