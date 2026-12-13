@@ -46,12 +46,16 @@ class TestOneTokenSource(unittest.TestCase):
         self.assertIn(components, tokens.render_home_css())
 
     def test_home_type_uses_token_sizes_and_never_tracked_uppercase(self):
-        css = tokens.render_home_css()
-        allowed = {f"{size:g}px" for _name, size, _leading, _weight in tokens.TYPE}
-        used = set(re.findall(r"font-size\s*:\s*([0-9.]+px)", css))
-        used.update(re.findall(r"font\s*:\s*(?:[0-9]+\s+)?([0-9.]+px)", css))
-        self.assertLessEqual(used, allowed)
-        self.assertNotIn("text-transform: uppercase", css)
+        allowed = {float(size) for _name, size, _leading, _weight in tokens.TYPE}
+        paths = sorted((ROOT / "flow" / "home" / "static").glob("*.css"))
+        for path in paths:
+            css = path.read_text(encoding="utf-8")
+            matches = re.findall(r"font-size\s*:\s*([0-9.]+)(px|rem)", css)
+            matches += re.findall(r"font\s*:\s*(?:[0-9]+\s+)?([0-9.]+)(px|rem)", css)
+            used = {float(size) * (16 if unit == "rem" else 1) for size, unit in matches}
+            with self.subTest(path=path.name):
+                self.assertLessEqual(used, allowed)
+                self.assertNotIn("text-transform: uppercase", css)
 
     def test_existing_home_controls_reach_generated_component_states(self):
         css = tokens.render_home_css()
