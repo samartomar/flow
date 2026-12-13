@@ -15,14 +15,14 @@
 .stylecard-edit { position: absolute; top: 16px; left: 16px; z-index: 1; width: 16px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
 .stylecard-edit:focus-visible, .stylecard > .where:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 24px; }
-.stylecard .top b { flex: 1; min-width: 0; font: 600 15px/22px var(--font-ui); white-space: nowrap; }
+.stylecard .top b { flex: 1; min-width: 0; font: 600 var(--size-lead)/24px var(--font-ui); white-space: nowrap; }
 .stylecard .out { white-space: pre-line; color: var(--ink-2); font: 14px/21px var(--font-ui); }
 .stylecard .out.empty { display: block; padding: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ink-3); }
 .stylecard > .where { justify-self: start; margin: 10px 16px 16px; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: var(--text-caption); text-align: left; cursor: pointer; }
 .key-editor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 16px 14px; }
 .key-editor .input { width: 160px; }
 .key-editor .note { flex-basis: 100%; }
-.refine-tune h3, .refine-instructions h3 { font: 600 15px/22px var(--font-ui); }
+.refine-tune h3, .refine-instructions h3 { font: 600 var(--size-lead)/24px var(--font-ui); }
 .tune-switches { display: grid; gap: 10px; }
 .refine-tune .switch-row { display: flex; align-items: center; }
 .refine-tune .switch[role="switch"] { margin-right: 0; flex: none; }
