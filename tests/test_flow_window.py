@@ -77,6 +77,95 @@ class TestWindowStates(unittest.TestCase):
     def window(self, s=None, landing=None):
         return FlowWindow(s or session(), self.store, landing=landing)
 
+    def test_refine_keeps_the_original_target_when_focus_moves(self):
+        landing = Landing()
+        w = self.window(landing=landing)
+        w.open_refine_note("send the plan", target=88, target_app="Mail")
+        self.assertEqual(w.current.target_app, "Mail")
+        w.send_note()
+        self.assertEqual(landing.calls, [("send the plan", 88)])
+
+    def test_no_original_target_cannot_send_to_a_later_window(self):
+        landing = Landing()
+        w = self.window(landing=landing)
+        w.open_refine_note("keep this", target=0)
+        self.assertFalse(w.current.target_app)
+        self.assertIn("no target", w.send_note())
+        self.assertFalse(landing.calls)
+
+    def test_refine_from_capture_preserves_original_until_acceptance(self):
+        s = session(refine_writing=mock.Mock(return_value=True))
+        landing = Landing()
+        w = self.window(s, landing)
+        w.open_refine_note("send the plan")
+        self.assertTrue(w.visible and w.current.choose_style)
+        self.assertFalse(w.activated)
+        w.preview_refinement("email")
+        s.refine_writing.assert_called_once_with("send the plan", "email", complete=mock.ANY)
+        s.refine_writing.call_args.kwargs["complete"]("Hi team, here is the plan.", "")
+        self.assertEqual(w.current_note.text, "send the plan")
+        self.assertFalse(landing.calls)
+        w.accept_refinement()
+        note = w.current_note
+        self.assertEqual([v.label for v in note.versions], [YOU_SAID, "Refine as an email"])
+        self.assertEqual(note.text, "Hi team, here is the plan.")
+        self.assertEqual(w.send_note(), "")
+        self.assertEqual(landing.calls, [(note.text, 99)])
+        w.restore_version(note.versions[0].id)
+        self.assertEqual(w.current_note.text, "send the plan")
+
+    def test_refine_preview_stays_with_source_tab_and_rejects_stale_result(self):
+        s = session(refine_writing=mock.Mock(return_value=True))
+        w = self.window(s)
+        w.open_refine_note("first")
+        first = w.current
+        w.preview_refinement("tidy")
+        w.open_refine_note("second")
+        s.refine_writing.call_args.kwargs["complete"]("First.", "")
+        self.assertIsNone(w.current.refinement)
+        w.select_tab(first)
+        self.assertEqual(first.refinement.result, "First.")
+        w.type_note("later edit")
+        w.accept_refinement()
+        self.assertEqual(w.current_note.text, "later edit")
+        w.preview_refinement("message")
+        w.discard_refinement()
+        s.refine_writing.call_args.kwargs["complete"]("Late", "")
+        self.assertIsNone(first.refinement)
+        self.assertEqual(w.current_note.text, "later edit")
+
+    def test_custom_preview_keeps_its_label_after_style_is_removed(self):
+        from flow import kinds
+        s = session(refine_writing=mock.Mock(return_value=True))
+        w = self.window(s)
+        w.open_refine_note("standup now")
+        with mock.patch.dict(kinds._CUSTOM, clear=True):
+            kinds.register([{"key": "my:standup", "name": "Standup"}])
+            w.preview_refinement("my:standup")
+            s.refine_writing.call_args.kwargs["complete"]("Today’s plan", "")
+            w.accept_refinement()
+        self.assertEqual(w.current_note.versions[-1].label, "Refine in the Standup style")
+
+    def test_activated_note_without_focus_never_steals_external_capture(self):
+        from flow.flow_window_tk import TkFlowWindow
+        view = TkFlowWindow.__new__(TkFlowWindow)
+        view.tk = mock.Mock()
+        view.tk.focus_get.return_value = None
+        self.assertFalse(view.note_focused())
+
+    def test_focus_required_and_failure_keeps_original(self):
+        s = session(refine_writing=mock.Mock(return_value=True))
+        w = self.window(s)
+        w.open_refine_note("original")
+        self.assertFalse(w.refine_focused_note())
+        w.activate()
+        self.assertTrue(w.refine_focused_note())
+        w.preview_refinement("prompt")
+        s.refine_writing.call_args.kwargs["complete"](None, "Agent unavailable")
+        self.assertEqual(w.current.refine_notice, "Agent unavailable")
+        self.assertEqual(w.current_note.text, "original")
+        self.assertTrue(w.current.choose_style)
+
     def test_open_is_unfocused_until_clicked_and_minimises_to_the_tab_strip(self):
         w = self.window()
         w.new_note("A note")

@@ -10,7 +10,7 @@ import sys
 import time
 import tkinter as tk
 
-from . import glyphs
+from . import glyphs, kinds
 from .flow_window import FlowTab, STRIP_H, WINDOW_H, WINDOW_W, render_answer
 from .history import ANSWERED, ASKED
 from .ui import (
@@ -535,8 +535,6 @@ class TkFlowWindow:
         elif sys.platform == "darwin":
             mac_allow_activation(self.tk)
             self.mac_panel = False
-        # Refresh replaces the widgets, so resolve the clicked field only
-        # afterwards, never schedule focus on a destroyed instance.
         self.refresh()
         target = self._entry if getattr(self, "_clicked_entry", False) else self._editor
         target = target or self._entry or self.tk
@@ -549,7 +547,15 @@ class TkFlowWindow:
 
     def _take_focus(self, target):
         self._focus_after = None
+        if not self.window.visible or not self.window.activated:
+            return
         try:
+            # A note action can redraw the editor before this timer runs.
+            # Leave any explicitly focused control alone after a redraw.
+            if not target.winfo_exists():
+                if self._editor is None or self.tk.focus_get() is not None:
+                    return
+                target = self._editor
             self.tk.lift()
             target.focus_force()
         except tk.TclError:
@@ -583,6 +589,7 @@ class TkFlowWindow:
         if index < len(self.window.tabs):
             self._flush_editor()
             self.window.select_tab(self.window.tabs[index])
+            self.window.activate()
 
     def _windows_min(self):
         self.tk.iconify()
@@ -797,31 +804,114 @@ class TkFlowWindow:
             text=self._shorten(title, self._font(15, True), e.width)))
         return label
 
+    def flush_note(self):
+        self._flush_editor()
+
+    def note_focused(self):
+        widget = self.tk.focus_get()
+        return widget is not None and widget.winfo_toplevel() == self.tk
+
+    def _copy_note(self):
+        self.flush_note()
+        self._copy(self.window.current_note.text)
+        self.window.current.refine_notice = "Copied"
+        self.refresh()
+
+    def _insert_note(self):
+        # Insert returns focus to the destination even on a first click.
+        if self._focus_after is not None:
+            self.tk.after_cancel(self._focus_after)
+            self._focus_after = None
+        tab = self.window.current
+        problem = self.window.send_note()
+        tab.refine_notice = problem or "Inserted"
+        self.refresh()
+
+    def _custom_style_menu(self):
+        button = self.widget("style-custom")
+        menu = tk.Menu(button, tearoff=False)
+        for key in kinds.keys():
+            if kinds.is_custom(key):
+                menu.add_command(label=kinds.get(key).label,
+                                 command=lambda k=key: self.window.preview_refinement(k))
+        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def _show_styles(self):
+        # Bound the height even with many user-defined styles.
+        actions = [(key, kinds.get(key).label, lambda k=key: self.window.preview_refinement(k))
+                   for key in kinds.ORDER]
+        if any(kinds.is_custom(key) for key in kinds.keys()):
+            actions.append(("custom", "My styles ▾", self._custom_style_menu))
+        room = 0
+        for key, name, command in actions:
+            width = int(self.tk.tk.call("font", "measure", self._font(13), name)) + 30
+            if room < width:
+                row = tk.Frame(self.body, bg=self.palette["sheet"])
+                row.pack(fill="x", pady=(0, 6))
+                room = WINDOW_W - 32
+            self._register("style-" + key, self._button(
+                row, name, command, chip=True,
+            )).pack(side="left", padx=(0, 5))
+            room -= width
+
+    def _show_refinement(self, preview):
+        box = tk.Frame(self.body, bg=self.palette["sheet-sunken"], padx=10, pady=8)
+        box.pack(side="bottom", fill="x", pady=(6, 0))
+        actions = tk.Frame(box, bg=box["bg"])
+        actions.pack(fill="x")
+        if preview.result:
+            self._register("refine-accept", self._button(
+                actions, "Use version", self.window.accept_refinement, primary=True,
+            )).pack(side="right")
+        self._register("refine-discard", self._button(
+            actions, "Discard", self.window.discard_refinement, quiet=True,
+        )).pack(side="right", padx=4)
+        label = preview.style + " preview" if preview.result else "Refining…"
+        title = self._shorten(label, self._font(13, True), 196 if self.text_scale == 1 else 100)
+        self._label(actions, title, bold=True).pack(side="left")
+        if preview.result:
+            result = self._register("refine-preview", self._text(box, size=14))
+            result.configure(bg=box["bg"], height=6 if self.text_scale == 1 else 2)
+            result.insert("1.0", preview.result)
+            result.configure(state="disabled")
+            result.pack(fill="x", pady=(6, 0))
+
     def _show_note(self, tab: FlowTab):
         heading, titles = self._heading()
         self._register("note-title", self._heading_title(titles, tab))
-        subtitle = tab.subtitle or (f"Sends to {tab.target_app}" if tab.target_app else "Choose where it lands")
-        self._label(titles, subtitle, size=12, role="ink-3", wrap=170 if tab.subtitle else 300).pack(anchor="w")
-        send = self.window.send_note if self.window.previewing else self.window.preview_send
-        self._button(heading, "Send", send, primary=True, icon=_arrow).pack(side="right", padx=(8, 0))
-        if tab.subtitle:
-            self._button(heading, "Refine ▾", self.window.refine_current_note).pack(side="right", padx=4)
+        subtitle = tab.subtitle or (f"Insert into {tab.target_app}" if tab.target_app else "Choose where it lands")
+        self._label(titles, self._shorten(subtitle, self._font(12), 190), size=12, role="ink-3").pack(anchor="w")
+        self._register("note-insert", self._button(
+            heading, "Insert", self._insert_note, primary=True, icon=_arrow,
+        )).pack(side="right", padx=(6, 0))
+        self._register("note-copy", self._button(
+            heading, "Copy", self._copy_note, icon=glyphs.copy,
+        )).pack(side="right")
         titles.pack(side="left", fill="x", expand=True)
-        if not tab.subtitle:
-            tools = tk.Frame(self.body, bg=self.palette["sheet"])
-            tools.pack(fill="x", pady=(0, 8))
-            current = self.window.version_rows()[0]
-            refine = self._register("note-refine", self._button(
-                tools, "Refine ▾", self.window.refine_current_note, quiet=True, icon=glyphs.edit,
-            ))
-            refine.pack(side="right")
-            font = self._font(13)
-            suffix = f", {current.time} ▾"
-            room = WINDOW_W - 54 - refine.winfo_reqwidth()
-            prefix = "↶  " if self.text_scale == 1 else ""
-            label = self._shorten(prefix + current.label, font,
-                                  room - self.tk.tk.call("font", "measure", font, suffix))
-            self._button(tools, label + suffix, self.window.show_versions, quiet=True).pack(side="left")
+        tools = tk.Frame(self.body, bg=self.palette["sheet"])
+        tools.pack(fill="x", pady=(0, 8))
+        current = self.window.version_rows()[0]
+        refine = self._register("note-refine", self._button(
+            tools, "Refine ▴" if tab.choose_style else "Refine ▾",
+            self.window.show_refine_styles, quiet=True, icon=glyphs.edit,
+        ))
+        refine.pack(side="right")
+        font = self._font(13)
+        suffix = f", {current.time} ▾"
+        room = WINDOW_W - 54 - refine.winfo_reqwidth()
+        prefix = "↶  " if self.text_scale == 1 else ""
+        label = self._shorten(prefix + current.label, font,
+                              room - self.tk.tk.call("font", "measure", font, suffix))
+        self._register("note-versions", self._button(
+            tools, label + suffix, self.window.show_versions, quiet=True,
+        )).pack(side="left")
+        if tab.refine_notice:
+            self._label(self.body, tab.refine_notice, role="ink-2", wrap=WINDOW_W - 44).pack(
+                anchor="w", pady=(0, 6))
+        if tab.choose_style:
+            self._show_styles()
+        if tab.refinement is not None and not self.window.ask_drawer:
+            self._show_refinement(tab.refinement)
         if self.window.previewing:
             app = tab.target_app or "the target window"
             self._label(self.body, f"Preview: lands in {app} exactly like this",
@@ -839,8 +929,14 @@ class TkFlowWindow:
             self._editor = self._register("note-editor", self._text(self.body, size=15))
             self._editor.pack(fill="both", expand=True)
             self._editor.configure(state="normal", spacing2=4, insertbackground=self.palette["focus"])
-            self._render(self._editor, self.window.current_note.text)
-            if not tab.subtitle and "\n\n" in self.window.current_note.text:
+            source = self.window.current_note.text
+            self._render(self._editor, source)
+            # The transcript renderer terminates each paragraph. In the editor,
+            # continue a plain final line at its actual end, preserving the
+            # boundary after a Markdown block so new text is outside the block.
+            if source and not source.endswith("\n") and not self._editor.tag_names("end-2c"):
+                self._editor.delete("end-2c", "end-1c")
+            if not tab.subtitle and "\n\n" in source:
                 self._editor.tag_config("lead", font=self._font(15, True), spacing1=6)
                 self._editor.tag_add("lead", "1.0", "1.end")
                 self._editor.tag_lower("lead")
@@ -895,11 +991,17 @@ class TkFlowWindow:
             highlightthickness=1, highlightbackground=self.palette["line-strong"],
         ))
         pop._flow_overlay = True
-        pop.place(x=12, y=136, width=330 if self.text_scale == 1 else WINDOW_W - 24)
+        anchor = self.widget("note-versions")
+        pop.place(in_=anchor, x=-4, rely=1, y=4, width=330 if self.text_scale == 1 else WINDOW_W - 24)
         history = ConversationTranscript(pop, {**self.palette, "sheet": self.palette["raised"]})
         history.frame.pack(fill="x")
-        history.inner.bind("<Configure>", lambda _: history.canvas.configure(
-            height=min(416, history.inner.winfo_reqheight())), add="+")
+
+        def fit(_event):
+            available = self.tk.winfo_height() - pop.winfo_y() - 88
+            history.canvas.configure(height=min(max(44, available), history.inner.winfo_reqheight()))
+
+        pop.bind("<Configure>", fit, add="+")
+        history.inner.bind("<Configure>", fit, add="+")
         for row in self.window.version_rows():
             frame = tk.Frame(history.inner, bg=self.palette["selected"] if row.current else self.palette["raised"])
             frame.pack(fill="x", pady=1, ipady=7)
@@ -910,7 +1012,7 @@ class TkFlowWindow:
             self._label(text, snippet, size=12, role="ink-2", wrap=180 if self.text_scale == 1 else 230).pack(anchor="w")
             if row.current:
                 self._register("version-current", self._label(frame, "✓ Current", size=10, role="ink-2")).pack(
-                    side="right", anchor="n")
+                    side="right", anchor="n", padx=(0, 12))
             else:
                 def choose(_event, i=row.id):
                     self.window.select_version(i)
@@ -922,7 +1024,7 @@ class TkFlowWindow:
                 frame.bind("<Return>", choose)
                 frame.bind("<space>", choose)
                 if row.id == self.window.selected_version:
-                    self._label(frame, "✓", size=12).pack(side="right", padx=4)
+                    self._label(frame, "✓", size=12).pack(side="right", padx=(4, 12))
                 for child in (frame, *frame.winfo_children(), *text.winfo_children()):
                     child.configure(cursor="hand2")
                     child.bind("<Button-1>", choose)

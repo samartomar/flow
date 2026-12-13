@@ -137,6 +137,43 @@ class RealTkFlowWindowTest(unittest.TestCase):
             "https://example.com/second",
         })
 
+    def test_note_style_preview_copy_insert_use_latest_edit(self):
+        self.s.refine_writing = mock.Mock(return_value=True)
+        self.w.open_refine_note("send the plan")
+        self.update()
+        self.view.widget("note-editor").insert("end", " now")
+        self.view.widget("style-email").invoke()
+        self.update()
+        self.assertEqual(self.s.refine_writing.call_args.args, ("send the plan now", "email"))
+        self.s.refine_writing.call_args.kwargs["complete"]("Here is the plan.", "")
+        for scale in (1, 2):
+            self.view.set_text_scale(scale)
+            self.update()
+            for key in ("note-editor", "refine-preview", "refine-accept", "refine-discard",
+                        "note-copy", "note-insert", "composer-entry"):
+                self.assertTrue(self.view.widget(key).winfo_ismapped(), key)
+        self.view.widget("refine-accept").invoke()
+        self.update()
+        self.assertEqual(self.w.current_note.text, "Here is the plan.")
+        self.view.widget("note-editor").insert("end", " Updated")
+        with mock.patch.object(self.view, "_copy") as copy:
+            self.view.widget("note-copy").invoke()
+            copy.assert_called_once_with("Here is the plan. Updated")
+        self.view.widget("note-insert").invoke()
+        self.assertEqual(self.w.landing.calls, [("Here is the plan. Updated", 99)])
+
+    def test_clicking_note_tab_after_conversation_returns_focus_to_current_editor(self):
+        self.w.open_refine_note("first")
+        self.w.open_conversation()
+        self.update()
+        self.view._select_tab(0)
+        self.update()
+        time.sleep(.04)
+        self.update()
+        self.assertTrue(self.w.activated)
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("note-editor"))
+        self.assertTrue(self.w.refine_focused_note())
+
     def test_send_preview_is_exact_plain_text_and_back_restores_rich_editor(self):
         self.w.new_note("# Title\n\n- Exact **text**")
         self.w.open("notes")
@@ -193,7 +230,13 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.w.show_versions()
         self.update()
 
-        self.assertEqual(self.view.widget("version-current").cget("text"), "✓ Current")
+        anchor = self.view.widget("note-versions")
+        self.assertGreaterEqual(self.view.widget("versions-popover").winfo_rooty(),
+                                anchor.winfo_rooty() + anchor.winfo_height())
+        current = self.view.widget("version-current")
+        self.assertEqual(current.cget("text"), "✓ Current")
+        self.assertGreaterEqual(current.master.winfo_width() - current.winfo_x()
+                                - current.winfo_reqwidth(), 10)
         self.assertIsNotNone(self.view.widget("version-restore"))
         restores = [child for child in self.view.widget("versions-popover").winfo_children()
                     if getattr(child, "text", None) == self.w.restore_label]

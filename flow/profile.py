@@ -341,6 +341,7 @@ SCREEN_MODES = ("click", "always", "never")
 #: "auto" reads as Prompt. `REFINE_KINDS` is the built-ins; the user's own styles are
 #: valid too, and are checked against `styles` when the profile is read.
 REFINE_KIND_DEFAULT = kinds.PROMPT
+REFINE_FALLBACKS = ("notes", "direct", "clipboard")
 REFINE_KINDS = kinds.ORDER
 
 #: How many styles of their own somebody may keep. A picker, not a library.
@@ -564,6 +565,7 @@ class Profile:
         #: program's own entry above decides it. It stays selected until changed, in
         #: Flow Home or the pill's menu.
         self.refine_kind: str = REFINE_KIND_DEFAULT
+        self.refine_fallback = "notes"
         #: The user's own styles: [{"key": "my:...", "name": ..., "instructions": ...}].
         self.styles: list[dict] = []
         #: A built-in style's instructions as the user edited them, by key. Absent means
@@ -797,6 +799,8 @@ class Profile:
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
         self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
+        route = take("refine_fallback", _text, "notes")
+        self.refine_fallback = route if route in REFINE_FALLBACKS else "notes"
         self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
         if self.refine_kind not in self.style_keys():
             self.refine_kind = REFINE_KIND_DEFAULT
@@ -966,6 +970,7 @@ class Profile:
             "apps": dict(self.apps),
             "kinds": dict(self.kinds),
             "refine_kind": self.refine_kind,
+            "refine_fallback": self.refine_fallback,
             "styles": [dict(e) for e in self.styles],
             "style_edits": dict(self.style_edits),
             "style_used": dict(self.style_used),

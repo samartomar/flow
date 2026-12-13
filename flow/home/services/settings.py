@@ -632,6 +632,9 @@ class SettingsService:
         surface = self.api.home.surface
         session = self.api.session
 
+        if sys.platform == "darwin" and getattr(session, "flow_window", None) is not None:
+            panel = False
+
         def apply() -> None:
             profile.panel_flows = panel
             # Only a surface that has the flow is told. The shipped surface has no
@@ -861,6 +864,10 @@ class SettingsService:
         """What Refine writes when no program's own entry decides it, and the name an
         email is signed with."""
         profile = self.api._need_profile()
+        from flow.profile import REFINE_FALLBACKS
+        fallback = body.get("fallback")
+        if "fallback" in body and fallback not in REFINE_FALLBACKS:
+            raise ApiError("Choose where Refine should put the result.")
         default, name = body.get("default"), body.get("name")
         if default is not None and default not in profile.style_keys():
             raise ApiError("that is not one of your styles")
@@ -870,6 +877,8 @@ class SettingsService:
         def apply() -> None:
             if default is not None:
                 profile.refine_kind = default
+            if fallback is not None:
+                profile.refine_fallback = fallback
             if name is not None:
                 profile.name = " ".join(name.split())
 

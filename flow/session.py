@@ -1305,6 +1305,7 @@ class Session:
         #: The voice is retelling an agent's answer: the card keeps the agent's own
         #: words, until you say something new.
         self._live_retelling = False
+        self._live_heard = ""
         #: The push-to-talk keys are down: the voice hears you even while it talks.
         self._holding = False
         #: Talking freely: a tap of the Ask keys left the microphone open for the live
@@ -1840,6 +1841,11 @@ class Session:
         state, and `send()` already refuses while one is running.
         """
         return self.worker.busy
+
+    @property
+    def agent_busy(self) -> bool:
+        """Whether an in-flight Ask or Refine would make send() refuse a draft."""
+        return self._ask_op is not None or self._refine_op is not None
 
     def talk_start(self) -> bool:
         """Open the microphone for a hold. True if capture is running when this returns.
@@ -5193,6 +5199,19 @@ class Session:
             else kinds.PROMPT,
         )
 
+    def take_note_draft(self) -> str:
+        """Move local dictation to a note without adding it to the Ask thread."""
+        text = self.draft.clear()
+        self._last_decode = None
+        self._settled_at = None
+        self._last_append = None
+        self.gate.reset()
+        self._utter = []
+        self._request_save()
+        self._emit("draft", "")
+        self._settle_state()
+        return text
+
     def refine_writing(self, text: str, kind: str = kinds.PROMPT, *, complete=None) -> bool:
         """Refine explicit writing without changing the dictation draft.
 
@@ -5200,7 +5219,8 @@ class Session:
         existing refine worker supplies the same agent, style and cancellation
         rules as a hold.
         """
-        if not (text or "").strip() or not kinds.valid(kind):
+        if (self._refine_op is not None or self._ask_op is not None
+                or not (text or "").strip() or not kinds.valid(kind)):
             return False
         self._writing_complete = complete
         self._start_refine("", text=text, polish=True, kind=kind, reply=True)
@@ -5262,12 +5282,12 @@ class Session:
                 "the text before that is left as it is",
             )
 
-        context = self.thread.tail() if self.following_up else []
+        context = self.thread.tail() if self.following_up and self._writing_complete is None else []
         # Resolved here and not on the worker, because `target_app` is written by the UI
         # thread every frame and the worker runs for the ~7 s the CLI takes. Reading it
         # there would let the app the user tabbed to *during* the rewrite decide how the
         # words they already spoke come out.
-        app = self._app_note()
+        app = self._app_note() if self._writing_complete is None else ""
         if app:
             self._emit("note", f"using your {self.target_app} note")
         # Read on this thread too, and for the same reason: a kind and a name are
@@ -5314,10 +5334,14 @@ class Session:
         self._refine_op = None
         reply, self._refine_reply = self._refine_reply, False
         complete, self._writing_complete = self._writing_complete, None
-        if reply and complete is not None:
-            complete(revised, "" if revised is not None else note)
         self._trace_cli("refine", op, revised is not None, note, skipped)
         self._say_down()
+        if reply and complete is not None:
+            # Notes and Home own these previews. They are never pill results,
+            # or the source for a later paste or follow-up.
+            self._settle_state()
+            complete(revised, "" if revised is not None else note)
+            return
         if self._restyle is not None:
             # A rewrite of words already on the page: not a draft to set and not a
             # result for a panel. It replaces the paste or it changes nothing.
@@ -6147,7 +6171,7 @@ class Session:
         if not on:
             self._end_free_talk("")
             self._end_live()
-            self._emit("note", "live voice off - Ask answers on the card, as before")
+            self._emit("note", "live voice off - Ask answers on screen, as before")
         elif self.mode == CONVERSE:
             self._start_live()
         else:
@@ -6165,6 +6189,7 @@ class Session:
             return
         voice = live.Live(lambda kind, text: self.post(
             lambda: self._live_event(voice, kind, text)))
+        self._live_heard = ""
         self.live = voice
         voice.start()
         # Said every time it connects, not once: this is the moment words start
@@ -6269,21 +6294,43 @@ class Session:
             self.diag.write("live", state="ready")
         elif kind == "heard":
             self._live_retelling = False
-        elif kind == "saying":
+            self._live_heard = text
+        elif kind in ("saying", "said"):
             if self._ask_op is None and not self._live_retelling:
                 # What the voice says to small talk, as it says it. While a question is
                 # out, and while it retells the answer, the card is the agent's.
-                self._emit("reply_partial", text)
+                window = getattr(self, "flow_window", None)
+                if window is not None:
+                    if not window.visible or getattr(window.current, "kind", "") != "conversation":
+                        window.open("conversation")
+                    if kind == "saying":
+                        self._emit("window_partial", text)
+                    else:
+                        # A live exchange stays in this window. It does not
+                        # become part of a delegated agent's request or history.
+                        if self._live_heard:
+                            self.exchanges.append(make_entry(
+                                ASKED, self._live_heard, conv=self.conversation, via="live"))
+                            self._live_heard = ""
+                        self.exchanges.append(make_entry(
+                            ANSWERED, text, conv=self.conversation, via="live"))
+                        self._emit("answer", text)
+                elif kind == "saying":
+                    self._emit("reply_partial", text)
         elif kind == "task":
+            self._live_heard = ""
             self.diag.write("live", state="task", chars=len(text))
             self._start_ask(text, live_task=True)
+            window = getattr(self, "flow_window", None)
+            if window is not None:
+                window.open("conversation")
         elif kind == "closed":
             self.live = None
             self._end_free_talk("")
             self.diag.write("live", state="closed", ok=not text)
             if text:
-                self._emit("note", f"live voice ended ({text}) - Ask answers on the "
-                                   f"card; the next hold connects again")
+                self._emit("note", f"live voice ended ({text}) - Ask answers on "
+                                   f"screen; the next hold connects again")
 
     # -- hand-off jobs ("go do it") -------------------------------------------------
 
@@ -6443,7 +6490,7 @@ class Session:
             return
         # The shortcut may already have returned to Dictate. Route by the
         # answer surface, independent of the current recording mode.
-        if not self._ask_live and getattr(self, "flow_window", None) is not None:
+        if getattr(self, "flow_window", None) is not None:
             self._emit("window_partial", text)
         elif not typed:
             self._emit("reply_partial", text)
@@ -6488,7 +6535,7 @@ class Session:
             self.history.keep(entry)
             # Spoken questions share the conversation transcript with typed
             # questions. Keep the speech policy separate from where we render.
-            in_window = not for_voice and getattr(self, "flow_window", None) is not None
+            in_window = getattr(self, "flow_window", None) is not None
             self._emit("answer" if typed or in_window else "reply", answer)
             if for_voice:
                 # The voice says it, in its own words: the prompt has it summarise

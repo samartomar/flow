@@ -162,10 +162,22 @@ words are in. Change mode from the pill's right-click menu or with
 | Mode | Pill | When you let go |
 |:---|:---|:---|
 | Type | white | The words are pasted. |
-| Refine | gold | Flow rewrites your words in your selected style and pastes the result. If the CLI doesn’t answer, Flow pastes what you said. |
-| Ask | violet | The answer appears on a card. **Insert** shows the destination app when known, including a pinned window. Choose **Copy** for the clipboard or **Continue in Flow** for a follow-up. |
+| Refine | gold | On Mac, a configured app gets its assigned style. Otherwise, Flow opens a note by default. |
+| Ask | violet | On Mac, the answer and follow-ups stay in the same conversation window. |
 
-**Choose how Refine writes.** Open **Flow Home → Styles** or use the pill’s right-click
+**Refine on Mac.** Press **Control+1** to start recording and again to finish.
+Open **Flow Home → Refine → Style for each app** to assign a style to an app.
+For other apps, **When no app is configured** lets you open Notes, insert directly
+or copy to the clipboard. The last two options use your default style.
+
+In Notes, choose a style to preview a rewrite alongside your original.
+**Use version** saves the rewrite. **Discard** keeps the note as it was.
+Use the version menu to restore earlier wording, **Copy** for the clipboard,
+or **Insert** to send the current text back to the captured destination.
+Press **Control+1** while editing a note to choose a style for that note.
+Use **Control+2** to ask a question in the conversation window.
+
+**Choose how Refine writes.** Open **Flow Home → Refine** or use the pill’s right-click
 menu. Choose Prompt, Email, Chat message, or Tidy up. In Flow Home you can edit any
 style, add your own, or set one for a particular program. Select Email before dictating
 an email. Saying *"make it an email"* types those words.
@@ -180,9 +192,7 @@ plain answer, choose a viewpoint such as Business, or create your own. Turn on
 **Read answers aloud** here if you want speech. It’s off by default.
 
 Point Refine and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
-and the answers are about your code. If you'd rather read a rewrite before it goes
-anywhere, the panel that used to hold a Refine until you pressed Send is still there:
-Settings ▸ The pill ▸ *Show a panel while I refine and ask*.
+and the answers are about your code.
 
 ## Flow Home
 

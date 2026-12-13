@@ -53,6 +53,7 @@ class RefineService:
         if sys.platform == "darwin":
             from flow.home.mac_apps import suggestions
             writing["mac_apps"] = suggestions()
+            writing["delivery"] = getattr(self.api.profile, "refine_fallback", "notes")
         return {**writing, "styles": styles, "sample": SAMPLE,
                 "shortcuts": self.api._shortcut_names(),
                 "apps": _app_rows(self.api.profile),

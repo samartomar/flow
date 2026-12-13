@@ -52,3 +52,24 @@ class RefineApps(unittest.TestCase):
         saved = Profile(self.h.folder / "profile.json")
         saved.load()
         self.assertEqual(saved.kinds, {"messages": "tidy", "textedit": "message"})
+
+    def test_fallback_can_change_without_losing_style_or_app_rules(self):
+        self.add("Mail", "email")
+        p = self.page
+        row = p.locator(".row").filter(has_text="When no app is configured")
+        expect(row).to_contain_text("Open in Notes")
+        for route, label in (("clipboard", "Copy to clipboard"), ("direct", "Insert directly"),
+                             ("notes", "Open in Notes")):
+            row.get_by_text("Change").click()
+            p.locator("#refine-fallback").select_option(route)
+            if route != "notes":
+                p.locator("#refine-default").select_option("tidy")
+            row.get_by_text("Save").click()
+            expect(row.get_by_text("Change")).to_be_visible()
+            p.reload()
+            expect(row).to_contain_text(label)
+            saved = Profile(self.h.folder / "profile.json")
+            saved.load()
+            self.assertEqual(saved.refine_fallback, route)
+            self.assertEqual(saved.refine_kind, "tidy")
+            self.assertEqual(saved.kinds, {"mail": "email"})

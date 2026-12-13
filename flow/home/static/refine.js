@@ -106,11 +106,20 @@
       <button type="button" class="btn btn-secondary sm" data-act="app-add">Add</button>
       <button type="button" class="btn btn-quiet sm" data-act="app-cancel">Cancel</button></div>
       ${state.appError ? `<p class="note warn" role="alert">${esc(state.appError)}</p>` : ""}` : "";
-    const fallback = data.fallback || data.selected;
-    const everywhere = state.defaultOpen ? `<select id="refine-default" aria-label="Default style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === fallback)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
+    const delivery = {notes: "Open in Notes", direct: "Insert directly", clipboard: "Copy to clipboard"};
+    const styleLabel = data.kinds.find(k => k.key === data.selected)?.label || "Prompt";
+    const summary = data.delivery === "notes" ? delivery.notes :
+      [delivery[data.delivery], styleLabel].filter(Boolean).join(" · ");
+    const routeSelect = data.delivery ? `<select id="refine-fallback" aria-label="When no app is configured">
+      ${Object.entries(delivery).map(([key, label]) =>
+        `<option value="${key}" ${key === data.delivery ? "selected" : ""}>${label}</option>`).join("")}</select>` : "";
+    const everywhere = state.defaultOpen
+      ? `${routeSelect}<select id="refine-default" aria-label="Default style" ${data.delivery === "notes" ? "hidden" : ""}>${options(data, data.selected, esc)}</select>
+         <button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>`
+      : `<span class="value">${esc(summary)}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
     const capture = data.shortcuts?.refine_once;
     const hint = capture ? `<span class="t-caption">Press <span class="kbd">${esc(keyName(capture))}</span> to refine</span>` : "";
-    return `<div class="page-head"><div><h1>Refine</h1><div class="sub">One thing you said, four ways it can land. Click the one you want.</div></div><div class="right">${hint}<button type="button" class="btn btn-secondary" data-act="style-new-focus">${icon("plus", C.text, 16)} New style</button></div></div><div class="page-body refine-page">${styleComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}You said, once</div>${esc(data.sample)}</div><div class="stylegrid">${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn btn-secondary sm more" data-act="app-add-focus">${icon("plus", C.text, 14)} Add an app</button></div><div class="rows">${apps}<div class="row"><span class="name">Everywhere else</span>${everywhere}</div></div>${appComposer}</section></div>`;
+    return `<div class="page-head"><div><h1>Refine</h1><div class="sub">One thing you said, four ways it can land. Click the one you want.</div></div><div class="right">${hint}<button type="button" class="btn btn-secondary" data-act="style-new-focus">${icon("plus", C.text, 16)} New style</button></div></div><div class="page-body refine-page">${styleComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}You said, once</div>${esc(data.sample)}</div><div class="stylegrid">${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn btn-secondary sm more" data-act="app-add-focus">${icon("plus", C.text, 14)} Add an app</button></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">${data.delivery ? "When no app is configured" : "Everywhere else"}</span>${everywhere}</div></div>${appComposer}</section></div>`;
   }
 
   const refresh = (context) => context.fetchPage("refine");
@@ -251,14 +260,21 @@
     "default-change": (_element, context) => {
       context.state.refine = {...view(context), defaultOpen: true};
       context.redraw();
-      focus("refine-default");
+      focus(latestData.delivery ? "refine-fallback" : "refine-default");
     },
     "default-save": (_element, context) => context.run(async () => {
-      await context.api("settings/writing", {default: value("refine-default") || "prompt"});
+      const fallback = value("refine-fallback");
+      const changes = fallback ? {fallback} : {};
+      if (fallback !== "notes") changes.default = value("refine-default");
+      await context.api("settings/writing", changes);
       context.state.refine = {...view(context), defaultOpen: false};
       return refresh(context);
-    }, "Default style changed"),
+    }, "Refine settings saved"),
   };
+
+  if (typeof document !== "undefined") document.addEventListener("change", (event) => {
+    if (event.target.id === "refine-fallback") field("refine-default").hidden = event.target.value === "notes";
+  });
 
   if (typeof document !== "undefined") document.addEventListener("input", (event) => {
     const id = event.target?.id;

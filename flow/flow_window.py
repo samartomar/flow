@@ -17,7 +17,7 @@ import webbrowser
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import theme
+from . import kinds, theme
 from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
 from .flow_window_model import JobView, job_view, lens_rows, version_rows
 
@@ -181,6 +181,14 @@ class PillLanding:
 
 
 @dataclass
+class Refinement:
+    source_version: str
+    style: str
+    label: str
+    result: str = ""
+
+
+@dataclass
 class FlowTab:
     id: str
     kind: str
@@ -192,6 +200,9 @@ class FlowTab:
     streaming: str = ""
     subtitle: str = ""
     drawer_answer: str = ""
+    choose_style: bool = False
+    refinement: Refinement | None = None
+    refine_notice: str = ""
 
 
 class FlowWindow:
@@ -238,18 +249,104 @@ class FlowWindow:
         return capture() if callable(capture) else (None, "")
 
     def new_note(self, text: str = "", label: str = YOU_TYPED,
-                 target=None, target_app: str = ""):
-        if target is None or not target_app:
+                 target=None, target_app: str = "", *, choose_style=False):
+        if target is None or (not target_app and not choose_style):
             captured, app = self._capture_target()
             target = captured if target is None else target
             target_app = target_app or app
         note = self.notes.create(text, label)
-        tab = FlowTab(note.id, "note", note.title, target, target_app)
+        tab = FlowTab(note.id, "note", note.title, target, target_app, choose_style=choose_style)
         self.tabs.append(tab)
         self.current = tab
         self.previewing = False
         self._refresh()
         return note
+
+    def _flush_note(self):
+        if self.view is not None:
+            self.view.flush_note()
+
+    def open_refine_note(self, text: str, *, target=None, target_app=""):
+        """Save the spoken original and let the user choose how to write it."""
+        self._flush_note()
+        self._keep_current_conversation()
+        self._close_transients()
+        self.visible = True
+        self.minimised = self.activated = False
+        return self.new_note(text, YOU_SAID, target, target_app, choose_style=True)
+
+    def refine_focused_note(self) -> bool:
+        if (not self.visible or self.minimised or not self.activated or self.current_note is None
+                or self.view is not None and not self.view.note_focused()):
+            return False
+        self.show_refine_styles(True)
+        return True
+
+    def show_refine_styles(self, show=None):
+        self._flush_note()
+        tab = self.current
+        if tab is None or tab.kind != "note":
+            return
+        self._close_transients()
+        tab.choose_style = not tab.choose_style if show is None else show
+        tab.refine_notice = ""
+        self._refresh()
+
+    def preview_refinement(self, style: str) -> bool:
+        self._flush_note()
+        note, tab = self.current_note, self.current
+        if not note or not kinds.valid(style):
+            return False
+        if tab.refinement and not tab.refinement.result:
+            return False
+        if not note.text.strip():
+            tab.refine_notice = "Add some words before refining."
+            self._refresh()
+            return False
+        preview = Refinement(note.versions[-1].id, kinds.get(style).label,
+                             "Refine " + kinds.written(style))
+        tab.refinement = preview
+        tab.choose_style = False
+        tab.refine_notice = ""
+
+        def complete(text, error):
+            if tab.refinement is not preview:
+                return
+            if text:
+                preview.result = text
+            else:
+                tab.refinement = None
+                tab.choose_style = True
+                tab.refine_notice = error or "No refinement returned. Try again."
+            if self.current is tab:
+                self._refresh()
+
+        refine = getattr(self.session, "refine_writing", None)
+        if not callable(refine) or not refine(note.text, style, complete=complete):
+            complete(None, "Refine is unavailable. Try again shortly.")
+            return False
+        self._refresh()
+        return True
+
+    def discard_refinement(self):
+        self.current.refinement = None
+        self.current.refine_notice = ""
+        self._refresh()
+
+    def accept_refinement(self):
+        self._flush_note()
+        tab = self.current
+        preview = tab.refinement
+        if not preview or not preview.result:
+            return
+        tab.refinement = None
+        if preview.source_version != self.current_note.versions[-1].id:
+            tab.refine_notice = "Note changed. Choose a style to refine the latest version."
+            tab.choose_style = True
+            self._refresh()
+            return
+        tab.refine_notice = ""
+        self._update_note(preview.result, preview.label)
 
     def start_dictation(self) -> bool:
         note = self.current_note
@@ -323,6 +420,7 @@ class FlowWindow:
             raise ValueError("choose a note first")
         changed = self.notes.update(note.id, text, label)
         self.current.title = changed.title
+        self.current.refine_notice = ""
         self._refresh()
         return changed
 
@@ -381,7 +479,10 @@ class FlowWindow:
         return problem
 
     def send_note(self) -> str:
+        self._flush_note()
         note = self.current_note
+        if note is not None and not self.current.target:
+            return "No insert · no target window available. Use Copy instead."
         return self._land(note.text) if note is not None else "not pasted: choose a note first"
 
     def use_as_prompt(self, text: str) -> str:
@@ -419,9 +520,11 @@ class FlowWindow:
         return why
 
     def ask_about_note(self, question: str) -> str:
+        self._flush_note()
         note = self.current_note
         if note is None:
             return "choose a note first"
+        self.current.choose_style = False
         self.ask_drawer = True
         prompt = (f"{question}\n\nAnswer about this Markdown note:\n"
                   f"<note>\n{note.text}\n</note>")

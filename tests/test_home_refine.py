@@ -377,3 +377,10 @@ class MacAppStyles(unittest.TestCase):
             "exe": "Visual Studio Code", "app_name": True, "kind": "prompt"})
         self.assertEqual(status, 200)
         self.assertEqual(h.profile.kinds, {"code": "prompt"})
+
+    def test_invalid_delivery_rejected_without_mutating_the_default(self):
+        h = Pumped(self)
+        old = h.profile.refine_kind
+        status, _ = h.call("POST", "/api/settings/writing", {"fallback": "oops", "default": "email"})
+        self.assertEqual(status, 400)
+        self.assertEqual(h.profile.refine_kind, old)

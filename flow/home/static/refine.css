@@ -49,3 +49,4 @@
   .refine-page .stylecard .top b { white-space: normal; overflow-wrap: anywhere; }
   .refine-page .stylecard .out { overflow-wrap: anywhere; }
 }
+.refine-page .fallback-row { flex-wrap: wrap; }

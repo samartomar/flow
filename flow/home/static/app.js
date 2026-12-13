@@ -912,10 +912,10 @@
             <h2>Appearance</h2>
             <div class="setting"><div class="text"><b>Home theme</b><span class="note">Light, dark, or the same as ${OS}. The pill always stays dark.</span></div>${seg([["light", "Light"], ["dark", "Dark"], ["system", "System"]], d.theme, "theme", "Home theme")}</div>
           </section>
-          <section class="card">
+          ${MAC ? "" : `<section class="card">
             <h2>The pill</h2>
             <div class="setting"><div class="text"><b>Show a panel while I refine and ask</b><span class="note">The earlier flow: a panel rises above the pill and a rewrite waits there for Send. Off, a rewrite goes straight where you were typing and an answer shows on a card.</span></div>${sw(d.flows.panel, "panel-flows", "Show a panel while I refine and ask")}</div>
-          </section>
+          </section>`}
           <section class="card">
             <h2>What Refine writes</h2>
             <p class="note">Refine writes in the style you select, everywhere, unless a program has its own. <a href="#/styles">Styles</a> shows each one in full and lets you change it or add your own.</p>

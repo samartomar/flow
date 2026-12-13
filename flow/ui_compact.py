@@ -1221,6 +1221,8 @@ class CompactPill(tk.Tk):
     #: words as said, which are what goes in if the CLI does not answer. None when
     #: nothing is on its way.
     _landing = None
+    _refine_clipboard = False
+    _refine_target = None
     #: Whether the strip is carrying the waiting line, so it can be let go of.
     _waiting_said = False
     #: The newest words heard in the hold that is down, for the strip. "" between holds.
@@ -1393,8 +1395,8 @@ class CompactPill(tk.Tk):
         # Which window the Ask panel's eye pictures (`Session.want_screen`); see
         # `_screen_window`.
         session.window_probe = self._screen_window
-        self.panel_flows = getattr(getattr(session, "profile", None),
-                                   "panel_flows", False) is True
+        self.panel_flows = (sys.platform != "darwin" and
+                            getattr(session.profile, "panel_flows", False) is True)
         # A second hold may say more only where a result stays up to say more about:
         # the panel flow (`Session.refine_says_more`). Landed text is changed the way
         # any paste is, by saying so.
@@ -2361,6 +2363,8 @@ class CompactPill(tk.Tk):
                     self._panel_heard = ev.text
                     self._panel_heard_final = False
             elif ev.kind == "reply_partial":
+                if self._mac_workspace():
+                    continue
                 if self.session.mode == CONVERSE \
                         and vars(self.session).get("flow_window") is not None:
                     continue
@@ -2374,6 +2378,10 @@ class CompactPill(tk.Tk):
                     if not self._panel_open:
                         self._open_panel()
             elif ev.kind == "reply":
+                if self._mac_workspace():
+                    if self._landing is not None and ev.text:
+                        self._land(ev.text)
+                    continue
                 window = vars(self.session).get("flow_window")
                 if (self.session.mode == CONVERSE and window is not None) \
                         or (window is not None and vars(window).get("_refining_note")):
@@ -2405,7 +2413,7 @@ class CompactPill(tk.Tk):
                 self._close_panel()
             elif ev.kind == "error":
                 self._flash = FLASH_FRAMES
-                if (not self.panel_flows and self._landing is not None
+                if ((self._mac_workspace() or not self.panel_flows) and self._landing is not None
                         and ev.text.startswith("refine failed")):
                     # The CLI did not answer. What was said goes in as it was said:
                     # words are never the price of a rewrite that did not happen.
@@ -2543,6 +2551,12 @@ class CompactPill(tk.Tk):
                 self._say(f"kept {ev.text}".strip() if ev.text else "kept")
                 self._quicken()
 
+        # A growing piece can finish with only a notice (unchanged or
+        # no longer editable). Retire its reservation after all events drain.
+        if self._mac_workspace() and self._landing is not None and not self.session.agent_busy:
+            self._landing = None
+            self._refine_clipboard = False
+
     def _pump_send(self) -> None:
         """Fire the release's armed send, once there is something to send it.
 
@@ -2589,6 +2603,9 @@ class CompactPill(tk.Tk):
                     # nothing: the hand is waiting to see what that hold did.
                     self._say(NO_WORDS)
                 return
+            if self.session.mode == REFINE and self._mac_workspace() and not paste:
+                self._ask()
+                return
             if self._holds_here() and (paste or (self.session.mode == REFINE
                                                  and not self.panel_flows)):
                 # (With the panel flow on, Refine's panel already waits for its Send.)
@@ -2619,6 +2636,55 @@ class CompactPill(tk.Tk):
             self._say(f"still decoding after {PTT_PASTE_WAIT_SEC:.0f}s — "
                       "press send when it lands")
 
+    def _mac_workspace(self):
+        """A Mac with the shared Notes and Ask window attached."""
+        return sys.platform == "darwin" and vars(self.session).get("flow_window") is not None
+
+    def _capture_blocked(self):
+        # A worker may already have finished while its reply is still queued.
+        # Only the event drain can spend the previous capture's destination.
+        if self._mac_workspace() and (self._landing is not None or self.session.agent_busy is True):
+            self._say("Wait for the current answer or rewrite to finish")
+            return True
+        return False
+
+    def _route_refine(self, window):
+        """Choose the destination before dispatching any agent work."""
+        if self._capture_blocked():
+            self._restore_click_mode()
+            return
+        profile = self.session.profile
+        table = getattr(profile, "kinds", {})
+        app = self._landing_app()
+        assigned = isinstance(table, dict) and any(
+            isinstance(name, str) and name.strip().lower() == app and kinds.valid(style)
+            for name, style in table.items())
+        route = "direct" if assigned else getattr(profile, "refine_fallback", "notes")
+        # A hold-draft preference and a focus change both rule out auto-paste.
+        original, self._refine_target = self._refine_target, None
+        moved = original is not None and original[0] != self.paste_target
+        if (moved or self._holds_here() or route not in ("direct", "clipboard")
+                or not self._cli_offered()):
+            self._landing = None
+            text = self.session.take_note_draft()
+            self._restore_click_mode()
+            if text and moved:
+                window.open_refine_note(text, target=original[0] or 0,
+                                        target_app=original[1])
+            elif text:
+                window.open_refine_note(text)
+            return
+        self._refine_clipboard = route == "clipboard"
+        self.session.refine_says_more = False
+        self.session.refine_lands = not self._refine_clipboard
+        destination = (self.paste_target, self.session.draft.text)
+        self.session.send()
+        if self.session.agent_busy:
+            self._landing = destination
+        else:
+            self._refine_clipboard = False
+        self._restore_click_mode()
+
     def _ask(self) -> None:
         """The panel-mode release: the heard block's final text goes to the CLI.
 
@@ -2637,6 +2703,12 @@ class CompactPill(tk.Tk):
         self._hold_fresh = False
         self._panel_failed = False
         window = vars(self.session).get("flow_window")
+        if self.session.mode == REFINE and self._mac_workspace():
+            self._route_refine(window)
+            return
+        if self._capture_blocked():
+            self._restore_click_mode()
+            return
         if self.session.mode == CONVERSE and window is not None:
             # Wait for a real question before showing the conversation. Send
             # adds the turn, so the first frame has its title and transcript.
@@ -2726,7 +2798,7 @@ class CompactPill(tk.Tk):
             # A held draft goes as it stands: it has been read, changed and kept.
             self._send_draft(submit)
             return
-        if (not self.panel_flows and getattr(self.session, "mode", None) == REFINE
+        if ((not self.panel_flows or self._mac_workspace()) and getattr(self.session, "mode", None) == REFINE
                 and (self.session.draft.text or "").strip()):
             # Refine by the send key or "boom" takes the release's door, which is the
             # one that decides where the result lands. Through `session.send()` alone
@@ -2894,7 +2966,13 @@ class CompactPill(tk.Tk):
         ``_handed_over`` owns History. No Enter is pressed.
         """
         if self.on_send:
-            refusal = landing.check(self._target_landing_probe(), target)
+            if self._mac_workspace() and not self.lite and target and not self.pinned:
+                # Clicking Insert activates the note editor. Check the original
+                # app's focused field only after returning focus to that app.
+                from .windows_mac import restore_panel_target
+                restore_panel_target(target)
+            refusal = ("" if self._mac_workspace() and self.pinned and target == self.pinned
+                       else landing.check(self._target_landing_probe(), target))
             if refusal:
                 problem = ("not pasted: Secure Keyboard Entry is on"
                            if refusal == landing.SECURE_INPUT
@@ -3468,7 +3546,12 @@ class CompactPill(tk.Tk):
         if self._handsfree or self._press_talking or self._click_utterance:
             self._say("Finish the current recording first")
             return
-        if not self._cli_offered():
+        if self._capture_blocked():
+            return
+        if mode == REFINE and self._mac_workspace():
+            if self.session.flow_window.refine_focused_note() is True:
+                return
+        elif not self._cli_offered():
             self._say(NO_CLI_LINE)
             return
         self._click_return_mode = self.session.mode
@@ -3580,6 +3663,8 @@ class CompactPill(tk.Tk):
         is also what makes the old skip unnecessary: nothing armed can fire
         inside the utterance that follows it, because nothing stays armed.
         """
+        if self._capture_blocked():
+            return
         self._send_pending = False
         self._ask_pending = False
         self._send_since = None
@@ -3630,7 +3715,9 @@ class CompactPill(tk.Tk):
         self._recover = 0  # a hold ends the launch notice: seen, and moved on
         self._hold_words = ""
         window_ask = self.session.mode == CONVERSE and vars(self.session).get("flow_window") is not None
-        if window_ask or not self.panel_flows:
+        if self._mac_workspace() and self.session.mode == REFINE:
+            self._refine_target = (self.paste_target, self.session.target_app)
+        if self._mac_workspace() or window_ask or not self.panel_flows:
             # Nothing rises while you talk. An answer card still up goes now: the pill
             # is the pill again for as long as it is listening.
             self._close_panel()
@@ -5041,6 +5128,9 @@ class CompactPill(tk.Tk):
         """Put the held draft on the card, for the window it is meant for."""
         if self._drafting is None:
             self._drafting = self.paste_target
+        if self._mac_workspace():
+            self._expand_draft()
+            return
         self._panel_mode = DRAFTING
         self._panel_heard = self.session.draft.text
         self._panel_heard_final = True
@@ -5159,7 +5249,13 @@ class CompactPill(tk.Tk):
         if not words.strip():
             self._say(_clip(failed or "nothing came back"), ERROR_FRAMES)
             return
-        if not failed and words.strip() == said.strip():
+        if self._mac_workspace() and self._refine_clipboard:
+            self._refine_clipboard = False
+            problem = _copy_to_clipboard(self, words)
+            self._handed_over(words, problem or "", copied=True)
+            self._say(problem or ("Refine failed · Original copied" if failed else COPIED_TEXT))
+            return
+        if not self._mac_workspace() and not failed and words.strip() == said.strip():
             self._say("Already reads well")
             return
         if self.on_send and target and self.paste_target != target:
@@ -5174,6 +5270,13 @@ class CompactPill(tk.Tk):
         continuing = self._refine_outcome is not None and not failed
         self._flash = 0
         self._deliver(words, typed=True)
+        if self._mac_workspace():
+            run = self.session.paste_run
+            if failed:
+                self._say("Refine failed · Kept your original words", ERROR_FRAMES)
+            elif isinstance(run, PasteRun) and run.pastes and run.top.heard:
+                self._say(kind.tag, action="my_words_back", action_label="Undo")
+            return
         open_piece = getattr(self.session, "open_piece", None)
         piece = open_piece() if continuing and callable(open_piece) else None
         if isinstance(piece, PasteRun):
@@ -6421,6 +6524,10 @@ class CompactPill(tk.Tk):
         if action == "stop_handsfree":
             self._notice = 0
             self._handsfree_off()
+        elif action == "my_words_back":
+            self._notice = 0
+            if not self.session.restore_refine():
+                self._say("The text has changed. Use Undo in the app.")
         elif action == "recover_cancelled":
             self._notice = 0
             self._run_card_action(action)
@@ -6478,6 +6585,10 @@ class CompactPill(tk.Tk):
                          else "Plug one in, or pick another."),
             "key_helper_exited": "Restart to use it again.",
         }
+        if self._mac_workspace() and code in {"not_pasted", "secure_input"}:
+            self._failure_dismissed = code
+            self._say(sentences[code], ERROR_FRAMES)
+            return
         # A standing failure refreshes every frame. Re-opening that same
         # card would dismiss a menu the user just opened over it.
         refreshing = (self._panel_open and self._panel_mode == FAILURE
