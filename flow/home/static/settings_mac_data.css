@@ -29,3 +29,89 @@
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+
+.appearance { display: none; }
+
+.settings-modal-body {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.settings-modal:has(.settings-report-preview) {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(680px, 100%);
+  max-height: 100%;
+}
+
+.settings-report-preview {
+  max-height: 360px;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--ink-2);
+  font: 12px/18px var(--font-code, var(--mono));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.settings-report-preview:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.settings-egress-list {
+  display: grid;
+  gap: 8px;
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.settings-egress-list li {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--canvas);
+}
+
+.settings-egress-list li span {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .settings-segment {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .settings-segment button { flex: 1; }
+  .settings-modal-scrim { padding: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-segment button { transition: none; }
+}
+
+html[data-flow-text-size="200"] .settings-scrim { padding: 12px; }
+
+html[data-flow-text-size="200"] .settings-dialog {
+  width: calc(50vw - 24px);
+  height: calc(50vh - 24px);
+  max-width: none;
+  max-height: none;
+}
+
+.settings-modal .btn-danger {
+  background: var(--destructive);
+  color: var(--on-primary);
+}
+
+.settings-modal .btn-danger:hover { background: var(--wrong-mark); }

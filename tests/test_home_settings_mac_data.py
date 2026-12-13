@@ -1,6 +1,10 @@
 import subprocess
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from test_home import Pumped
 
 
 STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
@@ -12,6 +16,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const sections = {};
+const modalCalls = [], confirmCalls = [], clipboardWrites = [];
 const window = {
   FlowSettings: {
     registerSection: (name, definition) => { sections[name] = definition; },
@@ -20,12 +25,19 @@ const window = {
       `${action ? `<button data-act="${action}" data-value="${actionValue}">Change</button>` : ''}</div>`,
     switchRow: ({name, value, on, action}) =>
       `<button role="switch" aria-checked="${on}" data-act="${action}">${name} ${value} ${on ? 'On' : 'Off'}</button>`,
+    modal: (options) => { modalCalls.push(options); },
+    confirm: (options) => { confirmCalls.push(options); },
+    toast: () => {},
   },
 };
-const document = {documentElement: {dataset: {}, style: {}}, querySelector: () => null};
-const localStorage = {getItem: () => null, setItem: () => {}};
+const listeners = {};
+const document = {documentElement: {dataset: {}, style: {}}, body: {style: {}}, querySelector: () => null,
+  addEventListener: (name, handler) => { (listeners[name] ||= []).push(handler); }};
+const stored = {};
+const localStorage = {getItem: (key) => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-  window, document, localStorage, navigator: {}, console, setTimeout, clearTimeout,
+  window, document, localStorage, console, setTimeout, clearTimeout,
+  navigator: {clipboard: {writeText: async (text) => { clipboardWrites.push(text); }}},
 });
 const context = {esc: (value) => String(value), C: {}, redraw: () => {}, toast: () => {}};
 """ + body
@@ -45,16 +57,261 @@ const html = sections.mac.render({
 }, context);
 for (const label of ['Open at login', 'Apps Flow ignores', 'Pause media', 'Sounds',
     'Look', 'Text size', 'Updates']) assert.match(html, new RegExp(label));
+assert.match(html, /1Password, Keychain Access/);
 assert.match(html, /Light/);
 assert.match(html, /Dark/);
 assert.match(html, /Match the system/);
 assert.match(html, /100%/);
-assert.match(html, /200%/);
+assert.match(html, /data-act="mac-text-size-open"/);
+assert.doesNotMatch(html, /data-act="mac-text-size" data-value="200"/);
 assert.match(html, /Check now/);
 assert.equal((html.match(/role="switch"/g) || []).length, 3);
 assert.equal(sections.mac.title, 'This Mac');
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_theme_applies_now_persists_and_rolls_back_a_failed_save(self):
+        result = run_script(r"""
+(async () => {
+  const events = [];
+  let theme = 'light';
+  window.flowTheme = {current: () => theme, apply: (value) => { theme = value; events.push(`apply:${value}`); }};
+  context.run = (operation) => operation();
+  context.current = () => 'settings';
+  context.fetchPage = () => { events.push('refresh'); };
+  context.api = async (path, body) => { events.push(`api:${path}:${body.theme}`); };
+  await sections.mac.actions['mac-theme']({dataset: {value: 'dark'}}, context);
+  assert.deepEqual(events, ['apply:dark', 'api:settings/theme:dark', 'refresh']);
+  context.api = async () => { throw new Error('offline'); };
+  await assert.rejects(sections.mac.actions['mac-theme']({dataset: {value: 'system'}}, context), /offline/);
+  assert.equal(theme, 'dark', 'the last saved theme is restored');
+})().catch((error) => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_switches_and_ignored_apps_save_through_the_api(self):
+        result = run_script(r"""
+(async () => {
+  const calls = [];
+  context.run = (operation) => operation();
+  context.api = async (path, body) => { calls.push({path, body}); return {saved: true}; };
+  const off = {getAttribute: (name) => name === 'aria-checked' ? 'false' : null};
+  await sections.mac.actions['mac-login'](off, context);
+  await sections.mac.actions['mac-pause-media'](off, context);
+  await sections.mac.actions['mac-sounds'](off, context);
+  let focused = false;
+  const input = {value: '1Password, Keychain Access', focus: () => { focused = true; }};
+  document.querySelector = (selector) => selector === '#mac-ignored-apps' ? input : null;
+  sections.mac.actions['mac-ignored-apps']({dataset: {value: '1password'}}, context);
+  assert.equal(modalCalls.length, 1);
+  assert.match(modalCalls[0].body, /1password/);
+  await Promise.resolve();
+  assert.equal(focused, true);
+  listeners.input[0]({target: {id: 'mac-ignored-apps', value: input.value}});
+  document.querySelector = () => null;
+  await modalCalls[0].onConfirm();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    {path: 'settings/this-mac', body: {open_at_login: true}},
+    {path: 'settings/this-mac', body: {pause_media: true}},
+    {path: 'settings/this-mac', body: {sounds: true}},
+    {path: 'settings/this-mac', body: {ignored_apps: ['1Password', 'Keychain Access']}},
+  ]);
+})().catch((error) => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_report_is_fully_previewed_before_copy_and_start_over_confirms(self):
+        result = run_script(r"""
+(async () => {
+  const calls = [];
+  const report = 'Flow setup report\n<full> & complete';
+  context.run = (operation) => operation();
+  context.api = async (path, body) => {
+    calls.push({path, body});
+    return path === 'settings/report-preview' ? {text: report} : {ok: true};
+  };
+  await sections.data.actions['data-report-preview']({}, context);
+  assert.deepEqual(clipboardWrites, []);
+  assert.equal(modalCalls.length, 1);
+  assert.equal(modalCalls[0].confirmLabel, 'Copy');
+  assert.match(modalCalls[0].body, /&lt;full&gt; &amp; complete/);
+  await modalCalls[0].onConfirm();
+  assert.deepEqual(clipboardWrites, [report]);
+  sections.data.actions['data-start-over']({}, context);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(calls.filter((call) => call.body.start_over).length, 0);
+  await confirmCalls[0].onConfirm();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), {path: 'settings/this-mac',
+    body: {start_over: true, confirmation: 'START OVER'}});
+})().catch((error) => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_history_and_egress_use_real_receipt_and_confirm_deletion(self):
+        result = run_script(r"""
+(async () => {
+  const calls = [];
+  context.run = (operation) => operation();
+  context.current = () => 'settings';
+  context.fetchPage = () => { calls.push({path: 'refresh'}); return {settings: true}; };
+  context.api = async (path, body) => {
+    calls.push({path, body});
+    if (path === 'home/receipt') return {sentence: 'Your audio never left this Mac. 1 text went to Claude Code.',
+      items: [{agent: 'Claude Code', text: '<private>'}]};
+    return {ok: true};
+  };
+  await sections.data.actions['data-egress']({}, context);
+  assert.match(modalCalls[0].body, /1 text went to Claude Code/);
+  assert.match(modalCalls[0].body, /&lt;private&gt;/);
+  sections.data.actions['data-history']({dataset: {value: 'keep:30'}}, context);
+  document.querySelector = (selector) => selector === '#data-history-choice' ? {value: 'off', focus: () => {}} : null;
+  listeners.change[0]({target: {id: 'data-history-choice', value: 'off'}});
+  document.querySelector = () => null;
+  await modalCalls[1].onConfirm();
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(calls.filter((call) => call.path === 'history/choice').length, 0);
+  await confirmCalls[0].onConfirm();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-2))), {path: 'history/choice', body: {choice: 'off'}});
+  assert.deepEqual(calls.at(-1), {path: 'refresh'});
+})().catch((error) => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_update_ready_and_check_now_drive_the_update_api(self):
+        result = run_script(r"""
+(async () => {
+  const ready = sections.mac.render({this_mac: {}, updates: {version: '0.9.2', ready: '0.9.3'}}, context);
+  assert.match(ready, /Flow 0.9.3 is ready/);
+  assert.match(ready, /Restarting waits until you’re not holding the keys/);
+  assert.match(ready, /Restart to update/);
+  const calls = [];
+  context.run = (operation) => operation();
+  context.current = () => 'settings';
+  context.fetchPage = () => { calls.push({path: 'refresh'}); return {settings: true}; };
+  context.api = async (path, body) => {
+    calls.push({path, body});
+    return path === 'update' ? {line: 'Flow 0.9.2 is the newest release', ran: true} : {ok: true};
+  };
+  document.querySelector = () => null;
+  await sections.mac.actions['mac-check-update']({}, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {path: 'update', body: {}});
+  assert.match(sections.mac.render({this_mac: {}, updates: {version: '0.9.2'}}, context),
+    /Flow 0.9.2 is the newest release/);
+  await sections.mac.actions['mac-restart-update']({}, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {path: 'settings/this-mac', body: {restart_update: true}});
+})().catch((error) => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_text_size_is_100_or_200_and_survives_reload(self):
+        result = run_script(r"""
+(async () => {
+  assert.equal(document.body.style.zoom, '100%');
+  document.querySelector = () => ({focus: () => {}});
+  sections.mac.actions['mac-text-size-open']({}, context);
+  assert.match(modalCalls[0].body, /100%/);
+  assert.match(modalCalls[0].body, /200%/);
+  listeners.change[0]({target: {id: 'mac-text-size-choice', value: '200'}});
+  document.querySelector = () => null;
+  await modalCalls[0].onConfirm();
+  assert.equal(document.body.style.zoom, '200%');
+  assert.equal(stored['flow-text-size'], '200');
+  const html = sections.mac.render({this_mac: {}, updates: {}}, context);
+  assert.match(html, /200%/);
+  assert.match(html, /data-act="mac-text-size-open"/);
+  assert.throws(() => sections.mac.actions['mac-text-size']({dataset: {value: '150'}}, context), /100 or 200/);
+  assert.equal(document.body.style.zoom, '200%');
+})().catch((error) => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestMacDataLayout(unittest.TestCase):
+    def test_theme_has_one_home_and_long_dialog_content_is_scrollable(self):
+        css = (STATIC / "settings_mac_data.css").read_text(encoding="utf-8")
+        self.assertIn(".appearance { display: none; }", css)
+        self.assertIn(".settings-report-preview", css)
+        self.assertIn("overflow: auto", css)
+        self.assertIn(".settings-egress-list", css)
+        self.assertIn(".settings-modal .btn-danger", css)
+        self.assertIn("@media (max-width: 700px)", css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+
+
+class TestThisMacApi(unittest.TestCase):
+    def test_open_at_login_uses_a_persistent_launch_agent(self):
+        h = Pumped(self)
+        completed = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch("flow.home.services.settings_mac_data.Path.home",
+                        return_value=Path(h.folder)), \
+                mock.patch("flow.home.services.settings_mac_data.subprocess.run",
+                           return_value=completed) as run:
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": True})
+            self.assertEqual(status, 200)
+            self.assertTrue(page["this_mac"]["open_at_login"])
+            agent = Path(h.folder) / "Library" / "LaunchAgents" / "com.samartomar.flow.plist"
+            self.assertTrue(agent.is_file())
+            self.assertEqual(run.call_args.args[0][:2], ["launchctl", "bootstrap"])
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": False})
+            self.assertEqual(status, 200)
+            self.assertFalse(page["this_mac"]["open_at_login"])
+            self.assertFalse(agent.exists())
+            self.assertEqual(run.call_args.args[0][:2], ["launchctl", "bootout"])
+            status, error = h.call("POST", "/api/settings/this-mac", {"open_at_login": "yes"})
+            self.assertEqual(status, 400)
+            self.assertIn("true or false", error["error"])
+
+    def test_update_restart_refuses_held_keys_before_using_the_real_restart(self):
+        h = Pumped(self)
+        h.home.update_ready = "1.2.3"
+        h.home.hotkeys = SimpleNamespace(helper=SimpleNamespace(held_now=lambda: True))
+        with mock.patch.object(h.home.api, "failure_fix", return_value={"ok": True}) as restart:
+            status, error = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
+            self.assertEqual(status, 409)
+            self.assertIn("let go", error["error"])
+            restart.assert_not_called()
+            h.home.hotkeys.helper = SimpleNamespace(held_now=lambda: False)
+            status, _page = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
+            self.assertEqual(status, 200)
+            restart.assert_called_once_with({"action": "restart_dictation"})
+
+    def test_restart_also_uses_the_version_services_ready_state(self):
+        h = Pumped(self)
+        h.home.hotkeys = SimpleNamespace(helper=SimpleNamespace(held_now=lambda: False))
+        with mock.patch("flow.home.services.settings_mac_data._update_ready",
+                        return_value="1.2.3"), \
+                mock.patch.object(h.home.api, "failure_fix", return_value={"ok": True}) as restart:
+            status, _page = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
+            self.assertEqual(status, 200)
+            restart.assert_called_once_with({"action": "restart_dictation"})
+
+    def test_start_over_requires_confirmation_and_forgets_only_personal_learning(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        h.session.history.add("dictated", "private words")
+        h.session.history.flush()
+        h.home.lexicon_path.write_text("cue -> queue\n", encoding="utf-8")
+        h.profile.record_calibration(-60.0, -30.0, 0.8)
+        h.profile.pairs["cue -> queue"] = 2
+        h.session.recent.append(("dictated", "private words"))
+        h.session.egress = [{"text": "private words"}]
+        status, _error = h.call("POST", "/api/settings/this-mac", {"start_over": True})
+        self.assertEqual(status, 400)
+        self.assertTrue(h.home.lexicon_path.exists())
+        status, page = h.call("POST", "/api/settings/this-mac", {
+            "start_over": True, "confirmation": "START OVER"})
+        self.assertEqual(status, 200)
+        self.assertEqual(page["history"]["choice"], "off")
+        self.assertFalse(h.home.lexicon_path.exists())
+        self.assertFalse(h.profile.calibrated)
+        self.assertFalse(h.profile.pairs)
+        self.assertFalse(h.session.recent)
+        self.assertFalse(h.session.egress)
+        self.assertEqual(h.profile.theme, "light")
+        h.profile.load()
+        self.assertEqual(h.profile.history, "off")
+        self.assertFalse(h.profile.calibrated)
 
 
 if __name__ == "__main__":
