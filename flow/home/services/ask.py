@@ -4,6 +4,15 @@ from .. import api as _api
 from . import SERVICES
 
 
+def _home_when(at: float, now: float) -> str:
+    if at >= _midnight(now):
+        return time.strftime("%H:%M", time.localtime(at))
+    if at >= _midnight(now - 86400):
+        return "Yesterday"
+    day = time.localtime(at)
+    return f"{day.tm_mday} {time.strftime('%b', day)}"
+
+
 @SERVICES.register
 class AskService:
     METHODS = ('ask_page', 'ask_question', 'ask_new', 'ask_continue', 'ask_delete', '_answer', 'ask_note', 'ask_wrap', 'ask_say')
@@ -34,7 +43,7 @@ class AskService:
         now = time.time()
         live["title"] = next((e["text"] for e in live["exchanges"] if e["kind"] == ASKED), "")
         live["turns"] = sum(e["kind"] == ASKED for e in live["exchanges"])
-        live["when"] = _when(live["exchanges"][-1]["at"], now) if live["exchanges"] else ""
+        live["when"] = _home_when(live["exchanges"][-1]["at"], now) if live["exchanges"] else ""
         live["exchanges"] = [_entry_view(e, now) for e in live["exchanges"]]
         live["workspace_leaf"] = _leaf(live["workspace"])
         live["ws_leaf"] = live["workspace_leaf"]
@@ -76,7 +85,7 @@ class AskService:
             "profile": self.api.profile is not None,
             "conversations": {"current": live, "count": 1 + len(past),
                               "past": [{**c, "ws_leaf": _leaf(c["ws"]), "turns": c["asked"],
-                                        "when": _when(c["last"], now)} for c in past]},
+                                        "when": _home_when(c["last"], now)} for c in past]},
             "lenses": lens_page,
             "history": history,
             "project": {"current": live["workspace"],

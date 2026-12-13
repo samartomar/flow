@@ -1,7 +1,11 @@
 .ask-home { display: grid; gap: 24px; align-content: start; }
-.ask-project { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 2px; border-bottom: 1px solid var(--line); }
-.ask-project .name { color: var(--ink); font-weight: 500; }
-.ask-project .value { flex: 1; color: var(--ink-2); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-home .section-head { display: flex; align-items: baseline; gap: 12px; min-height: 26px; margin: 0 0 10px; border: 0; }
+.ask-home .section-head h2 { flex: none; }
+.ask-home .section-head .more { margin-left: auto; }
+.ask-project { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); }
+.ask-project .name { width: 168px; flex: none; color: var(--ink); font-weight: 500; }
+.ask-project .value { flex: 1; min-width: 0; color: var(--ink-2); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-project .btn { margin-left: auto; }
 .ask-project-select { width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; position: absolute; }
 .ask-project:focus-within .ask-project-select { position: static; width: min(260px, 40%); height: 32px; padding: 0 10px; border: 1px solid var(--ring); opacity: 1; }
 .ask-project:focus-within .value { display: none; }
@@ -17,6 +21,7 @@
 .ask-lens:hover { background: var(--hover); }
 .ask-lens.on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 .ask-lens-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-lens-top > svg { color: var(--ink-3); }
 .ask-lens-top strong { flex: 1; font: 600 var(--size-lead)/22px var(--sans); }
 .ask-lens-top .tag { display: inline-flex; align-items: center; gap: 3px; color: var(--ink-3); font: var(--text-caption); }
 .ask-lens-copy { color: var(--ink-2); font: var(--text-body); white-space: pre-line; overflow-wrap: anywhere; }
