@@ -108,7 +108,7 @@ class TestDictateIsPairsCommandsAndVoice(unittest.TestCase):
         self.assertNotIn("Words to listen for", str(page))
         self.assertEqual(page["corrections"]["cap"], 64)
         self.assertEqual(page["corrections"]["pairs"], [
-            {"wrong": "cube control", "right": "kubectl", "used": 4, "source": "You added it"},
+            {"wrong": "cube control", "right": "kubectl", "used": 4, "source": "From your fixes"},
         ])
         self.assertEqual(page["corrections"]["used"], 2)
         self.assertEqual(page["corrections"]["legacy_lines"], 1)
