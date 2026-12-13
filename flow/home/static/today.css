@@ -29,7 +29,7 @@
 .today-outcome.not_pasted, .today-outcome.cancelled { background: var(--wrong-tint); color: var(--wrong-text); }
 .today-where { min-width: 0; }
 .today-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; opacity: 0; transition: opacity var(--dur-quick); }
-.today-row:hover .today-actions, .today-row:focus-within .today-actions, .today-actions.keep { opacity: 1; }
+.today-row:hover .today-actions, .today-row:focus-within .today-actions, .today-actions.keep, .today-actions:has(details[open]) { opacity: 1; }
 .today-actions .btn { height: 26px; }
 #page .today-actions .btn.ghost { border-color: transparent; background: transparent; color: var(--btn-quiet-fg); }
 #page .today-actions .btn.ghost:hover { border-color: transparent; background: var(--hover); color: var(--ink); }

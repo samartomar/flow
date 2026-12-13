@@ -2,6 +2,7 @@
 
 (() => {
   let storedDismissedTip = "", currentData = null, currentContext = null;
+  const openMenus = new Set();
   try { storedDismissedTip = localStorage.getItem("flow-tip-dismissed") || ""; } catch (_) { /* private */ }
 
   const OUTCOMES = {dictated: "Dictated", asked: "Asked", set_aside: "Set aside",
@@ -39,7 +40,7 @@
     const recovery = row.recover && row.outcome !== "kept_as_said";
     const word = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" : "Recover";
     if (recovery) return `<div class="today-actions keep"><button type="button" class="btn sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? 'disabled title="Start Flow to paste"' : ""}>${word}</button></div>`;
-    return `<div class="today-actions"><button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 13)}Copy</button><button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${icon("paste", C.muted, 13)}Paste again</button><details class="row-more"><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 14)}</summary><div class="row-menu today-menu" role="menu"><button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button><button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button><button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button></div></details></div>`;
+    return `<div class="today-actions"><button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 13)}Copy</button><button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${icon("paste", C.muted, 13)}Paste again</button><details class="row-more" data-row-menu="${esc(row.id || row.text)}" ${openMenus.has(row.id || row.text) ? "open" : ""}><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 14)}</summary><div class="row-menu today-menu" role="menu"><button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button><button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button><button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button></div></details></div>`;
   }
 
   function todayRow(row, data, context, example = false) {
@@ -178,6 +179,13 @@
   };
 
   if (typeof document !== "undefined") {
+    document.addEventListener("toggle", (event) => {
+      const menu = event.target.closest?.(".row-more[data-row-menu]");
+      if (menu) {
+        if (menu.open) openMenus.add(menu.dataset.rowMenu);
+        else openMenus.delete(menu.dataset.rowMenu);
+      }
+    }, true);
     const sync = () => {
       const page = document.getElementById("page");
       if (page.querySelector(".history-skeleton[aria-label='Loading Today']")) {
