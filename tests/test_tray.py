@@ -196,6 +196,43 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
                 self.assertEqual(data.szTip, f"Flow: {word}")
                 self.assertEqual(shell.Shell_NotifyIconW.call_args.args[0], tray._NIM_MODIFY)
 
+    def test_a_blocked_microphone_names_the_cause_in_the_tooltip(self):
+        icon = self.icon()
+        shell = mock.Mock()
+        failure = {"code": "mic_gone", "sentence": "The microphone is unavailable.",
+                   "fix": {"label": "Open microphone settings",
+                           "action": "choose_microphone"}}
+        with mock.patch.object(tray, "_shell", return_value=shell), \
+                mock.patch.object(icon, "_load_health_icon", return_value=0):
+            icon.set_health("needs_you", failure)
+        self.assertEqual(icon.title, "Flow: microphone blocked")
+        data = shell.Shell_NotifyIconW.call_args.args[1]._obj
+        self.assertEqual(data.szTip, "Flow: microphone blocked")
+
+    def test_each_health_loads_its_drawn_waveform_for_the_os_theme_and_dpi(self):
+        for health in ("ready", "listening", "working", "needs_you", "stopped"):
+            for theme in ("light", "dark"):
+                with self.subTest(health=health, theme=theme):
+                    icon = self.icon()
+                    icon.health = health
+                    user32 = mock.Mock()
+                    user32.GetSystemMetrics.return_value = 24
+                    user32.LoadImageW.return_value = 0x1234
+                    with mock.patch.object(tray.ctypes, "windll",
+                                           mock.Mock(user32=user32), create=True), \
+                            mock.patch.object(tray, "_windows_theme", return_value=theme):
+                        handle = icon._load_health_icon()
+                    self.assertEqual(handle, 0x1234)
+                    args = user32.LoadImageW.call_args.args
+                    self.assertTrue(args[1].endswith(f"tray-{theme}-{health}.ico"))
+                    self.assertEqual(args[3:], (24, 24, tray._LR_LOADFROMFILE))
+                    self.assertEqual(icon._hicon, 0x1234)
+
+    def test_the_drawn_tray_assets_match_their_export_source(self):
+        from scripts import make_tray_icons
+
+        self.assertEqual(make_tray_icons.main(["--check"]), 0)
+
     def test_a_stopped_menu_offers_the_two_decided_recovery_actions(self):
         icon = self.icon()
         icon.health = "stopped"

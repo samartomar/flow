@@ -289,20 +289,34 @@ class Tray:
         "ready": "Ready", "listening": "Listening", "working": "Working",
         "needs_you": "Needs you", "stopped": "Stopped",
     }
-    _HEALTH_ICON = {
-        "listening": 32516, "working": 32514,
-        "needs_you": 32515, "stopped": 32513,
+    _CAUSE_WORD = {
+        "permission_off": "permission off",
+        "mic_silent": "microphone silent",
+        "mic_gone": "microphone blocked",
+        "secure_input": "secure input",
+        "key_helper_exited": "shortcut stopped",
+        "core_crashed": "dictation stopped",
+        "cli_missing": "agent unavailable",
+        "model_missing": "speech model missing",
+        "not_pasted": "not pasted",
+        "download_stalled": "download stalled",
     }
 
     def _load_health_icon(self):
-        resource = self._HEALTH_ICON.get(self.health)
-        if resource is None:
-            if self._hicon:
-                ctypes.windll.user32.DestroyIcon(self._hicon)
-                self._hicon = 0
-            return self._load_icon()
-        return ctypes.windll.user32.LoadImageW(
-            None, wintypes.LPCWSTR(resource), _IMAGE_ICON, 0, 0, _LR_SHARED)
+        if self._hicon:
+            ctypes.windll.user32.DestroyIcon(self._hicon)
+            self._hicon = 0
+        u = ctypes.windll.user32
+        side = u.GetSystemMetrics(_SM_CXSMICON) or 16
+        path = ICON.with_name("tray").joinpath(
+            f"tray-{_windows_theme()}-{self.health}.ico")
+        if path.is_file():
+            handle = u.LoadImageW(None, str(path), _IMAGE_ICON, side, side,
+                                  _LR_LOADFROMFILE)
+            if handle:
+                self._hicon = handle
+                return handle
+        return self._load_icon()
 
     def set_health(self, health: str, failure: dict | None = None) -> None:
         """Show one of the five states in the icon, tooltip and menu."""
@@ -310,7 +324,8 @@ class Tray:
             raise ValueError(f"unknown health: {health}")
         self.health = health
         self.failure = failure
-        self.title = f"Flow: {self._HEALTH_WORD[health]}"
+        cause = self._CAUSE_WORD.get(failure.get("code", ""), "") if failure else ""
+        self.title = f"Flow: {cause or self._HEALTH_WORD[health]}"
         self._current_icon = self._load_health_icon()
         data = self._icon_data()
         _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
@@ -462,6 +477,18 @@ class Tray:
 
 def _shell():
     return ctypes.windll.shell32
+
+
+def _windows_theme() -> str:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return "light" if value else "dark"
+    except (OSError, ImportError):
+        return "light"
 
 
 def available() -> bool:
