@@ -537,7 +537,7 @@ class Helper:
             self._tell("vo", self.voiceover)
         elif head in ("b", "B"):
             name = rest.split(" ", 1)[0].strip()
-            if name in ("mouse3", "mouse4", "mouse5", "headset_call"):
+            if name in ("mouse1", "mouse2", "mouse3", "mouse4", "mouse5", "headset_call"):
                 self.button_events.put((head, name))
                 self._tell(head, name)
         elif head == "c":
