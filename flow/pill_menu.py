@@ -130,7 +130,13 @@ class PillMenu(tk.Menu):
         panel.bind("<Down>", lambda _: move(1))
         panel.bind("<Up>", lambda _: move(-1))
         panel.bind("<Return>", lambda _: choose(active))
-        panel.bind("<Motion>", lambda e: select(hit(e)))
+        def hover(event):
+            # Aqua sends motion outside a grabbed window while it redraws.
+            # Keep keyboard selection until the pointer enters the menu.
+            if x <= event.x_root < x + w and y <= event.y_root < y + h:
+                select(hit(event))
+
+        panel.bind("<Motion>", hover)
         panel.bind("<ButtonPress-1>", lambda e: choose(hit(e)))
         panel.bind("<FocusOut>", lambda _: panel.destroy())
         try:

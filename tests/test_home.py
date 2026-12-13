@@ -926,6 +926,15 @@ class TestOpeningTheWindow(unittest.TestCase):
         h = Pumped(self)
         self.assertTrue(h.home.url("nowhere").endswith("&page=home"))
 
+    def test_native_microphone_route_reaches_the_picker_in_new_and_open_windows(self):
+        h = Pumped(self)
+        with mock.patch.object(window_mod, "launch", return_value=window_mod.ISOLATED) as launch:
+            self.assertEqual(h.home.open("settings/microphone"), "")
+        self.assertTrue(launch.call_args.args[0].endswith("&page=settings&section=microphone"))
+        with mock.patch.object(window_mod, "focus", return_value=True):
+            self.assertEqual(h.home.open("settings/microphone"), "")
+        self.assertEqual(h.home.take_navigate(), "settings/microphone")
+
     def test_settings_navigation_carries_the_agent_section_for_new_and_open_windows(self):
         h = Pumped(self)
         with mock.patch.object(window_mod, "launch", return_value=window_mod.ISOLATED) as launch:

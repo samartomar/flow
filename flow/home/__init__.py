@@ -113,6 +113,9 @@ class Home:
         pill shows, because a menu row that silently does nothing is the failure this
         product is being rebuilt to stop.
         """
+        # Native menu commands carry the whole route in one argument.
+        if page.startswith("settings/") and page[9:] in SETTINGS_SECTIONS:
+            page, section = page.split("/", 1)
         page = page if page in PAGES else "home"
         route = _route(page, section)
         try:

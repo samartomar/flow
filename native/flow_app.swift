@@ -885,7 +885,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         microphones.autoenablesItems = false
         let current = menuStatus.components(separatedBy: " · ").first ?? "Microphone"
         add(microphones, current, nil).isEnabled = false
-        add(microphones, "Change microphone…", #selector(openSettings)).isEnabled = running
+        add(microphones, "Change microphone…", #selector(changeMicrophone)).isEnabled = running
         microphone.submenu = microphones
         add(menu, "Hide the pill for an hour", #selector(hideForHour)).isEnabled = running
         addSettingsAndQuit(menu)
@@ -918,6 +918,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
     @objc func openHome() { core.request("open-home") }
     @objc func openNotes() { core.request("open-notes") }
+    @objc func changeMicrophone() { core.request("open-home settings/microphone") }
     @objc func openSettings() { core.request("open-home settings") }
     @objc func pasteLast() { core.request("paste-last") }
     @objc func togglePill() { core.request(pillShown ? "hide-pill" : "show-pill") }

@@ -4045,7 +4045,7 @@ class CompactPill(tk.Tk):
             m.add_command(label=f"Hold drafts in {name}", state="disabled")
         m.add_command(label="Flow in this app…", command=self._show_app_settings)
         m.add_separator()
-        m.add_command(label="Microphone", command=lambda: self._open_home("settings"))
+        m.add_command(label="Microphone", command=lambda: self._open_home("settings/microphone"))
         m.add_command(label="Hide the pill for an hour", command=self._hide_for_hour)
         m.add_separator()
         m.add_command(label="Open Flow", command=self._open_home)
@@ -6435,7 +6435,7 @@ class CompactPill(tk.Tk):
             self._close_panel()
             return
         if action in {"choose_microphone", "check_microphone"}:
-            self._open_home("settings")
+            self._open_home("settings/microphone")
             self._close_panel()
             return
         if action == "secure_input_help":
@@ -6443,7 +6443,7 @@ class CompactPill(tk.Tk):
             self._close_panel()
             return
         if action in {"open_agent_settings", "download_model", "continue_download"}:
-            self._open_home("models")
+            self._open_home("settings/agent" if action == "open_agent_settings" else "models")
             self._close_panel()
             return
         if action == "open_permissions":

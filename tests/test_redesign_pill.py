@@ -679,6 +679,9 @@ class TestRecoveryCards(unittest.TestCase):
                          [("Choose microphone", "choose_microphone", True)])
         self.assertEqual(p._ring_colour(), uc.ERROR)
         self.assertTrue(p._mic_gone)
+        with mock.patch.object(p, "_open_home") as home:
+            p._run_card_action("choose_microphone")
+            home.assert_called_once_with("settings/microphone")
 
     def test_real_key_helper_exit_produces_the_standing_failure(self):
         p = panel_pill(State.IDLE, panel_flows=False)
