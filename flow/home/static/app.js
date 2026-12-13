@@ -157,18 +157,15 @@
   // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
   // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
   const wordsSteer = () => !live || live.engine === "whisper";
-  const SIDE_TINT = { dictate: C.type, refine: C.refine, ask: C.ask };
-  const MODE_WORD = { dictate: "Dictate", refine: "Refine", ask: "Ask" };
-
   // ------------------------------------------------------------------ the rail
   const NAV = [
     { id: "home", label: "Today", icon: "home" },
     { id: "history", label: "History", icon: "history" },
-    { id: "notes", label: "Notes", icon: "bookmark", window: "notes" },
+    { id: "notes", label: "Notes", icon: "note", window: "notes" },
     { id: "dictate", label: "Dictate", icon: "mic", tint: C.type },
-    { id: "refine", label: "Refine", icon: "pencil", tint: C.refine },
-    { id: "ask", label: "Ask", icon: "chat", tint: C.ask },
-    { id: "settings", label: "Settings", icon: "sliders" },
+    { id: "refine", label: "Refine", icon: "refine", tint: C.refine },
+    { id: "ask", label: "Ask", icon: "ask", tint: C.ask },
+    { id: "settings", label: "Settings", icon: "settings" },
   ];
 
   let themeMenuOpen = false;
@@ -179,7 +176,9 @@
       const on = n.id === here;
       const tint = on ? (n.tint || C.text) : C.muted;
       const open = n.window ? `data-act="flow-window-open" data-tab="${esc(n.window)}"` : "";
-      return `<a href="#/${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span></a>`;
+      const badge = Number(live?.badges?.[n.id] || 0);
+      const count = badge > 0 ? `<span class="count" aria-label="${badge}">${badge}</span>` : "";
+      return `<a href="#/${n.id}" data-route="${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span>${count}</a>${n.id === "notes" ? '<div class="nav-gap" aria-hidden="true"></div>' : ""}`;
     };
     document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
     document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
@@ -234,17 +233,21 @@
     const el = document.getElementById("status");
     if (!live) { el.innerHTML = '<span class="fine">connecting to Flow</span>'; return; }
     const heard = live.capturing ? C.green : C.muted;
-    const model = live.loading ? "loading the speech model"
+    const healthColor = live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard;
+    const healthIcon = live.health === "stopped" ? "stopped" : live.health === "needs_you" ? "warning" : live.health === "working" ? "working" : "voice";
+    const modelState = live.model?.state || (live.loading ? "loading" : "");
+    const model = modelState === "loading" ? "loading the speech model"
       : live.models ? `${live.models[1]} for your words`
         : ENGINE_WORD[live.engine] ? `${ENGINE_WORD[live.engine]} for your words` : "speech model not loaded yet";
+    const agentName = live.agent?.label || live.agent?.name || live.cli;
+    const agentState = live.agent?.state ? `, ${live.agent.state.replaceAll("_", " ")}` : "";
+    const agent = agentName ? `${agentName}${agentState}` : "no agent CLI";
     el.innerHTML = `
-      <div class="row health-${esc(live.health)}">${icon(live.health === "stopped" ? "stop" : live.health === "needs_you" ? "warn" : "wave", live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong></div>
-      <div class="row">${icon("mic", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
-      <div class="row">${icon("layers", C.muted, 15)}<span class="grow ellipsis">${esc(model)}</span></div>
-      <div class="row">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(live.cli || "no agent CLI")}</span></div>
-      <hr class="rule">
-      <div class="row">${glyph(SIDE_TINT[live.mode] || C.type, 0.8)}<span class="mode grow">${esc(MODE_WORD[live.mode] || "Dictate")}</span><span class="fine">${esc(live.activity || "")}</span></div>
-      ${live.lent ? `<div class="row">${icon("wave", C.amber, 15)}<span class="fine grow">${esc(live.lent)}; the pill waits</span></div>` : ""}`;
+      <div class="row health health-${esc(live.health)}">${icon(healthIcon, healthColor, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong></div>
+      <div class="row line">${icon(live.mic.name ? "mic" : "mic-off", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(6, live.capturing ? "live" : "")}</div>
+      <div class="row line">${icon("models", C.muted, 15)}<span class="grow ellipsis">${esc(model)}</span></div>
+      <div class="row line">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(agent)}</span></div>
+      ${live.lent ? `<div class="row line">${icon("voice", C.amber, 15)}<span class="fine grow">${esc(live.lent)}; the pill waits</span></div>` : ""}`;
     level(el, live.capturing ? live.level_db : -90);
   }
 
@@ -1591,7 +1594,7 @@
     return `<div class="page-head"><div class="grow"><h1>Ask</h1><p class="sub">Conversations and lenses. Answers open in the Flow window.</p></div><button type="button" class="btn" data-act="ask-new">${icon("plus", C.text, 14)}New conversation</button></div>
       ${lensComposer ? '<section class="card"><h2>A lens of your own</h2><input id="lens-new-name" class="input" placeholder="Name" aria-label="Name of the new lens"><textarea id="lens-new-text" class="input" rows="5" placeholder="Answer as…" aria-label="Instructions for the new lens"></textarea><button type="button" class="btn sm primary" data-act="lens-new">Add lens</button></section>' : ""}
       <div class="rows"><div class="row"><span class="name">Ask is about</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.project.recent.map((p) => `<option value="${esc(p)}" ${d.project.current === p ? "selected" : ""}>${esc(p.split(/[\\/]/).pop())}</option>`).join("")}</select><button type="button" class="btn sm" data-act="project-change">Change</button></div></div>
-      <section><div class="section-head"><h2>Conversations</h2><span class="note">Kept while History is on</span></div><div class="card flush conversation-list">${[current, ...past].map((c) => `<button type="button" class="conversation-row" data-act="conv-open" data-conv="${esc(c.conv || "")}"><strong>${esc(c.title || "New conversation")}</strong><span class="note">${c.exchanges ? `${c.exchanges.length} turns` : `${c.asked || 0} turns`} · ${esc(c.ws_leaf || "No project")}</span></button>`).join("")}</div></section>
+      <section><div class="section-head"><h2>Conversations</h2><span class="note">Kept while History is on</span></div><div class="card flush conversation-list">${[current, ...past].map((c) => `<button type="button" class="conversation-row" data-act="flow-window-open" data-tab="conversations" data-conv="${esc(c.conv || "")}"><strong>${esc(c.title || "New conversation")}</strong><span class="note">${c.exchanges ? `${c.exchanges.length} turns` : `${c.asked || 0} turns`} · ${esc(c.ws_leaf || "No project")}</span></button>`).join("")}</div></section>
       <section><div class="section-head"><h2>Lenses</h2><button type="button" class="btn sm" data-act="lens-new-focus">${icon("plus", C.text, 13)}New lens</button></div><div class="lens-grid">${d.lenses.lenses.map((l) => `<article class="style-card ${d.lenses.selected === l.key ? "on" : ""}"><div class="row"><h3 class="grow">${esc(l.label)}</h3><button type="button" class="btn ghost sm" data-act="lens-select" data-key="${esc(l.key)}">${d.lenses.selected === l.key ? "Default" : "Use"}</button></div><p class="note">${esc(l.instructions || "Short and direct.")}</p></article>`).join("")}</div></section>`;
   }
 
@@ -1652,7 +1655,7 @@
   // kept conversation that is open.
   function pageContext() {
     return {api, esc, icon, C, HERE, state: homeState, todayRow, redraw, run, show,
-      current, location, toast, fetchPage};
+      current, location, toast, fetchPage, openFlowWindow};
   }
 
   async function fetchPage(name) {
@@ -1862,8 +1865,12 @@
     }
   }
 
+  function openFlowWindow(tab, item = "") {
+    return run(() => api("flow-window/open", {tab, item}), null, false)
+  }
+
   const ACT = {
-    "flow-window-open": (el) => run(() => api("flow-window/open", {tab: el.dataset.tab, item: el.dataset.conv || ""}), null, false),
+    "flow-window-open": (el) => openFlowWindow(el.dataset.tab, el.dataset.conv || el.dataset.item || ""),
     "failure-fix": (el) => {
       if (recoveryMode) {
         location.href = el.dataset.action === "report_crash"
@@ -2378,6 +2385,7 @@
     try {
       live = await api("state");
       if (recorderState && live.button_event) recordShortcut(live.button_event);
+      renderNav();
       renderStatus();
       const failuresNow = JSON.stringify(live.failures || []);
       if (failuresNow !== failureSignature) {
