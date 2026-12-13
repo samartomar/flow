@@ -360,11 +360,8 @@ func healthWord(_ state: String) -> String {
 }
 
 func healthIcon(_ state: String) -> NSImage {
-    let image = NSImage(size: NSSize(width: 18, height: 18))
+    let image = NSImage(size: NSSize(width: 16, height: 16))
     image.lockFocus()
-    let transform = NSAffineTransform()
-    transform.scale(by: 18.0 / 16.0)
-    transform.concat()
     NSColor.black.setStroke()
     NSColor.black.setFill()
     func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: x, y: 16 - y) }
