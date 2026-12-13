@@ -37,3 +37,17 @@ class ApiCompositionTest(unittest.TestCase):
         self.assertEqual(h.call("GET", "/api/history")[0], 200)
         self.assertEqual(h.call("GET", "/api/nope"),
                          (404, {"error": "no such page"}))
+
+    def test_settings_service_is_extracted_without_changing_its_public_api(self):
+        from flow.home.page_services import SettingsService
+        from flow.home.services.settings import SettingsService as ExtractedSettingsService
+
+        self.assertIs(SettingsService, ExtractedSettingsService)
+        h = Pumped(self)
+        status, before = h.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        for theme in ("dark", "system", "light"):
+            status, page = h.call("POST", "/api/settings/theme", {"theme": theme})
+            self.assertEqual(status, 200)
+            self.assertEqual(page["theme"], theme)
+            self.assertEqual(set(page), set(before))
