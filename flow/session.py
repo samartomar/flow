@@ -1014,7 +1014,11 @@ def _landing_reason(problem: str) -> str:
     The notes are `inject`'s and the surfaces' own sentences; matched on the phrases
     they are built from so a new note reads as "other" rather than leaking."""
     low = (problem or "").lower()
-    for needle, category in (("you moved", "moved"), ("flow had the focus", "flow_focus"),
+    for needle, category in (("no focused editable", "not_editable"),
+                             ("secure keyboard entry", "secure_input"),
+                             ("window is not in front", "window_changed"),
+                             ("target window changed", "window_changed"),
+                             ("you moved", "moved"), ("flow had the focus", "flow_focus"),
                              ("would not switch", "no_switch"), ("closed", "closed"),
                              ("stale", "stale"), ("clipboard", "clipboard"),
                              ("terminal", "terminal")):
@@ -1459,6 +1463,7 @@ class Session:
         #: deletions and the arrived words as a rewrite. The baseline has to be what was
         #: on screen under their cursor.
         self._edit_opened = ""
+        self._edit_panel_only = False
         self._last_activity = time.perf_counter()
         self._mic_started = False
         #: What the microphone is doing wrong, while it is doing something wrong. "" the
@@ -1768,13 +1773,20 @@ class Session:
         ):
             self._end_linger()
 
-    def pause(self) -> None:
+    def pause(self, *, finish: bool = False) -> None:
         """Stop capturing without tearing the session down.
 
         Goes through here rather than calling `mic.stop()` directly so the health check
         can tell "deliberately paused" from "the device disappeared" — otherwise it
         would helpfully reopen a mic the user just switched off.
+
+        A hands-free Stop finishes the sentence like a hold release. A plain
+        pause is cancellation and invalidates even a queued final.
         """
+        if finish:
+            if self.capturing:
+                self._pump_audio()
+            self._finalise()
         self.mic.stop()
         self._mic_open_until = 0.0
         self._mic_started = False
@@ -1794,7 +1806,8 @@ class Session:
         self.gate.reset()
         self.mic.drain()
         self._decoded_sec = 0.0
-        self._capture_generation += 1
+        if not finish:
+            self._capture_generation += 1
         # Disarming is one of the ways to say "enough" to a reply in progress. Since the
         # microphone is gated while Flow talks, an answer cannot be interrupted by
         # talking over it any more, so every deliberate stop has to actually stop it.
@@ -4396,8 +4409,11 @@ class Session:
 
     # -- repairing the text by hand ----------------------------------------
 
-    def begin_edit(self) -> str | None:
-        """Take the draft into a keyboard editor. Returns the text to put in it.
+    def begin_edit(self, *, initial: str | None = None) -> str | None:
+        """Take the draft or a completed panel result into a keyboard editor.
+
+        Passing initial means the panel owns this result. Its commit learns
+        corrections without inserting the old result into the next dictation.
 
         None means the editor was refused and a note says why — the same shape `send()`
         uses, so a caller that ignores the return value cannot silently open two.
@@ -4418,24 +4434,27 @@ class Session:
             self._finalise()
         self.editing = True
         self._edit_revision = self.draft.revision
-        self._edit_opened = self.draft.text
-        self.diag.write("edit", ok=True, chars=len(self.draft.text))
+        self._edit_panel_only = initial is not None
+        self._edit_opened = initial if initial is not None else self.draft.text
+        self.diag.write("edit", ok=True, chars=len(self._edit_opened))
         self._emit("note", "editing - the microphone is off while you type")
-        return self.draft.text
+        return self._edit_opened
 
     def commit_edit(self, text: str) -> None:
-        """Close the editor, writing `text` into the draft — and learning from it."""
+        """Learn the correction and update the draft only for a draft edit."""
         if not self.editing:
             return
         self.editing = False
-        moved = self.draft.revision != self._edit_revision
+        moved = not self._edit_panel_only and self.draft.revision != self._edit_revision
         learned = 0
-        if text != self.draft.text:
+        original = self._edit_opened if self._edit_panel_only else self.draft.text
+        if text != original:
             # Through `Draft.set()`, which is what makes this an ordinary draft change:
             # the revision moves, so a rewrite in flight across the edit is discarded by
             # the invariant-11 check rather than overwriting what was typed, and the
             # previous text goes on the undo stack for free.
-            self.draft.set(text)
+            if not self._edit_panel_only:
+                self.draft.set(text)
             # Against what the box opened on, not against the draft: see `_edit_opened`.
             # Nothing is applied to the text — the user has already fixed it by hand, and
             # a correction that corrected itself would be Flow arguing with the person
@@ -4445,7 +4464,8 @@ class Session:
             self._emit("note", "edited by hand - listening again"
                        + (" (what arrived while you typed is one undo back)"
                           if moved else ""))
-            self._after_draft_change()
+            if not self._edit_panel_only:
+                self._after_draft_change()
         else:
             self._emit("note", "listening again - nothing was changed")
         # `n` is how many pairs the edit taught, and it is here because the 2026-08-01

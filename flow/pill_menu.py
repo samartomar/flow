@@ -56,7 +56,12 @@ class PillMenu(tk.Menu):
     def winfo_reqwidth(self):
         return 252
 
+    def dismiss(self):
+        if self.popup is not None:
+            self.popup.destroy()
+
     def tk_popup(self, x, y, entry=""):
+        self.master._dismiss_pill_menu()
         left, top, right, bottom = self.master.work
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         # Allow the platform's scrolling menu for an unusually long list.
@@ -65,6 +70,14 @@ class PillMenu(tk.Menu):
         x = max(left, min(x, right - w))
         y = max(top, min(y, bottom - h))
         panel = self.popup = tk.Toplevel(self.master)
+        self.master._active_pill_menu = self
+
+        def closed(event):
+            if event.widget is panel and self.popup is panel:
+                self.popup = None
+                self.master._active_pill_menu = None
+
+        panel.bind("<Destroy>", closed)
         panel.withdraw()
         _shell_window(panel, self.master.lite, 1.0)
         panel.geometry(f"{w}x{h}+{x}+{y}")
@@ -118,7 +131,8 @@ class PillMenu(tk.Menu):
                 select(indices[(idx + direction) % len(indices)])
 
         def hit(event):
-            px, py = event.x_root - x, event.y_root - y
+            px = event.x_root - panel.winfo_rootx()
+            py = event.y_root - panel.winfo_rooty()
             return next((idx for idx, (a, b) in enabled.items() if 0 <= px < w and a <= py < b), None)
 
         def choose(index):
@@ -127,9 +141,7 @@ class PillMenu(tk.Menu):
                 self.invoke(index)
 
         def hover(event):
-            # Aqua sends motion outside a grabbed window while it redraws.
-            # Keep keyboard selection until the pointer enters the menu.
-            if x <= event.x_root < x + w and y <= event.y_root < y + h:
+            if event.widget is canvas:
                 select(hit(event))
 
         def dismiss_if_unfocused():
@@ -149,10 +161,10 @@ class PillMenu(tk.Menu):
             panel.update_idletasks()
             mac_panel(panel)
             mac_shape(panel, [(0, 0, w, h, 12, "all")])
-            panel.grab_set()
+            # A reply can raise the pill over this popup while the target
+            # application is still active. A Tk grab would redirect every
+            # panel click to the covered menu, including Close and Send.
             panel.focus_force()
-            panel.wait_window()
-        finally:
-            self.popup = None
-            if panel.winfo_exists():
-                panel.destroy()
+        except tk.TclError:
+            self.dismiss()
+            raise

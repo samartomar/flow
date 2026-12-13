@@ -179,7 +179,7 @@ def _run(argv: list[str], stdin: str | None = None) -> tuple[bool, str]:
 def target_problem(hwnd=0) -> str:
     """The refusal macOS can prove before a paste, or "" when it cannot tell."""
     try:
-        editable = windows_mac.focused_editable()
+        editable = windows_mac.focused_editable(hwnd)
     except (OSError, ValueError, TypeError):
         editable = None
     return "not_pasted" if editable is False else ""
@@ -589,8 +589,10 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
         _warn(f"{refused}: {hazard} - the text is on the clipboard, so Cmd-V is yours")
         helper.clipboard("forget")
         return False
-    why = (helper.paste(pid, submit=submit, back=back, window=window) if back
-           else helper.paste(pid, submit=submit))
+    options = {"window": window} if window else {}
+    if back:
+        options["back"] = back
+    why = helper.paste(pid, submit=submit, **options)
     if why is None or why == "submit":
         if why == "submit":
             _warn("pasted, but not submitted: the window changed after the paste")
@@ -641,7 +643,8 @@ def paste(
     aimed = _aimed_at(hwnd)
     helper = _live_helper(aimed is not None)
     if helper is not None:
-        return _paste_with_helper(helper, text, restore_clipboard, submit, aimed)
+        return _paste_with_helper(helper, text, restore_clipboard, submit, aimed,
+                                  window=int(hwnd) if aimed else 0)
     return _paste_with_osascript(text, restore_clipboard, submit)
 
 

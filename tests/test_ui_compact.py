@@ -2309,7 +2309,7 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         open_editor.assert_not_called()
         copy_result.assert_not_called()
 
-    def opened(self, k=1.0):
+    def opened(self, k=1.0, draft="the refined prompt", result="", y=400):
         """`_open_editor`'s own body, run, with only the windows it builds replaced.
 
         The two press tests above mock `_open_editor` out, and until this ran the body
@@ -2323,7 +2323,9 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p._panel_open = True
         p._panel_mode = REFINE
         p.k = k
-        p.session.begin_edit.return_value = "the refined prompt"
+        p._panel_result = result
+        p._shell_xy = (100, y)
+        p.session.begin_edit.side_effect = lambda *, initial=draft: initial
         with mock.patch.multiple(uc.tk, Toplevel=mock.DEFAULT, Text=mock.DEFAULT,
                                  Frame=mock.DEFAULT, Label=mock.DEFAULT,
                                  Button=mock.DEFAULT) as tk, \
@@ -2342,6 +2344,39 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         self.assertIs(p._editor, tk["Text"].return_value)
         p._editor.insert.assert_called_once_with("1.0", "the refined prompt")
         p.session.cancel_edit.assert_not_called()
+
+    def test_mac_editor_uses_the_visible_result_and_avoids_the_expanded_panel(self):
+        with mock.patch.object(uc.sys, "platform", "darwin"):
+            p, tk, *_ = self.opened(draft="", result="Visible prompt", y=20)
+        p.session.begin_edit.assert_called_once_with(initial="Visible prompt")
+        p._editor.insert.assert_called_once_with("1.0", "Visible prompt")
+        geometry = p._editor_win.geometry.call_args.args[0]
+        x = int(geometry.split("+")[1])
+        self.assertGreaterEqual(x, p._shell_xy[0] + p.dev(p._shell_w))
+        for button in tk["Button"].call_args_list:
+            self.assertNotIn("fg", button.kwargs)
+
+    def test_mac_editor_has_explicit_usable_geometry_and_focus(self):
+        with mock.patch.object(uc.sys, "platform", "darwin"):
+            p, tk, _hwnd, _forward = self.opened()
+        shell = tk["Toplevel"].return_value
+        shell.geometry.assert_called_once()
+        geometry = shell.geometry.call_args.args[0]
+        w, h = map(int, geometry.split("+")[0].split("x"))
+        self.assertGreaterEqual(w, 480)
+        self.assertGreaterEqual(h, 232)
+        shell.deiconify.assert_called_once()
+        p._editor.focus_force.assert_called_once()
+
+    def test_done_changes_what_copy_and_send_use_including_a_cleared_result(self):
+        for text in ("Corrected prompt", ""):
+            with self.subTest(text=text):
+                p, *_ = self.opened()
+                p._panel_result = "before"
+                p._panel_heard = "source"
+                p._editor.get.return_value = text
+                p._close_editor(commit=True)
+                self.assertEqual(p._panel_text(), text)
 
     def test_and_the_box_is_the_window_brought_forward(self):
         # The editor's own toplevel, which is the one that has to take the keyboard —

@@ -20,6 +20,29 @@ from test_menu import FakeMenu, FakeVar  # noqa: E402
 
 
 class TestPrimaryPill(unittest.TestCase):
+    def test_open_panel_reserves_no_space_for_hover_tooltips(self):
+        p = panel_pill(State.IDLE, mode=REFINE)
+        p._panel_open = True
+        p._hover_part = REFINE
+        p._split_tooltip_visible = True
+        self.assertEqual(p._split_tooltip(), ())
+        self.assertEqual(p._split_tooltip_size(), (0, 0))
+
+    def test_live_meter_changes_with_sound_for_hold_and_handsfree(self):
+        for handsfree in (True, False):
+            p = pill(State.LISTENING, capturing=True, _handsfree=handsfree,
+                     _press_talking=not handsfree)
+            p.session.hearing = True
+            quiet = p._draw_key()
+            p._meter_level = 0.85
+            self.assertNotEqual(quiet, p._draw_key())
+            p._draw()
+            self.assertEqual(len([r for r in p.paint.rects if r[4] == uc.HEARING]), 5)
+            p.session.capturing = False
+            idle = p._draw_key()
+            p._meter_level = 0
+            self.assertEqual(idle, p._draw_key())
+
     def test_rest_is_the_three_capsule_control_without_hover(self):
         p = pill(State.IDLE, armed=False)
         p._draw()
@@ -454,7 +477,7 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         rect = p._notice_button_rect()
         p._on_press(mock.Mock(x=p.dev((rect[0] + rect[2]) // 2),
                               y=p.dev((rect[1] + rect[3]) // 2)))
-        p.session.pause.assert_called_once_with()
+        p.session.pause.assert_called_once_with(finish=True)
         self.assertFalse(p._handsfree)
 
     def test_lite_copied_strip_uses_sentence_case_and_paste_keys(self):

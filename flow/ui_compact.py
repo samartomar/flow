@@ -263,6 +263,7 @@ SAID_NOTES = ("nothing to", "still ", "only the last", "discarded",
 HEARD_NOTHING_SEC = 0.7
 
 #: What that hold is told. It names the one thing worth checking and where.
+RETRY_AGENT = "An agent did not answer. Trying the next one."
 HEARD_NOTHING = "Heard nothing · Check microphone →"
 
 #: The same hold on a Mac whose microphone macOS is withholding: the cause is known, and
@@ -1048,6 +1049,8 @@ class CompactPill(tk.Tk):
     #: so the double tap stopped hands-free instead of starting it. Class-level for
     #: `lite`'s reason: a fixture built with `__new__` must not recurse into `self.tk`.
     _handsfree = False
+    _handsfree_tail = False
+    _handsfree_revision = None
     #: When hands-free last heard something, for its two-minute way out.
     _handsfree_heard_at = 0.0
     hotkeys = None
@@ -2375,6 +2378,8 @@ class CompactPill(tk.Tk):
                         # a panel.
                         self._land(ev.text)
                         continue
+                    if self._notice_text == RETRY_AGENT:
+                        self._notice = 0
                     self._panel_result = ev.text
                     # Never silent (P2): if the panel was closed while the CLI
                     # was working, the answer reopens it rather than landing
@@ -2500,7 +2505,7 @@ class CompactPill(tk.Tk):
                 self._landing = None
             elif ev.kind == "note" and ev.text.startswith(SAID_NOTES):
                 if ev.text.startswith("skipping "):
-                    self._say("An agent did not answer. Trying the next one.")
+                    self._say(RETRY_AGENT)
                 elif ev.text.startswith("stopped after"):
                     self._show_hold_recovery(HOLD_CEILING)
                 else:
@@ -2551,6 +2556,11 @@ class CompactPill(tk.Tk):
             paste = self._send_pending
             self._send_pending = self._ask_pending = False
             self._send_since = None
+            if self._handsfree_tail:
+                self._handsfree_tail = False
+                if self.session.draft.revision != self._handsfree_revision:
+                    self._land_handsfree()
+                return
             if not self.session.draft.text.strip():
                 if not self.panel_flows and self._strip_is_free():
                     # Sound came in and no words came out, and the session has not
@@ -3247,7 +3257,7 @@ class CompactPill(tk.Tk):
 
     def _split_tooltip(self) -> tuple[str, ...]:
         part = self._hover_part
-        if not part or not self._split_tooltip_visible:
+        if self._panel_open or not part or not self._split_tooltip_visible:
             return ()
         app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
         name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
@@ -3305,6 +3315,11 @@ class CompactPill(tk.Tk):
         x = round(self._shell_xy[0] + self.dev(centre))
         y = round(self._capsule_y - dh - self.dev(12))
         return (max(left, min(x, right - dw)), max(top, min(y, bottom - dh)))
+
+    def _dismiss_pill_menu(self) -> None:
+        menu = vars(self).get("_active_pill_menu")
+        if menu is not None:
+            menu.dismiss()
 
     def _pill_menu(self):
         if sys.platform == "darwin" and "tk" in vars(self):
@@ -3455,6 +3470,7 @@ class CompactPill(tk.Tk):
         self._send_pending = False
         self._ask_pending = False
         self._send_since = None
+        self._handsfree_tail = False
         self._press_talking = True
         try:
             self.session.talk_start()
@@ -3652,6 +3668,7 @@ class CompactPill(tk.Tk):
                 return
             self._mic_gone = False
             self._handsfree = True
+            self._handsfree_revision = self.session.draft.revision
             self.armed = True
             self._hold_words = ""
             self._handsfree_heard_at = time.monotonic()
@@ -3691,9 +3708,23 @@ class CompactPill(tk.Tk):
         self._handsfree = False
         self.armed = False
         self._hold_words = ""
-        self.session.pause()
         if why:
+            self.session.pause()
             self._say(why)
+            return
+        # A stop tap queues talk-end *before* toggle. Preserve that final,
+        # plus any tail still in the microphone when Stop was clicked.
+        self.session.pause(finish=True)
+        self._ask_pending = False
+        self._send_pending = self._handsfree_tail = True
+        self._send_since = time.perf_counter()
+        self._quicken()
+
+    def _land_handsfree(self) -> None:
+        text = self.session.send(dictate=True)
+        self._hold_words = ""
+        if text:
+            self._deliver(text, typed=True)
 
     def _pump_handsfree(self) -> None:
         """Hands-free only dictates (decisions.md 2026-11-24): each pause lands what was
@@ -3714,11 +3745,8 @@ class CompactPill(tk.Tk):
         held = getattr(getattr(session, "draft", None), "text", "")
         if (isinstance(held, str) and held.strip() and not getattr(session, "busy", False)
                 and getattr(session, "state", None) is State.DRAFT):
-            text = session.send(dictate=True)
-            self._hold_words = ""
+            self._land_handsfree()
             self._handsfree_heard_at = now
-            if text:
-                self._deliver(text, typed=True)
             return
         if now - self._handsfree_heard_at >= HANDSFREE_IDLE_SEC:
             self._handsfree_off(HANDSFREE_IDLE_TEXT)
@@ -3733,6 +3761,7 @@ class CompactPill(tk.Tk):
         old constant fell inside the band, so a press on the footer chips was
         read as a press on a capsule and started a hold instead of copying.
         """
+        self._dismiss_pill_menu()
         if e is not None and self._notice_action and _hit(
                 self._notice_button_rect(), self.design(e.x), self.design(e.y)):
             self._run_notice_action()
@@ -4355,6 +4384,7 @@ class CompactPill(tk.Tk):
         # frame or two — so a hide within a frame of a panel closing recorded
         # the position before last and put the pill back there.
         self._home = self._shell_xy
+        self._dismiss_pill_menu()
         self._hidden = True
         self.withdraw()
 
@@ -5137,6 +5167,7 @@ class CompactPill(tk.Tk):
         answer rather than leaving a ten-line result drawn past the bottom of
         a 234 px window.
         """
+        self._dismiss_pill_menu()
         self._panel_open = True
         self._sync_shell()
 
@@ -5145,6 +5176,7 @@ class CompactPill(tk.Tk):
         Esc, a click outside, a mode switch and Send can all mean the same
         close, and nothing upstream can tell which one ran.
         """
+        self._dismiss_pill_menu()
         if not self._panel_open:
             return
         close = CARD_ON_CLOSE.get(self._panel_mode)
@@ -5464,7 +5496,10 @@ class CompactPill(tk.Tk):
         which is exactly the trade the shipped surface made, and the reason that surface
         kept a seam it could have done without.
         """
-        text = self.session.begin_edit()
+        # A completed Refine can outlive the session draft. Keep the edit
+        # with the displayed result so the next dictation starts clean.
+        initial = self._panel_text() if self._panel_open and self._panel_mode == REFINE else ""
+        text = self.session.begin_edit(initial=initial) if initial else self.session.begin_edit()
         if text is None:
             return  # refused, and the session said why in a note
 
@@ -5498,15 +5533,42 @@ class CompactPill(tk.Tk):
         #: Focus goes in at the end, not the start: the correction a person is making is
         #: almost always at the end of the text, and dropping a caret at offset 0 means
         #: they press End first on every single correction.
-        box.focus_set()
         box.mark_set("insert", "end-1c")
-        # The editor's own toplevel is the window that has to come forward, and Tk
-        # creates it lazily: `toplevel_hwnd` answers 0 until the first update.
-        shell.update_idletasks()
-        bring_forward(toplevel_hwnd(shell))
         self._editor_note("Esc leaves it as it was  ·  "
                           + ("⌘Return" if sys.platform == "darwin" else "Ctrl+Enter")
                           + " keeps your edits")
+        shell.update_idletasks()
+        if sys.platform == "darwin":
+            # A frameless Aqua Toplevel may stay at its 1×1 creation size
+            # unless given explicit geometry. Include the action row before
+            # measuring and keep the editor above the anchored capsules.
+            left, top, right, bottom = self.work
+            w = min(right - left, max(self.dev(480), int(shell.winfo_reqwidth())))
+            h = min(bottom - top, max(self.dev(232), int(shell.winfo_reqheight())))
+            x = self._shell_xy[0] + (self.dev(self._shell_w) - w) // 2
+            x = max(left, min(x, right - w))
+            # The expanded panel floats above ordinary Tk windows. Stay
+            # outside its whole frame, even when it touches the screen top.
+            sx, sy = self._shell_xy
+            gap = self.dev(8)
+            y = sy - gap - h
+            if y < top:
+                y = min(bottom - h, max(top, sy))
+                if sx + self.dev(self._shell_w) + gap + w <= right:
+                    x = sx + self.dev(self._shell_w) + gap
+                elif sx - gap - w >= left:
+                    x = sx - gap - w
+                else:
+                    y = min(bottom - h, sy + self.dev(self._shell_h) + gap)
+            shell.geometry(f"{w}x{h}+{x}+{y}")
+            shell.deiconify()
+            shell.lift()
+            shell.update_idletasks()
+            box.focus_force()
+            box.see("insert")
+        else:
+            box.focus_set()
+        bring_forward(toplevel_hwnd(shell))
 
     def _editor_note(self, message: str) -> None:
         """The row under the box: Cancel, the message, and Done.
@@ -5519,13 +5581,18 @@ class CompactPill(tk.Tk):
         row.pack(fill="x", padx=self.dev(8), pady=(0, self.dev(8)))
         tk.Label(row, text=message, bg=SHELL, fg=MUTED, anchor="w",
                  font=scaled_font(FONT_TAG)).pack(side="left")
+        # Aqua paints the native button face regardless of bg. Let it
+        # choose the matching label color in light and dark appearances.
+        native = sys.platform == "darwin"
         tk.Button(
-            row, text="Cancel", bg=CHIP, fg=CODE, relief="flat", bd=0,
+            row, text="Cancel",
+            **({} if native else dict(bg=CHIP, fg=CODE, relief="flat", bd=0)),
             font=scaled_font(FONT_CHIP), cursor="hand2", takefocus=0,
             command=lambda: self._close_editor(commit=False),
         ).pack(side="right", ipadx=self.dev(10), ipady=self.dev(3))
         tk.Button(
-            row, text="Done", bg=PRIMARY_FILL, fg=PRIMARY_TEXT, relief="flat", bd=0,
+            row, text="Done",
+            **({} if native else dict(bg=PRIMARY_FILL, fg=PRIMARY_TEXT, relief="flat", bd=0)),
             font=scaled_font(FONT_CHIP_PRIMARY), cursor="hand2", takefocus=0,
             command=lambda: self._close_editor(commit=True),
         ).pack(side="right", padx=(0, self.dev(6)), ipadx=self.dev(10), ipady=self.dev(3))
@@ -5549,6 +5616,13 @@ class CompactPill(tk.Tk):
                 pass
         if commit:
             self.session.commit_edit(text)
+            if self._panel_open and self._panel_mode == REFINE:
+                # Copy and Send both read the displayed result. Never send
+                # the pre-edit text or fall back to it after deleting all.
+                self._panel_result = text
+                self._panel_failed = False
+                if not text:
+                    self._panel_heard = ""
             self._offer_latest_correction()
         else:
             self.session.cancel_edit()
@@ -5756,6 +5830,10 @@ class CompactPill(tk.Tk):
             return
         text = self._panel_text()
         if text:
+            if sys.platform == "darwin" and self.on_send and not self.lite:
+                from .windows_mac import restore_panel_target
+
+                restore_panel_target(self.paste_target)
             self._deliver(text)
         self._close_panel()
 
@@ -5855,6 +5933,12 @@ class CompactPill(tk.Tk):
             return RECOVER if self._recover else ERROR
         return MODE_TINT.get(self.session.mode, TEXT)
 
+    def _live_meter(self) -> tuple[int, ...]:
+        """Quantize to drawn pixels so a quiet mic can reuse its last frame."""
+        if not (self.armed and self.session.capturing and getattr(self.session, "hearing", True)):
+            return ()
+        return tuple(1 + round(self._meter_level * peak) for peak in (4, 7, 10, 6, 3))
+
     def _draw_key(self) -> tuple:
         """Everything `_draw` and its helpers read, as one comparable value.
 
@@ -5892,7 +5976,7 @@ class CompactPill(tk.Tk):
         """
         session = self.session
         return (
-            self._ring_colour(), self._glyph_tint(),
+            self._ring_colour(), self._glyph_tint(), self._live_meter(),
             self._mic_gone, bool(self.pinned),
             bool(self._flash), bool(self._recover),
             self._panel_open, self._panel_mode,
@@ -6001,7 +6085,22 @@ class CompactPill(tk.Tk):
                     _capsule(c, sx1, sy1, sx2, sy2, fill=CHIP, outline="")
                     _capsule_ring(c, sx1, sy1, sx2, sy2, RING_TOP)
             tint = self._glyph_tint() if mode == self.session.mode else MODE_TINT[mode]
-            if mode == DICTATE:
+            meter = self._live_meter() if mode == active else ()
+            if meter:
+                # The meter shares the active button. Leave the chevron and
+                # pin/draft actions in their usual positions.
+                mark = mode == DICTATE and (self._drafting is not None or
+                       (not self.lite and (self.pinned or self._hover_part in (DICTATE, "pin"))))
+                x = x1 + (6 if mark else 13)
+                for i, height in enumerate(meter):
+                    bar = x + i * 4
+                    c.create_rectangle(bar, y1 + 17 - height, bar + 2, y1 + 17 + height,
+                                       fill=HEARING, outline="")
+                if mark and self._drafting is not None:
+                    glyphs.draft(c, x1 + 27, y1 + 9, MUTED, size=14)
+                elif mark:
+                    glyphs.pin(c, x1 + 28, y1 + 10, tint, slash=not self.pinned, size=12)
+            elif mode == DICTATE:
                 mark = ("draft" if self._drafting is not None else
                         "pin" if not self.lite and (self.pinned or self._hover_part in
                                                    (DICTATE, "pin")) else "")

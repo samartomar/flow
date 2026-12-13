@@ -17,6 +17,37 @@ def win(number, pid, layer=0, frame=(0, 0, 800, 600)):
     return {"number": number, "pid": pid, "layer": layer, "frame": frame}
 
 
+class PanelFocus(unittest.TestCase):
+    def test_only_restore_a_live_external_target_when_flow_has_focus(self):
+        with mock.patch.object(wm, "_front_pid", return_value=10) as front, \
+                mock.patch.object(wm, "_flow_pids", return_value={10}), \
+                mock.patch.object(wm, "window_pid", return_value=20) as owner, \
+                mock.patch.object(wm, "bring_forward") as activate:
+            wm.restore_panel_target(123)
+            activate.assert_called_once_with(123)
+            activate.reset_mock()
+            for focused, pid in [(10, 0), (10, 10), (30, 20), (0, 20)]:
+                front.return_value, owner.return_value = focused, pid
+                wm.restore_panel_target(123)
+            activate.assert_not_called()
+
+
+class MissingFocus(unittest.TestCase):
+    def test_unreported_editor_is_unknown_only_in_the_same_front_window(self):
+        cf, ax = mock.Mock(), mock.Mock()
+        ax.AXUIElementCreateSystemWide.return_value = 1
+        with mock.patch.object(wm, "_lib", return_value=(cf, None, ax)), \
+                mock.patch.object(wm, "_ax_copy", return_value=None), \
+                mock.patch.object(wm, "foreground_hwnd", return_value=77), \
+                mock.patch.object(wm, "owned_by_flow", return_value=False) as owned:
+            self.assertIsNone(wm.focused_editable(77))
+            self.assertFalse(wm.focused_editable(76))
+            self.assertFalse(wm.focused_editable(0))
+            owned.return_value = True
+            self.assertFalse(wm.focused_editable(77))
+        self.assertEqual(cf.CFRelease.call_count, 4)
+
+
 class TheFrontWindow(unittest.TestCase):
 
     def test_the_front_apps_first_ordinary_window(self):

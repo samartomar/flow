@@ -125,6 +125,8 @@ class FakeMic:
 
 
 class FakeDraft:
+    revision = 0
+
     def __init__(self) -> None:
         self.text = ""
 
@@ -274,7 +276,7 @@ class FakeSession:
         return self._provider()
     def tick(self) -> None: ...
     def pump_results(self) -> None: ...
-    def pause(self) -> None: ...
+    def pause(self, *, finish: bool = False) -> None: ...
     def talk_start(self) -> None: ...
 
     def talk_end(self) -> bool:

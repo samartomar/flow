@@ -420,6 +420,14 @@ class TestASilentHoldKeepsTheAnswer(unittest.TestCase):
         p._talk_end(send=True)
         self.assertFalse(p._panel_open)
 
+    def test_answer_retires_the_retry_message_before_sizing_the_panel(self):
+        p = self.answered()
+        p._notice_text = "An agent did not answer. Trying the next one."
+        p._notice = 12
+        p.session.events.return_value = [Event("reply", "the answer")]
+        p._pump_events()
+        self.assertEqual(p._notice, 0)
+
     def test_an_answer_that_lands_mid_hold_is_not_wiped_by_the_next_word(self):
         # 4-20 s of CLI is long enough that somebody holds again before the
         # answer arrives. When it does, it is newer than the exchange the hold
@@ -567,7 +575,7 @@ class TestTheDoubleTapStartsHandsFree(unittest.TestCase):
         p.session.start.side_effect = (
             lambda: setattr(p.session, "state", State.LISTENING))
         p.session.pause.side_effect = (
-            lambda: setattr(p.session, "state", State.IDLE))
+            lambda **kwargs: setattr(p.session, "state", State.IDLE))
         p._flash, p._mic_gone = 0, False
         p._side_since = p._ask_hold = None
         p.armed = p._handsfree = False
@@ -643,6 +651,53 @@ class TestHandsFreeOnlyDictates(unittest.TestCase):
         p._deliver = mock.Mock()
         p._say = mock.Mock()
         return p
+
+    def test_stopping_handsfree_lands_the_last_sentence_once_and_keeps_paste_last(self):
+        from test_session import FakeMic, FakeTranscriber
+
+        for gesture in ("tap", "stop", "toggle"):
+            with self.subTest(gesture=gesture):
+                mic = FakeMic()
+                text = "Send the report to Bob."
+                session = Session(asr=FakeTranscriber([text]), mic=mic)
+                self.addCleanup(session.close)
+                p = pill(armed=False, session=session, panel_flows=False,
+                         on_send=mock.Mock(return_value=""))
+                p._toggle()
+                mic.utterance(quiet_blocks=0)
+                if gesture == "tap":
+                    session.tick()
+                    p.hotkeys = mock.Mock()
+                    p.hotkeys.drain.return_value = ["warm", "talk", "talk-end", "toggle"]
+                    p._drain_hotkeys()
+                elif gesture == "stop":
+                    p._notice_action = "stop_handsfree"
+                    p._run_notice_action()
+                else:
+                    p._toggle()
+                self.assertFalse(session.capturing)
+                self.assertFalse(p._handsfree)
+                session.wait_idle(timeout=3)
+                for _ in range(2):
+                    p._pump_events()
+                    p._pump_send()
+                    p._pump_handsfree()
+                self.assertEqual(session.last_handed, text)
+                p.on_send.assert_called_once()
+                self.assertEqual(p.on_send.call_args.args[0], text)
+
+    def test_stop_does_not_send_a_draft_held_before_handsfree(self):
+        from test_session import FakeMic, FakeTranscriber
+
+        session = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(session.close)
+        session.draft.set("previous draft")
+        p = pill(armed=False, session=session, panel_flows=False, on_send=mock.Mock())
+        p._toggle()
+        p._toggle()
+        p._pump_send()
+        p.on_send.assert_not_called()
+        self.assertEqual(session.draft.text, "previous draft")
 
     def test_a_pause_lands_the_words_as_dictation(self):
         for mode in (DICTATE, REFINE, CONVERSE):

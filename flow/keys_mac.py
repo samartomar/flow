@@ -639,7 +639,8 @@ class Helper:
 
         `back` Backspaces go in first, and the helper posts them only while window
         number `window` is the one in front (`window` otherwise); `v` False is a
-        take-back with no paste after it. With neither, the line is the short form every
+        take-back with no paste after it. An explicit window also guards a plain
+        paste. Without these options, the line is the short form every
         helper since 2026-12-06 understands."""
         if not self.alive:
             return "exited"
@@ -652,7 +653,7 @@ class Helper:
                 self._pending[ident] = slot
             try:
                 tail = (f" {int(back)} {int(window)} {1 if v else 0}"
-                        if back or not v else "")
+                        if back or window or not v else "")
                 with self._write_lock:
                     self.proc.stdin.write(
                         f"paste {ident} {int(pid)} {1 if submit else 0}{tail}\n")
