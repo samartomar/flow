@@ -120,6 +120,7 @@ class TodayService:
                                "recover": False})
         snapshot = build_snapshot(s, self.api.home.surface)
         return {
+            "date": time.strftime("%A %d %B").replace(" 0", " "),
             "stats": {
                 "today_words": today.words,
                 "today_minutes": round(today.ms / 60000, 1),
