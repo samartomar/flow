@@ -490,6 +490,13 @@ class TestRefineOutcomes(unittest.TestCase):
         p._run_card_action("my_words_back")
         p.session.restore_refine.assert_called_once_with()
 
+    def test_landed_card_hugs_its_summary_and_actions(self):
+        layout = self.landed()._panel_layout()
+        summary_bottom = layout.heard_y + layout.line_h
+        self.assertEqual(layout.footer_y - summary_bottom, uc.FOOT_PAD)
+        self.assertEqual(layout.band_h, summary_bottom + 2 * uc.FOOT_PAD + uc.CHIP_H)
+        self.assertLess(layout.band_h, uc.PANEL_H)
+
     def test_landed_card_leaves_after_eight_seconds_but_changes_stay(self):
         with mock.patch.object(uc.time, "monotonic", return_value=100.0):
             p = self.landed()

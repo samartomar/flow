@@ -468,6 +468,19 @@ class TestTheCapsuleIsFilled(unittest.TestCase):
             (0, 0, 44, 34), (50, 0, 118, 34), (124, 0, 192, 34)])
 
 
+class TestRefineKeepsItsSplitControl(unittest.TestCase):
+    def test_refine_chevron_has_a_dark_segment_and_divider_outside_hover(self):
+        for state, mode, armed in ((State.IDLE, DICTATE, False),
+                                   (State.LISTENING, DICTATE, True),
+                                   (State.REFINING, REFINE, True)):
+            with self.subTest(state=state):
+                p = pill(state, mode=mode, armed=armed)
+                p._draw()
+                self.assertIn((94, 3, 118, 31),
+                              [bbox for _pts, bbox in bodies(p, uc.BG)])
+                self.assertIn(((94, 5, 94, 29), 1), segments(p, uc.SEAM))
+
+
 class TestTheCapsuleMatchesTheCanvas(unittest.TestCase):
     """Item 2's pixel contract with `design/compact/gen.py` — the authority
     when the canvas and memory disagree. The photographs in `.shots/` are the
@@ -1284,9 +1297,9 @@ class TestThePanelDraws(unittest.TestCase):
         fills = {(fill, outline) for _a, fill, outline in p.canvas.polys}
         self.assertIn((uc.SHELL, uc.RING_OUTER), fills)
         self.assertIn((uc.STRIP, ""), fills)
-        # The seam between panel and capsules, and the strip's own divider.
+        # The panel seam, strip divider, and Refine's persistent split divider.
         seams = [fill for _a, fill, _w in p.canvas.lines if fill == uc.SEAM]
-        self.assertEqual(len(seams), 2)
+        self.assertEqual(len(seams), 3)
 
     def test_the_strip_names_the_workspace(self):
         p = self.open()
