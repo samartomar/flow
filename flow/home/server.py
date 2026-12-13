@@ -33,13 +33,26 @@ HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
 FONTS = HERE.parent / "assets" / "fonts"
 
+SURFACE_MODULES = (
+    "today", "history", "notes", "dictate", "refine", "ask", "settings_listening",
+    "settings_shortcuts", "settings_speech_agent", "settings_mac_data", "first_run",
+)
+
 #: Every path that serves a file, and the file. Nothing else does.
 FILES: dict[str, tuple[Path, str]] = {
     "/": (STATIC / "index.html", "text/html; charset=utf-8"),
     "/tokens.css": (STATIC / "tokens.css", "text/css; charset=utf-8"),
     "/app.css": (STATIC / "app.css", "text/css; charset=utf-8"),
     "/theme.js": (STATIC / "theme.js", "text/javascript; charset=utf-8"),
+    "/runtime.js": (STATIC / "runtime.js", "text/javascript; charset=utf-8"),
     "/app.js": (STATIC / "app.js", "text/javascript; charset=utf-8"),
+    **{
+        f"/{name}.{suffix}": (STATIC / f"{name}.{suffix}", content_type)
+        for name in SURFACE_MODULES
+        for suffix, content_type in (("js", "text/javascript; charset=utf-8"),
+                                     ("css", "text/css; charset=utf-8"))
+        if (STATIC / f"{name}.{suffix}").is_file()
+    },
     **{f"/fonts/{name}": (FONTS / name, "font/ttf") for name in (
         "IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf",
         "IBMPlexMono-Regular.ttf", "IBMPlexMono-Medium.ttf",

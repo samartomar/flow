@@ -193,8 +193,9 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 2)
+        self.assertEqual(html.count("<script"), 3)
         self.assertIn('<script src="/theme.js"></script>', html)
+        self.assertIn('<script src="/runtime.js" defer></script>', html)
         self.assertIn('<script src="/app.js" defer></script>', html)
 
     def test_the_saved_theme_is_applied_before_styles_and_the_first_draw(self):
