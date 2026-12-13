@@ -6191,7 +6191,7 @@ class CompactPill(tk.Tk):
         # claims no state — hearing is green in every mode, waiting is one blue run.
         mid = y0 + PILL_H // 2
         lvl = self._meter_level
-        ring = self._ring_colour()
+        ring = self._ring_colour() if "session" in self.__dict__ else ""
         waiting_fill = int((time.perf_counter() % 10.0) / 10.0 * bars) \
             if ring == WAITING else 0
         centre = (bars - 1) / 2
