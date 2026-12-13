@@ -27,7 +27,7 @@ def _edited(note) -> str:
 
 
 class NotesService:
-    METHODS = ("notes_page",)
+    METHODS = ("notes_page", "notes_new")
 
     def __init__(self, api) -> None:
         self.api = api
@@ -47,6 +47,7 @@ class NotesService:
 
     def notes_page(self, _body: dict) -> dict:
         notes = self._store().list()
+        notes.sort(key=lambda note: (note.versions[-1].at, note.id))
         return {
             "count": len(notes),
             "notes": [{
@@ -59,12 +60,23 @@ class NotesService:
             "shortcut": "opt+shift+s",
         }
 
+    def notes_new(self, _body: dict) -> dict:
+        note = self._store().create()
+        return {"tab": "notes", "item": note.id}
+
 
 def _handle_with_notes(self, method: str, path: str, body: dict):
-    action = {("GET", "/api/notes"): "notes_page"}.get((method, path))
+    action = {
+        ("GET", "/api/notes"): "notes_page",
+        ("POST", "/api/notes/new"): "notes_new",
+    }.get((method, path))
     if action is not None and (method, path) not in self.routes:
         self.routes[(method, path)] = getattr(self, action)
-    return _api_handle(self, method, path, body)
+    status, payload = _api_handle(self, method, path, body)
+    if (method, path) == ("GET", "/api/state") and status == 200:
+        payload = dict(payload)
+        payload["badges"] = {**payload.get("badges", {}), "notes": self.notes_page({})["count"]}
+    return status, payload
 
 
 _api_handle = _api.Api.handle
