@@ -1,3 +1,4 @@
+import importlib.util
 import subprocess
 import sys
 import unittest
@@ -249,6 +250,57 @@ assert.equal(document.body.classList.contains('flow-text-size-200'), false);
 
 
 class TestMacDataLayout(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("playwright") and importlib.util.find_spec("PIL"),
+                         "Browser tests need Playwright and Pillow")
+    def test_theme_changes_recolour_settings_and_recorder_without_reload(self):
+        from playwright.sync_api import sync_playwright
+
+        from flow.home import demo
+        from scripts.home_reel import _channel
+
+        home, _session = demo.build()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(channel=_channel(), headless=True)
+                page = browser.new_page(color_scheme="dark")
+                page.goto(home.url("settings"))
+                page.locator('[data-settings-nav="mac"]').click()
+
+                def verify(selector):
+                    stroke, expected = page.locator(selector).first.evaluate("""el => {
+                        const probe = document.createElement('span');
+                        probe.style.color = 'var(--ink-3)';
+                        document.body.append(probe);
+                        const color = getComputedStyle(probe).color;
+                        probe.remove();
+                        return [getComputedStyle(el).stroke, color];
+                    }""")
+                    self.assertEqual(stroke, expected)
+                    return stroke
+
+                close = '[data-act="settings-close"] svg'
+                colours = {}
+                for theme in ("light", "dark", "system"):
+                    button = f'[data-act="mac-theme"][data-value="{theme}"]'
+                    page.locator(button).click()
+                    page.locator(button + '[aria-pressed="true"]').wait_for()
+                    colours[theme] = verify(close)
+                    verify('[data-settings-nav="shortcuts"] svg')
+                self.assertNotEqual(colours["light"], colours["dark"])
+                self.assertEqual(colours["dark"], colours["system"])
+
+                page.locator('[data-settings-nav="shortcuts"]').click()
+                page.locator('[data-shortcut-row="dictate"] button').click()
+                verify('.settings-recorder-icon svg')
+                page.emulate_media(color_scheme="light")
+                page.wait_for_function("() => matchMedia('(prefers-color-scheme: light)').matches")
+                page.evaluate("new Promise(resolve => requestAnimationFrame(() => resolve()))")
+                self.assertEqual(verify(close), colours["light"])
+                verify('.settings-recorder-icon svg')
+                browser.close()
+        finally:
+            home.close()
+
     def test_zoomed_dialog_uses_the_available_viewport(self):
         css = (STATIC / "settings.css").read_text(encoding="utf-8")
         zoomed = css.split('html[data-flow-text-size="200"] .settings-dialog {', 1)[1].split("}", 1)[0]

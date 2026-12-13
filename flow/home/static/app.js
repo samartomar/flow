@@ -62,21 +62,16 @@
   // ------------------------------------------------------------------ small html
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const C = {};
-  let STROKE;
-  function refreshColours() {
-    const styles = getComputedStyle(document.documentElement);
-    const role = (name) => styles.getPropertyValue(name).trim();
-    Object.assign(C, {
-      text: role("--ink"), primary: role("--on-primary"), muted: role("--ink-2"), dim: role("--ink-3"),
-      soft: role("--ink-3"), code: role("--ink-2"),
-      green: role("--hearing-text"), blue: role("--waiting-text"),
-      red: role("--wrong-text"), amber: role("--needs-you-text"),
-      type: role("--dictate-mark"), refine: role("--refine-text"), ask: role("--ask-text"),
-    });
-    STROKE = parseFloat(role("--stroke"));
-  }
-  refreshColours();
+  // SVG presentation attributes inherit these roles even when Look changes
+  // while the same DOM nodes remain mounted (for example in the recorder).
+  const C = {
+    text: "var(--ink)", primary: "var(--on-primary)", muted: "var(--ink-2)", dim: "var(--ink-3)",
+    soft: "var(--ink-3)", code: "var(--ink-2)",
+    green: "var(--hearing-text)", blue: "var(--waiting-text)",
+    red: "var(--wrong-text)", amber: "var(--needs-you-text)",
+    type: "var(--dictate-mark)", refine: "var(--refine-text)", ask: "var(--ask-text)",
+  };
+  const STROKE = "var(--stroke)";
   // GENERATED from design/redesign/system/icons.py; do not hand-edit these drawings.
   const GENERATED_PATHS = {
     mic: '<rect x="5.6" y="1.6" width="4.8" height="8.4" rx="2.4"/><path d="M3.2 7.6a4.8 4.8 0 0 0 9.6 0"/><path d="M8 12.4v2.2"/>',
@@ -849,7 +844,6 @@
 
   function renderSettings(d) {
     window.flowTheme.apply(d.theme);
-    refreshColours();
     const mic = d.mic;
     const sh = d.shortcuts;
     const devices = [`<option value="" ${mic.chosen ? "" : "selected"}>The system default${!mic.chosen && mic.current ? " (" + esc(mic.current) + ")" : ""}</option>`]
@@ -2153,7 +2147,7 @@
       const previous = window.flowTheme.current();
       const choice = el.dataset.value;
       themeMenuOpen = false;
-      const apply = (theme) => { window.flowTheme.apply(theme); refreshColours(); renderNav(); };
+      const apply = (theme) => { window.flowTheme.apply(theme); renderNav(); };
       apply(choice);
       run(async () => {
         try { return await api("settings/theme", { theme: choice }); }
@@ -2529,7 +2523,6 @@
   const systemTheme = matchMedia("(prefers-color-scheme: dark)");
   systemTheme.addEventListener("change", () => {
     if (window.flowTheme.current() === "system") {
-      refreshColours();
       renderNav();
       draw(current(), false);
     }
