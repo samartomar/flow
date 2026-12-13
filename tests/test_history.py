@@ -784,8 +784,8 @@ class TestTheHistoryPage(unittest.TestCase):
         self.assertIn("room", page["entries"][0]["why"])
         _c, page = h.call("/api/history/list", {"query": "REPORT"})
         self.assertEqual([e["text"] for e in page["entries"]], ["send the report"])
-        self.assertEqual(page["counts"], {"all": 3, "dictated": 2, "refined": 0,
-                                          "set_aside": 1})
+        self.assertEqual(page["counts"], {"all": 1, "dictated": 1, "refined": 0,
+                                          "asked": 0, "set_aside": 0})
         _c, page = h.call("/api/history/pause", {"paused": True})
         self.assertTrue(page["paused"])
         target = page["entries"][0]["id"]

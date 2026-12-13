@@ -108,7 +108,7 @@ class TestDictateIsPairsCommandsAndVoice(unittest.TestCase):
         self.assertNotIn("Words to listen for", str(page))
         self.assertEqual(page["corrections"]["cap"], 64)
         self.assertEqual(page["corrections"]["pairs"], [
-            {"wrong": "cube control", "right": "kubectl", "used": 4, "source": "You added it"},
+            {"wrong": "cube control", "right": "kubectl", "used": 4, "source": "From your fixes"},
         ])
         self.assertEqual(page["corrections"]["used"], 2)
         self.assertEqual(page["corrections"]["legacy_lines"], 1)
@@ -141,10 +141,11 @@ class TestRefineResultsAppsAndOneOffKeys(unittest.TestCase):
     def test_styles_show_results_and_a_style_key_runs_once_without_changing_the_default(self):
         h = Pumped(self)
         h.profile.refine_kind = "prompt"
+        h.home.refine_previews = {key: f"{key} preview" for key in h.profile.style_keys()}
         status, page = h.call("GET", "/api/refine")
         self.assertEqual(status, 200)
         self.assertTrue(page["sample"])
-        self.assertTrue(all(row["result"] for row in page["styles"]))
+        self.assertTrue(all(row["result"] == f"{row['key']} preview" for row in page["styles"]))
         self.assertTrue(all(row["shortcut"] is None for row in page["styles"]))
         self.assertIn("apps", page)
         status, page = h.call("POST", "/api/refine/key",
