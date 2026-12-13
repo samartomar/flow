@@ -80,11 +80,13 @@ class TestWhatMakesTheNextFrameDraw(unittest.TestCase):
         p._frame()
         self.assertGreater(drawn(p), before)
 
-    def test_a_level_that_moves_redraws_the_meter(self):
-        # Through `level_db`, not `_meter_level`: the pump owns the eased
-        # level and rewrites it every frame from the session's own number.
+    def test_a_level_change_does_not_redraw_the_wordless_capsules(self):
         p = pill(State.LISTENING, armed=True)
-        self.redraws(p, lambda: setattr(p.session, "level_db", -20.0))
+        p._frame()
+        before = drawn(p)
+        p.session.level_db = -20.0
+        p._frame()
+        self.assertEqual(drawn(p), before)
 
     def test_a_state_that_lights_the_ring_redraws(self):
         p = pill(State.IDLE, armed=True)

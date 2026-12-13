@@ -265,21 +265,32 @@ class TestThePillIsCutToItsShape(unittest.TestCase):
         p._notice = attrs.pop("notice", 0)
         return p._mac_pieces()
 
-    def test_at_rest_it_is_the_capsule_alone(self):
-        self.assertEqual(self.shape(size=(uc.PILL_W, uc.PILL_H)),
-                         [(0, 0, uc.PILL_W, uc.PILL_H, uc.PILL_H / 2, "all")])
+    def test_at_rest_it_is_the_three_primary_capsules(self):
+        self.assertEqual(self.shape(size=(uc.PILL_W, uc.PILL_H)), [
+            (0, 0, 44, 34, 17, "all"),
+            (50, 0, 68, 34, 17, "all"),
+            (124, 0, 68, 34, 17, "all"),
+        ])
 
     def test_a_notice_adds_its_strip_above_the_capsule(self):
         got = self.shape(size=(300, uc.PILL_H + uc.NOTICE_H),
                          band=uc.NOTICE_H, notice=5)
-        self.assertEqual(got[0][:4], (0, uc.NOTICE_H, uc.PILL_W, uc.PILL_H))
-        self.assertEqual(got[1], (0, 0, 300, uc.NOTICE_H, uc.NOTICE_H / 2,
+        self.assertEqual([piece[:4] for piece in got[:3]], [
+            (54, uc.NOTICE_H, 44, uc.PILL_H),
+            (104, uc.NOTICE_H, 68, uc.PILL_H),
+            (178, uc.NOTICE_H, 68, uc.PILL_H),
+        ])
+        self.assertEqual(got[3], (0, 0, 300, uc.NOTICE_H, uc.NOTICE_H / 2,
                                   "all"))
 
-    def test_the_panel_is_a_band_on_a_foot(self):
+    def test_the_panel_is_a_band_above_primary_capsules(self):
         got = self.shape(size=(uc.PANEL_W, 200 + uc.PILL_H), band=200, panel=True)
-        self.assertEqual(got, [(0, 0, uc.PANEL_W, 200, 18, "top"),
-                               (0, 200, uc.PANEL_W, uc.PILL_H, uc.PILL_H / 2, "bottom")])
+        self.assertEqual(got, [
+            (0, 0, uc.PANEL_W, 200, 18, "top"),
+            (104, 200, 44, 34, 17, "all"),
+            (154, 200, 68, 34, 17, "all"),
+            (228, 200, 68, 34, 17, "all"),
+        ])
 
     def test_off_a_mac_nothing_is_cut(self):
         p = pill()
@@ -335,8 +346,7 @@ class TestAPressOnTheMacPillIsTraced(unittest.TestCase):
         p._panel_open = False
         with mock.patch.object(uc.sys, "platform", platform), \
                 mock.patch.dict(uc.os.environ, {uc.MAC_NO_SHAPE_ENV: "1"}), \
-                mock.patch.object(p, "_talk_end"), mock.patch.object(p, "_tap"), \
-                mock.patch.object(p, "_on_pin", return_value=False):
+                mock.patch.object(p, "_talk_end"), mock.patch.object(p, "_tap"):
             p._on_press(mock.Mock(x=10, y=10, x_root=500, y_root=800))
             p._on_release(mock.Mock())
         return [c for c in p.trace.call_args_list if c.args[:1] == ("pill",)]
@@ -426,5 +436,5 @@ class TestTheBlockedStripGoesToTheSwitch(unittest.TestCase):
         p._shell_h = uc.PILL_H + uc.NOTICE_H
         p._capsule_off = uc.NOTICE_H
         with mock.patch.object(uc, "_open_mac_mic_settings") as opened:
-            p._on_press(mock.Mock(y=p.dev(uc.NOTICE_H - 1)))
+            p._on_press(mock.Mock(x=0, y=p.dev(uc.NOTICE_H - 1)))
         opened.assert_called_once_with()

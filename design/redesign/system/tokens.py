@@ -105,8 +105,8 @@ PILL_EXTRA = {
     "STAGE_DARK": "#2B2E34", "STAGE_LIGHT": "#ECE9E4", "TOOLTIP": "#0E1013", "STAGE_CAPTION": "#A5A9B2",
 }
 PILL_GEOMETRY = {
-    "PILL_W": 120, "PRIMARY_PILL_W": 192, "PILL_H": 34, "PILL_RADIUS": 17,
-    "PILL_PAD_X": 12, "PILL_GAP": 9,
+    "PILL_W": 120, "PRIMARY_PILL_W": 192, "PRIMARY_MARK_X": 24, "PRIMARY_MARK_W": 20,
+    "PILL_H": 34, "PILL_RADIUS": 17, "PILL_PAD_X": 12, "PILL_GAP": 9,
     "PANEL_W": 400, "BARS": 15, "BAR_W": 2, "BAR_GAP": 2, "METER_REST_H": 3,
 }
 
@@ -366,7 +366,7 @@ def render_home_css() -> str:
 
 
 def _python_pill() -> list[str]:
-    body = ["# The pill (dark in every theme; its resting geometry is unchanged)"]
+    body = ["# The pill (dark in every theme; generated primary-capsule anchors)"]
     for k, v in {**PILL, **PILL_EXTRA}.items():
         body.append(f'{k} = "{v}"')
     for k, v in PILL_GEOMETRY.items():

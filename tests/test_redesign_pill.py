@@ -1,6 +1,5 @@
 """The redesign's split pill, exercised through its draw and frame seams."""
 
-import hashlib
 import sys
 import tempfile
 import unittest
@@ -37,6 +36,78 @@ class TestPrimaryPill(unittest.TestCase):
             (124, 0, 68, 34, 17, "all"),
         ])
 
+    def test_capture_compatibility_cannot_unmount_the_primary_capsules(self):
+        p = pill(State.IDLE, armed=False)
+        p._set_split(False)
+        self.assertTrue(p._split)
+        self.assertFalse(p._split_tooltip_visible)
+        p._hover_part = REFINE
+        p._set_split(True)
+        self.assertTrue(p._split)
+        self.assertTrue(p._split_tooltip_visible)
+
+
+class TestPrimaryPillStates(unittest.TestCase):
+    def test_opening_listening_and_waiting_keep_the_same_three_capsules(self):
+        p = panel_pill(State.IDLE, armed=True, panel_flows=False)
+        p._press_talking = True
+        p.session.opening_mic = True
+        p._pump_listening()
+        p._draw()
+        self.assertTrue(p._split)
+        self.assertEqual(p._notice_text, "Opening the microphone…")
+        self.assertEqual(len(bodies(p, uc.SHELL)), 4)
+        self.assertEqual(p._ring_colour(), "")
+
+        p.session.opening_mic = False
+        p.session.state = State.LISTENING
+        p._draw()
+        self.assertTrue(p._split)
+        self.assertIn(uc.HEARING, [line[1] for line in p.canvas.lines])
+        ox = (p._shell_w - uc.PILL_W) / 2
+        self.assertEqual([bbox for _points, bbox in bodies(p, uc.SHELL)
+         if bbox[3] - bbox[1] == uc.PILL_H][-3:], [
+            (ox, uc.NOTICE_H, ox + 44, uc.NOTICE_H + 34),
+            (ox + 50, uc.NOTICE_H, ox + 118, uc.NOTICE_H + 34),
+            (ox + 124, uc.NOTICE_H, ox + 192, uc.NOTICE_H + 34),
+        ])
+
+        p._notice = 0
+        p.session.state = State.REFINING
+        p.session.mode = REFINE
+        p.session.waited = 4.0
+        p._pump_waiting()
+        p._draw()
+        self.assertTrue(p._split)
+        self.assertEqual(p._notice_text, "Rewriting your words · 4 s")
+        self.assertIn(uc.WAITING, [line[1] for line in p.canvas.lines])
+        ox = (p._shell_w - uc.PILL_W) / 2
+        self.assertEqual([bbox for _points, bbox in bodies(p, uc.SHELL)
+         if bbox[3] - bbox[1] == uc.PILL_H][-3:], [
+            (ox, uc.NOTICE_H, ox + 44, uc.NOTICE_H + 34),
+            (ox + 50, uc.NOTICE_H, ox + 118, uc.NOTICE_H + 34),
+            (ox + 124, uc.NOTICE_H, ox + 192, uc.NOTICE_H + 34),
+        ])
+
+    def test_outcome_card_docks_to_capsules_instead_of_a_legacy_foot(self):
+        p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
+        p.on_send = mock.Mock(return_value="")
+        p._landing = (1, "The release is gonna move.")
+        p.paste_target = 1
+        p._land("The release will move.")
+        p._draw()
+        self.assertTrue(p._split)
+        self.assertTrue(p._panel_open)
+        capsule_boxes = [bbox for _points, bbox in bodies(p, uc.SHELL)]
+        self.assertEqual(capsule_boxes[-3:], [
+            ((p._shell_w - 192) / 2, p._capsule_off,
+             (p._shell_w - 192) / 2 + 44, p._capsule_off + 34),
+            ((p._shell_w - 192) / 2 + 50, p._capsule_off,
+             (p._shell_w - 192) / 2 + 118, p._capsule_off + 34),
+            ((p._shell_w - 192) / 2 + 124, p._capsule_off,
+             (p._shell_w - 192) / 2 + 192, p._capsule_off + 34),
+        ])
+
 
 class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
     def test_three_icon_capsules_have_six_pixel_keyed_gaps(self):
@@ -62,31 +133,35 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
             [(call.args[3], call.args[4]) for call in mode.call_args_list],
             [(uc.MODE_TINT[REFINE], "refine"), (uc.MODE_TINT[CONVERSE], CONVERSE)])
 
-    def test_frame_opens_at_150ms_and_closes_at_300ms(self):
-        p = pill(State.IDLE, armed=False)
+    def test_primary_capsules_stay_up_while_tooltip_uses_150_and_300ms(self):
+        p = pill(State.IDLE, armed=False, _hover_part=REFINE)
         with mock.patch.object(uc.time, "perf_counter", return_value=10.0):
             p._on_enter()
             p._frame()
-        self.assertFalse(p._split)
+        self.assertTrue(p._split)
+        self.assertFalse(p._split_tooltip_visible)
         with mock.patch.object(uc.time, "perf_counter", return_value=10.149):
             p._frame()
-        self.assertFalse(p._split)
+        self.assertFalse(p._split_tooltip_visible)
         with mock.patch.object(uc.time, "perf_counter", return_value=10.150):
             p._frame()
         self.assertTrue(p._split)
+        self.assertTrue(p._split_tooltip_visible)
         with mock.patch.object(uc.time, "perf_counter", return_value=11.0):
             p._on_leave()
             p._frame()
         with mock.patch.object(uc.time, "perf_counter", return_value=11.299):
             p._frame()
-        self.assertTrue(p._split)
+        self.assertTrue(p._split_tooltip_visible)
         with mock.patch.object(uc.time, "perf_counter", return_value=11.300):
             p._frame()
-        self.assertFalse(p._split)
+        self.assertTrue(p._split)
+        self.assertFalse(p._split_tooltip_visible)
 
     def test_tooltip_names_the_mode_and_its_current_keys(self):
         p = pill(State.IDLE, armed=False, _split=True, _shell_w=192,
-                 _hover_part="refine", _split_hint=True)
+                 _hover_part="refine", _split_hint=True,
+                 _split_tooltip_visible=True)
         p.hotkeys = SimpleNamespace(
             chord=SimpleNamespace(describe=lambda: "⌃⌘"),
             ask_chord=SimpleNamespace(describe=lambda: "⌃⌥⌘"),
@@ -98,7 +173,7 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
         self.assertIn("Drag to move", said)
         self.assertNotIn("Refine ⌥⇧X\nDrag to move", said)
 
-    def test_draft_and_pin_marks_have_resting_tooltips_without_splitting(self):
+    def test_draft_and_pin_marks_live_on_the_primary_dictate_capsule(self):
         for attrs, expected in (
                 ({"_drafting": 1}, "Terminal holds a draft until you send it"),
                 ({"pinned": 1, "pinned_name": "Terminal"},
@@ -107,9 +182,10 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
                 p = panel_pill(State.IDLE, armed=False, **attrs)
                 p.session.target_app = "Terminal"
                 p._hovering = True
-                p._on_hover(mock.Mock(x=p.dev(uc.PILL_W - 8), y=p.dev(17)))
+                p._split_tooltip_visible = True
+                p._on_hover(mock.Mock(x=p.dev(34), y=p.dev(17)))
                 self.assertEqual(p._split_tooltip(), (expected,))
-                self.assertFalse(p._split)
+                self.assertTrue(p._split)
                 p._draw()
                 self.assertIn(expected, [item[1] for item in p.canvas.texts])
 
@@ -192,8 +268,7 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         p._on_release()
         self.assertEqual(p.session.mode, REFINE)
         p._open_capsule_menu.assert_not_called()
-        p._set_split(False)
-        p._split = True
+        p._hover_part = ""
         p._on_press(mock.Mock(x=105, y=17, x_root=105, y_root=17))
         p._on_release()
         p._open_capsule_menu.assert_called_once_with(REFINE)
@@ -274,24 +349,23 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         p._frame()
         self.assertLessEqual(p._meter_level, 0.08)
 
-    def test_hearing_meter_is_green_in_every_mode(self):
-        from test_ui_compact import meter_bars
+    def test_hearing_ring_is_green_on_the_active_capsule_in_every_mode(self):
+        from test_ui_compact import rings, strokes
         for mode in (DICTATE, REFINE, CONVERSE):
             with self.subTest(mode=mode):
                 p = pill(State.LISTENING, mode=mode, armed=True,
                          _meter_level=0.8)
                 p._draw()
-                self.assertTrue(meter_bars(p, uc.HEARING))
-                self.assertFalse(meter_bars(p, uc.MODE_TINT[mode])
-                                 if mode != DICTATE else False)
+                self.assertEqual(rings(p), [uc.HEARING])
+                self.assertEqual(len(strokes(p, uc.HEARING)), 1)
 
-    def test_waiting_meter_is_one_blue_run_without_a_spinner(self):
-        from test_ui_compact import meter_bars
+    def test_waiting_ring_is_one_blue_capsule_without_a_spinner(self):
+        from test_ui_compact import rings, strokes
         p = pill(State.REFINING, mode=REFINE, armed=True)
         with mock.patch.object(uc.time, "perf_counter", return_value=4.0):
             p._draw()
-        self.assertEqual(len(meter_bars(p, uc.WAITING)), 6)
-        self.assertEqual(len(meter_bars(p, uc.METER_UNLIT)), uc.BARS - 6)
+        self.assertEqual(rings(p), [uc.WAITING])
+        self.assertEqual(len(strokes(p, uc.WAITING)), 1)
 
     def test_waiting_lines_name_the_outcome_and_elapsed_seconds(self):
         p = panel_pill(State.REFINING, mode=REFINE, panel_flows=False)
@@ -332,7 +406,11 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
         self.assertEqual(p._notice_button_rect(), (0, 0, 0, 0))
         body = [bbox for _points, bbox in bodies(p, uc.SHELL)]
         self.assertIn((0, 0, p._shell_w, uc.NOTICE_H), body)
-        self.assertIn((0, uc.NOTICE_H, uc.PILL_W, uc.NOTICE_H + uc.PILL_H), body)
+        self.assertEqual(body[-4:-1], [
+            (0, uc.NOTICE_H, 44, uc.NOTICE_H + uc.PILL_H),
+            (50, uc.NOTICE_H, 118, uc.NOTICE_H + uc.PILL_H),
+            (124, uc.NOTICE_H, 192, uc.NOTICE_H + uc.PILL_H),
+        ])
 
     def test_strip_is_ui_face_and_under_75_characters(self):
         p = panel_pill(_notice=2, _shell_h=uc.PILL_H + uc.NOTICE_H)
@@ -370,11 +448,10 @@ class TestTheStripStaysPlainAndUseful(unittest.TestCase):
 
     def test_held_draft_has_a_mark_without_a_new_ring_meaning(self):
         p = pill(State.IDLE, armed=False, _drafting=1)
-        p._draw()
-        mark = [line for line in p.canvas.lines
-                if line[1] == uc.MUTED and len(line[0]) == 4
-                and min(line[0][0::2]) >= uc.PIN_X - 2]
-        self.assertTrue(mark, "the draft document glyph was not drawn")
+        with mock.patch.object(uc.glyphs, "draft", wraps=uc.glyphs.draft) as draft:
+            p._draw()
+        draft.assert_called_once()
+        self.assertEqual(draft.call_args.args[1:3], (27, 9))
         self.assertEqual(p._ring_colour(), "")
 
 
