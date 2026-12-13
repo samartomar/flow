@@ -24,6 +24,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
+import flow.flow_window as flow_window_module  # noqa: E402
 from flow.flow_notes import NoteStore  # noqa: E402
 from flow.flow_window import FlowWindow, attach_tk  # noqa: E402
 from flow.history import ANSWERED, ASKED, make_entry  # noqa: E402
@@ -149,9 +150,11 @@ def run_walk(out: Path, cases: list[dict], reference, production, compare,
         "repository": str(REPO), "revision": _revision(),
         "summary": summary, "cases": results,
     }
-    (out / "run-manifest.json").write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(json.dumps(summary, sort_keys=True))
+    with (out / "run-manifest.json").open("w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    json.dump(summary, sys.stdout, sort_keys=True)
+    print()
     return 1 if not summary["captured_pairs"] or summary["fail"] else 0
 
 
@@ -245,7 +248,8 @@ class NativeWalk:
         self.root.withdraw()
         self.tmp = tempfile.TemporaryDirectory()
         self.session = shots.FakeSession()
-        self.session.cli = SimpleNamespace(name="claude")
+        self.system_dark = flow_window_module._system_dark
+        self.session.cli = "claude"
         self.session.target_app = "Terminal"
         self.session.jobs = SimpleNamespace(jobs=[])
         self.session.conversation = "conv-retry"
@@ -268,6 +272,7 @@ class NativeWalk:
         self.window.answer = ANSWER
 
     def close(self):
+        flow_window_module._system_dark = self.system_dark
         try:
             self.window.view.tk.destroy()
         finally:
@@ -280,7 +285,25 @@ class NativeWalk:
 
     def reset(self, case):
         w, s = self.window, self.session
+        entry = w.view.widget("composer-entry")
+        if entry is not None:
+            entry.configure(state="normal")
+            entry.delete(0, "end")
+        w.notes = NoteStore(Path(self.tmp.name) / case["id"])
+        w.tabs = []
+        w.current = None
+        s.conversation = "conv-retry"
+        s.exchanges = [
+            make_entry(ASKED, "Should retry live in the worker or scheduler?"),
+            make_entry(ANSWERED, ANSWER),
+        ]
+        self.note = w.new_note(NOTE, target=99, target_app="Terminal")
+        w.notes.create("# Release note\n\nA small note")
+        w.open_conversation()
+        w.answer = ANSWER
         s.profile.theme = case["theme"]
+        flow_window_module._system_dark = (lambda: True) if case["theme"] == "system" else self.system_dark
+        case["system_color_scheme"] = "dark (controlled OS remap)" if case["theme"] == "system" else "host"
         s.profile.lens = "architecture"
         s.profile.lens_keys = lambda: ("none", "architecture", "business")
         s.profile.lens_label = lambda key: {
@@ -294,10 +317,13 @@ class NativeWalk:
         w.previewing = False
         w.versions_open = False
         w.lenses_open = False
+        w.more_open = False
+        w.composer_text = ""
+        w.job_changes_open = False
         w.ask_drawer = False
         w.streaming = ""
         w.windows = False
-        s.cli = SimpleNamespace(name="claude")
+        s.cli = "claude"
         s._provider = lambda: "claude"
         s.jobs.jobs = []
         s.events = lambda: []
@@ -342,8 +368,10 @@ class NativeWalk:
             entry.insert(0, "/")
             entry.event_generate("<KeyRelease>", keysym="slash")
             self.update()
-            if not w.lenses_open or w.view.widget("composer-entry").get() != "/":
-                raise RuntimeError("real slash interaction did not open the lens list")
+            composer_value = w.view.widget("composer-entry").get()
+            if not w.lenses_open or composer_value != "/":
+                raise RuntimeError(f"real slash interaction did not open the lens list: "
+                                   f"text={composer_value!r}, open={w.lenses_open}")
             case["interactions"].append("typed / and generated KeyRelease in composer")
         elif number == 5:
             self.note_state()
@@ -477,6 +505,11 @@ def reference_shot(browser, case, path):
         page.emulate_media(color_scheme="dark" if case["theme"] in ("dark", "system") else "light")
         page.goto((REPO / case["reference_html"]).as_uri(), wait_until="load")
         page.evaluate("theme => { document.documentElement.dataset.theme = theme; }", case["theme"])
+        page.evaluate("""() => {
+            const style = document.createElement('style');
+            style.textContent = '.fw { bottom: auto; height: 640px; }';
+            document.head.appendChild(style);
+        }""")
         if case["text_scale"] != 100:
             page.evaluate("scale => { document.body.style.zoom = `${scale}%`; }", case["text_scale"])
         page.evaluate("document.fonts.ready")
