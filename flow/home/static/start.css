@@ -16,13 +16,13 @@ body.first .appearance { display: none; }
 .lights i { width: 12px; height: 12px; border-radius: 50%; background: #E5554B; }
 .lights i:nth-child(2) { background: #F0B53C; }
 .lights i:nth-child(3) { background: #5DBE4C; }
-.fr .brand { display: flex; align-items: center; gap: 8px; padding: 0; font: 600 var(--size-lead)/24px var(--font-ui); }
+.fr .brand { display: flex; align-items: center; gap: 8px; padding: 0; font: 600 15px/22px var(--font-ui); }
 .fr .brand .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--base-pill-shell); color: var(--base-pill-text); display: grid; place-items: center; }
 .fr .brand .mark .fr-icon, .fr .brand .mark svg { width: 16px; height: 16px; }
 .fr .steps { display: flex; gap: 4px; margin-left: 24px; min-width: 0; }
-.fr .steps > span { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px; font: 500 var(--size-caption)/16px var(--font-ui); color: var(--ink-3); white-space: nowrap; }
+.fr .steps > span { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px; font: 500 13px/18px var(--font-ui); color: var(--ink-3); }
 .fr .steps > span.done { color: var(--ink-2); }
-.fr .steps > span.done .fr-icon { color: var(--hearing-mark); width: 12px; height: 12px; }
+.fr .steps > span.done .fr-icon { color: var(--hearing-mark); }
 .fr .steps > span.on { background: var(--sheet); color: var(--ink); box-shadow: var(--elev-1); }
 .fr .skip { margin-left: auto; flex: none; }
 .frmain { display: grid; justify-items: center; align-content: start; padding: 72px 28px 8px; min-height: 0; }
@@ -30,6 +30,7 @@ body.first .appearance { display: none; }
 .fr-heading h1 { margin: 0; font: var(--text-page); letter-spacing: -.01em; }
 .fr-heading .lede, .frcard > .lede { margin: 8px 0 0; color: var(--ink-2); font: var(--text-lead); max-width: 34em; }
 .fr-centre { justify-content: center; text-align: center; margin: 0 auto; }
+.frcard > .lede.fr-centre { margin: 0 auto; }
 .frfoot { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 16px; }
 .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .mode { border-radius: 12px; box-shadow: 0 0 0 1px var(--line); padding: 16px; display: grid; gap: 8px; align-content: start; }
@@ -42,13 +43,14 @@ body.first .appearance { display: none; }
 .hint { display: flex; gap: 10px; align-items: center; color: var(--ink-2); }
 .hint > .fr-icon { color: var(--ink-3); align-self: flex-start; margin-top: 2px; }
 .perms { display: grid; }
-.perm { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.perm { display: grid; grid-template-columns: 28px 1fr auto; gap: 12px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
 .perm:first-child { border-top: 0; }
 .perm .tick { width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; box-shadow: 0 0 0 1.4px var(--line); }
 .perm.done .tick { background: var(--hearing-mark); color: var(--on-primary); box-shadow: none; }
 .perm.wait .tick { color: var(--waiting-mark); }
 .perm b { font-weight: 500; display: block; }
-.perm span.s, .mics .opt .s { color: var(--ink-3); font: var(--text-caption); display: block; }
+.perm span.s, .mics .opt .s { color: var(--ink-3); font: var(--text-caption); }
+.mics .opt .s { display: block; }
 .t-caption { color: var(--ink-3); font: var(--text-caption); }
 .ok { display: flex; gap: 10px; align-items: center; color: var(--hearing-text); font-weight: 500; margin: 0; }
 .bad { display: flex; gap: 10px; align-items: flex-start; }
