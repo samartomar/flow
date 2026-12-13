@@ -37,13 +37,27 @@ class DictateService:
             "steps": [{"name": name, "state": "waiting", "detail": ""}
                       for name in ("Microphone", "Hearing", "Corrections", "Landing")],
         }
+        workspace = getattr(self.api.session, "workspace", "") or ""
+        project = workspace.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        commands = [
+            {"say": "scratch that", "does": "Removes what you just said"},
+            {"say": "change Tuesday to Thursday", "does": "Fixes a word in what landed"},
+            {"say": "polish that", "does": "Refines what just landed"},
+            {"say": "make it shorter", "does": "Refines it shorter"},
+            {"say": "new line · new paragraph", "does": "Breaks the line"},
+            {"say": page["send"]["word"], "does": "Sends a held draft"},
+            {"say": page["send"]["enter_word"], "does": "Sends and presses Enter"},
+            {"say": "done", "does": "Ends one piece of writing"},
+        ]
         return {
             "corrections": {
                 "enabled": dictionary["enabled"], "pairs": pairs,
                 "learned": dictionary["learned"], "used": dictionary["used"],
                 "legacy_lines": len(dictionary["terms"]), "cap": dictionary["cap"],
+                "project": project,
             },
-            "commands": page["commands"], "send": page["send"],
+            "commands": commands, "send": page["send"],
+            "shortcuts": self.api._shortcut_names(),
             "voice": {"tune": page["tune"], "check": page["check"],
                       "history": accuracy_measurements(self.api.home),
                       "accuracy": accuracy_summary(self.api.home),
@@ -264,8 +278,10 @@ class DictateService:
             raise ApiError("the action is start, record, stop or cancel")
         if why:
             raise ApiError(why)
-        return self.api.dictate_page({}) if body.get("page") == "dictate" \
-            else self.api.voice_page({})
+        if body.get("page") == "dictate":
+            return self.api.dictate_page({})
+        legacy = self.api.voice_page({})
+        return {**legacy, **self.api.dictate_page({})}
 
 
 globals().update({name: value for name, value in vars(_api).items()
