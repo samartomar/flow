@@ -10,6 +10,34 @@ from test_home import TestTheServerAnswersOnlyItsOwnWindow
 STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
 
 
+class TestGeneratedHomeIcons(unittest.TestCase):
+    def test_icon_api_uses_the_generated_drawings_and_legacy_names(self):
+        import importlib.util
+
+        source = (STATIC / "app.js").read_text(encoding="utf-8")
+        icons_path = STATIC.parents[2] / "design" / "redesign" / "system" / "icons.py"
+        spec = importlib.util.spec_from_file_location("home_generated_icons", icons_path)
+        icons = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(icons)
+        self.assertNotIn("const PATHS = {", source)
+        for name, (body, _use) in icons.ICONS.items():
+            with self.subTest(icon=name):
+                key = f'"{name}"' if "-" in name else name
+                self.assertIn(f'{key}: \'{body}\'', source)
+        for legacy, drawn in {
+            "wave": "voice", "chat": "ask", "layers": "models", "sliders": "settings",
+            "system": "app", "chip": "app", "lock": "shield", "warn": "warning",
+            "circle": "info", "circlecheck": "success", "refresh": "retry",
+            "arrow": "send", "pencil": "refine", "bookmark": "keep", "aside": "warning",
+            "x": "close",
+        }.items():
+            with self.subTest(legacy=legacy):
+                self.assertIn(f'{legacy}: "{drawn}"', source)
+        self.assertIn('viewBox="0 0 16 16"', source)
+        self.assertIn("sw = STROKE", source)
+        self.assertIn("GENERATED_PATHS[ICON_ALIASES[name] || name]", source)
+
+
 class TestPageRuntime(unittest.TestCase):
     def test_register_ensure_render_and_action_delegate_with_shared_context(self):
         script = r"""
