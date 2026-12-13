@@ -27,13 +27,16 @@ class TestFirstRunSurface(unittest.TestCase):
                     self.assertEqual(page.locator("html").get_attribute("data-flow-text-size"), "200")
                     page.evaluate("window.flowFirstRunCapture('14-history')")
                     self.assertTrue(page.locator(".frtop .brand svg").is_visible())
-                    with self.subTest("active step visible"):
+                    with self.subTest("progress labels are never cut off"):
                         step = page.locator('.steps [aria-current="step"]')
                         self.assertEqual(step.inner_text(), "History")
                         self.assertTrue(step.evaluate("""el => {
-                            const step = el.getBoundingClientRect();
                             const nav = el.parentElement.getBoundingClientRect();
-                            return step.left >= nav.left && step.right <= nav.right;
+                            return el.offsetWidth > 0 && [...el.parentElement.children].every(item => {
+                                if (!item.offsetWidth) return true;
+                                const box = item.getBoundingClientRect();
+                                return box.left >= nav.left && box.right <= nav.right;
+                            });
                         }"""))
                     page.evaluate("window.flowFirstRunCapture('10-languages')")
                     german = page.locator('[data-fr-language][value="de"]')

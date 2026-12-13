@@ -45,7 +45,7 @@
       row({name: "Text size", value: `${textSize()}%`, action: "mac-text-size-open"}) +
       toggle({name: "Pause media", value: "Music and video pause while you talk", on: !!mac.pause_media, action: "mac-pause-media"}) +
       toggle({name: "Sounds", value: "A tick when Flow starts and stops listening", on: !!mac.sounds, action: "mac-sounds"}) +
-      `<div class="settings-value-row"><span class="settings-name">Updates</span><span class="settings-value">${updates.ready ? `Flow ${esc(updates.ready)} is available` : `Flow ${esc(updates.version || data.version || "")}`}</span>` +
+      `<div class="settings-value-row"><span class="settings-name">Updates</span><span class="settings-value">${updates.ready ? `Flow ${esc(updates.ready)} is available<span class="settings-detail">Download and install the update to use it.</span>` : `Flow ${esc(updates.version || data.version || "")}`}</span>` +
       `<button type="button" class="btn ${updates.ready ? "btn-primary" : "btn-secondary"} sm" data-act="${updates.ready ? "mac-download-update" : "mac-check-update"}">${updates.ready ? "Download" : "Check now"}</button></div>` +
       `</div>${updateLine ? `<p id="mac-update-line" class="note" role="status">${esc(updateLine)}</p>` : ""}</div>`;
   }

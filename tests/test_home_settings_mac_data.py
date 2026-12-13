@@ -191,7 +191,7 @@ assert.equal(sections.mac.title, 'This Mac');
   assert.match(ready, /Flow 0.9.3 is available/);
   assert.doesNotMatch(ready, /Restart to update/);
   assert.doesNotMatch(ready, /Restarting waits/);
-  assert.match(ready, /Download/);
+  assert.match(ready, /Download and install the update to use it\./);
   assert.equal('mac-restart-update' in sections.mac.actions, false);
   const calls = [];
   context.run = (operation) => operation();

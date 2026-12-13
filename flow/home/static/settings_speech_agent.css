@@ -18,8 +18,8 @@
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .settings-speech-progress::-webkit-progress-bar { background: var(--sheet-sunken); }
-.settings-speech-progress::-webkit-progress-value { border-radius: 2px; background: var(--waiting-mark); }
-.settings-speech-progress::-moz-progress-bar { border-radius: 2px; background: var(--waiting-mark); }
+.settings-speech-progress::-webkit-progress-value { border-radius: 2px; background: var(--hearing-mark); }
+.settings-speech-progress::-moz-progress-bar { border-radius: 2px; background: var(--hearing-mark); }
 .settings-speech-controls {
   display: flex;
   align-items: center;

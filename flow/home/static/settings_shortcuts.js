@@ -4,6 +4,7 @@
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || "");
   const names = mac ? {ctrl: "⌃", alt: "⌥", shift: "⇧", win: "⌘", enter: "↩", space: "Space"} :
     {ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", enter: "Enter", space: "Space"};
+  const heldNames = mac ? {ctrl: "⌃ control", alt: "⌥ option", shift: "⇧ shift", win: "⌘ command"} : names;
   const buttons = {mouse3: "Mouse middle button", mouse4: "Mouse side button (back)",
     mouse5: "Mouse side button (forward)", headset_call: "Headset call button"};
   const fixed = [
@@ -31,7 +32,24 @@
     `data-action="${esc(action)}">${shortcut ? "Change" : "Set key"}</button></div>`;
   const group = (title, rows) => `<section class="settings-group"><h4>${title}</h4>` +
     `<div class="settings-rows">${rows}</div></section>`;
+  const shortcutOwner = (shortcut) => {
+    const normalize = (value) => String(value || "").toLowerCase().split("+").sort().join("+");
+    const target = normalize(shortcut);
+    if (!target) return "";
+    const matches = (value) => normalize(value) === target;
+    const {chord, ask_chord, hotkeys = []} = currentData.shortcuts || {};
+    if (matches(chord?.keys || chord?.describe)) return "Dictate";
+    if (matches(ask_chord?.keys || ask_chord?.describe)) return "Ask";
+    const owner = hotkeys.find(item => matches(item.shortcut || item.override));
+    if (owner) return fixed.find(([action]) => owner.action === action)?.[1] || owner.label;
+    const style = currentData.writing?.styles?.find(item => matches(currentData.style_shortcuts?.[item.key]));
+    return style?.label || style?.name;
+  };
   const warning = (result) => {
+    if (result.code === "flow_key") {
+      const owner = shortcutOwner(result.shortcut);
+      if (owner) return `<strong>${esc(owner)} already uses ${esc(shortcutName(result.shortcut))}.</strong>`;
+    }
     if (result.code === "voiceover") return "<strong>VoiceOver uses ⌃ ⌥.</strong> Flow gives these up while VoiceOver runs.";
     if (result.code === "mouse_right") return "<strong>The right button opens menus.</strong> Use a side button, the middle button or a headset button.";
     if (result.code === "mouse_left") return "<strong>The left button clicks and selects.</strong> Use a side button, the middle button or a headset button.";
@@ -55,7 +73,7 @@
         `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">Try again</button></div>`;
     }
     const partial = recorder.mods?.length ? `<span class="say">Holding <span class="keys">${recorder.mods.map((part) =>
-      `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` : recorder.buttonPrompt ?
+      `<span class="kbd lit">${esc(heldNames[part])}</span>`).join("")}</span></span>` : recorder.buttonPrompt ?
       `<span class="say">Hold keys, or press a mouse or headset button <span class="caret"></span></span>` :
       `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span></span>`;
     return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +

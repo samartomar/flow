@@ -125,6 +125,7 @@ const context = {
   api: async (route, body) => {
     if (route === 'settings') { nativeReads++; return {recorder: {event: nativeReads === 3 ? 'mouse2' : ''}}; }
     if (route === 'settings/recorder/validate') {
+      if (body.shortcut === 'alt+shift+z') return {accepted: false, code: 'flow_key'};
       if (body.shortcut === 'ctrl+alt+x') return {accepted: false, code: 'voiceover', reason: 'VoiceOver'};
       if (body.shortcut === 'mouse2') return {accepted: false, code: 'mouse_right', reason: 'right'};
       return {accepted: true, binding: body.shortcut};
@@ -157,7 +158,12 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   listeners.keydown.at(-1)(key('Control', {ctrlKey: true}));
   let partial = definition.render(base, context);
   assert.match(partial, /Holding/);
-  assert.match(partial, /class="kbd lit"/);
+  assert.match(partial, /class="kbd lit">⌃ control/);
+  listeners.keydown.at(-1)(key('z', {altKey: true, shiftKey: true}));
+  await new Promise((resolve) => setImmediate(resolve));
+  base.shortcuts.hotkeys = [{action: 'paste_last', shortcut: 'shift+alt+z'}];
+  assert.match(definition.render(base, context), /Paste last already uses ⌥ ⇧ Z\./);
+  await definition.actions['shortcut-retry']({dataset: {}}, context);
   listeners.keydown.at(-1)(key('x', {ctrlKey: true, altKey: true}));
   await new Promise((resolve) => setImmediate(resolve));
   let html = definition.render(base, context);
