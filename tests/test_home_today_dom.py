@@ -165,15 +165,17 @@ class TestTodayRealDom(unittest.TestCase):
         with self.page.expect_request("**/api/history/choice") as kept:
             self.page.locator("[data-act='today-history-keep']").click()
         self.assertEqual(json.loads(kept.value.post_data), {"choice": "keep"})
-        self.assertEqual(self.page.locator("[data-act='today-languages']").get_attribute("href"), "#/settings")
+        self.page.locator("[data-act='today-languages']").click()
+        expect(self.page.locator(".listening-languages")).to_be_visible()
 
     def test_no_agent_keeps_dictation_ready_and_opens_agent_settings(self):
         self.load(change=lambda data: data.update(agent_available=False))
         banner = self.page.locator(".today-banner.info")
         self.assertIn("Refine and Ask are off.", banner.inner_text())
-        self.assertEqual(banner.locator("a").get_attribute("href"), "#/settings")
         self.assertIn("Ready for dictation", self.page.locator("#status").inner_text())
         self.assertIn("No agent: Refine and Ask are off", self.page.locator("#status").inner_text())
+        banner.locator("a").click()
+        expect(self.page.locator(".settings-agent-current")).to_be_visible()
 
     def test_needs_you_banner_and_health_use_the_real_permission_fix(self):
         failure = {"code": "permission_off", "level": 3, "sentence": "Input Monitoring is off",
