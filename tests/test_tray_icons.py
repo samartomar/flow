@@ -1,5 +1,6 @@
 import hashlib
 import json
+import struct
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,6 +33,17 @@ class TestRuntimeTrayIcons(unittest.TestCase):
                             self.assertEqual(pixels.dtype.name, "uint8")
                             self.assertEqual(hashlib.sha256(pixels.tobytes()).hexdigest(),
                                              expected["frames"][str(size)])
+
+    def test_each_dpi_resource_is_the_matching_in_memory_dib_frame(self):
+        data = tray_icons.ico("working", "dark")
+        for index, size in enumerate(tray_icons.SIZES):
+            with self.subTest(size=size):
+                directory = struct.unpack_from("<BBBBHHII", data, 6 + 16 * index)
+                length, offset = directory[-2:]
+                resource = tray_icons.icon_resource("working", "dark", size)
+                self.assertEqual(resource, data[offset:offset + length])
+                header = struct.unpack_from("<Iii", resource)
+                self.assertEqual(header, (40, size, size * 2))
 
     def test_the_developer_exporter_uses_the_runtime_generator(self):
         with mock.patch.object(tray_icons, "ico", return_value=b"runtime resource") as ico:

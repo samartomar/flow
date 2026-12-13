@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from functools import lru_cache
 
 import numpy as np
 
@@ -116,6 +117,7 @@ def _dib(pixels: np.ndarray) -> bytes:
     return header + bgra + bytes(mask_row * h)
 
 
+@lru_cache(maxsize=None)
 def ico(health: str, theme: str) -> bytes:
     """Return the five native-size DIB frames as one ICO container."""
     images = [(size, _dib(render(size, health, theme))) for size in SIZES]
@@ -125,3 +127,15 @@ def ico(health: str, theme: str) -> bytes:
         out += struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(data), offset)
         offset += len(data)
     return out + b"".join(data for _, data in images)
+
+
+def icon_resource(health: str, theme: str, side: int) -> bytes:
+    """Return the closest native DIB frame for CreateIconFromResourceEx."""
+    selected = min(SIZES, key=lambda size: (abs(size - side), size))
+    data = ico(health, theme)
+    for index in range(len(SIZES)):
+        directory = struct.unpack_from("<BBBBHHII", data, 6 + 16 * index)
+        length, offset = directory[-2:]
+        if directory[0] == selected:
+            return data[offset:offset + length]
+    raise ValueError(f"missing {selected}px tray icon")
