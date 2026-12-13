@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import subprocess
 import unittest
@@ -7,6 +8,37 @@ STATIC = Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
 
 
 class TestFirstRunSurface(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
+    def test_start_route_serves_and_renders_the_registered_surface(self):
+        from playwright.sync_api import sync_playwright
+
+        from flow.home import demo
+        from scripts.home_reel import _channel
+
+        home, session = demo.build()
+        try:
+            session.asr = demo.FakeParakeet("gpu")
+            home.gpu_auto = "use"
+            home.hotkeys.chord = demo.FakeChord("ctrl+cmd")
+            home.hotkeys.ask_chord = demo.FakeChord("ctrl+opt+cmd")
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(channel=_channel(), headless=True)
+                try:
+                    page = browser.new_page()
+                    responses = {}
+                    page.on("response", lambda response: responses.update(
+                        {response.url.rsplit("/", 1)[-1]: response.status})
+                        if response.url.endswith(("/start.js", "/start.css")) else None)
+                    page.goto(home.url("start"), wait_until="load")
+                    page.wait_for_selector(".fr-body")
+                    self.assertEqual(responses, {"start.js": 200, "start.css": 200})
+                    self.assertEqual(page.locator(".frtop").count(), 1)
+                    self.assertEqual(page.locator(".fr-head").count(), 0)
+                finally:
+                    browser.close()
+        finally:
+            home.close()
+
     def test_all_sixteen_drawn_states_render_through_the_start_page(self):
         states = [
             "1-welcome", "2-permissions-asking", "3-permissions-not-in-list",
