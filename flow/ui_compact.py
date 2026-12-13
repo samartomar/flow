@@ -1867,6 +1867,12 @@ class CompactPill(tk.Tk):
             if not self._panel_open or self._panel_mode == FAILURE:
                 self._show_failure_details(card)
         elif card is None and self._panel_mode == FAILURE:
+            # Standing failures open only on request. Keep their details
+            # readable until the cause clears or the user closes the card.
+            if self._failure_card and any(
+                    f["level"] >= 3 and f["code"] == self._failure_card["code"]
+                    for f in failures):
+                return
             self._failure_card = None
             self._close_panel()
 
@@ -4961,7 +4967,7 @@ class CompactPill(tk.Tk):
         heard block, air, the result tag and block where there is a result,
         and the footer pinned to the band's bottom edge. `PANEL_H` is the
         panel floor, so short blocks keep the artboards' resting proportions;
-        the Outcome card instead hugs its summary and actions.
+        compact cards instead hug their summaries and actions.
 
         The one thing that shrinks it back is the screen: the band grows
         *upward* from the capsule, so the result's line budget is cut to
@@ -5000,7 +5006,10 @@ class CompactPill(tk.Tk):
             result_y = y
             y += _lines(result) * line_h
             action_rows = self._card_action_rows() if self._redesign_card() else 1
-            minimum = 0 if self._panel_mode == REFINE_OUTCOME else PANEL_H
+            # App settings has three fixed-position rows. Other compact
+            # cards need only their text and the measured action rows.
+            compact = self._redesign_card() and self._panel_mode != APP_SETTINGS
+            minimum = 0 if compact else PANEL_H
             band = max(minimum, y + FOOT_PAD + CHIP_H
                        + (action_rows - 1) * (CHIP_H + 8) + FOOT_PAD)
             footer_y = band - FOOT_PAD - CHIP_H

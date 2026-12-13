@@ -681,10 +681,17 @@ class TestRecoveryCards(unittest.TestCase):
         card = p._snapshot["failures"][0]
         p._show_failure_details(card)
         self.assertTrue(p._panel_open)
+        p._sync_failures()
+        self.assertTrue(p._panel_open, "the next frame must keep requested details visible")
+        self.assertLess(p._panel_h(), uc.PANEL_H)
         self.assertEqual(p._card_title, "Your shortcut stopped working")
         self.assertEqual(p._panel_heard, "Restart to use it again.")
         self.assertEqual(p._card_actions(), [("Restart", "restart_dictation", True)])
         self.assertEqual(p._ring_colour(), uc.ERROR)
+
+        p.session.failures = []
+        p._sync_failures()
+        self.assertFalse(p._panel_open)
 
     def test_escape_recover_restores_the_cancelled_words_as_a_draft(self):
         p = panel_pill(State.LISTENING, mode=REFINE, panel_flows=False)
