@@ -21,10 +21,10 @@
 .offer-right { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .offer .btn { flex: none; }
 .dictate-commands { display: block; padding: 4px 20px; }
-.cmds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
-.cmd { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
-.cmd b { font-weight: 500; min-width: 190px; }
-.cmd span { color: var(--ink-2); }
+.cmds { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 0 24px; }
+.cmd { display: grid; grid-template-columns: minmax(190px, max-content) minmax(0, 1fr); gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
+.cmd b { font-weight: 500; min-width: 0; }
+.cmd span { color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; }
 .dictate-voice .row .value { overflow-wrap: anywhere; }
 .dictate-voice .row .sub { display: block; }
 .dictate-voice .row .btn { flex: none; white-space: nowrap; }
@@ -37,7 +37,6 @@
   .pair { grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr) 112px 72px; gap: 8px; padding-inline: 16px; }
   .offer { padding-inline: 16px; flex-wrap: wrap; }
   .offer-right { min-width: 120px; }
-  .cmd b { min-width: 155px; }
 }
 
 @media (max-width: 760px) {
@@ -50,8 +49,7 @@
   .pair .src { grid-column: 1; }
   .pair .n { grid-column: 3; text-align: right; }
   .cmds { grid-template-columns: minmax(0, 1fr); }
-  .cmd { flex-wrap: wrap; }
-  .cmd b { min-width: 0; }
+  .cmd { grid-template-columns: minmax(0, 1fr); }
   .dictate-voice .row { align-items: flex-start; flex-wrap: wrap; }
   .dictate-voice .row .name { width: 110px; }
   .dictate-voice .row .value { flex-basis: calc(100% - 130px); }
