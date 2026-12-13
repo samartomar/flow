@@ -85,8 +85,6 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             callback = lambda _event=None, dest=url: opener(dest)
             widget.insert("end", match.group(1), (*tags, "link", unique))
             widget.tag_bind(unique, "<Button-1>", callback)
-            if link_count == 1:
-                widget.tag_bind("link", "<Button-1>", callback)
             pos = match.end()
         _plain(text[pos:], tags)
 
