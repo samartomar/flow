@@ -39,7 +39,7 @@
   const modelControl = (model) => {
     const selector = model.show_selector && model.choices?.length >= 2 ?
       `<select id="settings-build-choice" class="settings-speech-select" aria-label="Speech build" data-settings-change="speech-build">` +
-      model.choices.map((build) => `<option value="${esc(build)}" ${model.active === build ? "selected" : ""}>${esc(build)}</option>`).join("") +
+      model.choices.map((build) => `<option value="${esc(build)}" ${(model.requested || model.active) === build ? "selected" : ""}>${esc(build)}</option>`).join("") +
       "</select>" : "";
     const action = model.state === "downloading" ? "pause" : model.state === "paused" ? "resume" : "";
     const button = action ?

@@ -119,7 +119,7 @@ class HistoryRealDomTest(unittest.TestCase):
 
     def test_text_scale_and_dark_theme_keep_rows_readable(self):
         words = self.page.locator('[data-row="refined"] .history-words')
-        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '15px')
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '16px')
         self.assertEqual(words.evaluate('(el) => getComputedStyle(el).lineHeight'), '22px')
         original = words.bounding_box()
         self.page.evaluate("document.body.style.zoom = '200%'")
@@ -137,7 +137,7 @@ class HistoryRealDomTest(unittest.TestCase):
         self.page.set_viewport_size({"width": 1024, "height": 768})
         self.page.evaluate("document.documentElement.style.fontSize = '200%'")
         words = self.page.locator('[data-row="refined"] .history-words')
-        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '15px')
+        self.assertEqual(words.evaluate('(el) => getComputedStyle(el).fontSize'), '16px')
         self.assertEqual(self.page.locator('.history-head h1').evaluate(
             '(el) => getComputedStyle(el).fontSize'), '28px')
         self.assertEqual(self.page.locator('.history-head .sub').evaluate(

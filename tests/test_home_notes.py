@@ -100,8 +100,6 @@ class TestNotesPresentation(unittest.TestCase):
         self.assertIn(".notes-empty { width: 100%; }", css)
         self.assertIn("background: var(--sheet)", css)
         self.assertIn("color: var(--ink-2)", css)
-        self.assertIn("@media (max-width: 900px)", css)
-        self.assertIn("@media (max-width: 560px)", css)
         self.assertNotRegex(css, r"#[0-9a-fA-F]{6}")
 
 

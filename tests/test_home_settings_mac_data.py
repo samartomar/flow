@@ -250,7 +250,7 @@ assert.equal(document.body.classList.contains('flow-text-size-200'), false);
 
 class TestMacDataLayout(unittest.TestCase):
     def test_zoomed_dialog_uses_the_available_viewport(self):
-        css = (STATIC / "settings_mac_data.css").read_text(encoding="utf-8")
+        css = (STATIC / "settings.css").read_text(encoding="utf-8")
         zoomed = css.split('html[data-flow-text-size="200"] .settings-dialog {', 1)[1].split("}", 1)[0]
         self.assertIn("width: 100%", zoomed)
         self.assertIn("height: 100%", zoomed)
@@ -258,7 +258,7 @@ class TestMacDataLayout(unittest.TestCase):
         self.assertIn("max-height: 100%", zoomed)
 
     def test_compact_zoom_rows_keep_values_and_controls_readable(self):
-        css = (STATIC / "settings_mac_data.css").read_text(encoding="utf-8")
+        css = (STATIC / "settings.css").read_text(encoding="utf-8")
         compact = css.split("@media (max-width: 1100px)", 1)[1]
         self.assertIn('html[data-flow-text-size="200"] .settings-dialog', compact)
         self.assertIn('html[data-flow-text-size="200"] .settings-value-row', compact)
@@ -280,7 +280,10 @@ class TestThisMacApi(unittest.TestCase):
     def test_open_at_login_uses_a_persistent_launch_agent(self):
         h = Pumped(self)
         completed = subprocess.CompletedProcess([], 0, "", "")
-        with mock.patch("flow.home.services.settings_mac_data.Path.home",
+        mac = SimpleNamespace(platform="darwin", executable=sys.executable)
+        with mock.patch("flow.home.services.settings_mac_data.sys", mac), \
+                mock.patch("flow.home.services.settings_mac_data.os.getuid", return_value=501, create=True), \
+                mock.patch("flow.home.services.settings_mac_data.Path.home",
                         return_value=Path(h.folder)), \
                 mock.patch("flow.home.services.settings_mac_data.subprocess.run",
                            return_value=completed) as run:
@@ -346,13 +349,14 @@ class TestThisMacApi(unittest.TestCase):
     def test_legacy_update_restart_preserves_held_key_safety_without_faking_an_install(self):
         h = Pumped(self)
         h.home.update_ready = "1.2.3"
-        h.home.hotkeys = SimpleNamespace(helper=SimpleNamespace(held_now=lambda: True))
-        with mock.patch.object(h.home.api, "failure_fix", return_value={"ok": True}) as restart:
+        with mock.patch("flow.ui.modifiers_held", return_value=True) as held, \
+                mock.patch.object(h.home.api, "failure_fix", return_value={"ok": True}) as restart:
             status, error = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
             self.assertEqual(status, 409)
             self.assertIn("let go", error["error"])
             restart.assert_not_called()
-            h.home.hotkeys.helper = SimpleNamespace(held_now=lambda: False)
+            held.assert_called_once_with(h.home.hotkeys)
+            held.return_value = False
             status, error = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
             self.assertEqual(status, 409)
             self.assertIn("Download", error["error"])

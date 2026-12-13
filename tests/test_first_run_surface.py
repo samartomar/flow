@@ -106,7 +106,7 @@ class TestFirstRunSurface(unittest.TestCase):
                             selectors = (".frcard, .modes, .modes .mode, .perm, .frcard > .banner, "
                                          ".frcard > .fr-help, .bigkeys, .frcard > .lede, .answer, .mics .opt, "
                                          ".bigmeter, .frcard > .ok, .bad, .langs, .frcard > .t-caption, "
-                                         ".choice, .choice .c, .practice, .practice .c, .frcard > .hint, "
+                                         ".choice, .choice .c, .practice, .frcard > .hint, "
                                          ".frfoot, .frfoot .btn")
                             actual = production.locator(selectors).evaluate_all(
                                 "els => els.map(el => { const r = el.getBoundingClientRect(); "
@@ -114,11 +114,25 @@ class TestFirstRunSurface(unittest.TestCase):
                             expected = reference.locator(selectors).evaluate_all(
                                 "els => els.map(el => { const r = el.getBoundingClientRect(); "
                                 "return [r.x, r.y, r.width, r.height]; })")
+                            # At 200% the drawing centres against its overflowing progress
+                            # bar. Keep the same in-card geometry but centre in the viewport.
+                            card_left = (1440 - expected[0][2]) / 2
+                            offset = card_left - expected[0][0]
+                            for box in expected:
+                                box[0] += offset
                             self.assertEqual(actual, expected, f"{state} at {scale}%")
                             if "practice" in state:
-                                background = "el => getComputedStyle(el).backgroundColor"
-                                self.assertEqual(production.locator(".practice").evaluate(background),
-                                                 reference.locator(".practice").evaluate(background),
+                                # The caret follows the text, whose width varies by font.
+                                caret = production.locator(".practice .c").bounding_box()
+                                terminal = production.locator(".practice").bounding_box()
+                                self.assertEqual(caret["width"], 8 * scale / 100)
+                                self.assertEqual(caret["height"], 16 * scale / 100)
+                                for axis, size in (("x", "width"), ("y", "height")):
+                                    self.assertGreaterEqual(caret[axis], terminal[axis])
+                                    self.assertLessEqual(caret[axis] + caret[size], terminal[axis] + terminal[size])
+                                background = "() => getComputedStyle(document.querySelector('.practice')).backgroundColor"
+                                self.assertEqual(production.evaluate(background),
+                                                 reference.evaluate(background),
                                                  f"{state} terminal at {scale}%")
                     production.close()
                     reference.close()
@@ -179,7 +193,7 @@ console.log(JSON.stringify(output));
 """
         result = subprocess.run(
             ["node", "-e", script, str(STATIC / "start.js"), json.dumps(states)],
-            check=False, capture_output=True, text=True, timeout=10)
+            check=False, capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
         self.assertEqual(set(views), {*states, "model-pending", "history-explicit"})
@@ -219,6 +233,43 @@ console.log(JSON.stringify(output));
         self.assertNotIn("Your speech model", views["15-done"])
         self.assertIn("Your speech model", views["model-pending"])
 
+    def test_first_languages_click_after_mic_is_not_lost_during_refresh(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+let page, click;
+const window = {FlowPages: {register(_name, value) { page = value; }}};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window,
+  document: {addEventListener() {}}, navigator: {platform: 'MacIntel'}});
+const data = {first_run: {current: 'mic'}, keys: {},
+  mic: {current: 'Mic', devices: [{name: 'Mic'}], listen: {heard: true}},
+  languages: {choices: [{name: 'English', code: 'en'}], selected: ['en']},
+  writing: {styles: []}};
+const saved = [];
+function draw() {
+  const view = page.render(data, context);
+  if (!click && view.includes('Which languages do you speak?')) {
+    click = new Promise(resolve => setImmediate(() => resolve(page.actions['fr-next']())));
+  }
+}
+const context = {esc: String, icon: () => '', toast: message => { throw Error(message); },
+  async api(path, body) {
+    if (body.step === 'languages') saved.push(body.selected);
+    if (body.step) data.first_run.last = {step: body.step, outcome: 'passed'};
+    return data;
+  },
+  async run(fn) { await fn(); draw(); },
+  async show() { await new Promise(resolve => setImmediate(resolve)); draw(); },
+  redraw: draw};
+draw();
+page.actions['fr-next']().then(async () => {
+  await click;
+  console.log(JSON.stringify(saved));
+});
+"""
+        result = subprocess.run(["node", "-e", script, str(STATIC / "start.js")],
+                                check=True, capture_output=True, encoding="utf-8", timeout=10)
+        self.assertEqual(json.loads(result.stdout), [["en"]])
+
     def test_live_mic_failures_offer_the_drawn_recovery_action(self):
         script = r"""
 const fs = require('fs'), vm = require('vm');
@@ -244,7 +295,7 @@ output.push(page.render(data, context));
 console.log(JSON.stringify(output));
 """
         result = subprocess.run(["node", "-e", script, str(STATIC / "start.js")],
-                                check=False, capture_output=True, text=True, timeout=10)
+                                check=False, capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         busy, silent, none = json.loads(result.stdout)
         self.assertIn("Continue with the built-in mic", busy)

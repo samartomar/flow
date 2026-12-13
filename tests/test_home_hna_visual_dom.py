@@ -34,7 +34,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
             "health": "ready", "capturing": False, "level_db": -42,
             "mic": {"name": "MacBook Pro Microphone", "level": 0.36},
             "agent": {"name": "claude", "state": "ready"},
-            "model": {"build": "large-v3", "state": "ready"},
+            "model": {"build": "large-v3", "state": "ready"}, "engine": "parakeet",
             "badges": {"notes": 4, "ask": 11}, "failures": [], "version": "test",
         }
         history = {
@@ -60,6 +60,8 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.assertIn("MacBook Pro Microphone", status.inner_text())
         self.assertIn("Claude Code, ready", status.inner_text())
         self.assertNotIn("for your words", status.inner_text())
+        speech = status.get_by_role("link", name="Parakeet")
+        self.assertEqual(speech.get_attribute("href"), "#/settings/speech")
         self.assertLess(status.bounding_box()["height"], 100)
         self.assertEqual(status.locator(".line").first.evaluate(
             "(el) => getComputedStyle(el).paddingTop"), "0px")
@@ -83,6 +85,22 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
           document.getElementById('page').innerHTML = FlowPages.render(name, data, context);
         }
         """, {"name": name, "data": data})
+
+    def test_notes_columns_reflow_with_window_width_and_zoom(self):
+        notes = json.loads((ROOT / "tests/fixtures/notes_index.json").read_text(encoding="utf-8"))
+        self.load_module("notes", notes)
+        self.page.evaluate("""() => {
+          const app = document.createElement('div');
+          app.className = 'app';
+          document.body.append(app);
+          app.append(document.querySelector('main'));
+        }""")
+        for width, zoom, columns in [(1440, 1, 3), (900, 1, 2), (1024, 2, 1), (560, 1, 1)]:
+            with self.subTest(width=width, zoom=zoom):
+                self.page.set_viewport_size({"width": width, "height": 800})
+                self.page.evaluate("(zoom) => document.body.style.zoom = zoom", zoom)
+                self.assertEqual(self.page.locator(".notesgrid").evaluate(
+                    "(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"), columns)
 
     def test_notes_drawn_titles_borders_density_and_empty_shortcut_line(self):
         notes = json.loads((ROOT / "tests/fixtures/notes_index.json").read_text(encoding="utf-8"))

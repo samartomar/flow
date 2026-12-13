@@ -5,6 +5,9 @@
   const choices = ["light", "dark", "system"];
   let saved = "light";
   try {
+    if (localStorage.getItem("flow-text-size") === "200") {
+      document.documentElement.dataset.flowTextSize = "200";
+    }
     const stored = localStorage.getItem("flow-theme");
     if (choices.includes(stored)) saved = stored;
   } catch (_) { /* storage can be unavailable in a private window */ }

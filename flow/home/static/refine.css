@@ -1,4 +1,4 @@
-.page-head:has(+ .refine-page) { align-items: flex-end; padding-right: 0; }
+.page-head:has(+ .refine-page) { align-items: flex-start; padding-right: 0; }
 .page-head:has(+ .refine-page) > div:first-child { flex: 0 1 auto; min-width: 0; }
 .page-head:has(+ .refine-page) h1 { font: var(--text-page); }
 .page-head:has(+ .refine-page) .sub { overflow-wrap: normal; word-break: normal; }
@@ -40,3 +40,12 @@
 .refine-page .rows select { max-width: 220px; }
 .app-composer { border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; background: var(--sheet); }
 .app-composer .input { min-width: 0; }
+
+@container home (max-width: 760px) {
+  .page-head:has(+ .refine-page) { align-items: flex-start; }
+  .refine-page .stylegrid { grid-template-columns: minmax(0, 1fr); }
+  .refine-page .rows .row, .editor-actions, .editor-actions > span { flex-wrap: wrap; }
+  .refine-page .rows .row .name { width: auto; }
+  .refine-page .stylecard .top b { white-space: normal; overflow-wrap: anywhere; }
+  .refine-page .stylecard .out { overflow-wrap: anywhere; }
+}

@@ -59,7 +59,7 @@ const context = {
   run: async (fn) => await fn(), location: {hash: '#/settings'}, toast() {}, redraw() {},
 };
 const data = {speech_model: {
-  active: 'Parakeet', state: 'downloading', choices: ['int8', 'fp32'], show_selector: true,
+  active: 'fp32', requested: 'int8', state: 'downloading', choices: ['int8', 'fp32'], show_selector: true,
   dictation_available: true,
   download: {build: 'int8', done: 419430400, total: 671088640,
     done_text: '400 MB', total_text: '640 MB'},
@@ -69,6 +69,7 @@ assert.match(html, /Downloading, 400 of 640 MB\. You can dictate meanwhile\./);
 assert.match(html, /<progress[^>]*value="419430400"[^>]*max="671088640"/);
 assert.match(html, />Pause</);
 assert.match(html, /<select[^>]*aria-label="Speech build"/);
+assert.match(html, /<option value="int8" selected/);
 assert.equal((html.match(/settings-speech-build/g) || []).length, 1);
 (async () => {
   window.FlowSettings.action('speech', 'speech-download',
@@ -232,6 +233,15 @@ class TestSpeechModelApi(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(page["speech_model"]["state"], "downloading")
             self.assertEqual(page["speech_model"]["download"]["done"], 400 * 1024 * 1024)
+
+    def test_requested_build_is_selected_while_previous_model_is_active(self):
+        h = Pumped(self)
+        h.home.build_choices = ("int8", "fp32")
+        h.home.requested_build = "fp32"
+        with mock.patch.object(audio, "input_devices", return_value=[]):
+            status, page = h.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["speech_model"]["requested"], "fp32")
 
     def test_selector_requires_two_distinct_validated_builds(self):
         h = Pumped(self)

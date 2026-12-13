@@ -149,6 +149,13 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, 2));
     preventDefault() {}, stopImmediatePropagation() {}});
   await delay();
   assert.equal(document.activeElement, route);
+  page.render(data, context);
+  listeners.keydown[0](key('Escape'));
+  location.hash = '#/settings';
+  page.render(data, context);
+  document.activeElement = body;
+  await delay();
+  assert.equal(document.activeElement, body, 'an old close callback must not steal focus after reopening');
 })().catch((error) => { console.error(error); process.exit(1); });
 """
         result = subprocess.run(["node", "-e", script, str(STATIC / "settings.js")],

@@ -122,6 +122,7 @@
     return html;
   };
   const restore = () => {
+    if (open) return;
     const active = document.activeElement;
     if (active?.isConnected && active !== document.body && active.id !== "page" &&
         !active.closest?.(".settings-dialog")) return;

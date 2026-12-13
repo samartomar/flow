@@ -28,6 +28,7 @@ def speech_card(api) -> dict:
     }
 
     requested = getattr(api.home, "requested_build", "") or variant
+    card["requested"] = requested if requested in choices else active
     requested_spec = BY_VARIANT.get(requested)
     if requested_spec is None:
         return card

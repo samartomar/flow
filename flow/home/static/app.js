@@ -156,6 +156,7 @@
     }).join("")}</div>`;
   const bars = (n = 12, cls = "") => `<span class="meter ${cls}" data-meter="${n}">${"<i></i>".repeat(n)}</span>`;
   const human = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
+  const ENGINE_WORD = {parakeet: "Parakeet", native: "Apple speech", whisper: "Whisper"};
   const AGENT_WORD = {
     claude: "Claude Code", codex: "Codex", kimi: "Kimi Code",
     opencode: "OpenCode", copilot: "Copilot", "kiro-cli": "Kiro CLI",
@@ -241,12 +242,17 @@
     const heard = live.capturing ? C.green : C.muted;
     const healthColor = live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard;
     const healthIcon = live.health === "stopped" ? "stopped" : live.health === "needs_you" ? "warning" : live.health === "working" ? "working" : "voice";
+    const modelName = ENGINE_WORD[live.engine] || live.model?.build || live.models?.[1];
+    const loading = live.model?.state === "loading" || live.loading;
+    const model = loading ? "Loading speech model…" : modelName;
+    const modelLink = model ? `<a href="#/settings/speech" class="status-model" title="Speech settings: ${esc(model)}">
+      ${icon("models", C.muted, 14)}<span class="ellipsis">${esc(model)}</span></a>` : "";
     const agentName = live.agent?.label || AGENT_WORD[live.agent?.name] || live.agent?.name
       || AGENT_WORD[live.cli] || live.cli;
     const agentState = live.agent?.state ? `, ${live.agent.state.replaceAll("_", " ")}` : "";
     const agent = agentName ? `${agentName}${agentState}` : "no agent CLI";
     el.innerHTML = `
-      <div class="row health health-${esc(live.health)}">${icon(healthIcon, healthColor, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong></div>
+      <div class="row health health-${esc(live.health)}">${icon(healthIcon, healthColor, 15)}<strong class="grow">${esc(HEALTH_WORD[live.health] || "Ready")}</strong>${modelLink}</div>
       <div class="row line">${icon(live.mic.name ? "mic" : "mic-off", heard, 15)}<span class="grow ellipsis">${esc(live.mic.name || "no microphone")}</span>${bars(9, live.capturing ? "live" : "")}</div>
       <div class="row line">${icon("terminal", C.muted, 15)}<span class="grow ellipsis">${esc(agent)}</span></div>
       ${live.lent ? `<div class="row line">${icon("voice", C.amber, 15)}<span class="fine grow">${esc(live.lent)}; the pill waits</span></div>` : ""}`;
@@ -283,8 +289,11 @@
   let toastTimer = 0;
   function toast(text, bad = false) {
     const el = document.getElementById("toast");
-    el.textContent = text;
-    el.classList.toggle("bad", bad);
+    el.className = bad ? "toast error" : "toast success";
+    el.innerHTML = `${icon(bad ? "warning" : "check", bad ? C.red : C.green, 18)}
+      <span class="msg">${esc(text)}</span>
+      <button type="button" class="icon-btn" aria-label="Dismiss notification">${icon("x", C.muted, 14)}</button>`;
+    el.querySelector("button").onclick = () => { el.hidden = true; };
     el.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.hidden = true; }, bad ? 6000 : 3000);
@@ -1671,7 +1680,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, icon, C, HERE, state: homeState, todayRow, redraw, run, show,
+    return {api, esc, icon, C, HERE, state: homeState, todayRow, renderHeard, redraw, run, show,
       current, location, toast, fetchPage, openFlowWindow};
   }
 

@@ -22,6 +22,7 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+html[data-flow-text-size="200"] body { zoom: 200%; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 400 {{px:14}}/{{px:20}} var(--sans); -webkit-font-smoothing: antialiased;
@@ -33,10 +34,10 @@ a:hover { color: var(--waiting-text); }
 [hidden] { display: none !important; }
 
 /* ---------------------------------------------------------------- layout */
-.app { display: flex; height: 100vh; min-height: 0; }
+.app { display: flex; height: 100%; min-height: 0; container: home / inline-size; }
 .rail {
-  width: {{px:232}}; flex-shrink: 0; background: var(--rail); border-right: {{px:1}} solid var(--line);
-  padding: {{px:14}} {{px:12}}; display: flex; flex-direction: column; gap: {{px:2}}; overflow-y: auto;
+  width: calc({{px:232}} + {{px:8}}); flex-shrink: 0; background: var(--canvas);
+  padding: {{px:12}}; display: flex; flex-direction: column; gap: {{px:2}}; overflow-y: auto;
 }
 .brand { display: flex; align-items: center; gap: {{px:9}}; padding: {{px:4}} {{px:10}} {{px:12}}; font-weight: 600; font-size: var(--size-lead); }
 .brand-mark {
@@ -49,14 +50,17 @@ a:hover { color: var(--waiting-text); }
   letter-spacing: 0; color: var(--soft);
 }
 .nav a {
-  display: flex; align-items: center; gap: {{px:11}}; height: {{px:36}}; padding: 0 {{px:10}};
-  border-radius: var(--radius-control); text-decoration: none; color: var(--muted); font-weight: 500; font-size: var(--size-body);
+  display: flex; align-items: center; gap: {{px:10}}; height: {{px:34}}; padding: 0 {{px:10}};
+  border-radius: var(--radius-control); text-decoration: none; color: var(--muted); font-weight: 400; font-size: var(--size-body);
 }
 .nav a:hover { background: var(--hover); color: var(--text); }
-.nav a[aria-current="page"] { background: var(--chip); color: var(--text); font-weight: 600; }
+.nav a[aria-current="page"] { font-weight: 500; background: var(--sheet); color: var(--text); box-shadow: var(--elev-1); }
+.nav .count { margin-left: auto; font: var(--text-caption); color: var(--ink-3); }
+.nav-gap { height: {{px:12}}; }
+.nav a:focus-visible { box-shadow: var(--focus-ring); outline: none; }
 .nav a svg { flex-shrink: 0; }
 
-#settings-nav { margin-top: {{px:8}}; }
+#settings-nav { flex: none; }
 .status {
   margin: auto 0 {{px:6}}; background: var(--sheet); border: 0; border-radius: var(--radius-card);
   box-shadow: var(--elev-0); padding: {{px:10}} {{px:12}}; display: flex; flex-direction: column;
@@ -64,16 +68,28 @@ a:hover { color: var(--waiting-text); }
 }
 .status .row { gap: {{px:8}}; min-height: 0; padding: 0; }
 .status .row + .row { border-top: 0; }
-.status .health { font: 500 {{px:13}}/{{px:18}} var(--sans); color: var(--text); }
+.status .health { font: 500 var(--size-body)/{{px:18}} var(--sans); color: var(--text); }
+.status .health strong { font-weight: 500; }
+.status .line .grow { white-space: normal; overflow-wrap: anywhere; }
+.status-model { display: inline-flex; align-items: center; gap: {{px:4}}; max-width: 50%; font: var(--text-caption); color: var(--ink-2); text-decoration: none; }
+.status-model:hover { text-decoration: underline; }
 .status .line { font: var(--text-caption); }
 .status .line .meter { margin-left: auto; height: {{px:12}}; gap: {{px:2}}; }
+.status:has(.health-needs_you) { background: var(--needs-you-tint); box-shadow: 0 0 0 {{px:1}} var(--needs-you-tint-line); }
+.status:has(.health-stopped) { background: var(--wrong-tint); box-shadow: 0 0 0 {{px:1}} var(--wrong-tint-line); }
 .status .mode { font: 500 var(--size-caption) var(--sans); letter-spacing: 0; }
 
 .page {
   flex: 1; min-width: 0; overflow-y: auto; padding: {{px:28}} {{px:40}} {{px:40}};
   display: flex; flex-direction: column; gap: {{px:20}}; outline: none;
 }
-.page-head { display: flex; align-items: flex-end; gap: {{px:16}}; padding-right: {{px:150}}; }
+body:not(.first) .page {
+  background: var(--sheet); margin: {{px:8}} {{px:8}} {{px:8}} 0;
+  border-radius: {{px:14}}; box-shadow: var(--elev-1);
+}
+.page-head { display: flex; align-items: flex-start; gap: {{px:16}}; }
+.page-head h1 { font: var(--text-page); letter-spacing: -.01em; }
+.page-head .sub { color: var(--ink-3); margin-top: {{px:2}}; }
 .page-head .grow { flex: 1; min-width: 0; }
 .appearance { position: fixed; top: {{px:28}}; right: {{px:40}}; z-index: 40; }
 .appearance-toggle { display: flex; align-items: center; gap: {{px:6}}; background: var(--sheet); }
@@ -532,13 +548,17 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
   .toolbar .right { text-align: left; }
   .packs { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: {{px:760}}) {
+@container home (max-width: {{px:1080}}) {
+  .rail { width: calc({{px:200}} - {{px:4}}); }
+  .page { padding: {{px:24}}; }
+}
+@container home (max-width: {{px:760}}) {
   .rail { width: {{px:60}}; padding: {{px:14}} {{px:8}}; }
-  .brand span:last-child, .nav .label, .nav-text, .status { display: none; }
+  .brand span:last-child, .nav .label, .nav-text, .nav .count, .status { display: none; }
   .brand { padding: {{px:4}} {{px:6}} {{px:12}}; }
   .nav a { justify-content: center; padding: 0; }
   .page { padding: {{px:20}} {{px:18}} {{px:32}}; }
-  .page-head { padding-right: {{px:48}}; }
+  .page-head { flex-wrap: wrap; }
   .appearance { top: {{px:20}}; right: {{px:18}}; }
   .appearance-toggle span { display: none; }
   .hotkey { flex-wrap: wrap; }
@@ -548,11 +568,10 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
 
 /* ---------------------------------------------------------------- toast, gone */
 #toast {
-  position: fixed; left: 50%; bottom: {{px:24}}; transform: translateX(-50%); max-width: {{px:560}};
-  background: var(--raised); border: {{px:1}} solid var(--ring-top); border-radius: {{px:12}}; padding: {{px:10}} {{px:16}};
-  box-shadow: 0 {{px:10}} {{px:30}} rgba(0,0,0,.45); font-size: var(--size-body); color: var(--text);
+  position: fixed; z-index: 120; left: 50%; bottom: {{px:24}}; transform: translateX(-50%);
+  max-width: calc(100% - {{px:32}}); overflow-wrap: anywhere;
 }
-#toast.bad { border-color: var(--wrong-tint-line); color: var(--red-text); }
+#toast .icon-btn { width: {{px:20}}; height: {{px:20}}; }
 .gone {
   position: fixed; inset: 0; background: rgba(12, 13, 16, .92); display: flex;
   align-items: center; justify-content: center; padding: {{px:24}};

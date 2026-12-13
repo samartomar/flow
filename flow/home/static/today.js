@@ -179,6 +179,13 @@
   };
 
   if (typeof document !== "undefined") {
+    document.addEventListener("click", (event) => {
+      const menu = event.target.closest?.(".row-more[data-row-menu] [role=menuitem]")?.closest("details");
+      if (menu) {
+        openMenus.delete(menu.dataset.rowMenu);
+        menu.open = false;
+      }
+    }, true);
     document.addEventListener("toggle", (event) => {
       const menu = event.target.closest?.(".row-more[data-row-menu]");
       if (menu) {

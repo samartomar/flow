@@ -248,16 +248,20 @@
 
   async function goStep(next) {
     state.capture = null;
-    const previous = state.step;
-    state.step = Math.max(0, Math.min(8, next));
+    const target = Math.max(0, Math.min(8, next));
+    // request() redraws immediately. Keep the old step visible while changing
+    // the listener so the next step never offers a button that busy ignores.
+    try {
+      if (state.step === 3 && target !== 3) await state.context.api("start/listen", {action: "stop"});
+      if (target === 3) await state.context.api("start/listen", {action: "start"});
+    } catch (error) { state.context.toast(error.message, true); return; }
+    state.step = target;
     state.keysLit = false;
     state.presses.clear();
     state.mic = "";
     state.practice = "";
     state.languageSelection = null;
     try {
-      if (previous === 3 && state.step !== 3) await request("start/listen", {action: "stop"});
-      if (state.step === 3) await request("start/listen", {action: "start"});
       await state.context.show(true);
     } catch (error) { state.context.toast(error.message, true); }
   }

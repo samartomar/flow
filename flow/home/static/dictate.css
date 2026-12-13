@@ -33,3 +33,17 @@
 .dictate-dialog { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
 .dictate-voice-help { display: flex; gap: 6px; align-items: center; }
 .dictate-voice-help svg { flex: none; }
+
+@container home (max-width: 1080px) {
+  .cmds { grid-template-columns: minmax(0, 1fr); }
+  .cmd b { min-width: 0; flex: 0 0 42%; }
+}
+@container home (max-width: 760px) {
+  .dictate-head, .dictate-voice .row, .offer { flex-wrap: wrap; }
+  .dictate-head .right { margin-left: 0; }
+  .dictate-tabs { max-width: 100%; overflow-x: auto; }
+  .dictate-pairs .pair { grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr) auto auto; gap: 8px; padding: 12px; overflow-wrap: anywhere; }
+  .dictate-pairs .src, .dictate-pairs .n { white-space: normal; max-width: 8ch; }
+  .dictate-voice .row .name { width: auto; }
+  .dictate-dialog { min-width: 0; max-height: 100%; }
+}

@@ -75,6 +75,34 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertTrue(rows.nth(2).locator("[data-act='history-heard']").is_visible())
         expect(rows.nth(2).locator(".today-actions")).to_have_css("opacity", "1")
 
+    def test_heard_opens_from_today_and_closes(self):
+        self.load()
+        self.page.route("**/api/history/heard", lambda route: route.fulfill(json={
+            "heard": "ship today", "corrected": "Ship today.", "landed": "Ship today.",
+            "words": [{"word": "ship", "unsure": True, "score": .44}],
+        }))
+        row = self.page.locator("[data-row='r1']")
+        row.locator("summary").click()
+        row.locator("[data-act='history-heard']").click()
+        expect(row.locator(".heard-detail")).to_contain_text("44%")
+        row.get_by_role("button", name="Close What Flow heard").click()
+        expect(row.locator(".heard-detail")).to_have_count(0)
+
+    def test_saved_text_size_is_applied_before_opening_settings(self):
+        self.page.add_init_script("localStorage.setItem('flow-text-size', '200')")
+        self.load()
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).zoom"), "2")
+
+    def test_narrow_zoom_keeps_actions_in_their_own_row(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.load()
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        rows = self.page.locator(".today-row")
+        rows.first.hover()
+        actions = rows.first.locator(".today-actions").bounding_box()
+        self.assertLessEqual(actions["y"] + actions["height"], rows.nth(1).bounding_box()["y"])
+        self.assertLessEqual(actions["x"] + actions["width"], 1024)
+
     def test_cancelled_and_kept_as_said_offer_their_real_recovery_actions(self):
         def change(data):
             data["recent"][0].update(outcome="cancelled", recover=True, note="Cancelled before anything was pasted")
@@ -189,7 +217,7 @@ class TestTodayRealDom(unittest.TestCase):
             with self.subTest(selector=selector):
                 style = self.page.locator(selector).first.evaluate("(el) => ({font: getComputedStyle(el).fontSize, line: getComputedStyle(el).lineHeight})")
                 self.assertEqual(style, {"font": font_size, "line": line_height})
-        self.assertEqual(self.page.locator(".today-spark").evaluate("(el) => getComputedStyle(el).height"), "40px")
+        self.assertEqual(self.page.locator(".today-spark").evaluate("(el) => getComputedStyle(el).height"), "44px")
 
     def test_keyboard_focus_rings_the_row_and_reveals_actions(self):
         self.load()
