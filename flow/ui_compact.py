@@ -726,9 +726,10 @@ PANEL_SPEC[JOB] = {
 def _refine_outcome_actions(pill):
     if pill._refine_outcome and pill._refine_outcome.get("failed"):
         return [("Try again", "try_refine", True)]
+    if pill._changes_open:
+        return [("Undo", "my_words_back", False), ("Done", "done", True)]
     return [("See changes", "see_changes", False),
-            ("My words back", "my_words_back", False),
-            ("Again as", "again_as", False)]
+            ("Undo", "my_words_back", False)]
 
 
 def _failure_actions(pill):
@@ -740,9 +741,15 @@ def _failure_actions(pill):
         return [("How to turn it off", "secure_input_help", False),
                 ("Paste again", "paste_last", True)]
     if code == "mic_gone":
-        return [("Choose microphone", "choose_microphone", False),
-                ("Hold as draft", "hold_draft", False),
-                ("Paste what I heard", "paste_last", True)]
+        if card.get("level", 2) == 2:
+            builtin = "Use MacBook mic" if sys.platform == "darwin" else "Use built-in mic"
+            return [(builtin, "use_builtin_mic", False),
+                    ("Paste them", "paste_last", True)]
+        return [("Choose microphone", "choose_microphone", True)]
+    if code == "key_helper_exited":
+        return [("Restart", "restart_dictation", True)]
+    if code == "permission_off":
+        return [("Open Input Monitoring", "open_permissions", True)]
     return [(card["fix"]["label"], card["fix"]["action"], True)]
 
 
@@ -767,7 +774,7 @@ CARD_ACTION_SPECS = {
     CORRECTION: lambda _pill: [("Don’t ask again", "dismiss_correction", False),
                                ("Always", "accept_correction", True)],
     APP_SETTINGS: lambda pill: [
-        ("Change style", "app_style", False), ("Change drafts", "toggle_landing", False),
+        ("Change", "app_style", False), ("Change", "toggle_landing", False),
         ("Pin" if not pill.pinned else "Unpin", "toggle_pin", False)],
 }
 CARD_PRIMARY = {FAILURE: "_failure_primary", DRAFTING: "_send_draft", JOB: "_job_primary"}
@@ -4837,7 +4844,7 @@ class CompactPill(tk.Tk):
         self._panel_failed = False
         if failed:
             self._card_title = "Pasted as you said it"
-            self._panel_heard = "Refine didn’t finish. Your words were kept."
+            self._panel_heard = "Refine didn’t finish in time."
             self._recover = RECOVER_FRAMES
         else:
             kind = kinds.get(getattr(self.session, "refine_kind", kinds.PROMPT))
@@ -4893,7 +4900,7 @@ class CompactPill(tk.Tk):
             self._say(_clip(failed or "nothing came back"), ERROR_FRAMES)
             return
         if not failed and words.strip() == said.strip():
-            self._say("Nothing to change")
+            self._say("Already reads well")
             return
         if self.on_send and target and self.paste_target != target:
             # Kept, not pasted: `delivered` with a problem is how the session learns
@@ -5588,27 +5595,19 @@ class CompactPill(tk.Tk):
             if self._panel_result == self._busy_text:
                 self._panel_result = ""
             return
-        agent, _, name = text.partition("	")
-        target = self.session.waiting_on
-        where = "background" if getattr(target, "kind", "") == "background" else "terminal"
-        if len(name) > 40:
-            name = name[:39].rstrip() + "…"
-        label = f' "{name}"' if name else ""
         self._panel_mode = CONVERSE
         self._card_title = "Still answering your last question"
-        self._panel_heard = getattr(self.session, "_last_question", "") or self._panel_heard
+        self._panel_heard = "Ask again when it’s done, or stop it now."
         self._panel_heard_final = True
         self._panel_failed = False
-        self._panel_result = self._busy_text = (
-            f"Your {agent} session{label} is working in the {where}. Flow asks it when "
-            f"it is done - or ask a side chat now, or a copy of the session anyway.")
+        self._panel_result = self._busy_text = ""
         if not self._panel_open:
             self._open_panel()
 
     def _send_label(self) -> str:
         if self._panel_mode == FAILURE and self._failure_card is not None:
             return self._failure_card["fix"]["label"]
-        return CARD_PRIMARY_LABEL.get(self._panel_mode, SIDE_LABEL if self._busy_shown() else "Send")
+        return CARD_PRIMARY_LABEL.get(self._panel_mode, "Stop it" if self._busy_shown() else "Send")
 
     def _decline_label(self) -> str:
         return COPY_LABEL if self._busy_shown() else NOT_LABEL
@@ -5659,7 +5658,7 @@ class CompactPill(tk.Tk):
             getattr(self, primary)()
             return
         if self._busy_shown():
-            self.session.choose_busy("side")
+            self._run_card_action("busy_stop")
             return
         text = self._panel_text()
         if text:
@@ -5712,10 +5711,10 @@ class CompactPill(tk.Tk):
         """
         if self._flash:
             return ERROR
-        if self._mic_gone:
-            return ERROR
         if self._recover:
             return RECOVER
+        if self._mic_gone:
+            return ERROR
         loading = bool(getattr(self.session.asr, "loading", False))
         if self.armed:
             state = RING.get(self.session.state, "")
@@ -5755,7 +5754,7 @@ class CompactPill(tk.Tk):
         """This frame's mic tint: the mode's hue — or red, while the mic is
         the thing that is wrong (gen.py's `mic(mode if not slash else state)`)."""
         if self._mic_gone:
-            return ERROR
+            return RECOVER if self._recover else ERROR
         return MODE_TINT.get(self.session.mode, TEXT)
 
     def _draw_key(self) -> tuple:
@@ -6104,21 +6103,44 @@ class CompactPill(tk.Tk):
                 c.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=WAITING, outline="")
 
     def _show_failure_details(self, card: dict) -> None:
+        code = card["code"]
+        app = getattr(self.session, "target_app", "")
+        name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
+        mic = getattr(self.session, "mic", None)
+        mic_name = getattr(mic, "device_name", "")
+        mic_name = mic_name if isinstance(mic_name, str) and mic_name else "Microphone"
+        words = getattr(self.session.draft, "text", "")
+        count = len(words.split()) if isinstance(words, str) else 0
         titles = {
-            "permission_off": "A permission is off",
+            "permission_off": "Your shortcut can’t reach Flow",
             "not_pasted": "Not pasted",
-            "secure_input": "Secure Keyboard Entry is on",
-            "mic_gone": "Microphone disconnected",
+            "secure_input": f"{name} is blocking typing",
+            "mic_gone": (f"{mic_name} disconnected" if card.get("level", 2) == 2
+                         else "No microphone"),
             "key_helper_exited": "Your shortcut stopped working",
             "cli_missing": "Refine and Ask are off",
         }
+        sentences = {
+            "permission_off": "Input Monitoring is off. Clicking the pill still works.",
+            "not_pasted": f"{name} blocked typing. Your words are on the clipboard.",
+            "secure_input": "Secure Keyboard Entry is on there.",
+            "mic_gone": (f"Your {count} words are kept." if card.get("level", 2) == 2
+                         else "Plug one in, or pick another."),
+            "key_helper_exited": "Restart to use it again.",
+        }
         self._failure_card = card
-        self._card_title = titles.get(card["code"], "Flow needs you")
+        self._card_title = titles.get(code, "Flow needs you")
         self._panel_mode = FAILURE
-        self._panel_heard = card["sentence"]
+        self._panel_heard = sentences.get(code, card["sentence"])
         self._panel_heard_final = True
         self._panel_result = ""
         self._panel_failed = False
+        if code in {"permission_off", "not_pasted", "secure_input"} \
+                or (code == "mic_gone" and card.get("level", 2) == 2):
+            self._recover = RECOVER_FRAMES
+        elif code in {"mic_gone", "key_helper_exited"}:
+            self._mic_gone = code == "mic_gone"
+            self._flash = FLASH_FRAMES
         self._open_panel()
 
     def _show_hold_recovery(self, kind: str) -> None:
@@ -6126,7 +6148,9 @@ class CompactPill(tk.Tk):
         self._cancelled_words = (draft if isinstance(draft, str) and draft.strip()
                                  else self._hold_words or self._last_draft)
         ceiling = kind == HOLD_CEILING
-        self._card_title = "Stopped after 2 minutes" if ceiling else "Your words are kept"
+        count = len(self._cancelled_words.split())
+        self._card_title = ("Stopped after 2 minutes" if ceiling
+                            else f"Your {count} words are kept")
         self._panel_mode = kind
         self._panel_heard = ("The keys seemed stuck. Your words are kept." if ceiling
                              else "Another key was pressed before you let go.")
@@ -6145,9 +6169,9 @@ class CompactPill(tk.Tk):
 
     def _offer_correction(self, wrong: str, right: str) -> None:
         self._correction_pair = (wrong, right)
-        self._card_title = f"Always write “{wrong}” as “{right}”?"
+        self._card_title = f"Always write “{right}”?"
         self._panel_mode = CORRECTION
-        self._panel_heard = "Add this correction only if you want Flow to use it."
+        self._panel_heard = "You fixed it twice today."
         self._panel_heard_final = True
         self._panel_result = ""
         self._open_panel()
@@ -6168,14 +6192,9 @@ class CompactPill(tk.Tk):
     def _show_app_settings(self) -> None:
         shown = getattr(self.session, "target_app", "")
         name = shown.rsplit(".", 1)[0] if isinstance(shown, str) and shown else "this app"
-        here = getattr(self.session, "kind_here", None)
-        selected = here() if callable(here) else getattr(self.session, "refine_kind", kinds.PROMPT)
-        kind = kinds.get(selected)
         self._card_title = f"How Flow works in {name}"
         self._panel_mode = APP_SETTINGS
-        self._panel_heard = (f"Refine writes: {kind.label}\n"
-                             f"Hold a draft: {'Yes' if self._holds_here() else 'No, paste at once'}\n"
-                             f"Pinned: {'Yes' if self.pinned else 'No'}")
+        self._panel_heard = ""
         self._panel_heard_final = True
         self._panel_result = ""
         self._open_panel()
@@ -6218,9 +6237,7 @@ class CompactPill(tk.Tk):
 
     def _card_actions(self) -> list[tuple[str, str, bool]]:
         if self._busy_shown():
-            return [("Wait", "busy_wait", False),
-                    ("Copy anyway", "busy_copy", False),
-                    ("Side chat", "busy_side", True)]
+            return [("Stop it", "busy_stop", False)]
         spec = CARD_ACTION_SPECS.get(self._panel_mode)
         return spec(self) if spec is not None else []
 
@@ -6233,6 +6250,11 @@ class CompactPill(tk.Tk):
     def _card_action_rects(self, footer_y: int) -> dict[str, tuple]:
         rects = {"dismiss": (16, footer_y, 82, footer_y + CHIP_H)}
         actions = self._card_actions()
+        if self._panel_mode == APP_SETTINGS:
+            for index, (_label, action, _primary) in enumerate(actions):
+                y = STRIP_H + PANEL_PAD + index * 34
+                rects[action] = (self._panel_w() - 74, y, self._panel_w() - 16, y + CHIP_H)
+            return rects
         rows = [actions] if self._card_action_rows() == 1 else [actions[:-1], actions[-1:]]
         for row, items in enumerate(rows):
             y = footer_y - (len(rows) - row - 1) * (CHIP_H + 8)
@@ -6254,6 +6276,9 @@ class CompactPill(tk.Tk):
                                   + "\nAfter: " + outcome.get("landed", "")
                                   if self._changes_open else "")
             self._sync_shell()
+            return
+        if action == "done":
+            self._close_panel()
             return
         if action == "my_words_back":
             restore = getattr(self.session, "restore_refine", None)
@@ -6294,14 +6319,17 @@ class CompactPill(tk.Tk):
         if action == "job_plan":
             self._changes_open = True
             return
-        if action == "busy_wait":
+        if action == "busy_stop":
+            stop = getattr(self.session, "stop_ask", None)
+            if callable(stop):
+                stop()
             self._close_panel()
             return
-        if action == "busy_copy":
-            self.session.choose_busy("copy")
-            return
-        if action == "busy_side":
-            self.session.choose_busy("side")
+        if action == "use_builtin_mic":
+            choose = getattr(self.session, "set_microphone", None)
+            if callable(choose):
+                choose(None)
+            self._close_panel()
             return
         if action == "discard_recovery":
             self.session.draft.set("")
@@ -6370,6 +6398,23 @@ class CompactPill(tk.Tk):
         if action == "restart_dictation":
             self._restart_dictation()
 
+    def _draw_app_settings(self, c) -> None:
+        here = getattr(self.session, "kind_here", None)
+        selected = here() if callable(here) else getattr(self.session, "refine_kind", kinds.PROMPT)
+        rows = (
+            ("Refine writes", kinds.get(selected).noun.capitalize()),
+            ("Hold a draft", "Yes" if self._holds_here() else "No, paste at once"),
+            ("Pinned", "Yes" if self.pinned else "No"),
+        )
+        for index, (key, value) in enumerate(rows):
+            y = STRIP_H + PANEL_PAD + index * 34
+            if index:
+                c.create_line(16, y - 4, self._panel_w() - 16, y - 4, fill=SEAM)
+            c.create_text(16, y + CHIP_H / 2, anchor="w", text=key,
+                          font=FONT_BODY, fill=MUTED)
+            c.create_text(116, y + CHIP_H / 2, anchor="w", text=value,
+                          font=FONT_BODY, fill=TEXT)
+
     def _draw_card(self, c, layout: _Layout) -> None:
         w = self._panel_w()
         _round_rect(c, 0, 0, w - 1, layout.band_h, (18, 18, 0, 0),
@@ -6377,6 +6422,8 @@ class CompactPill(tk.Tk):
         c.create_text(16, 20, anchor="w", text=self._card_title,
                       font=FONT_CHIP_PRIMARY, fill=TEXT)
         glyphs.close(c, layout.close[0] + 4, 8, MUTED, size=16)
+        if self._panel_mode == APP_SETTINGS:
+            self._draw_app_settings(c)
         if layout.heard:
             c.create_text(16, layout.heard_y, anchor="nw", text=layout.heard,
                           font=FONT_BODY, fill=TEXT)

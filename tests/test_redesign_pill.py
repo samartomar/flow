@@ -245,31 +245,29 @@ class TestRefineOutcomes(unittest.TestCase):
         p._land(text)
         return p
 
-    def test_landed_refine_offers_changes_original_words_and_again_as(self):
+    def test_landed_refine_offers_changes_and_undo(self):
         p = self.landed()
         self.assertEqual(p._panel_mode, uc.REFINE_OUTCOME)
         p._draw()
         said = [item[1] for item in p.canvas.texts]
         self.assertIn("See changes", said)
-        self.assertIn("My words back", said)
-        self.assertIn("Again as", said)
+        self.assertIn("Undo", said)
+        self.assertNotIn("Again as", said)
         self.assertIn("2 changes.", said)
         p._run_card_action("see_changes")
         self.assertTrue(p._changes_open)
+        self.assertEqual([a[0] for a in p._card_actions()], ["Undo", "Done"])
         p._run_card_action("my_words_back")
         p.session.restore_refine.assert_called_once_with()
-        p._run_card_action("again_as")
-        # Again as is a style choice, never a silent change of the default.
-        self.assertTrue(p._split)
 
-    def test_noop_says_nothing_to_change_without_repasting(self):
+    def test_noop_says_already_reads_well_without_repasting(self):
         p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
         p.on_send = mock.Mock(return_value="")
         p._landing = (1, "Already clear.")
         p.paste_target = 1
         p._land("Already clear.")
         p.on_send.assert_not_called()
-        self.assertEqual(p._notice_text, "Nothing to change")
+        self.assertEqual(p._notice_text, "Already reads well")
 
     def test_failure_lands_original_words_and_offers_try_again(self):
         p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
@@ -279,6 +277,7 @@ class TestRefineOutcomes(unittest.TestCase):
         p._land("", failed="refine failed (timed out) — draft unchanged")
         p.on_send.assert_called_once_with("Words as said.", 1)
         self.assertEqual(p._panel_mode, uc.REFINE_OUTCOME)
+        self.assertEqual(p._panel_heard, "Refine didn’t finish in time.")
         self.assertNotIn("timed out", " ".join(
             [p._panel_heard, p._panel_result]))
         self.assertEqual(p._card_actions()[-1][0], "Try again")
@@ -312,20 +311,26 @@ class TestRecoveryCards(unittest.TestCase):
         self.assertEqual(uc.CARD_ON_CLOSE, {uc.FAILURE: "_dismiss_failure"})
         self.assertEqual(uc.CARD_PRIMARY[uc.DRAFTING], "_send_draft")
 
-    def test_not_pasted_uses_ladder_sentence_and_paste_last_action(self):
+    def test_not_pasted_names_the_target_and_paste_last_action(self):
         p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.target_app = "Terminal"
         p.session.failures = [{"code": "not_pasted"}]
         p._paste_last = mock.Mock()
         p._sync_failures()
-        self.assertEqual(p._panel_heard, p._failure_card["sentence"])
+        self.assertEqual(p._card_title, "Not pasted")
+        self.assertEqual(p._panel_heard,
+                         "Terminal blocked typing. Your words are on the clipboard.")
         self.assertEqual(p._card_actions()[-1][1], "paste_last")
         p._run_card_action("paste_last")
         p._paste_last.assert_called_once_with()
 
     def test_secure_input_offers_help_and_paste_again(self):
         p = panel_pill(State.IDLE, panel_flows=False)
+        p.session.target_app = "Terminal"
         p.session.failures = [{"code": "secure_input"}]
         p._sync_failures()
+        self.assertEqual(p._card_title, "Terminal is blocking typing")
+        self.assertEqual(p._panel_heard, "Secure Keyboard Entry is on there.")
         self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
                          [("How to turn it off", "secure_input_help"),
                           ("Paste again", "paste_last")])
@@ -335,16 +340,31 @@ class TestRecoveryCards(unittest.TestCase):
         p = panel_pill(State.IDLE, panel_flows=False)
         p.session.failures = [{"code": "mic_gone", "holding": True}]
         p.session.draft.text = "twelve words"
+        p.session.mic = SimpleNamespace(device_name="AirPods")
         p._sync_failures()
-        self.assertIn("Hold as draft", [a[0] for a in p._card_actions()])
-        self.assertIn("Paste what I heard", [a[0] for a in p._card_actions()])
+        self.assertEqual(p._card_title, "AirPods disconnected")
+        self.assertEqual(p._panel_heard, "Your 2 words are kept.")
+        self.assertEqual(p._ring_colour(), uc.RECOVER)
+        self.assertIn("Use MacBook mic", [a[0] for a in p._card_actions()])
+        self.assertIn("Paste them", [a[0] for a in p._card_actions()])
         layout = p._panel_layout()
         rects = p._card_action_rects(layout.footer_y)
         self.assertTrue(all(rect[0] >= 0 for rect in rects.values()))
-        self.assertEqual(p._card_action_rows(), 2)
-        p._toggle_landing = mock.Mock()
-        p._run_card_action("hold_draft")
-        p._toggle_landing.assert_called_once_with()
+        self.assertEqual(p._card_action_rows(), 1)
+        p._run_card_action("use_builtin_mic")
+        p.session.set_microphone.assert_called_once_with(None)
+
+    def test_permission_card_names_input_monitoring_and_the_click_fallback(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        card = {"code": "permission_off", "sentence": "permission off",
+                "fix": {"label": "Open privacy settings", "action": "open_permissions"}}
+        p._show_failure_details(card)
+        self.assertEqual(p._card_title, "Your shortcut can’t reach Flow")
+        self.assertEqual(p._panel_heard,
+                         "Input Monitoring is off. Clicking the pill still works.")
+        self.assertEqual(p._card_actions(),
+                         [("Open Input Monitoring", "open_permissions", True)])
+        self.assertEqual(p._ring_colour(), uc.RECOVER)
 
     def test_real_key_helper_exit_produces_the_standing_failure(self):
         p = panel_pill(State.IDLE, panel_flows=False)
@@ -361,7 +381,10 @@ class TestRecoveryCards(unittest.TestCase):
         card = p._snapshot["failures"][0]
         p._show_failure_details(card)
         self.assertTrue(p._panel_open)
-        self.assertEqual(p._card_actions()[-1][1], "restart_dictation")
+        self.assertEqual(p._card_title, "Your shortcut stopped working")
+        self.assertEqual(p._panel_heard, "Restart to use it again.")
+        self.assertEqual(p._card_actions(), [("Restart", "restart_dictation", True)])
+        self.assertEqual(p._ring_colour(), uc.ERROR)
 
     def test_escape_recover_restores_the_cancelled_words_as_a_draft(self):
         p = panel_pill(State.LISTENING, mode=REFINE, panel_flows=False)
@@ -379,6 +402,10 @@ class TestRecoveryCards(unittest.TestCase):
                 p.on_send = mock.Mock(return_value="")
                 p.session.draft.text = "kept words"
                 p._show_hold_recovery(kind)
+                expected = ("Stopped after 2 minutes" if kind == uc.HOLD_CEILING
+                            else "Your 2 words are kept")
+                self.assertEqual(p._card_title, expected)
+                self.assertEqual(p._ring_colour(), uc.RECOVER)
                 self.assertEqual([a[1] for a in p._card_actions()],
                                  ["discard_recovery", "paste_recovery"])
                 p._run_card_action("paste_recovery")
@@ -387,16 +414,18 @@ class TestRecoveryCards(unittest.TestCase):
     def test_correction_offer_requires_yes_and_can_be_dismissed(self):
         p = panel_pill(State.IDLE, panel_flows=False)
         p.session.profile = mock.Mock()
-        p._offer_correction("Kubernetes", "Kubernetes")
+        p._offer_correction("kubernete", "Kubernetes")
         self.assertEqual(p._panel_mode, uc.CORRECTION)
+        self.assertEqual(p._card_title, "Always write “Kubernetes”?")
+        self.assertEqual(p._panel_heard, "You fixed it twice today.")
         p.session.profile.learn_pair.assert_not_called()
         p._run_card_action("dismiss_correction")
         p.session.profile.dismiss_pair.assert_called_once_with(
-            "Kubernetes", "Kubernetes")
+            "kubernete", "Kubernetes")
         with mock.patch.object(uc, "append_pair", return_value="") as append:
-            p._offer_correction("Kubernetes", "Kubernetes")
+            p._offer_correction("kubernete", "Kubernetes")
             p._run_card_action("accept_correction")
-        append.assert_called_once_with(p.settings_path, "Kubernetes", "Kubernetes")
+        append.assert_called_once_with(p.settings_path, "kubernete", "Kubernetes")
 
     def test_hand_edit_can_raise_the_existing_profile_offer(self):
         p = panel_pill(State.IDLE, panel_flows=False)
@@ -413,6 +442,13 @@ class TestRecoveryCards(unittest.TestCase):
         p._show_app_settings()
         self.assertEqual(p._panel_mode, uc.APP_SETTINGS)
         self.assertIn("How Flow works in Terminal", p._card_title)
+        p._draw()
+        said = [item[1] for item in p.canvas.texts]
+        for text in ("Refine writes", "A prompt", "Hold a draft",
+                     "No, paste at once", "Pinned", "No", "Pin"):
+            self.assertIn(text, said)
+        self.assertEqual(said.count("Change"), 2)
+        self.assertNotIn("Change style", said)
         p._toggle_landing = mock.Mock()
         p._toggle_pin = mock.Mock()
         p._run_card_action("toggle_landing")
@@ -441,16 +477,17 @@ class TestRecoveryCards(unittest.TestCase):
         p._run_card_action("job_go")
         p.session.answer_job.assert_called_once_with(1, "exit-plan-default")
 
-    def test_busy_card_offers_wait_side_chat_and_copy_anyway(self):
+    def test_busy_card_only_offers_to_stop_the_wait(self):
         p = busy_card_pill()
         busy_news(p)
         p._draw()
         self.assertEqual(p._panel_w(), 300)
+        self.assertEqual(p._card_title, "Still answering your last question")
+        self.assertEqual(p._panel_heard, "Ask again when it’s done, or stop it now.")
         self.assertEqual([(a[0], a[1]) for a in p._card_actions()],
-                         [("Wait", "busy_wait"), ("Copy anyway", "busy_copy"),
-                          ("Side chat", "busy_side")])
-        p._run_card_action("busy_side")
-        p.session.choose_busy.assert_called_once_with("side")
+                         [("Stop it", "busy_stop")])
+        p._run_card_action("busy_stop")
+        p.session.stop_ask.assert_called_once_with()
 
 
 class TestThePillMenuAndHourHide(unittest.TestCase):
