@@ -23,7 +23,7 @@ const vm = require('node:vm');
 let definition;
 const window = {FlowSettings: {registerSection: (name, value) => {
   assert.equal(name, 'shortcuts'); definition = value;
-}}};
+}}, addEventListener: () => {}};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, console});
 const data = {
   shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {keys: 'ctrl+alt+win'}, hotkeys: [
@@ -44,6 +44,81 @@ for (const text of ['Talking', 'One press', 'Refine as a style', 'Dictate', 'Ask
 assert.equal((html.match(/data-act="shortcut-record"/g) || []).length, 9);
 assert.ok(html.includes('data-action="style:chat"'));
 assert.ok(!html.includes('Refine as Chat message'));
+"""
+        result = run_node(script, STATIC / "settings_shortcuts.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestShortcutRecorderDom(unittest.TestCase):
+    def test_keyboard_refusal_override_native_queue_success_and_undo(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const listeners = {}, timers = [];
+let definition, redraws = 0, nativeReads = 0;
+const document = {addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); }};
+const window = {
+  FlowSettings: {registerSection: (_name, value) => { definition = value; }},
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+};
+const context = {
+  esc: (s) => String(s), icon: () => '', C: {}, redraw: () => { redraws++; },
+  run: async (fn) => await fn(),
+  api: async (route, body) => {
+    if (route === 'state') { nativeReads++; return {button_event: nativeReads === 1 ? 'mouse2' : ''}; }
+    if (route === 'settings/recorder/validate') {
+      if (body.shortcut === 'ctrl+alt+x') return {accepted: false, code: 'voiceover', reason: 'VoiceOver'};
+      if (body.shortcut === 'mouse2') return {accepted: false, code: 'mouse_right', reason: 'right'};
+      return {accepted: true, binding: body.shortcut};
+    }
+    if (route === 'settings/recorder') {
+      if (body.undo) return {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []},
+        writing: {styles: []}, recorder: {undo: null}};
+      assert.equal(body.action, 'dictate');
+      if (body.shortcut === 'ctrl+alt+x') assert.equal(body.force, true);
+      return {shortcuts: {chord: {keys: body.shortcut}, ask_chord: {}, hotkeys: []},
+        writing: {styles: []}, recorder: {undo: 'token', accepted: true, binding: body.shortcut}};
+    }
+    throw new Error(route);
+  },
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
+  window, document, console, setInterval: (fn) => { timers.push(fn); return timers.length; },
+  clearInterval: () => {}, setImmediate, navigator: {platform: 'MacIntel'},
+});
+const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []},
+  writing: {styles: []}, recorder: {undo: null}};
+(async () => {
+  await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
+  assert.match(definition.render(base, context), /Hold the keys you want for Dictate/);
+  assert.match(definition.render(base, context), /class="recorder listening"/);
+  const key = (key, mods = {}) => ({key, ...mods, repeat: false,
+    preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }});
+  listeners.keydown.at(-1)(key('x', {ctrlKey: true, altKey: true}));
+  await new Promise((resolve) => setImmediate(resolve));
+  let html = definition.render(base, context);
+  assert.match(html, /VoiceOver uses/);
+  assert.match(html, /Use anyway/);
+  assert.match(html, /Try other keys/);
+  await definition.actions['shortcut-use-anyway']({dataset: {}}, context);
+  html = definition.render(base, context);
+  assert.match(html, /Dictate is now/);
+  assert.match(html, /Undo/);
+  await definition.actions['shortcut-undo']({dataset: {}}, context);
+  assert.ok(!definition.render(base, context).includes('class="recorder'));
+
+  await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
+  await timers.at(-1)();
+  await new Promise((resolve) => setImmediate(resolve));
+  html = definition.render(base, context);
+  assert.match(html, /The right button opens menus/);
+  assert.match(html, /Try again/);
+  await definition.actions['shortcut-retry']({dataset: {}}, context);
+  assert.match(definition.render(base, context), /class="recorder listening"/);
+  listeners.keydown.at(-1)(key('Escape'));
+  assert.ok(!definition.render(base, context).includes('class="recorder'));
+})().catch((error) => { console.error(error); process.exit(1); });
 """
         result = run_node(script, STATIC / "settings_shortcuts.js")
         self.assertEqual(result.returncode, 0, result.stderr)

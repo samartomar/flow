@@ -289,6 +289,21 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
                                     {"shortcut": shortcut, "platform": platform})[1]
                     self.assertTrue(result["accepted"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "VoiceOver is a macOS reservation")
+    def test_voiceover_refusal_requires_an_explicit_override(self):
+        h = Pumped(self)
+        status, refused = h.call("POST", "/api/settings/recorder",
+                                  {"action": "dictate", "shortcut": "ctrl+alt+x"})
+        self.assertEqual(status, 200)
+        self.assertFalse(refused["recorder"]["accepted"])
+        self.assertEqual(refused["recorder"]["code"], "voiceover")
+        self.assertNotEqual(h.profile.chord, "ctrl+alt+x")
+        status, overridden = h.call("POST", "/api/settings/recorder",
+                                     {"action": "dictate", "shortcut": "ctrl+alt+x", "force": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(overridden["recorder"]["accepted"])
+        self.assertEqual(h.profile.chord, "ctrl+alt+X")
+
     def test_a_recorded_hold_can_be_undone(self):
         from flow.buttons import ButtonHold
         from flow.keys_mac import Helper, MacChord, MacHotkeys

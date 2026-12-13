@@ -3,10 +3,17 @@
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || "");
-  const names = mac ? {ctrl: "⌃", alt: "⌥", shift: "⇧", win: "⌘", enter: "↩"} :
-    {ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", enter: "Enter"};
+  const names = mac ? {ctrl: "⌃", alt: "⌥", shift: "⇧", win: "⌘", enter: "↩", space: "Space"} :
+    {ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", enter: "Enter", space: "Space"};
   const buttons = {mouse3: "Mouse middle button", mouse4: "Mouse side button (back)",
     mouse5: "Mouse side button (forward)", headset_call: "Headset call button"};
+  const fixed = [
+    ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
+    ["open_notes", "Open notes"], ["send", "Send a held draft"],
+  ];
+  let recorder = null, shared = null, timer = null, polling = false, sequence = 0;
+  const shortcutName = (shortcut) => buttons[shortcut] || String(shortcut || "").split("+")
+    .map((part) => names[part] || part.toUpperCase()).join(" ");
   const keys = (shortcut) => {
     if (!shortcut) return '<span class="settings-shortcut-none">No key</span>';
     if (buttons[shortcut]) return `<span class="kbd settings-shortcut-button">${esc(buttons[shortcut])}</span>`;
@@ -14,25 +21,183 @@
       `<span class="kbd">${esc(names[part] || part.toUpperCase())}</span>`).join("")}</span>`;
   };
   const row = (action, name, shortcut, detail = "") =>
-    `<div class="settings-value-row settings-shortcut-row" data-shortcut-row="${esc(action)}">` +
-    `<span class="settings-name">${esc(name)}</span><span class="settings-value">${keys(shortcut)}` +
-    `${detail ? `<span class="settings-detail">${esc(detail)}</span>` : ""}</span>` +
+    `<div class="settings-value-row settings-shortcut-row ${recorder?.action === action ? "is-recording" : ""}"` +
+    ` data-shortcut-row="${esc(action)}"><span class="settings-name">${esc(name)}</span>` +
+    `<span class="settings-value">${keys(shortcut)}${detail ? `<span class="settings-detail">${esc(detail)}</span>` : ""}</span>` +
     `<button type="button" class="btn btn-secondary sm" data-act="shortcut-record" ` +
     `data-action="${esc(action)}">${shortcut ? "Change" : "Set key"}</button></div>`;
   const group = (title, rows) => `<section class="settings-group"><h4>${title}</h4>` +
     `<div class="settings-rows">${rows}</div></section>`;
-  const render = (data) => {
+  const warning = (result) => {
+    if (result.code === "voiceover") return "<strong>VoiceOver uses ⌃ ⌥.</strong> Flow gives these up while VoiceOver runs.";
+    if (result.code === "mouse_right") return "<strong>The right button opens menus.</strong> Use a side button, the middle button or a headset button.";
+    if (result.code === "mouse_left") return "<strong>The left button clicks and selects.</strong> Use a side button, the middle button or a headset button.";
+    return `<strong>${esc(result.reason || "Flow cannot use that shortcut.")}</strong>`;
+  };
+  const recorderHtml = () => {
+    if (!recorder) return "";
+    const label = recorder.action === "dictate" ? "Dictate" : recorder.action === "ask" ? "Ask" :
+      fixed.find(([action]) => action === recorder.action)?.[1] || "this style";
+    if (recorder.phase === "success") {
+      const hold = ["dictate", "ask"].includes(recorder.action);
+      return `<div class="recorder ok" role="status" aria-live="polite"><span class="settings-recorder-icon">✓</span>` +
+        `<span class="say">${esc(label)} is now <strong>${esc(shortcutName(recorder.result.binding))}</strong>. ` +
+        `${hold ? `Hold it to ${recorder.action === "ask" ? "ask" : "talk"}.` : "Press it when you need it."}</span>` +
+        `<button type="button" class="btn btn-secondary sm" data-act="shortcut-undo">Undo</button></div>`;
+    }
+    if (recorder.phase === "refused") {
+      const override = recorder.result.code === "voiceover" ?
+        '<button type="button" class="btn btn-secondary sm" data-act="shortcut-use-anyway">Use anyway</button>' : "";
+      return `<div class="recorder warn" role="alert"><span class="settings-recorder-icon">!</span>` +
+        `<span class="say">${warning(recorder.result)}</span>${override}` +
+        `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">` +
+        `${override ? "Try other keys" : "Try again"}</button></div>`;
+    }
+    return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">⌨</span>` +
+      `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span>` +
+      `<span class="settings-recorder-target">Mouse side, middle and headset call buttons work too.</span></span>` +
+      `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
+  };
+  const render = (data, context) => {
+    shared = context;
     const shortcuts = data.shortcuts || {};
     const chord = shortcuts.chord || {}, ask = shortcuts.ask_chord || {};
     const holds = row("dictate", "Dictate", chord.keys || chord.describe || "",
       "Hold to talk, tap for hands-free") +
       row("ask", "Ask", ask.keys || ask.describe || "", "Hold to ask");
-    const presses = (shortcuts.hotkeys || []).map((item) =>
-      row(item.action, item.label, item.shortcut || item.override || "")).join("");
+    const available = new Map((shortcuts.hotkeys || []).map((item) => [item.action, item]));
+    const presses = fixed.map(([action, label]) => {
+      const item = available.get(action) || {};
+      return row(action, label, item.shortcut || item.override || "");
+    }).join("");
     const styleKeys = data.style_shortcuts || {};
     const styles = (data.writing?.styles || []).map((style) =>
       row(`style:${style.key}`, style.label || style.name, styleKeys[style.key] || "")).join("");
-    return group("Talking", holds) + group("One press", presses) + group("Refine as a style", styles);
+    return recorderHtml() + group("Talking", holds) + group("One press", presses) +
+      group("Refine as a style", styles);
   };
-  window.FlowSettings.registerSection("shortcuts", {title: "Shortcuts", render});
+  const redraw = () => shared?.redraw();
+  const stop = () => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+  };
+  const cancel = () => {
+    sequence++;
+    stop();
+    recorder = null;
+    redraw();
+  };
+  const listen = () => {
+    if (!recorder) return;
+    recorder.phase = "listening";
+    recorder.result = null;
+    recorder.mods = [];
+    redraw();
+  };
+  const persist = async (shortcut, force = false) => {
+    if (!recorder) return;
+    const current = recorder, serial = ++sequence;
+    try {
+      const out = await shared.run(() => shared.api("settings/recorder", {
+        action: current.action, shortcut, force,
+      }));
+      if (!recorder || recorder !== current || serial !== sequence) return;
+      recorder.phase = "success";
+      recorder.result = {accepted: true, binding: out.recorder?.binding || shortcut,
+        undo: out.recorder?.undo};
+      stop();
+      redraw();
+    } catch (error) {
+      if (!recorder || recorder !== current || serial !== sequence) return;
+      recorder.phase = "refused";
+      recorder.result = {accepted: false, code: "invalid", reason: error.message};
+      redraw();
+    }
+  };
+  const record = async (shortcut) => {
+    if (!recorder || recorder.phase !== "listening") return;
+    const current = recorder, serial = ++sequence;
+    recorder.phase = "validating";
+    try {
+      const result = await shared.api("settings/recorder/validate", {
+        action: current.action, shortcut, platform: mac ? "darwin" : "win32",
+      });
+      if (!recorder || recorder !== current || serial !== sequence) return;
+      if (!result.accepted) {
+        recorder.phase = "refused";
+        recorder.result = {...result, shortcut};
+        redraw();
+        return;
+      }
+      recorder.phase = "listening";
+      await persist(result.binding || shortcut);
+    } catch (error) {
+      if (!recorder || recorder !== current || serial !== sequence) return;
+      recorder.phase = "refused";
+      recorder.result = {accepted: false, code: "invalid", reason: error.message, shortcut};
+      redraw();
+    }
+  };
+  const poll = async () => {
+    if (polling || !recorder || recorder.phase !== "listening") return;
+    polling = true;
+    try {
+      const live = await shared.api("state");
+      if (live.button_event) await record(live.button_event);
+    } catch (_) {
+    } finally {
+      polling = false;
+    }
+  };
+  const start = async (element, context) => {
+    shared = context;
+    stop();
+    recorder = {action: element.dataset.action, phase: "listening", result: null, mods: []};
+    listen();
+    timer = setInterval(poll, 150);
+    Promise.resolve().then(() => document.querySelector?.('[data-act="shortcut-cancel"]')?.focus());
+  };
+  const undo = async (_element, context) => {
+    const token = recorder?.result?.undo;
+    if (!token) return;
+    shared = context;
+    await shared.run(() => shared.api("settings/recorder", {undo: token}));
+    cancel();
+  };
+  const modifier = (event) => event.key === "Control" ? "ctrl" :
+    ["Alt", "AltGraph"].includes(event.key) ? "alt" : event.key === "Shift" ? "shift" :
+      ["Meta", "OS"].includes(event.key) ? "win" : "";
+  const capture = (event) => {
+    if (!recorder || recorder.phase !== "listening") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.key === "Escape") { cancel(); return; }
+    if (event.repeat) return;
+    const mods = ["ctrl", "alt", "shift", "win"].filter((name) =>
+      ({ctrl: event.ctrlKey, alt: event.altKey || event.getModifierState?.("AltGraph"),
+        shift: event.shiftKey, win: event.metaKey}[name]));
+    recorder.mods = mods;
+    if (modifier(event)) return;
+    const key = event.key === " " ? "space" : event.key.length === 1 ? event.key.toLowerCase() : event.key.toLowerCase();
+    record([...mods, key].join("+"));
+  };
+  const release = (event) => {
+    if (!recorder || recorder.phase !== "listening") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (modifier(event) && ["dictate", "ask"].includes(recorder.action) && recorder.mods.length >= 2)
+      record(recorder.mods.join("+"));
+  };
+  window.addEventListener("keydown", capture, true);
+  window.addEventListener("keyup", release, true);
+  window.FlowSettings.registerSection("shortcuts", {
+    title: "Shortcuts", render,
+    actions: {
+      "shortcut-record": start,
+      "shortcut-cancel": cancel,
+      "shortcut-retry": listen,
+      "shortcut-use-anyway": () => recorder?.result?.code === "voiceover" && persist(recorder.result.shortcut, true),
+      "shortcut-undo": undo,
+    },
+  });
 })();

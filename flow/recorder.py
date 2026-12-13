@@ -34,7 +34,7 @@ def _canonical(shortcut: str) -> str:
 
 
 def validate(shortcut, *, platform: str | None = None, owned=(),
-             allow_modifier_only: bool = False) -> dict:
+             allow_modifier_only: bool = False, allow_voiceover: bool = False) -> dict:
     platform = platform or sys.platform
     if not isinstance(shortcut, str) or not shortcut.strip():
         return {"accepted": False, "code": "invalid", "reason": REFUSALS["invalid"]}
@@ -67,7 +67,8 @@ def validate(shortcut, *, platform: str | None = None, owned=(),
         return {"accepted": False, "code": code,
                 "reason": REFUSALS[code] if code == "no_modifier" else why}
     mods, _vk = binding
-    if platform == "darwin" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT:
+    if platform == "darwin" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT \
+            and not allow_voiceover:
         return {"accepted": False, "code": "voiceover", "reason": REFUSALS["voiceover"]}
     if platform == "win32" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT:
         return {"accepted": False, "code": "altgr", "reason": REFUSALS["altgr"]}
