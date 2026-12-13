@@ -1,0 +1,219 @@
+"use strict";
+
+(() => {
+  const row = window.FlowSettings.valueRow;
+  const toggle = window.FlowSettings.switchRow;
+  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) =>
+    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[character]);
+  const dialogDraft = {};
+  const rememberDraft = (event) => {
+    if (["mac-ignored-apps", "data-history-choice", "mac-text-size-choice"].includes(event.target.id)) {
+      dialogDraft[event.target.id] = event.target.value;
+    }
+  };
+  document.addEventListener("input", rememberDraft);
+  document.addEventListener("change", rememberDraft);
+  const focusSoon = (selector) => Promise.resolve().then(() => document.querySelector(selector)?.focus());
+  const appsLabel = (apps) => (apps || []).map((app) => {
+    const name = app.replace(/\.exe$/i, "").replace(/\b\w/g, (letter) => letter.toUpperCase());
+    return ({"1password": "1Password", "keychain access": "Keychain Access"})[app.replace(/\.exe$/i, "").toLowerCase()] || name;
+  }).join(", ") || "None";
+  const textSize = () => document.documentElement.dataset.flowTextSize === "200" ? 200 : 100;
+  const applyTextSize = (size) => {
+    if (![100, 200].includes(size)) throw new Error("Text size is 100 or 200");
+    document.documentElement.dataset.flowTextSize = String(size);
+    document.body.style.zoom = `${size}%`;
+    try { localStorage.setItem("flow-text-size", String(size)); } catch (_) { /* storage can be unavailable */ }
+    return size;
+  };
+  try {
+    applyTextSize(Number(localStorage.getItem("flow-text-size")) === 200 ? 200 : 100);
+  } catch (_) { applyTextSize(100); }
+
+  let updateLine = "";
+
+  function renderMac(data) {
+    const mac = data.this_mac || {};
+    const updates = data.updates || {};
+    const theme = data.theme || "light";
+    const themeControl = `<div class="settings-segment" role="group" aria-label="Look">${[
+      ["light", "Light"], ["dark", "Dark"], ["system", "Match the system"],
+    ].map(([value, label]) => `<button type="button" class="${theme === value ? "on" : ""}" data-act="mac-theme" data-value="${value}" aria-pressed="${theme === value}">${label}</button>`).join("")}</div>`;
+    return `<div class="settings-group"><h4>This Mac</h4><div class="settings-rows settings-mac-data">` +
+      toggle({name: "Open at login", value: "Start Flow when you log in", on: !!mac.open_at_login, action: "mac-login"}) +
+      row({name: "Apps Flow ignores", value: appsLabel(mac.ignored_apps), detail: "Flow never listens or pastes there", action: "mac-ignored-apps", actionValue: (mac.ignored_apps || []).join(", ")}) +
+      `<div class="settings-value-row"><span class="settings-name">Look</span><span class="settings-value"></span>${themeControl}</div>` +
+      row({name: "Text size", value: `${textSize()}%`, action: "mac-text-size-open"}) +
+      toggle({name: "Pause media", value: "Music and video pause while you talk", on: !!mac.pause_media, action: "mac-pause-media"}) +
+      toggle({name: "Sounds", value: "A tick when Flow starts and stops listening", on: !!mac.sounds, action: "mac-sounds"}) +
+      `<div class="settings-value-row"><span class="settings-name">Updates</span><span class="settings-value">${updates.ready ? `Flow ${esc(updates.ready)} is ready` : `Flow ${esc(updates.version || data.version || "")}`}${updates.ready ? '<span class="settings-detail">Restarting waits until you’re not holding the keys.</span>' : ""}</span>` +
+      `<button type="button" class="btn ${updates.ready ? "btn-primary" : "btn-secondary"} sm" data-act="${updates.ready ? "mac-restart-update" : "mac-check-update"}">${updates.ready ? "Restart to update" : "Check now"}</button></div>` +
+      `</div>${updateLine ? `<p id="mac-update-line" class="note" role="status">${esc(updateLine)}</p>` : ""}</div>`;
+  }
+
+  const actionRow = ({name, value, action, label, actionValue = "", danger = false}) =>
+    `<div class="settings-value-row"><span class="settings-name">${esc(name)}</span>` +
+    `<span class="settings-value">${esc(value)}</span><button type="button" class="btn ${danger ? "btn-destructive" : "btn-secondary"} sm"` +
+    ` data-act="${esc(action)}" data-value="${esc(actionValue)}">${esc(label)}</button></div>`;
+
+  function renderData(data) {
+    const history = data.history || {};
+    const agent = data.agent?.label || "your agent";
+    return `<div class="settings-group"><h4>Your data</h4><div class="settings-rows settings-mac-data">` +
+      actionRow({name: "History", value: history.keeping ? `Kept ${history.days} days` : "Not kept",
+        action: "data-history", label: "Change", actionValue: `${history.choice || "off"}:${history.days || 30}`}) +
+      actionRow({name: "What leaves this Mac", value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
+        action: "data-egress", label: "See it"}) +
+      actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
+        action: "data-report-preview", label: "Copy report…"}) +
+      actionRow({name: "Start over", value: "Forget history, corrections or voice tuning",
+        action: "data-start-over", label: "Start over…", danger: true}) +
+      "</div></div>";
+  }
+
+  const saveMac = (context, body, message = "Saved") =>
+    context.run(() => context.api("settings/this-mac", body), message);
+  const switchingOn = (element) => element.getAttribute("aria-checked") !== "true";
+  const macActions = {
+    "mac-login": (element, context) => saveMac(context, {open_at_login: switchingOn(element)}),
+    "mac-pause-media": (element, context) => saveMac(context, {pause_media: switchingOn(element)}),
+    "mac-sounds": (element, context) => saveMac(context, {sounds: switchingOn(element)}),
+    "mac-ignored-apps": (element, context) => {
+      dialogDraft["mac-ignored-apps"] = element.dataset.value || "";
+      window.FlowSettings.modal({
+        title: "Apps Flow ignores",
+        body: `<p>Flow never listens or pastes in these apps. Separate app names with commas.</p><input id="mac-ignored-apps" class="input" aria-label="Apps Flow ignores" value="${esc(element.dataset.value || "")}" placeholder="1Password, Keychain Access">`,
+        confirmLabel: "Save",
+        onConfirm: () => {
+          const ignoredApps = (dialogDraft["mac-ignored-apps"] || "").split(",")
+            .map((app) => app.trim()).filter(Boolean);
+          return saveMac(context, {ignored_apps: ignoredApps});
+        },
+      });
+      focusSoon("#mac-ignored-apps");
+    },
+    "mac-check-update": (_element, context) => context.run(async () => {
+      updateLine = "Asking GitHub…";
+      context.redraw();
+      try {
+        const result = await context.api("update", {});
+        updateLine = result.line;
+        return context.fetchPage(context.current());
+      } catch (error) {
+        updateLine = error.message;
+        context.redraw();
+        throw error;
+      }
+    }),
+    "mac-restart-update": (_element, context) => saveMac(context, {restart_update: true}, "Restarting to update"),
+    "mac-theme": (element, context) => {
+      const previous = window.flowTheme.current();
+      const choice = element.dataset.value;
+      window.flowTheme.apply(choice);
+      return context.run(async () => {
+        try {
+          await context.api("settings/theme", {theme: choice});
+          return context.fetchPage(context.current());
+        } catch (error) {
+          window.flowTheme.apply(previous);
+          throw error;
+        }
+      }, "Theme changed");
+    },
+    "mac-text-size-open": (_element, context) => {
+      dialogDraft["mac-text-size-choice"] = String(textSize());
+      window.FlowSettings.modal({
+        title: "Text size",
+        body: `<p>Choose how large Flow Home’s text and controls appear. This applies immediately.</p><select id="mac-text-size-choice" class="input" aria-label="Text size"><option value="100" ${textSize() === 100 ? "selected" : ""}>100%</option><option value="200" ${textSize() === 200 ? "selected" : ""}>200%</option></select>`,
+        confirmLabel: "Apply",
+        onConfirm: () => {
+          applyTextSize(Number(dialogDraft["mac-text-size-choice"]));
+          context.redraw();
+        },
+      });
+      focusSoon("#mac-text-size-choice");
+    },
+    "mac-text-size": (element, context) => {
+      applyTextSize(Number(element.dataset.value));
+      context.redraw();
+    },
+  };
+
+  window.FlowSettings.registerSection("mac", {title: "This Mac", render: renderMac, actions: macActions});
+  window.FlowSettings.registerSection("updates", {title: "This Mac", render: renderMac, actions: macActions});
+  const dataActions = {
+    "data-history": (element, context) => {
+      const [choice, days] = (element.dataset.value || "off:30").split(":");
+      dialogDraft["data-history-choice"] = choice === "keep" ? days : "off";
+      window.FlowSettings.modal({
+        title: "History",
+        body: `<p>Keep what you dictate and ask on this Mac, or keep nothing. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
+          ["off", "Don’t keep History"], ["7", "Keep 7 days"], ["30", "Keep 30 days"], ["90", "Keep 90 days"],
+        ].map(([value, label]) => `<option value="${value}" ${(choice === "keep" ? days : "off") === value ? "selected" : ""}>${label}</option>`).join("")}</select>`,
+        confirmLabel: "Save",
+        onConfirm: () => {
+          const selected = dialogDraft["data-history-choice"] || "off";
+          if (selected === "off") {
+            window.FlowSettings.confirm({
+              title: "Delete kept History?",
+              body: "This permanently deletes your kept History and accuracy records on this Mac.",
+              confirmLabel: "Delete History",
+              onConfirm: () => context.run(async () => {
+                await context.api("history/choice", {choice: "off"});
+                return context.fetchPage(context.current());
+              }, "History deleted"),
+            });
+            return;
+          }
+          return context.run(async () => {
+            if (choice !== "keep") await context.api("history/choice", {choice: "keep"});
+            await context.api("history/days", {days: Number(selected)});
+            return context.fetchPage(context.current());
+          }, "History preference saved");
+        },
+      });
+      focusSoon("#data-history-choice");
+    },
+    "data-egress": (_element, context) => context.run(async () => {
+      const receipt = await context.api("home/receipt", {});
+      const items = (receipt.items || []).map((item) =>
+        `<li><strong>${esc(item.agent)}</strong><span>${esc(item.text)}</span></li>`).join("");
+      window.FlowSettings.modal({
+        title: "What leaves this Mac",
+        body: `<p>${esc(receipt.sentence)}</p>${items ? `<ul class="settings-egress-list">${items}</ul>` : "<p>No text or audio has left this Mac today.</p>"}`,
+        confirmLabel: "Done",
+        cancelLabel: "Close",
+        onConfirm: () => {},
+        onCancel: () => {},
+      });
+    }, null, false),
+    "data-report-preview": (_element, context) => context.run(async () => {
+      const report = await context.api("settings/report-preview", {});
+      window.FlowSettings.modal({
+        title: "Setup report",
+        body: `<p>Review the complete report before copying it. It contains no dictated text or History.</p><pre class="settings-report-preview" tabindex="0">${esc(report.text)}</pre>`,
+        confirmLabel: "Copy",
+        onConfirm: async () => {
+          try {
+            await navigator.clipboard.writeText(report.text);
+            window.FlowSettings.toast("Previewed report copied");
+          } catch (_) {
+            window.FlowSettings.toast("Could not copy — select the report and copy it yourself", true);
+          }
+        },
+      });
+      focusSoon(".settings-report-preview");
+    }, null, false),
+    "data-start-over": (_element, context) => {
+      window.FlowSettings.confirm({
+        title: "Start over?",
+        body: "This permanently forgets History, corrections, learned words, and voice tuning. Your other settings stay as they are.",
+        confirmLabel: "Start over",
+        onConfirm: () => saveMac(context,
+          {start_over: true, confirmation: "START OVER"}, "Your data and voice learning were forgotten"),
+      });
+    },
+  };
+
+  window.FlowSettings.registerSection("data", {title: "Your data", render: renderData, actions: dataActions});
+})();

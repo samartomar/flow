@@ -4,6 +4,7 @@ import queue
 
 from .. import api as _api
 from . import SERVICES
+from .settings_mac_data import MacDataService, open_at_login as _open_at_login
 
 
 @SERVICES.register
@@ -148,6 +149,7 @@ class SettingsService:
                         "ready": getattr(self.api.home, "update_ready", None) or _update_ready(),
                         "check": bool(getattr(profile, "check_update", False)) if profile else False},
             "this_mac": {
+                "open_at_login": _open_at_login(),
                 "sounds": bool(getattr(profile, "sounds", False)) if profile else False,
                 "pause_media": bool(getattr(profile, "pause_media", False)) if profile else False,
                 "ignored_apps": list(getattr(profile, "ignored_apps", []) or []) if profile else [],
@@ -326,6 +328,7 @@ class SettingsService:
         return {"text": build(self.api.home, self.api._mac_access()), "previewed": True}
 
     def set_this_mac(self, body: dict) -> dict:
+        MacDataService(self.api).set_this_mac(body)
         profile = self.api._need_profile()
         ignored = body.get("ignored_apps", getattr(profile, "ignored_apps", []))
         if not isinstance(ignored, list) or len(ignored) > 64 \
