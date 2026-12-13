@@ -26,6 +26,7 @@ class TestFirstRunSurface(unittest.TestCase):
                     page.wait_for_selector(".fr-body")
                     self.assertEqual(page.locator("html").get_attribute("data-flow-text-size"), "200")
                     page.evaluate("window.flowFirstRunCapture('14-history')")
+                    self.assertTrue(page.locator(".frtop .brand svg").is_visible())
                     with self.subTest("active step visible"):
                         step = page.locator('.steps [aria-current="step"]')
                         self.assertEqual(step.inner_text(), "History")
