@@ -43,6 +43,11 @@ class TestFirstRunSurface(unittest.TestCase):
                     page.evaluate("window.flowFirstRunCapture('14-history')")
                     self.assertEqual(page.locator(".choice").evaluate(
                         "el => getComputedStyle(el).borderTopWidth"), "0px")
+                    self.assertEqual(page.locator(".choice .c[aria-pressed='true']").count(), 0)
+                    self.assertEqual(page.locator(".choice .c[aria-pressed='false']").count(), 2)
+                    self.assertEqual(page.locator(".frfoot .btn-primary").count(), 0)
+                    page.locator("[data-act='fr-history'][data-value='off']").click()
+                    self.assertEqual(page.locator(".frfoot .btn-primary").inner_text(), "Don’t keep")
                     page.evaluate("window.flowFirstRunCapture('7-mic-heard')")
                     self.assertEqual(page.locator(".bigmeter .meter i").evaluate_all(
                         "els => els.slice(0, 2).map(el => getComputedStyle(el).height)"),
