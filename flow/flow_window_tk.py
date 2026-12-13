@@ -677,8 +677,10 @@ class TkFlowWindow:
             row = tk.Frame(empty, bg=self.palette["sheet"])
             row.pack(fill="x", pady=3)
             self._document_icon(row, conversation=kind == "conversations")
-            button = self._button(row, title, lambda k=kind, i=item: self.window.open(k, i), quiet=True)
-            self._label(row, self._recent_when(times[kind, item]), size=12, role="ink-3").pack(side="right")
+            when = self._label(row, self._recent_when(times[kind, item]), size=12, role="ink-3")
+            when.pack(side="right", padx=(8, 0))
+            label = self._shorten(title, self._font(13), WINDOW_W - 100 - when.winfo_reqwidth())
+            button = self._button(row, label, lambda k=kind, i=item: self.window.open(k, i), quiet=True)
             button.pack(side="left", padx=5)
         self._make_composer("Ask anything")
 
@@ -786,7 +788,9 @@ class TkFlowWindow:
             heading, "✕", self.window.close_ask_drawer, quiet=True,
         )).pack(side="right")
         self._document_icon(heading, conversation=True)
-        self._label(heading, f"Ask about this note · {lens}", size=13, bold=True, wrap=342).pack(side="left")
+        title = "Ask about this note" if self.text_scale == 1 else "Ask about note"
+        caption = self._shorten(f"{title} · {lens}", self._font(13, True), 342)
+        self._label(heading, caption, size=13, bold=True).pack(side="left")
         answer = self.window.drawer_answer
         if answer:
             card = _panel(drawer, self.palette["sheet"], self.palette["line"], inset=8, fill="x", pady=8)
