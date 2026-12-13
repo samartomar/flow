@@ -95,6 +95,10 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   assert.match(definition.render(base, context), /class="recorder listening"/);
   const key = (key, mods = {}) => ({key, ...mods, repeat: false,
     preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }});
+  listeners.keydown.at(-1)(key('Control', {ctrlKey: true}));
+  let partial = definition.render(base, context);
+  assert.match(partial, /Holding/);
+  assert.match(partial, /class="kbd lit"/);
   listeners.keydown.at(-1)(key('x', {ctrlKey: true, altKey: true}));
   await new Promise((resolve) => setImmediate(resolve));
   let html = definition.render(base, context);
@@ -115,6 +119,9 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   html = definition.render(base, context);
   assert.match(html, /The right button opens menus/);
   assert.match(html, /Try again/);
+  listeners.keydown.at(-1)(key('Escape'));
+  assert.ok(!definition.render(base, context).includes('class="recorder'));
+  await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
   await definition.actions['shortcut-retry']({dataset: {}}, context);
   assert.match(definition.render(base, context), /class="recorder listening"/);
   listeners.keydown.at(-1)(key('Escape'));
@@ -130,7 +137,7 @@ class TestShortcutRecorderStyles(unittest.TestCase):
         css = (STATIC / "settings_shortcuts.css").read_text(encoding="utf-8")
         for text in (".recorder.listening", ".recorder.warn", ".recorder.ok",
                      "var(--waiting-tint)", "var(--needs-you-tint)", "var(--hearing-tint)",
-                     ":focus-visible", "@media (max-width: 700px)",
+                     ":focus-visible", "@media (max-width: 800px)",
                      "@media (prefers-reduced-motion: reduce)"):
             self.assertIn(text, css)
 

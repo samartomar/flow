@@ -32,6 +32,7 @@
     if (result.code === "voiceover") return "<strong>VoiceOver uses ⌃ ⌥.</strong> Flow gives these up while VoiceOver runs.";
     if (result.code === "mouse_right") return "<strong>The right button opens menus.</strong> Use a side button, the middle button or a headset button.";
     if (result.code === "mouse_left") return "<strong>The left button clicks and selects.</strong> Use a side button, the middle button or a headset button.";
+    if (result.code === "no_modifier") return "<strong>Needs a modifier key.</strong> A letter alone would type.";
     return `<strong>${esc(result.reason || "Flow cannot use that shortcut.")}</strong>`;
   };
   const recorderHtml = () => {
@@ -53,10 +54,12 @@
         `<button type="button" class="btn btn-primary sm" data-act="shortcut-retry">` +
         `${override ? "Try other keys" : "Try again"}</button></div>`;
     }
-    return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +
+    const partial = recorder.mods?.length ? `<span class="say">Holding <span class="keys">${recorder.mods.map((part) =>
+      `<span class="kbd lit">${esc(names[part])}</span>`).join("")}</span></span>` :
       `<span class="say">Hold the keys you want for ${esc(label)} <span class="caret"></span>` +
-      `<span class="settings-recorder-target">Mouse side, middle and headset call buttons work too.</span></span>` +
-      `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
+      `<span class="settings-recorder-target">Mouse side, middle and headset call buttons work too.</span></span>`;
+    return `<div class="recorder listening" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("keyboard", shared?.C.soft, 16) || "⌨"}</span>` +
+      partial + `<button type="button" class="btn btn-secondary sm" data-act="shortcut-cancel">Cancel</button></div>`;
   };
   const render = (data, context) => {
     shared = context;
@@ -172,16 +175,22 @@
     ["Alt", "AltGraph"].includes(event.key) ? "alt" : event.key === "Shift" ? "shift" :
       ["Meta", "OS"].includes(event.key) ? "win" : "";
   const capture = (event) => {
-    if (!recorder || recorder.phase !== "listening") return;
+    if (!recorder) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancel();
+      return;
+    }
+    if (recorder.phase !== "listening") return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.key === "Escape") { cancel(); return; }
     if (event.repeat) return;
     const mods = ["ctrl", "alt", "shift", "win"].filter((name) =>
       ({ctrl: event.ctrlKey, alt: event.altKey || event.getModifierState?.("AltGraph"),
         shift: event.shiftKey, win: event.metaKey}[name]));
     recorder.mods = mods;
-    if (modifier(event)) return;
+    if (modifier(event)) { redraw(); return; }
     const key = event.key === " " ? "space" : event.key.length === 1 ? event.key.toLowerCase() : event.key.toLowerCase();
     record([...mods, key].join("+"));
   };
@@ -189,8 +198,12 @@
     if (!recorder || recorder.phase !== "listening") return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (modifier(event) && ["dictate", "ask"].includes(recorder.action) && recorder.mods.length >= 2)
+    if (modifier(event) && ["dictate", "ask"].includes(recorder.action) && recorder.mods.length >= 2) {
       record(recorder.mods.join("+"));
+    } else if (modifier(event)) {
+      recorder.mods = [];
+      redraw();
+    }
   };
   window.addEventListener("keydown", capture, true);
   window.addEventListener("keyup", release, true);

@@ -315,18 +315,26 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "VoiceOver is a macOS reservation")
     def test_voiceover_refusal_requires_an_explicit_override(self):
+        from flow.keys_mac import Helper, MacChord, MacHotkeys
+
         h = Pumped(self)
+        helper = Helper("/nonexistent")
+        helper.keys = "ready"
+        h.home.hotkeys = MacHotkeys(helper)
+        h.home.hotkeys.chord = MacChord(h.home.hotkeys.presses, frozenset({"ctrl", "win"}))
         status, refused = h.call("POST", "/api/settings/recorder",
-                                  {"action": "dictate", "shortcut": "ctrl+alt+x"})
+                                  {"action": "dictate", "shortcut": "ctrl+alt"})
         self.assertEqual(status, 200)
         self.assertFalse(refused["recorder"]["accepted"])
         self.assertEqual(refused["recorder"]["code"], "voiceover")
-        self.assertNotEqual(h.profile.chord, "ctrl+alt+x")
+        self.assertNotEqual(h.profile.chord, "ctrl+alt")
         status, overridden = h.call("POST", "/api/settings/recorder",
-                                     {"action": "dictate", "shortcut": "ctrl+alt+x", "force": True})
+                                     {"action": "dictate", "shortcut": "ctrl+alt", "force": True})
         self.assertEqual(status, 200)
         self.assertTrue(overridden["recorder"]["accepted"])
-        self.assertEqual(h.profile.chord, "ctrl+alt+X")
+        self.assertEqual(h.profile.chord, "ctrl+alt")
+        self.assertIsInstance(h.home.hotkeys.chord, MacChord)
+        self.assertEqual(h.home.hotkeys.chord.mods, frozenset({"ctrl", "alt"}))
 
     def test_a_recorded_hold_can_be_undone(self):
         from flow.buttons import ButtonHold

@@ -65,6 +65,13 @@ def validate(shortcut, *, platform: str | None = None, owned=(),
             parts = [part.strip() for part in shortcut.split("+")]
             if len(parts) > 1 and all(part in shortcuts._MOD_BITS
                                       or part in shortcuts._MOD_ALIASES for part in parts):
+                mods = sum(shortcuts._MOD_BITS.get(shortcuts._MOD_ALIASES.get(part, part), 0)
+                           for part in parts)
+                if platform == "darwin" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT \
+                        and not allow_voiceover:
+                    return {"accepted": False, "code": "voiceover", "reason": REFUSALS["voiceover"]}
+                if platform == "win32" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT:
+                    return {"accepted": False, "code": "altgr", "reason": REFUSALS["altgr"]}
                 return {"accepted": True, "binding": canonical}
         code = "no_modifier" if "needs ctrl" in why else "invalid"
         return {"accepted": False, "code": code,

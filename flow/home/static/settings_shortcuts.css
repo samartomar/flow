@@ -4,8 +4,13 @@
 .settings-shortcut-button { display: inline-flex; padding: 0 8px; }
 .settings-shortcut-row:hover { background: var(--row-hover); }
 .settings-shortcut-row button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-@media (max-width: 700px) {
+@media (max-width: 800px) {
+  body:has(.settings-shortcut-row) .settings-dialog {
+    width: calc(100vw - 48px);
+    height: calc(100vh - 48px);
+  }
   .settings-shortcut-row { grid-template-columns: minmax(90px, .8fr) minmax(0, 1.2fr); }
+  .settings-shortcut-row > :last-child { grid-column: 2; justify-self: start; }
 }
 
 .settings-body > .recorder {
@@ -13,6 +18,7 @@
   align-items: center;
   gap: 16px;
   min-height: 56px;
+  height: max-content;
   padding: 12px 16px;
   border: 1px dashed var(--control-edge);
   border-radius: 12px;
@@ -40,7 +46,7 @@
 }
 @keyframes settings-shortcut-blink { 50% { opacity: 0; } }
 .recorder button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-@media (max-width: 700px) {
+@media (max-width: 800px) {
   .settings-body > .recorder { flex-wrap: wrap; gap: 10px; }
   .recorder .say { flex-basis: calc(100% - 32px); }
 }
