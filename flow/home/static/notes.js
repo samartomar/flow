@@ -1,5 +1,6 @@
 "use strict";
 (() => {
+  let shown = {count: 0, notes: [], shortcut: "opt+shift+s"};
   const shortcut = (value, mac) => {
     const names = mac ? {opt: "⌥", shift: "⇧", s: "S"} : {opt: "Alt", shift: "Shift", s: "S"};
     return String(value || "opt+shift+s").split("+").map((part) =>
@@ -27,7 +28,8 @@
   window.FlowPages.register("notes", {
     load: "notes",
     render(data, context) {
-      const notes = Array.isArray(data?.notes) ? data.notes : [];
+      if (Array.isArray(data?.notes)) shown = data;
+      const notes = shown.notes;
       return `<div class="page-head notes-head"><div class="grow"><h1>Notes</h1><p class="sub">Yours until you delete them</p></div>${newButton(context)}</div>
         <div class="notes-body">${notes.length
           ? `<div class="notesgrid">${notes.map((note) => card(note, context)).join("")}</div>`

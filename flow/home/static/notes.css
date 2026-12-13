@@ -9,16 +9,16 @@
 }
 .notecard:hover { background: var(--hover); }
 .notecard:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.notecard strong { font-size: 1rem; line-height: 1.375rem; font-weight: 600; overflow-wrap: anywhere; }
+.notecard strong { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
 .notecard p {
   margin: 0; color: var(--ink-2); font-size: 0.875rem; line-height: 1.25rem;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   overflow-wrap: anywhere;
 }
 .notecard .m { color: var(--ink-3); font-size: 0.75rem; line-height: 1rem; margin-top: auto; }
-.notes-empty { max-width: var(--measure); }
-.notes-empty > strong { font-size: 1rem; line-height: 1.375rem; font-weight: 600; }
-.notes-empty-copy { margin: 0; color: var(--ink-2); font-size: 0.875rem; line-height: 1.5rem; }
+.notes-empty { width: 100%; }
+.notes-empty > strong { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; }
+.notes-empty-copy { max-width: var(--measure); margin: 0; color: var(--ink-2); font-size: 0.875rem; line-height: 1.5rem; }
 .notes-empty-copy .keys { display: inline-flex; vertical-align: middle; }
 @media (max-width: 900px) {
   .notesgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

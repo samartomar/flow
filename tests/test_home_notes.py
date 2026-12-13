@@ -96,6 +96,8 @@ class TestNotesPresentation(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 3", css)
         self.assertIn("box-shadow: var(--focus-ring)", css)
         self.assertIn("font-size: 0.875rem", css)
+        self.assertIn(".notecard strong { font-size: 0.875rem", css)
+        self.assertIn(".notes-empty { width: 100%; }", css)
         self.assertIn("background: var(--sheet)", css)
         self.assertIn("color: var(--ink-2)", css)
         self.assertIn("@media (max-width: 900px)", css)
@@ -143,6 +145,8 @@ assert.match(html, /data-act="flow-window-open" data-tab="notes" data-item="1111
 assert.match(html, /Sent to Terminal · 09:40/);
 assert.match(html, /From Ask · 11 Dec/);
 assert.doesNotMatch(html, /ask-text|conversation-row|renderAsk|href="#\//);
+const themedHtml = page.render({theme: 'dark'}, context);
+assert.equal((themedHtml.match(/class="notecard"/g) || []).length, 4);
 const emptyHtml = page.render(empty, context);
 assert.match(emptyHtml, /No notes yet/);
 assert.match(emptyHtml, /Notes open in the Flow window beside your work/);
