@@ -2,6 +2,7 @@
 
 (() => {
   let latestData = null;
+  let latestContext = null;
   const TUNE_LABELS = {
     keep: "Keep my wording where it already works",
     shorter: "Shorter",
@@ -66,6 +67,7 @@
 
   function render(data, context) {
     latestData = data;
+    latestContext = context;
     const {esc, icon, C} = context;
     const state = view(context);
     const cards = data.styles.map((style) => {
@@ -74,14 +76,14 @@
       const error = (data.preview_errors || {})[style.key];
       const result = pending ? "Trying this style…" : error || style.result || "Try this style on what you said.";
       const recorder = state.key === style.key ? `<div class="key-editor"><input id="refine-key-${esc(style.key)}" class="input" data-refine-key-recorder value="${esc(state.keyDraft ?? style.shortcut ?? "")}" placeholder="Press a shortcut" aria-label="Shortcut for ${esc(style.label)}"><button type="button" class="btn sm" data-act="key-save" data-key="${esc(style.key)}">Save key</button><span class="note">Clear it to leave this style unbound.</span></div>` : "";
-      return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(style.key)}"><button type="button" class="stylecard-main" data-act="style-select" data-key="${esc(style.key)}" aria-pressed="${selected ? "true" : "false"}"><span class="top">${icon("refine", C.soft, 16)}<b>${esc(style.label)}</b>${selected ? `<span class="tag">${icon("check", C.soft, 14)} Default</span>` : ""}</span><span class="out ${!style.result ? "empty" : ""}">${esc(result)}</span><span class="where">${style.shortcut ? esc(keyName(style.shortcut)) : "no key"}</span></button><div class="stylecard-actions"><button type="button" class="quiet-link" data-act="key-open" data-key="${esc(style.key)}">${style.shortcut ? "Change key" : "Add a key"}</button><button type="button" class="quiet-link" data-act="style-open" data-key="${esc(style.key)}">Edit</button></div>${recorder}</article>`;
+      return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(style.key)}"><button type="button" class="stylecard-edit" data-act="style-open" data-key="${esc(style.key)}" aria-label="Edit ${esc(style.label)}">${icon("refine", C.soft, 16)}</button><button type="button" class="stylecard-main" data-act="style-select" data-key="${esc(style.key)}" aria-pressed="${selected ? "true" : "false"}"><span class="top"><b>${esc(style.label)}</b>${selected ? `<span class="tag">${icon("check", C.soft, 14)} Default</span>` : ""}</span><span class="out ${!style.result ? "empty" : ""}">${esc(result)}</span></button><button type="button" class="where" data-act="key-open" data-key="${esc(style.key)}" aria-label="Change shortcut for ${esc(style.label)}">${style.shortcut ? esc(keyName(style.shortcut)) : "no key"}</button>${recorder}</article>`;
     }).join("");
     const apps = appGroups(data).map((app) => {
       const identity = app.exes.join(",");
       const open = state.app === identity;
       return `<div class="row"><span class="name">${esc(app.name)}</span>${open ? `<select id="app-kind-${esc(app.exes[0])}" aria-label="Style for ${esc(app.name)}">${options(data, app.kind, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="app-save" data-exes="${esc(identity)}">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === app.kind)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="app-change" data-exes="${esc(identity)}">Change</button>`}</div>`;
     }).join("");
-    const styleComposer = state.composer ? `<section class="card refine-composer"><h2>A style of your own</h2><div class="field"><label for="style-new-name">Name</label><input id="style-new-name" class="input" placeholder="Standup update" aria-label="Name of the new style" maxlength="40"><label for="style-new-text">Instructions</label><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style" maxlength="4000"></textarea></div>${state.error ? `<p class="note warn" role="alert">${esc(state.error)}</p>` : ""}<div class="row"><button type="button" class="btn btn-primary sm" data-act="style-new">Add style</button><button type="button" class="btn btn-quiet sm" data-act="style-new-close">Cancel</button></div></section>` : "";
+    const styleComposer = state.composer ? `<section class="card refine-composer"><h2>A style of your own</h2><div class="field"><label for="style-new-name">Name</label><input id="style-new-name" class="input" value="${esc(state.newName || "")}" placeholder="Standup update" aria-label="Name of the new style" maxlength="40"><label for="style-new-text">Instructions</label><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style" maxlength="4000">${esc(state.newText || "")}</textarea></div>${state.error ? `<p class="note warn" role="alert">${esc(state.error)}</p>` : ""}<div class="row"><button type="button" class="btn btn-primary sm" data-act="style-new">Add style</button><button type="button" class="btn btn-quiet sm" data-act="style-new-close">Cancel</button></div></section>` : "";
     const appComposer = state.appComposer ? `<div class="row app-composer"><input id="app-exe" class="input grow" placeholder="App.exe" aria-label="App file name" maxlength="80"><select id="app-kind" aria-label="Style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="app-add">Add</button></div>${state.appError ? `<p class="note warn" role="alert">${esc(state.appError)}</p>` : ""}` : "";
     const fallback = data.fallback || data.selected;
     const everywhere = state.defaultOpen ? `<select id="refine-default" aria-label="Default style">${options(data, data.selected, esc)}</select><button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>` : `<span class="value">${esc(data.kinds.find((kind) => kind.key === fallback)?.label || "Prompt")}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
@@ -132,17 +134,29 @@
     "style-try": (element, context) => {
       syncDraft(context);
       const state = view(context);
-      return context.run(async () => {
-        const page = await context.api("refine/run", {style: element.dataset.key, preview: true,
-          instructions: tunedInstructions(state.draft || "", state.tune)});
-        if (page.preview_pending?.length && typeof setTimeout === "function") {
-          setTimeout(() => context.run(() => refresh(context)), 500);
+      const key = element.dataset.key;
+      const poll = () => setTimeout(() => context.run(async () => {
+        let page;
+        try {
+          page = await refresh(context);
+        } catch (error) {
+          context.toast(error.message, true);
+          return {...latestData,
+            preview_pending: (latestData.preview_pending || []).filter((row) => row !== key),
+            preview_errors: {...latestData.preview_errors, [key]: error.message}};
         }
+        if (page.preview_pending?.includes(key)) poll();
+        return page;
+      }), 500);
+      return context.run(async () => {
+        const page = await context.api("refine/run", {style: key, preview: true,
+          instructions: tunedInstructions(state.draft || "", state.tune)});
+        if (page.preview_pending?.includes(key) && typeof setTimeout === "function") poll();
         return page;
       });
     },
     "style-new-focus": (_element, context) => {
-      context.state.refine = {...view(context), composer: true, error: ""};
+      context.state.refine = {...view(context), composer: true, error: "", newName: "", newText: ""};
       context.redraw();
       focus("style-new-name");
     },
@@ -153,7 +167,7 @@
     "style-new": (_element, context) => {
       const name = value("style-new-name") || "", instructions = value("style-new-text") || "";
       if (!name.trim() || !instructions.trim()) {
-        context.state.refine = {...view(context), composer: true,
+        context.state.refine = {...view(context), composer: true, newName: name, newText: instructions,
           error: !name.trim() ? "Give the style a name." : "Write its instructions."};
         context.redraw();
         focus(!name.trim() ? "style-new-name" : "style-new-text");
@@ -218,6 +232,21 @@
       return refresh(context);
     }, "Default style changed"),
   };
+
+  if (typeof document !== "undefined") document.addEventListener("input", (event) => {
+    const id = event.target?.id;
+    if (!latestContext || !["style-new-name", "style-new-text"].includes(id)) return;
+    const state = view(latestContext);
+    if (!state.composer) return;
+    if (id === "style-new-name") state.newName = event.target.value;
+    else state.newText = event.target.value;
+    const blankName = id === "style-new-name" && state.error === "Give the style a name." && event.target.value.trim();
+    const blankInstructions = id === "style-new-text" && state.error === "Write its instructions." && event.target.value.trim();
+    if (blankName || blankInstructions) {
+      state.error = "";
+      document.querySelector?.(".refine-composer [role='alert']")?.remove();
+    }
+  });
 
   if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
     const input = event.target?.closest?.("[data-refine-key-recorder]");

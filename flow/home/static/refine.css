@@ -1,27 +1,28 @@
-.page-head:has(+ .refine-page) > div:first-child { flex: 1; }
-.page-head:has(+ .refine-page) .right { margin-left: auto; }
-.refine-page { display: grid; gap: 20px; align-content: start; }
-.refine-page .said { max-width: 46em; margin: 0; overflow-wrap: anywhere; }
+.page-head:has(+ .refine-page) { align-items: flex-end; padding-right: 0; }
+.page-head:has(+ .refine-page) > div:first-child { flex: 0 1 auto; min-width: 0; }
+.page-head:has(+ .refine-page) h1 { font: var(--text-page); }
+.page-head:has(+ .refine-page) .sub { overflow-wrap: normal; word-break: normal; }
+.page-head:has(+ .refine-page) .right { margin-left: auto; flex: none; }
+.refine-page { display: grid; gap: 20px; align-content: start; min-width: 0; width: 100%; }
+.refine-page .said { max-width: 46em; margin: 0; }
 .refine-page .said .k { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; color: var(--ink-3); font: var(--text-caption); }
 .refine-page .stylegrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.stylecard { position: relative; min-width: 0; border-radius: 12px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line); display: grid; align-content: start; }
+.stylecard { position: relative; min-width: 0; border-radius: 12px; background: var(--sheet); box-shadow: var(--elev-0); display: grid; align-content: start; }
 .stylecard.on { box-shadow: 0 0 0 2px var(--ink); }
-.stylecard-main { width: 100%; min-width: 0; padding: 16px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); display: grid; gap: 10px; text-align: left; cursor: pointer; font: var(--text-body); }
-.stylecard-main:hover { background: var(--hover); }
+.stylecard-main { width: 100%; min-width: 0; padding: 16px 16px 0; border: 0; border-radius: 12px 12px 0 0; background: transparent; color: var(--ink); display: grid; gap: 10px; text-align: left; cursor: pointer; font: var(--text-body); }
+.stylecard-main:hover, .stylecard-edit:hover, .stylecard > .where:hover { background: var(--hover); }
 .stylecard-main:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
-.stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.stylecard .top b { flex: 1; font: 600 var(--size-lead)/24px var(--font-ui); overflow-wrap: anywhere; }
-.stylecard .out { min-height: 63px; white-space: pre-line; overflow-wrap: anywhere; color: var(--ink-2); font: 14px/21px var(--font-ui); }
-.stylecard .out.empty { color: var(--ink-3); }
-.stylecard .where { color: var(--ink-3); font: var(--text-caption); }
-.stylecard-actions { position: absolute; right: 12px; bottom: 9px; display: flex; gap: 10px; padding-left: 8px; background: var(--sheet); opacity: 0; }
-.stylecard:hover .stylecard-actions, .stylecard:focus-within .stylecard-actions { opacity: 1; }
-.stylecard-actions .quiet-link { font: 500 12px/16px var(--font-ui); }
-.stylecard-actions .quiet-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.stylecard-edit { position: absolute; top: 16px; left: 16px; z-index: 1; width: 16px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
+.stylecard-edit:focus-visible, .stylecard > .where:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 24px; }
+.stylecard .top b { flex: 1; min-width: 0; font: 600 15px/22px var(--font-ui); white-space: nowrap; }
+.stylecard .out { white-space: pre-line; color: var(--ink-2); font: 14px/21px var(--font-ui); }
+.stylecard .out.empty { display: block; padding: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ink-3); }
+.stylecard > .where { justify-self: start; margin: 10px 16px 16px; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: var(--text-caption); text-align: left; cursor: pointer; }
 .key-editor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 16px 14px; }
 .key-editor .input { width: 160px; }
 .key-editor .note { flex-basis: 100%; }
-.refine-tune h3, .refine-instructions h3 { font: 600 var(--size-lead)/24px var(--font-ui); }
+.refine-tune h3, .refine-instructions h3 { font: 600 15px/22px var(--font-ui); }
 .tune-switches { display: grid; gap: 10px; }
 .refine-tune .switch-row { display: flex; align-items: center; }
 .refine-tune .switch[role="switch"] { margin-right: 0; flex: none; }
@@ -34,16 +35,8 @@
 .refine-page section > .section-head { display: flex; align-items: center; gap: 12px; }
 .refine-page section > .section-head h2 { flex: 1; margin: 0; }
 .refine-page section > .section-head .more { margin-left: auto; }
-.refine-page .rows .row .name { min-width: 0; overflow-wrap: anywhere; }
+.refine-page .rows .row .name { min-width: 0; }
 .refine-page .rows .row .value { flex: 1; }
 .refine-page .rows select { max-width: 220px; }
 .app-composer { border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; background: var(--sheet); }
 .app-composer .input { min-width: 0; }
-
-@media (max-width: 720px) {
-  .refine-page .stylegrid { grid-template-columns: minmax(0, 1fr); }
-  .refine-page .rows .row { flex-wrap: wrap; gap: 8px 12px; }
-  .refine-page .rows .row .name { flex-basis: 100%; }
-  .editor-actions { align-items: flex-start; flex-wrap: wrap; }
-  .editor-actions > span { flex-wrap: wrap; }
-}

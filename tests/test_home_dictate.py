@@ -192,7 +192,8 @@ const data = {
   assert.match(html, /Up from 91%/);
   assert.match(html, /MacBook Pro Microphone, this room/);
   assert.match(html, /English, Español/);
-  assert.match(html, /doesn't narrow detection yet/);
+  assert.match(html, /Hindi and Hinglish/);
+  assert.doesNotMatch(html, /doesn't narrow detection yet/);
   assert.match(html, /Tune again/);
   assert.match(html, /Change/);
   data.voice.check = {state: 'ready', sentence: 'Read this sentence.', index: 0, total: 5};
