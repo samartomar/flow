@@ -11,7 +11,7 @@ from unittest import mock
 from flow import mac_app
 
 ROOT = Path(__file__).resolve().parent.parent
-JS = (ROOT / "flow" / "home" / "static" / "app.js").read_text(encoding="utf-8")
+JS = (ROOT / "flow" / "home" / "static" / "start.js").read_text(encoding="utf-8")
 APP = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
 
 
@@ -85,15 +85,14 @@ class HomeInFlowApp(unittest.TestCase):
 
 class TheFirstRunStep(unittest.TestCase):
     def test_permissions_follow_welcome_in_the_eight_step_order(self):
-        self.assertIn("const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, "
-                      "stepLanguages, stepStyle, stepPractice, stepHistory, stepDone]", JS)
+        self.assertIn("const views = [welcome, permissions, keys, mic, languages, style, practice, history, done];", JS)
         self.assertIn('elif step == "permissions" and action == "verify"',
-                      (ROOT / "flow" / "home" / "page_services.py").read_text(encoding="utf-8"))
+                      (ROOT / "flow" / "home" / "services" / "onboarding.py").read_text(encoding="utf-8"))
 
     def test_the_microphone_test_starts_and_stops_with_the_mic_step(self):
-        self.assertIn('if (from === 3 && startStep !== 3)', JS)
-        self.assertIn('if (startStep === 3)', JS)
-        self.assertIn('api("start/listen", {action: "start"})', JS)
+        self.assertIn('if (previous === 3 && state.step !== 3)', JS)
+        self.assertIn('if (state.step === 3)', JS)
+        self.assertIn('request("start/listen", {action: "start"})', JS)
 
     def test_the_api_asks_flow_app_and_refuses_elsewhere(self):
         from flow.home.api import Api, ApiError
