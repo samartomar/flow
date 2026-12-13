@@ -108,6 +108,16 @@ def wait_for(test, check, timeout=5.0):
 # ------------------------------------------------------------------------------ the eight steps
 
 
+class TestOnboardingService(unittest.TestCase):
+    def test_start_routes_use_the_self_registered_onboarding_service(self):
+        from flow.home.services.onboarding import OnboardingService
+
+        h = Pumped(self)
+        route = h.home.api._page_routes["start_page"]
+        self.assertIsInstance(route.__self__, OnboardingService)
+        self.assertEqual(h.call("/api/start", method="GET")[0], 200)
+
+
 class TestTheEightSteps(unittest.TestCase):
     def test_the_order_is_fixed_and_a_finished_action_writes_no_text(self):
         h = Pumped(self)
