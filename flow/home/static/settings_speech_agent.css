@@ -1,0 +1,125 @@
+.settings-speech-rows .settings-value > strong,
+.settings-value-row .settings-value > strong {
+  display: block;
+  color: var(--ink);
+  font-weight: 500;
+}
+.settings-speech-progress {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  height: 4px;
+  margin-top: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  appearance: none;
+  background: var(--sheet-sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.settings-speech-progress::-webkit-progress-bar { background: var(--sheet-sunken); }
+.settings-speech-progress::-webkit-progress-value { border-radius: 2px; background: var(--waiting-mark); }
+.settings-speech-progress::-moz-progress-bar { border-radius: 2px; background: var(--waiting-mark); }
+.settings-speech-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.settings-speech-select { max-width: 112px; }
+.settings-agent-current { display: flex; align-items: center; gap: 6px; }
+.settings-value-row .settings-switch-track {
+  width: 34px;
+  height: 20px;
+  border: 1px solid var(--control-edge);
+  border-radius: 999px;
+  background: var(--sheet);
+}
+.settings-value-row .settings-switch-track::after {
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  background: var(--ink-3);
+}
+.settings-value-row .settings-switch[aria-checked="true"] .settings-switch-track {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.settings-value-row .settings-switch[aria-checked="true"] .settings-switch-track::after {
+  background: var(--on-primary);
+  transform: translateX(14px);
+}
+.settings-project-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  margin-bottom: 8px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--control-edge);
+  color: var(--ink-3);
+}
+.settings-project-search:focus-within { box-shadow: var(--focus-ring); }
+.settings-project-search input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: var(--text-body);
+}
+.settings-project-search input::placeholder { color: var(--ink-3); }
+.settings-project-search input::-webkit-search-cancel-button { display: none; }
+.settings-project-list { overflow: hidden; }
+.settings-project-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+.settings-project-row + .settings-project-row { border-top: 1px solid var(--line); }
+.settings-project-row:hover { background: var(--hover); }
+.settings-project-row.on { background: var(--selected); }
+.settings-project-row[hidden] { display: none; }
+.settings-project-row strong { display: block; font-weight: 500; }
+.settings-project-row .settings-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-project-row:focus-visible,
+.settings-value-row select:focus-visible,
+.settings-switch:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.settings-project-add { margin-top: 8px; }
+@media (max-width: 1100px) {
+  .settings-dialog:has(.settings-speech-rows) .settings-nav-row,
+  .settings-dialog:has(.settings-project-list) .settings-nav-row {
+    gap: 8px;
+    padding-right: 8px;
+    padding-left: 8px;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 700px) {
+  .settings-speech-controls { justify-content: flex-start; flex-wrap: wrap; }
+}
