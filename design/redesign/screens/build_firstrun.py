@@ -144,7 +144,7 @@ def lang_step():
              ("Polski", False), ("Русский", False), ("Українська", False)]
     l = "".join(f'<div class="lang {"on" if on else ""}"><span class="box">{I("check") if on else ""}</span>{n}</div>' for n, on in names)
     body = (f'<div class="langs">{l}</div><button class="btn btn-secondary sm" style="justify-self:start">Show all 25 {I("chevron-down")}</button>'
-            f'<div class="hint">{I("info")}<span>Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</span></div>')
+            f'<div class="hint">{I("info")}<span>Your answer is saved, but it doesn’t narrow detection yet. Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</span></div>')
     return frame(4, "Which languages do you speak?", "Flow writes the language you spoke. It doesn’t translate.", body, "Use these 2", "Back")
 
 
@@ -174,10 +174,10 @@ def style_step():
 
 
 def history_step():
-    body = ('<div class="choice"><div class="c on"><b>Keep 30 days</b><p>Find and paste things again, and see how well Flow hears you.</p></div>'
+    body = ('<div class="choice"><div class="c"><b>Keep 30 days</b><p>Find and paste things again, and see how well Flow hears you.</p></div>'
             '<div class="c"><b>Don’t keep</b><p>Nothing is written down. Paste last still works until you quit.</p></div></div>'
             f'<div class="hint">{I("shield")}<span>Either way, your voice never leaves this Mac.</span></div>')
-    return frame(7, "Keep what you say?", "", body, "Keep 30 days", "Back")
+    return frame(7, "Keep what you say?", "", body, None, "Back")
 
 
 def done():

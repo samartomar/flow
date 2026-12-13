@@ -10,7 +10,7 @@
 .today-main > .section-head { display: flex; align-items: baseline; flex-wrap: wrap; row-gap: 4px; min-height: 34px; margin-bottom: 10px; border: 0; gap: 12px; }
 .today-main > .section-head h2 { min-width: 120px; }
 .today-main > .section-head .today-count { margin-left: auto; }
-.today-main > .section-head h2 { font-size: 15px; line-height: 22px; }
+.today-main > .section-head h2 { font-size: var(--size-lead); line-height: 24px; }
 .today-main > .section-head .btn { margin-left: 0; }
 .today-main > .section-head .btn.ghost { height: 26px; padding: 0 0 0 8px; border: 0; background: transparent; }
 .today-list { overflow: hidden; padding: 0; border: 0; border-radius: 12px; background: var(--sheet); box-shadow: var(--elev-0); }
@@ -20,9 +20,9 @@
 .today-row:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
 .today-time { padding-top: 2px; color: var(--ink-3); font: var(--text-caption); font-variant-numeric: tabular-nums; }
 .today-row-body { min-width: 0; }
-.today-text { max-width: var(--measure); margin: 0; color: var(--ink); font: 400 15px/22px var(--sans); white-space: pre-wrap; overflow-wrap: break-word; hyphens: manual; }
+.today-text { max-width: var(--measure); margin: 0; color: var(--ink); font: var(--text-lead); white-space: pre-wrap; overflow-wrap: break-word; hyphens: manual; }
 .today-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.today-answer { max-width: var(--measure); margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line); color: var(--ink-2); font: 400 15px/22px var(--sans); white-space: pre-wrap; overflow-wrap: break-word; }
+.today-answer { max-width: var(--measure); margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line); color: var(--ink-2); font: var(--text-lead); white-space: pre-wrap; overflow-wrap: break-word; }
 .today-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; height: 28px; min-height: 28px; margin-top: 6px; color: var(--ink-3); font: var(--text-caption); }
 .today-outcome { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 6px; border-radius: 6px; background: var(--sheet-sunken); color: var(--ink-2); font-weight: 500; white-space: nowrap; }
 .today-outcome.bad { background: var(--needs-you-tint); color: var(--needs-you-text); }
@@ -47,16 +47,16 @@
 .summary-card .quiet-link { color: var(--ink-2); }
 .today-rail { position: static; display: grid; gap: 16px; padding-top: 38px; }
 .summary-card { display: grid; gap: 14px; padding: 18px 20px; border: 0; border-radius: 12px; box-shadow: var(--elev-0); }
-.summary-card h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 22px; }
+.summary-card h2 { display: flex; align-items: center; gap: 8px; font-size: var(--size-lead); line-height: 24px; }
 .summary-card > .btn, .summary-card > .quiet-link { justify-self: start; }
 .today-accuracy { display: grid; gap: 2px; color: var(--ink-2); }
 .accuracy-number { font: 500 40px/44px var(--sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .today-spark { display: block; width: 100%; height: 44px; }
 .today-spark-axis { display: flex; justify-content: space-between; margin-top: -12px; color: var(--ink-3); font: var(--text-caption); }
-.today-trend { display: flex; align-items: center; gap: 6px; color: var(--hearing-text); font: 500 13px/18px var(--sans); }
+.today-trend { display: flex; align-items: center; gap: 6px; color: var(--hearing-text); font: 500 var(--size-caption)/16px var(--sans); }
 .today-figures { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .today-figures > div { display: grid; gap: 2px; }
-.today-figures strong { font: 500 24px/30px var(--sans); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.today-figures strong { font: 500 var(--size-page)/36px var(--sans); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .today-figures span { color: var(--ink-3); font: var(--text-caption); }
 .today-privacy, .today-tip { display: flex; align-items: flex-start; gap: 8px; color: var(--ink-2); }
 .today-privacy .icon { margin-top: 2px; }

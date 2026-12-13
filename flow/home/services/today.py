@@ -166,7 +166,7 @@ class TodayService:
             "failures": snapshot["failures"],
             "status": snapshot,
             "accuracy": accuracy,
-            "day_one": not recent,
+            "day_one": not older_profile and first_run["current"] != "done",
             "model": {**snapshot["model"], "downloaded_bytes": live["downloaded_bytes"],
                       "total_bytes": live["total_bytes"]},
             "agent_available": bool(live["cli"]),

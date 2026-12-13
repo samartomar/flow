@@ -926,6 +926,15 @@ class TestOpeningTheWindow(unittest.TestCase):
         h = Pumped(self)
         self.assertTrue(h.home.url("nowhere").endswith("&page=home"))
 
+    def test_settings_navigation_carries_the_agent_section_for_new_and_open_windows(self):
+        h = Pumped(self)
+        with mock.patch.object(window_mod, "launch", return_value=window_mod.ISOLATED) as launch:
+            self.assertEqual(h.home.open("settings", section="agent"), "")
+        self.assertTrue(launch.call_args.args[0].endswith("&page=settings&section=agent"))
+        with mock.patch.object(window_mod, "focus", return_value=True):
+            self.assertEqual(h.home.open("settings", section="agent"), "")
+        self.assertEqual(h.home.take_navigate(), "settings/agent")
+
 
 class TestTheWindowIsEdgeInAppMode(unittest.TestCase):
     def test_its_flags(self):

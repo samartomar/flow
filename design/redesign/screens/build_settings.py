@@ -134,7 +134,7 @@ def shortcuts(compact=False, state="list"):
         "button-recorded": f'<div class="recorder ok">{I("check")}<span class="say">Dictate is now <strong>Mouse side button (back)</strong>. Hold it to talk.</span><button class="btn btn-secondary sm">Undo</button></div>',
         "button-refused": f'<div class="recorder warn">{I("warning")}<span class="say"><strong>The right button opens menus.</strong> Use a side button, the middle button or a headset button.</span><button class="btn btn-primary sm">Try again</button></div>',
         "headset": f'<div class="recorder ok">{I("check")}<span class="say">Ask is now <strong>the call button on Jabra Evolve2</strong>. Hold it to ask.</span><button class="btn btn-secondary sm">Undo</button></div>',
-        "refused": f'<div class="recorder warn">{I("warning")}<span class="say"><strong>VoiceOver uses ⌃ ⌥.</strong> Flow gives these up while VoiceOver runs.</span><button class="btn btn-secondary sm">Use anyway</button><button class="btn btn-primary sm">Try other keys</button></div>',
+        "refused": f'<div class="recorder warn">{I("warning")}<span class="say"><strong>VoiceOver uses ⌃ ⌥.</strong> Flow gives these up while VoiceOver runs.</span><button class="btn btn-primary sm">Try again</button></div>',
     }[state]
     body = (rec + '<div class="sgroup"><h4>Talking</h4><div class="rows">'
             + row("Dictate", ('<span class="kbd" style="padding:0 8px">Mouse side button (back)</span>' if state == "button-recorded" else keys("⌃", "⌘")),
@@ -191,7 +191,7 @@ def this_mac(compact=False, update=False):
             + row("Apps Flow ignores", "1Password, Keychain Access", "Flow never listens or pastes there")
             + row("Look", "", ctrl=seg)
             + row("Text size", "100%")
-            + (row("Updates", "Flow 0.9.3 is ready", "Restarting waits until you’re not holding the keys.", ctrl='<button class="btn btn-primary sm">Restart to update</button>') if update
+            + (row("Updates", "Flow 0.9.3 is available", "Download and install the update to use it.", ctrl='<button class="btn btn-primary sm">Download</button>') if update
                else row("Updates", "Flow 0.9.2", ctrl='<button class="btn btn-secondary sm">Check now</button>'))
             + "</div></div>")
     return dialog("mac", "This Mac", body, compact)

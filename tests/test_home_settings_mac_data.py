@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,8 @@ const sections = {};
 const modalCalls = [], confirmCalls = [], clipboardWrites = [];
 const window = {
   FlowSettings: {
+    esc: (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
+      ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[character]),
     registerSection: (name, definition) => { sections[name] = definition; },
     valueRow: ({name, value, detail = '', action = '', actionValue = ''}) =>
       `<div class="settings-value-row"><span>${name}</span><span>${value}${detail}</span>` +
@@ -177,19 +180,22 @@ assert.equal(sections.mac.title, 'This Mac');
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_update_ready_and_check_now_drive_the_update_api(self):
+    def test_update_available_and_check_now_drive_honest_update_actions(self):
         result = run_script(r"""
 (async () => {
   const ready = sections.mac.render({this_mac: {}, updates: {version: '0.9.2', ready: '0.9.3'}}, context);
-  assert.match(ready, /Flow 0.9.3 is ready/);
-  assert.match(ready, /Restarting waits until you’re not holding the keys/);
-  assert.match(ready, /Restart to update/);
+  assert.match(ready, /Flow 0.9.3 is available/);
+  assert.doesNotMatch(ready, /Restart to update/);
+  assert.doesNotMatch(ready, /Restarting waits/);
+  assert.match(ready, /Download/);
+  assert.equal('mac-restart-update' in sections.mac.actions, false);
   const calls = [];
   context.run = (operation) => operation();
   context.current = () => 'settings';
   context.fetchPage = () => { calls.push({path: 'refresh'}); return {settings: true}; };
   context.api = async (path, body) => {
     calls.push({path, body});
+    if (body.download) return {line: 'Opened the Flow 0.9.3 download page', ran: true};
     return path === 'update' ? {line: 'Flow 0.9.2 is the newest release', ran: true} : {ok: true};
   };
   document.querySelector = () => null;
@@ -197,9 +203,10 @@ assert.equal(sections.mac.title, 'This Mac');
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {path: 'update', body: {}});
   assert.match(sections.mac.render({this_mac: {}, updates: {version: '0.9.2'}}, context),
     /Flow 0.9.2 is the newest release/);
-  await sections.mac.actions['mac-restart-update']({}, context);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {path: 'settings/this-mac', body: {restart_update: true}});
+  await sections.mac.actions['mac-download-update']({}, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-2))), {path: 'update', body: {download: true}});
+  assert.match(sections.mac.render({this_mac: {}, updates: {version: '0.9.2', ready: '0.9.3'}}, context),
+    /Opened the Flow 0.9.3 download page/);
 })().catch((error) => { console.error(error); process.exit(1); });
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -262,7 +269,51 @@ class TestThisMacApi(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn("true or false", error["error"])
 
-    def test_update_restart_refuses_held_keys_before_using_the_real_restart(self):
+    def test_windows_open_at_login_uses_the_per_user_run_key(self):
+        h = Pumped(self)
+        values = {}
+
+        class Key:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def query(_key, name):
+            if name not in values:
+                raise FileNotFoundError(name)
+            return values[name], 1
+
+        def delete(_key, name):
+            if name not in values:
+                raise FileNotFoundError(name)
+            del values[name]
+
+        winreg = SimpleNamespace(
+            HKEY_CURRENT_USER=object(), REG_SZ=1,
+            OpenKey=mock.Mock(return_value=Key()), CreateKey=mock.Mock(return_value=Key()),
+            QueryValueEx=mock.Mock(side_effect=query),
+            SetValueEx=mock.Mock(side_effect=lambda _key, name, _reserved, _kind, value:
+                                 values.__setitem__(name, value)),
+            DeleteValue=mock.Mock(side_effect=delete),
+        )
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.dict(sys.modules, {"winreg": winreg}), \
+                mock.patch("flow.home.services.settings._api.available", return_value=[]):
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": True})
+            self.assertEqual(status, 200)
+            self.assertTrue(page["this_mac"]["open_at_login"])
+            expected = subprocess.list2cmdline([sys.executable, "-m", "flow"])
+            self.assertEqual(values, {"com.samartomar.flow": expected})
+            winreg.CreateKey.assert_called_with(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run")
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": False})
+            self.assertEqual(status, 200)
+            self.assertFalse(page["this_mac"]["open_at_login"])
+            self.assertEqual(values, {})
+
+    def test_legacy_update_restart_preserves_held_key_safety_without_faking_an_install(self):
         h = Pumped(self)
         h.home.update_ready = "1.2.3"
         h.home.hotkeys = SimpleNamespace(helper=SimpleNamespace(held_now=lambda: True))
@@ -272,19 +323,34 @@ class TestThisMacApi(unittest.TestCase):
             self.assertIn("let go", error["error"])
             restart.assert_not_called()
             h.home.hotkeys.helper = SimpleNamespace(held_now=lambda: False)
-            status, _page = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
-            self.assertEqual(status, 200)
-            restart.assert_called_once_with({"action": "restart_dictation"})
+            status, error = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
+            self.assertEqual(status, 409)
+            self.assertIn("Download", error["error"])
+            restart.assert_not_called()
 
-    def test_restart_also_uses_the_version_services_ready_state(self):
+    def test_download_opens_the_real_update_destination_without_restart(self):
         h = Pumped(self)
-        h.home.hotkeys = SimpleNamespace(helper=SimpleNamespace(held_now=lambda: False))
-        with mock.patch("flow.home.services.settings_mac_data._update_ready",
-                        return_value="1.2.3"), \
-                mock.patch.object(h.home.api, "failure_fix", return_value={"ok": True}) as restart:
-            status, _page = h.call("POST", "/api/settings/this-mac", {"restart_update": True})
+        h.home.update_ready = "1.2.3"
+        with mock.patch("flow.version.where_to_update",
+                        return_value="https://github.com/samartomar/flow/releases"), \
+                mock.patch("webbrowser.open", return_value=True) as opened, \
+                mock.patch.object(h.home.api, "failure_fix") as restart:
+            status, result = h.call("POST", "/api/update", {"download": True})
             self.assertEqual(status, 200)
-            restart.assert_called_once_with({"action": "restart_dictation"})
+            self.assertIn("download page", result["line"])
+            opened.assert_called_once_with("https://github.com/samartomar/flow/releases")
+            restart.assert_not_called()
+
+    def test_download_uses_the_version_services_ready_state_and_checkout_instructions(self):
+        h = Pumped(self)
+        with mock.patch("flow.home.services.settings._update_ready", return_value="1.2.3"), \
+                mock.patch("flow.version.where_to_update",
+                           return_value="on a Mac, update the checkout: git pull, then uv sync"), \
+                mock.patch("webbrowser.open") as opened:
+            status, result = h.call("POST", "/api/update", {"download": True})
+            self.assertEqual(status, 200)
+            self.assertEqual(result["line"], "on a Mac, update the checkout: git pull, then uv sync")
+            opened.assert_not_called()
 
     def test_start_over_requires_confirmation_and_forgets_only_personal_learning(self):
         h = Pumped(self)

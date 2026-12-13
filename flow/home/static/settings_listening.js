@@ -7,8 +7,7 @@
   const samples = {en: "Hello", es: "Hola", de: "Hallo", fr: "Bonjour", it: "Ciao", pt: "Olá",
     pl: "Cześć", ru: "Привет", uk: "Привіт", nl: "Hallo", sv: "Hej", cs: "Ahoj"};
   const languageOrder = ["en", "es", "de", "fr", "it", "pt", "pl", "ru", "uk", "nl", "sv", "cs"];
-  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
-    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+  const esc = window.FlowSettings.esc;
   const preferredDevice = (data) => (data.mic?.devices || []).find((device) => /airpods/i.test(device.name))?.name ||
     (data.mic?.order || []).find((name) => /airpods/i.test(name)) || "";
   const preferred = (data) => {

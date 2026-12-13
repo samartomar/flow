@@ -10,6 +10,7 @@ from ..api import ApiError, _update_ready
 
 
 LABEL = "com.samartomar.flow"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def _agent_path() -> Path:
@@ -26,15 +27,52 @@ def _run(arguments: list[str]) -> None:
         raise ApiError(f"could not change Open at login: {detail}")
 
 
+def _windows_command() -> str:
+    arguments = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "flow"]
+    return subprocess.list2cmdline(arguments)
+
+
+def _windows_open_at_login() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, LABEL)
+            return bool(value)
+    except OSError:
+        return False
+
+
+def _set_windows_open_at_login(enabled: bool) -> None:
+    import winreg
+
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            if enabled:
+                winreg.SetValueEx(key, LABEL, 0, winreg.REG_SZ, _windows_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, LABEL)
+                except FileNotFoundError:
+                    pass
+    except OSError as exc:
+        raise ApiError(f"could not change Open at login: {exc}") from exc
+
+
 def open_at_login() -> bool:
+    if sys.platform == "win32":
+        return _windows_open_at_login()
     return sys.platform == "darwin" and _agent_path().is_file()
 
 
 def set_open_at_login(enabled: bool) -> None:
     if not isinstance(enabled, bool):
         raise ApiError("Open at login is true or false")
+    if sys.platform == "win32":
+        _set_windows_open_at_login(enabled)
+        return
     if sys.platform != "darwin":
-        raise ApiError("Open at login is available on this Mac only")
+        raise ApiError("Open at login is available on macOS and Windows")
     path = _agent_path()
     domain = f"gui/{os.getuid()}"
     if not enabled:
@@ -73,8 +111,8 @@ class MacDataService:
 
             hotkeys = self.api.home.hotkeys
             if self.api._call(lambda: modifiers_held(hotkeys)):
-                raise ApiError("let go of the keys, then press Restart to update again", 409)
-            self.api.failure_fix({"action": "restart_dictation"})
+                raise ApiError("let go of the keys, then choose Download again", 409)
+            raise ApiError("this copy cannot install an update itself; choose Download instead", 409)
         if body.get("start_over"):
             if body.get("confirmation") != "START OVER":
                 raise ApiError("confirm Start over before forgetting your data")

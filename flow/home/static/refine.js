@@ -6,13 +6,11 @@
     keep: "Keep my wording where it already works",
     shorter: "Shorter",
     separate: "Put each ask on its own line",
-    like: "Write like me",
   };
   const TUNE_CLAUSES = {
     keep: "Keep my wording where it already works.",
     shorter: "Make it shorter without dropping any facts or requests.",
     separate: "Put each ask on its own line.",
-    like: "Write like me, preserving my usual vocabulary and tone.",
   };
 
   function tunedInstructions(text, switches) {

@@ -506,19 +506,23 @@ class TestFormattedAnswers(unittest.TestCase):
                             for chunk, tags in text.inserts))
         self.assertTrue(any("link" in tags and chunk == "Runbook"
                             for chunk, tags in text.inserts))
-        text.bindings[("link", "<Button-1>")](None)
+        specific = [key for key in text.bindings if key[0].startswith("link-")]
+        self.assertEqual(len(specific), 1)
+        text.bindings[specific[0]](None)
         opened.assert_called_once_with("https://example.com/runbook")
 
-    def test_links_in_different_answers_keep_distinct_bindings(self):
+    def test_two_answer_links_bind_only_their_own_urls(self):
         text = FakeText()
         opened = mock.Mock()
-        render_answer(text, "[First](https://example.com/one)", open_link=opened, clear=False)
-        render_answer(text, "[Second](https://example.com/two)", open_link=opened, clear=False)
-        specific = [key for key in text.bindings if key[0] != "link"]
+        render_answer(text, "[First](https://example.com/one) and [Second](https://example.com/two)",
+                      open_link=opened)
+        specific = [key for key in text.bindings if key[0].startswith("link-")]
         self.assertEqual(len(specific), 2)
+        self.assertNotIn(("link", "<Button-1>"), text.bindings)
         for key, url in zip(specific, ("https://example.com/one", "https://example.com/two")):
             text.bindings[key](None)
-            opened.assert_called_with(url)
+        self.assertEqual(opened.call_args_list, [
+            mock.call("https://example.com/one"), mock.call("https://example.com/two")])
 
 
 if __name__ == "__main__":

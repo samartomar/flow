@@ -178,7 +178,7 @@ def refine(compact=False, editing=False):
                     + f'</div><div class="out">{o}</div><div class="where">{w.split(" · ")[1]}</div></div>' for i, (_, n, w, o) in enumerate(STYLES))
     tune = ('<div class="card"><h3 style="font:600 15px/22px var(--font-ui)">Tune Prompt</h3><div style="display:grid;gap:10px">'
             + "".join(f'<label class="switch-row"><span class="switch {"on" if on else ""}"></span><span>{t}</span></label>' for t, on in
-                      (("Keep my wording where it already works", True), ("Shorter", False), ("Put each ask on its own line", True), ("Write like me", False)))
+                      (("Keep my wording where it already works", True), ("Shorter", False), ("Put each ask on its own line", True)))
             + '</div></div>') if editing else ""
     where = ('<div><div class="section-head"><h2>Style for each app</h2><button class="btn btn-secondary sm more">' + I("plus") + ' Add an app</button></div><div class="rows">'
              + "".join(f'<div class="row"><span class="name">{a}</span><span class="value">{st}</span><button class="btn btn-secondary sm">Change</button></div>' for a, st in

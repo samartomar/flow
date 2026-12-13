@@ -68,6 +68,10 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
     widget.tag_config("link", foreground=colors["waiting-text"], underline=True)
     link_count = 0
     link_prefix = secrets.token_hex(6)
+    links = getattr(widget, "_flow_links", None)
+    if clear or links is None:
+        links = {}
+        widget._flow_links = links
 
     def inline(text: str, tags=()) -> None:
         nonlocal link_count
@@ -77,11 +81,10 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             link_count += 1
             unique = f"link-{link_prefix}-{link_count}"
             url = match.group(2)
+            links[unique] = url
             callback = lambda _event=None, dest=url: opener(dest)
             widget.insert("end", match.group(1), (*tags, "link", unique))
             widget.tag_bind(unique, "<Button-1>", callback)
-            if link_count == 1:
-                widget.tag_bind("link", "<Button-1>", callback)
             pos = match.end()
         _plain(text[pos:], tags)
 
@@ -105,7 +108,7 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             in_code = not in_code
             continue
         if in_code:
-            widget.insert("end", raw + "\n", ("code",))
+            widget.insert("end", raw + "\n", ("code", "code-block"))
         elif raw.startswith("#"):
             heading = raw.lstrip("#").strip()
             inline(heading, ("heading",))

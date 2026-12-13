@@ -854,8 +854,8 @@ class TkFlowWindow:
         for number in range(1, last + 1):
             line = editor.get(f"{number}.0", f"{number}.end")
             tags = set(editor.tag_names(f"{number}.0"))
-            if "code" in tags and editor.tag_nextrange("code", f"{number}.0", f"{number}.end"):
-                start, end = editor.tag_nextrange("code", f"{number}.0", f"{number}.end")
+            if "code-block" in tags and editor.tag_nextrange("code-block", f"{number}.0", f"{number}.end"):
+                start, end = editor.tag_nextrange("code-block", f"{number}.0", f"{number}.end")
                 whole = editor.compare(start, "==", f"{number}.0") and editor.compare(end, "==", f"{number}.end")
             else:
                 whole = False
@@ -882,15 +882,21 @@ class TkFlowWindow:
 
     def _inline_markdown(self, editor, number, line):
         ranges = []
-        for tag, marker in (("bold", "**"),):
+        for tag, marker in (("bold", "**"), ("code", "`")):
             found = editor.tag_nextrange(tag, f"{number}.0", f"{number}.end")
             while found:
                 start, end = found
-                ranges.append((int(start.split(".")[1]), int(end.split(".")[1]), marker))
+                ranges.append((int(start.split(".")[1]), int(end.split(".")[1]), marker, marker))
                 found = editor.tag_nextrange(tag, end, f"{number}.end")
-        for start, end, marker in sorted(ranges, reverse=True):
-            line = line[:end] + marker + line[end:]
-            line = line[:start] + marker + line[start:]
+        for tag, url in getattr(editor, "_flow_links", {}).items():
+            found = editor.tag_nextrange(tag, f"{number}.0", f"{number}.end")
+            while found:
+                start, end = found
+                ranges.append((int(start.split(".")[1]), int(end.split(".")[1]), "[", f"]({url})"))
+                found = editor.tag_nextrange(tag, end, f"{number}.end")
+        for start, end, prefix, suffix in sorted(ranges, reverse=True):
+            line = line[:end] + suffix + line[end:]
+            line = line[:start] + prefix + line[start:]
         return line
 
     def _copy(self, text):
@@ -902,13 +908,7 @@ class TkFlowWindow:
         home = getattr(self.session, "home", None)
         if home is None:
             return "Flow Home is not available"
-        open_settings = getattr(home, "open_settings", None)
-        if callable(open_settings):
-            return open_settings("agent")
-        try:
-            return home.open("settings", section="agent")
-        except TypeError:
-            return home.open("settings")
+        return home.open("settings", section="agent")
 
     def _provider(self):
         name = str(getattr(self.session, "cli", "") or getattr(self.session, "provider", "") or "Flow")

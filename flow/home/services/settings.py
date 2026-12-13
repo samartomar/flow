@@ -259,7 +259,6 @@ class SettingsService:
             raise ApiError("record the Dictate or Ask hold, a Flow shortcut, or a style key")
         result = validate(_shortcut(body), owned=self.api._owned_bindings(),
                           allow_modifier_only=action in ("dictate", "ask"),
-                          allow_voiceover=body.get("force") is True,
                           allow_buttons=not action or action in ("dictate", "ask"))
         if not result["accepted"]:
             return {**self.api.settings({}), "recorder": {"undo": None, **result}}
@@ -870,7 +869,22 @@ class SettingsService:
         self.api._save()
         return self.api.settings({})
 
-    def update(self, _body: dict) -> dict:
+    def update(self, body: dict) -> dict:
+        if body.get("download") is True:
+            ready = getattr(self.api.home, "update_ready", None) or _update_ready()
+            if not ready:
+                raise ApiError("check for an update before choosing Download", 409)
+            from flow.version import where_to_update
+
+            destination = where_to_update()
+            if not destination.startswith(("https://", "http://")):
+                return {"line": destination, "ran": True}
+            import webbrowser
+
+            if not webbrowser.open(destination):
+                raise ApiError(f"could not open the download page: {destination}", 409)
+            return {"line": f"Opened the Flow {ready} download page. Download and install it to update.",
+                    "ran": True}
         line, ran = check_update()
         return {"line": line, "ran": ran}
 

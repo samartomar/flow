@@ -10,7 +10,7 @@
 .stylecard-main:hover { background: var(--hover); }
 .stylecard-main:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
 .stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.stylecard .top b { flex: 1; font: 600 15px/22px var(--font-ui); overflow-wrap: anywhere; }
+.stylecard .top b { flex: 1; font: 600 var(--size-lead)/24px var(--font-ui); overflow-wrap: anywhere; }
 .stylecard .out { min-height: 63px; white-space: pre-line; overflow-wrap: anywhere; color: var(--ink-2); font: 14px/21px var(--font-ui); }
 .stylecard .out.empty { color: var(--ink-3); }
 .stylecard .where { color: var(--ink-3); font: var(--text-caption); }
@@ -21,7 +21,7 @@
 .key-editor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 16px 14px; }
 .key-editor .input { width: 160px; }
 .key-editor .note { flex-basis: 100%; }
-.refine-tune h3, .refine-instructions h3 { font: 600 15px/22px var(--font-ui); }
+.refine-tune h3, .refine-instructions h3 { font: 600 var(--size-lead)/24px var(--font-ui); }
 .tune-switches { display: grid; gap: 10px; }
 .refine-tune .switch-row { display: flex; align-items: center; }
 .refine-tune .switch[role="switch"] { margin-right: 0; flex: none; }

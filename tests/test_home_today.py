@@ -23,6 +23,20 @@ class TestTodayApi(unittest.TestCase):
         self.assertEqual(page["setup"][5]["action"], "Choose folder")
         self.assertEqual(page["setup"][6]["action"], "Keep 30 days")
 
+    def test_day_one_comes_from_setup_not_an_empty_recent_history(self):
+        established = Pumped(self)
+        established.profile.welcomed = True
+        established.session._recent = []
+        page = established.call("GET", "/api/home")[1]
+        self.assertFalse(page["day_one"])
+        self.assertEqual(page["recent"], [])
+
+        first_run = Pumped(self)
+        first_run.session._recent = []
+        page = first_run.call("GET", "/api/home")[1]
+        self.assertEqual(page["first_run"]["current"], "welcome")
+        self.assertTrue(page["day_one"])
+
     def test_counts_apps_and_ask_answers_come_from_real_kept_entries(self):
         h = Pumped(self)
         h.profile.history = "keep"
