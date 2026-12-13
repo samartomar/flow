@@ -212,6 +212,23 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertEqual(self.w.streaming, "A fresh answer")
 
+    def test_reopening_a_conversation_allows_a_new_stream_after_stop(self):
+        self.s.stop_ask = mock.Mock(return_value=True)
+        self.w.open("conversation")
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="Old answer")]
+        self.w.pump_events()
+        self.update()
+        self.view.widget("stop-streaming").invoke()
+        self.w.close()
+
+        self.w.open("conversation")
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="New answer")]
+        self.w.pump_events()
+        self.update()
+
+        self.assertEqual(self.w.streaming, "New answer")
+        self.assertIsNotNone(self.view.widget("stop-streaming"))
+
     def test_slash_lens_list_keeps_question_and_marks_current(self):
         self.s.profile.lens = "architecture"
         self.s.profile.lens_keys = lambda: ("none", "architecture", "business")

@@ -667,6 +667,7 @@ class FlowWindow:
         self._refresh()
 
     def open_conversation(self, conversation: str = "") -> FlowTab:
+        self._streaming_stopped = False
         found = next((t for t in self.tabs if t.kind == "conversation"
                       and t.id == conversation), None) if conversation else None
         if (conversation and found is None
