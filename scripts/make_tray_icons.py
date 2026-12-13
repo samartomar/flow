@@ -15,7 +15,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "flow" / "assets" / "tray"
-SIZES = (16, 20, 24, 32, 40, 48, 64)
+SIZES = (16, 20, 24, 32, 48)
 HEALTH = ("ready", "listening", "working", "needs_you", "stopped")
 THEMES = ("light", "dark")
 INK = {"light": "#1B1B1B", "dark": "#F3F3F3"}

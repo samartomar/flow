@@ -245,7 +245,7 @@ class Tray:
         #: an access violation in a thread nobody is watching.
         self._proc = _WNDPROC(self._on_message)
         self._class = f"FlowTray{id(self):x}"
-        #: The icon loaded from `flow.ico`, which is ours to destroy; 0 for the stock one.
+        #: The loaded base or health icon, which is ours to destroy; 0 for a stock icon.
         self._hicon = 0
         self._current_icon = 0
         self.health = "ready"
