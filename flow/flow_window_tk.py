@@ -854,9 +854,12 @@ class TkFlowWindow:
         for number in range(1, last + 1):
             line = editor.get(f"{number}.0", f"{number}.end")
             tags = set(editor.tag_names(f"{number}.0"))
-            if "code-block" in tags and editor.tag_nextrange("code-block", f"{number}.0", f"{number}.end"):
-                start, end = editor.tag_nextrange("code-block", f"{number}.0", f"{number}.end")
-                whole = editor.compare(start, "==", f"{number}.0") and editor.compare(end, "==", f"{number}.end")
+            if "code-block" in tags and editor.tag_nextrange("code-block", f"{number}.0", f"{number}.end + 1 char"):
+                start, end = editor.tag_nextrange("code-block", f"{number}.0", f"{number}.end + 1 char")
+                whole = editor.compare(start, "==", f"{number}.0") and (
+                    editor.compare(end, "==", f"{number}.end")
+                    or editor.compare(end, "==", f"{number}.end + 1 char")
+                )
             else:
                 whole = False
             if whole:
@@ -869,9 +872,10 @@ class TkFlowWindow:
                 output.append("```")
                 in_code = False
             if "heading" in tags:
-                output.append("# " + line)
+                output.append("# " + self._inline_markdown(editor, number, line))
             elif "list" in tags:
-                output.append("- " + re.sub(r"^[•\s]+", "", line))
+                item = self._inline_markdown(editor, number, line)
+                output.append("- " + re.sub(r"^[•\s]+", "", item))
             elif not line:
                 output.append("")
             else:

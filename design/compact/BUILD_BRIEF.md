@@ -10,6 +10,11 @@ artboards — `Main`, `Refine`, `Ask`, `Workspace`, `States`. `gen.py` is the
 source of all five; the exact pixel values quoted below come from it and are
 the authority when this brief and your memory disagree.
 
+**Primary-pill decision, 2026-12-13:** Samar made the 192×34 three-capsule
+Dictate / Refine / Ask control the primary resting and control surface. The three capsules
+stay mounted in every state and below panels; the active capsule carries the state ring.
+This decision in `docs/decisions.md` governs the generator, artboards and acceptance captures.
+
 **Rules that hold across every item:**
 
 - No new runtime dependency. R16 keeps the install at three packages; this is
@@ -37,8 +42,8 @@ Verified on `088cc87` by reading the code and photographing all six states.
 2. **Answers are dropped on the floor.** `_pump_events` handles `error` and
    `disarm` only. `draft`, `partial`, `reply` and `note` fall through, so in Ask
    mode the CLI's answer arrives and is silently discarded.
-3. **No third mode.** `MODE_TINT` has two entries; `REFINE_GOLD` is a constant
-   nothing can reach. Tap cycles Type ↔ Ask, not Type → Refine → Ask.
+3. **No third mode.** `MODE_TINT` had two entries and `REFINE_GOLD` was unreachable before
+   the three-mode work.
 4. **No panel.** `PANEL_W = 400` is a TODO. Refine and Ask have nowhere to land.
 5. **No workspace, reachable or otherwise.** The right-click menu holds one
    item, "Quit". Without Switch workspace there is no way to ground Refine or
@@ -77,55 +82,51 @@ A second asserts a returned problem flashes rather than being swallowed.
 Then, on a real desktop: `--design compact`, hold, speak into a text editor,
 and the words appear in it.
 
-## Item 2 — The capsule, pixel-exact to `Main.dc.html`
+## Item 2 — The primary capsules, pixel-exact to `Main.dc.html`
 
-The canvas wins where it and the shipped house style disagree. Decided
-2026-09-03.
+The canvas wins where it and the shipped house style disagree. The three-capsule primary
+control was decided on 2026-12-13.
 
-- **A true stadium.** `_round_rect` is a smoothed polygon and at `r = h/2` it
-  yields a rounded rectangle, not a capsule — visible in `.shots/01-compact-rest.png`.
-  Write a `_capsule` helper: two `create_arc` pieslices of diameter `h` at each
-  end plus a `create_rectangle` between them. Keep `_round_rect` untouched; the
-  shipped surface depends on its current shape.
-- **The three hairlines.** `.pill` in `gen.py` is `background: SHELL`, a 1 px
-  `RING_OUTER` border and an `inset 0 1px 0 RING_TOP` highlight. The compact
-  pill currently draws a bare fill. `_panel_chrome` (`flow/ui.py:2270`) is the
-  same idea for the shipped surface — read it, then draw the capsule equivalent.
-- **The ring is 1 px, not 2** (`box-shadow: 0 0 0 1px <state>`).
-- **The meter is 15 bars, 2 px wide on a 2 px gap** — `BARS = 12`, `BAR_GAP = 4`
-  today, which is why rest photographs as a row of dots instead of the flat line
-  the spec asks for. Rest height is 3 px. Keep the centre-blooming envelope.
-- **The mic is stroked, not filled.** `gen.py`'s `mic()`: a 14×18 viewBox,
-  1.4 px strokes, round caps — a rounded rect capsule, an arc cradle, a stem.
-  The current glyph is `ui.py`'s filled oval. Draw it with `create_arc`,
-  `create_line` and an outlined `_round_rect`.
+- **Three true stadiums, 192×34 overall.** Dictate occupies x=0–44, Refine x=50–118 and
+  Ask x=124–192, with 6 px gaps. Refine and Ask include their own chevron hit areas.
+- **The three hairlines.** Each `.capsule` in `gen.py` has `background: SHELL`, a 1 px
+  `RING_OUTER` border and an `inset 0 1px 0 RING_TOP` highlight.
+- **The active capsule's ring is 1 px** (`box-shadow: 0 0 0 1px <state>`). Rest has no
+  state ring; listening, waiting, failure and recovery keep their established colours.
+- **The mode icons are stroked, not filled.** Use 1.4 px strokes and round caps. Dictate
+  is white, Refine gold and Ask violet; the active capsule carries the state ring.
+- **Capsules stay mounted.** Capture, waiting, outcomes and an optional panel do not replace
+  them with another resting control. A capsule click starts one utterance; drags still move
+  the pill and chevrons open their own menus.
 
-**Acceptance:** re-run `compact_shots.py` and put `01-compact-rest.png` beside
-`Main.dc.html`'s "Actual size" block at 2×. They should be the same object.
+**Acceptance:** re-run `compact_shots.py` and compare main, active and recovery captures with
+`Main.dc.html`'s primary control and "Actual size" block. All three capsules remain visible,
+with the state ring only on the active capsule.
 
-## Item 3 — The panel, and the pill as its foot
+## Item 3 — The panel above the primary capsules
 
 The centrepiece. One window, not two — this is the hard part and the reason the
 scaffold left it alone.
 
-- The window grows from 120×34 to 400 wide with the panel above the pill; the
-  pill becomes the bottom band of the same window. `flow/ui.py:4985-5000` shows
+- The window grows from 192×34 to 400 wide with the panel above the same three
+  primary capsules in the bottom band. `flow/ui.py:4985-5000` shows
   how the shipped surface already does exactly this: `_shell_h != PILL_H` means
   a panel band is above, corners become `(0, 0, PANEL_R, PANEL_R)`, and
   `seam="top"` makes the join read as an internal divider rather than two
   windows touching. That mechanism is proven — reuse the reasoning, adapt it to
   the capsule.
-- **The pill never hides and never moves.** The panel rises above it. The foot
-  stays holdable — hold for "say more" (Refine) or a reply (Ask).
+- **The primary capsules never hide and never move.** The panel rises above them. Their
+  click/hold behavior remains available for "say more" (Refine) or a reply (Ask).
 - The panel from `Refine.dc.html` / `Ask.dc.html`, top to bottom: the workspace
   strip (folder icon, path, note, close), the `heard` block in `PLACEHOLDER`
   grey, the result block, and a footer with Copy, the hold hint, and Send in
   Refine only.
-- Closed by Send, Esc, or a click outside. On close the window is 120 wide again.
+- Closed by Send, Esc, or a click outside. On close the window returns to the 192×34
+  primary capsules.
 - `partial` events now have a home; wire them into the `heard` block.
 
-**Acceptance:** shots for panel-open in both modes, and one of the window at
-120 wide immediately after a close, proving it returns.
+**Acceptance:** shots for panel-open in both modes, and one of the 192×34 primary capsules
+immediately after a close, proving the same control returns.
 
 ## Item 4 — REFINE as a third session mode
 
@@ -152,9 +153,9 @@ for the three-way cycle and for Refine handing the workspace down. Launch the
 
 ## Item 5 — The gestures, complete
 
-- Tap cycles Type → Refine → Ask, wrapping. `MODE_TINT` gains `REFINE_GOLD`.
+- A capsule click starts one utterance in that mode. `MODE_TINT` keeps all three icon colours.
 - Right-click opens the menu from `Workspace.dc.html`: the three modes with a
-  check on the current one and the sub-line "tap the pill to cycle"; a separator;
+  check on the current one and the sub-line "click a capsule for one utterance"; a separator;
   **Switch workspace** with the current path beneath it; a separator; **Workbench
   setup** with "mic, CLI, where it pastes" beneath it. Then Quit.
 - `_dark_menu` and the foreground-borrow in `_on_menu` are correct as they
@@ -181,7 +182,7 @@ failed.**
 
 | Case | Behaviour |
 |---|---|
-| No agent CLI on PATH | Type still works. Refine and Ask are **not offered** — tapping does not cycle to them. Grey, not red. |
+| No agent CLI on PATH | Type still works. Refine and Ask are **not offered** — their capsules are unavailable. Grey, not red. |
 | Mic blocked or unplugged | Slashed mic glyph, red ring. The one gesture the pill refuses outright. |
 | Held, nothing said | Straight back to grey. No panel, no toast. |
 | Refine failed or timed out | Panel opens holding the raw dictation. The CLI's own last line is the message. Send still works — unrefined text beats no text. |
