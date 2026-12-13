@@ -8,9 +8,9 @@ from flow.home.server import HomeServer
 from test_home import Pumped
 
 try:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 except ImportError:
-    sync_playwright = None
+    expect = sync_playwright = None
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = json.loads((ROOT / "tests" / "fixtures" / "today.json").read_text(encoding="utf-8"))
@@ -172,8 +172,9 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.keyboard.press("Tab")
         self.page.keyboard.press("Shift+Tab")
         self.assertEqual(focused.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
-        time.sleep(0.2)
-        self.assertEqual(focused.locator(".today-actions").evaluate("(el) => getComputedStyle(el).opacity"), "1")
+        time.sleep(1.2)
+        self.assertEqual(self.page.evaluate("document.activeElement.dataset.row"), "r3")
+        expect(focused.locator(".today-actions")).to_have_css("opacity", "1")
 
     def test_loading_after_300ms_preserves_header_seven_rows_and_rail(self):
         data = copy.deepcopy(FIXTURES["populated"])
@@ -187,17 +188,21 @@ class TestTodayRealDom(unittest.TestCase):
             const loading = document.querySelector('.today-loading');
             if (loading && !window.todayLoadingProof) window.todayLoadingProof = {
               at: performance.now(), rows: loading.querySelectorAll('.today-row').length,
+              visible: [...loading.querySelectorAll('.today-skel')].every(el => el.getBoundingClientRect().height > 0),
               date: !!loading.querySelector('.today-date'),
               notes: loading.querySelectorAll('[data-tab="notes"]').length,
+              count: loading.querySelector('.today-count')?.textContent,
+              allHistory: loading.querySelectorAll('a[href="#/history"]').length,
               rail: loading.querySelectorAll('.summary-card').length,
             };
           }).observe(document, {childList: true, subtree: true});
         """)
+        self.page.add_init_script(f"window.flowTodayFixture = {json.dumps(data)};")
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home", wait_until="commit")
         self.page.wait_for_selector(".today-page:not(.today-loading)")
         proof = self.page.evaluate("window.todayLoadingProof")
         self.assertGreaterEqual(proof.pop("at"), 250)
-        self.assertEqual(proof, {"rows": 7, "date": True, "notes": 1, "rail": 1})
+        self.assertEqual(proof, {"rows": 7, "visible": True, "date": True, "notes": 1, "count": "41 today", "allHistory": 1, "rail": 1})
 
     def test_1024_reflows_rail_below_list_without_horizontal_overflow(self):
         self.page.set_viewport_size({"width": 1024, "height": 768})
@@ -207,6 +212,17 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1024)
         self.page.locator(".today-rail").scroll_into_view_if_needed()
         self.assertTrue(self.page.locator(".summary-card").is_visible())
+
+    def test_200_percent_text_keeps_header_and_list_from_overlapping(self):
+        self.load()
+        self.page.evaluate("document.body.style.zoom = '200%'")
+        section = self.page.locator(".today-main > .section-head").bounding_box()
+        heading = self.page.locator(".today-main > .section-head h2").bounding_box()
+        count = self.page.locator(".today-count").bounding_box()
+        listing = self.page.locator(".today-list").bounding_box()
+        self.assertGreaterEqual(listing["y"], section["y"] + section["height"] - 1)
+        overlaps = heading["x"] < count["x"] + count["width"] and count["x"] < heading["x"] + heading["width"] and heading["y"] < count["y"] + count["height"] and count["y"] < heading["y"] + heading["height"]
+        self.assertFalse(overlaps)
 
     def test_light_dark_and_system_dark_remap_real_tokens(self):
         colours = {}

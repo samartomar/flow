@@ -37,7 +37,7 @@
   },
   "long_text": {
     "date": "Friday 12 December", "stats": {"today_words": 1284, "today_count": 41, "apps": 6},
-    "accuracy": {"percent": 94, "previous_percent": 91, "trend": "up", "measured_at": 1765483200, "series": []},
+    "accuracy": {"percent": 94, "previous_percent": 91, "trend": "up", "measured_at": 1765483200, "previous_at": 1762113600, "series": [{"at": 1762113600, "errors_per_hundred": 9}, {"at": 1762800000, "errors_per_hundred": 8.4}, {"at": 1763400000, "errors_per_hundred": 7.8}, {"at": 1764000000, "errors_per_hundred": 8}, {"at": 1764600000, "errors_per_hundred": 6.9}, {"at": 1765200000, "errors_per_hundred": 6.4}, {"at": 1765483200, "errors_per_hundred": 6}]},
     "receipt": {"texts": 9, "audio": 0, "sentence": "Your audio never left this Mac. 9 texts went to Claude Code."},
     "setup": [], "history": {"choice": "keep", "days": 30}, "recent": [
       {"id": "german", "time": "16:44", "text": "Bitte prüf die Abrechnungsdienstleistungskonfigurationsdatei im Staging, bevor wir die Mandantenfähigkeitsprüfung freigeben.", "outcome": "dictated", "language": "German", "app": "Slack", "recover": false},

@@ -49,7 +49,7 @@
     const bad = ["set_aside", "not_pasted", "cancelled"].includes(row.outcome);
     const kind = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "not_pasted" ? "error" : bad ? "warning" : "mic";
     const colour = row.outcome === "asked" ? C.ask : row.outcome === "refined" ? C.refine : C.muted;
-    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-row="${esc(key)}"><span class="today-time">${esc(row.time || (example ? "Example" : ""))}</span><div class="today-row-body"><div class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id || "")}">${esc(row.text)}</div>${row.answer ? `<div class="today-answer">${esc(row.answer)}</div>` : ""}${long ? `<button type="button" class="quiet-link today-show-all" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}${icon(expanded ? "chevron-up" : "chevron-down", C.muted, 13)}</button>` : ""}<div class="today-meta"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${example ? "Example" : `${icon(kind, colour, 13)}${esc(outcome(row))}`}</span><span class="today-where">${esc(where(row))}</span>${example ? "" : rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
+    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}"><span class="today-time">${esc(row.time || (example ? "Example" : ""))}</span><div class="today-row-body"><div class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id || "")}">${esc(row.text)}</div>${row.answer ? `<div class="today-answer">${esc(row.answer)}</div>` : ""}${long ? `<button type="button" class="quiet-link today-show-all" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}${icon(expanded ? "chevron-up" : "chevron-down", C.muted, 13)}</button>` : ""}<div class="today-meta"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${example ? "Example" : `${icon(kind, colour, 13)}${esc(outcome(row))}`}</span><span class="today-where">${esc(where(row))}</span>${example ? "" : rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
   }
 
   function banners(data, context) {
@@ -59,7 +59,8 @@
       const stopped = failure.code === "core_crashed" || data.health === "stopped";
       const permission = failure.code === "permission_off";
       const title = stopped ? "Dictation has stopped." : permission ? "Input Monitoring is off." : "Flow needs you.";
-      const sentence = stopped ? "Flow’s background part quit. Your recent words are still here." : permission ? "Your shortcut does nothing until it’s on." : failure.sentence;
+      const quit = /quit at \d{1,2}:\d{2}/.exec(failure.sentence || "");
+      const sentence = stopped ? quit ? `Flow’s background part ${quit[0]}.` : "Flow’s background part quit. Your recent words are still here." : permission ? "Your shortcut does nothing until it’s on." : failure.sentence;
       return `<section class="today-banner banner ${stopped ? "wrong" : "needs-you"}" data-failure="${esc(failure.code)}">${icon(stopped ? "stopped" : "warning", stopped ? C.red : C.amber, 18)}<div><strong>${esc(title)}</strong> ${esc(sentence)}</div><div class="today-banner-actions">${stopped ? '<button type="button" class="btn sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}<button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(failure.fix.action)}">${esc(failure.fix.label)}</button></div></section>`;
     }
     if (!data.agent_available) return `<section class="today-banner banner info">${icon("terminal", C.muted, 18)}<div><strong>Refine and Ask are off.</strong> No Claude Code or Codex on ${esc(HERE)}.</div><a class="btn sm" href="#/settings">Choose an agent</a></section>`;
@@ -75,12 +76,12 @@
     const health = data.day_one ? `Setting up · ${done} of ${steps.length}` : !data.agent_available ? "Ready for dictation" : ({ready: "Ready", listening: "Listening", working: "Working", needs_you: "Needs you", stopped: "Stopped"}[data.health] || "Ready");
     const healthIcon = data.day_one ? "working" : data.health === "stopped" ? "stopped" : data.health === "needs_you" ? "warning" : "voice";
     const colour = data.health === "stopped" ? C.red : data.health === "needs_you" ? C.amber : C.green;
-    const meter = `<span class="meter ${["ready", "listening"].includes(data.health) ? "live" : ""}" data-meter="9">${[4, 7, 10, 6, 9, 5, 4, 4, 4].map((height) => `<i style="height:${height}px"></i>`).join("")}</span>`;
+    const meter = `<span class="meter ${["ready", "listening"].includes(data.health) ? "live" : ""}" data-meter="9">${"<i></i>".repeat(9)}</span>`;
     const lines = [];
     if (data.day_one) lines.push(`<div class="row line">${icon("download", C.muted, 15)}<span>Speech model ${esc((steps.find((step) => step.id === "model")?.detail || "").replace(/^Downloading,?\s*/, ""))}</span></div>`);
     if (data.health === "needs_you") lines.push(`<div class="row line">${icon("keyboard", C.amber, 15)}<span>Input Monitoring is off</span></div>`);
     if (data.health === "stopped") lines.push(`<div class="row line">${icon("info", C.red, 15)}<span>${esc(data.failures?.[0]?.sentence || "Dictation has stopped")}</span></div>`);
-    if (mic) lines.push(`<div class="row line">${icon("mic", C.muted, 15)}<span class="grow">${esc(mic)}</span>${meter}</div>`);
+    if (mic && data.health !== "stopped") lines.push(`<div class="row line">${icon("mic", C.muted, 15)}<span class="grow">${esc(mic)}</span>${meter}</div>`);
     if (!data.day_one && data.health !== "stopped") lines.push(`<div class="row line">${icon("terminal", C.muted, 15)}<span>${data.agent_available ? `${esc(status.agent?.label || status.agent?.name || data.cli || "Agent")}, ${esc(status.agent?.state || "ready")}` : "No agent: Refine and Ask are off"}</span></div>`);
     return `<div class="row health">${icon(healthIcon, colour, 15)}<strong class="grow">${esc(health)}</strong></div>${lines.join("")}`;
   }
@@ -97,11 +98,13 @@
   }
 
   function loadingMarkup() {
-    const date = new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
+    const fixture = typeof window !== "undefined" && window.flowTodayFixture || {};
+    const date = fixture.date || new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
+    const count = fixture.stats?.today_count;
     const widths = [55, 35, 0, 0, 0, 0, 60];
-    const rows = widths.map((width) => `<article class="today-row"><span><i class="today-skel" style="height:12px;width:36px"></i></span><div><i class="today-skel" style="height:15px;width:94%"></i>${width ? `<i class="today-skel" style="height:15px;width:${width}%"></i>` : ""}<i class="today-skel" style="height:22px;width:150px"></i></div></article>`).join("");
-    const rail = [20, 44, 14, 44, 14, 28, 1, 44, 1, 14, 28].map((height, index) => `<i class="today-skel" style="height:${height}px;width:${[60, 45, 80, 100, 60, 130, 100, 80, 100, 90, 120][index]}%"></i>`).join("");
-    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">What you said</h2></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
+    const rows = widths.map((width) => `<article class="today-row"><span><i class="today-skel h12 w36"></i></span><div><i class="today-skel h15 w94"></i>${width ? `<i class="today-skel h15 w${width}"></i>` : ""}<i class="today-skel h22 w150"></i></div></article>`).join("");
+    const rail = [20, 44, 14, 44, 14, 28, 1, 44, 1, 14, 28].map((height, index) => `<i class="today-skel h${height} w${[60, 45, 80, 100, 60, 130, 100, 80, 100, 90, 120][index]}"></i>`).join("");
+    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">What you said</h2>${count == null ? "" : `<span class="note today-count">${count} today</span>`}<a class="btn ghost sm" href="#/history">All history</a></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
   }
 
   function render(data, context) {
