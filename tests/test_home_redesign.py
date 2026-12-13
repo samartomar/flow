@@ -289,6 +289,16 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
                                     {"shortcut": shortcut, "platform": platform})[1]
                     self.assertTrue(result["accepted"])
 
+    def test_buttons_are_holds_not_one_press_or_style_shortcuts(self):
+        h = Pumped(self)
+        for action in ("paste_last", "style:email"):
+            with self.subTest(action=action):
+                status, result = h.call("POST", "/api/settings/recorder/validate",
+                                         {"action": action, "shortcut": "mouse4"})
+                self.assertEqual(status, 200)
+                self.assertFalse(result["accepted"])
+                self.assertEqual(result["code"], "invalid")
+
     @unittest.skipUnless(sys.platform == "darwin", "VoiceOver is a macOS reservation")
     def test_voiceover_refusal_requires_an_explicit_override(self):
         h = Pumped(self)

@@ -66,7 +66,7 @@ const context = {
   esc: (s) => String(s), icon: () => '', C: {}, redraw: () => { redraws++; },
   run: async (fn) => await fn(),
   api: async (route, body) => {
-    if (route === 'state') { nativeReads++; return {button_event: nativeReads === 1 ? 'mouse2' : ''}; }
+    if (route === 'state') { nativeReads++; return {button_event: nativeReads === 3 ? 'mouse2' : ''}; }
     if (route === 'settings/recorder/validate') {
       if (body.shortcut === 'ctrl+alt+x') return {accepted: false, code: 'voiceover', reason: 'VoiceOver'};
       if (body.shortcut === 'mouse2') return {accepted: false, code: 'mouse_right', reason: 'right'};
@@ -109,6 +109,7 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   assert.ok(!definition.render(base, context).includes('class="recorder'));
 
   await definition.actions['shortcut-record']({dataset: {action: 'dictate'}}, context);
+  assert.equal(nativeReads, 2, 'opening the recorder drains its own native click');
   await timers.at(-1)();
   await new Promise((resolve) => setImmediate(resolve));
   html = definition.render(base, context);
@@ -122,6 +123,16 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
 """
         result = run_node(script, STATIC / "settings_shortcuts.js")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestShortcutRecorderStyles(unittest.TestCase):
+    def test_drawn_states_responsive_focus_and_reduced_motion(self):
+        css = (STATIC / "settings_shortcuts.css").read_text(encoding="utf-8")
+        for text in (".recorder.listening", ".recorder.warn", ".recorder.ok",
+                     "var(--waiting-tint)", "var(--needs-you-tint)", "var(--hearing-tint)",
+                     ":focus-visible", "@media (max-width: 700px)",
+                     "@media (prefers-reduced-motion: reduce)"):
+            self.assertIn(text, css)
 
 
 class TestNativeButtonRecorderQueue(unittest.TestCase):

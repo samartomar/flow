@@ -34,7 +34,8 @@ def _canonical(shortcut: str) -> str:
 
 
 def validate(shortcut, *, platform: str | None = None, owned=(),
-             allow_modifier_only: bool = False, allow_voiceover: bool = False) -> dict:
+             allow_modifier_only: bool = False, allow_voiceover: bool = False,
+             allow_buttons: bool = True) -> dict:
     platform = platform or sys.platform
     if not isinstance(shortcut, str) or not shortcut.strip():
         return {"accepted": False, "code": "invalid", "reason": REFUSALS["invalid"]}
@@ -43,6 +44,8 @@ def validate(shortcut, *, platform: str | None = None, owned=(),
         code = "mouse_left" if shortcut == "mouse1" else "mouse_right"
         return {"accepted": False, "code": code, "reason": REFUSALS[code]}
     if shortcut in BUTTONS:
+        if not allow_buttons:
+            return {"accepted": False, "code": "invalid", "reason": REFUSALS["invalid"]}
         if shortcut in owned:
             return {"accepted": False, "code": "button_in_use",
                     "reason": REFUSALS["button_in_use"]}

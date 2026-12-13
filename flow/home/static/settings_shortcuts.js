@@ -153,7 +153,10 @@
     shared = context;
     stop();
     recorder = {action: element.dataset.action, phase: "listening", result: null, mods: []};
+    const current = recorder;
     listen();
+    try { await shared.api("state"); } catch (_) {}
+    if (recorder !== current || recorder.phase !== "listening") return;
     timer = setInterval(poll, 150);
     Promise.resolve().then(() => document.querySelector?.('[data-act="shortcut-cancel"]')?.focus());
   };
