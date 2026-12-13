@@ -9,9 +9,9 @@
 //  shell read "authorized" (Claude's grant).
 //
 //  What it owns, and nothing more:
-//      - the five-state menu-bar health light and its menus, with Notification Center
-//        alerts and crash supervision; Open Flow, Paste last, Show or Hide the pill,
-//        the mode, each permission's state, Quit. The pill stays off
+//      - the five-state menu-bar health light and its drawn menus, with Notification
+//        Center alerts and crash supervision; notes, Paste last, pill/draft/pin controls,
+//        microphone settings, hour hide, Settings and Quit. The pill stays off
 //        screen under Flow.app unless a panel needs it or it is asked for (2026-12-08)
 //      - asking for the three permissions, once, in order, while someone is watching
 //      - starting and stopping the Python core, `<repo>/.venv/bin/python -m flow`
@@ -21,10 +21,12 @@
 //  only from the setup sequence, before the core starts.
 //
 //  The core is told it runs under Flow.app by `FLOW_APP=1`. Commands go to its stdin, one
-//  a line: `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin`,
-//  `mode <dictate|refine|converse>`, `quit`. It answers on stdout with lines that start
-//  `@flow-app ` (`mode <m>`, `last 0|1`, `fn 0|1`, `state idle|listening|speaking`,
-//  `health <state>`, `failure`/`fixed <code>`, `ok`/`fail <id>`, `pill 0|1`,
+//  a line: `open-home [page]`, `open-notes`, `paste-last`, `show-pill`, `hide-pill`,
+//  `toggle-draft`, `hide-hour`, `pin`, `mode <dictate|refine|converse>`, `quit`. It answers
+//  on stdout with lines that start `@flow-app ` (`mode <m>`, `last 0|1`,
+//  `last-text <base64>`, `status <base64>`, `draft 0|1`, `fn 0|1`,
+//  `state idle|listening|speaking`, `health <state>`, `failure`/`fixed <code>`,
+//  `ok`/`fail <id>`, `pill 0|1`,
 //  `pin <app>|-`, `target <app>|-`, `ready`); everything else goes to
 //  ~/.flow/flow-app.log.
 //
@@ -58,6 +60,11 @@ let keyboardPane = "x-apple.systempreferences:com.apple.Keyboard-Settings.extens
 
 func open(_ url: String) {
     if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+}
+
+func decoded(_ value: String) -> String {
+    guard let data = Data(base64Encoded: value) else { return "" }
+    return String(data: data, encoding: .utf8) ?? ""
 }
 
 /// Where the repository is, written by `scripts/build_mac_app.py` beside the profile and
@@ -144,6 +151,7 @@ final class Core {
     var onExit: (Int32) -> Void = { _ in }
     private var pending = Data()
     private var pendingReplies: Set<String> = []
+    var onSend: ((String) -> Void)?
 
     func start(repo: String) -> String? {
         let python = repo + "/.venv/bin/python"
@@ -200,6 +208,7 @@ final class Core {
     }
 
     func send(_ command: String) {
+        if let onSend { onSend(command); return }
         guard let input, process?.isRunning == true else { return }
         try? input.write(contentsOf: Data((command + "\n").utf8))
     }
@@ -340,11 +349,104 @@ func editMenu() -> NSMenu {
     return main
 }
 
+func healthWord(_ state: String) -> String {
+    switch state {
+    case "listening": return "Listening"
+    case "working": return "Working"
+    case "needs_you": return "Needs you"
+    case "stopped": return "Stopped"
+    default: return "Ready"
+    }
+}
+
+func healthIcon(_ state: String) -> NSImage {
+    let image = NSImage(size: NSSize(width: 18, height: 18))
+    image.lockFocus()
+    let transform = NSAffineTransform()
+    transform.scale(by: 18.0 / 16.0)
+    transform.concat()
+    NSColor.black.setStroke()
+    NSColor.black.setFill()
+    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: x, y: 16 - y) }
+    func stroke(_ path: NSBezierPath) {
+        path.lineWidth = 1.4
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        path.stroke()
+    }
+    func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
+        let path = NSBezierPath()
+        path.move(to: point(x1, y1))
+        path.line(to: point(x2, y2))
+        stroke(path)
+    }
+    switch state {
+    case "listening":
+        stroke(NSBezierPath(roundedRect: NSRect(x: 5.6, y: 6.0, width: 4.8, height: 8.4),
+                            xRadius: 2.4, yRadius: 2.4))
+        let bowl = NSBezierPath()
+        bowl.appendArc(withCenter: point(8, 7.6), radius: 4.8,
+                       startAngle: 180, endAngle: 360, clockwise: false)
+        stroke(bowl)
+        line(8, 12.4, 8, 14.6)
+    case "working":
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: point(8, 8), radius: 5.6,
+                      startAngle: 90, endAngle: 180, clockwise: true)
+        stroke(arc)
+    case "needs_you":
+        let triangle = NSBezierPath()
+        triangle.move(to: point(8, 2.6))
+        triangle.line(to: point(14, 13))
+        triangle.line(to: point(2, 13))
+        triangle.close()
+        stroke(triangle)
+        line(8, 6.6, 8, 9.6)
+        NSBezierPath(ovalIn: NSRect(x: 7.3, y: 3.9, width: 1.4, height: 1.4)).fill()
+    case "stopped":
+        stroke(NSBezierPath(ovalIn: NSRect(x: 2.2, y: 2.2, width: 11.6, height: 11.6)))
+        line(5.6, 8, 10.4, 8)
+    default:
+        for (x, top, bottom) in [(2.6, 6.6, 9.4), (5.3, 4.6, 11.4), (8.0, 2.8, 13.2),
+                                 (10.7, 4.6, 11.4), (13.4, 6.6, 9.4)] {
+            line(x, top, x, bottom)
+        }
+    }
+    image.unlockFocus()
+    image.isTemplate = true
+    image.accessibilityDescription = "Flow: \(healthWord(state))"
+    return image
+}
+
+protocol NotificationCentering: AnyObject {
+    func add(_ request: UNNotificationRequest)
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>)
+}
+
+final class SystemNotifications: NotificationCentering {
+    let center = UNUserNotificationCenter.current()
+    func add(_ request: UNNotificationRequest) { center.add(request) }
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        center.setNotificationCategories(categories)
+    }
+}
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let core = Core()
-    var item: NSStatusItem!
+    var item: NSStatusItem?
     var mode = "dictate"
     var canPasteLast = false
+    var lastText = ""
+    var menuStatus = ""
+    var holdsDraft = false
     var fnTalks = false
     var pillShown = false
     var pinned = ""
@@ -353,8 +455,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var health = "ready"
     var activeFailures: Set<String> = []
     var notifiedFailures: Set<String> = []
+    var deliveredFailures: Set<String> = []
     var notificationCategories: [String: UNNotificationCategory] = [:]
     var failureRecords: [String: (sentence: String, label: String, action: String)] = [:]
+    var failureContexts: [String: String] = [:]
     var quitting = false
     var stopped: String?
     var coreStartedAt = Date()
@@ -362,10 +466,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     lazy var home = HomeWindow()
     var saidAccess = ""
     var accessTimer: Timer?
+    var notePermissions: () -> Void = noteGranted
+    lazy var notifications: NotificationCentering = SystemNotifications()
+    var openURL: (String) -> Void = open
+    var microphoneAccess: () -> Access = micAccess
+    var inputMonitoringAccess: () -> Access = listenAccess
+    var accessibilityAccess: () -> Access = axAccess
 
     func applicationDidFinishLaunching(_ note: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        showState("idle")
         showHealth("ready")
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
@@ -376,7 +485,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
-        item.menu = menu
+        item?.menu = menu
         core.onLine = { [weak self] line in self?.heard(line) }
         core.onExit = { [weak self] status in self?.coreEnded(status) }
         NSApp.mainMenu = editMenu()
@@ -436,6 +545,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         switch words.first {
         case "mode": if words.count > 1 { mode = words[1] }
         case "last": canPasteLast = words.count > 1 && words[1] == "1"
+        case "last-text":
+            let value = String(line.dropFirst("last-text".count)).trimmingCharacters(in: .whitespaces)
+            lastText = value.isEmpty ? "" : decoded(value)
+        case "status":
+            let value = String(line.dropFirst("status".count)).trimmingCharacters(in: .whitespaces)
+            menuStatus = value.isEmpty ? "" : decoded(value)
+        case "draft": holdsDraft = words.count > 1 && words[1] == "1"
         case "fn": fnTalks = words.count > 1 && words[1] == "1"
         case "pill": pillShown = words.count > 1 && words[1] == "1"
         case "state": if words.count > 1 { state = words[1] }
@@ -455,8 +571,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             syncNotifications()
         case "fixed":
             if words.count > 1 {
-                activeFailures.remove(words[1])
-                withdraw(words[1])
+                let code = words[1]
+                let wasNotified = notifiedFailures.contains(code)
+                activeFailures.remove(code)
+                if wasNotified {
+                    withdraw(code)
+                    notifyFixed(code)
+                }
             }
         case "ok": if words.count > 1 { core.takeReply(id: words[1]) }
         case "fail":
@@ -485,42 +606,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         }
     }
 
-    /// The icon is the pill on a Mac: what the capsule's colour says on Windows.
-    func showState(_ next: String) {
-        state = next
-        var (symbol, said) = switch next {
-        case "listening": ("mic.fill", "Flow is listening")
-        case "speaking": ("speaker.wave.2.fill", "Flow is speaking")
-        default: ("waveform", "Flow")
-        }
-        // Pinned and quiet: the pin is what the pill's own pin end would show.
-        if next == "idle" && !pinned.isEmpty {
-            (symbol, said) = ("pin.fill", "Flow is pinned to \(pinned)")
-        }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: said)
-        image?.isTemplate = true
-        item.button?.image = image
-        item.button?.toolTip = said
-    }
-
     func showHealth(_ next: String) {
         health = next
-        let (symbol, word) = switch next {
-        case "listening": ("mic.fill", "Listening")
-        case "working": ("ellipsis.circle", "Working")
-        case "needs_you": ("exclamationmark.triangle.fill", "Needs you")
-        case "stopped": ("stop.circle.fill", "Stopped")
-        default: ("waveform", "Ready")
-        }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Flow: \(word)")
-        image?.isTemplate = true
-        item.button?.image = image
-        item.button?.title = word
-        item.button?.toolTip = "Flow: \(word)"
+        item?.button?.image = healthIcon(next)
+        item?.button?.title = ""
+        item?.button?.toolTip = "Flow: \(healthWord(next))"
+    }
+
+    func permissionCause() -> String {
+        if microphoneAccess() == .off { return "mic" }
+        if inputMonitoringAccess() == .off { return "listen" }
+        return "ax"
     }
 
     func failureInfo(_ code: String) -> (sentence: String, label: String, action: String) {
-        failureRecords[code] ?? ("Flow needs you. Open Flow for the next step.", "Open Flow", "open-home")
+        if code == "permission_off" {
+            return switch permissionCause() {
+            case "mic": ("Microphone is off. Turn it on to dictate.",
+                         "Open Microphone", "open_permissions")
+            case "listen": ("Input Monitoring is off. Clicking the pill still works.",
+                            "Open Input Monitoring", "open_permissions")
+            default: ("Accessibility is off. Flow cannot paste your words.",
+                      "Open Accessibility", "open_permissions")
+            }
+        }
+        return failureRecords[code] ?? ("Flow needs you. Open Flow for the next step.",
+                                       "Open Flow", "open-home")
     }
 
     func syncNotifications() {
@@ -529,32 +640,55 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         let current = activeFailures.filter {
             standing.contains($0) && ($0 == "core_crashed" || (health == "needs_you" && !pillShown))
         }
-        for code in notifiedFailures.subtracting(current) { withdraw(code) }
+        for code in notifiedFailures.subtracting(current) { suppress(code) }
         for code in current.subtracting(notifiedFailures) { notify(code) }
-        notifiedFailures = current
     }
 
     func notify(_ code: String) {
+        if code == "permission_off" { failureContexts[code] = permissionCause() }
         let info = failureInfo(code)
         let content = UNMutableNotificationContent()
         content.title = code == "core_crashed" ? "Flow: Stopped" : "Flow: Needs you"
-        content.body = info.sentence
+        content.body = code == "permission_off" && failureContexts[code] == "listen"
+            ? "Input Monitoring is off. Turn it on to use your shortcut." : info.sentence
         content.userInfo = ["code": code, "action": info.action]
         content.categoryIdentifier = "flow-" + code
         let action = UNNotificationAction(identifier: info.action, title: info.label)
         let category = UNNotificationCategory(identifier: "flow-" + code, actions: [action],
                                               intentIdentifiers: [])
         notificationCategories[category.identifier] = category
-        UNUserNotificationCenter.current().setNotificationCategories(Set(notificationCategories.values))
+        notifications.setNotificationCategories(Set(notificationCategories.values))
         let request = UNNotificationRequest(identifier: "flow-" + code, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        notifications.add(request)
+        notifiedFailures.insert(code)
+        deliveredFailures.insert(code)
+    }
+
+    func notifyFixed(_ code: String) {
+        let content = UNMutableNotificationContent()
+        let context = failureContexts.removeValue(forKey: code)
+        (content.title, content.body) = switch (code, context) {
+        case ("permission_off", "mic"): ("Your microphone works again", "Microphone is on.")
+        case ("permission_off", "listen"): ("Your shortcut works again", "Input Monitoring is on.")
+        case ("permission_off", _): ("Flow can paste again", "Accessibility is on.")
+        case ("core_crashed", _): ("Dictation works again", "Flow is ready.")
+        default: ("Flow works again", "The problem is fixed.")
+        }
+        let request = UNNotificationRequest(identifier: "flow-fixed-" + code,
+                                            content: content, trigger: nil)
+        notifications.add(request)
+    }
+
+    func suppress(_ code: String) {
+        guard deliveredFailures.remove(code) != nil else { return }
+        let id = "flow-" + code
+        notifications.removeDeliveredNotifications(withIdentifiers: [id])
+        notifications.removePendingNotificationRequests(withIdentifiers: [id])
     }
 
     func withdraw(_ code: String) {
-        let id = "flow-" + code
+        suppress(code)
         notifiedFailures.remove(code)
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -566,10 +700,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     func runFailureAction(_ action: String) {
         switch action {
         case "open_permissions":
-            if micAccess() == .off { open(micPane) }
-            else if listenAccess() == .off { open(listenPane) }
-            else { open(axPane) }
-        case "choose_microphone": open(micPane)
+            if microphoneAccess() == .off { openURL(micPane) }
+            else if inputMonitoringAccess() == .off { openURL(listenPane) }
+            else { openURL(axPane) }
+        case "choose_microphone": openURL(micPane)
         case "download_model": core.request("open-home models")
         case "restart_dictation": startAgain()
         case "open-home": core.request("open-home")
@@ -694,70 +828,87 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        noteGranted()
-        let healthWord = switch health {
-        case "listening": "Listening"
-        case "working": "Working"
-        case "needs_you": "Needs you"
-        case "stopped": "Stopped"
-        default: "Ready"
-        }
-        add(menu, healthWord, nil).isEnabled = false
+        notePermissions()
+        let running = core.running
         if let stopped {
+            add(menu, "Dictation has stopped", nil).isEnabled = false
             add(menu, stopped, nil).isEnabled = false
             add(menu, "Restart dictation", #selector(startAgain))
             add(menu, "Report the crash…", #selector(reportCrash))
             menu.addItem(.separator())
-        } else if health == "needs_you", let code = activeFailures.sorted().first {
+            add(menu, "Open Flow", #selector(openHome)).isEnabled = running
+            addSettingsAndQuit(menu)
+            return
+        }
+        if health == "needs_you", let code = activeFailures.sorted().first {
             let info = failureInfo(code)
             add(menu, info.sentence, nil).isEnabled = false
-            let fix = add(menu, info.label, #selector(failureFix(_:)))
+            let label = info.label + (code == "permission_off" ? "…" : "")
+            let fix = add(menu, label, #selector(failureFix(_:)))
             fix.representedObject = info.action
+            if code == "permission_off" {
+                add(menu, "Help: Flow isn’t in the list…", #selector(permissionHelp))
+            }
             menu.addItem(.separator())
+            add(menu, "Open Flow", #selector(openHome)).isEnabled = running
+            let paste = add(menu, pasteTitle(), #selector(pasteLast))
+            paste.isEnabled = running && canPasteLast
+            add(menu, pillShown ? "Hide the pill" : "Show the pill",
+                #selector(togglePill)).isEnabled = running
+            addSettingsAndQuit(menu)
+            return
         }
-        let running = core.running
+        add(menu, healthWord(health), nil).isEnabled = false
+        if !menuStatus.isEmpty { add(menu, menuStatus, nil).isEnabled = false }
+        menu.addItem(.separator())
         add(menu, "Open Flow", #selector(openHome)).isEnabled = running
-        add(menu, "Paste last", #selector(pasteLast)).isEnabled = running && canPasteLast
-        add(menu, pillShown ? "Hide the pill" : "Show the pill",
-            #selector(togglePill)).isEnabled = running
-        // The pill's pin end, from the menu bar.
-        if !pinned.isEmpty {
-            let i = add(menu, "Unpin \(pinned)", #selector(togglePin))
-            i.state = .on
-            i.isEnabled = running
-        } else {
-            // Named by the core, from the window it would pin (`target`), so the row
-            // cannot name one app and pin another.
-            add(menu, "Pin to \(target.isEmpty ? "this window" : target)",
-                #selector(togglePin)).isEnabled = running && !target.isEmpty
-        }
+        let notes = add(menu, "Open notes", #selector(openNotes))
+        notes.isEnabled = running
+        notes.keyEquivalent = "s"
+        notes.keyEquivalentModifierMask = [.option, .shift]
+        let paste = add(menu, pasteTitle(), #selector(pasteLast))
+        paste.isEnabled = running && canPasteLast
+        paste.keyEquivalent = "z"
+        paste.keyEquivalentModifierMask = [.option, .shift]
         menu.addItem(.separator())
-        for (name, key) in [("Type", "dictate"), ("Refine", "refine"), ("Ask", "converse")] {
-            let i = add(menu, name, #selector(pickMode(_:)))
-            i.representedObject = key
-            i.state = mode == key ? .on : .off
-            i.isEnabled = running
-        }
+        let pill = add(menu, pillShown ? "Hide the pill" : "Show the pill", #selector(togglePill))
+        pill.isEnabled = running
+        pill.state = pillShown ? .on : .off
+        let draft = add(menu, "Hold a draft for \(target.isEmpty ? "this window" : target)",
+                        #selector(toggleDraft))
+        draft.isEnabled = running && !target.isEmpty
+        draft.state = holdsDraft ? .on : .off
+        let pin = add(menu, pinned.isEmpty ? "Pin to \(target.isEmpty ? "this window" : target)"
+                                           : "Unpin \(pinned)", #selector(togglePin))
+        pin.isEnabled = running && (pinned.isEmpty ? !target.isEmpty : true)
+        pin.state = pinned.isEmpty ? .off : .on
+        let microphone = add(menu, "Microphone", nil)
+        microphone.isEnabled = running
+        let microphones = NSMenu()
+        microphones.autoenablesItems = false
+        let current = menuStatus.components(separatedBy: " · ").first ?? "Microphone"
+        add(microphones, current, nil).isEnabled = false
+        add(microphones, "Change microphone…", #selector(openSettings)).isEnabled = running
+        microphone.submenu = microphones
+        add(menu, "Hide the pill for an hour", #selector(hideForHour)).isEnabled = running
+        addSettingsAndQuit(menu)
+    }
+
+    func pasteTitle() -> String {
+        guard canPasteLast else { return "Paste last" }
+        let oneLine = lastText.components(separatedBy: .newlines).joined(separator: " ")
+        let excerpt = oneLine.count > 26 ? String(oneLine.prefix(26)) + "…" : oneLine
+        return "Paste last: “\(excerpt)”"
+    }
+
+    func addSettingsAndQuit(_ menu: NSMenu) {
         menu.addItem(.separator())
-        for (name, access, url) in [("Microphone", micAccess(), micPane),
-                                    ("Input Monitoring", listenAccess(), listenPane),
-                                    ("Accessibility", axAccess(), axPane)] {
-            let i = add(menu, name + (access == .on ? "" : ": off - open settings"),
-                        #selector(openPane(_:)))
-            i.state = access == .on ? .on : .off
-            i.representedObject = url
-        }
-        // Only when Fn is a talk key the person chose (`chord: fn`): it is not one by
-        // default (2026-12-08), and the tip is a macOS setting nobody else needs.
-        if fnTalks && !fnIsFlows() {
-            let i = add(menu, "Fn key: set \u{201C}Press fn key to\u{201D} to Do Nothing",
-                        #selector(openPane(_:)))
-            i.representedObject = keyboardPane
-        }
-        if needsAsking() { add(menu, "Set up permissions\u{2026}", #selector(setUpAgain)) }
-        add(menu, "Relaunch Flow", #selector(relaunchNow))
-        menu.addItem(.separator())
-        add(menu, "Quit Flow", #selector(quit))
+        let settings = add(menu, "Settings…", #selector(openSettings))
+        settings.keyEquivalent = ","
+        settings.keyEquivalentModifierMask = [.command]
+        let quit = add(menu, "Quit Flow", #selector(quit))
+        quit.keyEquivalent = "q"
+        quit.keyEquivalentModifierMask = [.command]
     }
 
     @discardableResult
@@ -769,9 +920,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
 
     @objc func openHome() { core.request("open-home") }
+    @objc func openNotes() { core.request("open-notes") }
+    @objc func openSettings() { core.request("open-home settings") }
     @objc func pasteLast() { core.request("paste-last") }
     @objc func togglePill() { core.request(pillShown ? "hide-pill" : "show-pill") }
+    @objc func toggleDraft() { core.request("toggle-draft") }
     @objc func togglePin() { core.request("pin") }
+    @objc func hideForHour() { core.request("hide-hour") }
     @objc func pickMode(_ sender: NSMenuItem) {
         if let key = sender.representedObject as? String { core.request("mode " + key) }
     }
@@ -780,6 +935,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
     @objc func openPane(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? String { open(url) }
+    }
+    @objc func permissionHelp() {
+        if alert("Flow isn’t in Input Monitoring",
+                 "Open Input Monitoring, click +, and choose Flow from Applications. "
+                 + "If Flow is already listed, switch it off and on again.",
+                 ["Open Input Monitoring", "Cancel"]) == .alertFirstButtonReturn {
+            open(listenPane)
+        }
     }
     @objc func setUpAgain() {
         UserDefaults.standard.set(false, forKey: "asked")
@@ -814,8 +977,10 @@ enum CrashPolicy {
     }
 }
 
+#if !FLOW_APP_TESTS
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()
+#endif
