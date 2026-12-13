@@ -42,6 +42,122 @@ assert.doesNotMatch(html, /<select/);
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_downloading_build_shows_bytes_progress_and_working_controls(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const document = {head: {appendChild() {}}, querySelector: () => null, addEventListener() {}};
+const window = {FlowPages: {register() {}}};
+const sandbox = {window, document, console, setTimeout, clearTimeout};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
+const calls = [];
+const context = {
+  esc: (value) => String(value), icon: () => '', C: {},
+  api: async (path, body) => { calls.push([path, body]); return {}; },
+  run: async (fn) => await fn(), location: {hash: '#/settings'}, toast() {}, redraw() {},
+};
+const data = {speech_model: {
+  active: 'Parakeet', state: 'downloading', choices: ['int8', 'fp32'], show_selector: true,
+  dictation_available: true,
+  download: {build: 'int8', done: 419430400, total: 671088640,
+    done_text: '400 MB', total_text: '640 MB'},
+}};
+const html = window.FlowSettings.render('speech', data, context);
+assert.match(html, /Downloading, 400 of 640 MB\. You can dictate meanwhile\./);
+assert.match(html, /<progress[^>]*value="419430400"[^>]*max="671088640"/);
+assert.match(html, />Pause</);
+assert.match(html, /<select[^>]*aria-label="Speech build"/);
+assert.equal((html.match(/settings-speech-build/g) || []).length, 1);
+(async () => {
+  window.FlowSettings.action('speech', 'speech-download',
+    {dataset: {action: 'pause', build: 'int8'}}, context);
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.equal(JSON.stringify(calls), JSON.stringify([['settings/build', {action: 'pause', build: 'int8'}]]));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(STATIC / "settings.js"), str(STATIC / "settings_speech_agent.js")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestAgentProjectSettings(unittest.TestCase):
+    def test_agent_read_aloud_projects_and_folder_actions_use_real_apis(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const listeners = {};
+const rows = ['billing', 'export-service', 'notes-site', 'No project'].map((name) => ({
+  dataset: {projectName: name.toLowerCase()}, hidden: false,
+}));
+const empty = {hidden: true};
+const document = {
+  head: {appendChild() {}},
+  querySelector: (selector) => selector === '[data-project-empty]' ? empty : null,
+  querySelectorAll: (selector) => selector === '[data-project-name]' ? rows : [],
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+};
+let page;
+const window = {FlowPages: {register: (_name, value) => { page = value; }}};
+const sandbox = {window, document, console, setTimeout, clearTimeout};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
+const calls = [];
+const context = {
+  esc: (value) => String(value), icon: () => '', C: {}, location: {hash: '#/settings'},
+  api: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return {}; },
+  run: async (fn) => await fn(), show() {}, toast() {}, redraw() {},
+};
+const data = {
+  agent: {current: 'claude', label: 'Claude Code', choices: ['auto', 'claude', 'codex', 'kiro-cli']},
+  ask: {read_answers: false, speaks: true},
+  projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site']},
+};
+let html = window.FlowSettings.render('agent', data, context);
+assert.match(html, /Your agent/);
+assert.match(html, /Read answers aloud/);
+assert.match(html, /role="switch" aria-checked="false"/);
+assert.match(html, /Add a folder/);
+assert.equal((html.match(/settings-project-row/g) || []).length, 4);
+page.actions['settings-section']({dataset: {value: 'agent'}}, context);
+page.render(data, context);
+window.FlowSettings.action('agent', 'agent-choose', {}, context);
+html = window.FlowSettings.render('agent', data, context);
+for (const label of ['Automatic', 'Claude Code', 'Codex', 'Kiro CLI']) assert.match(html, new RegExp(label));
+const select = {dataset: {settingsChange: 'agent'}, value: 'codex'};
+select.closest = () => select;
+listeners.change[0]({target: select, preventDefault() {}});
+window.FlowSettings.action('agent', 'read-answers', {getAttribute: () => 'false'}, context);
+window.FlowSettings.action('agent', 'project-select', {dataset: {path: '/work/export-service'}, getAttribute: () => 'false'}, context);
+window.FlowSettings.action('agent', 'project-add', {}, context);
+const search = {value: 'bil', matches: (selector) => selector === '[data-project-search]'};
+listeners.input[0]({target: search});
+assert.equal(rows[0].hidden, false);
+assert.equal(rows[1].hidden, true);
+assert.equal(rows[2].hidden, true);
+assert.equal(rows[3].hidden, true);
+assert.equal(empty.hidden, true);
+setTimeout(() => {
+  try {
+    assert.equal(JSON.stringify(calls), JSON.stringify([
+      ['agent', {cli: 'codex'}],
+      ['settings/read_answers', {on: true}],
+      ['settings/workspace', {path: '/work/export-service'}],
+      ['settings/workspace/add', {}], ['settings'],
+    ]));
+  } catch (error) { console.error(error); process.exit(1); }
+}, 20);
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(STATIC / "settings.js"), str(STATIC / "settings_speech_agent.js")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class TestSpeechModelApi(unittest.TestCase):
     def test_download_bytes_pause_and_resume_cross_the_public_settings_api(self):
