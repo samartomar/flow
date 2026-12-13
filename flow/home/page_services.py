@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import api as _api
+from .services import SERVICES
 
 
 class TodayService:
@@ -2241,3 +2242,7 @@ class FlowWindowService:
 # Home's API imports this module after its utility namespace is complete.
 globals().update({name: value for name, value in vars(_api).items()
                   if name not in {"Api", "_page_services"}})
+
+for _service in (TodayService, HistoryService, WritingService, AskService,
+                 OnboardingService, SettingsService, FlowWindowService):
+    SERVICES.register(_service)
