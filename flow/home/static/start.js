@@ -11,7 +11,7 @@
   const MAC = /Mac/.test(navigator.platform || navigator.userAgent || "");
   const state = {step: null, style: "prompt", keysLit: false, presses: new Set(),
     access: null, accessHelp: false, mic: "", practice: "", languages: false,
-    history: "keep", data: null, context: null, busy: false};
+    history: "keep", languageSelection: null, data: null, context: null, busy: false};
 
   const esc = (value) => state.context.esc(value == null ? "" : value);
   const icon = (name, cls = "") => `<span class="fr-icon ${cls}" aria-hidden="true">${state.context.icon(name, "currentColor", 16)}</span>`;
@@ -24,7 +24,7 @@
   };
   const keycaps = (chord, lit = false, big = false) => (chord || "").split("+").filter(Boolean).map((part) =>
     `<span class="kbd ${lit || state.presses.has(part) ? "lit" : ""}">${esc(big ? keyPart(part) : keyPart(part).split(" ")[0])}</span>`).join("");
-  const meter = (count, live, cls = "") => `<span class="meter ${live ? "live" : ""} ${cls}" data-meter aria-hidden="true">${"<i></i>".repeat(count)}</span>`;
+  const meter = (count, live, cls = "") => `<span class="meter ${live ? "live" : ""} ${cls}" ${state.mic ? "data-static-meter" : "data-meter"} aria-hidden="true">${"<i></i>".repeat(count)}</span>`;
   const lastFailure = (step) => {
     const last = state.data.first_run?.last;
     if (!last || last.step !== step || last.outcome !== "failed") return "";
@@ -60,10 +60,10 @@
     return `${heading("Three switches on this Mac", "Each one ticks as you turn it on.")}<div class="perms">${rows.map(([key, name, why]) => {
       const on = access[key] === "on";
       const waiting = key === "ax" && state.accessHelp ? "Off" : "Waiting for you in System Settings…";
-      return `<div class="perm ${on ? "done" : "wait"}" data-permission="${key}"><span class="tick">${icon(on ? "check" : "working")}</span><div><b>${name}</b><span class="s">${why}</span></div>${on ? `<span class="ok">${icon("check")}On</span>` : `<span class="t-caption">${waiting}</span>`}</div>`;
+      const missing = key === "ax" && state.accessHelp;
+      return `<div class="perm ${on ? "done" : missing ? "missing" : "wait"}" data-permission="${key}"><span class="tick">${on ? icon("check") : missing ? "" : icon("working")}</span><div><b>${name}</b><span class="s">${why}</span></div>${on ? `<span class="ok">${icon("check")}On</span>` : `<span class="t-caption">${waiting}</span>`}</div>`;
     }).join("")}</div>
-      ${state.accessHelp ? `<div class="fr-help">${icon("info")}<div><b>Flow isn’t in the list?</b><p>Click + under the list and choose Flow in Applications. Then quit and reopen Flow.</p><button type="button" class="btn sm" data-act="fr-access" data-value="relaunch">Reopen Flow</button></div></div>`
-        : '<button type="button" class="btn sm fr-help-toggle" data-act="fr-access-help">Flow isn’t in the list?</button>'}${lastFailure("permissions")}`;
+      ${state.accessHelp ? `<div class="fr-help">${icon("info")}<div><b>Flow isn’t in the list?</b> Click + under the list and choose Flow in Applications. Then quit and reopen Flow. <button type="button" class="btn sm" data-act="fr-access" data-value="relaunch">Reopen Flow</button></div></div>` : ""}${lastFailure("permissions")}`;
   }
 
   function keys() {
@@ -87,7 +87,7 @@
     const chosen = state.mic ? "" : (m.chosen || "");
     return `${heading("Say something", "Speak as you normally would. The bars show what Flow hears.")}<div class="mics" role="radiogroup" aria-label="Microphone">${devices.map((device) => {
       const on = device.value === chosen;
-      return `<label class="opt ${on ? "on" : ""}"><input type="radio" name="fr-mic" value="${esc(device.value)}" data-fr-mic ${on ? "checked" : ""}><span class="fr-radio">${on ? icon("check") : ""}</span><span class="grow">${esc(device.name)}<span class="s">${esc(device.detail)}</span></span>${device.busy ? `<span class="tag needs-you">${icon("warning")} Busy</span>` : on ? meter(9, !silent && (listen.state === "listening" || heard)) : ""}</label>`;
+      return `<label class="opt ${on ? "on" : ""}"><input type="radio" name="fr-mic" value="${esc(device.value)}" data-fr-mic ${on ? "checked" : ""}><span class="fr-radio">${on ? icon("check") : ""}</span><span class="grow">${esc(device.name)}<span class="s">${esc(device.detail)}</span></span>${device.busy ? `<span class="tag needs-you">${icon("warning")} Busy</span>` : on ? meter(9, !silent && (listen.state === "listening" || heard), silent ? "silent" : "") : ""}</label>`;
     }).join("")}</div>
       ${heard ? `<div class="bigmeter">${meter(15, true)}</div><div class="ok fr-centre">${icon("check")} Flow can hear you.</div>` : ""}
       ${busy ? `<div class="bad">${icon("warning")}<div><b>AirPods are busy.</b> Zoom has them. Close the call, or keep the built-in mic.</div></div>` : ""}
@@ -97,12 +97,13 @@
 
   function languages() {
     const all = state.data.languages.choices;
-    const selected = new Set(state.data.languages.selected);
-    const shown = state.languages ? all : all.slice(0, 9);
+    const selected = new Set(state.languageSelection || state.data.languages.selected);
+    const initial = ["en", "es", "de", "fr", "it", "pt", "pl", "ru", "uk"].map((code) =>
+      all.find((language) => language.code === code)).filter(Boolean);
+    const shown = state.languages ? [...initial, ...all.filter((language) => !initial.includes(language))] : initial;
     return `${heading("Which languages do you speak?", "Flow writes the language you spoke. It doesn’t translate.")}<div class="langs">${shown.map((language) =>
       `<label class="lang ${selected.has(language.code) ? "on" : ""}"><input type="checkbox" value="${esc(language.code)}" data-fr-language ${selected.has(language.code) ? "checked" : ""}><span class="box">${selected.has(language.code) ? icon("check") : ""}</span>${esc(language.name)}</label>`).join("")}</div>
       <button type="button" class="btn sm fr-show-langs" data-act="fr-languages">${state.languages ? "Show fewer" : `Show all ${all.length} ${icon("chevron-down")}`}</button>
-      <div class="hint">${icon("info")}<span>${esc(state.data.languages.note)}</span></div>
       <div class="hint">${icon("info")}<span>${esc(state.data.languages.unsupported)}</span></div>`;
   }
 
@@ -126,7 +127,7 @@
         : state.data.practice.fixed || "";
     return `${heading("Try it on an agent")}<div class="practice" id="fr-practice" role="textbox" aria-label="Agent prompt practice" aria-readonly="true" tabindex="0" data-act="fr-practice-start"><span class="p">~/practice</span> $ claude<br><br>&gt; <span class="landed">${esc(text)}</span><span class="c"></span></div>
       ${refined ? `<div class="ok">${icon("check")} Rewritten as a prompt, where it landed.</div>`
-        : landed ? `<div class="ok">${icon("check")} It landed.</div><div class="hint">${icon("refine")}<span>Now hold the keys again and say <b>polish that</b>.</span></div><button type="button" class="btn sm fr-refine" data-act="fr-refine">Refine within practice</button>`
+        : landed ? `<div class="ok">${icon("check")} It landed.</div><div class="hint">${icon("refine")}<span>Now hold the keys again and say <b>polish that</b>.</span></div>${state.practice ? "" : '<button type="button" class="btn sm fr-refine" data-act="fr-refine">Refine within practice</button>'}`
           : `<div class="hint">${icon("mic")}<span>Click the box, hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span>, say what you’d ask your agent, and let go.</span></div>`}
       ${state.data.practice.error ? `<p class="fr-warning">${esc(state.data.practice.error)}</p>` : lastFailure("practice")}`;
   }
@@ -165,8 +166,8 @@
       <div class="hint">${icon("mic")}<span>Hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span> and talk. Let go, and the words land.</span></div>
       <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, Refine or Ask.</span></div>
       <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div></div>
-      <section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelLine(model.final, "writes the words that get pasted and draws the live preview") : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
-      ${model.alternative && !model.ready && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`;
+      ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelLine(model.final, "writes the words that get pasted and draws the live preview") : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
+      ${model.alternative && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`}`;
   }
 
   function primary() {
@@ -187,7 +188,7 @@
       if (retry) return {label: "Try again", action: "fr-listen"};
       return {label: d.mic.listen.heard || state.mic === "heard" ? "Continue" : "I spoke — check the mic", action: "fr-next"};
     }
-    if (state.step === 4) return {label: `Use these ${d.languages.selected.length}`, action: "fr-next"};
+    if (state.step === 4) return {label: `Use these ${(state.languageSelection || d.languages.selected).length}`, action: "fr-next"};
     if (state.step === 5) {
       const selected = d.writing.styles.find((item) => item.key === state.style);
       return {label: `Use ${selected?.label || "Prompt"} in ${targetName(d.target_app)}`, action: "fr-next"};
@@ -212,10 +213,10 @@
       `<span class="${index < state.step ? "done" : index === state.step ? "on" : ""}" ${index === state.step ? 'aria-current="step"' : ""}>${index < state.step ? icon("check") : ""}${label}</span>`).join("")}</nav>
       ${state.step < 8 ? '<button type="button" class="btn sm skip" data-act="fr-skip">Skip setup</button>' : ""}</header>
       <main class="frmain"><section class="frcard fr-body">${body}<footer class="frfoot">${state.step > 0 && state.step < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
-      ${action ? `<button type="button" class="btn primary" data-act="${action.action}" ${action.value ? `data-value="${action.value}"` : ""}>${esc(action.label)}</button>` : ""}</footer></section></main><div></div></div>`;
+      ${action ? `<button type="button" class="btn btn-primary" data-act="${action.action}" ${action.value ? `data-value="${action.value}"` : ""}>${esc(action.label)}</button>` : ""}</footer></section></main><div></div></div>`;
   }
 
-  async function request(path, body = {}) {
+  async function request(path, body) {
     const out = await state.context.api(path, body);
     state.data = out;
     await state.context.run(() => Promise.resolve(out));
@@ -236,6 +237,7 @@
     state.presses.clear();
     state.mic = "";
     state.practice = "";
+    state.languageSelection = null;
     try {
       if (previous === 3 && state.step !== 3) await request("start/listen", {action: "stop"});
       if (state.step === 3) await request("start/listen", {action: "start"});
@@ -251,7 +253,9 @@
       if (state.step === 0) {
         if ((await sendStep({step: "welcome", action: "continue"}))?.outcome === "passed") await goStep(1);
       } else if (state.step === 1) {
-        if ((await sendStep({step: "permissions", action: "verify"}))?.outcome === "passed") await goStep(2);
+        const last = await sendStep({step: "permissions", action: "verify"});
+        if (last?.outcome === "passed") await goStep(2);
+        else if (last) { state.accessHelp = true; state.context.redraw(); }
       } else if (state.step === 2) {
         await goStep(3);
       } else if (state.step === 3) {
@@ -263,7 +267,7 @@
         }
         if ((await sendStep({step: "mic", action: "verify"}))?.outcome === "passed") await goStep(4);
       } else if (state.step === 4) {
-        if ((await sendStep({step: "languages", action: "save", selected: state.data.languages.selected}))?.outcome === "passed") await goStep(5);
+        if ((await sendStep({step: "languages", action: "save", selected: state.languageSelection || state.data.languages.selected}))?.outcome === "passed") await goStep(5);
       } else if (state.step === 5) {
         const body = {step: "style", action: "choose", key: state.style};
         if (state.data.target_app) body.app = state.data.target_app;
@@ -283,8 +287,10 @@
 
   async function startPractice() {
     if (state.step !== 6 || state.data.practice.state === "done" || ["listening", "decoding", "refining"].includes(state.data.practice.state)) return;
-    try { await request("dictate/chain", {action: "start", practice: true}); }
-    catch (error) { state.context.toast(error.message, true); }
+    try {
+      await state.context.api("dictate/chain", {action: "start", practice: true});
+      await request("start");
+    } catch (error) { state.context.toast(error.message, true); }
   }
 
   async function refinePractice() {
@@ -325,9 +331,9 @@
   document.addEventListener("change", (event) => {
     const element = event.target;
     if (element.matches?.("[data-fr-language]")) {
-      const selected = new Set(state.data.languages.selected);
+      const selected = new Set(state.languageSelection || state.data.languages.selected);
       if (element.checked) selected.add(element.value); else selected.delete(element.value);
-      state.data.languages.selected = state.data.languages.choices.filter((choice) => selected.has(choice.code)).map((choice) => choice.code);
+      state.languageSelection = state.data.languages.choices.filter((choice) => selected.has(choice.code)).map((choice) => choice.code);
       state.context.redraw();
     } else if (element.matches?.("[data-fr-mic]")) {
       request("start/mic", {name: element.value || null}).catch((error) => state.context.toast(error.message, true));
@@ -376,13 +382,22 @@
     state.mic = {"7-mic-heard": "heard", "8-mic-busy": "busy", "9-mic-silent": "silent"}[name] || "";
     state.practice = {"12-practice-landed": "landed", "13-practice-refined": "refined"}[name] || "";
     state.languages = false;
+    state.languageSelection = null;
     state.history = "keep";
     state.style = "prompt";
     if (state.data) {
-      state.data.mic.listen.state = state.mic === "heard" ? "listening" : "idle";
+      state.data.mic.listen.state = ["heard", "busy"].includes(state.mic) ? "listening" : "idle";
       state.data.mic.listen.level_db = state.mic === "heard" ? -25 : -90;
       state.data.mic.listen.heard = state.mic === "heard";
       if (name === "10-languages") state.data.languages.selected = ["en", "es"];
+      if (name === "10b-style") {
+        state.data.writing.sample = "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know";
+        const results = {Prompt: "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.",
+          Email: "Hi team, the release is moving to Thursday because the decode bug isn’t fixed yet.",
+          "Chat message": "heads up: release slips to Thursday, decode bug isn’t fixed yet",
+          "Tidy up": "The release is slipping to Thursday because the decode bug isn’t fixed yet."};
+        state.data.writing.styles.forEach((item) => { if (results[item.label]) item.result = results[item.label]; });
+      }
     }
     state.context?.redraw();
   };
