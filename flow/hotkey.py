@@ -924,6 +924,7 @@ class Chord:
 # -- mouse and headset holds ---------------------------------------------------------
 
 WH_MOUSE_LL = 14
+WM_LBUTTONDOWN, WM_RBUTTONDOWN = 0x0201, 0x0204
 WM_MBUTTONDOWN, WM_MBUTTONUP = 0x0207, 0x0208
 WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
 VK_MEDIA_PLAY_PAUSE = 0xB3

@@ -189,6 +189,23 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
                 p._draw()
                 self.assertIn(expected, [item[1] for item in p.canvas.texts])
 
+    def test_pin_hover_replaces_only_the_redundant_strip(self):
+        p = panel_pill(State.IDLE, armed=False, pinned=1, pinned_name="Terminal",
+                       _hover_part="pin", _split_tooltip_visible=True)
+        p._say(p._pin_line())
+        p._draw()
+        lines = [text for _, text, *_ in p.canvas.texts]
+        self.assertIn("Pinned: everything lands in Terminal", lines)
+        self.assertNotIn(p._pin_line(), lines)
+        self.assertEqual(p._capsule_off, p._split_tooltip_size()[1] + 8)
+        p._say("Cancelled", action="recover", action_label="Recover")
+        p._draw()
+        self.assertIn("Recover", [item[1] for item in p.canvas.texts])
+        p._set_split(False)
+        p._say(p._pin_line())
+        p._draw()
+        self.assertIn(p._pin_line(), [item[1] for item in p.canvas.texts])
+
     def test_drag_hint_is_only_for_the_first_hover(self):
         p = pill(State.IDLE, armed=False)
         p.session.profile = mock.Mock(split_hint_seen=False)
@@ -289,9 +306,12 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         p.session.workspace = "~/work/billing"
         p.session.profile = Profile(Path(tempfile.mkdtemp()) / "profile.json")
         p._open_palette = mock.Mock()
+        p._hover_part = f"{CONVERSE}-menu"
+        p._split_tooltip_visible = True
         with mock.patch.object(uc, "_dark_menu", FakeMenu), \
                 mock.patch.object(uc.tk, "StringVar", FakeVar):
             p._open_capsule_menu(CONVERSE)
+        self.assertFalse(p._split_tooltip())
         menu = p._capsule_menu
         self.assertIn("Ask answers as", menu.order)
         self.assertIn("Project: billing", menu.commands)
@@ -604,7 +624,8 @@ class TestRecoveryCards(unittest.TestCase):
         self.assertEqual(p._ring_colour(), uc.RECOVER)
         self.assertTrue(p._mic_gone)
         self.assertEqual(p._glyph_tint(), uc.RECOVER)
-        self.assertIn("Use MacBook mic", [a[0] for a in p._card_actions()])
+        builtin = "Use MacBook mic" if sys.platform == "darwin" else "Use built-in mic"
+        self.assertIn(builtin, [a[0] for a in p._card_actions()])
         self.assertIn("Paste them", [a[0] for a in p._card_actions()])
         layout = p._panel_layout()
         rects = p._card_action_rects(layout.footer_y)

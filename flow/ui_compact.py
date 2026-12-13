@@ -3265,6 +3265,9 @@ class CompactPill(tk.Tk):
         return (max(left, min(x, right - dw)), max(top, min(y, bottom - dh)))
 
     def _open_capsule_menu(self, mode: str) -> None:
+        # The menu takes the place of the chevron tooltip.
+        self._split_open_at = None
+        self._set_split(False)
         menu = _dark_menu(self)
         self._capsule_menu = menu
         if mode == REFINE:
@@ -5079,6 +5082,14 @@ class CompactPill(tk.Tk):
             self._failure_dismissed = self._failure_card["code"]
             self._failure_card = None
 
+    def _notice_visible(self) -> bool:
+        # Pin hover already names the destination. Keep unrelated messages
+        # and recovery actions visible, and leave the notice timer intact.
+        return bool(self._notice) and not (
+            self.pinned and self._hover_part == "pin" and self._split_tooltip_visible
+            and self._notice_text == self._pin_line() and not self._notice_action
+        )
+
     def _sync_shell(self) -> None:
         """Resize the one window around the primary capsules: 192×34 alone, 400 wide by
         the band's own height plus 34 with the panel up, 18 px taller while
@@ -5095,11 +5106,13 @@ class CompactPill(tk.Tk):
         taskbar's face.
         """
         panel_h = self._panel_h()
-        notice_h = self._notice_height() if self._notice else 0
+        notice_h = self._notice_height() if self._notice_visible() else 0
         tip_w, tip_h = self._split_tooltip_size()
+        if tip_h:
+            tip_h += 8  # Space between the tooltip and its capsule.
         w = self._panel_w() if self._panel_open else PILL_W
         w = max(w, tip_w)
-        if self._notice:
+        if self._notice_visible():
             # The window grows around the primary capsules so the strip has
             # room for its sentence.
             w = max(w, self._notice_w)
@@ -5167,7 +5180,7 @@ class CompactPill(tk.Tk):
             centre = ox + (hovered[0] + hovered[2]) / 2
             tx = max(0, min(centre - tip_w / 2, w - tip_w))
             pieces.append((tx, 0, tip_w, tip_h, tip_h / 2, "all"))
-        if self._notice:
+        if self._notice_visible():
             notice_h = self._notice_height()
             pieces.append((0, self._notice_top(), w, notice_h, notice_h / 2, "all"))
         return pieces
@@ -5824,7 +5837,7 @@ class CompactPill(tk.Tk):
         c.delete("all")
         if not self._panel_open:
             self._draw_split(c)
-            if self._notice:
+            if self._notice_visible():
                 self._draw_notice(c)
             self._present()
             return
@@ -5840,7 +5853,7 @@ class CompactPill(tk.Tk):
             layout = self._panel_layout()
             self._draw_panel(c, layout)
             self._draw_split(c)
-            if self._notice:
+            if self._notice_visible():
                 self._draw_notice(c)
             self._present()
             return
