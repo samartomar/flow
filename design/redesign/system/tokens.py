@@ -12,10 +12,10 @@ Run `python3 tokens.py` to write:
 Standard library only (R16). Colour work is done in OKLCH, so every shade is derived from
 one hue angle per meaning instead of being picked by hand.
 
-The pill's own values are ANCHORS, not derived: they are gen.py's exactly (gen.py:6-10),
-because the resting pill is not to change (design/compact/README.md:8) and the pill stays
-dark in every theme (Gate 1, C2). Every other shade of a meaning colour is derived from the
-hue of its pill anchor, so Home's green is the pill's green, made darker for a light page.
+The pill's own values are ANCHORS, not derived: its colours come from gen.py and its primary
+geometry is the three-capsule control Samar made main on 2026-12-13. The pill stays dark in
+every theme (Gate 1, C2). Every other shade of a meaning colour is derived from the hue of
+its pill anchor, so Home's green is the pill's green, made darker for a light page.
 """
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def contrast(a: str, b: str) -> float:
 
 
 # --------------------------------------------------------------------------- layer 0: anchors
-# The pill, as gen.py draws it. Not derived, not to change.
+# The pill's generated colour anchors and primary three-capsule geometry.
 PILL = {
     "BG": "#16181D", "SHELL": "#1A1D23", "TEXT": "#E6E8ED", "MUTED": "#949AA6", "DIM": "#656B78",
     "CHIP": "#22262E", "RING": "#2E323B", "RING_TOP": "#3A404B", "RING_OUTER": "#0B0D10",
@@ -105,7 +105,8 @@ PILL_EXTRA = {
     "STAGE_DARK": "#2B2E34", "STAGE_LIGHT": "#ECE9E4", "TOOLTIP": "#0E1013", "STAGE_CAPTION": "#A5A9B2",
 }
 PILL_GEOMETRY = {
-    "PILL_W": 120, "PILL_H": 34, "PILL_RADIUS": 17, "PILL_PAD_X": 12, "PILL_GAP": 9,
+    "PILL_W": 120, "PRIMARY_PILL_W": 192, "PRIMARY_MARK_X": 24, "PRIMARY_MARK_W": 20,
+    "PILL_H": 34, "PILL_RADIUS": 17, "PILL_PAD_X": 12, "PILL_GAP": 9,
     "PANEL_W": 400, "BARS": 15, "BAR_W": 2, "BAR_GAP": 2, "METER_REST_H": 3,
 }
 
@@ -365,7 +366,7 @@ def render_home_css() -> str:
 
 
 def _python_pill() -> list[str]:
-    body = ["# The pill (dark in every theme; its resting geometry is unchanged)"]
+    body = ["# The pill (dark in every theme; generated primary-capsule anchors)"]
     for k, v in {**PILL, **PILL_EXTRA}.items():
         body.append(f'{k} = "{v}"')
     for k, v in PILL_GEOMETRY.items():
