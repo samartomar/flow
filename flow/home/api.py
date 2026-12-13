@@ -484,14 +484,7 @@ class Api:
         }
 
     def _bind_page_services(self) -> None:
-        self._page_routes = {}
-        for service in (cls(self) for cls in (
-                _page_services.TodayService, _page_services.HistoryService,
-                _page_services.WritingService, _page_services.AskService,
-                _page_services.OnboardingService, _page_services.SettingsService,
-                _page_services.FlowWindowService)):
-            for name in service.METHODS:
-                self._page_routes[name] = getattr(service, name)
+        _services.bind(self)
 
     def _send_word(self) -> str:
         return _page_services.OnboardingService._send_word(self)
@@ -505,10 +498,9 @@ class Api:
                 object.__getattribute__(self, "_page_routes")
             except AttributeError:
                 self._bind_page_services()
-        try:
-            return self._page_routes[name]
-        except KeyError as exc:
-            raise AttributeError(name) from exc
+        if name not in self._page_routes:
+            raise AttributeError(name)
+        return lambda *args: _services.dispatch(self, name, *args)
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         route = self.routes.get((method, path))
@@ -1364,3 +1356,4 @@ def pick_folder() -> str:
 __all__ = ["Api", "ApiError", "human"]
 
 from . import page_services as _page_services
+from .services import SERVICES as _services
