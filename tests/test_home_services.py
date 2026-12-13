@@ -32,7 +32,8 @@ class ApiCompositionTest(unittest.TestCase):
         status, today = h.call("GET", "/api/home")
         self.assertEqual(status, 200)
         self.assertEqual(today["recent"][0]["id"], "memory-0")
-        self.assertEqual(h.call("POST", "/api/home/receipt")[0], 200)
+        self.assertEqual(h.call("POST", "/api/home/receipt"),
+                         (200, {**today["receipt"], "items": []}))
         self.assertEqual(h.call("GET", "/api/history")[0], 200)
         self.assertEqual(h.call("GET", "/api/nope"),
                          (404, {"error": "no such page"}))
