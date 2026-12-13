@@ -28,7 +28,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const context = {esc: (value) => String(value), icon: () => '', C: {}};
 const html = window.FlowSettings.render('speech', {speech_model: {
-  active: 'Parakeet', state: 'ready', size_text: '640 MB', choices: [], show_selector: false,
+  active: 'int8', engine: 'parakeet', state: 'ready', size_text: '640 MB', choices: [], show_selector: false,
 }}, context);
 assert.match(html, /On this Mac\. Your voice never leaves it\./);
 assert.match(html, /Parakeet/);

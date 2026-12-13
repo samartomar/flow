@@ -22,9 +22,10 @@
     }, 1000);
   };
   const modelValue = (model) => {
+    const label = model.engine === "parakeet" ? "Parakeet" : model.active || "Speech model";
     if (model.download && ["downloading", "paused"].includes(model.state)) {
       const download = model.download;
-      return `<strong>${esc(model.active || "Parakeet")}</strong>` +
+      return `<strong>${esc(label)}</strong>` +
         `<progress class="settings-speech-progress" aria-label="Speech model download" ` +
         `value="${Number(download.done) || 0}" max="${Number(download.total) || 0}"></progress>` +
         `<span class="settings-detail" role="status">${esc(progressText(model))}</span>`;
@@ -32,7 +33,7 @@
     const detail = model.state === "ready" ? "Ready · 25 European languages" :
       model.state === "failed" ? `Download failed${model.download?.error ? `: ${model.download.error}` : ""}` :
       model.state === "loading" ? "Loading" : "Not loaded";
-    return `<strong>${esc(model.active || "Speech model")}</strong><span class="settings-detail">${esc(detail)}</span>`;
+    return `<strong>${esc(label)}</strong><span class="settings-detail">${esc(detail)}</span>`;
   };
   const modelControl = (model) => {
     const selector = model.show_selector && model.choices?.length >= 2 ?
@@ -100,7 +101,8 @@
         `<select id="settings-agent-choice" aria-label="Agent" data-settings-change="agent">` +
         (data.agent?.choices || []).map((name) => `<option value="${esc(name)}" ${currentAgent === name ? "selected" : ""}>${esc(agentNames[name] || name)}</option>`).join("") +
         "</select>" :
-        `<strong>${esc(data.agent?.label || agentNames[currentAgent] || currentAgent)}</strong>` +
+        `<span class="settings-agent-current"><strong>${esc(data.agent?.label || agentNames[currentAgent] || currentAgent)}</strong>` +
+        `${currentAgent === "auto" ? "" : context.icon("check", context.C.text, 14)}</span>` +
         `<span class="settings-detail">${currentAgent === "auto" ? "Choose the agent Ask uses" : "Found on this Mac"}</span>`;
       const readAloud = data.ask?.speaks ? window.FlowSettings.switchRow({
         name: "Read answers aloud", value: "Speak Ask’s answers as they arrive",
@@ -116,9 +118,9 @@
         const name = path ? leaf(path) : "No project";
         return `<button type="button" class="settings-project-row ${selected ? "on" : ""}" data-act="project-select" ` +
           `data-path="${esc(path)}" data-project-name="${esc(`${name} ${path}`.toLowerCase())}" aria-pressed="${selected}">` +
-          `${context.icon(path ? "folder" : "x", selected ? context.C.primary : context.C.soft, 16)}` +
+          `${context.icon(path ? "folder" : "x", selected ? context.C.text : context.C.soft, 16)}` +
           `<span><strong>${esc(name)}</strong><span class="settings-detail">${esc(path || "Ask answers about anything")}</span></span>` +
-          `${selected ? context.icon("check", context.C.primary, 16) : ""}</button>`;
+          `${selected ? context.icon("check", context.C.text, 16) : ""}</button>`;
       };
       const search = projectPicker || projectQuery ?
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
