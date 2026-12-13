@@ -209,7 +209,13 @@ class DictateService:
         wrong = body.get("wrong")
         if not isinstance(wrong, str) or not wrong.strip():
             raise ApiError("name the correction to remove")
-        why = remove_entry(self.api._writable_lexicon(), wrong=wrong)
+        expected_right = body.get("expected_right")
+        if "expected_right" in body:
+            if not isinstance(expected_right, str) or not expected_right.strip():
+                raise ApiError("name the correction to undo")
+            wrong = " ".join(wrong.split())
+            expected_right = " ".join(expected_right.split())
+        why = remove_entry(self.api._writable_lexicon(), wrong=wrong, expected_right=expected_right)
         if why:
             raise ApiError(why)
         return self.api.voice_page({})

@@ -287,16 +287,22 @@
 
   // ------------------------------------------------------------------ toast, gone
   let toastTimer = 0;
-  function toast(text, bad = false) {
+  function toast(text, bad = false, {title = "", undo} = {}) {
     const el = document.getElementById("toast");
     el.className = bad ? "toast error" : "toast success";
     el.innerHTML = `${icon(bad ? "warning" : "check", bad ? C.red : C.green, 18)}
-      <span class="msg">${esc(text)}</span>
+      <div>${title ? `<b>${esc(title)}</b>` : ""}<span class="msg">${esc(text)}</span>
+      ${undo ? '<div class="act"><button type="button" class="btn btn-secondary sm">Undo</button></div>' : ""}</div>
       <button type="button" class="icon-btn" aria-label="Dismiss notification">${icon("x", C.muted, 14)}</button>`;
-    el.querySelector("button").onclick = () => { el.hidden = true; };
+    const dismiss = () => { clearTimeout(toastTimer); el.hidden = true; };
+    el.querySelector(".icon-btn").onclick = dismiss;
+    if (undo) el.querySelector(".act button").onclick = () => {
+      dismiss();
+      undo();
+    };
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, bad ? 6000 : 3000);
+    if (!bad && !undo) toastTimer = setTimeout(dismiss, 3000);
   }
   function gone(why) {
     document.getElementById("gone-why").textContent = why;

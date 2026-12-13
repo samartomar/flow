@@ -85,13 +85,15 @@
   };
   const renderSection = (name, data, context) =>
     sections[name] ? sections[name].render(data, context) : fallback(name, data || {});
-  const layerHtml = () => {
+  const layerHtml = (context) => {
     if (!layer) return "";
     return `<div class="settings-modal-scrim" data-settings-modal-overlay><section class="settings-modal" role="alertdialog"` +
-      ` aria-modal="true" aria-labelledby="settings-modal-title" data-settings-modal><h4 id="settings-modal-title">${esc(layer.title)}</h4>` +
+      ` aria-modal="true" aria-labelledby="settings-modal-title" data-settings-modal>` +
+      `<div class="settings-modal-head"><h4 id="settings-modal-title">${esc(layer.title)}</h4>` +
+      `<button type="button" class="icon-btn" aria-label="Close confirmation" data-act="settings-modal-close">${context.icon("x", context.C.soft, 16)}</button></div>` +
       `<div class="settings-modal-body">${layer.body || ""}</div><div class="settings-modal-actions">` +
       `<button type="button" class="btn btn-secondary" data-act="settings-modal-cancel">${esc(layer.cancelLabel)}</button>` +
-      `<button type="button" class="btn ${layer.danger ? "btn-danger" : "btn-primary"}" data-act="settings-modal-confirm">${esc(layer.confirmLabel)}</button>` +
+      `<button type="button" class="btn ${layer.danger ? "btn-danger btn-destructive solid" : "btn-primary"}" data-act="settings-modal-confirm">${esc(layer.confirmLabel)}</button>` +
       "</div></section></div>";
   };
   const draw = (data, context) => {
@@ -102,14 +104,15 @@
     const definition = sections[selected];
     const title = definition?.title || titles[selected] || roots.find(([id]) => id === selected)?.[1] || "Settings";
     const body = renderSection(selected, data, context);
-    const html = `<div class="settings-scrim" data-settings-overlay><section class="settings-dialog" role="dialog" aria-modal="true"` +
+    const html = `<div class="settings-scrim" data-settings-overlay><section class="settings-dialog"` +
+      (layer ? ' inert aria-hidden="true"' : ' role="dialog" aria-modal="true"') +
       ` aria-labelledby="settings-title"><nav class="settings-nav" aria-label="Settings sections"><h2>Settings</h2>` +
       roots.map(([id, label, iconName]) => `<button type="button" class="settings-nav-row ${root(selected) === id ? "on" : ""}"` +
         ` data-act="settings-section" data-value="${id}" data-settings-nav="${id}" ${root(selected) === id ? 'aria-current="page"' : ""}>` +
         `${context.icon(iconName, context.C.soft, 16)}<span>${label}</span></button>`).join("") + "</nav>" +
       `<div class="settings-main"><div class="settings-head"><h3 id="settings-title">${esc(title)}</h3>` +
       `<button type="button" class="icon-btn" aria-label="Close Settings" title="Close  Esc" data-act="settings-close">${context.icon("x", context.C.soft, 16)}</button></div>` +
-      `<div class="settings-body" tabindex="0" data-settings-body aria-label="${esc(title)} content">${body}</div></div>${layerHtml()}</section></div>`;
+      `<div class="settings-body" tabindex="0" data-settings-body aria-label="${esc(title)} content">${body}</div></div></section>${layerHtml(context)}</div>`;
     if (!first) Promise.resolve().then(() => {
       const currentBody = document.querySelector("[data-settings-body]");
       if (currentBody) currentBody.scrollTop = scrollTop;
@@ -150,7 +153,7 @@
     setTimeout(() => { observer.disconnect(); navObserver.disconnect(); }, 5000);
   };
   const close = (context = shared) => {
-    if (layer) { layer = null; context?.redraw(); return; }
+    if (layer) { page.actions["settings-modal-cancel"](null, context); return; }
     open = false;
     if (context) context.location.hash = "#/home";
     scheduleRestore();
@@ -164,7 +167,8 @@
     return true;
   };
   const modal = ({title, body = "", confirmLabel = "Save", cancelLabel = "Cancel", onConfirm, onCancel, danger = false}) => {
-    layer = {title, body, confirmLabel, cancelLabel, onConfirm, onCancel, danger};
+    const openerAction = document.activeElement?.dataset?.act;
+    layer = {title, body, confirmLabel, cancelLabel, onConfirm, onCancel, danger, openerAction};
     pendingFocus = '[data-act="settings-modal-cancel"]';
     shared?.redraw();
   };
@@ -186,7 +190,9 @@
     actions: {
       "settings-close": (_el, context) => close(context),
       "settings-section": (el, context) => select(el.dataset.value, context),
+      "settings-modal-close": (_el, context) => close(context),
       "settings-modal-cancel": (_el, context) => {
+        if (layer?.openerAction) pendingFocus = `[data-act="${layer.openerAction}"]`;
         const cancel = layer?.onCancel;
         layer = null;
         context.redraw();

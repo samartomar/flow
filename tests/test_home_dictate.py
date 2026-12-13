@@ -63,6 +63,21 @@ class DictateServiceTest(unittest.TestCase):
                               if row["right"] == "ACP")["status"], "declined")
         self.assertNotIn("a c p -> ACP", (h.folder / "lexicon.txt").read_text())
 
+    def test_undo_removes_only_the_unchanged_added_pair(self):
+        h = Pumped(self)
+        path = h.folder / "lexicon.txt"
+        path.write_bytes(b"# keep\r\nterm\r\n")
+        pair = {"wrong": "a   c p", "right": "ACP"}
+        self.assertEqual(h.call("POST", "/api/dictate/correction", pair)[0], 200)
+        body = {"wrong": pair["wrong"], "expected_right": pair["right"]}
+        remove = "/api/voice/correction/remove"
+        self.assertEqual(h.call("POST", remove, body)[0], 200)
+        self.assertEqual(path.read_bytes(), b"# keep\r\nterm\r\n")
+        for line in (b"a c p -> A different value", b"a c p -> ACP # edited", b"a c p -> ACP\na c p -> ACP"):
+            path.write_bytes(line)
+            self.assertEqual(h.call("POST", remove, body)[0], 400)
+            self.assertEqual(path.read_bytes(), line)
+
     def test_shared_64_line_cap_refuses_an_extra_pair(self):
         h = Pumped(self)
         (h.folder / "lexicon.txt").write_text(
@@ -147,9 +162,10 @@ const state = {};
 const context = {
   esc: String, icon: () => '', C: {}, HERE: 'this Mac', state,
   redraw: () => calls.push(['redraw']),
+  toast: (_text, _bad, options) => { context.notice = options; },
   run: async (fn) => { const value = await fn(); calls.push(['run', value]); },
   api: async (name, body) => { calls.push([name, body]); return {ok: true}; },
-  fetchPage: async () => ({fresh: true}), location: {hash: '#/dictate'}, show: async () => {},
+  current: () => "dictate", fetchPage: async () => ({fresh: true}), location: {hash: '#/dictate'}, show: async () => {},
 };
 const data = {
   corrections: {pairs: [
@@ -183,6 +199,10 @@ const data = {
   await page.actions['correction-add']({}, context);
   assert.equal(calls[calls.length - 2][0], 'dictate/correction');
   assert.equal(JSON.stringify(calls[calls.length - 2][1]), JSON.stringify({wrong: 'Kubernetis', right: 'Kubernetes'}));
+  assert.equal(context.notice.title, 'Correction added');
+  await context.notice.undo();
+  assert.equal(calls[calls.length - 2][0], 'voice/correction/remove');
+  assert.equal(calls[calls.length - 2][1].expected_right, 'Kubernetes');
   page.actions['dictate-tab']({dataset: {value: 'say'}}, context);
   html = page.render(data, context);
   assert.match(html, /“scratch that”/);
