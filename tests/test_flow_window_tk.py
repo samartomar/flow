@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from pathlib import Path
@@ -173,6 +174,43 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.w.pump_events()
         self.update()
         self.assertEqual(self.view.widget("answer-meta").winfo_reqheight(), first)
+
+    def test_stop_ignores_stale_partials_and_preserves_composer_and_conversation(self):
+        self.s.exchanges = [make_entry(ASKED, "Where should retry live?"),
+                            make_entry(ANSWERED, "In the **scheduler**.")]
+        self.s.reply = "In the **scheduler**."
+        self.s.stop_ask = mock.Mock(return_value=True)
+        self.w.open("conversation")
+        self.w.activate()
+        self.update()
+        entry = self.view.widget("composer-entry")
+        entry.focus_force()
+        self.update()
+        entry.insert(0, "A follow-up I am still typing")
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the")]
+        self.w.pump_events()
+        self.update()
+        selected = self.w.current
+
+        self.view.widget("stop-streaming").invoke()
+        time.sleep(0.06)
+        self.update()
+
+        self.s.stop_ask.assert_called_once_with()
+        self.assertEqual(self.w.streaming, "")
+        self.assertIsNone(self.view.widget("stop-streaming"))
+        self.assertIs(self.w.current, selected)
+        entry = self.view.widget("composer-entry")
+        self.assertEqual(entry.get(), "A follow-up I am still typing")
+        self.assertIs(self.view.tk.focus_get(), entry)
+
+        self.s.events.return_value = []
+        entry.event_generate("<Return>")
+        self.s.ask.assert_called_once_with("A follow-up I am still typing")
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="A fresh answer")]
+        self.w.pump_events()
+        self.update()
+        self.assertEqual(self.w.streaming, "A fresh answer")
 
     def test_slash_lens_list_keeps_question_and_marks_current(self):
         self.s.profile.lens = "architecture"

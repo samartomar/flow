@@ -219,6 +219,7 @@ class FlowWindow:
         self._refining_note = ""
         self._dictating_note = ""
         self._dictation_stopping = False
+        self._streaming_stopped = False
 
     @property
     def palette(self):
@@ -269,6 +270,7 @@ class FlowWindow:
         start = getattr(self.landing, "start_ask", None)
         if self.current is None or self.current.kind != "conversation" or not callable(start):
             return False
+        self._streaming_stopped = False
         start()
         return True
 
@@ -392,6 +394,8 @@ class FlowWindow:
             return "no agent CLI found - choose an agent first"
         why = self.session.ask(question)
         self.notice = why
+        if not why:
+            self._streaming_stopped = False
         self._refresh()
         return why
 
@@ -694,6 +698,7 @@ class FlowWindow:
             return False
         stopped = bool(stop())
         if stopped:
+            self._streaming_stopped = True
             self.streaming = ""
             self._refresh()
         return stopped
@@ -733,6 +738,8 @@ class FlowWindow:
                 if tab is not None:
                     tab.title = changed.title
             elif kind in ("reply_partial", "window_partial"):
+                if self._streaming_stopped:
+                    continue
                 self.streaming = text
                 if self.ask_drawer:
                     self.answer = text
