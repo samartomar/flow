@@ -209,15 +209,17 @@ class _Handler(BaseHTTPRequestHandler):
     def _body(self) -> dict | None:
         """The JSON object a POST carried, or None when it is not one."""
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
-        if ctype != "application/json":
-            return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
         if length < 0 or length > MAX_BODY:
             return None
+        # Unread POST bytes can reset the Windows connection before the
+        # caller receives the 400. Only consume bounded bodies.
         raw = self.rfile.read(length) if length else b"{}"
+        if ctype != "application/json":
+            return None
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):

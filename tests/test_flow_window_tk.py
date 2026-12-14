@@ -726,6 +726,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("use-as-prompt").fill, self.view.palette["primary"])
 
     def test_empty_draft_and_windows_caption_have_their_drawn_structure(self):
+        self.w.compact = True
         # The full-height caption layout needs a monitor tall enough to fit it.
         screen = (0, 0, 1280, 900)
         self.enterContext(mock.patch("flow.flow_window_tk._pointer_monitor",

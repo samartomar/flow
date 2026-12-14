@@ -318,6 +318,8 @@ details .col { gap: 6px; }
 .choice:disabled { opacity: .5; cursor: default; }
 .choice b { font-size: var(--size-lead); font-weight: 600; margin-top: 4px; }
 .failure-banners { display: grid; gap: 10px; margin-bottom: 14px; }
+.failure-banner > .row { grid-column: 1 / -1; min-width: 0; padding: 0; }
+.failure-banner .note { flex-basis: min(260px, 100%); }
 .failure-banner strong { flex: 0 0 auto; }
 .banner { background: var(--needs-you-tint); border-color: var(--needs-you-tint-line); }
 .banner.bad { background: var(--red-bg); border-color: var(--wrong-tint-line); }

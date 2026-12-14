@@ -64,6 +64,24 @@ class LiveModels(unittest.TestCase):
         self.runtime.remove_runtime.assert_called_once()
         self.assertEqual(self.source["qwen"].read_bytes(), b"test")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows directory locks")
+    def test_a_brief_directory_lock_does_not_lose_a_verified_pack(self):
+        rename = Path.rename
+        blocked = False
+
+        def publish(path, target):
+            nonlocal blocked
+            if target == self.root / "qwen" and not blocked:
+                blocked = True
+                raise PermissionError("directory is still in use")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", publish):
+            models.change("qwen", "download")
+            self.wait()
+        self.assertTrue(blocked)
+        self.assertEqual(models.pack_path("qwen"), self.root / "qwen")
+
     def test_verified_fetch_pins_the_revision(self):
         self.source["qwen"].unlink()
         real = models.parakeet._download

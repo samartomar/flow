@@ -42,6 +42,20 @@ class WritingPages(unittest.TestCase):
         expect(self.page.locator(".frcard")).to_contain_text("Allow desktop apps")
         expect(self.page.get_by_role("button", name="Open microphone settings")).to_be_visible()
 
+    def test_first_run_failure_uses_the_available_width(self):
+        self.page.route("**/api/state", lambda route: route.fulfill(json={
+            "health": "needs_you", "capturing": False, "failures": [{
+                "level": 3, "code": "missing_model",
+                "sentence": "The speech model is missing. Download it before your next hold.",
+                "fix": {"action": "download", "label": "Download speech model"},
+            }],
+        }))
+        self.visit("start")
+        banner = self.page.locator(".failure-banner").first
+        expect(banner).to_be_visible()
+        self.assertLess(banner.bounding_box()["height"], 150)
+        self.assertGreater(banner.locator(".note").bounding_box()["width"], 240)
+
     def test_recent_notes_first(self):
         self.store.create()
         self.store.create("# Team lunch\n\nFriday")

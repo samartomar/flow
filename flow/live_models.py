@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -244,7 +245,18 @@ def _install(key: str, folder: Path, job: _Job) -> None:
                 check()
                 if folder.exists():
                     _remove(folder, key)
-                scratch.rename(folder)
+            # Windows can briefly hold a new pack open after verification.
+            # Keep the rename atomic and allow cancellation between attempts.
+            for attempt in range(4):
+                with _lock:
+                    check()
+                    try:
+                        scratch.rename(folder)
+                        break
+                    except PermissionError:
+                        if sys.platform != "win32" or attempt == 3:
+                            raise
+                job.cancel.wait(0.05)
     except parakeet.Cancelled:
         pass
     except Exception:
