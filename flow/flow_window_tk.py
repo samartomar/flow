@@ -62,6 +62,50 @@ def _chevron(canvas, x, y, colour, down=False):
                        capstyle=tk.ROUND, joinstyle=tk.ROUND)
 
 
+class ChatInput(tk.Text):
+    """A wrapping Ask composer with the same editing operations as the entry."""
+
+    def __init__(self, parent, **options):
+        options.pop("disabledbackground")
+        options.pop("disabledforeground")
+        super().__init__(parent, height=1, wrap="word", spacing2=0, padx=0, pady=2, **options)
+        self.bind("<Configure>", self._fit)
+        self.bind("<<Modified>>", self._changed)
+
+    def _changed(self, _event):
+        if self.edit_modified():
+            self.edit_modified(False)
+            self._fit()
+
+    def _fit(self, _event=None):
+        if self.winfo_width() <= 1:
+            return
+        count = self.count("1.0", "end-1c", "displaylines")
+        lines = min(6, 1 + (count[0] if count else 0))
+        if int(self["height"]) != lines:
+            self.configure(height=lines)
+        if count and count[0] >= 6:
+            self.see("insert")
+        else:
+            self.yview_moveto(0)
+
+    def get(self, start="1.0", end="end-1c"):
+        return super().get(start, end)
+
+    def insert(self, index, text, *tags):
+        super().insert("1.0" if index == 0 else index, text, *tags)
+
+    def delete(self, start, end=None):
+        super().delete("1.0" if start == 0 else start, end)
+
+    def icursor(self, index):
+        self.mark_set("insert", "end-1c" if index == "end" else index)
+        self.see("insert")
+
+    def selection_present(self):
+        return bool(self.tag_ranges("sel"))
+
+
 class ChromeAction:
     def __init__(self, command):
         self.command = command
@@ -655,7 +699,7 @@ class TkFlowWindow:
 
     def _take_focus(self, target):
         self._focus_after = None
-        if not self.window.visible or not self.window.activated:
+        if self.window.in_home or not self.window.visible or not self.window.activated:
             return
         try:
             # A note action can redraw the editor before this timer runs.
@@ -728,18 +772,23 @@ class TkFlowWindow:
             x, y = self._spot
             self.tk.geometry(f"{self.width}x{height}+{x}+{y}")
             self._reserve_space((x, y, x + self.width, y + height)
-                                if self.window.visible else None)
+                                if self.window.visible and not self.window.in_home else None)
             if not self.window.visible:
                 self.tk.withdraw()
                 self.chrome.draw()
                 return
-            if not self.window.activated:
+            if self.window.in_home:
+                # Keep the same draft controls and capture callbacks alive while
+                # Home presents the document. Never raise the panel behind it.
+                self.tk.withdraw()
+            elif not self.window.activated:
                 if sys.platform == "win32" and not self.no_activate:
                     self.no_activate = _no_activate(self.tk)
                 elif sys.platform == "darwin" and not self.mac_panel:
                     self.mac_panel = mac_panel(self.tk, size=(self.width, height))
-            self.tk.deiconify()
-            self.tk.attributes("-topmost", True)
+            if not self.window.in_home:
+                self.tk.deiconify()
+                self.tk.attributes("-topmost", not self.mac_library or self.window.compact)
             if self.window.minimised:
                 self.content.pack_forget()
                 self.widgets.clear()
@@ -778,7 +827,7 @@ class TkFlowWindow:
             scroll = self._editor.yview()[0] if editor_focus and self.mac_library else None
             caret = self._editor.index("insert") if editor_focus else None
             self._flush_editor()
-            if not self.content.winfo_ismapped():
+            if not self.content.winfo_manager():
                 self.content.pack(fill="both", expand=True)
             for frame in (self.banner, self.head, self.body, self.composer):
                 for child in frame.winfo_children():
@@ -1616,7 +1665,8 @@ class TkFlowWindow:
         edge.bind("<Configure>", outline)
         if not drawer:
             self._register("composer", box)
-        self._entry = self._register("composer-entry", tk.Entry(
+        input_class = ChatInput if is_ask and self.mac_library else tk.Entry
+        self._entry = self._register("composer-entry", input_class(
             box, width=1, highlightthickness=0, font=self._font(14), bg=box["bg"], fg=self.palette["ink-3"],
             insertbackground=self.palette["ink"], relief="flat", bd=0,
             disabledbackground=box["bg"], disabledforeground=self.palette["ink-3"],
@@ -1633,7 +1683,12 @@ class TkFlowWindow:
         self._entry.bind("<FocusIn>", self._edit_entry)
         self._entry.bind("<FocusOut>", self._restore_entry_placeholder)
         self._entry.bind("<KeyRelease>", self._composer_changed)
-        self._entry.bind("<Return>", lambda _event: self._ask_entry(placeholder))
+        def submit(_event):
+            self._ask_entry(placeholder)
+            return "break"
+        self._entry.bind("<Return>", submit)
+        if isinstance(self._entry, ChatInput):
+            self._entry.bind("<Shift-Return>", lambda _event: None)
         if is_ask:
             if live is not None:
                 self._live_switch(box, live)
@@ -1697,7 +1752,8 @@ class TkFlowWindow:
             self._entry.delete(0, "end")
             self._entry.insert(0, value)
             self._entry.icursor("end")
-            self._entry.xview_moveto(1)
+            if not isinstance(self._entry, ChatInput):
+                self._entry.xview_moveto(1)
 
     def insert_dictation(self, text):
         """Insert only in the focused field without synthesizing a global paste."""
@@ -1722,7 +1778,8 @@ class TkFlowWindow:
             self._edit_entry()
             if target.selection_present():
                 target.delete("sel.first", "sel.last")
-            previous = target.get()[:target.index("insert")]
+            previous = (target.get("1.0", "insert") if isinstance(target, ChatInput)
+                        else target.get()[:target.index("insert")])
             if previous and not previous[-1].isspace() and text[:1].isalnum():
                 text = " " + text
             target.insert("insert", text)

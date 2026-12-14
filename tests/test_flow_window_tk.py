@@ -937,6 +937,49 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("composer-entry").get(), "Before")
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_expand_chat_keeps_recording_and_wrapped_draft(self):
+        from flow.home.editor import editor_action
+        self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
+        self.w.compact = True
+        self.w.begin_capture("ask")
+        phrase = "Continue composing the question. " * 15
+        self.w.update_capture(phrase.strip())
+        self.update()
+        entry = self.view.widget("composer-entry")
+        self.assertEqual(int(entry["height"]), 6)
+        self.w.toggle_compact()
+        self.update()
+        self.s.home.open.assert_called_once_with("ask", section="editor")
+        self.assertFalse(self.view.tk.winfo_ismapped())
+        state = editor_action(self.w, {})
+        self.assertEqual(state["text"], phrase.strip())
+        self.w.update_capture(phrase + "Next thought.")
+        self.assertEqual(editor_action(self.w, {})["text"], phrase + "Next thought.")
+        editor_action(self.w, dict(state, action="compact"))
+        self.update()
+        self.assertTrue(self.view.tk.winfo_ismapped())
+        self.assertEqual(self.w.capture_mode, "ask")
+        self.assertEqual(self.view.capture_input(), phrase + "Next thought.")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_expand_note_edits_same_document_and_rejects_stale_write(self):
+        from flow.home.editor import editor_action
+        self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
+        self.w.open_refine_note("Original")
+        self.w.compact = True
+        self.w.toggle_compact()
+        self.update()
+        self.s.home.open.assert_called_once_with("notes", section="editor")
+        self.assertFalse(self.view.tk.winfo_ismapped())
+        state = editor_action(self.w, {})
+        edit = dict(state, action="edit", base="Original", value="Revised")
+        self.assertEqual(editor_action(self.w, edit)["text"], "Revised")
+        with self.assertRaises(ValueError):
+            editor_action(self.w, dict(edit, value="Stale"))
+        editor_action(self.w, dict(state, action="compact"))
+        self.assertEqual(self.w.current_note.text, "Revised")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_capture_banner_preserves_mic_until_hold_release(self):
         def start():
             self.w.landing.ask_recording = True

@@ -193,7 +193,8 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 3)
+        self.assertEqual(html.count("<script"), 4)
+        self.assertIn('<script src="/editor.js" defer></script>', html)
         self.assertIn('<script src="/theme.js"></script>', html)
         self.assertIn('<script src="/runtime.js" defer></script>', html)
         self.assertIn('<script src="/app.js" defer></script>', html)

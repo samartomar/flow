@@ -32,6 +32,8 @@ SETTINGS_SECTIONS = frozenset({"everyday", "microphone", "languages", "shortcuts
 
 
 def _route(page: str, section: str | None = None) -> str:
+    if page in ("ask", "notes") and section == "editor":
+        return f"{page}/editor"
     if page == "settings" and section in SETTINGS_SECTIONS:
         return f"settings/{section}"
     return page

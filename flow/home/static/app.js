@@ -15,7 +15,8 @@
   if (start.get("token")) {
     try { sessionStorage.setItem("flow-token", start.get("token")); } catch (_) { /* private */ }
     const initialPage = PAGES.includes(start.get("page")) ? start.get("page") : "home";
-    const initialSection = initialPage === "settings" && /^[a-z]+$/.test(start.get("section") || "") ?
+    const initialSection = ((initialPage === "settings" && /^[a-z]+$/.test(start.get("section") || ""))
+      || (["notes", "ask"].includes(initialPage) && start.get("section") === "editor")) ?
       "/" + start.get("section") : "";
     history.replaceState(null, "", "#/" + initialPage + initialSection);
   }
@@ -1710,11 +1711,22 @@
     return `<div class="page-head"><div class="grow"><h1>Today</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
   }
 
+  const editorOpen = () => /^#\/(notes|ask)\/editor$/.test(location.hash);
   let loadingTimer = 0;
   async function show(force = false) {
     const name = current();
+    clearTimeout(loadingTimer);
+    if (editorOpen()) {
+      document.body.classList.remove("first");
+      renderNav();
+      shown = "";
+      window.FlowEditor.mount(document.getElementById("page"), pageContext());
+      return;
+    }
+    window.FlowEditor?.unmount();
     await window.FlowPages.ensure(name).catch(() => undefined);
     if (current() !== name) return;
+    if (editorOpen()) return;
     if (name === "settings" && currentSettingsSection()) {
       settingsSection = currentSettingsSection();
       window.FlowSettings?.select?.(settingsSection, null, false, false);
@@ -1735,6 +1747,7 @@
       const fresh = await fetchPage(name);
       clearTimeout(loadingTimer);
       if (current() !== name) return;
+      if (editorOpen()) return;
       data = fresh;
       draw(name, force || shown !== name);
       shown = name;
@@ -1765,6 +1778,7 @@
 
   // A poll never re-draws under somebody typing; an action they took always re-draws.
   function draw(name, fresh, force = false) {
+    if (editorOpen()) return;
     const pageEl = document.getElementById("page");
     const active = document.activeElement;
     const typing = active && pageEl.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)
@@ -1831,6 +1845,7 @@
       if (redraws && out && typeof out === "object" && !Array.isArray(out) && LOAD[page]
           && current() === page) redrawWith(out);
       if (done) toast(done);
+      return out;
     } catch (e) {
       if (e instanceof Gone) gone(e.message); else toast(e.message, true, errorNotice);
     }
@@ -1899,7 +1914,12 @@
   }
 
   function openFlowWindow(tab, item = "") {
-    return run(() => api("flow-window/open", {tab, item}), null, false)
+    if (!MAC) return run(() => api("flow-window/open", {tab, item}), null, false)
+    const route = location.hash;
+    return run(() => api("flow-window/open", {tab, item, inline: true}), null, false)
+      .then(out => {
+        if (out?.editor && location.hash === route) location.hash = "#/" + out.editor + "/editor";
+      });
   }
 
   const ACT = {
@@ -2426,13 +2446,14 @@
       renderNav();
       renderStatus();
       const failuresNow = JSON.stringify(live.failures || []);
-      if (failuresNow !== failureSignature) {
+      if (!editorOpen() && failuresNow !== failureSignature) {
         failureSignature = failuresNow;
         const pageEl = document.getElementById("page");
         if (data) draw(current(), false);
         else pageEl.innerHTML = failureBanners();
       }
-      if (live.navigate && live.navigate !== current()) location.hash = "#/" + live.navigate;
+      if (live.navigate && location.hash !== "#/" + live.navigate) location.hash = "#/" + live.navigate;
+      if (editorOpen()) { setTimeout(poll, 650); return; }
       const name = current();
       if (name === "settings") {
         const hold = document.getElementById("silent-hold");

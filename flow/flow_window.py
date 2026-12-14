@@ -220,6 +220,7 @@ class FlowWindow:
         self.tabs: list[FlowTab] = []
         self.current: FlowTab | None = None
         self.empty_notes = False
+        self.in_home = False
         self.compact = False
         self._compact_library = False
         self._expanded_library = True
@@ -267,7 +268,24 @@ class FlowWindow:
     def sidebar_visible(self) -> bool:
         return self._compact_library if self.compact else self._expanded_library
 
+    def dock_in_home(self) -> bool:
+        home = getattr(self.session, "home", None)
+        if sys.platform != "darwin" or getattr(home, "flow_window", None) is not self:
+            return False
+        self._flush_note()
+        why = home.open(self.library_mode, section="editor")
+        if why:
+            self.notice = why
+            return False
+        self.in_home = True
+        self.compact = self.activated = self._compact_library = False
+        self._refresh()
+        return True
+
     def toggle_compact(self) -> None:
+        if self.compact and self.dock_in_home():
+            return
+        self.in_home = False
         self._flush_note()
         self.compact = not self.compact
         self._compact_library = False

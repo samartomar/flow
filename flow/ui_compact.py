@@ -2058,9 +2058,7 @@ class CompactPill(tk.Tk):
             elif name.startswith("style:"):
                 self.session.rewrite_last(name.split(":", 1)[1])
             elif name == "open_notes":
-                window = vars(self.session).get("flow_window")
-                if window is not None:
-                    window.open("notes")
+                self._open_notes()
             elif name == "quit":
                 self.quit_app()
                 return False
@@ -3525,7 +3523,7 @@ class CompactPill(tk.Tk):
             self._add_style_rows(menu, landing=True)
         else:
             if vars(self.session).get("ask_live") is not None:
-                menu.add_command(label="Open Ask", command=lambda: self.session.flow_window.open("conversation"))
+                menu.add_command(label="Open Ask", command=lambda: self._open_library("conversation"))
             self._add_lens_rows(menu, edit=False)
             workspace = getattr(self.session, "workspace", "")
             project = Path(workspace).name if isinstance(workspace, str) and workspace else "none"
@@ -3595,6 +3593,7 @@ class CompactPill(tk.Tk):
             # Open external captures beside the user’s work. The mic inside
             # an existing conversation keeps the layout the user selected.
             if compact:
+                self._click_window.in_home = False
                 self._click_window.compact = True
             self._click_window.begin_capture("ask" if mode == CONVERSE else "notes")
 
@@ -4361,10 +4360,16 @@ class CompactPill(tk.Tk):
         m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
                       command=lambda: self.after_idle(self.quit_app))
 
+    def _open_library(self, tab) -> None:
+        window = self.session.flow_window
+        window.open(tab)
+        if vars(window).get("in_home"):
+            window.dock_in_home()
+
     def _open_notes(self) -> None:
         window = vars(self.session).get("flow_window")
         if window is not None:
-            window.open("notes")
+            self._open_library("notes")
             return
         opener = getattr(self.session, "open_notes", None)
         if callable(opener):

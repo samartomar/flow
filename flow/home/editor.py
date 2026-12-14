@@ -1,0 +1,105 @@
+"""Flow Home's expanded editor uses the same session, draft and note store as the pill."""
+from dataclasses import asdict
+
+from .. import kinds
+
+
+def snapshot(w):
+    mode = w.library_mode
+    tab = w.current
+    note = w.current_note if mode == "notes" and not w.capture_mode else None
+    preview = tab.refinement if note else None
+    field = w.view.capture_input() if w.capture_mode or mode == "ask" else ""
+    return {
+        "mode": mode, "id": tab.id if tab else "", "title": tab.title if tab else "",
+        "rows": w.library_items(), "text": note.text if note else field,
+        "capture": w.capture_mode, "finishing": w.capture_finishing,
+        "busy": bool(getattr(w.session, "agent_busy", False)),
+        "canAsk": w.can_ask, "stream": w.streaming if mode == "ask" else "",
+        "messages": [{"kind": e["kind"], "text": e["text"]} for e in w.current_exchanges
+                     if e.get("kind") in ("asked", "answered") and e.get("text")] if mode == "ask" else [],
+        "versions": [asdict(row) for row in w.version_rows()] if note else [],
+        "styles": [{"key": key, "label": kinds.get(key).label} for key in kinds.keys()] if note else [],
+        "preview": preview.result if preview else None,
+        "notice": tab.refine_notice if note else w.notice,
+        "lenses": [row._asdict() for row in w.lens_rows()] if mode == "ask" else [],
+    }
+
+
+def editor_action(w, body):
+    """Called via Bridge on the UI thread. Stale web requests cannot edit a different item."""
+    if not w.in_home:
+        return {"closed": True}
+    action = body.get("action", "read")
+    if action == "read":
+        return snapshot(w)
+    item = w.current.id if w.current else ""
+    if (body.get("id"), body.get("mode"), body.get("capture")) != (item, w.library_mode, w.capture_mode):
+        raise ValueError("The active document changed. Reopen it to continue.")
+    value = body.get("value", "")
+    if not isinstance(value, str):
+        raise ValueError("Expected text")
+    if action == "edit":
+        text = body.get("base")
+        if not isinstance(text, str):
+            raise ValueError("Missing draft")
+        if w.capture_mode or w.library_mode == "ask":
+            current = w.view.capture_input()
+            if current != text:
+                if not current.startswith(text):
+                    raise ValueError("The draft changed while you were typing.")
+                value += current[len(text):]
+            w.view.set_capture_input(value)
+        elif w.current_note and w.current_note.text == text:
+            if value != text:
+                w.type_note(value)
+        else:
+            raise ValueError("This note has changed. Reopen it before editing.")
+    elif action == "compact":
+        w.toggle_compact()
+        return {"closed": True}
+    elif action == "stop" and w.capture_mode:
+        w.stop_capture()
+    elif w.capture_mode:
+        raise ValueError("Finish recording first")
+    elif action == "select":
+        if not any(row["id"] == value for row in w.library_items()):
+            raise ValueError("That item is no longer available")
+        w.select_library_item(value)
+    elif action == "new":
+        w.new_library_item()
+    elif action == "copy":
+        w.view._copy(w.current_note.text if w.library_mode == "notes" else w.current_answer)
+    elif w.library_mode == "ask":
+        if action == "ask":
+            question = w.view.capture_input().strip()
+            if question:
+                why = w.ask(question)
+                if why:
+                    raise ValueError(why)
+                w.view.set_capture_input("")
+        elif action == "mic":
+            w.start_conversation_dictation()
+        elif action == "lens":
+            w.choose_lens(value)
+        elif action == "stop-answer":
+            w.stop_streaming()
+        elif action == "to-note" and w.current_answer:
+            w.to_note(w.current_answer)
+        else:
+            raise ValueError("Choose an Ask action")
+    elif action == "restore":
+        w.restore_version(value)
+    elif action == "refine" and kinds.valid(value):
+        w.preview_refinement(value)
+    elif action == "accept":
+        w.accept_refinement()
+    elif action == "discard":
+        w.discard_refinement()
+    elif action == "insert":
+        why = w.send_note()
+        if why:
+            raise ValueError(why)
+    else:
+        raise ValueError("Choose a note action")
+    return snapshot(w)

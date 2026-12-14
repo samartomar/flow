@@ -491,6 +491,7 @@ class Api:
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
             ("POST", "/api/flow-window/open"): self.open_flow_window,
+            ("POST", "/api/flow-window/editor"): self.flow_editor,
         }
 
     def _bind_page_services(self) -> None:
