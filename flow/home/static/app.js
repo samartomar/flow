@@ -125,6 +125,7 @@
     chart: '<path d="M2.6 13.4h10.8"/><path d="M4.6 11V7.6M8 11V4.4M11.4 11V8.8"/>',
     chain: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.6.6"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.6-.6"/>',
     eye: '<path d="M1.8 8S4 3.6 8 3.6 14.2 8 14.2 8 12 12.4 8 12.4 1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="2"/>',
+    sidebar: '<rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M6 2v12"/>',
     account: '<circle cx="8" cy="8" r="6.6"/><circle cx="8" cy="6.1" r="2.2"/><path d="M3.8 13a4.3 4.3 0 0 1 8.4 0"/>',
     bell: '<path d="M4 11.2V7.4a4 4 0 0 1 8 0v3.8l1.2 1.2H2.8Z"/><path d="M6.6 13.6a1.6 1.6 0 0 0 2.8 0"/>',
     sun: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1"/>',
@@ -176,7 +177,7 @@
     { id: "settings", label: "Settings", icon: "settings" },
   ];
 
-  let themeMenuOpen = false;
+
 
   function renderNav() {
     const here = current();
@@ -190,13 +191,89 @@
     };
     document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
     document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
-    const theme = window.flowTheme.current();
-    const labels = { light: "Light", dark: "Dark", system: "System" };
-    const icons = { light: "sun", dark: "moon", system: "system" };
-    document.getElementById("appearance").innerHTML = `
-      <button type="button" class="btn sm appearance-toggle" data-act="theme-menu" aria-expanded="${themeMenuOpen}" aria-label="Theme: ${labels[theme]}">${icon(icons[theme], C.muted, 16)}<span>${labels[theme]}</span></button>
-      ${themeMenuOpen ? `<div class="row-menu appearance-list" role="menu" aria-label="Choose a theme">${Object.entries(labels).map(([value, label]) => `<button type="button" role="menuitemradio" aria-checked="${theme === value}" data-act="theme" data-value="${value}">${theme === value ? "✓ " : ""}${icon(icons[value], C.muted, 16)}${label}</button>`).join("")}</div>` : ""}`;
+    refreshToolbar();
   }
+
+  const toolbar = document.getElementById("app-header");
+  const sidebar = document.getElementById("sidebar");
+  const toggle = document.getElementById("sidebar-toggle");
+  const appearance = document.getElementById("appearance");
+  const notices = document.getElementById("alerts-list");
+  const bell = document.getElementById("alerts-button");
+  toggle.innerHTML = icon("sidebar", C.text, 19);
+  document.getElementById("profile-button").innerHTML = icon("account", C.text, 20);
+  function setSidebar(hidden) {
+    sidebar.hidden = hidden;
+    toggle.setAttribute("aria-expanded", String(!hidden));
+    toggle.title = hidden ? "Show sidebar" : "Hide sidebar";
+  }
+  try { setSidebar(localStorage.getItem("flow-sidebar") === "hidden"); } catch (_) { setSidebar(false); }
+  toggle.onclick = () => {
+    setSidebar(!sidebar.hidden);
+    try { localStorage.setItem("flow-sidebar", sidebar.hidden ? "hidden" : "shown"); } catch (_) {}
+  };
+  function darkMode() {
+    const theme = window.flowTheme.current();
+    return theme === "dark" || (theme === "system" && systemTheme.matches);
+  }
+  function refreshToolbar() {
+    const dark = darkMode();
+    const label = dark ? "Switch to light mode" : "Switch to dark mode";
+    if (appearance.title !== label) {
+      appearance.title = label;
+      appearance.setAttribute("aria-label", label);
+      appearance.innerHTML = icon(dark ? "sun" : "moon", C.text, 19);
+    }
+    const alerts = live?.failures || [];
+    const signature = JSON.stringify(alerts);
+    if (notices.dataset.signature === signature) return;
+    notices.dataset.signature = signature;
+    bell.innerHTML = icon("bell", C.text, 20) + (alerts.length ? "<i></i>" : "");
+    bell.setAttribute("aria-label", alerts.length ? `Notifications, ${alerts.length} active` : "Notifications");
+    notices.innerHTML = alerts.map(item => `<p>${esc(item.sentence)}</p>${item.fix?.action ?
+      `<button type="button" data-act="failure-fix" data-action="${esc(item.fix.action)}">${esc(item.fix.label)}</button>` : ""}`).join("") ||
+      "<p>No issues need your attention.</p>";
+  }
+  function updateAppearance(theme) {
+    window.flowTheme.apply(theme);
+    refreshToolbar();
+    if (current() === "settings" && data) {
+      data.theme = theme;
+      document.querySelectorAll('[data-act="mac-theme"]').forEach(button => {
+        const on = button.dataset.value === theme;
+        button.classList.toggle("on", on);
+        button.setAttribute("aria-pressed", String(on));
+      });
+    }
+  }
+  appearance.onclick = async () => {
+    if (appearance.disabled) return;
+    const previous = window.flowTheme.current();
+    const theme = darkMode() ? "light" : "dark";
+    appearance.disabled = true;
+    updateAppearance(theme);
+    try { await api("settings/theme", {theme}); }
+    catch (error) { updateAppearance(previous); toast(error.message, true); }
+    finally { appearance.disabled = false; }
+  };
+  function closeTools(except) {
+    for (const tool of toolbar.querySelectorAll("details[open]")) {
+      if (tool !== except) tool.open = false;
+    }
+  }
+  document.addEventListener("click", event => {
+    closeTools(event.target.closest("button,a") ? null : event.target.closest(".home-tool"));
+  }, true);
+  window.addEventListener("hashchange", () => closeTools());
+  window.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    const tool = toolbar.querySelector("details[open]");
+    if (!tool) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeTools();
+    tool.querySelector("summary").focus();
+  }, true);
 
   let live = null;
   let recoveryMode = false;
@@ -231,6 +308,7 @@
       }],
     };
     document.getElementById("gone").hidden = true;
+    refreshToolbar();
     renderStatus();
     const pageEl = document.getElementById("page");
     if (data) draw(current(), false, true);
@@ -2173,18 +2251,6 @@
     learned: (el) => run(async () => { await api("voice/learned", { wrong: el.dataset.wrong, right: el.dataset.right, action: el.dataset.action }); return fetchPage(current()); },
       el.dataset.action === "fix" ? "Fixed every time from now on" : el.dataset.action === "never" ? "Flow will not ask again" : "Forgotten"),
     gesture: (el) => run(() => api("settings/gesture", { gesture: el.dataset.value }), "Changed"),
-    "theme-menu": () => { themeMenuOpen = !themeMenuOpen; renderNav(); },
-    theme: (el) => {
-      const previous = window.flowTheme.current();
-      const choice = el.dataset.value;
-      themeMenuOpen = false;
-      const apply = (theme) => { window.flowTheme.apply(theme); renderNav(); };
-      apply(choice);
-      run(async () => {
-        try { return await api("settings/theme", { theme: choice }); }
-        catch (error) { apply(previous); throw error; }
-      }, "Theme changed");
-    },
     chord: () => run(() => api("settings/chord", { keys: value("chord-keys") || "" }), "Saved - applies when Flow next starts"),
     "ask-chord": () => run(() => api("settings/ask_chord", { keys: value("ask-chord-keys") || "" }), "Saved - applies when Flow next starts"),
     hotkey: (el) => {
@@ -2451,7 +2517,10 @@
   async function poll() {
     if (recoveryMode) { setTimeout(poll, 1000); return; }
     try {
+      const previousTheme = live?.theme;
       live = await api("state");
+      if (!appearance.disabled && live.theme && live.theme !== previousTheme &&
+          live.theme !== window.flowTheme.current()) updateAppearance(live.theme);
       if (recorderState && live.button_event) recordShortcut(live.button_event);
       renderNav();
       renderStatus();

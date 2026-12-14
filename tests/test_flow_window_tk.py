@@ -830,6 +830,42 @@ class RealTkFlowWindowTest(unittest.TestCase):
             self.w.close_ask_drawer()
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_compact_theme_tracks_shared_profile_without_losing_drafts(self):
+        from flow import theme
+        from flow.profile import Profile
+
+        # Exercise the full redraw while keeping this test window offscreen.
+        self.enterContext(mock.patch.object(self.view.tk, "deiconify"))
+        profile = self.s.profile = Profile(Path(self.tmp.name) / "profile.json")
+        profile.theme = "light"
+        self.w.compact = self.w.visible = self.w.activated = True
+        self.w.new_note()
+        self.view.widget("note-editor").insert("1.0", "Unsaved text")
+        self.view.widget("toggle-theme").invoke()
+        self.assertIs(self.view.palette, theme.DARK)
+        self.assertEqual(self.w.current_note.text, "Unsaved text")
+        saved = Profile(profile.path)
+        saved.load()
+        self.assertEqual(saved.theme, "dark")
+
+        self.view.widget("library-ask").invoke()
+        self.view._edit_entry()
+        self.view.widget("composer-entry").insert(0, "A draft question")
+        profile.theme = "light"
+        self.view._poll_window()
+        self.assertIs(self.view.palette, theme.LIGHT)
+        self.view.widget("toggle-theme").invoke()
+        self.view.widget("toggle-theme").invoke()
+        self.assertEqual(profile.theme, "light")
+        self.assertEqual(self.view.widget("composer-entry").get(), "A draft question")
+        self.s.ask.assert_not_called()
+        self.view.set_text_scale(2)
+        canvas = self.view.header
+        bounds = canvas.bbox("toggle-theme")
+        self.assertGreater(bounds[0], canvas.bbox("library-ask")[2])
+        self.assertLess(bounds[2], canvas.bbox("toggle-compact")[0])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_library_sizes_sidebar_editor_and_independent_composers(self):
         screen = (0, 0, 1280, 900)
         self.enterContext(mock.patch("flow.flow_window_tk._pointer_monitor", return_value=(screen, screen)))

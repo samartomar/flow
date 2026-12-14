@@ -60,8 +60,8 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.locator(".home-pop:visible")).to_contain_text("Notifications")
         self.page.keyboard.press("Escape")
         expect(self.page.locator(".home-tool[open]")).to_have_count(0)
-        self.page.locator('summary[aria-label="Appearance"]').click()
-        self.page.locator('[data-act="home-theme"][data-value="dark"]').click()
+        self.page.locator("#appearance").click()
+        expect(self.page.locator(".home-tool[open]")).to_have_count(0)
         expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
         self.page.locator('summary[aria-label="Profile"]').click()
         self.page.locator('.home-pop a[href="#/settings/data"]').click()
@@ -104,10 +104,10 @@ class TestTodayRealDom(unittest.TestCase):
         row.locator('[data-act="history-heard"]').click()
         self.page.wait_for_selector(".heard-detail")
 
-    def test_dated_header_opens_native_notes_without_navigation_or_theme_chrome(self):
+    def test_dated_header_opens_native_notes_without_navigation(self):
         self.load()
         self.assertEqual(self.page.locator(".today-date").inner_text(), "Friday 12 December")
-        self.assertEqual(self.page.locator(".appearance-toggle").count(), 0)
+        self.assertEqual(self.page.locator("#app-header #appearance").count(), 1)
         self.page.route("**/api/flow-window/open", lambda route: route.fulfill(json={"ok": True}))
         with self.page.expect_request("**/api/flow-window/open") as requested:
             self.page.locator(".page-head [data-tab='notes']").click()
@@ -482,12 +482,13 @@ class TestTodayRealDom(unittest.TestCase):
             self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
             self.page.set_default_timeout(4000)
             self.page.emulate_media(color_scheme=system)
+            self.page.route("**/api/state", lambda route: route.fulfill(json={"theme": theme, "health": "ready", "failures": []}))
             self.page.add_init_script(f"localStorage.setItem('flow-theme', '{theme}')")
             self.load()
             expected = theme
             self.assertEqual(self.page.locator("html").get_attribute("data-theme"), expected)
             colours[theme] = self.page.locator(".summary-card:has(.today-accuracy)").evaluate("(el) => getComputedStyle(el).backgroundColor")
-            self.assertEqual(self.page.locator(".appearance-toggle").count(), 0)
+            self.assertEqual(self.page.locator("#app-header #appearance").count(), 1)
         self.assertNotEqual(colours["light"], colours["dark"])
         self.assertEqual(colours["dark"], colours["system"])
 

@@ -1,6 +1,6 @@
 .settings-scrim {
   position: fixed;
-  inset: 0;
+  inset: var(--toolbar-height, 0px) 0 0;
   z-index: 60;
   display: grid;
   grid-template-rows: minmax(0, 1fr);

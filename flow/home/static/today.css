@@ -1,7 +1,7 @@
 /* Today owns its page geometry; the shared shell and tokens own the window and controls. */
 #page:has(> .today-page), #page:has(> .today-loading) { gap: 20px; }
 #page:has(> .today-page) > .failure-banners { display: none; }
-.today-page, .today-loading { display: grid; gap: 20px; align-content: start; width: 100%; max-width: 940px; margin-inline: auto; container-type: inline-size; }
+.today-page, .today-loading { display: grid; gap: 20px; align-content: start; width: 100%; container-type: inline-size; }
 .today-page .page-head, .today-loading .page-head { padding-right: 0; }
 .today-page .page-head > .grow, .today-loading .page-head > .grow { flex: 1; }
 .today-page .page-head .btn, .today-loading .page-head .btn { align-self: flex-start; margin-top: 4px; }
@@ -142,17 +142,6 @@
 .today-unclear summary:hover { background: var(--row-hover); }
 .today-unclear + .today-row, .today-row + .today-unclear, .today-unclear[open] summary { border-top: 1px solid var(--line); }
 
-.home-tools { display:flex; align-items:center; gap:6px; position:relative; max-width:100%; flex-wrap:wrap; }
-.today-page .home-tools .btn { margin:0 8px 0 0; align-self:center; }
-.home-tool > summary { display:grid; place-items:center; list-style:none; position:relative; width:36px; height:36px; }
-.home-tool > summary::-webkit-details-marker { display:none; }
-.home-tool > summary i { position:absolute; top:4px; right:5px; width:7px; height:7px; background:var(--ask); border-radius:50%; }
-.home-tool[open] > summary { background:var(--hover); }
-.home-pop { position:absolute; top:calc(100% + 6px); right:0; z-index:20; display:grid; gap:4px; width:min(236px, 65vw); padding:10px; background:var(--sheet); border:1px solid var(--line); border-radius:14px; box-shadow:0 10px 28px #0002; }
-.home-pop h2, .home-pop p { padding:4px 8px; }
-.home-pop p { color:var(--ink-2); overflow-wrap:anywhere; }
-.home-pop :is(a,button) { display:flex; align-items:center; justify-content:space-between; padding:8px; border-radius:7px; text-align:left; color:var(--ink); }
-.home-pop :is(a,button):hover { background:var(--hover); }
 .home-day { margin-top:24px; }
 .home-day h2 { padding:8px 4px; font:600 12px/18px var(--sans); text-transform:uppercase; letter-spacing:.06em; color:var(--ink-2); border-bottom:1px solid var(--line); }
 .home-day h2 span { margin-left:6px; color:var(--ink-3); font-weight:400; }

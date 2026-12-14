@@ -597,6 +597,7 @@ class Api:
             loading = bool(getattr(asr, "loading", False))
             names = getattr(asr, "names", None) if not loading else None
             return {
+                "theme": getattr(self.profile, "theme", None),
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
                 "capturing": bool(getattr(s, "capturing", False)),
                 "hearing": bool(getattr(s, "hearing", False)),

@@ -80,7 +80,6 @@
 .history-words { font-size: var(--size-lead); line-height: 22px; }
 
 @container home (max-width: 1100px) {
-  #page:has(.history-page), #page:has(.history-choice) { padding: 24px 28px 32px; }
   .history-head { flex-wrap: wrap; }
   .history-search { width: 230px; min-width: 200px; }
   .history-filters button { padding: 0 7px; }

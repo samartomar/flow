@@ -10,7 +10,7 @@ import sys
 import time
 import tkinter as tk
 
-from . import glyphs, kinds
+from . import glyphs, kinds, theme
 from .flow_window import FlowTab, STRIP_H, WINDOW_H, WINDOW_W, render_answer
 from .history import ANSWERED, ASKED
 from .ui import (
@@ -308,17 +308,38 @@ class WindowChrome:
             left += width + 4
         right = owner.width - 8
         if w.minimised:
+            self._theme_button(right - 50)
             self._action("restore-window", right - 28, w.minimise, chevron=True)
             return
         tag = "toggle-compact"
         text = "Expand" if w.compact else "Compact"
         x = right - c.tk.call("font", "measure", font, text) - 34
+        self._theme_button(x - 22)
         c.create_rectangle(x, 6, right, 38, fill=p["canvas"], outline="", tags=tag)
         c.create_text(x + 24, 22, text=text, anchor="w", font=font, fill=p["ink"], tags=tag)
         c.create_line(x + 5, 16, x + 5, 28, x + 17, 28, x + 17, 16, x + 5, 16,
                       fill=p["ink-2"], width=1.4, tags=tag)
         c.create_line(x + 13, 16, x + 13, 28, fill=p["ink-2"], width=1.4, tags=tag)
         self._bind_library(tag, w.toggle_compact)
+
+    def _theme_button(self, x):
+        w, p = self.owner.window, self.owner.palette
+        if getattr(w.session, "profile", None) is None:
+            return
+        c, tag = self.canvas, "toggle-theme"
+        ink, bg = p["ink-2"], p["canvas"]
+        c.create_rectangle(x - 16, 6, x + 16, 38, fill=bg, outline="", tags=tag)
+        if p is theme.DARK:
+            c.create_oval(x - 4, 18, x + 4, 26, outline=ink, width=1.5, tags=tag)
+            for step in range(8):
+                angle = step * math.pi / 4
+                dx, dy = math.cos(angle), math.sin(angle)
+                c.create_line(x + 7 * dx, 22 + 7 * dy, x + 9 * dx, 22 + 9 * dy,
+                              fill=ink, width=1.5, capstyle=tk.ROUND, tags=tag)
+        else:
+            c.create_oval(x - 8, 14, x + 8, 30, fill=ink, outline="", tags=tag)
+            c.create_oval(x - 4, 11, x + 10, 25, fill=bg, outline="", tags=tag)
+        self._bind_library(tag, w.toggle_theme)
 
     def _bind_library(self, tag, command):
         def invoke():

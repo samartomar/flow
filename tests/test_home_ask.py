@@ -77,12 +77,11 @@ const window = {
   FlowPages: {register: (name, value) => { assert.equal(name, 'ask'); page = value; }},
   flowTheme: {choice: 'light', current() { return this.choice; }, apply(choice) { this.choice = choice; }},
 };
-let focused = false, themeClosed = false;
-const themeToggle = {getAttribute: () => 'true', click: () => { themeClosed = true; }};
+let focused = false;
 const fields = {'lens-new-name': {value: 'Reviewer'}, 'lens-new-text': {value: 'What could break.'}};
 const document = {
   querySelector: (selector) => selector === '[data-change="ws"]' ? {focus: () => { focused = true; }}
-    : selector === '[data-act="theme-menu"]' ? themeToggle : null,
+    : null,
   getElementById: (id) => fields[id] || null,
 };
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document});
@@ -133,10 +132,6 @@ await page.actions['lens-select']({dataset: {key: 'business'}}, context);
 assert.equal(JSON.stringify(requests[0]), JSON.stringify(['settings/lens', {key: 'business', select: true}]));
 await page.actions['lens-new']({dataset: {}}, context);
 assert.equal(JSON.stringify(requests[1]), JSON.stringify(['settings/lens/new', {name: 'Reviewer', instructions: 'What could break.'}]));
-await page.actions.theme({dataset: {value: 'dark'}}, context);
-assert.equal(JSON.stringify(requests[2]), JSON.stringify(['settings/theme', {theme: 'dark'}]));
-assert.equal(window.flowTheme.current(), 'dark');
-assert.equal(themeClosed, true);
 assert.equal(context.location.hash, '#/ask');
 const off = JSON.parse(JSON.stringify(fixture));
 off.history = {choice: 'off', keeping: false};

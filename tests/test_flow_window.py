@@ -77,6 +77,17 @@ class TestWindowStates(unittest.TestCase):
     def window(self, s=None, landing=None):
         return FlowWindow(s or session(), self.store, landing=landing)
 
+    def test_theme_toggle_uses_effective_system_appearance_and_rolls_back_failed_save(self):
+        profile = SimpleNamespace(theme="system", save=mock.Mock(return_value=True))
+        w = self.window(session(profile=profile))
+        with mock.patch("flow.flow_window._system_dark", return_value=True):
+            w.toggle_theme()
+        self.assertEqual(profile.theme, "light")
+        profile.save.return_value = False
+        w.toggle_theme()
+        self.assertEqual(profile.theme, "light")
+        self.assertIn("Could not save", w.notice)
+
     def test_refine_keeps_the_original_target_when_focus_moves(self):
         landing = Landing()
         w = self.window(landing=landing)

@@ -113,28 +113,9 @@
     return `<span class="keys">${String(shortcut || "your dictation keys").split("+").map((key) => `<span class="kbd">${esc(symbols[key.trim().toLowerCase()] || key.trim())}</span>`).join("")}</span>`;
   }
 
-  function header(data, {icon, C, esc, HERE}) {
-    const theme = window.flowTheme?.current() || "system";
-    const alerts = data.failures || [];
-    const menu = (name, glyph, body, badge = false) => `
-      <details class="home-tool" name="home-tool">
-        <summary class="icon-btn" title="${name}" aria-label="${name}">${icon(glyph, C.text, 22)}${badge ? '<i></i>' : ""}</summary>
-        <div class="home-pop"><h2>${name}</h2>${body}</div>
-      </details>`;
-    const appearance = ["System", "Light", "Dark"].map(label => {
-      const value = label.toLowerCase();
-      return `<button type="button" data-act="home-theme" data-value="${value}" aria-pressed="${theme === value}">${label}${theme === value ? icon("check", C.text, 15) : ""}</button>`;
-    }).join("");
-    const notices = alerts.map(item => `<p>${esc(item.sentence)}</p>${item.fix?.action ?
-      `<button type="button" data-act="failure-fix" data-action="${esc(item.fix.action)}">${esc(item.fix.label)}</button>` : ""}`).join("");
-    const profile = `<p>Saved on ${esc(HERE || "this device")}</p><a href="#/settings/everyday">Settings</a><a href="#/settings/data">Your data</a>`;
+  function header(data, {icon, C, esc}) {
     return `<div class="page-head"><div class="grow"><h1>Home</h1><p class="sub today-date">${esc(data.date || "")}</p></div>
-      <div class="home-tools">
-        ${data.day_one ? "" : `<button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${icon("note", C.text, 14)}Open notes</button>`}
-        ${menu("Appearance", theme === "dark" ? "sun" : "moon", appearance)}
-        ${menu("Notifications", "bell", notices || "<p>You’re all caught up.</p>", !!alerts.length)}
-        ${menu("Profile", "account", profile)}
-      </div></div>`;
+      ${data.day_one ? "" : `<button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${icon("note", C.text, 14)}Open notes</button>`}</div>`;
   }
 
   function loadingMarkup() {
@@ -235,12 +216,6 @@
   }
 
   const actions = {
-    "home-theme": (element, context) => context.run(async () => {
-      const theme = element.dataset.value;
-      await context.api("settings/theme", {theme});
-      window.flowTheme.apply(theme);
-      if (context.current() === "home") context.redraw();
-    }, "Theme changed", false),
     "today-workspace": (_element, context) => context.run(async () => {
       await context.api("settings/workspace/add", {});
       return context.fetchPage("home");
@@ -280,23 +255,12 @@
 
   if (typeof document !== "undefined") {
     document.addEventListener("click", (event) => {
-      for (const tool of document.querySelectorAll(".home-tool[open]")) {
-        if (!tool.contains(event.target) || event.target.closest("a,button")) tool.open = false;
-      }
       const menu = event.target.closest?.(".row-more[data-row-menu] [role=menuitem]")?.closest("details");
       if (menu) {
         openMenus.delete(menu.dataset.rowMenu);
         menu.open = false;
       }
     }, true);
-    document.addEventListener("keydown", event => {
-      if (event.key !== "Escape") return;
-      const tool = document.querySelector(".home-tool[open]");
-      if (tool) {
-        tool.open = false;
-        tool.querySelector("summary").focus();
-      }
-    });
     document.addEventListener("toggle", (event) => {
       const menu = event.target.closest?.("details[data-row-menu]");
       if (menu) {

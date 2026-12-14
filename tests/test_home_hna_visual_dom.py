@@ -53,6 +53,39 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
         self.page.wait_for_selector(".history-item")
 
+    def test_shared_header_keeps_mode_and_sidebar_across_pages(self):
+        self.load_history()
+        p = self.page
+        p.locator("#sidebar-toggle").click()
+        self.assertTrue(p.locator("#sidebar").is_hidden())
+        for route in ("history", "notes", "ask", "dictate", "refine", "home", "settings/mac"):
+            p.evaluate("route => location.hash = '#/' + route", route)
+            p.wait_for_selector("#settings-title" if route.startswith("settings")
+                                else f'[data-route="{route}"][aria-current="page"]', state="attached")
+            self.assertTrue(p.locator("#sidebar").is_hidden())
+            self.assertEqual(p.locator("#app-header").count(), 1)
+            was = p.locator("html").get_attribute("data-theme")
+            with p.expect_response("**/api/settings/theme") as response:
+                p.locator("#appearance").click()
+            self.assertTrue(response.value.ok)
+            self.assertNotEqual(p.locator("html").get_attribute("data-theme"), was)
+            self.assertEqual(p.locator("#app-header details[open]").count(), 0)
+            self.assertEqual(self.h.profile.theme, "light" if was == "dark" else "dark")
+        p.keyboard.press("Escape")
+        p.wait_for_selector(".today-page")
+        p.locator("#sidebar-toggle").click()
+        self.assertTrue(p.locator("#sidebar").is_visible())
+
+    def test_notifications_follow_active_problems_and_offer_recovery(self):
+        self.load_history()
+        p = self.page
+        p.evaluate("window.flowCoreStopped()")
+        p.locator("#alerts-button").click()
+        self.assertIn("Dictation has stopped", p.locator("#alerts-list").inner_text())
+        self.assertTrue(p.locator('#alerts-list [data-action="restart_dictation"]').is_visible())
+        p.keyboard.press("Escape")
+        self.assertTrue(p.locator("#alerts-list").is_hidden())
+
     def test_microphone_deep_link_tests_only_while_open(self):
         actions = []
         def listen(route):

@@ -234,29 +234,7 @@
     }, always ? `${wrong} becomes ${right} from now on` : "Fixed in this entry");
   }
 
-  function applyTheme(context, choice) {
-    window.flowTheme.apply(choice);
-    const styles = getComputedStyle(document.documentElement);
-    const roles = {text: "--ink", primary: "--on-primary", muted: "--ink-2", dim: "--ink-3",
-      soft: "--ink-3", code: "--ink-2", green: "--hearing-text", blue: "--waiting-text",
-      red: "--wrong-text", amber: "--needs-you-text", type: "--dictate-mark",
-      refine: "--refine-text", ask: "--ask-text"};
-    for (const [name, role] of Object.entries(roles)) context.C[name] = styles.getPropertyValue(role).trim();
-  }
-
   const actions = {
-    "theme": (element, context) => {
-      const previous = window.flowTheme.current();
-      const choice = element.dataset.value;
-      const menu = document.querySelector('[data-act="theme-menu"][aria-expanded="true"]');
-      if (menu) menu.click();
-      applyTheme(context, choice);
-      context.run(async () => {
-        try { await context.api("settings/theme", {theme: choice}); }
-        catch (error) { applyTheme(context, previous); throw error; }
-        return load(context);
-      }, "Theme changed");
-    },
     "history-kind": (element, context) => {
       view.kind = element.dataset.value;
       heardView = correction = pendingCorrection = null;

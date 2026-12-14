@@ -71,22 +71,6 @@
   }
 
   const actions = {
-    theme: async (element, context) => {
-      const previous = window.flowTheme.current();
-      const choice = element.dataset.value;
-      window.flowTheme.apply(choice);
-      await context.run(async () => {
-        try {
-          await context.api("settings/theme", {theme: choice});
-          return context.fetchPage(context.current());
-        } catch (error) {
-          window.flowTheme.apply(previous);
-          throw error;
-        }
-      }, "Theme changed");
-      const toggle = document.querySelector('[data-act="theme-menu"]');
-      if (toggle?.getAttribute("aria-expanded") === "true") toggle.click();
-    },
     "flow-window-open": (element, context) => context.openFlowWindow(
       element.dataset.tab, element.dataset.conv || element.dataset.item || ""),
     "project-change": () => {

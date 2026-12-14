@@ -260,6 +260,17 @@ class FlowWindow:
         choice = getattr(profile, "theme", "light")
         return theme.DARK if choice == "dark" or (choice == "system" and _system_dark()) else theme.LIGHT
 
+    def toggle_theme(self) -> None:
+        profile = getattr(self.session, "profile", None)
+        if profile is None:
+            return
+        previous = profile.theme
+        profile.theme = "light" if self.palette is theme.DARK else "dark"
+        if not profile.save():
+            profile.theme = previous
+            self.notice = "Could not save the theme."
+        self._sync()
+
     @property
     def library_mode(self) -> str:
         if self.capture_mode:

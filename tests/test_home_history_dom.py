@@ -143,7 +143,7 @@ class HistoryRealDomTest(unittest.TestCase):
         self.assertEqual(words.inner_text(), 'Look at why the export queue drains early.')
         self.assertEqual(self.page.locator('.history-item').count(), 5)
         self.page.evaluate("document.body.style.zoom = ''")
-        self.page.evaluate("const button = document.createElement('button'); button.dataset.act = 'theme'; button.dataset.value = 'dark'; document.body.appendChild(button); button.click(); button.remove();")
+        self.page.evaluate("window.flowTheme.apply('dark')")
         self.page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
         self.assertEqual(self.page.locator('.history-item').count(), 5)
         self.assertEqual(self.page.locator('.history-list').evaluate('(el) => getComputedStyle(el).backgroundColor'), 'rgb(41, 38, 34)')
