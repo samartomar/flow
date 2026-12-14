@@ -103,7 +103,7 @@ jobs:
 
       - name: Test Windows Setup
         if: runner.os == 'Windows' && matrix.python == '3.12'
-        run: ./packaging/test_windows_installer.ps1
+        run: ./packaging/test_windows_installer.ps1 -CheckRollback
 
   # The one part of Flow that is not Python, on the only runner that can compile it.
   #
