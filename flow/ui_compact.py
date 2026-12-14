@@ -2320,6 +2320,11 @@ class CompactPill(tk.Tk):
         needs nothing: there is nothing of it on this screen to clear.
         """
         for ev in self.session.events():
+            if self._handsfree and self._mac_workspace() and (
+                    ev.kind in ("drop", "error") or (ev.kind == "draft" and not ev.text)):
+                self._hold_words = ""
+                if self._click_window is not None:
+                    self._click_window.preview_dictation("")
             if ev.kind == "draft":
                 # Kept, not acted on. Firing here was two defects: a draft that
                 # lands *mid-hold* (the gate closes on any trailing pause, so a
@@ -2337,6 +2342,8 @@ class CompactPill(tk.Tk):
                     # What is being heard, for the strip above the pill: the only
                     # proof on screen that the words are arriving.
                     self._hold_words = ev.text or ""
+                    if self._handsfree and self._click_window is not None:
+                        self._click_window.preview_dictation(self._hold_words)
                     self._handsfree_heard_at = time.monotonic()
                 # Not while a talk-keys hold waits to leave Ask: those words
                 # are dictation, and Ask's heard block is not theirs.
@@ -5111,6 +5118,9 @@ class CompactPill(tk.Tk):
             name = name if isinstance(name, str) and name else "microphone"
             return f"Hearing nothing from {name}"
         if self._mac_meter_visible():
+            if self._handsfree and self._click_window is None and self._hold_words:
+                heard = " ".join(self._hold_words.split())
+                return heard if len(heard) <= HEARD_TAIL else "…" + heard[-HEARD_TAIL:]
             return ""
         if self._finishing():
             return "Finishing what you said"

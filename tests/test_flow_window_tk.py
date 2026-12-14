@@ -943,6 +943,54 @@ class RealTkFlowWindowTest(unittest.TestCase):
                 self.update()
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_live_capture_focus_corrections_and_typed_suffix(self):
+        for mode, key in (("notes", "capture-input"), ("ask", "composer-entry")):
+            self.w.begin_capture(mode)
+            self.update()
+            self.view.tk.after(50, self.view.tk.quit)
+            self.view.tk.mainloop()
+            field = self.view.widget(key)
+            self.assertIs(self.view.tk.focus_get(), field)
+            self.view.refresh()
+            self.update()
+            field = self.view.widget(key)
+            self.assertIs(self.view.tk.focus_get(), field)
+            self.w.preview_dictation("On Tuesday")
+            self.assertEqual(self.view.capture_input(), "On Tuesday")
+            field.insert("end", " Typed")
+            self.w.preview_dictation("On Tuesday morning")
+            self.w.append_dictation("On Thursday morning.")
+            self.assertEqual(self.view.capture_input(), "On Thursday morning. Typed")
+            self.w.preview_dictation("Noise")
+            self.w.preview_dictation("")
+            self.assertEqual(self.view.capture_input(), "On Thursday morning. Typed")
+            self.w.finishing_capture()
+            if mode == "notes":
+                self.w.finish_note_dictation()
+            self.w.end_capture()
+            self.update()
+            self.view.tk.after(50, self.view.tk.quit)
+            self.view.tk.mainloop()
+            target = "note-editor" if mode == "notes" else key
+            self.assertIs(self.view.tk.focus_get(), self.view.widget(target))
+        self.s.ask.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_expanded_typing_survives_a_prediction_change(self):
+        from flow.home.editor import editor_action
+        self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
+        self.w.compact = True
+        self.w.begin_capture("ask")
+        self.w.preview_dictation("Tuesday")
+        self.w.toggle_compact()
+        before = editor_action(self.w, {})
+        self.w.preview_dictation("Thursday")
+        after = editor_action(self.w, dict(before, action="edit", base="Tuesday", value="Tuesday at noon"))
+        self.assertEqual(after["text"], "Thursday at noon")
+        self.w.append_dictation("Thursday morning")
+        self.assertEqual(self.view.capture_input(), "Thursday morning at noon")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_ask_capture_corrections_replace_the_spoken_tail(self):
         self.w.open("conversation")
         self.view._edit_entry()

@@ -46,9 +46,13 @@ def editor_action(w, body):
         if w.capture_mode or w.library_mode == "ask":
             current = w.view.capture_input()
             if current != text:
-                if not current.startswith(text):
+                if w.capture_mode and value.startswith(text):
+                    # A prediction may have been corrected during the web editor's debounce.
+                    value = current + value[len(text):]
+                elif current.startswith(text):
+                    value += current[len(text):]
+                else:
                     raise ValueError("The draft changed while you were typing.")
-                value += current[len(text):]
             w.view.set_capture_input(value)
         elif w.current_note and w.current_note.text == text:
             if value != text:

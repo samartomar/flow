@@ -389,19 +389,42 @@ class FlowWindow:
             self.minimised = self.activated = False
             self._refresh()
 
+        if sys.platform == "darwin" and not self.in_home:
+            self.activate()
+
+    def preview_dictation(self, text: str) -> None:
+        """Revise only the current utterance. A rejected decode removes its preview."""
+        self.update_capture(text, interim=True)
+
     def append_dictation(self, text: str) -> None:
-        self.update_capture(text)
+        self.preview_dictation(text)
         # Each settled phrase belongs to the editor, including on Stop.
         self._capture_spoken = ""
 
-    def update_capture(self, spoken: str) -> None:
-        """Mirror settled speech in the active field. Draft events are cumulative."""
+    def update_capture(self, spoken: str, *, interim=False) -> None:
+        """Draft events are cumulative. Interim words instead replace one phrase."""
         if not self.capture_mode or self.view is None or spoken == self._capture_spoken:
             return
         current = self.view.capture_input()
         previous = self._capture_spoken
         if not previous:
             self._capture_prefix = current
+        if interim and previous:
+            # Replace the last prediction only. Preserve edits before and after
+            # it, and never restore an outdated prefix over the writer's changes.
+            span = self._capture_display[len(self._capture_prefix):]
+            start = len(self._capture_prefix)
+            if not current.startswith(self._capture_display):
+                if not span or current.count(span) != 1:
+                    return
+                start = current.index(span)
+            suffix = current[start + len(span):]
+            prefix = self._capture_prefix = current[:start]
+            space = " " if prefix and not prefix[-1].isspace() and spoken[:1].isalnum() else ""
+            self._capture_display = prefix + space + spoken
+            self._capture_spoken = spoken
+            self.view.set_capture_input(self._capture_display + suffix)
+            return
         if previous and current == self._capture_display and current.endswith(previous):
             # A correction or undo can replace a whole settled phrase.
             current = current[:-len(previous)]
@@ -451,6 +474,7 @@ class FlowWindow:
 
     def finish_note_dictation(self) -> None:
         if self.capture_mode == "notes" and self.view is not None:
+            self.preview_dictation("")
             text = self.view.capture_input()
             if text.strip():
                 self.capture_mode = ""
@@ -459,9 +483,8 @@ class FlowWindow:
 
     def end_capture(self) -> None:
         if self.capture_mode:
-            if (self.capture_mode == "ask" and self.view is not None and self._capture_spoken
-                    and self.view.capture_input() == self._capture_display):
-                self.view.set_capture_input(self._capture_prefix)
+            if self.capture_mode == "ask":
+                self.preview_dictation("")
             self.capture_mode = ""
             self.capture_finishing = False
             self._refresh()

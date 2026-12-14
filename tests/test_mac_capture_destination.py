@@ -27,6 +27,23 @@ class TestCaptureDestination(unittest.TestCase):
         p.session.talk_end.return_value = False
         p.session.toggle_mode.side_effect = lambda to: setattr(p.session, "mode", to)
 
+    def test_handsfree_previews_only_in_the_active_editor(self):
+        p = self.p
+        p.panel_flows = False
+        for mode in (CONVERSE, REFINE):
+            p._activate_capsule(mode)
+            p.session.events.return_value = [Event("partial", "Checking")]
+            p._pump_events()
+            self.window.preview_dictation.assert_called_once_with("Checking")
+            self.window.append_dictation.assert_not_called()
+            p.session.send.assert_not_called()
+            p.session.ask.assert_not_called()
+            p.session.events.return_value = [Event("draft", "")]
+            p._pump_events()
+            self.window.preview_dictation.assert_called_with("")
+            self.window.reset_mock()
+            p._cancel()
+
     def test_pill_opens_compact_even_after_expanding_the_previous_capture(self):
         p = self.p
         p.session.history = None

@@ -331,6 +331,7 @@ RECENT_ANSWERED = "answer"
 #: Minimum audio growth before asking for a fresh partial. Paired with the
 #: worker-idle check below, this is what bounds partial latency.
 PARTIAL_MIN_GROWTH_SEC = 0.7
+HANDSFREE_PARTIAL_SEC = 0.384  # six 64 ms blocks
 
 #: How long `Session._available` trusts one PATH walk for the agent CLIs.
 CLI_LOOKUP_SEC = 30.0
@@ -2952,11 +2953,12 @@ class Session:
 
         # Ask for a partial only when the worker is free. Combined with latest-wins,
         # this is what stops partial latency from drifting behind live speech.
+        interval = HANDSFREE_PARTIAL_SEC if hang_blocks is not None else PARTIAL_MIN_GROWTH_SEC
         if (
             self.gate.speaking
             and self._utter
             and not self.worker.busy
-            and self._utter_sec() - self._decoded_sec >= PARTIAL_MIN_GROWTH_SEC
+            and self._utter_sec() - self._decoded_sec >= interval
         ):
             self._decoded_sec = self._utter_sec()
             self.worker.submit_partial(np.concatenate(self._utter))

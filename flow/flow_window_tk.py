@@ -692,6 +692,8 @@ class TkFlowWindow:
             self.mac_panel = False
         self.refresh()
         target = self._entry if getattr(self, "_clicked_entry", False) else self._editor
+        if self.window.capture_mode:
+            target = self.widget("capture-input") or self._entry
         target = target or self._entry or self.tk
         if self._focus_after is not None:
             try:
@@ -708,9 +710,9 @@ class TkFlowWindow:
             # A note action can redraw the editor before this timer runs.
             # Leave any explicitly focused control alone after a redraw.
             if not target.winfo_exists():
-                if self._editor is None or self.tk.focus_get() is not None:
+                target = self.widget("capture-input") or self._editor or self._entry
+                if target is None or self.tk.focus_get() not in (None, self.tk):
                     return
-                target = self._editor
             if self.library is not None and self.library.search is not None and self.tk.focus_get() is self.library.search:
                 return
             self.tk.lift()
@@ -807,7 +809,10 @@ class TkFlowWindow:
                     self._capture_banner()
                 mic.sync()
                 return
-            if self.window.capture_mode == "notes" and self.widget("capture-input") is not None:
+            ended = not self.window.capture_mode and self.widget("capture-status") is not None
+            capture_field = self.widget("capture-input")
+            capture_focus = capture_field is not None and self.tk.focus_get() is capture_field
+            if self.window.capture_mode == "notes" and capture_field is not None:
                 self._note_capture = self.capture_input()
             elif self.window.capture_mode != "notes":
                 self._note_capture = ""
@@ -845,6 +850,11 @@ class TkFlowWindow:
             if self._layout_library():
                 self.chrome.draw()
                 self._activate_children(self.pane)
+                if capture_focus and self.window.activated and not self.window.in_home:
+                    field = self.widget("capture-input")
+                    if field is not None:
+                        field.mark_set("insert", "end-1c")
+                        field.focus_set()
                 return
             if current is None:
                 self._show_empty()
@@ -859,7 +869,10 @@ class TkFlowWindow:
                 self._entry.delete(0, "end")
                 self._entry.insert(0, composer_text)
                 self._entry.configure(fg=self.palette["ink"])
-            if composer_focus and self.window.activated and self._entry is not None:
+            if capture_focus and self.window.activated and self._editor is not None:
+                self._editor.mark_set("insert", "end-1c")
+                self._editor.focus_set()
+            elif composer_focus and self.window.activated and self._entry is not None:
                 self._entry.focus_set()
                 self._entry.icursor("end")
             elif editor_focus and self.window.activated and self._editor is not None:
@@ -867,8 +880,18 @@ class TkFlowWindow:
                 self._editor.focus_set()
                 if scroll is not None:
                     self._editor.yview_moveto(scroll)
+            if ended and self.window.activated and not self.window.in_home:
+                # Stop can rebuild twice before Aqua maps the replacement field.
+                self.tk.after(20, self._restore_editor_focus)
         finally:
             self._refreshing = False
+
+    def _restore_editor_focus(self):
+        if (self.window.visible and not self.window.in_home and self.window.activated
+                and self.tk.focus_get() is self.tk):
+            target = self._editor or self._entry
+            if target is not None:
+                target.focus_set()
 
     def _capture_banner(self):
         w = self.window

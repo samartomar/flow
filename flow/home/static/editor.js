@@ -44,6 +44,7 @@ window.FlowEditor = (() => {
     function paint(next) {
       if (left) return;
       if (next.closed) { location.hash = "#/" + (state?.mode || location.hash.split("/")[1]); return; }
+      const started = next.capture && next.capture !== state?.capture;
       const changed = !state || state.mode !== next.mode || state.id !== next.id;
       state = next;
       const ask = state.mode === "ask", recording = !!state.capture;
@@ -78,6 +79,7 @@ window.FlowEditor = (() => {
         field.scrollTop = recording ? field.scrollHeight : 0;
       }
       if (changed || recording) fit();
+      if (started) field.focus({preventScroll:true});
       html(find(".send"), !ask || recording ? "" : state.busy ? button("stop-answer","Stop") :
         button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       const preview = find(".preview");
@@ -85,7 +87,7 @@ window.FlowEditor = (() => {
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
         button("discard","Discard") + button("accept","Use edit",!state.preview));
       find("footer").textContent = dirty ? "Saving…" : state.notice ||
-        (recording ? "Dictation adds to your draft as you pause" : ask ? "Return adds a new line · Click Send to ask" :
+        (recording ? "Words appear as you speak and may change as you continue" : ask ? "Return adds a new line · Click Send to ask" :
         state.id ? "Saved · " + (field.value.match(/\S+/g)||[]).length + " words" : "");
     }
     const request = (action, value, base) => api("flow-window/editor", {

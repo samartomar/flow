@@ -103,6 +103,20 @@ class TestPrimaryPill(unittest.TestCase):
         self.assertEqual(p._mac_pieces()[0][2:4], (112, 30))
 
     @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_handsfree_previews_without_pasting_partial_words(self):
+        p = panel_pill(State.LISTENING, mode=DICTATE, capturing=True, _handsfree=True,
+                       panel_flows=False)
+        p.session.flow_window = mock.Mock()
+        p.session.asr.loading = False
+        p.session.events.return_value = [Event("partial", "First words")]
+        p._pump_events()
+        self.assertEqual(p._listening_text(), "First words")
+        p.session.send.assert_not_called()
+        p.session.events.return_value = [Event("draft", "")]
+        p._pump_events()
+        self.assertEqual(p._listening_text(), "")
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
     def test_mac_finishing_keeps_the_meter_size_until_the_result_lands(self):
         p = panel_pill(mode=DICTATE, armed=False, _send_pending=True)
         p.session.flow_window = mock.Mock()
