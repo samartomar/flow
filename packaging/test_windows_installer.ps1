@@ -11,8 +11,10 @@ if ((Test-Path $shortcut) -or (Test-Path $installed)) {
     throw "The installer smoke test needs a Windows account without an existing Flow installation"
 }
 
-function Install-Flow([string]$SetupPath = $Installer) {
-    $setup = Start-Process -FilePath $SetupPath -Wait -PassThru -WindowStyle Hidden `
+function Install-Flow([string]$SetupPath = $Installer, [string]$TestProfile) {
+    $options = @{}
+    if ($TestProfile) { $options.Environment = @{ USERPROFILE = $TestProfile } }
+    $setup = Start-Process -FilePath $SetupPath -Wait -PassThru -WindowStyle Hidden @options `
         -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDir`""
     if ($setup.ExitCode -ne 0) { throw "Setup exited with code $($setup.ExitCode)" }
 }
@@ -32,14 +34,15 @@ function Test-FlowRollback {
         $before = (Get-ChildItem $data -File | Get-FileHash).Hash
         $exe = Join-Path $testDir 'flow.exe'
         $candidateHash = (Get-FileHash $exe).Hash
-        Install-Flow $previous
+        Install-Flow $previous -TestProfile $scratch.FullName
         $previousHash = (Get-FileHash $exe).Hash
         if ($previousHash -eq $candidateHash) { throw 'Setup did not replace the candidate' }
 
-        foreach ($phase in 'Baseline', 'Upgrade', 'Rollback') {
-            if ($phase -eq 'Upgrade') { Install-Flow }
-            if ($phase -eq 'Rollback') { Install-Flow $previous }
-            $expected = if ($phase -eq 'Upgrade') { $candidateHash } else { $previousHash }
+        foreach ($phase in 'Baseline', 'Upgrade', 'Rollback', 'Restore candidate') {
+            $useCandidate = $phase -in 'Upgrade', 'Restore candidate'
+            if ($useCandidate) { Install-Flow -TestProfile $scratch.FullName }
+            if ($phase -eq 'Rollback') { Install-Flow $previous -TestProfile $scratch.FullName }
+            $expected = if ($useCandidate) { $candidateHash } else { $previousHash }
             if ((Get-FileHash $exe).Hash -ne $expected) { throw "$phase installed the wrong executable" }
             $output = Join-Path $scratch.FullName "$phase.txt"
             $app = Start-Process -FilePath $exe -ArgumentList '--stats' -WindowStyle Hidden -PassThru `
