@@ -7,6 +7,12 @@ from . import SERVICES
 from .settings_mac_data import MacDataService, open_at_login as _open_at_login
 
 
+def _hotkey_overrides(profile):
+    # Match the startup parser when a hand-edited action changes case or spacing.
+    return {name.strip().lower(): value for name, value in getattr(profile, "hotkeys", {}).items()
+            if isinstance(name, str)}
+
+
 @SERVICES.register
 class SettingsService:
     METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
@@ -40,7 +46,7 @@ class SettingsService:
 
         live = self.api._call(read)
         chosen = getattr(hotkeys, "chosen", {}) if hotkeys is not None else {}
-        overrides = getattr(profile, "hotkeys", {}) if profile is not None else {}
+        overrides = _hotkey_overrides(profile)
         table = getattr(hotkeys, "shortcuts", None) if hotkeys is not None else None
         notes = dict(getattr(table, "clashes", {}) or {})
         for action in getattr(table, "voiceover", ()) or ():
@@ -294,7 +300,7 @@ class SettingsService:
         if action == "ask":
             return self.api.profile.ask_chord
         if action in HOTKEY_LABELS:
-            return getattr(self.api.profile, "hotkeys", {}).get(action, "")
+            return _hotkey_overrides(self.api.profile).get(action, "")
         return getattr(self.api.profile, "style_shortcuts", {}).get(action.split(":", 1)[1], "")
 
     def _assign_recorded(self, action: str, shortcut: str) -> None:
@@ -307,7 +313,7 @@ class SettingsService:
             if action in ("refine_once", "ask_once") and callable(register):
                 if not register(action, shortcut):
                     raise ApiError("Windows could not register this shortcut. Try another key.")
-            table = dict(self.api.profile.hotkeys)
+            table = _hotkey_overrides(self.api.profile)
             if shortcut:
                 table[action] = shortcut
             else:

@@ -44,7 +44,9 @@ for (const text of ['Talking', 'One press', 'Refine as a style', 'Dictate', 'Ask
   'Hold to talk, tap for hands-free', 'Hold to ask', 'Paste last', 'Refine what landed',
   'Open notes', 'Send a held draft', 'Prompt', 'Email', 'Chat message', 'No key', 'Set key'])
   assert.ok(html.includes(text), text);
-assert.equal((html.match(/data-act="shortcut-record"/g) || []).length, 9);
+assert.equal((html.match(/data-act="shortcut-record"/g) || []).length, 11);
+assert.ok(html.includes('data-action="refine_once"'));
+assert.ok(html.includes('data-action="ask_once"'));
 assert.ok(html.includes('data-action="style:chat"'));
 assert.ok(!html.includes('Refine as Chat message'));
 """
