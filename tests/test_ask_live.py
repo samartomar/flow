@@ -126,6 +126,32 @@ class AskLiveTest(unittest.TestCase):
         self.assertFalse(self.live.enabled)
         self.assertIn("disconnected", self.live.status)
 
+    def test_quiet_mic_recovers_on_speech(self):
+        self.begin()
+        self.capture.events.append(("quiet", "Very quiet input"))
+        self.live.tick()
+        self.assertIn("quiet", self.live.status)
+        self.capture.events.append(("speech", ""))
+        self.live.tick()
+        self.assertEqual(self.live.status, "Hearing you…")
+        self.capture.events.append(("empty", ""))
+        self.live.tick()
+        self.assertIn("repeat", self.live.status)
+
+    def test_quiet_first_words_use_the_mac_calibration(self):
+        from flow.live_capture import LiveCapture
+        from test_live_capture import FakeMic, QUIET
+
+        mic = FakeMic()
+        self.live._capture_factory = LiveCapture
+        self.s.profile = Mock(calibrated=True, floor_db=-69.8)
+        self.s.profile.margin_db.return_value = 11.9
+        with patch("flow.live_capture.Mic", return_value=mic):
+            self.begin()
+            mic.blocks = [QUIET + 10 ** (-52 / 20)] * 6
+            self.live.tick()
+            self.assertEqual(self.live.status, "Hearing you…")
+
     def test_shutdown(self):
         self.begin()
         self.s.close()

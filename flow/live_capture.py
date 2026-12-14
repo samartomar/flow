@@ -15,17 +15,22 @@ from .session import DecodeWorker
 
 
 class LiveCapture:
-    def __init__(self, asr, device: int | str | None = None):
+    def __init__(self, asr, device: int | str | None = None, *, profile=None):
         self._asr = asr
         self._device = device
         self._mic: Mic | None = None
         self._worker: DecodeWorker | None = None
         self._blocks: list[np.ndarray] = []
         self._gate = SpeechGate(hang_ms=448, preroll_blocks=3)
+        if profile is not None:
+            from .calibrate import apply
+            apply(profile, self._gate)
+        self.level_db = -180.0
         self._playing = False
         self._tail = 0
         self._voiced = 0
         self._pending = 0
+        self._quiet_blocks = 0
 
     def start(self) -> None:
         if self._mic is not None:
@@ -58,6 +63,7 @@ class LiveCapture:
             mic.stop()
 
     def _reset_turn(self) -> None:
+        self._quiet_blocks = 0
         self._gate.reset()
         self._blocks.clear()
         self._voiced = 0
@@ -66,11 +72,13 @@ class LiveCapture:
         """Half duplex. Discard speaker audio including the trailing room echo."""
         if self._mic is None or self._playing == active:
             return
+        self.level_db = -180.0
         self._playing = active
         self._mic.drain()
         # Driver gaps during intentionally muted audio cannot truncate a request.
         self._losses = self._mic.dropped + self._mic.overflows
         self._reset_turn()
+        self._deadline = time.monotonic() + 5
         self._tail = 0 if active else 3  # 192 ms, measured in recorded samples
 
     def poll(self) -> list[tuple[str, str]]:
@@ -93,12 +101,17 @@ class LiveCapture:
                     raise TimeoutError("Live microphone did not start.")
                 return []
             self._worker = DecodeWorker(self._asr)
+            self._deadline = time.monotonic() + 5
             events.append(("ready", ""))
 
         trouble = mic.trouble
         if trouble:
             raise OSError(trouble)
         blocks = mic.drain()
+        if blocks or self._playing:
+            self._deadline = time.monotonic() + 5
+        elif time.monotonic() >= self._deadline:
+            raise TimeoutError("No microphone audio · check input and restart Live")
         if not self._playing and mic.dropped + mic.overflows > self._losses:
             raise OSError("Live microphone lost audio. Please restart Live and repeat.")
         for kind, text, *_ in self._worker.results():
@@ -119,6 +132,15 @@ class LiveCapture:
                 self._blocks = self._gate.take_preroll()
             if self._gate.speaking or stopped:
                 self._blocks.append(block)
+            self.level_db = self._gate.last_level_db
+            # An open stream can deliver digital silence indefinitely. Warn
+            # once per quiet stretch without treating the noise as a request.
+            if self._gate.last_level_db < -85:
+                self._quiet_blocks += 1
+                if self._quiet_blocks == 64:
+                    events.append(("quiet", "Mic very quiet · check input or speak closer"))
+            else:
+                self._quiet_blocks = 0
             if self._gate.last_level_db > self._gate.last_threshold_db:
                 self._voiced += 1
                 if self._voiced == 2:  # ignore single-block clicks

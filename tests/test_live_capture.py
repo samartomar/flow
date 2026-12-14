@@ -59,6 +59,23 @@ class TestLiveCapture(unittest.TestCase):
         self.live.start()
         self.mic = self.mics[-1]
 
+    def test_near_silence_warns_once_then_recovers_without_submitting_noise(self):
+        self.live.poll()
+        self.mic.blocks = [QUIET + 10 ** (-99.3 / 20)] * 172
+        self.assertEqual([k for k, _ in self.live.poll()], ["quiet"])
+        self.mic.blocks = [QUIET] * 64
+        self.assertEqual(self.live.poll(), [])
+        self.asr.text.assert_not_called()
+        self.mic.blocks = TURN
+        self.assertIn(("speech", ""), self.live.poll())
+        self.assertEqual(self.wait_result(), [("text", "hello")])
+
+    def test_input_opens_but_no_audio_arrives(self):
+        self.live.poll()
+        with patch("flow.live_capture.time.monotonic", return_value=time.monotonic() + 15):
+            self.assertEqual(self.live.poll()[0][0], "error")
+        self.assertTrue(self.mic.stopped)
+
     def wait_result(self):
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:

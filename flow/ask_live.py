@@ -26,6 +26,10 @@ class AskLive:
     def queued(self):
         return len(self._queue)
 
+    @property
+    def level_db(self):
+        return getattr(self._capture, "level_db", -180.0)
+
     def toggle(self):
         if self.enabled:
             self.stop()
@@ -51,8 +55,9 @@ class AskLive:
         try:
             device = getattr(s.mic, "want", None) or getattr(s.mic, "pinned", None)
             self._voice = self._speech_factory()
-            self._capture = self._capture_factory(s.asr, device=device)
+            self._capture = self._capture_factory(s.asr, device=device, profile=s.profile)
             self._capture.start()
+            s.diag.write("ask_mic", effect="opening")
         except Exception:
             self.stop()
             self.status = "Live couldn't start · check microphone"
@@ -76,6 +81,7 @@ class AskLive:
                     self._voice.close()
             self._capture = self._voice = None
             self.session.return_mic()
+            self.session.diag.write("ask_mic", effect="stopped")
 
     def interrupt(self):
         if self.enabled:
@@ -137,12 +143,18 @@ class AskLive:
             self.interrupt()
         self._capture.playback(self._voice.playing or s.talking)
         for kind, value in self._capture.poll():
+            if kind != "text":
+                s.diag.write("ask_mic", effect=kind)
             if kind == "error":
                 self.stop()
                 self.status = value
                 return
             if kind == "ready":
                 self._ready = True
+            if kind == "quiet":
+                self._notice = value
+            if kind == "empty":
+                self._notice = "Didn't catch that · please repeat"
             if kind == "speech":
                 self._hearing = True
                 self._notice = ""

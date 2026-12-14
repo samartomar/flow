@@ -1143,12 +1143,18 @@ class TkFlowWindow:
 
     def _sync_live_status(self, live):
         label = self.widget("live-status")
+        meter = self.widget("live-meter")
+        if meter is not None:
+            level = getattr(live, "level_db", -180)
+            for i in range(8):
+                active = level > -84 + 8 * i
+                meter.itemconfigure(str(i + 1), fill=self.palette["ask-mark" if active else "control-edge"])
         text = live.status or "Listening…"
         stop = self.widget("stop-voice")
         if label.cget("text") != text:
             label.configure(text=text)
         if live.speaking and not stop.winfo_manager():
-            label.configure(wraplength=WINDOW_W - 44 - stop.winfo_reqwidth())
+            label.configure(wraplength=WINDOW_W - 82 - stop.winfo_reqwidth())
             stop.pack(side="right", before=label)
         elif not live.speaking and stop.winfo_manager():
             stop.pack_forget()
@@ -1184,6 +1190,12 @@ class TkFlowWindow:
         if live is not None and (live.enabled or live.status):
             row = tk.Frame(parent, bg=self.palette["sheet"])
             row.pack(fill="x", pady=(0, 7))
+            if live.enabled:
+                meter = self._register("live-meter", tk.Canvas(
+                    row, width=32, height=14, bg=self.palette["sheet"], highlightthickness=0))
+                meter.pack(side="left", padx=(5, 1))
+                for i in range(8):
+                    meter.create_rectangle(i * 4, 2, i * 4 + 2, 12, outline="")
             self._register("stop-voice", self._button(row, "Stop voice", live.interrupt))
             self._register("live-status", self._label(
                 row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=WINDOW_W - 44,
