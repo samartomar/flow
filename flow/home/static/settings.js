@@ -30,7 +30,7 @@
   const switchRow = ({name, value, on, action}) =>
     `<div class="settings-value-row"><span class="settings-name">${esc(name)}</span>` +
     `<span class="settings-value">${esc(value)}</span><button type="button" class="settings-switch" role="switch"` +
-    ` aria-checked="${on ? "true" : "false"}" data-act="${esc(action)}"><span class="settings-switch-track"></span>` +
+    ` aria-checked="${on ? "true" : "false"}" data-act="${esc(action)}" aria-label="${esc(name)}"><span class="settings-switch-track"></span>` +
     `<span>${on ? "On" : "Off"}</span></button></div>`;
   const fallback = (name, data) => {
     if (name === "everyday") return `<div class="settings-group"><h4>Listening</h4><div class="settings-rows">` +

@@ -1,0 +1,168 @@
+"""Mac Live's Settings installs are opt-in, scoped to verified assets."""
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from flow import live_models as models
+
+
+class LiveModels(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = tmp / "models/live"
+        self.cache = tmp / "prototype"
+        self.runtime = Mock()
+        self.enterContext(patch.dict(sys.modules, {"flow.live_runtime": self.runtime}))
+        self.enterContext(patch.object(models, "_root", return_value=self.root))
+        self.enterContext(patch.object(models, "_jobs", {}))
+        self.enterContext(patch.dict("os.environ", FLOW_LIVE_VOICE_DIR=str(self.cache)))
+        self.source = {}
+        catalog = {}
+        for key, name in (("qwen", "qwen"), ("amphion", "weights")):
+            source = self.cache / name / "nested/config.json"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"test")
+            self.source[key] = source
+            catalog[key] = dict(repo="source/pack", revision="c" * 40, files={
+                "nested/config.json": [4, hashlib.sha256(b"test").hexdigest()]})
+        self.enterContext(patch.object(models, "_MANIFEST", catalog))
+
+    def status(self, key="qwen"):
+        return next(item for item in models.packs() if item["id"] == key)
+
+    def wait(self, key="qwen", state="installed"):
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            if self.status(key)["state"] == state:
+                return
+            time.sleep(.005)
+        self.fail(self.status(key))
+
+    def test_no_implicit_install_or_external_removal(self):
+        self.assertEqual(self.status()["state"], "available")
+        self.runtime.ensure_runtime.assert_not_called()
+        self.assertFalse(self.root.exists())
+        with self.assertRaises(ValueError):
+            models.change("qwen", "remove")
+        models.change("qwen", "download")
+        self.wait()
+        self.assertEqual(self.status()["bytes"], 4)
+        self.assertEqual(self.status()["progress"], 100)
+        self.assertEqual(models.pack_path("qwen"), self.root / "qwen")
+        self.assertFalse((self.root / "qwen").is_symlink())
+        self.assertEqual((self.root / "qwen/nested/config.json").read_bytes(), b"test")
+        models.change("amphion", "download")
+        self.wait("amphion")
+        models.change("qwen", "remove")
+        self.runtime.remove_runtime.assert_not_called()
+        models.change("amphion", "remove")
+        self.runtime.remove_runtime.assert_called_once()
+        self.assertEqual(self.source["qwen"].read_bytes(), b"test")
+
+    def test_verified_fetch_pins_the_revision(self):
+        self.source["qwen"].unlink()
+        real = models.parakeet._download
+        seen = []
+
+        def fetch(url, *args):
+            seen.append(url)
+            self.source["qwen"].write_bytes(b"test")
+            real(self.source["qwen"].as_uri(), *args)
+
+        with patch.object(models.parakeet, "_download", fetch):
+            models.change("qwen", "download")
+            self.wait()
+        self.assertEqual(seen, ["https://huggingface.co/source/pack/resolve/" + "c" * 40
+                                + "/nested/config.json"])
+
+    def test_checksum_failure_retries_and_damage_disables_pack(self):
+        self.source["qwen"].write_bytes(b"oops")
+        real = models.parakeet._download
+
+        def corrupt_download(url, *args):
+            real(self.source["qwen"].as_uri(), *args)
+
+        with patch.object(models.parakeet, "_download", side_effect=corrupt_download) as fetch:
+            models.change("qwen", "download")
+            self.wait(state="error")
+            self.assertEqual(fetch.call_count, 2)
+            self.assertTrue(fetch.call_args.args[0].startswith("https://"))
+        self.assertIsNone(models.pack_path("qwen"))
+        self.runtime.ensure_runtime.assert_not_called()
+        self.assertFalse(list(self.root.iterdir()))
+        self.source["qwen"].write_bytes(b"test")
+        models.change("qwen", "download")
+        self.wait()
+        (self.root / "qwen/nested/config.json").write_bytes(b"broken")
+        self.assertIsNone(models.pack_path("qwen"))
+        models.change("qwen", "download")
+        self.wait()
+
+    def test_missing_runtime_can_be_repaired_without_downloading_again(self):
+        models.change("qwen", "download")
+        self.wait()
+        self.runtime.runtime_python.return_value = None
+        self.assertIsNone(models.pack_path("qwen"))
+        self.runtime.ensure_runtime.side_effect = lambda: setattr(
+            self.runtime.runtime_python, "return_value", Path("python"))
+        with patch.object(models.parakeet, "_download") as fetch:
+            models.change("qwen", "download")
+            self.wait()
+            fetch.assert_not_called()
+
+    def test_runtime_setup_errors_are_actionable_and_leave_no_installed_pack(self):
+        self.runtime.ensure_runtime.side_effect = ValueError("Install uv first.")
+        models.change("qwen", "download")
+        self.wait(state="error")
+        self.assertEqual(self.status()["error"], "Install uv first.")
+        self.assertIsNone(models.pack_path("qwen"))
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_cancel_and_duplicate_action_during_install(self):
+        release = threading.Event()
+        started = threading.Event()
+
+        def blocked(url, dest, file, before, total, report, cancelled):
+            report(2, 4)
+            started.set()
+            release.wait(2)
+            if cancelled():
+                raise models.parakeet.Cancelled()
+
+        with patch.object(models.parakeet, "_download", blocked):
+            models.change("qwen", "download")
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.status()["progress"], 50)
+                self.assertIsNone(models.pack_path("qwen"))
+                for action in ("download", "remove"):
+                    with self.assertRaises(ValueError):
+                        models.change("qwen", action)
+                models.change("qwen", "cancel")
+            finally:
+                release.set()
+            self.wait(state="available")
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_unknown_targets_links_and_unrelated_files_are_preserved(self):
+        for key in ("../qwen", "other", None, []):
+            with self.assertRaises(ValueError):
+                models.change(key, "remove")
+        self.root.mkdir(parents=True)
+        target = self.root / "qwen"
+        target.symlink_to(self.cache)
+        for action in ("download", "remove"):
+            with self.assertRaises(ValueError):
+                models.change("qwen", action)
+        target.unlink()
+        models.change("qwen", "download")
+        self.wait()
+        (target / "other").write_text("mine")
+        with self.assertRaises(ValueError):
+            models.change("qwen", "remove")
+        self.assertTrue((target / "other").exists())

@@ -9,13 +9,14 @@ from .settings_mac_data import MacDataService, open_at_login as _open_at_login
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
+    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
 
     def settings(self, _body: dict) -> dict:
         from ..audio import input_devices
+        from .services.settings_speech_agent import live_settings
 
         s = self.api.session
         profile = self.api.profile
@@ -141,6 +142,7 @@ class SettingsService:
                          "event": button_event,
                          "device_name": getattr(hotkeys, "recorder_device_name", "")},
             "speech_model": self.api._speech_card(),
+            **live_settings(self.api),
             "agent": {"current": live["agent"],
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
                       "choices": ["auto"] + [c.name for c in _api.available()]},
@@ -320,6 +322,12 @@ class SettingsService:
         from .services.settings_speech_agent import change_build
 
         change_build(self.api, body)
+        return self.api.settings({})
+
+    def settings_ask_live(self, body: dict) -> dict:
+        from .services.settings_speech_agent import change_live
+
+        change_live(self.api, body)
         return self.api.settings({})
 
     def report_preview(self, _body: dict) -> dict:

@@ -646,6 +646,7 @@ class Profile:
         self.live_voice: bool = False
         # Independent of the realtime provider and regular read-aloud voice.
         self.ask_live_voice: str | None = None
+        self.ask_live_enabled = False
         #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
         #: executable, lower case, to "draft" (they wait as a draft you talk to and then
         #: send) or "paste" (at once). An app not named pastes at once, as Flow always has.
@@ -834,6 +835,7 @@ class Profile:
         self.acp = take("acp", _flag, False)
         self.live_voice = take("live_voice", _flag, False)
         self.ask_live_voice = take("ask_live_voice", _text)
+        self.ask_live_enabled = take("ask_live_enabled", _flag, False)
         landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
         self.landing = {k.lower(): v for k, v in landing.items()
                         if isinstance(k, str) and v in ("draft", "paste")}
@@ -999,6 +1001,7 @@ class Profile:
             "acp": self.acp,
             "live_voice": self.live_voice,
             "ask_live_voice": self.ask_live_voice,
+            "ask_live_enabled": self.ask_live_enabled,
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),

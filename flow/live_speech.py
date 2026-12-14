@@ -1,14 +1,7 @@
-"""Interruptible, local-only playback for the opt-in Mac Ask Live prototype.
-
-Only verified fixed acknowledgements use cached audio. Other words come from
-Flow, piped over stdin to a local Qwen speaker or macOS say. No project text
-is passed to a conversational model or written to an audio file.
-"""
+"""Local playback through installed Mac voices or a managed Qwen pack."""
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import select
@@ -17,16 +10,6 @@ import threading
 
 from .speak import say_safe
 
-# The first sample is the bounded AmphionLive 1.7B social response. Only
-# the exact files checked in the offline experiment may speak for Flow.
-_CLIPS = {
-    "You're welcome.": ("parallel-thanks", "e2531e98b30d1cdd0c6e387c434e6a2d2393750615bdb32a5dbe89128731ec7e"),
-    "Hello!": ("greeting", "2535946b266a0925f2ad574d0c8e7be03c42dc269d3a71554c3a5ad91be360f1"),
-    "Let me check.": ("ack", "f2e092d7f5f399cc20ab95d650ca62a68cea13a6ea9063a5a49ddde6f269016f"),
-    "Still working on it.": ("progress", "641c1e4e2a01cdbac375750913a137947cf7dbdda4459aa992b956f6b74793a0"),
-    "I don't have a confirmed result yet.": ("unconfirmed", "a4942675fe39ccb69c7d5093514eb9e9752106273575fbf3dda63f06d54c2770"),
-    "I'm ready.": ("ready", "92f8820bc8c9c8423fd0e132aca0d2c8e6d5aecc43930014eeaa89ea848972c1"),
-}
 _SOCIAL = {
     "You're welcome.", "Hello!", "I'm good, thanks. How are you?",
     "I'm here to help. What's on your mind?",
@@ -35,23 +18,8 @@ _DIGITS = "zero one two three four five six seven eight nine".split()
 
 
 def _runtime() -> Path | None:
-    try:
-        value = os.getenv("FLOW_LIVE_VOICE_DIR") or (Path.home() / ".flow/live-voice-dir").read_text()
-        path = Path(value.strip())
-        return path if path.is_absolute() and path.is_dir() else None
-    except (OSError, ValueError):
-        return None
-
-
-def _clip(folder: Path, line: str) -> Path | None:
-    name, digest = _CLIPS[line]
-    path = folder / (name + ".wav")
-    try:
-        if path.stat().st_size < 1_000_000 and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
-            return path
-    except OSError:
-        pass
-    return None
+    from .live_models import pack_path
+    return pack_path("qwen")
 
 
 def _spoken(text: str) -> str:
@@ -67,16 +35,8 @@ def _spoken(text: str) -> str:
 
 
 def _neural(folder: Path, speaker="ryan"):
-    runtime = folder.parent / "amphion4"
-    python = runtime / ".venv/bin/python"
-    if not (python.is_file() and (folder / "qwen/model.safetensors").is_file()
-            and (runtime / "AmphionLive/mac/amphionlive_mlx/talker.py").is_file()):
-        return None
-    env = dict(PATH="/usr/bin:/bin", HOME=str(folder / "home"),
-               HF_HOME=str(folder / "home/hf"), HF_HUB_OFFLINE="1", TOKENIZERS_PARALLELISM="false")
-    return subprocess.Popen([str(python), "-I", "-u", str(Path(__file__).with_name("_live_talker.py")), speaker],
-                            cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, bufsize=0)
+    from .live_runtime import launch
+    return launch("_live_talker.py", folder, speaker)
 
 
 class LiveSpeech:
@@ -120,7 +80,6 @@ class LiveSpeech:
             self._lock.notify()
 
     def _work(self):
-        folder = _runtime()
         try:
             while True:
                 with self._lock:
@@ -130,7 +89,7 @@ class LiveSpeech:
                     line, token = self._pending, self._epoch
                     self._pending = ""
                 try:
-                    self._play(folder, line, token)
+                    self._play(_runtime(), line, token)
                 finally:
                     with self._lock:
                         if token == self._epoch:
@@ -149,10 +108,6 @@ class LiveSpeech:
         if self.selection.startswith("say:"):
             name = self.selection[4:]
             if self._native(["/usr/bin/say", "-v", name], say_safe(line).encode(), token, 12 + len(line) / 5):
-                return
-        elif folder and not self.selection and line in _CLIPS:
-            clip = _clip(folder, line)
-            if clip and self._native(["/usr/bin/afplay", str(clip)], None, token, 10):
                 return
         elif folder and self._synthesize(folder, line, token):
             return

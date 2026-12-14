@@ -32,6 +32,7 @@ class AskLiveTest(unittest.TestCase):
     def setUp(self):
         self.s = s = session()
         self.addCleanup(s.close)
+        s.profile = Mock(ask_live_enabled=True, ask_live_voice=None)
         self.window = FlowWindow(s, Mock())
         s.flow_window = self.window
         self.window.open("conversation")
@@ -81,26 +82,32 @@ class AskLiveTest(unittest.TestCase):
             self.say("Are you done?")
             self.assertNotIn("working", self.voice.speak.call_args.args[0])
             self.say("What is four plus four?")
+            self.assertFalse(self.s.asking)
+            self.say("Ask Flow!")
             self.assertTrue(self.s.asking)
             self.say("Any updates?")
             self.voice.speak.assert_called_with("Still working on it.")
             self.say("Explain that result.")
-            self.assertEqual(self.live.queued, 1)
+            self.assertIn("Explain", self.live.draft)
+            self.assertFalse(self.live.handoff())
             release.set()
             pump(self.s, lambda ev: not self.s.asking)
             self.live.tick()
+            agent.assert_called_once()
+            self.assertTrue(self.live.handoff())
             pump(self.s, lambda ev: not self.s.asking)
             self.live.tick()
             self.assertEqual(len(agent.call_args_list), 2)
             self.assertIn("Explain that result.", agent.call_args.args[0])
             self.assertEqual(self.s.reply, "The result is eight.")
-            self.assertEqual(self.live.queued, 0)
+            self.assertEqual(self.live.draft, "")
             self.voice.speak.assert_called_with(self.s.reply)
 
-    def test_late_reply_after_stop_cannot_speak_or_dispatch_queue(self):
+    def test_late_reply_after_stop_cannot_speak_or_dispatch_draft(self):
         self.begin()
         with patch("flow.session.ask", return_value=("Late answer", "local")) as agent:
             self.say("Find the bug")
+            self.assertTrue(self.live.handoff())
             self.say("And fix it")
             self.live.stop()
             self.voice.reset_mock()
@@ -108,7 +115,7 @@ class AskLiveTest(unittest.TestCase):
             self.live.tick()
             agent.assert_called_once()
             self.voice.speak.assert_not_called()
-            self.assertEqual(self.live.queued, 0)
+            self.assertEqual(self.live.draft, "")
 
     def test_speaker_feedback_and_interrupt(self):
         self.begin()
@@ -144,7 +151,7 @@ class AskLiveTest(unittest.TestCase):
 
         mic = FakeMic()
         self.live._capture_factory = LiveCapture
-        self.s.profile = Mock(calibrated=True, floor_db=-69.8)
+        self.s.profile = Mock(calibrated=True, floor_db=-69.8, ask_live_enabled=True)
         self.s.profile.margin_db.return_value = 11.9
         with patch("flow.live_capture.Mic", return_value=mic):
             self.begin()
@@ -168,14 +175,16 @@ class AskLiveTest(unittest.TestCase):
         self.live.tick()
         self.assertFalse(self.capture.muted)
 
-    def test_cancellation_discards_dependent_followups(self):
+    def test_cancel_preserves_unsent_thoughts(self):
         self.begin()
         with patch("flow.session.ask", return_value=("late", "local")) as agent:
             self.say("First request")
+            self.assertTrue(self.live.handoff())
             self.say("Then do that again")
+            self.voice.reset_mock()
             self.assertTrue(self.s.stop_ask())
             self.live.tick()
-            self.assertEqual(self.live.queued, 0)
+            self.assertEqual(self.live.draft, "Then do that again")
             self.voice.stop.assert_called_once()
             self.assertTrue(agent.call_count <= 1)
 
@@ -183,6 +192,7 @@ class AskLiveTest(unittest.TestCase):
         self.begin()
         with patch("flow.session.ask", return_value=("Answer", "local")) as agent:
             self.say("What's the time?")
+            self.assertTrue(self.live.handoff())
             self.capture.events.append(("speech", ""))
             self.live.tick()
             self.voice.reset_mock()
@@ -206,6 +216,7 @@ class AskLiveTest(unittest.TestCase):
             agent.assert_not_called()
             self.voice.reset_mock()
             self.say("Hey, how are you handling errors?")
+            self.assertTrue(self.live.handoff())
             self.voice.speak.assert_not_called()
             pump(self.s, lambda ev: not self.s.asking)
             self.live.tick()
@@ -219,18 +230,44 @@ class AskLiveTest(unittest.TestCase):
             self.assertFalse(self.s.asking)
             self.voice.speak.assert_not_called()
             self.say("check the project name.")
+            self.assertTrue(self.live.handoff())
             pump(self.s, lambda ev: not self.s.asking)
             self.assertIn("And then check the project name.", agent.call_args.args[0])
 
-    def test_abandoned_fragment_expires_and_cannot_contaminate_next_request(self):
+    def test_no_timeout_or_mention_sends_and_clear_discards(self):
         self.begin()
-        with patch("flow.ask_live.monotonic", return_value=10):
-            self.say("I don't know what to say to you 'cause uh")
+        with patch("flow.session.ask") as agent:
+            for text in ("I want to ask Flow later.", "Try another idea.", "Don't ask Flow."):
+                self.say(text)
+            for _ in range(30):
+                self.live.tick()
+            agent.assert_not_called()
+            self.assertIn("another idea", self.live.draft)
+            self.assertFalse(self.s.exchanges)
+            self.live.clear_draft()
+            self.say("Ask Flow")
             self.assertFalse(self.s.asking)
-        with patch("flow.ask_live.monotonic", return_value=22):
-            self.live.tick()
-            self.say("Hello!")
-            self.voice.speak.assert_called_once_with("Hello!", social=True)
+            self.assertEqual(self.live.draft, "")
+
+    def test_disabled_or_revoked_live(self):
+        self.s.profile.ask_live_enabled = False
+        self.live.toggle()
+        self.assertFalse(self.live.enabled)
+        self.s.profile.ask_live_enabled = True
+        self.begin()
+        self.say("Just thinking")
+        self.s.profile.ask_live_enabled = False
+        self.live.tick()
+        self.assertFalse(self.s.mic_on_loan)
+        self.assertFalse(self.live.draft)
+
+    def test_refused_handoff_preserves_exact_pending_draft(self):
+        self.begin()
+        self.say("Hello, check my idea")
+        with patch.object(self.window, "ask", return_value="No provider") as send:
+            self.assertFalse(self.live.handoff())
+            send.assert_called_once_with("Hello, check my idea")
+        self.assertEqual(self.live.draft, "Hello, check my idea")
 
     def test_voice_choice_survives_restart_and_leaves_regular_voice_alone(self):
         import tempfile
@@ -239,6 +276,7 @@ class AskLiveTest(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(directory) / "profile.json"
         self.s.profile = Profile(path)
+        self.s.profile.ask_live_enabled = True
         self.s.profile.voice = "Aman"
         self.begin()
         self.live.choose_voice("say:Karen")
@@ -249,3 +287,29 @@ class AskLiveTest(unittest.TestCase):
         self.live.preview_voice()
         self.live.tick()
         self.voice.speak.assert_called_once()
+
+    def test_reflection_is_display_only_and_never_included_in_handoff(self):
+        from pathlib import Path
+        self.begin()
+        self.say("Review the proposed layout.")
+        proc = Mock()
+        proc.communicate.return_value = (b"What should be easier to find?", None)
+        with (patch("flow.live_models.pack_path", return_value=Path("/local")),
+              patch("flow.live_runtime.launch", return_value=proc),
+              patch("flow.session.ask", return_value=("Done", "local")) as agent):
+            self.live.reflect()
+            pump(self.s, lambda ev: self.live.reflection.endswith("?"))
+            self.assertEqual(self.live.reflection, "What should be easier to find?")
+            agent.assert_not_called()
+            self.assertTrue(self.live.handoff())
+            pump(self.s, lambda ev: not self.s.asking)
+            self.assertIn("Review the proposed layout.", agent.call_args.args[0])
+            self.assertNotIn("easier to find", agent.call_args.args[0])
+            self.assertFalse(self.live.reflection)
+
+    def test_rejected_live_fragments_are_not_recorded_in_history(self):
+        self.begin()
+        self.s.history = Mock()
+        self.s.asr.take_drops = Mock(return_value=[Mock(final=True, text="Local only")])
+        self.s._pump_drops()
+        self.s.history.keep.assert_not_called()

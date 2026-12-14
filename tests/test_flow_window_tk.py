@@ -60,7 +60,9 @@ class RealTkFlowWindowTest(unittest.TestCase):
     def live_controller(self):
         live = self.s.ask_live = SimpleNamespace(
             enabled=False, status="", speaking=False, tick=mock.Mock(), interrupt=mock.Mock(),
-            read_aloud=mock.Mock(return_value=True),
+            read_aloud=mock.Mock(return_value=True), available=True, has_qwen=True,
+            draft="", can_handoff=False, clear_draft=mock.Mock(), handoff=mock.Mock(),
+            has_amphion=False, can_reflect=False, reflection="", reflect=mock.Mock(),
         )
 
         def start():
@@ -146,13 +148,111 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         button = self.view.widget("live-voice")
         self.assertTrue(button.winfo_ismapped())
-        with mock.patch.object(tk.Menu, "tk_popup"), mock.patch("flow.live_speech._runtime", return_value=self.tmp.name):
+        with mock.patch.object(tk.Menu, "tk_popup"):
             button.invoke()
             menu = button.voice_menu
             menu.invoke("Serena · Qwen")
             live.choose_voice.assert_called_once_with("qwen:serena")
             menu.invoke("Preview voice")
             live.preview_voice.assert_called_once_with()
+            live.has_qwen = False
+            button.invoke()
+            self.assertNotIn("Serena · Qwen", [
+                button.voice_menu.entrycget(i, "label")
+                for i in range(button.voice_menu.index("end") + 1)
+                if button.voice_menu.type(i) == "radiobutton"
+            ])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_setting_updates_open_conversation_and_disabled_switch_cannot_start(self):
+        live = self.live_controller()
+        live.available = False
+        self.w.open("conversation")
+        self.update()
+        self.assertIsNone(self.view.widget("live-toggle"))
+        self.w.toggle_live()
+        self.assertFalse(live.enabled)
+        live.available = True
+        self.view._poll_window()
+        self.view.widget("live-toggle").invoke()
+        self.assertTrue(live.enabled)
+        live.available = False
+        self.view._poll_window()
+        self.assertFalse(live.enabled)
+        self.assertIsNone(self.view.widget("live-toggle"))
+        self.assertIsNone(self.view.widget("live-draft"))
+        self.assertIsNotNone(self.view.widget("composer-mic"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_local_draft_updates_without_sending_or_replacing_typed_entry(self):
+        live = self.live_controller()
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.update()
+        entry = self.view.widget("composer-entry")
+        self.view._edit_entry(None)
+        entry.insert(0, "Typed separately")
+        draft = self.view.widget("live-draft")
+        self.assertIn("Ask Flow", draft.get("1.0", "end-1c"))
+        self.view.widget("live-handoff").invoke()
+        live.handoff.assert_not_called()
+        live.draft = "What if I moved the panel?"
+        self.view._poll_window()
+        self.assertEqual(draft.get("1.0", "end-1c"), live.draft)
+        self.assertEqual(str(draft.cget("state")), "disabled")
+        self.view.widget("live-handoff").invoke()
+        live.handoff.assert_not_called()
+        live.can_handoff = True
+        self.view._poll_window()
+        self.view.widget("live-handoff").invoke()
+        live.handoff.assert_called_once_with()
+        self.view.widget("live-clear").invoke()
+        live.clear_draft.assert_called_once_with()
+        live.draft, live.can_handoff = "", False
+        self.view._poll_window()
+        self.assertNotIn("moved", draft.get("1.0", "end-1c"))
+        self.assertIs(self.view.widget("composer-entry"), entry)
+        self.assertEqual(entry.get(), "Typed separately")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_long_local_draft_fits_at_largest_text_size(self):
+        live = self.live_controller()
+        self.w.open("conversation")
+        self.view.set_text_scale(2.0)
+        self.view.widget("live-toggle").invoke()
+        live.draft, live.can_handoff = "A long phrase. " * 220, True
+        live.has_amphion = live.can_reflect = True
+        live.reflection = "A long reflection. " * 8
+        self.view._poll_window()
+        self.update()
+        draft = self.view.widget("live-draft")
+        self.assertEqual(draft.get("1.0", "end-1c"), live.draft)
+        self.assertLess(draft.yview()[1] - draft.yview()[0], 1.0)
+        for name in ("live-clear", "live-reflect", "live-handoff", "live-toggle", "composer-entry", "live-voice"):
+            widget = self.view.widget(name)
+            self.assertTrue(widget.winfo_ismapped(), name)
+            self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth(), name)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_reflection_is_local_and_separate_from_handoff(self):
+        live = self.live_controller()
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.assertIsNone(self.view.widget("live-reflect"))
+        live.has_amphion = live.can_reflect = True
+        live.draft = "Move the button left."
+        self.view._poll_window()
+        self.view.widget("live-reflect").invoke()
+        live.reflect.assert_called_once_with()
+        live.reflection, live.can_reflect = "What happens on a narrow screen?", False
+        self.view._poll_window()
+        self.update()
+        self.assertTrue(self.view.widget("live-reflection").winfo_ismapped())
+        self.assertIn(live.reflection, self.view.widget("live-reflection").get("1.0", "end-1c"))
+        self.assertEqual(self.view.widget("live-draft").get("1.0", "end-1c"), live.draft)
+        self.view.widget("live-reflect").invoke()
+        live.reflect.assert_called_once_with()
+        live.handoff.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
     def test_live_mic_stops_when_leaving_ask(self):

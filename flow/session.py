@@ -2430,6 +2430,9 @@ class Session:
         if take is None:
             return
         for drop in take():
+            # Rejected Live fragments are local, too. Never add them to History.
+            if getattr(vars(self).get("ask_live"), "enabled", False):
+                continue
             self._emit("drop", drop.announce())
             # A final's rejection is the one that decided what reached the draft; a
             # partial's is replaced by the final a second later either way. Kept so the

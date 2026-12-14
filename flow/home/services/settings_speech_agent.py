@@ -64,3 +64,55 @@ def change_build(api, body: dict) -> None:
     changed = downloads.pause(spec.name) if action == "pause" else downloads.resume(spec.name)
     if not changed:
         raise ApiError("that download is not in a state for this action")
+
+
+def _has_live(api) -> bool:
+    import sys
+
+    return (sys.platform == "darwin" and api.profile is not None
+            and getattr(api.session, "ask_live", None) is not None)
+
+
+def live_settings(api) -> dict:
+    if not _has_live(api):
+        return {}
+    from ...live_models import packs
+
+    return {"ask_live": {
+        "enabled": bool(getattr(api.profile, "ask_live_enabled", False)),
+        "packs": [{**pack, "size": human(pack["bytes"])} for pack in packs()],
+    }}
+
+
+def change_live(api, body: dict) -> None:
+    from ..api import ApiError
+
+    if not _has_live(api):
+        raise ApiError("Ask Live is available in the Mac app with a saved profile", 404)
+
+    if set(body) == {"enabled"} and isinstance(body["enabled"], bool):
+        def apply():
+            profile = api.profile
+            before = profile.ask_live_enabled
+            profile.ask_live_enabled = body["enabled"]
+            if not profile.save():
+                profile.ask_live_enabled = before
+                raise ApiError("Could not save the Ask Live preference")
+            if not profile.ask_live_enabled:
+                api.session.ask_live.stop()
+
+        api._call(apply)
+        return
+
+    from ...live_models import change, packs
+
+    action, key = body.get("action"), body.get("pack")
+    if (set(body) != {"pack", "action"} or action not in ("download", "cancel", "remove")
+            or not any(pack["id"] == key for pack in packs())):
+        raise ApiError("Choose an available Live model and action")
+    if action == "remove":
+        api._call(lambda: api.session.ask_live.stop())
+    try:
+        change(key, action)
+    except (OSError, ValueError) as exc:
+        raise ApiError(str(exc), 409) from exc

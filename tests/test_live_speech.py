@@ -1,5 +1,4 @@
 """Mac Live playback without opening an output device."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -38,7 +37,7 @@ class TestLiveSpeech(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name)
-        self.enterContext(patch.dict(os.environ, {"FLOW_LIVE_VOICE_DIR": str(self.path)}))
+        self.runtime = self.enterContext(patch.object(live, "_runtime", return_value=None))
         self.real_popen = subprocess.Popen
         self.launch = self.enterContext(patch.object(subprocess, "Popen"))
         self.player = Player()
@@ -74,12 +73,12 @@ class TestLiveSpeech(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.launch.call_args.args[0], ["/usr/bin/say"])
 
-    def test_verified_clip_uses_afplay_and_failure_uses_say(self):
-        self.launch.side_effect = [Player(code=1), self.player]
-        with patch.object(live, "_clip", return_value=self.path / 'greeting.wav'):
+    def test_model_is_discovered_after_live_starts(self):
+        self.runtime.return_value = self.path
+        with patch.object(live, "_neural", return_value=None) as launch:
             self.voice.speak("Hello!", social=True)
             self.wait_idle()
-        self.assertEqual(self.launch.call_args_list[0].args[0][0], "/usr/bin/afplay")
+            launch.assert_called_once_with(self.path, "ryan")
         self.assertEqual(self.player.input.strip(), b"Hello!")
 
     def test_stop_and_close_cancel_playback_without_late_fallback(self):
@@ -112,6 +111,7 @@ for line in sys.stdin:
     print('playing', flush=True)
     sys.stdin.readline()
 """
+        self.runtime.return_value = self.path
         proc = self._worker(script)
         try:
             with patch.object(live, "_neural", return_value=proc):
@@ -129,6 +129,7 @@ for line in sys.stdin:
             proc.wait()
 
     def test_failed_neural_start_falls_back_to_native(self):
+        self.runtime.return_value = self.path
         proc = self._worker("import sys; sys.stdin.readline(); sys.exit(1)")
         try:
             with patch.object(live, "_neural", return_value=proc):
@@ -148,7 +149,8 @@ for line in sys.stdin:
         self.voice.close()
         self.voice = live.LiveSpeech("say:Karen")
         self.addCleanup(self.voice.close)
-        with patch.object(live, "_clip") as clip, patch.object(live, "_neural") as neural:
+        self.runtime.return_value = self.path
+        with patch.object(live, "_neural") as neural:
             self.voice.speak("Hello!", social=True)
             self.wait_idle()
             self.voice.speak("Here's the result.")
@@ -156,5 +158,4 @@ for line in sys.stdin:
             self.assertEqual(self.launch.call_count, 2)
             for call in self.launch.call_args_list:
                 self.assertEqual(call.args[0], ["/usr/bin/say", "-v", "Karen"])
-            clip.assert_not_called()
             neural.assert_not_called()

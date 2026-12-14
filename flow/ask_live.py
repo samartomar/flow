@@ -1,5 +1,6 @@
 """Opt-in Mac microphone for Ask. Only Flow dispatches work and produces answers."""
-from collections import deque
+import subprocess
+import threading
 from contextlib import suppress
 import re
 from time import monotonic
@@ -9,10 +10,6 @@ from time import monotonic
 # request must reach Ask in full.
 _CHECK_IN = re.compile(
     r"(?:(?:hey|hi|hello)(?: flow)? )?how (?:are you|s it going)(?: doing)?(?: today)?"
-)
-_UNFINISHED = re.compile(
-    r"(?:^| )(?:and then|because|cause|so that|in order to|can you|could you|i want to|"
-    r"i was wondering if|i think that|what if)(?: (?:uh|um|erm))*$"
 )
 
 
@@ -27,8 +24,10 @@ class AskLive:
         self.voice_choice = getattr(session.profile, "ask_live_voice", None)
         self.enabled = False
         self.status = ""
-        self._queue = deque()
-        self._fragment = ""
+        self.draft = self.reflection = ""
+        self._reflector = None
+        self._models = {}
+        self._check_after = 0
         self._voice = self._capture = None
         self._op = None
 
@@ -37,8 +36,93 @@ class AskLive:
         return self.enabled and self._voice.busy
 
     @property
-    def queued(self):
-        return len(self._queue)
+    def available(self):
+        return getattr(self.session.profile, "ask_live_enabled", False) is True
+
+    def _pack(self, name):
+        from .live_models import pack_path
+
+        if monotonic() >= self._check_after:
+            self._models = {key: pack_path(key) for key in ("amphion", "qwen")}
+            self._check_after = monotonic() + 1
+        return self._models.get(name)
+
+    @property
+    def has_qwen(self):
+        return self._pack("qwen") is not None
+
+    @property
+    def has_amphion(self):
+        return self._pack("amphion") is not None
+
+    @property
+    def can_handoff(self):
+        return bool(self.enabled and self.available and self.draft and not self._hearing
+                    and not self.session.agent_busy and self.window.visible
+                    and not self.window.minimised and self.session.conversation == self._conversation)
+
+    def clear_draft(self):
+        self.draft = self._notice = ""
+        self._cancel_reflection()
+
+    def handoff(self):
+        """The sole Live path into Ask. Never queue a send for a future time."""
+        if not self.can_handoff:
+            if self.enabled:
+                self._notice = ("Nothing to send yet" if not self.draft else
+                                "Wait for Flow, then ask again")
+            return False
+        why = self.window.ask(self.draft)
+        if why or not self.session.asking:
+            self._notice = why or "Couldn't send · try again"
+            return False
+        self._op = self.session._ask_op
+        self._answer = ""
+        self.clear_draft()
+        self.interrupt()
+        return True
+
+    @property
+    def can_reflect(self):
+        return bool(self.enabled and self.available and self.draft and not self._hearing
+                    and self._reflector is None and self.has_amphion)
+
+    def _cancel_reflection(self):
+        self.reflection = ""
+        proc, self._reflector = self._reflector, None
+        if proc is not None:
+            with suppress(OSError):
+                proc.kill()
+
+    def reflect(self):
+        if not self.can_reflect:
+            return
+        from .live_runtime import launch
+        try:
+            proc = launch("_live_reflect.py", self._models["amphion"] / "thinker_mlx")
+        except OSError:
+            self.reflection = "Local model unavailable · check Settings"
+            return
+        self._reflector = proc
+        self.reflection = "Thinking locally…"
+        excerpt = self.draft[-3000:].encode()
+
+        def work():
+            result = ""
+            try:
+                data, _ = proc.communicate(excerpt, timeout=30)
+                result = data.decode(errors="replace").strip()
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait()
+
+            def display():
+                if self._reflector is proc:
+                    self._reflector = None
+                    self.reflection = result or "Couldn't generate a local question. Try again."
+            self.session.post(display)
+
+        threading.Thread(target=work, daemon=True, name="live-reflect").start()
 
     @property
     def level_db(self):
@@ -47,6 +131,8 @@ class AskLive:
     def toggle(self):
         if self.enabled:
             self.stop()
+            return
+        if not self.available:
             return
         s = self.session
         if (s.capturing or s.opening_mic or s.busy or s.free_talk or s.live is not None
@@ -63,7 +149,7 @@ class AskLive:
             return
         self.enabled = True
         self._conversation = s.conversation
-        self._ready = self._hearing = False
+        self._ready = self._hearing = self._heard_words = False
         self._answer = self._pending = self._notice = ""
         self.status = "Starting microphone…"
         try:
@@ -82,8 +168,7 @@ class AskLive:
             return
         self.enabled = False
         self._op = None
-        self._queue.clear()
-        self._fragment = ""
+        self.clear_draft()
         self._answer = self._pending = ""
         try:
             if self._capture:
@@ -138,8 +223,8 @@ class AskLive:
             self.stop()
         elif key in ("stop talking", "stop speaking"):
             self.interrupt()
-        elif self._fragment:
-            self._request(text, key)
+        elif re.fullmatch(r"ask\s+flow[.!?]*", text.strip(), re.I):
+            self.handoff()
         elif _CHECK_IN.fullmatch(key):
             self._voice.speak("I'm good, thanks. How are you?", social=True)
         elif key in ("what are you doing today", "what are you up to today"):
@@ -157,26 +242,15 @@ class AskLive:
                 self._voice.speak("Still working on it.")
             else:
                 self.read_aloud(self._answer or "I don't have a confirmed result yet.")
-        else:
-            self._request(text, key)
-
-    def _request(self, text, key):
-        # A pause after a connector isn't a request. Keep it local and
-        # short-lived so an abandoned thought never starts a job on a timer.
-        text = (self._fragment + " " + text).strip()
-        self._fragment = ""
-        if _UNFINISHED.search(key):
-            self._fragment = text
-            self._expires = monotonic() + 6
-        elif self.queued >= 3:
-            self._notice = "Queue full · please repeat later"
         elif text.strip():
-            self._queue.append(text.strip())
+            self._cancel_reflection()
+            self.draft = (self.draft + " " + text.strip()).strip()
+            self._notice = ""
 
     def tick(self):
         if not self.enabled:
             return
-        if (not self.window.visible or self.window.minimised
+        if (not self.available or not self.window.visible or self.window.minimised
                 or self.session.conversation != self._conversation):
             self.stop()
             return
@@ -189,13 +263,8 @@ class AskLive:
     def _pump(self):
         s = self.session
         if self._op is not None and self._op != s._ask_op:
-            # Cancellation also invalidates dependent follow-ups.
             self._op = None
-            self._queue.clear()
-            self._fragment = ""
             self.interrupt()
-        if self._fragment and not self._hearing and monotonic() >= self._expires:
-            self._fragment = ""
         self._capture.playback(self._voice.playing or s.talking)
         for kind, value in self._capture.poll():
             if kind != "text":
@@ -206,7 +275,7 @@ class AskLive:
                 return
             if kind == "ready":
                 self._ready = True
-            if kind == "quiet":
+            if kind == "quiet" and not self._heard_words:
                 self._notice = value
             if kind == "empty":
                 self._notice = "Didn't catch that · please repeat"
@@ -216,29 +285,21 @@ class AskLive:
             if kind in ("text", "empty"):
                 self._hearing = False
             if kind == "text":
+                self._heard_words = True
                 self._turn(value)
                 if not self.enabled:
                     return
-        if not self._hearing and not self._fragment and not s.talking and self._pending:
+        if not self._hearing and not s.talking and self._pending:
             self._voice.speak(self._pending)
             self._pending = ""
-        if self.queued and not (self._hearing or self._fragment or s.agent_busy or self.speaking):
-            self._notice = self.window.ask(self._queue.popleft())
-            if not self._notice and s.asking:
-                self._op = s._ask_op
-                self._answer = ""
         if self._voice.playing or s.talking:
             self._hearing = False
             self.status = "Speaking · mic paused"
         elif self._hearing:
             self.status = "Hearing you…"
-        elif self._fragment:
-            self.status = "Listening for the rest…"
         elif not self._ready:
             self.status = "Starting microphone…"
         elif self._notice:
             self.status = self._notice
-        elif self.queued:
-            self.status = f"{self.queued} queued · Listening"
         else:
             self.status = "Waiting for Flow · Listening" if s.asking else "Listening"

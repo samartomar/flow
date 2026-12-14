@@ -12,10 +12,10 @@
       "Dictation is unavailable until a speech model is ready.";
     return `${state}, ${amount}. ${available}`;
   };
-  const scheduleProgress = (model, context) => {
+  const scheduleProgress = (model, packs, context) => {
     clearTimeout(progressTimer);
     progressTimer = 0;
-    if (model.state !== "downloading") return;
+    if (model.state !== "downloading" && !packs.some(pack => pack.state === "downloading")) return;
     progressTimer = setTimeout(() => {
       if (currentSection === "speech" && context.current?.() === "settings") {
         context.run(() => context.api("settings"));
@@ -47,12 +47,38 @@
     return selector || button ? `<span class="settings-speech-controls">${selector}${button}</span>` : "";
   };
 
+  const livePack = (pack) => {
+    const downloading = pack.state === "downloading";
+    const installed = pack.state === "installed";
+    const failed = pack.state === "error";
+    const action = downloading ? "cancel" : installed ? "remove" : "download";
+    const label = downloading ? "Cancel" : installed ? "Remove" : failed ? "Retry" : "Download";
+    const percent = Math.max(0, Math.min(100, Math.round(Number(pack.progress) || 0)));
+    const status = downloading ? ` · ${percent}%` : installed ? " · Installed" : "";
+    const progress = downloading ? `<progress class="settings-speech-progress" aria-label="${esc(pack.title)} download" value="${percent}" max="100"></progress>` : "";
+    const error = failed ? `<span class="settings-detail" role="alert">${esc(pack.error || "Download failed")}</span>` : "";
+    return `<div class="settings-value-row"><span class="settings-name">${esc(pack.title)}` +
+      `<span class="settings-detail" role="status">${esc(pack.size)}${status}</span></span>` +
+      `<span class="settings-value">${esc(pack.description)}${progress}${error}</span>` +
+      `<button type="button" class="btn btn-secondary sm" data-act="ask-live-model" data-pack="${esc(pack.id)}" ` +
+      `data-action="${action}" data-title="${esc(pack.title)}" aria-label="${label} ${esc(pack.title)}">${label}</button></div>`;
+  };
+  const liveOptions = (live) => {
+    if (!live) return "";
+    const toggle = window.FlowSettings.switchRow({name: "Ask Live", on: live.enabled, action: "ask-live-toggle",
+      value: "Show Live in Ask. Spoken drafts stay on this Mac until you use Ask Flow to send the text to your agent."});
+    const models = live.packs?.length ? `<div class="settings-group settings-live-packs">` +
+      `<h4>Optional Live models</h4><div class="settings-rows">${live.packs.map(livePack).join("")}</div>` +
+      `<p class="settings-detail">Live works with built-in Mac voices. The first model needs about 520 MB of extra space for shared software.</p></div>` : "";
+    return `<div class="settings-rows">${toggle}</div>${models}`;
+  };
+
   const speech = {
     title: "Speech",
     render(data, context) {
       currentSection = "speech";
       const model = data.speech_model || {};
-      scheduleProgress(model, context);
+      scheduleProgress(model, data.ask_live?.packs || [], context);
       return `<div class="settings-rows settings-speech-rows">` +
         `<div class="settings-value-row"><span class="settings-name">Recognition</span>` +
         `<span class="settings-value">On this Mac. Your voice never leaves it.</span></div>` +
@@ -60,7 +86,8 @@
         `<span class="settings-value">${modelValue(model)}</span>${modelControl(model)}</div>` +
         `<div class="settings-value-row"><span class="settings-name">How well it hears you</span>` +
         `<span class="settings-value">On the Dictate page</span>` +
-        `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Open Dictate</button></div></div>`;
+        `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Open Dictate</button></div></div>` +
+        liveOptions(data.ask_live);
     },
     actions: {
       "speech-open-dictate": (_element, context) => {
@@ -68,6 +95,23 @@
         currentSection = "";
         window.FlowSettings.close(context);
         context.location.hash = "#/dictate";
+      },
+      "ask-live-toggle": (element, context) => {
+        const enabled = element.getAttribute("aria-checked") !== "true";
+        context.run(() => context.api("settings/ask-live", {enabled}));
+      },
+      "ask-live-model": (element, context) => {
+        const {pack, action, title} = element.dataset;
+        const apply = () => context.run(() => context.api("settings/ask-live", {pack, action}));
+        if (action === "remove") {
+          window.FlowSettings.confirm({
+            title: `Remove ${title}?`,
+            body: "This stops Live and removes the model from this Mac. You can download it again later.",
+            confirmLabel: "Remove", onConfirm: apply,
+          });
+        } else {
+          apply();
+        }
       },
       "speech-download": (element, context) => {
         context.run(() => context.api("settings/build", {

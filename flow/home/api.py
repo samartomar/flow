@@ -466,6 +466,7 @@ class Api:
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
             ("POST", "/api/settings/report-preview"): self.report_preview,
             ("POST", "/api/settings/build"): self.settings_build,
+            ("POST", "/api/settings/ask-live"): self.settings_ask_live,
             ("POST", "/api/settings/recorder/validate"): self.recorder_validate,
             ("POST", "/api/settings/recorder"): self.record_shortcut,
             ("POST", "/api/settings/theme"): self.set_theme,

@@ -378,13 +378,18 @@ class FlowWindow:
     def ask_live(self):
         return vars(self.session).get("ask_live") if sys.platform == "darwin" else None
 
+    @property
+    def live_available(self) -> bool:
+        live = self.ask_live
+        return live is not None and getattr(live, "available", True)
+
     def toggle_live(self) -> None:
         live = self.ask_live
         if live is None:
             return
         if live.enabled:
             self.stop_live()
-        elif (self.visible and not self.minimised and self.can_ask and not self.ask_recording
+        elif (self.live_available and self.visible and not self.minimised and self.can_ask and not self.ask_recording
               and (self.current is None or self.current.kind == "conversation")):
             live.toggle()
             self._live_tab = self.current if live.enabled else None
