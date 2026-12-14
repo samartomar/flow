@@ -25,6 +25,7 @@
   // answer — no field in the API for it. Read for wording only: "this PC", "Windows",
   // Ctrl were written on Windows and read wrong on the first Mac to open Home.
   const MAC = /Mac/.test(navigator.platform || navigator.userAgent || "");
+  const DEVICE = MAC ? "This Mac" : "This PC";
   const HERE = MAC ? "this Mac" : "this PC";
   const OS = MAC ? "macOS" : "Windows";
   const MOD = MAC ? "\u2318" : "Ctrl+";
@@ -1345,9 +1346,9 @@
         <button type="button" class="btn ghost sm danger" data-act="conv-delete" data-conv="${esc(v.conv)}">Delete</button></div></section>`
       : `
       <div class="composer">
-        <textarea id="ask-text" rows="${MAC ? 5 : 3}" placeholder="${shown.exchanges.length ? "Ask a follow-up" : "Ask anything"}" aria-label="Your question" ${cur.cli ? "" : "disabled"}>${esc(askDraft)}</textarea>
-        <div class="row wrap"><span class="fine grow">${MAC ? "Return adds a new line. Click Send to ask." : "Enter asks, Shift+Enter starts a new line. Or hold the talk keys and dictate into the box."}</span>
-          <button type="button" class="btn violet" data-act="ask" ${cur.cli && !cur.asking ? "" : "disabled"}>${icon("send", C.ask, 15)}${MAC ? "Send" : "Ask"}</button></div>
+        <textarea id="ask-text" rows="5" placeholder="${shown.exchanges.length ? "Ask a follow-up" : "Ask anything"}" aria-label="Your question" ${cur.cli ? "" : "disabled"}>${esc(askDraft)}</textarea>
+        <div class="row wrap"><span class="fine grow">Click Send to ask.</span>
+          <button type="button" class="btn violet" data-act="ask" ${cur.cli && !cur.asking ? "" : "disabled"}>${icon("send", C.ask, 15)}Send</button></div>
       </div>
       <div class="row">${icon("shield", C.soft, 14)}<p class="fine">${cur.cli ? `Your question${cur.workspace ? ` and the path <span class="mono">${esc(cur.workspace)}</span> go` : " goes"} to ${esc(cur.cli)}. Audio never leaves ${HERE}.` : "No agent CLI found. Install claude or codex and sign in to it to ask."}</p></div>`;
     const wrap = wrapped ? `
@@ -1408,8 +1409,8 @@
     return `<h1 class="fr-title">Talk, and Flow writes it</h1>
       <div class="fr-modes">
         ${[["type", "mic", "Dictate", "Talk, and your words land where you were typing."],
-           ["refine", "refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
-           ["ask", "ask", "Ask", "Ask your coding agent about your project, by voice."]].map(([mode, glyph, name, copy]) =>
+           ["note", "note", "Notes", "Type or dictate. Notes save automatically."],
+           ["ask", "ask", "Ask", "Type or dictate a draft. Click Send to ask."]].map(([mode, glyph, name, copy]) =>
           `<div class="fr-mode">${icon(glyph, C[mode], 22)}<b>${name}</b><p class="note">${copy}</p></div>`).join("")}
       </div><label class="fr-name">What should Flow call you?
       <input id="fr-name" class="input" maxlength="60" autocomplete="given-name" placeholder="First name (optional)" value="${esc(d.display_name || "")}"></label>
@@ -1417,7 +1418,7 @@
   }
 
   function stepAccess(d) {
-    if (!MAC && !startAccess) return `<h1 class="fr-title">Permissions</h1><p class="sub">This PC needs no Mac permission switches. Flow is ready to check your talk keys next.</p>`;
+    if (!MAC && !startAccess) return `<h1 class="fr-title">Permissions</h1><p class="sub">In Windows Settings, open Microphone privacy settings and allow desktop apps to access your microphone. You’ll test it after the talk keys.</p>`;
     const a = startAccess || d.mac_access || {};
     const rows = ACCESS_ROWS.map(([key, name, why]) => {
       const on = a[key] === "on";
@@ -1533,7 +1534,7 @@
     return `<h1 class="fr-title">You’re set</h1><div class="fr-sendoff">
       <p>${icon("terminal", C.soft, 17)} Open your terminal or editor and click where you’d type.</p>
       <p>${icon("mic", C.soft, 17)} Hold ${holdKeys(d.keys || {})} and talk. Let go, and the words land.</p>
-      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, ${MAC ? "Notes" : "Refine"} or Ask.</p>
+      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, Notes or Ask.</p>
       <p>${icon("warning", C.soft, 17)} If something stops working, the health light names the fix.</p></div>
       <section class="fr-model-card"><h2>Your speech model</h2>${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview")
         : `${modelLine(m.partial, "draws the live preview")}${modelLine(m.final, "writes the words that get pasted")}`}
@@ -1735,7 +1736,7 @@
       return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : a}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
     }
     if (settingsSection === "mac") {
-      return `<h3>This Mac</h3><div class="rows"><div class="row setting-row"><span class="name">Apps Flow ignores</span><span class="value">${esc(d.this_mac.ignored_apps.join(", ") || "None")}</span><button type="button" class="btn sm" data-act="ignored-apps">Change</button></div><div class="row setting-row"><span class="name">Pause media</span><span class="value">${d.this_mac.pause_media ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="pause-media" aria-checked="${d.this_mac.pause_media}">Change</button></div><div class="row setting-row"><span class="name">Sounds</span><span class="value">${d.this_mac.sounds ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="sounds" aria-checked="${d.this_mac.sounds}">Change</button></div></div><input id="ignored-apps" class="input" value="${esc(d.this_mac.ignored_apps.join(", "))}" aria-label="Apps Flow ignores" placeholder="Music.exe, Browser.exe">`;
+      return `<h3>${DEVICE}</h3><div class="rows"><div class="row setting-row"><span class="name">Apps Flow ignores</span><span class="value">${esc(d.this_mac.ignored_apps.join(", ") || "None")}</span><button type="button" class="btn sm" data-act="ignored-apps">Change</button></div><div class="row setting-row"><span class="name">Pause media</span><span class="value">${d.this_mac.pause_media ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="pause-media" aria-checked="${d.this_mac.pause_media}">Change</button></div><div class="row setting-row"><span class="name">Sounds</span><span class="value">${d.this_mac.sounds ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="sounds" aria-checked="${d.this_mac.sounds}">Change</button></div></div><input id="ignored-apps" class="input" value="${esc(d.this_mac.ignored_apps.join(", "))}" aria-label="Apps Flow ignores" placeholder="Music.exe, Browser.exe">`;
     }
     if (settingsSection === "data") {
       return `<h3>Your data</h3><p class="note">Your audio never leaves this computer. Dictated text and History are never in the setup report. Dictation is marked out of OS clipboard history.</p><button type="button" class="btn sm" data-act="report-preview">Preview the setup report</button>${reportPreview ? `<pre class="report-preview" tabindex="0">${esc(reportPreview)}</pre><button type="button" class="btn sm" data-act="report-copy">${icon("copy", C.text, 14)}Copy the previewed report</button>` : ""}`;
@@ -1746,11 +1747,11 @@
     if (settingsSection === "updates") {
       return `<h3>Updates</h3><div class="rows"><div class="row setting-row"><span class="name">Flow</span><span class="value">${esc(d.updates.version)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>${d.updates.ready ? `<div class="row setting-row"><span class="name">Update ready</span><span class="value">${esc(d.updates.ready)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>` : ""}</div><p id="update-line" class="note"></p>`;
     }
-    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", `${d.languages.selected.length} of 25`, "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow("This Mac", d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
+    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", `${d.languages.selected.length} of 25`, "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
   }
 
   function settingsDialog(d) {
-    const sections = [["everyday", "Every day"], ["shortcuts", "Shortcuts"], ["speech", "Speech"], ["agent", "Agent and projects"], ["mac", "This Mac"], ["data", "Your data"], ["updates", "Updates"]];
+    const sections = [["everyday", "Every day"], ["shortcuts", "Shortcuts"], ["speech", "Speech"], ["agent", "Agent and projects"], ["mac", DEVICE], ["data", "Your data"], ["updates", "Updates"]];
     return `<div class="settings-scrim"><section class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings"><nav class="settings-nav"><h2>Settings</h2>${sections.map(([id, label]) => `<button type="button" class="settings-nav-row ${settingsSection === id || (id === "everyday" && ["microphone", "languages"].includes(settingsSection)) ? "on" : ""}" data-act="settings-section" data-value="${id}">${label}</button>`).join("")}</nav><div class="settings-main"><div class="settings-head">${["microphone", "languages"].includes(settingsSection) ? '<button type="button" class="btn ghost sm" data-act="settings-section" data-value="everyday">Every day</button>' : ""}<button type="button" class="icon-btn" aria-label="Close Settings" data-act="settings-close">${icon("x", C.soft, 17)}</button></div><div class="settings-body">${settingsBody(d)}</div></div></section></div>`;
   }
 
@@ -2003,7 +2004,6 @@
   }
 
   function openFlowWindow(tab, item = "") {
-    if (!MAC) return run(() => api("flow-window/open", {tab, item}), null, false)
     const route = location.hash;
     return run(() => api("flow-window/open", {tab, item, inline: true}), null, false)
       .then(out => {
@@ -2548,11 +2548,6 @@
     }
     if (ev.key !== "Enter" && ev.keyCode !== 13) return;
     const el = ev.target;
-    if (el.id === "ask-text") {
-      // Enter asks; Shift+Enter is a new line, and an IME still composing owns the key.
-      if (!MAC && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); sendQuestion(); }
-      return;
-    }
     if (el.id === "fix-was" || el.id === "fix-said") {
       ev.preventDefault();
       const b = document.querySelector('[data-act="history-fix-always"]') || document.querySelector('[data-act="history-fix-here"]');

@@ -130,11 +130,25 @@ class TestPillConversationHome(unittest.TestCase):
         p.session.talk_end.return_value = True
         p._talk_end(send=True)
         p.session.flow_window.open.assert_not_called()
-        p.session.draft.text = "follow up"
+        p.session.draft.text = p.session.take_note_draft.return_value = "follow up"
         p.session.busy = False
         p._pump_send()
-        p.session.send.assert_called_once_with()
-        p.session.flow_window.open.assert_called_once_with("conversation")
+        p.session.send.assert_not_called()
+        p.session.flow_window.begin_capture.assert_called_once_with("ask")
+        p.session.flow_window.append_dictation.assert_called_once_with("follow up")
+        p.session.flow_window.end_capture.assert_called_once_with()
+
+    def test_draft_trigger_in_ask_mode_only_populates_the_composer(self):
+        from test_ui_compact import panel_pill
+        from flow.session import CONVERSE
+
+        p = panel_pill(mode=CONVERSE)
+        p.session.flow_window = mock.Mock()
+        p.session.draft.text = p.session.take_note_draft.return_value = "Which files?"
+        p._send(submit=True)
+        p.session.flow_window.append_dictation.assert_called_once_with("Which files?")
+        p.session.send.assert_not_called()
+        p.session.ask.assert_not_called()
 
 
 class TestConversationActions(unittest.TestCase):

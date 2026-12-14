@@ -100,7 +100,7 @@ def _supervise_windows() -> int:
         def start():
             env = dict(os.environ)
             env[CHILD_ENV] = "1"
-            return subprocess.Popen([sys.executable, *sys.argv], env=env)
+            return subprocess.Popen([sys.executable, *sys.argv[1:]], env=env)
 
         status = run_supervised(start, time.monotonic, lambda _status: None,
                                 lambda _code: None)

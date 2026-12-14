@@ -368,6 +368,7 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
             icon.notify(failure)
             self.assertEqual(user32.PostMessageW.call_args.args[1], tray._WM_TOAST_SHOW)
             icon._on_message(icon.hwnd, tray._WM_TOAST_SHOW, 0, 0)
+            tray.ctypes.windll.gdi32.GetStockObject.assert_called_once_with(tray._DEFAULT_GUI_FONT)
             texts = [call.args[2] for call in user32.CreateWindowExW.call_args_list]
             self.assertIn("Dictation has stopped", texts)
             self.assertIn("Holding your shortcut does nothing until it restarts.", texts)

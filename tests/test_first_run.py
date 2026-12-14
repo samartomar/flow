@@ -272,6 +272,15 @@ class TestTheEightSteps(unittest.TestCase):
             page = h.call("/api/start/step", {"step": "mic", "action": "verify"})[1]
         self.assertEqual(page["first_run"]["last"]["failure"], "mic_busy")
 
+    def test_windows_microphone_privacy_opens_from_setup(self):
+        h = Pumped(self)
+        with mock.patch.object(sys, "platform", "win32"), mock.patch("os.startfile", create=True) as start:
+            status, _ = h.call("/api/start/access", {"which": "windows-microphone"})
+            self.assertEqual(status, 200)
+            start.assert_called_once_with("ms-settings:privacy-microphone")
+            setup = h.call("/api/home", method="GET")[1]["setup"]
+            self.assertEqual(setup[1]["detail"], "Microphone access for desktop apps")
+
     def test_windows_permissions_do_not_depend_on_macos_access(self):
         h = Pumped(self)
         h.call("/api/start/step", {"step": "welcome", "action": "continue"})

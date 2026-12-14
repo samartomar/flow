@@ -223,7 +223,7 @@ class FlowWindow:
         self.current: FlowTab | None = None
         self.empty_notes = False
         self.in_home = False
-        self.compact = False
+        self.compact = sys.platform == "win32"
         self._compact_library = False
         self._expanded_library = True
         self._last_note: FlowTab | None = None
@@ -283,7 +283,7 @@ class FlowWindow:
 
     def dock_in_home(self) -> bool:
         home = getattr(self.session, "home", None)
-        if sys.platform != "darwin" or getattr(home, "flow_window", None) is not self:
+        if getattr(home, "flow_window", None) is not self:
             return False
         self._flush_note()
         why = home.open(self.library_mode, section="editor")

@@ -55,7 +55,7 @@
     `<span class="settings-value">${esc(value)}</span><button type="button" class="btn ${danger ? "btn-destructive" : "btn-secondary"} sm"` +
     ` data-act="${esc(action)}" data-value="${esc(actionValue)}">${esc(label)}</button></div>`;
 
-  function renderData(data) {
+  function renderData(data, context) {
     const history = data.history || {};
     const agent = data.agent?.label || "your agent";
     return `<div class="settings-group"><div class="settings-rows settings-mac-data">` +
@@ -65,7 +65,7 @@
       toggle({name: "Playback", disabled: !history.keeping, on: !!history.keeping && data.playback !== false, action: "data-playback",
         value: history.keeping ? "Keep up to 10 minutes of new dictations in memory until you quit. Turning this off clears recordings." :
           history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
-      actionRow({name: "What leaves this Mac", value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
+      actionRow({name: `What leaves ${context.HERE}`, value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
         action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
         action: "data-report-preview", label: "Preview report"}) +
@@ -154,8 +154,8 @@
     },
   };
 
-  window.FlowSettings.registerSection("mac", {title: "This Mac", render: renderMac, actions: macActions});
-  window.FlowSettings.registerSection("updates", {title: "This Mac", render: renderMac, actions: macActions});
+  window.FlowSettings.registerSection("mac", {render: renderMac, actions: macActions});
+  window.FlowSettings.registerSection("updates", {render: renderMac, actions: macActions});
   const dataActions = {
     "data-name": (element, context) => {
       dialogDraft["data-name"] = element.dataset.value || "";
@@ -179,7 +179,7 @@
       dialogDraft["data-history-choice"] = choice === "keep" ? days : "off";
       window.FlowSettings.modal({
         title: "History",
-        body: `<p>Keep what you dictate and ask on this Mac, or keep nothing. Playback keeps up to 10 minutes of audio in memory until you quit unless disabled. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
+        body: `<p>Keep what you dictate and ask on ${context.HERE}, or keep nothing. Playback keeps up to 10 minutes of audio in memory until you quit unless disabled. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
           ["off", "Don’t keep History"], ["7", "Keep 7 days"], ["30", "Keep 30 days"], ["90", "Keep 90 days"],
         ].map(([value, label]) => `<option value="${value}" ${(choice === "keep" ? days : "off") === value ? "selected" : ""}>${label}</option>`).join("")}</select>`,
         confirmLabel: "Save",
@@ -188,7 +188,7 @@
           if (selected === "off") {
             window.FlowSettings.confirm({
               title: "Delete kept History?",
-              body: "This permanently deletes your kept History and accuracy records on this Mac.",
+              body: `This permanently deletes your kept History and accuracy records on ${context.HERE}.`,
               confirmLabel: "Delete History",
               onConfirm: () => context.run(async () => {
                 await context.api("history/choice", {choice: "off"});
@@ -211,8 +211,8 @@
       const items = (receipt.items || []).map((item) =>
         `<li><strong>${esc(item.agent)}</strong><span>${esc(item.text)}</span></li>`).join("");
       window.FlowSettings.modal({
-        title: "What leaves this Mac",
-        body: `<p>${esc(receipt.sentence)}</p>${items ? `<ul class="settings-egress-list">${items}</ul>` : "<p>No text or audio has left this Mac today.</p>"}`,
+        title: `What leaves ${context.HERE}`,
+        body: `<p>${esc(receipt.sentence)}</p>${items ? `<ul class="settings-egress-list">${items}</ul>` : `<p>No text or audio has left ${context.HERE} today.</p>`}`,
         confirmLabel: "Done",
         cancelLabel: "Close",
         onConfirm: () => {},

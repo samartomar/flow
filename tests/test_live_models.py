@@ -155,11 +155,23 @@ class LiveModels(unittest.TestCase):
                 models.change(key, "remove")
         self.root.mkdir(parents=True)
         target = self.root / "qwen"
-        target.symlink_to(self.cache)
+        # A valid-looking receipt must never grant access through a link.
+        (self.cache / models._MARKER).write_text('{"pack":"qwen"}')
+        if sys.platform == "win32":
+            # Junctions exercise directory redirection without developer mode.
+            import _winapi
+
+            _winapi.CreateJunction(str(self.cache), str(target))
+        else:
+            target.symlink_to(self.cache, target_is_directory=True)
         for action in ("download", "remove"):
             with self.assertRaises(ValueError):
                 models.change("qwen", action)
-        target.unlink()
+        self.assertTrue(self.source["qwen"].exists())
+        if target.is_junction():
+            target.rmdir()
+        else:
+            target.unlink()
         models.change("qwen", "download")
         self.wait()
         (target / "other").write_text("mine")

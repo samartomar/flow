@@ -183,6 +183,20 @@ class TestTheMonitorIsReAsked(unittest.TestCase):
         p._frame_no = 0
         return p
 
+    def test_changed_dpi_resizes_the_bitmap_and_preserves_the_capsule_centre(self):
+        p = self.pill(LEFT, x=500, y=400, k=1)
+        p.paint = mock.Mock(spec=uc.paint.GdiCanvas)
+        p._drawn_key = ("previous frame",)
+        with mock.patch.object(uc, "_monitor_at", return_value=LEFT), \
+                mock.patch.object(uc, "_virtual_desktop", return_value=LEFT[0]), \
+                mock.patch.object(uc.paint, "scale_for", return_value=3):
+            p._sync_monitor()
+        self.assertEqual(p.k, 3)
+        p.paint.resize.assert_any_call(192, 34, scale=3)
+        self.assertEqual(p._shell_xy, (308, 366))
+        p.geometry.assert_called_once_with("576x102+308+366")
+        self.assertIsNone(p._drawn_key)
+
     def test_every_fourth_frame_and_not_the_three_between(self):
         p = self.pill(LEFT, x=100, y=400)
         with mock.patch.object(uc, "_monitor_at", return_value=RIGHT) as at, \

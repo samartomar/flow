@@ -19,6 +19,59 @@ from test_busy_card import busy as busy_news, card_pill as busy_card_pill  # noq
 from test_menu import FakeMenu, FakeVar  # noqa: E402
 
 
+@mock.patch("flow.ui_compact.sys.platform", "win32")
+class TestWindowsWorkspacePill(unittest.TestCase):
+    def test_hover_expands_the_idle_bar_at_the_same_scaled_centre(self):
+        for scale in (1, 1.25, 1.5, 2, 3):
+            with self.subTest(scale=scale):
+                p = panel_pill(mode=DICTATE, armed=False, x=500, y=400, k=scale)
+                p.session.flow_window = mock.Mock()
+                p._draw()
+                self.assertEqual((p._shell_w, p._shell_h), (40, 8))
+                rest = p._shell_xy
+                p.tk = mock.Mock()
+                p.winfo_rootx = lambda: p._shell_xy[0]
+                p.winfo_rooty = lambda: p._shell_xy[1]
+                p.winfo_pointerxy = lambda: (500 + p.dev(91), 400 + p.dev(17))
+                p._pump_split()
+                self.assertEqual(p._shell_xy, (500, 400))
+                p._set_split(True)
+                self.assertEqual(p._split_tooltip()[0], "Dictate into Notes")
+                p.winfo_pointerxy = lambda: (500 + p.dev(144), 400 + p.dev(17))
+                p._pump_split()
+                self.assertEqual(p._split_tooltip()[0], "Ask")
+                p.winfo_pointerxy = lambda: (0, 0)
+                p._pump_split()
+                with mock.patch.object(uc.time, "perf_counter", return_value=p._split_close_at + .01):
+                    p._pump_split()
+                self.assertEqual(p._shell_xy, rest)
+
+    def test_click_restores_the_editor_only_if_tk_activated_the_pill(self):
+        p = panel_pill(mode=DICTATE, armed=False, x=500, y=400)
+        p.session.flow_window = mock.Mock()
+        p.no_activate = True
+        p.tk = mock.Mock()
+        p.winfo_pointerxy = lambda: (510, 417)
+        editor = mock.Mock()
+        for focused in (p, None):
+            with self.subTest(pill_activated=focused is p):
+                editor.reset_mock()
+                p.focus_get = mock.Mock(side_effect=[editor, focused])
+                p._pump_split()
+                p._on_press(SimpleNamespace(x=10, y=17))
+                self.assertEqual(editor.focus_set.call_count, int(focused is p))
+
+    def test_recording_expands_without_hover_and_stop_stays_clickable(self):
+        p = panel_pill(mode=DICTATE, armed=True, capturing=True, _handsfree=True, k=3)
+        p.session.flow_window = mock.Mock()
+        p._draw()
+        self.assertEqual((p._shell_w, p._shell_h), (112, 30))
+        p._handsfree_off = mock.Mock()
+        p._on_press(SimpleNamespace(x=p.dev(97), y=p.dev(15)))
+        p._on_release()
+        p._handsfree_off.assert_called_once_with()
+
+
 class TestPrimaryPill(unittest.TestCase):
     @mock.patch("flow.ui_compact.sys.platform", "darwin")
     def test_mac_idle_bar_expands_on_hover_and_returns_to_the_same_centre(self):

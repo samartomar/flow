@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
 from . import api as _api
 from .editor import editor_action
 from .services import SERVICES
@@ -35,8 +33,7 @@ class FlowWindowService:
         if window is None:
             raise ApiError("the Flow window is not available in this session")
         def show():
-            if (sys.platform == "darwin" and body.get("inline") is True
-                    and getattr(window, "view", None) is not None):
+            if body.get("inline") is True and getattr(window, "view", None) is not None:
                 if window.capture_mode:
                     raise ApiError("Finish recording first")
                 window.in_home = True
@@ -49,8 +46,8 @@ class FlowWindowService:
 
     def flow_editor(self, body: dict) -> dict:
         window = getattr(self.api.home, "flow_window", None)
-        if sys.platform != "darwin" or window is None or not getattr(window, "view", None):
-            raise ApiError("The Mac editor is unavailable")
+        if window is None or not getattr(window, "view", None):
+            raise ApiError("The Flow editor is unavailable")
         try:
             return self.api._call(lambda: editor_action(window, body))
         except (ValueError, KeyError, OSError) as exc:

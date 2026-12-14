@@ -1,9 +1,9 @@
-"""Mac writing workflows, using disposable notes and a local editor stand-in."""
-import sys
+"""Desktop writing workflows, using disposable notes and a local editor stand-in."""
 import unittest
 
 from flow.flow_notes import NoteStore
 from flow.home.server import HomeServer
+from flow.home.window import find_browser
 from test_home import Pumped
 
 try:
@@ -12,7 +12,10 @@ except ImportError:
     sync_playwright = None
 
 
-@unittest.skipUnless(sys.platform == "darwin" and sync_playwright, "Mac browser verification")
+BROWSER = find_browser()
+
+
+@unittest.skipUnless(sync_playwright and BROWSER, "Playwright and installed browser")
 class WritingPages(unittest.TestCase):
     def setUp(self):
         self.h = Pumped(self)
@@ -22,7 +25,7 @@ class WritingPages(unittest.TestCase):
         self.addCleanup(self.server.stop)
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = pw.chromium.launch(executable_path=BROWSER[1], headless=True)
         self.addCleanup(browser.close)
         self.page = browser.new_page(viewport={"width": 1120, "height": 720})
         self.page.set_default_timeout(2000)

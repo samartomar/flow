@@ -17,7 +17,7 @@
     if (value === "your Ask keys") return context.esc(value);
     const mac = context.HERE === "this Mac";
     const names = mac ? {ctrl: "⌃", opt: "⌥", cmd: "⌘", shift: "⇧"}
-      : {ctrl: "Ctrl", opt: "Alt", cmd: "Win", shift: "Shift"};
+      : {ctrl: "Ctrl", alt: "Alt", opt: "Alt", win: "Win", cmd: "Win", shift: "Shift"};
     return String(value).split(/\s*\+\s*|\s+/).filter(Boolean).map((part) => {
       const key = part.toLocaleLowerCase();
       const label = names[key] || (/^[a-z]$/i.test(part) ? part.toUpperCase() : part);
@@ -56,10 +56,7 @@
       hold && `hold <span class="keys">${shortcut(hold, context)}</span>`,
       capture && `press <span class="keys">${shortcut(capture, context)}</span>`,
     ].filter(Boolean).join(" or ");
-    const guidance = context.HERE === "this Mac"
-      ? `Open chat to type${controls ? " or " + controls + " to dictate" : " a question"}. Click Send to ask ${esc(agent)}.`
-      : controls ? `Hold <span class="keys">${shortcut(hold, context)}</span> and ask ${esc(agent)}. Answers open in the Flow window.`
-      : "Open chat to type your question.";
+    const guidance = `Open chat to type${controls ? " or " + controls + " to dictate" : " a question"}. Click Send to ask ${esc(agent)}.`;
     const rows = [conversations.current, ...(conversations.past || [])].filter(Boolean).slice(0, 4);
     return `<div class="page-head ask-head"><div class="grow"><h1>Ask</h1><p class="sub">${guidance}</p></div><button type="button" class="btn btn-primary" data-act="flow-window-open" data-tab="conversations">${icon("ask", context.C.primary, 16)}Open chat</button></div>
       <div class="ask-home">

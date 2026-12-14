@@ -77,6 +77,19 @@ class TestWindowStates(unittest.TestCase):
     def window(self, s=None, landing=None):
         return FlowWindow(s or session(), self.store, landing=landing)
 
+    def test_windows_expand_opens_the_same_document_in_home(self):
+        home = SimpleNamespace(open=mock.Mock(return_value=""))
+        w = home.flow_window = self.window(session(home=home))
+        note = self.store.create("Keep this draft")
+        w.open("notes", note.id)
+        w.compact = True
+        with mock.patch("sys.platform", "win32"):
+            w.toggle_compact()
+        home.open.assert_called_once_with("notes", section="editor")
+        self.assertTrue(w.in_home)
+        self.assertFalse(w.compact)
+        self.assertEqual(w.current_note.text, "Keep this draft")
+
     def test_theme_toggle_uses_effective_system_appearance_and_rolls_back_failed_save(self):
         profile = SimpleNamespace(theme="system", save=mock.Mock(return_value=True))
         w = self.window(session(profile=profile))

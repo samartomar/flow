@@ -1,4 +1,4 @@
-"""The Mac click-to-record surface shows its destination before speech."""
+"""The click-to-record surface shows its destination before speech."""
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -11,8 +11,10 @@ from test_ui_compact import pill
 
 
 class TestCaptureDestination(unittest.TestCase):
+    platform = "darwin"
+
     def setUp(self):
-        self.enterContext(mock.patch("flow.ui_compact.sys.platform", "darwin"))
+        self.enterContext(mock.patch("flow.ui_compact.sys.platform", self.platform))
         self.enterContext(mock.patch("flow.sounds.capture"))
         self.p = p = pill(mode=DICTATE, paste_target=42)
         p.session.flow_window = self.window = mock.Mock()
@@ -232,3 +234,7 @@ class TestCaptureDestination(unittest.TestCase):
         self.window.begin_capture.assert_not_called()
         self.window.end_capture.assert_not_called()
         self.assertEqual(p.session.mode, DICTATE)
+
+
+class TestWindowsCaptureDestination(TestCaptureDestination):
+    platform = "win32"

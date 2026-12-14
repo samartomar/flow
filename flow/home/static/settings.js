@@ -5,10 +5,10 @@
     shortcuts: "settings_shortcuts", speech: "settings_speech_agent", agent: "settings_speech_agent",
     mac: "settings_mac_data", data: "settings_mac_data", updates: "settings_mac_data",
   });
-  const roots = [
+  const roots = (context) => [
     ["everyday", "Every day", "settings"], ["shortcuts", "Shortcuts", "keyboard"],
     ["speech", "Speech", "models"], ["agent", "Agent and projects", "terminal"],
-    ["mac", "This Mac", "app"], ["data", "Your data", "shield"],
+    ["mac", context.HERE === "this PC" ? "This PC" : "This Mac", "app"], ["data", "Your data", "shield"],
   ];
   const titles = {microphone: "Microphone", languages: "Languages", updates: "Updates"};
   const sections = {}, loads = {};
@@ -103,12 +103,13 @@
     renderedSection = selected;
     open = true;
     const definition = sections[selected];
-    const title = definition?.title || titles[selected] || roots.find(([id]) => id === selected)?.[1] || "Settings";
+    const navigation = roots(context);
+    const title = definition?.title || titles[selected] || navigation.find(([id]) => id === selected)?.[1] || "Settings";
     const body = renderSection(selected, data, context);
     const html = `<div class="settings-scrim" data-settings-overlay><section class="settings-dialog"` +
       (layer ? ' inert aria-hidden="true"' : ' role="dialog" aria-modal="true"') +
       ` aria-labelledby="settings-title"><nav class="settings-nav" aria-label="Settings sections"><h2>Settings</h2>` +
-      roots.map(([id, label, iconName]) => `<button type="button" class="settings-nav-row ${root(selected) === id ? "on" : ""}"` +
+      navigation.map(([id, label, iconName]) => `<button type="button" class="settings-nav-row ${root(selected) === id ? "on" : ""}"` +
         ` data-act="settings-section" data-value="${id}" data-settings-nav="${id}" ${root(selected) === id ? 'aria-current="page"' : ""}>` +
         `${context.icon(iconName, context.C.soft, 16)}<span>${label}</span></button>`).join("") + "</nav>" +
       `<div class="settings-main"><div class="settings-head"><h3 id="settings-title">${esc(title)}</h3>` +
@@ -229,10 +230,11 @@
     if (nav && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      const index = roots.findIndex(([id]) => id === nav.dataset.settingsNav);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? roots.length - 1 :
-        (index + (event.key === "ArrowDown" ? 1 : -1) + roots.length) % roots.length;
-      select(roots[next][0], shared, true);
+      const navigation = roots(shared);
+      const index = navigation.findIndex(([id]) => id === nav.dataset.settingsNav);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? navigation.length - 1 :
+        (index + (event.key === "ArrowDown" ? 1 : -1) + navigation.length) % navigation.length;
+      select(navigation[next][0], shared, true);
       return;
     }
     if (event.key !== "Tab") return;

@@ -344,6 +344,11 @@ class Registered(unittest.TestCase):
 class TestWhatRegisteredIsWhatIsReported(Registered):
     """`Hotkeys.chosen` is what the OS accepted, and an override does not change that."""
 
+    def test_cancel_survives_a_busy_primary_and_the_task_manager_shortcut(self):
+        keys, _fake = self.register(taken=("ctrl+alt+esc", "ctrl+shift+esc"))
+        self.assertEqual(keys.chosen["cancel"], "ctrl+alt+shift+esc")
+        self.assertEqual(keys.failed, [])
+
     def test_a_chosen_combo_is_what_the_os_is_asked_for_first(self):
         keys, fake = self.register({"toggle": "ctrl+shift+1"})
         self.assertEqual(fake.asked[0], (MOD_CONTROL | MOD_SHIFT, KEYS["1"]))

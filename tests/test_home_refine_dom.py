@@ -3,6 +3,7 @@ import sys
 import unittest
 
 from flow.home.server import HomeServer
+from flow.home.window import find_browser
 from flow.profile import Profile
 from test_home import Pumped
 
@@ -12,7 +13,10 @@ except ImportError:
     sync_playwright = None
 
 
-@unittest.skipUnless(sys.platform == "darwin" and sync_playwright, "Mac browser verification")
+BROWSER = find_browser()
+
+
+@unittest.skipUnless(sync_playwright and BROWSER, "Playwright and installed browser")
 class RefineApps(unittest.TestCase):
     def setUp(self):
         self.h = Pumped(self)
@@ -21,7 +25,7 @@ class RefineApps(unittest.TestCase):
         self.addCleanup(self.server.stop)
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = pw.chromium.launch(executable_path=BROWSER[1], headless=True)
         self.addCleanup(browser.close)
         self.page = browser.new_page(viewport={"width": 1120, "height": 720})
         self.page.set_default_timeout(3000)
@@ -30,6 +34,8 @@ class RefineApps(unittest.TestCase):
     def add(self, name, kind):
         p = self.page
         p.locator('[data-act="app-add-focus"]').click()
+        if sys.platform == "win32":
+            name = name.removesuffix(".app") + ".exe"
         p.locator("#app-exe").fill(name)
         p.locator("#app-kind").select_option(kind)
         p.locator('[data-act="app-add"]').click()
@@ -45,13 +51,17 @@ class RefineApps(unittest.TestCase):
         row = p.locator(".row").filter(has_text="Messages")
         row.locator("select").select_option("tidy")
         row.get_by_text("Save").click()
-        expect(p.locator(".row").filter(has_text="Messages")).to_contain_text("Tidy up")
+        expect(row.get_by_text("Change")).to_be_visible()
+        expect(row).to_contain_text("Tidy up")
         p.locator(".row").filter(has_text="Mail").get_by_text("Change").click()
         p.locator(".row").filter(has_text="Mail").get_by_text("Remove").click()
         expect(p.locator(".row").filter(has_text="Mail")).to_have_count(0)
         saved = Profile(self.h.folder / "profile.json")
         saved.load()
-        self.assertEqual(saved.kinds, {"messages": "tidy", "textedit": "message"})
+        expected = {"messages": "tidy", "textedit": "message"}
+        if sys.platform == "win32":
+            expected = {key + ".exe": style for key, style in expected.items()}
+        self.assertEqual(saved.kinds, expected)
 
     def test_fallback_can_change_without_losing_style_or_app_rules(self):
         self.add("Mail", "email")
@@ -72,4 +82,4 @@ class RefineApps(unittest.TestCase):
             saved.load()
             self.assertEqual(saved.refine_fallback, route)
             self.assertEqual(saved.refine_kind, "tidy")
-            self.assertEqual(saved.kinds, {"mail": "email"})
+            self.assertEqual(saved.kinds, {"mail.exe" if sys.platform == "win32" else "mail": "email"})

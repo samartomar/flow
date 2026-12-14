@@ -26,7 +26,7 @@ const window = {FlowPages: {register() {}}};
 const sandbox = {window, document, console, setTimeout, clearTimeout};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
-const context = {esc: (value) => String(value), icon: () => '', C: {}};
+const context = {esc: (value) => String(value), icon: () => '', C: {}, HERE: 'this Mac'};
 const html = window.FlowSettings.render('speech', {speech_model: {
   active: 'int8', engine: 'parakeet', state: 'ready', size_text: '640 MB', choices: [], show_selector: false,
 }}, context);

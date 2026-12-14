@@ -8,7 +8,7 @@
   };
 
   const newButton = (context, secondary = false) =>
-    `<button type="button" class="btn ${secondary ? "btn-secondary sm" : "primary btn-primary"}" data-act="note-new" title="New note  ⌥⇧S">${context.icon("plus", "currentColor", 14)} New note</button>`;
+    `<button type="button" class="btn ${secondary ? "btn-secondary sm" : "primary btn-primary"}" data-act="note-new" title="New note  ${context.HERE === "this Mac" ? "⌥⇧S" : "Alt+Shift+S"}">${context.icon("plus", "currentColor", 14)} New note</button>`;
 
   const empty = (context) => `<section class="empty notes-empty">
     <strong>No notes yet</strong>

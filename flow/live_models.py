@@ -50,13 +50,17 @@ def _size(key: str) -> int:
     return sum(size for size, _ in _MANIFEST[key]["files"].values())
 
 
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def _stamp(folder: Path, key: str) -> dict:
     # Cheap status check on each Settings refresh. Never hash a GB on the UI thread.
     manifest = _MANIFEST[key]
     files = {}
     for name, (size, _) in manifest["files"].items():
         path = folder / name
-        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        if _linked(path) or _linked(path.parent) or not path.is_file():
             raise ValueError("Missing Live model file.")
         stat = path.stat()
         if stat.st_size != size:
@@ -67,7 +71,7 @@ def _stamp(folder: Path, key: str) -> dict:
 
 def _receipt(folder: Path, key: str) -> dict:
     marker = folder / _MARKER
-    if folder.is_symlink() or folder.parent.is_symlink() or marker.is_symlink():
+    if _linked(folder) or _linked(folder.parent) or _linked(marker):
         return {}
     try:
         value = json.loads(marker.read_text(encoding="utf-8"))
@@ -124,7 +128,7 @@ def _remove(folder: Path, key: str) -> None:
     directories = {Path(name).parent.as_posix() for name in expected}
     for path in folder.rglob("*"):
         allowed = directories if path.is_dir() else expected
-        if path.is_symlink() or path.relative_to(folder).as_posix() not in allowed:
+        if _linked(path) or path.relative_to(folder).as_posix() not in allowed:
             raise ValueError("Unexpected files in this Live pack. Nothing was removed.")
     shutil.rmtree(folder)
 
@@ -150,7 +154,7 @@ def change(pack_id: str, action: str) -> None:
             raise ValueError("No such Live model action is available.")
         if pack_path(pack_id):
             return
-        if folder.parent.is_symlink() or folder.is_symlink():
+        if _linked(folder.parent) or _linked(folder):
             raise ValueError("Live packs need a local folder, not a symbolic link.")
         if folder.exists() and not _receipt(folder, pack_id):
             raise ValueError("The Live model folder is already in use.")

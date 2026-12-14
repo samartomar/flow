@@ -1,9 +1,9 @@
 """The compact pill: the primary Dictate / Refine / Ask capsules.
 
-The three capsules stay mounted at rest, on hover, during capture and below
-outcome cards. Each mode keeps its drawn icon and hit area; the active capsule
-carries the state ring. Strips carry target read-back and transient actions,
-and cards carry outcomes and failures that need a choice.
+With Notes and Ask attached, the idle bar expands into three capsules on
+hover and a meter during capture. Each mode has its own icon and hit area.
+Strips carry target read-back and transient actions, and cards carry outcomes
+and failures that need a choice.
 
 The UI pulls the same `Session` as the full UI: a 30 ms frame calls
 `session.tick()` while armed and `session.pump_results()` while not, drains
@@ -160,7 +160,7 @@ SPLIT_GAP = 6
 SPLIT_W = PILL_W
 IDLE_W, IDLE_H = 40, 8
 METER_W, METER_H = 112, 30
-MAC_HANDSFREE_QUIET_BLOCKS = 5  # 320 ms at 64 ms per audio block.
+HANDSFREE_QUIET_BLOCKS = 5  # 320 ms at 64 ms per audio block.
 TOOLTIP_H = 30
 TOOLTIP_HINT_H = 44
 SPLIT_RECTS = (
@@ -1359,6 +1359,7 @@ class CompactPill(tk.Tk):
     _split = True
     _hover_part = ""
     _hovering = False
+    _focus_before_click = None
     _split_open_at = None
     _split_close_at = None
     _split_hint_seen = False
@@ -1824,8 +1825,8 @@ class CompactPill(tk.Tk):
         self._sync_outline()
         self._watch_paste_run()
         if self.armed:
-            if self._handsfree and not self._press_talking and self._mac_workspace():
-                self.session.tick(hang_blocks=MAC_HANDSFREE_QUIET_BLOCKS)
+            if self._handsfree and not self._press_talking and self._capture_workspace():
+                self.session.tick(hang_blocks=HANDSFREE_QUIET_BLOCKS)
             else:
                 self.session.tick()
             hearing = getattr(self.session, "hearing", True)
@@ -1979,6 +1980,19 @@ class CompactPill(tk.Tk):
         # `_move_window` so a drag costs no Win32 calls of its own — a motion
         # event arrives far more often than every 120 ms.
         self.desktop = _virtual_desktop(sw, sh)
+        # Windows may change DPI after the initial placement or a drag. Wait
+        # for release so the pointer keeps the same grab offset throughout.
+        if isinstance(self.paint, paint.GdiCanvas) and self._press_at is None:
+            scale = paint.scale_for(self)
+            if scale != self.k:
+                centre = self._shell_xy[0] + self.dev(self._row_x() + SPLIT_W / 2)
+                middle = self._capsule_y + self.dev(PILL_H / 2)
+                self.k = scale
+                self._saved_row_anchor = centre - self.dev(SPLIT_W / 2)
+                self._capsule_y = middle - self.dev(PILL_H / 2)
+                self.paint.resize(self._shell_w, self._shell_h, scale=scale)
+                self._sync_shell(reposition=True)
+                self._drawn_key = None
 
     def _drain_hotkeys(self) -> bool:
         """Act on every hotkey that arrived since the last drain. False after a quit.
@@ -2045,7 +2059,7 @@ class CompactPill(tk.Tk):
             elif name == "ask":
                 # Ask's own hold (ctrl+alt+win): always a question, whatever
                 # the tint. `warm` arrived one put ahead of it, as for talk.
-                if self._mac_workspace():
+                if self._capture_workspace():
                     self._toggle_capture(CONVERSE, compact=True, hold=True)
                     self._ask_hold = self._press_talking and self._click_window is not None
                 elif self._to_side(ask=True):
@@ -2321,7 +2335,7 @@ class CompactPill(tk.Tk):
         needs nothing: there is nothing of it on this screen to clear.
         """
         for ev in self.session.events():
-            if self._handsfree and self._mac_workspace() and (
+            if self._handsfree and self._capture_workspace() and (
                     ev.kind in ("drop", "error") or (ev.kind == "draft" and not ev.text)):
                 self._hold_words = ""
                 if self._click_window is not None:
@@ -2339,7 +2353,7 @@ class CompactPill(tk.Tk):
                     # and the card shows it as it is now.
                     self._panel_heard = ev.text
             elif ev.kind == "partial":
-                if not self.panel_flows and self._capture_wanted():
+                if (not self.panel_flows or self._click_window is not None) and self._capture_wanted():
                     # What is being heard, for the strip above the pill: the only
                     # proof on screen that the words are arriving.
                     self._hold_words = ev.text or ""
@@ -2666,14 +2680,18 @@ class CompactPill(tk.Tk):
             self._say(f"still decoding after {PTT_PASTE_WAIT_SEC:.0f}s — "
                       "press send when it lands")
 
+    def _capture_workspace(self):
+        """The attached editor receives Notes and Ask speech directly."""
+        return sys.platform in ("darwin", "win32") and vars(self.session).get("flow_window") is not None
+
     def _mac_workspace(self):
         """A Mac with the shared Notes and Ask window attached."""
-        return sys.platform == "darwin" and vars(self.session).get("flow_window") is not None
+        return sys.platform == "darwin" and self._capture_workspace()
 
     def _capture_blocked(self):
         # A worker may already have finished while its reply is still queued.
         # Only the event drain can spend the previous capture's destination.
-        if self._mac_workspace() and (self._landing is not None or self.session.agent_busy is True):
+        if self._capture_workspace() and (self._landing is not None or self.session.agent_busy is True):
             self._say("Wait for the current answer or rewrite to finish")
             return True
         return False
@@ -2749,12 +2767,11 @@ class CompactPill(tk.Tk):
             self._restore_click_mode()
             return
         if self.session.mode == CONVERSE and window is not None:
-            # Send adds the turn. Refresh the conversation opened on click,
-            # or show it for the first time after a push-to-talk hold.
+            # A mode selected from the menu can still reach the old hold
+            # path. Release prepares an editable question, just like the mic.
             self._landing = None
-            self.session.send()
+            self._draft_question(window)
             self._restore_click_mode()
-            window.open("conversation")
             return
         if not self.panel_flows:
             # Decided now, at the release: which window a Refine was said into, and
@@ -2808,6 +2825,13 @@ class CompactPill(tk.Tk):
         if isinstance(heard, str) and heard.strip():
             self._panel_heard = heard
 
+    def _draft_question(self, window) -> None:
+        if not self.session.draft.text.strip():
+            return
+        window.begin_capture("ask")
+        window.append_dictation(self.session.take_note_draft())
+        window.end_capture()
+
     def _send(self, submit: bool = False) -> None:
         """Hand the draft over: the words paste, or the ring says they could not.
 
@@ -2851,6 +2875,10 @@ class CompactPill(tk.Tk):
             return
         self._send_pending = self._ask_pending = False
         self._send_since = None
+        window = vars(self.session).get("flow_window")
+        if window is not None and self.session.mode == CONVERSE:
+            self._draft_question(window)
+            return
         text = self.session.send()
         if text:
             self._deliver(text, submit=submit, typed=True)
@@ -3375,7 +3403,7 @@ class CompactPill(tk.Tk):
         if time.perf_counter() - self._press_at < PILL_HOLD_SEC:
             return
         if self._split_press:
-            if self._split_press not in (REFINE, CONVERSE) or not self._mac_workspace():
+            if self._split_press not in (REFINE, CONVERSE) or not self._capture_workspace():
                 return
             # Release ends the hold without also starting hands-free.
             mode, self._split_press = self._split_press, ""
@@ -3401,7 +3429,7 @@ class CompactPill(tk.Tk):
         self._sync_shell()
 
     def _idle_bar(self) -> bool:
-        return (self._mac_workspace() and not self._hovering and self._split_close_at is None
+        return (self._capture_workspace() and not self._hovering and self._split_close_at is None
                 and self._press_at is None and not self._panel_open and not self._notice
                 and not self._capture_wanted() and not self.armed and not self._click_utterance
                 and not self._send_pending and not self._ask_pending and not self._flash
@@ -3409,9 +3437,9 @@ class CompactPill(tk.Tk):
                 and self._drafting is None and vars(self).get("_active_pill_menu") is None)
 
     def _canvas_hover(self, event) -> None:
-        # Aqua queues Motion and Leave with pre-resize coordinates. On the Mac
+        # Tk can queue Motion and Leave with pre-resize coordinates. The
         # workspace _pump_split already samples screen coordinates every frame.
-        if self._mac_workspace():
+        if self._capture_workspace():
             return
         if event.type == tk.EventType.Enter:
             self._on_enter(event)
@@ -3441,6 +3469,7 @@ class CompactPill(tk.Tk):
             self._on_hover(e)
 
     def _on_leave(self, e=None) -> None:
+        self._focus_before_click = None
         self._hovering = False
         previous = self._hover_part
         self._hover_part = ""
@@ -3454,15 +3483,15 @@ class CompactPill(tk.Tk):
         return ((self._shell_w - SPLIT_W) / 2 if self._row_offset is None
                 else self._row_offset)
 
-    def _mac_meter_visible(self):
-        return self._mac_workspace() and (self._recording() or self._finishing())
+    def _compact_meter_visible(self):
+        return self._capture_workspace() and (self._recording() or self._finishing())
 
     def _meter_origin(self):
         return (self._row_x() + (SPLIT_W - METER_W) / 2,
                 self._capsule_off + (PILL_H - METER_H) / 2)
 
     def _primary_mark_rect(self) -> tuple:
-        if self._mac_workspace() and self._recording():
+        if self._capture_workspace() and self._recording():
             x, y = self._meter_origin()
             return (x, y, x + 28, y + METER_H)
         ox = self._row_x()
@@ -3491,7 +3520,7 @@ class CompactPill(tk.Tk):
                     break
             # Keep the last label across the narrow gaps. Clicks continue
             # to use the individual capsule rectangles in _split_hit.
-            if (not self._hover_part and self._mac_workspace() and self._split_tooltip_visible
+            if (not self._hover_part and self._capture_workspace() and self._split_tooltip_visible
                     and 0 <= x < SPLIT_W and 0 <= y < PILL_H):
                 self._hover_part = previous
         if self._hover_part and not self._split_tooltip_visible \
@@ -3503,7 +3532,7 @@ class CompactPill(tk.Tk):
     def _split_tooltip(self) -> tuple[str, ...]:
         part = self._hover_part
         if (self._panel_open or not part or not self._split_tooltip_visible
-                or (self._mac_workspace() and self._finishing())
+                or (self._capture_workspace() and self._finishing())
                 or vars(self).get("_active_pill_menu") is not None
                 or (self._recording() and part not in ("pin", "draft"))):
             return ()
@@ -3525,7 +3554,7 @@ class CompactPill(tk.Tk):
             if self.hotkeys is not None else None
         keys = chord.describe() if chord is not None else ""
         keys = keys if isinstance(keys, str) else ""
-        if mode == REFINE and self._mac_workspace():
+        if mode == REFINE and self._capture_workspace():
             names[REFINE] = "Dictate into Notes"
         if mode in (REFINE, CONVERSE):
             action = "refine_once" if mode == REFINE else "ask_once"
@@ -3544,7 +3573,7 @@ class CompactPill(tk.Tk):
     def _split_hit(self, e) -> str:
         if not self._split or e is None:
             return ""
-        if self._mac_workspace() and self._finishing():
+        if self._capture_workspace() and self._finishing():
             return "recording"
         if not self.lite and _hit(self._primary_mark_rect(),
                                   self.design(e.x), self.design(e.y)):
@@ -3555,7 +3584,7 @@ class CompactPill(tk.Tk):
         x = self.design(e.x) - self._row_x()
         y = self.design(e.y) - self._capsule_off
         if self._recording():
-            if self._mac_workspace():
+            if self._capture_workspace():
                 mx, my = self._meter_origin()
                 return "recording" if _hit((mx, my, mx + METER_W, my + METER_H),
                                             self.design(e.x), self.design(e.y)) else ""
@@ -3645,7 +3674,7 @@ class CompactPill(tk.Tk):
             return
         if self._send_pending or self._ask_pending:
             return
-        local = self._mac_workspace()
+        local = self._capture_workspace()
         destination = "notes" if mode == REFINE else "ask"
         if self._click_window is not None and self._click_window.capture_mode == destination:
             if self._handsfree:
@@ -3741,16 +3770,25 @@ class CompactPill(tk.Tk):
         self._show_cancelled()
 
     def _pump_split(self) -> None:
-        # Aqua can miss both Enter and Leave when a nonactivating panel
+        # Tk can miss both Enter and Leave when a nonactivating panel
         # resizes. Check the actual bar before expanding, never its hidden row.
-        if (sys.platform == "darwin" and "tk" in vars(self) and not self._hidden
-                and (self._hovering or self._mac_workspace())):
+        if ("tk" in vars(self) and not self._hidden
+                and (self._capture_workspace() or (sys.platform == "darwin" and self._hovering))):
             px, py = self.winfo_pointerxy()
             x, y = px - self.winfo_rootx(), py - self.winfo_rooty()
             inside = (0 <= x < self.dev(self._shell_w) and 0 <= y < self.dev(self._shell_h)
                       and 0 <= x - self.dev(self._row_x()) < self.dev(SPLIT_W)
                       and 0 <= y - self.dev(self._capsule_off) < self.dev(PILL_H))
-            if inside and self._mac_workspace():
+            if inside and self._capture_workspace():
+                # WS_EX_NOACTIVATE protects other applications, but Tk still
+                # moves focus from its own editor to the pill on mouse-down.
+                if self.no_activate:
+                    try:
+                        focused = self.focus_get()
+                        if focused is not self:
+                            self._focus_before_click = focused
+                    except (KeyError, tk.TclError):
+                        self._focus_before_click = None
                 event = tk.Event()
                 event.x, event.y = x, y
                 if self._hovering:
@@ -4144,6 +4182,13 @@ class CompactPill(tk.Tk):
         old constant fell inside the band, so a press on the footer chips was
         read as a press on a capsule and started a hold instead of copying.
         """
+        previous, self._focus_before_click = self._focus_before_click, None
+        if previous is not None:
+            try:
+                if self.focus_get() is self:
+                    previous.focus_set()
+            except (KeyError, tk.TclError):
+                pass  # The editor closed while the pointer was over the pill.
         self._dismiss_pill_menu()
         if e is not None and self._notice_action and _hit(
                 self._notice_button_rect(), self.design(e.x), self.design(e.y)):
@@ -5145,7 +5190,7 @@ class CompactPill(tk.Tk):
             name = getattr(mic, "device_name", "")
             name = name if isinstance(name, str) and name else "microphone"
             return f"Hearing nothing from {name}"
-        if self._mac_meter_visible():
+        if self._compact_meter_visible():
             if self._handsfree and self._click_window is None and self._hold_words:
                 heard = " ".join(self._hold_words.split())
                 return heard if len(heard) <= HEARD_TAIL else "…" + heard[-HEARD_TAIL:]
@@ -5678,7 +5723,7 @@ class CompactPill(tk.Tk):
         if tip_h:
             tip_h += CARD_GAP  # Space between the tooltip and its capsule.
         recording = self._recording()
-        meter = self._mac_meter_visible()
+        meter = self._compact_meter_visible()
         row_w, row_h = (METER_W, METER_H) if meter else (PILL_W, PILL_H)
         w = self._panel_w() if self._panel_open else row_w
         w = max(w, tip_w)
@@ -5745,7 +5790,7 @@ class CompactPill(tk.Tk):
         self._shell_w, self._shell_h = w, h
         self._capsule_off = capsule_off
         self._shell_xy = (x, y)
-        if self._hidden and self._mac_workspace():
+        if self._hidden and self._capture_workspace():
             # A withdrawn row may have shrunk since the tray saved its corner.
             self._home = self._shell_xy
         # Where the capsule actually ended up, which is only where it was when
@@ -5772,7 +5817,7 @@ class CompactPill(tk.Tk):
         if self._panel_open:
             pieces.append((0, 0, self._panel_w(), self._panel_h(), 18,
                            "all" if self._redesign_card() else "top"))
-        if self._mac_meter_visible():
+        if self._compact_meter_visible():
             pieces.append((*self._meter_origin(), METER_W, METER_H, METER_H / 2, "all"))
         elif self._recording():
             pieces.append((ox, band_h, SPLIT_W, PILL_H, PILL_H / 2, "all"))
@@ -6468,7 +6513,7 @@ class CompactPill(tk.Tk):
         session = self.session
         return (
             self._ring_colour(), self._glyph_tint(), self._live_meter(),
-            self._click_utterance, self._handsfree, self._mac_meter_visible(), self._meter_mode(),
+            self._click_utterance, self._handsfree, self._compact_meter_visible(), self._meter_mode(),
             self._mic_gone, bool(self.pinned),
             bool(self._flash), bool(self._recover),
             self._panel_open, self._panel_mode,
@@ -6529,7 +6574,7 @@ class CompactPill(tk.Tk):
             return REFINE if self._click_window.capture_mode == "notes" else CONVERSE
         return DICTATE if self._handsfree else self.session.mode
 
-    def _draw_mac_meter(self, c):
+    def _draw_compact_meter(self, c):
         x, y = self._meter_origin()
         mid = y + METER_H / 2
         _round_rect(c, x, y, x + METER_W, y + METER_H, METER_H / 2, fill="#101012", outline="")
@@ -6619,8 +6664,8 @@ class CompactPill(tk.Tk):
             for i, line in enumerate(lines):
                 c.create_text(tx + tip_w / 2, 15 + i * 14, text=line,
                               font=FONT_BODY, fill=TEXT if i == 0 else MUTED)
-        if self._mac_meter_visible():
-            self._draw_mac_meter(c)
+        if self._compact_meter_visible():
+            self._draw_compact_meter(c)
             return
         if self._recording():
             self._draw_recording(c, ox, oy)

@@ -130,6 +130,10 @@ class Hotkeys:
         #: when it collides with AltGr: a choice is a decision, and is said out loud
         #: rather than overruled (`altgr_lines`).
         self._chosen_by_person = person_bindings(overrides)
+        # Ctrl+Shift+Esc belongs to Task Manager. Keep Cancel reachable when
+        # another app also owns Ctrl+Alt+Esc.
+        if "cancel" in self.bindings:
+            self.bindings["cancel"].append((MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_ESCAPE))
         #: What registration said about AltGr, one line each, for the startup block:
         #: a shipped combo passed over for its fallback, or a chosen one kept despite
         #: the character it takes. Filled on the hotkey thread before `start` returns.

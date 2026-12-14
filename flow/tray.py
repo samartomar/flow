@@ -185,6 +185,8 @@ def _declare() -> None:
     `HWND_MESSAGE` is -3, which is only meaningful once ctypes knows it is a pointer.
     """
     u = ctypes.windll.user32
+    ctypes.windll.gdi32.GetStockObject.argtypes = [ctypes.c_int]
+    ctypes.windll.gdi32.GetStockObject.restype = wintypes.HANDLE
     u.CreateWindowExW.restype = wintypes.HWND
     u.CreateWindowExW.argtypes = [
         wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
@@ -426,7 +428,7 @@ class Tray:
         if not toast:
             return
         self._toast_hwnd = toast
-        font = u.GetStockObject(_DEFAULT_GUI_FONT)
+        font = ctypes.windll.gdi32.GetStockObject(_DEFAULT_GUI_FONT)
         controls = []
         for text, left, top, w, h in (
                 ("Flow", 16, 10, 332, 18),

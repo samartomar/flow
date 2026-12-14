@@ -61,6 +61,26 @@ class TestNotesApi(unittest.TestCase):
         self.assertEqual(created.title, "Untitled note")
         self.assertEqual(self.pumped.call("GET", "/api/notes")[1]["count"], 1)
 
+    def test_windows_inline_note_uses_the_same_store_for_read_and_edit(self):
+        note = self.store.create("Original")
+        window = FlowWindow(self.pumped.session, self.store)
+        window.view = mock.Mock()
+        self.pumped.home.flow_window = window
+        with mock.patch("sys.platform", "win32"):
+            status, opened = self.pumped.call("POST", "/api/flow-window/open", {
+                "tab": "notes", "item": note.id, "inline": True})
+            self.assertEqual(status, 200)
+            self.assertEqual(opened["editor"], "notes")
+            status, draft = self.pumped.call("POST", "/api/flow-window/editor", {"action": "read"})
+            self.assertEqual(status, 200)
+            self.assertEqual(draft["text"], "Original")
+            status, updated = self.pumped.call("POST", "/api/flow-window/editor", {
+                "action": "edit", "mode": "notes", "id": note.id, "capture": draft["capture"],
+                "base": draft["text"], "value": "Edited"})
+            self.assertEqual(status, 200)
+            self.assertEqual(updated["text"], "Edited")
+            self.assertEqual(self.store.get(note.id).text, "Edited")
+
     def test_corrupt_sidecar_keeps_markdown_and_missing_note_opens_no_editor(self):
         note = self.store.create("# Still here\n\nExact Markdown <&> content")
         note.path.with_suffix(".versions.json").write_text("{broken", encoding="utf-8")

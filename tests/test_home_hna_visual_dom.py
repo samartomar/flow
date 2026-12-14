@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from flow.home.server import HomeServer
+from flow.home.window import find_browser
 from test_home import Pumped
 
 try:
@@ -12,10 +13,10 @@ except ImportError:
 
 
 ROOT = Path(__file__).resolve().parent.parent
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+BROWSER = find_browser()
 
 
-@unittest.skipUnless(sync_playwright is not None and CHROME.exists(), "Playwright and installed Chrome")
+@unittest.skipUnless(sync_playwright is not None and BROWSER, "Playwright and installed browser")
 class TestHistoryNotesAskVisualDom(unittest.TestCase):
     def setUp(self):
         self.h = Pumped(self)
@@ -24,7 +25,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.addCleanup(self.server.stop)
         self.playwright = sync_playwright().start()
         self.addCleanup(self.playwright.stop)
-        self.browser = self.playwright.chromium.launch(executable_path=str(CHROME), headless=True)
+        self.browser = self.playwright.chromium.launch(executable_path=BROWSER[1], headless=True)
         self.addCleanup(self.browser.close)
         self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
         self.page.set_default_timeout(4000)
