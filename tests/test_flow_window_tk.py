@@ -57,6 +57,124 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.root.update_idletasks()
         self.root.update()
 
+    def live_controller(self):
+        live = self.s.ask_live = SimpleNamespace(
+            enabled=False, status="", speaking=False, tick=mock.Mock(), interrupt=mock.Mock(),
+            read_aloud=mock.Mock(return_value=True),
+        )
+
+        def start():
+            if self.w.current is None:
+                self.w.open_conversation()
+            live.enabled = True
+            live.status = "Listening"
+
+        def stop():
+            live.enabled = False
+            live.speaking = False
+            live.status = ""
+
+        live.toggle, live.stop = start, stop
+        return live
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_toggle_tracks_voice_without_rebuilding_the_composer(self):
+        live = self.live_controller()
+        self.w.open()
+        self.update()
+        self.assertIsNotNone(self.view.widget("composer-mic"))
+        self.view.widget("live-toggle").invoke()
+        self.update()
+        self.assertEqual(self.w.current.kind, "conversation")
+        self.assertTrue(live.enabled)
+        self.assertIsNone(self.view.widget("composer-mic"))
+        self.assertFalse(self.w.start_conversation_dictation())
+        self.assertTrue(self.w.read_aloud("Older answer"))
+        live.read_aloud.assert_called_once_with("Older answer")
+        entry = self.view.widget("composer-entry")
+        self.view._edit_entry(None)
+        entry.insert(0, "Typed question")
+        live.status, live.speaking = "Speaking", True
+        self.view.tk.after_cancel(self.view._tick_after)
+        self.view._tick()
+        self.update()
+        self.assertIs(self.view.widget("composer-entry"), entry)
+        self.assertEqual(self.view.widget("live-status").cget("text"), "Speaking")
+        self.assertTrue(self.view.widget("stop-voice").winfo_ismapped())
+        self.view.widget("stop-voice").invoke()
+        live.interrupt.assert_called_once_with()
+        self.assertTrue(live.enabled)
+        self.view.widget("live-toggle").invoke()
+        self.update()
+        self.assertFalse(live.enabled)
+        self.assertIsNone(self.view.widget("live-status"))
+        self.assertIsNotNone(self.view.widget("composer-mic"))
+        self.assertEqual(self.view.widget("composer-entry").get(), "Typed question")
+        live.status = "Microphone unavailable"
+        self.view.tk.after_cancel(self.view._tick_after)
+        self.view._tick()
+        self.assertEqual(self.view.widget("live-status").cget("text"), live.status)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_switch_requires_an_agent_and_shares_space_at_large_text(self):
+        live = self.live_controller()
+        self.s.provider = ""
+        self.w.open("conversation")
+        self.assertIsNone(self.view.widget("live-toggle"))
+        self.s.provider = "claude"
+        self.view.set_text_scale(2.0)
+        self.update()
+        self.assertTrue(self.view.widget("composer-mic").winfo_ismapped())
+        self.view.widget("live-toggle").invoke()
+        live.status, live.speaking = "Speaking · Your request is still running", True
+        self.view.tk.after_cancel(self.view._tick_after)
+        self.view._tick()
+        self.update()
+        for name in ("live-toggle", "composer-entry", "stop-voice", "live-status"):
+            widget = self.view.widget(name)
+            self.assertTrue(widget.winfo_ismapped(), name)
+            self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth(), name)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_mic_stops_when_leaving_ask(self):
+        live = self.live_controller()
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.w.minimise()
+        self.assertFalse(live.enabled)
+        self.w.minimise()
+        self.view.widget("live-toggle").invoke()
+        self.w.new_note("A note")
+        self.assertFalse(live.enabled)
+        self.assertIsNone(self.view.widget("live-toggle"))
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.s.conversation = "other"
+        self.w.open_conversation()
+        self.assertFalse(live.enabled)
+        self.view.widget("live-toggle").invoke()
+        self.w.close()
+        self.assertFalse(live.enabled)
+        live.tick.reset_mock()
+        self.view.tk.after_cancel(self.view._tick_after)
+        self.view._tick()
+        live.tick.assert_called_once_with()
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.view.tk.destroy()
+        self.assertFalse(live.enabled)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_failed_poll_releases_microphone(self):
+        live = self.live_controller()
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.view.tk.after_cancel(self.view._tick_after)
+        live.tick.side_effect = RuntimeError("poll failed")
+        with self.assertRaises(RuntimeError):
+            self.view._tick()
+        self.assertFalse(live.enabled)
+
     def test_open_selected_items_uses_one_window_one_selected_tab_and_one_editor(self):
         first = self.store.create("# First note")
         second = self.store.create("# Second note")

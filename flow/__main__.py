@@ -1526,6 +1526,11 @@ def _run_app(args, desktop_launch=None) -> int:
                 session.flow_window = flow_window
             else:
                 flow_window.landing = PillLanding(surface)
+            if sys.platform == "darwin":
+                from .ask_live import AskLive
+                if (previous := vars(session).get("ask_live")) is not None:
+                    previous.stop()
+                session.ask_live = AskLive(session, flow_window)
             attach_tk(flow_window, surface)
             home.flow_window = flow_window
         if app_link is not None:

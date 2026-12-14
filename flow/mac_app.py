@@ -109,6 +109,9 @@ def state_of(session) -> str:
     mic is deaf while Flow talks (`Session.hearing`). Only a real True counts."""
     if getattr(session, "talking", False) is True:
         return "speaking"
+    live = getattr(session, "ask_live", None)
+    if getattr(live, "enabled", False) is True:
+        return "speaking" if live.speaking else "listening"
     if getattr(session, "capturing", False) is True:
         return "listening"
     return "idle"

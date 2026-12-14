@@ -445,6 +445,7 @@ class TkFlowWindow:
         self.composer.pack(side="bottom", fill="x", padx=12, pady=(10, 12))
         self.body.pack(fill="both", expand=True, padx=16, pady=(16, 0))
         self.tk.bind("<Destroy>", self._destroyed)
+        self.tk.bind("<Unmap>", self._unmapped)
         self._tick_after = self.tk.after(50, self._tick)
 
     def _palette(self):
@@ -475,9 +476,14 @@ class TkFlowWindow:
             frame.configure(bg=palette["sheet"])
         return True
 
+    def _unmapped(self, event):
+        if event.widget is self.tk:
+            self.window.stop_live()
+
     def _destroyed(self, event):
         if event.widget is not self.tk:
             return
+        self.window.stop_live()
         for name in ("_tick_after", "_save_after", "_focus_after"):
             callback = getattr(self, name)
             if callback is not None:
@@ -505,14 +511,34 @@ class TkFlowWindow:
         self._tick_after = None
         if not self.tk.winfo_exists():
             return
+        try:
+            self._poll_window()
+        except Exception:
+            # A failed UI poll must never strand a running microphone.
+            self.window.stop_live()
+            raise
+        finally:
+            if self.tk.winfo_exists():
+                self._tick_after = self.tk.after(50, self._tick)
+
+    def _poll_window(self):
         self.window.pump_events()
+        live = self.window.ask_live
+        if live is not None:
+            live.tick()
+            if self.window.visible and self.widget("live-toggle") is not None:
+                has_status = self.widget("live-status") is not None
+                showing_live = self.widget("composer-mic") is None
+                if showing_live != live.enabled or has_status != bool(live.enabled or live.status):
+                    self.refresh()
+                elif has_status:
+                    self._sync_live_status(live)
         mic = self.widget("composer-mic")
         if mic is not None:
             mic.sync()
         self._update_elapsed()
         if self._sync_palette():
             self.refresh()
-        self._tick_after = self.tk.after(50, self._tick)
 
     def _reserve_space(self, bounds):
         if sys.platform == "darwin":
@@ -521,6 +547,7 @@ class TkFlowWindow:
                 reserve(bounds)
 
     def hide(self):
+        self.window.stop_live()
         self._flush_editor()
         self.window.visible = False
         self.window.activated = False
@@ -1114,6 +1141,30 @@ class TkFlowWindow:
                          lambda option_id=option.id: self.window.answer_job(view.number, option_id),
                          primary=option.label == "Go ahead").pack(side="left", padx=3)
 
+    def _sync_live_status(self, live):
+        label = self.widget("live-status")
+        text = live.status or "Listening…"
+        stop = self.widget("stop-voice")
+        if label.cget("text") != text:
+            label.configure(text=text)
+        if live.speaking and not stop.winfo_manager():
+            label.configure(wraplength=WINDOW_W - 44 - stop.winfo_reqwidth())
+            stop.pack(side="right", before=label)
+        elif not live.speaking and stop.winfo_manager():
+            stop.pack_forget()
+            label.configure(wraplength=WINDOW_W - 44)
+
+    def _live_switch(self, box, live):
+        def switch(canvas, x, y, colour, *, size):
+            track = self.palette["ask-mark" if live.enabled else "control-edge"]
+            _rounded(canvas, x - 2, y + 1, x + 18, y + 13, 6, fill=track)
+            left = x + 8 if live.enabled else x
+            canvas.create_oval(left, y + 3, left + 8, y + 11, fill=self.palette["sheet"], outline="")
+
+        self._register("live-toggle", self._button(
+            box, "Live", self.window.toggle_live, chip=True, icon=switch,
+        )).pack(side="left", padx=4)
+
     def _make_composer(self, placeholder, enabled=True, parent=None, drawer=False):
         parent = parent or self.composer
         if self.window.more_open and not drawer:
@@ -1128,7 +1179,17 @@ class TkFlowWindow:
             self._show_lenses(parent)
         suggestions = self.window.suggestions() if not drawer and self.window.current is not None \
             and self.window.current.kind == "conversation" else []
-        if suggestions and enabled and not self.window.lenses_open and not self.window.job_rows:
+        is_ask = not drawer and (self.window.current is None or self.window.current.kind == "conversation")
+        live = self.window.ask_live if is_ask and enabled and self.window.can_ask else None
+        if live is not None and (live.enabled or live.status):
+            row = tk.Frame(parent, bg=self.palette["sheet"])
+            row.pack(fill="x", pady=(0, 7))
+            self._register("stop-voice", self._button(row, "Stop voice", live.interrupt))
+            self._register("live-status", self._label(
+                row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=WINDOW_W - 44,
+            )).pack(side="left", fill="x", expand=True, padx=5)
+            self._sync_live_status(live)
+        elif suggestions and enabled and not self.window.lenses_open and not self.window.job_rows:
             row = self._register("suggestions", tk.Frame(parent, bg=self.palette["sheet"]))
             row.pack(fill="x", pady=(0, 7))
             for question in suggestions:
@@ -1164,8 +1225,11 @@ class TkFlowWindow:
         self._entry.bind("<FocusOut>", self._restore_entry_placeholder)
         self._entry.bind("<KeyRelease>", self._composer_changed)
         self._entry.bind("<Return>", lambda _event: self._ask_entry(placeholder))
-        if self.window.current is None or self.window.current.kind == "conversation":
-            mic = self._register("composer-mic", AskMic(box, self, enabled))
+        if is_ask:
+            if live is not None:
+                self._live_switch(box, live)
+            if live is None or not live.enabled:
+                self._register("composer-mic", AskMic(box, self, enabled)).pack(side="left", padx=2)
         else:
             mic = self._button(box, "", lambda: None, quiet=True, enabled=enabled, icon=glyphs.mic)
             if enabled:
@@ -1173,7 +1237,7 @@ class TkFlowWindow:
                 mic.bind("<ButtonRelease-1>", self._stop_mic)
                 mic.bind("<KeyPress-space>", self._start_mic)
                 mic.bind("<KeyRelease-space>", self._stop_mic)
-        mic.pack(side="left", padx=2)
+            mic.pack(side="left", padx=2)
         self._button(box, "", lambda: self._ask_entry(placeholder), enabled=enabled, icon=_arrow).pack(side="left")
 
     def _show_lenses(self, parent):

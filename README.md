@@ -194,6 +194,24 @@ plain answer, choose a viewpoint such as Business, or create your own. Turn on
 Point Refine and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
 and the answers are about your code.
 
+### Ask Live on Mac (prototype)
+
+Choose **Open Ask** from the Ask pill’s arrow, then turn on **Live** beside the
+composer. Wait for **Listening** before speaking. Each pause ends a turn.
+Flow transcribes locally and sends work to the same configured Ask agent with
+the current conversation and workspace. As with typed Ask, text may leave the
+Mac. Live stays on while the conversation is open, even in the background.
+
+Try “Any updates?” while waiting. Up to three spoken follow-ups can queue.
+Short greetings and status replies are local. The test Mac uses cached clips
+and a local Qwen voice with macOS speech as fallback. While the voice plays,
+the mic pauses to avoid echo. Click **Stop voice** to resume listening early.
+Long answers stay on screen.
+
+Turn Live off, say “stop live” while listening, or minimize, close or switch
+tabs to release the microphone and discard queued requests. A question
+already sent to Flow can finish silently. Regular Ask starts with Live off.
+
 ## Flow Home
 
 Everything that isn't talking happens in one window, the one in the GIF above. Right-click

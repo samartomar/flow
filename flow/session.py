@@ -1860,6 +1860,8 @@ class Session:
         something else. The caller renders that; a swallowed failure here would be a
         hold that records nothing and says so nowhere.
         """
+        if self._mic_on_loan:
+            return False
         with self._lifecycle:
             if self._closed:
                 return False
@@ -1969,6 +1971,8 @@ class Session:
                 return
             self._closed = True
             preload = self._preload_thread
+        if (live := vars(self).get("ask_live")) is not None:
+            live.stop()
         self._end_live()
         try:
             self.mic.stop()
@@ -2467,6 +2471,7 @@ class Session:
         idle = now - self._last_activity
         if (
             idle >= IDLE_UNLOAD_SEC
+            and not self._mic_on_loan
             and now >= self._warm_until
             and not self.draft.text
             and not self.gate.speaking
@@ -4777,6 +4782,8 @@ class Session:
         quiet room is idle - requiring it to be closed would make a switch wait for the
         person to disarm, which is not what anyone means by "when I am not talking".
         """
+        if self._mic_on_loan:
+            return self._mic_on_loan
         if self.talking:
             return "finish the reply first - switching engines would cut it off"
         if self._holding or self.gate.speaking or self._utter:
@@ -5082,6 +5089,9 @@ class Session:
         queued: the person is looking at the setting now, and a switch that happened
         seconds later on its own would look like the choice being ignored.
         """
+        if self._mic_on_loan:
+            self._emit("note", self._mic_on_loan)
+            return False
         if self.talking:
             self._emit("note", "finish the reply first - switching the microphone would cut it off")
             return False
@@ -6565,6 +6575,8 @@ class Session:
             # the pill named was not the one that spoke.
             self._emit("note", f"answered via {note}" if not skipped
                        else f"answered via {note}, after {'; then '.join(skipped)}")
+        if (live := vars(self).get("ask_live")) is not None:
+            live.completed(op, answer)
         # Not IDLE: the microphone was open for the whole wait, so there may be a draft
         # by now — and a rewrite of it may already be out. Reporting nothing held would
         # also stop the countdown that was running on that draft, silently.

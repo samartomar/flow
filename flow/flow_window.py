@@ -236,6 +236,7 @@ class FlowWindow:
         self._refining_note = ""
         self._dictating_note = ""
         self._dictation_stopping = False
+        self._live_tab: FlowTab | None = None
         self._streaming_stopped = False
 
     @property
@@ -373,7 +374,32 @@ class FlowWindow:
     def ask_recording(self) -> bool:
         return getattr(self.landing, "ask_recording", False) is True
 
+    @property
+    def ask_live(self):
+        return vars(self.session).get("ask_live") if sys.platform == "darwin" else None
+
+    def toggle_live(self) -> None:
+        live = self.ask_live
+        if live is None:
+            return
+        if live.enabled:
+            self.stop_live()
+        elif (self.visible and not self.minimised and self.can_ask and not self.ask_recording
+              and (self.current is None or self.current.kind == "conversation")):
+            live.toggle()
+            self._live_tab = self.current if live.enabled else None
+        self._refresh()
+
+    def stop_live(self) -> None:
+        self._live_tab = None
+        live = self.ask_live
+        if live is not None and live.enabled:
+            live.stop()
+
     def start_conversation_dictation(self) -> bool:
+        live = self.ask_live
+        if live is not None and live.enabled:
+            return False
         start = getattr(self.landing, "start_ask", None)
         # The empty window has an "Ask anything" composer too.
         if (self.current is not None and self.current.kind != "conversation") or not callable(start):
@@ -502,6 +528,10 @@ class FlowWindow:
         return note
 
     def read_aloud(self, text: str) -> bool:
+        live = self.ask_live
+        if live is not None and live.enabled:
+            # Use the player that mutes capture to avoid transcribing our own voice.
+            return live.read_aloud(text)
         speaker = getattr(self.session, "speaker", None)
         say = getattr(speaker, "say", None)
         if not callable(say):
@@ -1030,6 +1060,10 @@ class FlowWindow:
                         x += 86
 
     def _refresh(self) -> None:
+        if self._live_tab is not None and (
+            self.current is not self._live_tab or not self.visible or self.minimised or not self.can_ask
+        ):
+            self.stop_live()
         self._keep_current_conversation()
         self._sync()
 

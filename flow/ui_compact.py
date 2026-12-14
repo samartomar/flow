@@ -3504,6 +3504,8 @@ class CompactPill(tk.Tk):
         if mode == REFINE:
             self._add_style_rows(menu, landing=True)
         else:
+            if vars(self.session).get("ask_live") is not None:
+                menu.add_command(label="Open Ask", command=lambda: self.session.flow_window.open("conversation"))
             self._add_lens_rows(menu, edit=False)
             workspace = getattr(self.session, "workspace", "")
             project = Path(workspace).name if isinstance(workspace, str) and workspace else "none"
@@ -3537,6 +3539,13 @@ class CompactPill(tk.Tk):
 
     def _toggle_capture(self, mode: str) -> None:
         """One start/stop path for a shortcut, the pill and the conversation mic."""
+        live = vars(self.session).get("ask_live")
+        if live is not None and live.enabled:
+            if mode == CONVERSE:
+                self.session.flow_window.stop_live()
+            else:
+                self._say("Turn off Live in Ask first")
+            return
         if self._send_pending or self._ask_pending:
             return
         if self._click_utterance and self.session.mode == mode:

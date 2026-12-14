@@ -1,0 +1,176 @@
+"""Opt-in Mac microphone for Ask. Only Flow dispatches work and produces answers."""
+from collections import deque
+from contextlib import suppress
+import re
+
+
+class AskLive:
+    def __init__(self, session, window, *, capture_factory=None, speech_factory=None):
+        from .live_capture import LiveCapture
+        from .live_speech import LiveSpeech
+
+        self.session, self.window = session, window
+        self._capture_factory = capture_factory or LiveCapture
+        self._speech_factory = speech_factory or LiveSpeech
+        self.enabled = False
+        self.status = ""
+        self._queue = deque()
+        self._voice = self._capture = None
+        self._op = None
+
+    @property
+    def speaking(self):
+        return self.enabled and self._voice.busy
+
+    @property
+    def queued(self):
+        return len(self._queue)
+
+    def toggle(self):
+        if self.enabled:
+            self.stop()
+            return
+        s = self.session
+        if (s.capturing or s.opening_mic or s.busy or s.free_talk or s.live is not None
+                or s._holding):
+            self.status = "Finish the current recording first"
+            return
+        if self.window.current is None:
+            self.window.open_conversation()
+        if not self.window.visible or self.window.minimised or self.window.current.kind != "conversation":
+            return
+        why = s.lend_mic("Ask Live is using the microphone")
+        if why:
+            self.status = why
+            return
+        self.enabled = True
+        self._conversation = s.conversation
+        self._ready = self._hearing = False
+        self._answer = self._pending = self._notice = ""
+        self.status = "Starting microphone…"
+        try:
+            device = getattr(s.mic, "want", None) or getattr(s.mic, "pinned", None)
+            self._voice = self._speech_factory()
+            self._capture = self._capture_factory(s.asr, device=device)
+            self._capture.start()
+        except Exception:
+            self.stop()
+            self.status = "Live couldn't start · check microphone"
+
+    def stop(self):
+        self.status = ""
+        if not self.enabled:
+            return
+        self.enabled = False
+        self._op = None
+        self._queue.clear()
+        self._answer = self._pending = ""
+        try:
+            if self._capture:
+                self._capture.stop()
+        except Exception:
+            self.status = "Check microphone · unable to close input"
+        finally:
+            if self._voice:
+                with suppress(Exception):
+                    self._voice.close()
+            self._capture = self._voice = None
+            self.session.return_mic()
+
+    def interrupt(self):
+        if self.enabled:
+            self._pending = ""
+            self._voice.stop()
+
+    def read_aloud(self, text):
+        if self.enabled:
+            self._pending = text if len(text) <= 480 else "The full answer is in Ask."
+            return True
+        return False
+
+    def completed(self, op, answer):
+        if self.enabled and self._op == op and self.session.conversation == self._conversation:
+            self._op = None
+            self._answer = answer or ""
+            self.read_aloud(self._answer or "I don't have a confirmed result yet.")
+
+    def _turn(self, text):
+        key = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+        if key in ("stop live", "end live", "turn off live"):
+            self.stop()
+        elif key in ("stop talking", "stop speaking"):
+            self.interrupt()
+        elif key in ("hello", "hi", "hey flow", "hello flow", "hi flow", "hello there", "hello there how are you doing"):
+            self._voice.speak("Hello!", social=True)
+        elif key in ("thanks", "thank you", "thank you flow", "thanks flow", "thanks that s great"):
+            self._voice.speak("You're welcome.", social=True)
+        elif key in ("are you done", "any updates", "any update", "have you finished",
+                     "repeat that", "say that again"):
+            if self.session.asking and key not in ("repeat that", "say that again"):
+                self._voice.speak("Still working on it.")
+            else:
+                self.read_aloud(self._answer or "I don't have a confirmed result yet.")
+        elif self.queued >= 3:
+            self._notice = "Queue full · please repeat later"
+        elif text.strip():
+            self._queue.append(text.strip())
+
+    def tick(self):
+        if not self.enabled:
+            return
+        if (not self.window.visible or self.window.minimised
+                or self.session.conversation != self._conversation):
+            self.stop()
+            return
+        try:
+            self._pump()
+        except Exception:
+            self.stop()
+            self.status = "Live stopped · check audio and retry"
+
+    def _pump(self):
+        s = self.session
+        if self._op is not None and self._op != s._ask_op:
+            # Cancellation also invalidates dependent follow-ups.
+            self._op = None
+            self._queue.clear()
+            self.interrupt()
+        self._capture.playback(self._voice.playing or s.talking)
+        for kind, value in self._capture.poll():
+            if kind == "error":
+                self.stop()
+                self.status = value
+                return
+            if kind == "ready":
+                self._ready = True
+            if kind == "speech":
+                self._hearing = True
+                self._notice = ""
+            if kind in ("text", "empty"):
+                self._hearing = False
+            if kind == "text":
+                self._turn(value)
+                if not self.enabled:
+                    return
+        if not self._hearing and not s.talking and self._pending:
+            self._voice.speak(self._pending)
+            self._pending = ""
+        if self.queued and not (self._hearing or s.agent_busy or self.speaking):
+            self._notice = self.window.ask(self._queue.popleft())
+            if not self._notice and s.asking:
+                self._op = s._ask_op
+                self._answer = ""
+                self._voice.speak("Let me check.")
+        if self._voice.playing or s.talking:
+            self._hearing = False
+            self.status = "Speaking · mic paused"
+        elif self._hearing:
+            self.status = "Hearing you…"
+        elif not self._ready:
+            self.status = "Starting microphone…"
+        elif self._notice:
+            self.status = self._notice
+        elif self.queued:
+            self.status = f"{self.queued} queued · Listening"
+        else:
+            self.status = "Waiting for Flow · Listening" if s.asking else "Listening"

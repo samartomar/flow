@@ -1178,6 +1178,7 @@ class TestTheTranscriberSwap(unittest.TestCase):
 class TestTheMicrophoneSwitch(unittest.TestCase):
     def session(self):
         s = Session.__new__(Session)
+        s._mic_on_loan = ""
         s.mic = mock.Mock(device_name="Yeti Nano")
         s.mic.use.return_value = ""
         s.profile = mock.Mock(calibrated=False)

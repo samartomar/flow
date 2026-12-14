@@ -87,6 +87,8 @@ def build_snapshot(session, surface=None, *, access: dict | None = None,
         health = "stopped"
     elif any(f["level"] >= 3 for f in failures):
         health = "needs_you"
+    elif getattr(live := getattr(session, "ask_live", None), "enabled", False) is True:
+        health = "working" if live.speaking or session.talking else "listening"
     elif getattr(session, "capturing", False) is True:
         health = "listening"
     elif (getattr(session, "talking", False) is True

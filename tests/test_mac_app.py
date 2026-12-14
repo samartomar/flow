@@ -246,6 +246,22 @@ class WhatTheMenuShows(unittest.TestCase):
         self.assertIn("@flow-app last-text " + encoded(s.session.last_handed), lines)
         self.assertIn("@flow-app draft 1", lines)
 
+    def test_live_microphone_shows_up_in_the_menu_even_when_the_pill_is_idle(self):
+        lk, out = link()
+        s = FakeSurface()
+        live = s.session.ask_live = mock.Mock(enabled=True, speaking=False)
+        lk.attach(s)
+        lk.report()
+        self.assertIn("@flow-app health listening", out.getvalue().splitlines())
+        self.assertEqual(mac_app.state_of(s.session), "listening")
+        live.speaking = True
+        lk.report()
+        self.assertIn("@flow-app health working", out.getvalue().splitlines())
+        self.assertEqual(mac_app.state_of(s.session), "speaking")
+        live.enabled = False
+        lk.report()
+        self.assertIn("@flow-app health ready", out.getvalue().splitlines())
+
     def test_health_and_named_failures_come_from_the_shared_snapshot(self):
         lk, out = link()
         s = FakeSurface()
