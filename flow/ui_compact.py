@@ -1053,6 +1053,8 @@ class CompactPill(tk.Tk):
     #: `lite`'s reason: a fixture built with `__new__` must not recurse into `self.tk`.
     _handsfree = False
     _handsfree_result = ""
+    _handsfree_run = None
+    _landing_run = None
     _handsfree_tail = False
     _handsfree_revision = None
     #: When hands-free last heard something, for its two-minute way out.
@@ -2900,7 +2902,8 @@ class CompactPill(tk.Tk):
             except tk.TclError:
                 pass  # The editor closed between the focus and insert checks.
         self._clear_landing_failures()
-        self.session.delivered(text, local="inserted" if inserted else "kept")
+        extra = {"handsfree_run": self._landing_run} if self._landing_run is not None else {}
+        self.session.delivered(text, local="inserted" if inserted else "kept", **extra)
         if inserted:
             notice = "Inserted in Flow"
         elif self.session.history.keeping:
@@ -3058,6 +3061,8 @@ class CompactPill(tk.Tk):
                 extra["submitted"] = True
             if self.pinned:
                 extra["pinned"] = True
+            if self._landing_run is not None:
+                extra["handsfree_run"] = self._landing_run
             delivered(text, problem, copied, **extra)
 
     def _key_hook(self):
@@ -4026,6 +4031,7 @@ class CompactPill(tk.Tk):
                 return
             self._mic_gone = False
             self._handsfree = True
+            self._handsfree_run = object()
             self._handsfree_result = ""
             self._handsfree_revision = self.session.draft.revision
             self.armed = True
@@ -4095,7 +4101,13 @@ class CompactPill(tk.Tk):
         text = self.session.send(dictate=True)
         self._hold_words = ""
         if text:
-            self._deliver(text, typed=True)
+            # The final decode can arrive after Stop has lowered _handsfree.
+            # Only this handover belongs to the run, never a later hold.
+            self._landing_run = self._handsfree_run
+            try:
+                self._deliver(text, typed=True)
+            finally:
+                self._landing_run = None
 
     def _pump_handsfree(self) -> None:
         """Hands-free only dictates (decisions.md 2026-11-24): each pause lands what was

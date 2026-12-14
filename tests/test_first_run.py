@@ -119,6 +119,23 @@ class TestOnboardingService(unittest.TestCase):
 
 
 class TestTheEightSteps(unittest.TestCase):
+    def test_optional_name_and_playback_preferences_survive_restart(self):
+        h = Pumped(self)
+        status, page = h.call("/api/start/step", {
+            "step": "welcome", "action": "continue", "display_name": "  Samar  ",
+        })
+        self.assertEqual(status, 200, page)
+        self.assertEqual(h.call("/api/home", method="GET")[1]["display_name"], "Samar")
+        self.assertTrue(h.profile.keep_audio_session)
+        h.call("/api/history/choice", {"choice": "keep"})
+        self.assertEqual(h.call("/api/history/playback", {"enabled": False})[0], 200)
+        saved = Profile(h.profile.path)
+        saved.load()
+        self.assertEqual(saved.display_name, "Samar")
+        self.assertFalse(saved.keep_audio_session)
+        self.assertEqual(h.call("/api/settings/name", {"display_name": ""})[0], 200)
+        self.assertEqual(h.call("/api/home", method="GET")[1]["display_name"], "")
+
     def test_the_order_is_fixed_and_a_finished_action_writes_no_text(self):
         h = Pumped(self)
         status, page = h.call("/api/start", method="GET")

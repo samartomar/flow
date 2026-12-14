@@ -267,14 +267,6 @@
   window.addEventListener("hashchange", () => closeTools());
   window.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
-    const choice = document.querySelector(".playback-choice[open]");
-    if (choice) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      choice.open = false;
-      choice.querySelector("summary").focus();
-      return;
-    }
     const tool = toolbar.querySelector("details[open]");
     if (!tool) return;
     event.preventDefault();
@@ -1412,14 +1404,16 @@
     return `<p class="note warn" role="status">${esc(messages[last.failure] || last.failure)}</p>`;
   }
 
-  function stepWelcome(_d) {
+  function stepWelcome(d) {
     return `<h1 class="fr-title">Talk, and Flow writes it</h1>
       <div class="fr-modes">
         ${[["type", "mic", "Dictate", "Talk, and your words land where you were typing."],
            ["refine", "refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
            ["ask", "ask", "Ask", "Ask your coding agent about your project, by voice."]].map(([mode, glyph, name, copy]) =>
           `<div class="fr-mode">${icon(glyph, C[mode], 22)}<b>${name}</b><p class="note">${copy}</p></div>`).join("")}
-      </div><p class="fine">${icon("shield", C.soft, 14)} Your voice is turned into text on ${HERE}. No account.</p>`;
+      </div><label class="fr-name">What should Flow call you?
+      <input id="fr-name" class="input" maxlength="60" autocomplete="given-name" placeholder="First name (optional)" value="${esc(d.display_name || "")}"></label>
+      <p class="fine">${icon("shield", C.soft, 14)} Your voice is turned into text on ${HERE}. No account.</p>`;
   }
 
   function stepAccess(d) {
@@ -1513,7 +1507,7 @@
     const choice = (value, title, note) => `<button type="button" class="choice ${h.choice === value ? "picked" : ""}" data-act="fr-history" data-value="${value}">
       <b>${title}</b><span class="note">${note}</span></button>`;
     return `<h1 class="fr-title">Keep what you say?</h1><div class="choice-grid">
-      ${choice("keep", `Keep ${h.days || 30} days`, "Find and paste things again, and see how well Flow hears you.")}
+      ${choice("keep", `Keep ${h.days || 30} days`, "Find and paste text again. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.")}
       ${choice("off", "Don’t keep", "Nothing is written down. Paste last still works until you quit.")}</div>
       <p class="fine">${icon("shield", C.soft, 14)} Either way, your voice never leaves ${HERE}.</p>`;
   }
@@ -1603,7 +1597,7 @@
   async function advanceStart() {
     if (startStep === 8) { await finishStart(false); return; }
     if (startStep === 0) {
-      const last = await sendStart({step: "welcome", action: "continue"});
+      const last = await sendStart({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""});
       if (last?.outcome === "passed") await goStep(1);
     } else if (startStep === 1) {
       const last = await sendStart({step: "permissions", action: "verify"});
@@ -1773,7 +1767,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, icon, C, HERE, playbackControl, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
+    return {api, esc, icon, C, HERE, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
       current, location, toast, fetchPage, openFlowWindow};
   }
 
@@ -1799,7 +1793,7 @@
   }
 
   function homeSkeleton() {
-    return `<div class="page-head"><div class="grow"><h1>Home</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
+    return `<div class="page-head"><div class="grow"><h1>Welcome back!</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
   }
 
   const editorOpen = () => /^#\/(notes|ask)\/editor$/.test(location.hash);
@@ -2020,16 +2014,6 @@
   // Keep the decoded clip only while it plays. Start the AudioContext inside
   // the click so macOS WebKit can unlock playback before the request resolves.
   let clip = null;
-  function playbackControl(enabled, paused) {
-    if (paused) return "";
-    return `<details class="playback-choice">
-      <summary title="Original audio playback">${icon("speaker", enabled ? C.green : C.muted, 16)} Playback${enabled ? " on" : ""}</summary>
-      <div class="row-menu"><strong>Original recordings</strong>
-        <p>${enabled ? "Recent dictations are in memory. Turning playback off clears them." :
-          "Keep up to 10 minutes of new dictations in memory on this device until you quit. Older transcripts have no recording."}</p>
-        <button type="button" class="btn sm" data-act="session-playback" data-enable="${!enabled}">${enabled ? "Turn off and clear audio" : "Enable until quit"}</button>
-      </div></details>`;
-  }
   function playButton(row) {
     if (!row.playable) return "";
     const active = clip?.id === row.id;
@@ -2083,19 +2067,11 @@
   window.addEventListener("pagehide", stopClip);
   window.addEventListener("hashchange", stopClip);
   document.addEventListener("click", event => {
-    const choice = document.querySelector(".playback-choice[open]");
-    if (choice && !choice.contains(event.target)) choice.open = false;
     if (clip && event.target.closest('[data-act="history-delete"],[data-act="history-clear"],[data-act="history-pause"]')) stopClip();
   }, true);
 
   const ACT = {
     "play-clip": playClip,
-    "session-playback": el => run(async () => {
-      stopClip();
-      const enabled = el.dataset.enable === "true";
-      await api("history/playback", {enabled});
-      return fetchPage(current());
-    }, el.dataset.enable === "true" ? "Playback on for new dictations until quit" : "Recordings cleared"),
     "export-clip": el => run(async () => {
       const result = await api("history/export-audio", {id: el.dataset.id});
       toast("Saved " + result.name + " in Downloads");
@@ -2667,7 +2643,7 @@
       if (moving || listening || talked || ((name === "home" || name === "history") && polls % 5 === 0)) {
         const fresh = await fetchPage(name);
         // Keep the active menu and its keyboard focus intact across background polls.
-        if (current() === name && !document.querySelector(".playback-choice[open], .row-more[open], .history-more[open]")) {
+        if (current() === name && !document.querySelector(".row-more[open], .history-more[open]")) {
           data = fresh;
           draw(name, false);
         }

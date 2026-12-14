@@ -160,7 +160,7 @@
     const total = Number(data.total_count || 0);
     const enabled = data.choice !== "" && data.choice !== "off";
     const subtitle = !enabled ? "Choose whether to save your transcripts." : `${total.toLocaleString()} ${total === 1 ? "entry" : "entries"} · Last ${context.esc(data.days || 30)} days`;
-    return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div>${enabled ? `<div class="history-head-actions">${loading ? "" : context.playbackControl?.(data.playback_enabled, data.paused) || ""}<button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div>` : ""}</div>`;
+    return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div>${enabled ? `<div class="history-head-actions"><button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div>` : ""}</div>`;
   }
 
   function toolbar(data, context, loading = false) {
@@ -175,7 +175,7 @@
     view.kind = data.kind || view.kind;
     view.query = data.query || "";
     if (data.choice === "") {
-      return `${header({...data, total_count: 0}, context)}<section class="card history-choice"><h2>Keep what you said on ${context.HERE}?</h2><p class="note">Flow stores transcripts on this device for ${context.esc(data.days || 30)} days. You can copy, paste, or review what Flow heard.</p><div class="history-choices"><button type="button" class="btn btn-primary" data-act="history-keep">Keep history</button><button type="button" class="btn" data-act="history-decline">Don’t keep</button></div></section>`;
+      return `${header({...data, total_count: 0}, context)}<section class="card history-choice"><h2>Keep what you said on ${context.HERE}?</h2><p class="note">Flow stores transcripts on this device for ${context.esc(data.days || 30)} days. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.</p><div class="history-choices"><button type="button" class="btn" data-act="history-keep">Keep history</button><button type="button" class="btn" data-act="history-decline">Don’t keep</button></div></section>`;
     }
     if (data.choice === "off") {
       return `${header(data, context)}<section class="card history-choice"><h2>History is off</h2><p class="note">Flow keeps times and word counts, never the words. Today: ${Number(data.today?.words || 0).toLocaleString()} words.</p><button type="button" class="btn" data-act="history-keep" ${data.profile ? "" : "disabled"}>Keep for ${context.esc(data.days || 30)} days</button></section>`;

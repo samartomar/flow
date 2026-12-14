@@ -57,13 +57,16 @@
     return `<div class="fr-heading"><h1>${esc(title)}</h1>${lede ? `<p class="lede">${esc(lede)}</p>` : ""}</div>`;
   }
 
-  function welcome() {
+  function welcome(data) {
     const modes = [["mic", "Dictate", "Talk, and your words land where you were typing."],
       MAC ? ["note", "Notes", "Type or dictate. Notes save automatically."]
         : ["refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
       ["ask", "Ask", MAC ? "Type or dictate a draft. Click Send to ask." : "Ask your coding agent about your project, by voice."]];
     return `${heading("Talk, and Flow writes it")}<div class="modes">${modes.map(([glyph, name, copy]) =>
       `<div class="mode"><span class="g ${glyph}">${icon(glyph)}</span><b>${name}</b><p>${copy}</p></div>`).join("")}</div>
+      <label class="fr-name">What should Flow call you?
+        <input class="input" id="fr-name" maxlength="60" autocomplete="given-name" placeholder="First name (optional)" value="${esc(data.display_name || "")}">
+      </label>
       <div class="hint">${icon("shield")}<span>Your voice is turned into text on ${state.context.HERE}. No account.</span></div>`;
   }
 
@@ -149,7 +152,7 @@
 
   function history() {
     const choice = (value, title, copy) => `<button type="button" class="c ${state.history === value ? "on" : ""}" data-act="fr-history" data-value="${value}" aria-pressed="${state.history === value}"><b>${title}</b><p>${copy}</p></button>`;
-    return `${heading("Keep what you say?")}<div class="choice">${choice("keep", `Keep ${state.data.history.days || 30} days`, "Find and paste things again, and see how well Flow hears you.")}${choice("off", "Don’t keep", "Dictations stay out of History. Paste last still works until you quit.")}</div>
+    return `${heading("Keep what you say?")}<div class="choice">${choice("keep", `Keep ${state.data.history.days || 30} days`, "Find and paste text again. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.")}${choice("off", "Don’t keep", "Dictations stay out of History. Paste last still works until you quit.")}</div>
       <div class="hint">${icon("shield")}<span>Either way, your voice never leaves ${state.context.HERE}.</span></div>`;
   }
 
@@ -276,7 +279,7 @@
     try {
       if (state.step === 8) { await finish(false); return; }
       if (state.step === 0) {
-        if ((await sendStep({step: "welcome", action: "continue"}))?.outcome === "passed") await goStep(1);
+        if ((await sendStep({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""}))?.outcome === "passed") await goStep(1);
       } else if (state.step === 1) {
         const last = await sendStep({step: "permissions", action: "verify"});
         if (last?.outcome === "passed") await goStep(2);

@@ -291,7 +291,8 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
         # the one path that did not.
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn("if (current() !== name) return;", js)
-        self.assertIn("if (current() === name) { data = fresh; draw(name, false); }", js)
+        self.assertRegex(js, r'if \(current\(\) === name && !document\.querySelector\("[^"]+"\)\) \{'
+                             r'\s*data = fresh;\s*draw\(name, false\);\s*\}')
 
 
 # ------------------------------------------------------------------------------ bridge

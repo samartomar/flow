@@ -9,7 +9,7 @@ from .settings_mac_data import MacDataService, open_at_login as _open_at_login
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
+    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -134,6 +134,8 @@ class SettingsService:
             "lenses": _lenses(profile),
             "paths": paths,
             "profile": profile is not None,
+            "display_name": getattr(profile, "display_name", ""),
+            "playback": getattr(profile, "keep_audio_session", True),
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self.api._history_state(),
@@ -399,6 +401,17 @@ class SettingsService:
         self.api._call(lambda: setattr(profile, "languages",
                                    [code for code in languages.CODES if code in selected]))
         self.api._save()
+        return self.api.settings({})
+
+    def _save_display_name(self, name) -> None:
+        if not isinstance(name, str) or len(name.strip()) > 60:
+            raise ApiError("Enter a name up to 60 characters.")
+        profile = self.api._need_profile()
+        self.api._call(lambda: setattr(profile, "display_name", " ".join(name.split())))
+        self.api._save()
+
+    def set_display_name(self, body: dict) -> dict:
+        self._save_display_name(body.get("display_name"))
         return self.api.settings({})
 
     def set_theme(self, body: dict) -> dict:

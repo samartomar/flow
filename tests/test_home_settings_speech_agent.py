@@ -161,12 +161,12 @@ assert.match(html, /Read answers aloud/);
 assert.match(html, /role="switch" aria-checked="false"/);
 assert.match(html, /Add a folder/);
 assert.equal((html.match(/settings-project-row/g) || []).length, 4);
-const longPath = '/Users/samar/dev/products/flow-visual-fix-notes/settings-zoom/B10-B11/B10/profile/billing';
+const longPath = '/Users/tester/dev/products/flow-visual-fix-notes/settings-zoom/B10-B11/B10/profile/billing';
 const compactHtml = window.FlowSettings.render('agent', {...data,
   projects: {current: longPath, recent: [longPath]}}, context);
 assert.match(compactHtml, /settings-project-path-compact/);
 assert.match(compactHtml, /…\/B10\/profile\/billing/);
-assert.match(compactHtml, /title="\/Users\/samar\/dev\/products\/flow-visual-fix-notes/);
+assert.match(compactHtml, /title="\/Users\/tester\/dev\/products\/flow-visual-fix-notes/);
 page.actions['settings-section']({dataset: {value: 'agent'}}, context);
 page.render(data, context);
 window.FlowSettings.action('agent', 'agent-choose', {}, context);

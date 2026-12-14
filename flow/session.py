@@ -3270,7 +3270,7 @@ class Session:
 
     def delivered(self, text: str, problem: str = "", copied: bool = False,
                   window: int | None = None, submitted: bool = False,
-                  pinned: bool = False, local: str = "") -> None:
+                  pinned: bool = False, local: str = "", handsfree_run=None) -> None:
         """A surface has kept the words in Flow or put `text` where the user was, or on the clipboard.
 
         The one door dictation takes into History, and it is the surfaces' to open
@@ -3337,6 +3337,8 @@ class Session:
                 fields["style"] = self.refine_kind
             if handoff and handoff[0] is raw and handoff[1] == self.draft.revision:
                 fields["playback"] = self._dictation_audio(handoff[2])
+            if handsfree_run is not None and how in ("pasted", "inserted") and fields["outcome"] == "dictated":
+                fields["handsfree_run"] = handsfree_run
             entry = self.history.add(DICTATED, text, **fields)
         self._refine_failed = False
         landed = refined is not None and refined["text"].strip() == text
@@ -3792,7 +3794,10 @@ class Session:
         if self._handed is not None:
             return self._handed[0]
         newest = getattr(self.history, "newest", None)
-        return newest["text"] if isinstance(newest, dict) else ""
+        if not isinstance(newest, dict):
+            return ""
+        length = newest.get("last_phrase", 0)
+        return newest["text"][-length:] if length > 0 else newest["text"]
 
     def _recall(self) -> None:
         """P6: put the last sent prompt back in the draft."""

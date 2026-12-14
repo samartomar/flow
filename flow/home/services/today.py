@@ -154,6 +154,7 @@ class TodayService:
         accuracy["series"] = series
         accuracy["previous_at"] = series[-2]["at"] if len(series) > 1 else None
         return {
+            "display_name": getattr(profile, "display_name", ""),
             "date": time.strftime("%A %d %B").replace(" 0", " "),
             "stats": {
                 "today_words": today.words,

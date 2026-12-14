@@ -40,6 +40,8 @@ body.first .appearance { display: none; }
 .fr-centre { justify-content: center; text-align: center; margin: 0 auto; }
 .frcard > .lede.fr-centre { margin: 0 auto; }
 .frfoot { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 16px; }
+.fr-name { display:grid; gap:6px; text-align:left; }
+.fr-name .input { width:100%; }
 .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .mode { border-radius: 12px; box-shadow: 0 0 0 1px var(--line); padding: 16px; display: grid; gap: 8px; align-content: start; }
 .mode .g { width: 34px; height: 34px; border-radius: 17px; background: var(--base-pill-shell); color: var(--base-pill-dictate); display: grid; place-items: center; }

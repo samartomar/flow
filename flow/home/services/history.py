@@ -124,7 +124,7 @@ class HistoryService:
     def history_playback(self, body: dict) -> dict:
         enabled = body.get("enabled")
         if not isinstance(enabled, bool):
-            raise ApiError("Choose whether to keep audio for this session.")
+            raise ApiError("Choose whether to enable playback.")
         self.api._need_profile()
         h = self.api._history()
 
@@ -135,7 +135,9 @@ class HistoryService:
                 h.set_playback(enabled)
             return {"enabled": enabled}
 
-        return self.api._call(apply)
+        result = self.api._call(apply)
+        self.api._save()
+        return result
 
     def _recording(self, body):
         entry_id = body.get("id")
@@ -242,7 +244,7 @@ class HistoryService:
         h = self.api._history()
         h.paused = bool(body.get("paused"))
         if h.paused and h.profile is not None:
-            h.set_playback(False)
+            h.clear_playback()
         return self.api._history_view(body)
 
     def history_delete(self, body: dict) -> dict:

@@ -143,7 +143,7 @@ class TestFirstRunSurface(unittest.TestCase):
                             for page in (production, reference):
                                 page.evaluate("scale => { document.body.style.zoom = `${scale}%`; }", scale)
                             production.wait_for_selector(".frcard", state="visible")
-                            selectors = (".frcard, .modes, .modes .mode, .perm, .frcard > .banner, "
+                            selectors = (".frcard, .fr-name .input, .modes, .modes .mode, .perm, .frcard > .banner, "
                                          ".frcard > .fr-help, .bigkeys, .frcard > .lede, .answer, .mics .opt, "
                                          ".bigmeter, .frcard > .ok, .bad, .langs, .frcard > .t-caption, "
                                          ".choice, .choice .c, .practice, .frcard > .hint, "

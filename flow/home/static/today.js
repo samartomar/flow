@@ -7,7 +7,13 @@
 
   const OUTCOMES = {dictated: "Dictated", asked: "Asked", set_aside: "Not pasted",
     not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said"};
-  const wordCount = (row) => row.words || String(row.text || "").trim().split(/\s+/).filter(Boolean).length;
+  function clock(time) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(time);
+    if (!match) return time || "";
+    const hour = Number(match[1]);
+    return (hour % 12 || 12) + ":" + match[2] + (hour < 12 ? "am" : "pm");
+  }
+
   const project = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
   const shortDate = (seconds) => seconds ? new Date(seconds * 1000).toLocaleDateString("en-GB", {day: "numeric", month: "short"}) : "Earlier";
 
@@ -41,18 +47,18 @@
     const id = esc(row.id);
     const recovery = row.recover && row.outcome !== "kept_as_said";
     const word = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" : "Recover";
-    const item = (action, glyph, text) => `<button type="button" role="menuitem" data-act="${action}" data-id="${id}">${icon(glyph, "currentColor", 16)}${text}</button>`;
+    const item = (action, glyph, text) => `<button type="button" role="menuitem" data-act="${action}" data-id="${id}">${icon(glyph, "currentColor", 18)}${text}</button>`;
     return `<div class="today-actions${recovery ? " keep" : ""}">
       ${context.playButton?.(row) || ""}
-      <button type="button" class="icon-btn sm" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${id}">${icon("copy", C.text, 17)}</button>
-      <button type="button" class="${recovery ? "btn" : "icon-btn"} sm" aria-label="${recovery ? word : "Paste again"}" title="${running ? "Paste again" : "Start Flow to paste"}" data-act="history-recover" data-id="${id}" ${running ? "" : "disabled"}>${recovery ? word : icon("paste", C.text, 17)}</button>
+      <button type="button" class="icon-btn sm" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${id}">${icon("copy", C.text, 19)}</button>
+      <button type="button" class="${recovery ? "btn" : "icon-btn"} sm" aria-label="${recovery ? word : "Paste again"}" title="${running ? "Paste again" : "Start Flow to paste"}" data-act="history-recover" data-id="${id}" ${running ? "" : "disabled"}>${recovery ? word : icon("paste", C.text, 19)}</button>
       <details class="row-more" data-row-menu="${id}" ${openMenus.has(row.id) ? "open" : ""}>
-        <summary class="icon-btn sm" title="More actions" aria-label="More actions">${icon("more", C.text, 17)}</summary>
+        <summary class="icon-btn sm" title="More actions" aria-label="More actions">${icon("more", C.text, 19)}</summary>
         <div class="row-menu today-menu" role="menu">
           ${item("history-fix", "edit", "Fix a word")}
           ${item("history-heard", "mic", "What Flow heard")}
           ${row.heard && row.heard !== row.text ? item("copy-original", "copy", "Copy original words") : ""}
-          ${row.playable ? item("export-clip", "download", "Save audio to Downloads") : ""}
+          ${row.playable ? item("export-clip", "download", "Save audio") : ""}
           ${item("history-delete", "trash", "Delete transcript")}
         </div>
       </details></div>`;
@@ -61,11 +67,18 @@
   function todayRow(row, data, context) {
     const {esc, icon, C, state} = context;
     const key = row.id || row.text, expanded = state.expandedRows.has(key);
-    const long = wordCount(row) > 40 || String(row.text || "").length > 260;
     const bad = ["set_aside", "not_pasted", "cancelled"].includes(row.outcome);
     const kind = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "not_pasted" ? "error" : bad ? "warning" : "mic";
     const colour = row.outcome === "asked" ? C.ask : row.outcome === "refined" ? C.refine : C.muted;
-    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}"><span class="today-time">${esc(row.time || "")}</span><div class="today-row-body"><div class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id || "")}">${esc(row.text)}</div>${row.answer ? `<div class="today-answer">${esc(row.answer)}</div>` : ""}${long ? `<button type="button" class="quiet-link today-show-all" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}${icon(expanded ? "chevron-up" : "chevron-down", C.muted, 13)}</button>` : ""}<div class="today-meta ${!bad && row.outcome !== "kept_as_said" ? "ordinary" : ""}"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${icon(kind, colour, 13)}${esc(outcome(row))}</span><span class="today-where">${esc(where(row))}</span>${rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
+    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}">
+      <span class="today-time">${esc(clock(row.time))}</span>
+      <div class="today-row-body">
+        <button type="button" class="transcript-preview" data-act="row-expand" data-id="${esc(key)}"
+          aria-expanded="${expanded}" title="${expanded ? "Collapse transcript" : "View full transcript"}">
+          <span class="today-text ${expanded ? "" : "clamped"}" data-text="${esc(row.id || "")}">${esc(row.text)}</span>
+        </button>
+        ${row.answer ? `<div class="today-answer" ${expanded ? "" : "hidden"}>${esc(row.answer)}</div>` : ""}
+        <div class="today-meta ${!bad && row.outcome !== "kept_as_said" ? "ordinary" : ""}"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${icon(kind, colour, 13)}${esc(outcome(row))}</span><span class="today-where">${esc(where(row))}</span>${rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
   }
 
   function banners(data, context) {
@@ -126,10 +139,10 @@
     return `<span class="keys">${String(shortcut || "your dictation keys").split("+").map((key) => `<span class="kbd">${esc(symbols[key.trim().toLowerCase()] || key.trim())}</span>`).join("")}</span>`;
   }
 
-  function header(data, {icon, C, esc, playbackControl}) {
-    return `<div class="page-head"><div class="grow"><h1>Home</h1><p class="sub today-date">${esc(data.date || "")}</p></div>
-      ${!data.day_one && data.history?.choice === "keep" ? playbackControl?.(data.playback_enabled, data.history.paused) || "" : ""}
-      ${data.day_one ? "" : `<button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${icon("note", C.text, 14)}Open notes</button>`}</div>`;
+  function header(data, {esc}) {
+    const name = data.display_name?.trim();
+    return `<div class="page-head"><div class="grow"><h1>Welcome back${name ? " " + esc(name) : ""}!</h1>
+      <p class="sub today-date">${esc(data.date || "")}</p></div></div>`;
   }
 
   function loadingMarkup() {
@@ -164,22 +177,15 @@
 
   function recentRows(data, context) {
     const recent = data.recent || [];
-    const rows = [];
-    for (let i = 0; i < recent.length;) {
-      const first = recent[i++];
-      if (first.outcome !== "set_aside" || recent[i]?.outcome !== "set_aside") {
-        rows.push(todayRow(first, data, context));
-        continue;
-      }
-      const start = i - 1;
-      while (recent[i]?.outcome === "set_aside") i++;
-      const group = recent.slice(start, i);
-      const key = "unclear-" + group[group.length - 1].id;
-      rows.push(`<details class="today-unclear" data-row-menu="${context.esc(key)}" ${openMenus.has(key) ? "open" : ""}>
-        <summary>Review ${group.length} unclear transcripts <span>Nothing was pasted</span></summary>
-        ${group.map(row => todayRow(row, data, context)).join("")}
-      </details>`);
-    }
+    const group = recent.filter(row => row.outcome === "set_aside");
+    const render = row => todayRow(row, data, context);
+    if (group.length < 2) return recent.map(render).join("");
+    const key = "unclear-" + group[group.length - 1].id;
+    const rows = recent.filter(row => row.outcome !== "set_aside").map(render);
+    rows.push(`<details class="today-unclear" data-row-menu="${context.esc(key)}" ${openMenus.has(key) ? "open" : ""}>
+      <summary>Review ${group.length} unclear transcripts <span>Nothing was pasted</span></summary>
+      ${group.map(render).join("")}
+    </details>`);
     return rows.join("");
   }
 
@@ -201,9 +207,8 @@
         ${data.day_one ? "" : guide(data, context)}
         ${data.day_one ? setupCard(data, steps, done, nextStep, context) : ""}
         <div class="section-head"><h2>${label}</h2>
-          ${data.day_one ? "" : `<span class="note today-count">${Number(s.today_count ?? (data.recent || []).length).toLocaleString()} today</span>
-            <a class="btn ghost sm" href="#/history">${history ? "All history" : "History settings"}${icon("chevron-right", C.muted, 13)}</a>
-            ${history ? `<button type="button" class="icon-btn" data-act="search-history" aria-label="Search history" title="Search history">${icon("search", C.muted, 16)}</button>` : ""}`}
+          ${data.day_one ? "" : `<a class="note today-count" href="#/history" title="${history ? "All history" : "History settings"}">${history ? Number(s.today_count ?? (data.recent || []).length).toLocaleString() + " today" : "History settings"}</a>
+            ${history ? `<button type="button" class="icon-btn" data-act="search-history" aria-label="Search history" title="Search history">${icon("search", C.muted, 17)}</button>` : ""}`}
         </div>
         ${data.history?.paused ? '<p class="note">History is paused. New dictations aren’t saved.</p>' : ""}
         <div class="today-list ${data.running ? "" : "stopped"}">
@@ -215,7 +220,7 @@
         <div class="today-list">${recentRows({recent: group.entries, running: data.running}, context)}</div>
         </section>`).join("") : ""}
       </section><aside class="today-rail">
-        ${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Save a note</h2><p>Type or dictate a note, then edit or copy it later.</p><button type="button" class="btn btn-secondary sm" data-act="flow-window-open" data-tab="notes">Open notes</button></section>` : `<section class="card summary-card home-stats" aria-label="Dictation statistics">
+        ${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Save a note</h2><p>Type or dictate a note, then edit or copy it later.</p></section>` : `<section class="card summary-card home-stats" aria-label="Dictation statistics">
         ${figures(s)}
         <section class="today-accuracy">
           <h2>Voice accuracy${a.percent == null ? "" : `<span class="accuracy-number">${Number(a.percent)}%</span>`}</h2>
@@ -249,7 +254,7 @@
       } else context.run(() => context.api("voice/check", {action: "start"}).then(() => context.fetchPage(context.current())));
     },
     "row-expand": (element, context) => {
-      const key = element.dataset.rowKey;
+      const key = element.dataset.id;
       if (context.state.expandedRows.has(key)) context.state.expandedRows.delete(key);
       else context.state.expandedRows.add(key);
       context.redraw();

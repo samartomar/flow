@@ -135,14 +135,14 @@ const context = {
   current: () => 'home', location: {hash: '#/home'},
 };
 const html = page.render({
-  stats: {today_words: 3}, accuracy: {}, receipt: {}, setup: [], history: {},
+  stats: {today_words: 3}, accuracy: {}, receipt: {}, setup: [], history: {choice: 'keep'},
   recent: [{id: '1', text: 'hello world', outcome: 'dictated'}], running: true,
   agent_available: true, day_one: false, tips: [{id: 'tip', title: 'Tip', text: 'Words'}],
 }, context);
-assert.match(html, /<h1>Home<\/h1>/);
+assert.match(html, /<h1>Welcome back!<\/h1>/);
 assert.match(html, /hello world/);
 assert.match(html, /class="today-words">3</);
-assert.match(html, /class="note today-count">1 today/);
+assert.match(html, /class="note today-count"[^>]*>1 today/);
 page.actions['tip-dismiss']({dataset: {id: 'tip'}}, context);
 assert.deepEqual(stored, [['flow-tip-dismissed', 'tip'], ['redraw', '']]);
 assert.equal(context.state.dismissedTip, 'tip');

@@ -84,6 +84,7 @@ class OnboardingService:
                     download["actions"] = [*download.get("actions", []), "smaller"]
         page = {
             "profile": profile is not None,
+            "display_name": getattr(profile, "display_name", ""),
             "first_run": self.api.home.firstrun.public() if self.api.home.firstrun is not None else {
                 "steps": [], "current": "done", "records": [], "last": None},
             "lite": bool(self.api.home.lite),
@@ -362,6 +363,8 @@ class OnboardingService:
         if action == "skip":
             records.record(step, "skipped")
         elif step == "welcome" and action == "continue":
+            if "display_name" in body:
+                self.api._save_display_name(body["display_name"])
             records.record(step, "passed")
         elif step == "permissions" and action == "verify":
             access = self.api._mac_access()

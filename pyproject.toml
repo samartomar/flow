@@ -179,6 +179,9 @@ exclude = [
     "NEEDS_YOU.md",
     "docs/decisions.md",
     "docs/history/",
+    # Historical audit reports and architecture notes are repository references.
+    "docs/audit-*/",
+    "docs/architecture.md",
     # Every design source and generated drawing is the visual target for building the UI,
     # not something an install runs. Besides keeping the repository's design tools out of
     # the install, excluding the whole directory keeps CRLF checkouts below the size guard.

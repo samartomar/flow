@@ -112,6 +112,7 @@ _FIELDS: dict[str, type | tuple[type, ...]] = {
     "failed": str,     # an answered entry with no answer: what the CLI said instead
     "fixed": bool,     # the text was corrected here after it was kept
     "outcome": str,    # the person's result, including cancelled and kept_as_said
+    "last_phrase": int,  # suffix length for Paste last after a hands-free session
     "style": str,      # a refined entry: the chosen style's name
     "corrected": str,  # the words after Flow's own corrections, before an agent or landing
     "word_scores": list,  # raw ASR words with token log-probs or word confidences
@@ -219,6 +220,10 @@ class History:
         #: to have made a choice, so it keeps nothing, which is what the flag promises.
         self.profile = profile
         self._items: list[dict] = []
+        # Writer-only state. Keep the individual paste boundaries for voice
+        # corrections, without storing another copy of the words or audio.
+        self._active_run = None
+        self._run_parts: dict[str, int] = {}
         self._audio_lock = threading.Lock()
         self._audio: OrderedDict[str, bytes] = OrderedDict()
         self._audio_epoch = object()
@@ -272,8 +277,16 @@ class History:
         with self._audio_lock:
             self.profile.keep_audio_session = enabled
             if not enabled:
-                self._audio_epoch = object()
-                self._audio.clear()
+                self._clear_audio()
+
+    def clear_playback(self) -> None:
+        """Forget recordings on pause or wipe while preserving the preference."""
+        with self._audio_lock:
+            self._clear_audio()
+
+    def _clear_audio(self) -> None:
+        self._audio_epoch = object()
+        self._audio.clear()
 
     def playable_ids(self) -> set[str]:
         with self._audio_lock:
@@ -296,15 +309,15 @@ class History:
 
     # -- the session's side: enqueue, never wait -----------------------------------
 
-    def keep(self, entry: dict | None) -> bool:
+    def keep(self, entry: dict | None, *, handsfree_run=None) -> bool:
         """Keep `entry` if history is being kept. True if it was queued."""
         if not entry or not self.keeping:
             return False
         self._start()
-        self._ops.put((self._append, (dict(entry),), None))
+        self._ops.put((self._append, (dict(entry), handsfree_run), None))
         return True
 
-    def add(self, kind: str, text: str, *, playback=None, **fields) -> dict | None:
+    def add(self, kind: str, text: str, *, playback=None, handsfree_run=None, **fields) -> dict | None:
         """Make an entry and keep it. None when nothing is being kept."""
         if not self.keeping:
             return None
@@ -320,7 +333,7 @@ class History:
                     while len(self._audio) > PLAYBACK_COUNT or size > PLAYBACK_BYTES:
                         _, old = self._audio.popitem(last=False)
                         size -= len(old)
-        if not self.keep(entry):
+        if not self.keep(entry, handsfree_run=handsfree_run):
             self._discard_audio([entry])
         return entry
 
@@ -338,6 +351,11 @@ class History:
         self._start()
 
         def change() -> None:
+            if entry_id in self._run_parts and len(self._run_parts) > 1:
+                self._revise_phrase(entry_id, changes)
+                return
+            if entry_id in self._run_parts and "text" in changes:
+                self._run_parts[entry_id] = len(_cut(str(changes["text"])))
             for e in self._items:
                 if e["id"] == entry_id:
                     for key, value in changes.items():
@@ -416,9 +434,13 @@ class History:
             for e in self._items:
                 if e["id"] != entry_id:
                     continue
+                if "text" in changes and entry_id in self._run_parts:
+                    # A whole-row correction replaces the old paste boundaries.
+                    self._run_parts = {entry_id: len(_cut(str(changes["text"])))}
                 for key, value in changes.items():
                     if key == "text":
                         e["text"] = _cut(str(value))
+                        e.pop("last_phrase", None)
                     elif key in _FIELDS and value is not None:
                         e[key] = value
                 self._rewrite()
@@ -441,10 +463,11 @@ class History:
         """Everything kept, and the file. What choosing "off" means."""
 
         if self.profile is not None:
-            self.set_playback(False)
+            self.clear_playback()
 
         def wipe() -> bool:
             self._items = []
+            self._run_parts.clear()
             self.newest = None
             self.unreadable = 0
             try:
@@ -553,13 +576,96 @@ class History:
         self._prune()
         self.newest = next((e for e in reversed(self._items) if e["kind"] in HANDED), None)
 
-    def _append(self, entry: dict) -> None:
+    def _run_row(self):
+        first = next(iter(self._run_parts))
+        return next((e for e in reversed(self._items) if e["id"] == first), None)
+
+    def _revise_phrase(self, entry_id, changes):
+        row = self._run_row()
+        if row is None:
+            return
+        # Voice edits and take-back operate on the most recent paste only.
+        offset = 0
+        phrases = []
+        withdrawn = None
+        for key, length in self._run_parts.items():
+            if not length:  # Already taken back, including its separator.
+                continue
+            phrase = row["text"][offset:offset + length]
+            offset += length + 1
+            if key == entry_id:
+                if changes.get("how") == "taken back":
+                    withdrawn, phrase = phrase, ""
+                else:
+                    phrase = changes.get("text", phrase)
+                    row["how"] = changes.get("how", "pasted, then changed")
+                self._run_parts[key] = len(phrase)
+                if not phrase:
+                    self._discard_audio([row])
+            if phrase:
+                phrases.append(phrase)
+        if phrases:
+            row["text"] = _cut(" ".join(phrases))
+            row["words"] = len(row["text"].split())
+            row["last_phrase"] = len(phrases[-1])
+            if withdrawn:
+                # Keep the withdrawn paste independently recoverable without
+                # putting it back into the active transcript.
+                for field in ("heard", "corrected", "word_scores"):
+                    row.pop(field, None)
+                self._append(make_entry(DICTATED, withdrawn, how="taken back",
+                                        app=row.get("app"), words=len(withdrawn.split()),
+                                        outcome="dictated"), self._active_run)
+        else:
+            row["how"] = "taken back"
+            self._run_parts.clear()
+        self._rewrite()
+
+    def _extend_run(self, entry: dict, run) -> bool:
+        if run is not self._active_run or not self._run_parts:
+            return False
+        previous = self._run_row()
+        if previous is None or previous.get("app") != entry.get("app"):
+            return False
+        if previous.get("how") != entry.get("how") and not (
+                previous.get("how") == "pasted, then changed" and entry.get("how") == "pasted"):
+            return False
+        first = previous["id"]
+        joined = previous["text"] + " " + entry["text"]
+        if len(joined) > MAX_TEXT:
+            return False  # Keep the overflow separately rather than lose words.
+        for key in ("heard", "corrected"):
+            if key in previous or key in entry:
+                previous[key] = _cut(previous.get(key, previous["text"]) + " " + entry.get(key, entry["text"]))
+        if "word_scores" in previous or "word_scores" in entry:
+            previous["word_scores"] = (previous.get("word_scores", []) + entry.get("word_scores", []))[:4000]
+        previous["last_phrase"] = len(entry["text"])
+        previous["text"] = joined
+        previous["words"] = len(joined.split())
+        self._run_parts[entry["id"]] = len(entry["text"])
+        with self._audio_lock:
+            start = self._audio.pop(first, None)
+            tail = self._audio.pop(entry["id"], None)
+            # A partial recording would misrepresent the combined transcript.
+            if start and tail and self.playback_epoch is not None:
+                self._audio[first] = start + tail
+        self.newest = previous
+        self._rewrite()
+        return True
+
+    def _append(self, entry: dict, handsfree_run=None) -> None:
         # Asked again here, because the choice can change between the enqueue and now:
         # "off" chosen a moment after a Send must not have that Send land after the wipe.
         if self.choice != KEEP:
             return
         if entry["kind"] == SET_ASIDE and self._repeat(entry):
             return
+        withdrawn = entry.get("how") == "taken back"
+        if handsfree_run is not None and not withdrawn and self._extend_run(entry, handsfree_run):
+            return
+        if entry["kind"] in HANDED and not withdrawn:
+            self._active_run = handsfree_run
+            self._run_parts = {entry["id"]: len(entry["text"])} if handsfree_run is not None else {}
         self._items.append(entry)
         if entry["kind"] in HANDED:
             self.newest = entry

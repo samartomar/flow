@@ -27,9 +27,9 @@
     `<span class="settings-value">${esc(value || "None")}${detail ? `<span class="settings-detail">${esc(detail)}</span>` : ""}</span>` +
     (action ? `<button type="button" class="btn btn-secondary sm" aria-label="Change ${esc(name)}" data-act="${esc(action)}"` +
       `${actionValue ? ` data-value="${esc(actionValue)}"` : ""}${disabled ? " disabled" : ""}>Change</button>` : "") + "</div>";
-  const switchRow = ({name, value, on, action}) =>
+  const switchRow = ({name, value, on, action, disabled = false}) =>
     `<div class="settings-value-row"><span class="settings-name">${esc(name)}</span>` +
-    `<span class="settings-value">${esc(value)}</span><button type="button" class="settings-switch" role="switch"` +
+    `<span class="settings-value">${esc(value)}</span><button type="button" class="settings-switch" role="switch"${disabled ? " disabled" : ""}` +
     ` aria-checked="${on ? "true" : "false"}" data-act="${esc(action)}" aria-label="${esc(name)}"><span class="settings-switch-track"></span>` +
     `<span>${on ? "On" : "Off"}</span></button></div>`;
   const fallback = (name, data) => {

@@ -6,7 +6,7 @@
   const esc = window.FlowSettings.esc;
   const dialogDraft = {};
   const rememberDraft = (event) => {
-    if (["mac-ignored-apps", "data-history-choice", "mac-text-size-choice"].includes(event.target.id)) {
+    if (["data-name", "mac-ignored-apps", "data-history-choice", "mac-text-size-choice"].includes(event.target.id)) {
       dialogDraft[event.target.id] = event.target.value;
     }
   };
@@ -59,8 +59,12 @@
     const history = data.history || {};
     const agent = data.agent?.label || "your agent";
     return `<div class="settings-group"><div class="settings-rows settings-mac-data">` +
+      row({name: "Your name", value: data.display_name || "Not set", detail: "Shown in your Home greeting", action: "data-name", actionValue: data.display_name || ""}) +
       actionRow({name: "History", value: history.keeping ? `Kept ${history.days} days` : "Not kept",
         action: "data-history", label: "Change", actionValue: `${history.choice || "off"}:${history.days || 30}`}) +
+      toggle({name: "Playback", disabled: !history.keeping, on: !!history.keeping && data.playback !== false, action: "data-playback",
+        value: history.keeping ? "Keep up to 10 minutes of new dictations in memory until you quit. Turning this off clears recordings." :
+          history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
       actionRow({name: "What leaves this Mac", value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
         action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
@@ -153,12 +157,29 @@
   window.FlowSettings.registerSection("mac", {title: "This Mac", render: renderMac, actions: macActions});
   window.FlowSettings.registerSection("updates", {title: "This Mac", render: renderMac, actions: macActions});
   const dataActions = {
+    "data-name": (element, context) => {
+      dialogDraft["data-name"] = element.dataset.value || "";
+      window.FlowSettings.modal({
+        title: "Your name",
+        body: `<p>What should Flow call you on Home?</p><input id="data-name" class="input" aria-label="Your name" maxlength="60" value="${esc(dialogDraft["data-name"])}" placeholder="First name (optional)">`,
+        confirmLabel: "Save",
+        onConfirm: () => context.run(() => context.api("settings/name", {display_name: dialogDraft["data-name"]}), "Name saved"),
+      });
+      focusSoon("#data-name");
+    },
+    "data-playback": (element, context) => {
+      const enabled = switchingOn(element);
+      return context.run(async () => {
+        await context.api("history/playback", {enabled});
+        return context.fetchPage(context.current());
+      }, enabled ? "Playback on for new dictations" : "Recordings cleared");
+    },
     "data-history": (element, context) => {
       const [choice, days] = (element.dataset.value || "off:30").split(":");
       dialogDraft["data-history-choice"] = choice === "keep" ? days : "off";
       window.FlowSettings.modal({
         title: "History",
-        body: `<p>Keep what you dictate and ask on this Mac, or keep nothing. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
+        body: `<p>Keep what you dictate and ask on this Mac, or keep nothing. Playback keeps up to 10 minutes of audio in memory until you quit unless disabled. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
           ["off", "Don’t keep History"], ["7", "Keep 7 days"], ["30", "Keep 30 days"], ["90", "Keep 90 days"],
         ].map(([value, label]) => `<option value="${value}" ${(choice === "keep" ? days : "off") === value ? "selected" : ""}>${label}</option>`).join("")}</select>`,
         confirmLabel: "Save",

@@ -25,6 +25,109 @@ class Playback(unittest.TestCase):
             s._finalise()
         return s._sent[-1]
 
+    def test_handsfree_pauses_share_one_history_entry(self):
+        from test_ui_compact import panel_pill
+
+        s, h = session(self)
+        h.set_playback(True)
+        p = panel_pill(armed=False)
+        p.session = s
+        p._mic_reserved = lambda: False
+        pasted = []
+
+        def paste(text, typed=False):
+            pasted.append(text)
+            p._handed_over(text)
+
+        p._deliver = paste
+        with mock.patch.object(s, "start"):
+            p._toggle()
+            for text, sample in [("First phrase.", .5), ("Second phrase.", -.5)]:
+                s._route(text, record=self.capture(s, sample))
+                if sample < 0:
+                    # The last phrase settles after the user pressed Stop.
+                    p._handsfree = False
+                    p._handsfree_tail = p._send_pending = True
+                    p._pump_send()
+                else:
+                    p._pump_handsfree()
+            self.assertEqual(pasted, ["First phrase.", "Second phrase."])
+            entry, = h.entries()
+            self.assertEqual(entry["text"], "First phrase. Second phrase.")
+            self.assertEqual(entry["words"], 4)
+            self.assertEqual(h.audio(entry["id"]), b"\xff\x3f\x01\xc0")
+            self.assertEqual(h.get(entry["id"]), entry)
+            self.assertEqual(h.entries(query="Second"), [entry])
+            p._toggle()
+            s._route("Next session.", record=self.capture(s, .25))
+            p._land_handsfree()
+            self.assertEqual(len(h.entries()), 2)
+            reopened = History(h.path, h.profile)
+            self.addCleanup(reopened.flush)
+            self.assertEqual(reopened.entries()[1]["text"], entry["text"])
+            self.assertTrue(h.remove(entry["id"]))
+            self.assertEqual([e["text"] for e in h.entries()], ["Next session."])
+
+    def test_home_and_history_share_one_replayable_handsfree_row(self):
+        app = Pumped(self, KEEP)
+        h = app.session.history
+        run = object()
+        app.call("/api/history/playback", {"enabled": True})
+        for phrase, pcm in [("First.", b"ab"), ("Next.", b"cd")]:
+            h.add(DICTATED, phrase, handsfree_run=run, how="pasted", app="Notes",
+                  playback=(h.playback_epoch, pcm))
+        h.flush()
+        _, home = app.call("/api/home", method="GET")
+        _, page = app.call("/api/history/list")
+        self.assertEqual(home["stats"]["today_count"], 1)
+        for row, in (home["recent"], page["entries"]):
+            self.assertEqual(row["text"], "First. Next.")
+            self.assertTrue(row["playable"])
+        self.assertEqual(len(lines(h)), 1)
+        body = {"id": home["recent"][0]["id"]}
+        data = app.call("/api/history/audio", body)[1]
+        with wave.open(io.BytesIO(base64.b64decode(data["wav"]))) as wav:
+            self.assertEqual(wav.readframes(wav.getnframes()), b"abcd")
+
+    def test_restart_pastes_only_the_last_handoff(self):
+        s, h = session(self)
+        run = object()
+        for phrase in ("First.", "Last."):
+            h.add(DICTATED, phrase, handsfree_run=run, how="pasted")
+        h.flush()
+        s.history = History(h.path, h.profile)
+        s.history.entries()
+        self.assertEqual(s.last_handed, "Last.")
+
+    def test_partial_playback_and_deletion_during_handsfree(self):
+        h = kept(self)
+        run = object()
+        first = h.add(DICTATED, "Before playback", handsfree_run=run)
+        h.set_playback(True)
+        h.add(DICTATED, "After playback", handsfree_run=run, playback=(h.playback_epoch, b"ab"))
+        self.assertFalse(h.audio(first["id"]))
+        self.assertTrue(h.remove(first["id"]))
+        h.add(DICTATED, "After deletion", handsfree_run=run, playback=(h.playback_epoch, b"cd"))
+        row, = h.entries()
+        self.assertEqual(row["text"], "After deletion")
+        self.assertEqual(h.audio(row["id"]), b"cd")
+
+    def test_handsfree_voice_edits_change_only_the_intended_phrase(self):
+        h = kept(self)
+        run = object()
+        first, second = [h.add(DICTATED, text, handsfree_run=run, how="pasted")
+                         for text in ("One.", "Two.")]
+        h.revise(second["id"], text="Updated second.")
+        self.assertEqual(h.get(first["id"])["text"], "One. Updated second.")
+        self.assertEqual(h.get(first["id"])["how"], "pasted, then changed")
+        h.revise(second["id"], how="taken back")
+        withdrawn, active = h.entries()
+        self.assertEqual((withdrawn["how"], withdrawn["text"]), ("taken back", "Updated second."))
+        self.assertEqual(active["text"], "One.")
+        h.add(DICTATED, "Three.", handsfree_run=run, how="pasted")
+        h.revise(first["id"], text="Updated first.")
+        self.assertEqual(h.get(first["id"])["text"], "Updated first. Three.")
+
     def test_same_words_are_bound_to_their_own_audio_not_the_latest_capture(self):
         s, h = session(self)
         h.set_playback(True)
@@ -40,6 +143,7 @@ class Playback(unittest.TestCase):
 
     def test_delayed_opt_in_edits_and_unrelated_handovers_get_no_audio(self):
         s, h = session(self)
+        h.set_playback(False)
         before = self.capture(s, .25)
         h.set_playback(True)
         s._route("first phrase", record=before)
@@ -127,5 +231,5 @@ class Playback(unittest.TestCase):
         app.call("/api/history/pause", {"paused": True})
         self.assertEqual(app.call(action, {"enabled": True})[0], 400)
         app.call("/api/history/pause", {"paused": False})
-        self.assertIsNone(h.playback_epoch)
+        self.assertIsNotNone(h.playback_epoch)
         self.assertFalse(h.playable_ids())

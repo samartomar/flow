@@ -707,8 +707,9 @@ class Profile:
         #: asked" and "said no" are different facts, and the History page asks only
         #: the first.
         self.history: str | None = None
-        # Deliberately absent from save/load: audio playback expires on quit.
-        self.keep_audio_session = False
+        # Only the preference persists. Recordings expire when Flow quits.
+        self.keep_audio_session = True
+        self.display_name = ""
         #: How long a kept entry lasts, in days: 7, 30 or 90.
         self.history_days: int = HISTORY_DAYS_DEFAULT
         #: Field names that were present in the file and unusable, so a caller can say so
@@ -895,6 +896,8 @@ class Profile:
             self.faults.append("history")
             history = None
         self.history = history
+        self.keep_audio_session = take("playback", _flag, True)
+        self.display_name = take("display_name", _text, "")[:60]
         days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
         if days not in HISTORY_DAYS:
             self.faults.append("history_days")
@@ -1026,6 +1029,8 @@ class Profile:
             "ignored_apps": list(self.ignored_apps),
             "cli_timeout": self.cli_timeout,
             "warm": self.warm,
+            "playback": self.keep_audio_session,
+            "display_name": self.display_name,
             "history": self.history if self.history in HISTORY_CHOICES else None,
             "history_days": (self.history_days if self.history_days in HISTORY_DAYS
                              else HISTORY_DAYS_DEFAULT),

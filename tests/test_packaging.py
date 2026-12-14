@@ -455,7 +455,7 @@ class TestThePyprojectSaysSoOutLoud(unittest.TestCase):
     def test_every_directory_the_item_named_is_excluded(self):
         for path in (".bench/", ".claude/", ".serena/", "tests/", "scripts/",
                      "LOOP_PLAN.md", "NEEDS_YOU.md", "design/", "docs/decisions.md",
-                     "docs/history/"):
+                     "docs/history/", "docs/audit-*/", "docs/architecture.md"):
             with self.subTest(path=path):
                 self.assertIn(path, self.excluded())
 
