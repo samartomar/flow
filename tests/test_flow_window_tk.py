@@ -886,6 +886,57 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("note-editor").get("1.0", "end-1c"), "Original")
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_each_pause_updates_the_input_without_submitting_or_repeating(self):
+        from flow.session import Draft
+        self.s.draft = Draft()
+        for mode in ("notes", "ask"):
+            with self.subTest(mode=mode):
+                self.w.begin_capture(mode)
+                self.update()
+                def field():
+                    return self.view.widget("capture-input" if mode == "notes" else "composer-entry")
+
+                def value():
+                    return field().get("1.0", "end-1c") if mode == "notes" else field().get()
+
+                self.assertIsNotNone(field())
+                if mode == "ask":
+                    self.view._edit_entry()
+                field().insert("end", "Typed")
+                self.w.update_capture("First phrase.")
+                self.assertEqual(value(), "Typed First phrase.")
+                self.w.update_capture("First phrase.")
+                self.assertEqual(value(), "Typed First phrase.")
+                field().insert("end", " More")
+                self.w.toggle_compact()
+                self.update()
+                self.w.update_capture("First phrase. Second phrase.")
+                self.assertEqual(value(), "Typed First phrase. More Second phrase.")
+                self.assertFalse(self.store.list())
+                self.s.ask.assert_not_called()
+                self.w.finishing_capture()
+                self.update()
+                self.s.draft.set("First phrase. Second phrase. Last.")
+                self.w.commit_capture()
+                self.assertEqual(self.s.draft.text, "Typed First phrase. More Second phrase. Last.")
+                self.s.draft.clear()
+                self.w.end_capture()
+                self.update()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_ask_capture_corrections_replace_the_spoken_tail(self):
+        self.w.open("conversation")
+        self.view._edit_entry()
+        self.view.widget("composer-entry").insert(0, "Before")
+        self.w.begin_capture("ask")
+        self.w.update_capture("Tuesday")
+        self.w.update_capture("Thursday")
+        self.assertEqual(self.view.widget("composer-entry").get(), "Before Thursday")
+        self.w.end_capture()
+        self.update()
+        self.assertEqual(self.view.widget("composer-entry").get(), "Before")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_capture_banner_preserves_mic_until_hold_release(self):
         def start():
             self.w.landing.ask_recording = True

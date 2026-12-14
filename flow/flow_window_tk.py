@@ -496,6 +496,7 @@ class TkFlowWindow:
         self._last_placeholder = ""
         self.width = WINDOW_W
         self._entry_tab = None
+        self._note_capture = ""
         self._drafts = {}
         self.chrome = WindowChrome(self)
         self.header = self.chrome.canvas
@@ -754,6 +755,10 @@ class TkFlowWindow:
                     self._capture_banner()
                 mic.sync()
                 return
+            if self.window.capture_mode == "notes" and self.widget("capture-input") is not None:
+                self._note_capture = self.capture_input()
+            elif self.window.capture_mode != "notes":
+                self._note_capture = ""
             composer_text, composer_focus = self._composer_snapshot()
             current = self.window.current
             editor_focus = self._editor is not None and self.tk.focus_get() is self._editor
@@ -853,6 +858,10 @@ class TkFlowWindow:
                 self._label(self.body, "New note", size=24, bold=True).pack(anchor="w", pady=12)
                 self._label(self.body, "Choose a style after you finish speaking.",
                             role="ink-3", size=15, wrap=380).pack(anchor="w")
+                field = self._register("capture-input", self._text(self.body, size=17 if self.wide else 15))
+                field.pack(fill="both", expand=True, pady=(18, 0))
+                field.insert("1.0", getattr(self, "_note_capture", ""))
+                field.see("end")
                 return True
         return False
 
@@ -1663,6 +1672,32 @@ class TkFlowWindow:
             self.window.again_as(key)
         else:
             self.window.choose_lens(key)
+
+    def capture_input(self):
+        """The transient Refine editor or the current Ask composer, regardless of focus."""
+        if self.window.capture_mode == "notes":
+            field = self.widget("capture-input")
+            return field.get("1.0", "end-1c") if field is not None else self._note_capture
+        return self._composer_snapshot()[0]
+
+    def set_capture_input(self, value):
+        # Update in place: rebuilding the window here would interrupt a mic
+        # press, move focus, and reset the writer's selection.
+        if self.window.capture_mode == "notes":
+            self._note_capture = value
+            field = self.widget("capture-input")
+            if field is not None:
+                field.replace("1.0", "end-1c", value)
+                field.mark_set("insert", "end-1c")
+                field.see("end")
+            return
+        self.window.composer_text = value
+        if self._entry is not None:
+            self._edit_entry()
+            self._entry.delete(0, "end")
+            self._entry.insert(0, value)
+            self._entry.icursor("end")
+            self._entry.xview_moveto(1)
 
     def insert_dictation(self, text):
         """Insert only in the focused field without synthesizing a global paste."""

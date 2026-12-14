@@ -2320,6 +2320,8 @@ class CompactPill(tk.Tk):
                 # and a hold long enough to queue two finals fired on the first
                 # of them, pasting half an utterance and stranding the rest.
                 self._last_draft = ev.text
+                if self._click_window is not None and ev.text == self.session.draft.text:
+                    self._click_window.update_capture(ev.text)
                 if self._drafting is not None and self._panel_mode == DRAFTING:
                     # The draft changed under a hold - words added, "change X to Y" -
                     # and the card shows it as it is now.
@@ -2598,6 +2600,9 @@ class CompactPill(tk.Tk):
                 if self.session.draft.revision != self._handsfree_revision:
                     self._land_handsfree()
                 return
+            if (self._click_window is not None and self.session.draft.text.strip()
+                    and self.session.draft.text != self._draft_at_hold):
+                self._click_window.commit_capture()
             if (not self.session.draft.text.strip() or
                     (self._click_utterance and self.session.draft.text == self._draft_at_hold)):
                 self._restore_click_mode()
@@ -2727,6 +2732,8 @@ class CompactPill(tk.Tk):
             # or show it for the first time after a push-to-talk hold.
             self._landing = None
             self.session.send()
+            if self._click_window is not None and not self.session.draft.text:
+                self._click_window.capture_sent()
             self._restore_click_mode()
             window.open("conversation")
             return

@@ -357,6 +357,9 @@ class FlowWindow:
         # once the decoder has returned actual words.
         self._flush_note()
         self._compact_library = False
+        self._capture_spoken = ""
+        self._capture_prefix = ""
+        self._capture_display = ""
         self.capture_mode = mode
         self.capture_finishing = False
         if mode == "ask":
@@ -366,6 +369,51 @@ class FlowWindow:
             self.visible = True
             self.minimised = self.activated = False
             self._refresh()
+
+    def update_capture(self, spoken: str) -> None:
+        """Mirror settled speech in the active field. Draft events are cumulative."""
+        if not self.capture_mode or self.view is None or spoken == self._capture_spoken:
+            return
+        current = self.view.capture_input()
+        previous = self._capture_spoken
+        if not previous:
+            self._capture_prefix = current
+        if previous and current == self._capture_display and current.endswith(previous):
+            # A correction or undo can replace a whole settled phrase.
+            current = current[:-len(previous)]
+            if current == self._capture_prefix + " ":
+                current = self._capture_prefix
+            addition = spoken
+        elif spoken.startswith(previous):
+            # Typing between bursts must survive the next cumulative decode.
+            addition = spoken[len(previous):]
+        elif previous and previous in current:
+            start = current.rfind(previous)
+            current = current[:start] + spoken + current[start + len(previous):]
+            addition = ""
+        else:
+            # The writer has edited the spoken text itself. Keep their edits.
+            addition = ""
+        if current and not current[-1].isspace() and addition[:1].isalnum():
+            current += " "
+        self._capture_spoken = spoken
+        self._capture_display = current + addition
+        self.view.set_capture_input(self._capture_display)
+
+    def commit_capture(self) -> None:
+        """Include the last decode and any field edits in the single Stop action."""
+        if not self.capture_mode or self.view is None:
+            return
+        draft = self.session.draft
+        self.update_capture(draft.text)
+        composed = self.view.capture_input()
+        if composed != draft.text:
+            draft.set(composed)
+
+    def capture_sent(self) -> None:
+        if self.capture_mode == "ask" and self.view is not None:
+            self.view.set_capture_input("")
+            self._capture_spoken = ""
 
     def finishing_capture(self) -> None:
         if self.capture_mode:
@@ -379,6 +427,9 @@ class FlowWindow:
 
     def end_capture(self) -> None:
         if self.capture_mode:
+            if (self.capture_mode == "ask" and self.view is not None and self._capture_spoken
+                    and self.view.capture_input() == self._capture_display):
+                self.view.set_capture_input(self._capture_prefix)
             self.capture_mode = ""
             self.capture_finishing = False
             self._refresh()
