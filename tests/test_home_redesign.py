@@ -420,8 +420,10 @@ class TestThisMacCaptureGuards(unittest.TestCase):
         session._closed = False
         session._lifecycle = threading.Lock()
         session._mic_on_loan = ""
-        with self.assertRaisesRegex(RuntimeError, "Flow ignores Music.exe"):
-            session.start()
+        for platform, device in (("win32", "This PC"), ("darwin", "This Mac")):
+            with mock.patch.object(sys, "platform", platform), \
+                    self.assertRaisesRegex(RuntimeError, f"Flow ignores Music.exe.*Settings › {device}"):
+                session.start()
 
         session.target_app = "Terminal.exe"
         session.profile.pause_media = True

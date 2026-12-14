@@ -1579,7 +1579,8 @@ class Session:
             raise RuntimeError(f"{self._mic_on_loan} - the pill listens again when it is done")
         ignored = getattr(self.profile, "ignored_apps", ()) if self.profile is not None else ()
         if isinstance(self.target_app, str) and self.target_app.lower() in ignored:
-            raise RuntimeError(f"Flow ignores {self.target_app}; change it in Settings › This Mac")
+            device = "This Mac" if sys.platform == "darwin" else "This PC"
+            raise RuntimeError(f"Flow ignores {self.target_app}. Change it in Settings › {device}")
         if self.profile is not None and getattr(self.profile, "pause_media", False):
             from . import media
 
