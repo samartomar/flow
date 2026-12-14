@@ -65,10 +65,13 @@ def _chevron(canvas, x, y, colour, down=False):
 class ChatInput(tk.Text):
     """A wrapping Ask composer with the same editing operations as the entry."""
 
+    MIN_LINES = 4
+    MAX_LINES = 9
+
     def __init__(self, parent, **options):
         options.pop("disabledbackground")
         options.pop("disabledforeground")
-        super().__init__(parent, height=1, wrap="word", spacing2=0, padx=0, pady=2, **options)
+        super().__init__(parent, height=self.MIN_LINES, wrap="word", spacing2=0, padx=0, pady=2, **options)
         self.bind("<Configure>", self._fit)
         self.bind("<<Modified>>", self._changed)
 
@@ -81,10 +84,10 @@ class ChatInput(tk.Text):
         if self.winfo_width() <= 1:
             return
         count = self.count("1.0", "end-1c", "displaylines")
-        lines = min(6, 1 + (count[0] if count else 0))
+        lines = max(self.MIN_LINES, min(self.MAX_LINES, 1 + (count[0] if count else 0)))
         if int(self["height"]) != lines:
             self.configure(height=lines)
-        if count and count[0] >= 6:
+        if count and count[0] >= self.MAX_LINES:
             self.see("insert")
         else:
             self.yview_moveto(0)
@@ -1658,6 +1661,8 @@ class TkFlowWindow:
         if not enabled and self.text_scale > 1:
             self._label(box, placeholder, size=14, role="ink-3", wrap=312).pack(
                 side="left", fill="x", expand=True, padx=(0, 6))
+        elif isinstance(self._entry, ChatInput):
+            self._entry.pack(fill="x", pady=(0, 6))
         else:
             self._entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self._last_placeholder = placeholder
@@ -1670,14 +1675,18 @@ class TkFlowWindow:
         def submit(_event):
             self._ask_entry(placeholder)
             return "break"
-        self._entry.bind("<Return>", submit)
+        if not isinstance(self._entry, ChatInput):
+            self._entry.bind("<Return>", submit)
         if isinstance(self._entry, ChatInput):
-            self._entry.bind("<Shift-Return>", lambda _event: None)
+            controls = tk.Frame(box, bg=box["bg"])
+            controls.pack(anchor="e")
+        else:
+            controls = box
         if is_ask:
             if live is not None:
-                self._live_switch(box, live)
+                self._live_switch(controls, live)
             if live is None or not live.enabled:
-                self._register("composer-mic", AskMic(box, self, enabled and not (self.mac_library and self.window.capture_finishing))).pack(side="left", padx=2)
+                self._register("composer-mic", AskMic(controls, self, enabled and not (self.mac_library and self.window.capture_finishing))).pack(side="left", padx=2)
         else:
             mic = self._button(box, "", lambda: None, quiet=True, enabled=enabled, icon=glyphs.mic)
             if enabled:
@@ -1686,7 +1695,12 @@ class TkFlowWindow:
                 mic.bind("<KeyPress-space>", self._start_mic)
                 mic.bind("<KeyRelease-space>", self._stop_mic)
             mic.pack(side="left", padx=2)
-        self._button(box, "", lambda: self._ask_entry(placeholder), enabled=enabled, icon=_arrow).pack(side="left")
+        if isinstance(self._entry, ChatInput):
+            self._register("composer-send", self._button(
+                controls, "Send", lambda: self._ask_entry(placeholder), primary=True,
+                enabled=enabled and not self.window.capture_mode)).pack(side="left")
+        else:
+            self._button(box, "", lambda: self._ask_entry(placeholder), enabled=enabled, icon=_arrow).pack(side="left")
 
     def _show_lenses(self, parent):
         panel = self._register("lens-list", tk.Frame(
@@ -1817,6 +1831,11 @@ class TkFlowWindow:
     def _ask_question(self, question):
         if self.window.capture_mode:
             return self._capture_warning()
+        if isinstance(self._entry, ChatInput):
+            draft = self.capture_input()
+            self.set_capture_input(draft + (" " if draft and not draft[-1].isspace() else "") + question)
+            self._entry.focus_set()
+            return ""
         if self.window.current is None:
             self.window.open_conversation()
         self.window.composer_text = ""

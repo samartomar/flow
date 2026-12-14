@@ -55,10 +55,13 @@ class TestCaptureDestination(unittest.TestCase):
         self.window.finishing_capture.assert_called_once_with()
         self.window.end_capture.assert_not_called()
         p.session.busy = False
-        p.session.draft.text = "What changed?"
+        p.session.draft.revision += 1
+        p.session.draft.text = p.session.take_note_draft.return_value = "What changed?"
         p._pump_send()
-        self.window.open.assert_called_once_with("conversation")
-        p.session.send.assert_called_once_with()
+        self.window.append_dictation.assert_called_once_with("What changed?")
+        self.window.finish_note_dictation.assert_not_called()
+        p.session.ask.assert_not_called()
+        p.session.send.assert_not_called()
         self.window.end_capture.assert_called_once_with()
         self.assertEqual(p.session.mode, DICTATE)
 
@@ -70,7 +73,7 @@ class TestCaptureDestination(unittest.TestCase):
         store = NoteStore(self.enterContext(tempfile.TemporaryDirectory()))
         window = s.flow_window = FlowWindow(s, store, PillLanding(p))
         question = "Which file?"
-        s.send.side_effect = lambda: s.exchanges.append({"kind": "asked", "text": question})
+        window.append_dictation = mock.Mock()
         p._activate_capsule(CONVERSE)
         s.busy = True
         window.stop_capture()
@@ -81,14 +84,45 @@ class TestCaptureDestination(unittest.TestCase):
         window.switch_library("notes")
         self.assertEqual(window.library_mode, "ask")
         s.busy = False
-        s.draft.text = question
+        s.draft.revision += 1
+        s.draft.text = s.take_note_draft.return_value = question
         p._pump_send()
         self.assertEqual(window.capture_mode, "")
         self.assertFalse(window.capture_finishing)
         self.assertEqual(window.current.id, "original")
-        self.assertEqual(window.current.title, question)
+        window.append_dictation.assert_called_once_with(question)
+        s.ask.assert_not_called()
+        s.send.assert_not_called()
         window.switch_library("notes")
         self.assertEqual(window.library_mode, "notes")
+
+    def test_ask_shortcut_and_hold_only_populate_the_composer(self):
+        p = self.p
+        p.session.busy = False
+        p.hotkeys = mock.Mock()
+        for start, stop in (("ask_once", "ask_once"), ("ask", "ask-end")):
+            p.session.draft.text = ""
+            p.hotkeys.drain.return_value = [start]
+            p._drain_hotkeys()
+            self.assertEqual(p.session.mode, DICTATE)
+            self.assertEqual(self.window.capture_mode, "ask")
+            if start == "ask_once":
+                p.session.state = State.DRAFT
+                for phrase in ("First.", "Second."):
+                    p.session.draft.revision += 1
+                    p.session.draft.text = p.session.take_note_draft.return_value = phrase
+                    p._pump_handsfree()
+                    self.assertTrue(p._handsfree)
+            p.session.draft.revision += 1
+            p.session.draft.text = p.session.take_note_draft.return_value = "Tail."
+            p.hotkeys.drain.return_value = [stop]
+            p._drain_hotkeys()
+            p._pump_send()
+            self.assertIsNone(p._click_window)
+        self.assertEqual(self.window.append_dictation.call_args_list,
+                         [mock.call(t) for t in ("First.", "Second.", "Tail.", "Tail.")])
+        p.session.ask.assert_not_called()
+        p.session.send.assert_not_called()
 
     def test_shortcut_dictates_each_pause_into_notes_and_keeps_the_tail(self):
         p = self.p

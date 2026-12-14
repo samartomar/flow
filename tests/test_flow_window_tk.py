@@ -563,7 +563,10 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertIs(self.view.tk.focus_get(), entry)
 
         self.s.events.return_value = []
-        entry.event_generate("<Return>")
+        if sys.platform == "darwin":
+            self.view.widget("composer-send").invoke()
+        else:
+            entry.event_generate("<Return>")
         self.s.ask.assert_called_once_with("A follow-up I am still typing")
         self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="A fresh answer")]
         self.w.pump_events()
@@ -953,16 +956,42 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("composer-entry").get(), "Before")
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_recorded_question_is_editable_until_send_is_clicked(self):
+        self.w.compact = True
+        self.w.begin_capture("ask")
+        self.update()
+        self.assertEqual(int(self.view.widget("composer-entry")["height"]), 4)
+        self.w.append_dictation("First.")
+        self.view.widget("composer-entry").insert("end", " Typed.")
+        self.w.append_dictation("Next.")
+        self.w.end_capture()
+        self.update()
+        field = self.view.widget("composer-entry")
+        self.assertEqual(field.get(), "First. Typed. Next.")
+        field.focus_force()
+        self.update()
+        field.icursor("end")
+        field.event_generate("<Return>")
+        self.update()
+        self.assertEqual(field.get(), "First. Typed. Next.\n")
+        self.view._ask_question("Suggestion")
+        self.s.ask.assert_not_called()
+        self.s.ask.return_value = ""
+        self.view.widget("composer-send").invoke()
+        self.s.ask.assert_called_once_with("First. Typed. Next.\nSuggestion")
+        self.assertEqual(self.view.capture_input(), "")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_expand_chat_keeps_recording_and_wrapped_draft(self):
         from flow.home.editor import editor_action
         self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
         self.w.compact = True
         self.w.begin_capture("ask")
-        phrase = "Continue composing the question. " * 15
+        phrase = "Continue composing the question. " * 24
         self.w.update_capture(phrase.strip())
         self.update()
         entry = self.view.widget("composer-entry")
-        self.assertEqual(int(entry["height"]), 6)
+        self.assertEqual(int(entry["height"]), 9)
         self.w.toggle_compact()
         self.update()
         self.s.home.open.assert_called_once_with("ask", section="editor")

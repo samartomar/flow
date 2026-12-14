@@ -1262,9 +1262,9 @@
         <button type="button" class="btn ghost sm danger" data-act="conv-delete" data-conv="${esc(v.conv)}">Delete</button></div></section>`
       : `
       <div class="composer">
-        <textarea id="ask-text" rows="3" placeholder="${shown.exchanges.length ? "Ask a follow-up" : "Ask anything"}" aria-label="Your question" ${cur.cli ? "" : "disabled"}>${esc(askDraft)}</textarea>
-        <div class="row wrap"><span class="fine grow">Enter asks, Shift+Enter starts a new line. Or hold the talk keys and dictate into the box.</span>
-          <button type="button" class="btn violet" data-act="ask" ${cur.cli && !cur.asking ? "" : "disabled"}>${icon("send", C.ask, 15)}Ask</button></div>
+        <textarea id="ask-text" rows="${MAC ? 5 : 3}" placeholder="${shown.exchanges.length ? "Ask a follow-up" : "Ask anything"}" aria-label="Your question" ${cur.cli ? "" : "disabled"}>${esc(askDraft)}</textarea>
+        <div class="row wrap"><span class="fine grow">${MAC ? "Return adds a new line. Click Send to ask." : "Enter asks, Shift+Enter starts a new line. Or hold the talk keys and dictate into the box."}</span>
+          <button type="button" class="btn violet" data-act="ask" ${cur.cli && !cur.asking ? "" : "disabled"}>${icon("send", C.ask, 15)}${MAC ? "Send" : "Ask"}</button></div>
       </div>
       <div class="row">${icon("shield", C.soft, 14)}<p class="fine">${cur.cli ? `Your question${cur.workspace ? ` and the path <span class="mono">${esc(cur.workspace)}</span> go` : " goes"} to ${esc(cur.cli)}. Audio never leaves ${HERE}.` : "No agent CLI found. Install claude or codex and sign in to it to ask."}</p></div>`;
     const wrap = wrapped ? `
@@ -2404,7 +2404,7 @@
     const el = ev.target;
     if (el.id === "ask-text") {
       // Enter asks; Shift+Enter is a new line, and an IME still composing owns the key.
-      if (!ev.shiftKey && !ev.isComposing) { ev.preventDefault(); sendQuestion(); }
+      if (!MAC && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); sendQuestion(); }
       return;
     }
     if (el.id === "fix-was" || el.id === "fix-said") {

@@ -67,7 +67,7 @@ HOTKEY_LABELS = {
     "quit": "Quit Flow",
 }
 if sys.platform == "darwin":
-    HOTKEY_LABELS.update(refine_once="Start or stop dictation in Notes", ask_once="Start or stop Ask")
+    HOTKEY_LABELS.update(refine_once="Start or stop dictation in Notes", ask_once="Start or stop dictation in Ask")
 
 #: What this machine is called in a sentence: "on this PC" was written on Windows and
 #: read wrong on the first Mac to open Home. One name, so a message cannot say both.

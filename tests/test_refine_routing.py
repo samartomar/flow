@@ -50,7 +50,7 @@ class WindowRouting(unittest.TestCase):
         p._pump_events()
         self.assertIsNone(p._landing)
         p._toggle_capture(CONVERSE)
-        p.session.talk_start.assert_called_once()
+        p.session.start.assert_called_once()
 
     def test_refusal_leaves_no_landing_or_clipboard_request(self):
         p = self.p

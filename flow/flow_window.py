@@ -168,6 +168,9 @@ class PillLanding:
 
     @property
     def ask_recording(self) -> bool:
+        window = getattr(self.pill, "_click_window", None)
+        if window is not None:
+            return window.capture_mode == "ask" and (self.pill._handsfree or self.pill._press_talking)
         return (self.pill._click_utterance and self.pill._press_talking
                 and self.pill.session.mode == "converse")
 
@@ -176,7 +179,7 @@ class PillLanding:
             self.pill._toggle_capture("converse")
 
     def stop_notes(self) -> None:
-        if self.pill._dictating_notes():
+        if self.pill._click_window is not None and self.pill._click_window.capture_mode == "notes":
             self.pill._toggle_capture("refine")
 
     def stop_ask(self) -> None:
@@ -387,8 +390,9 @@ class FlowWindow:
             self._refresh()
 
     def append_dictation(self, text: str) -> None:
-        self._capture_spoken = ""
         self.update_capture(text)
+        # Each settled phrase belongs to the editor, including on Stop.
+        self._capture_spoken = ""
 
     def update_capture(self, spoken: str) -> None:
         """Mirror settled speech in the active field. Draft events are cumulative."""

@@ -8,7 +8,7 @@
   const buttons = {mouse3: "Mouse middle button", mouse4: "Mouse side button (back)",
     mouse5: "Mouse side button (forward)", headset_call: "Headset call button"};
   const fixed = [
-    ...(mac ? [["refine_once", "Start or stop dictation in Notes"], ["ask_once", "Start or stop Ask"]] : []),
+    ...(mac ? [["refine_once", "Start or stop dictation in Notes"], ["ask_once", "Start or stop dictation in Ask"]] : []),
     ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];

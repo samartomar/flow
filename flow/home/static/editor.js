@@ -13,7 +13,7 @@ window.FlowEditor = (() => {
       <article><header><button data-cmd="sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">◫</button>
       <b></b><div class="tools"></div><button data-cmd="compact">Compact</button></header>
       <div class="recording" hidden></div><div class="messages"></div>
-      <div class="compose"><textarea aria-label="Draft" rows="2"></textarea><div class="send"></div></div>
+      <div class="compose"><textarea aria-label="Draft" rows="5"></textarea><div class="send"></div></div>
       <div class="preview" hidden></div><footer role="status"></footer></article>`;
     page.replaceChildren(root);
     root.classList.toggle("fold", root.clientWidth <= 680);
@@ -39,7 +39,7 @@ window.FlowEditor = (() => {
     function fit() {
       if (state?.mode !== "ask") { field.style.height = ""; return; }
       field.style.height = "auto";
-      field.style.height = Math.min(field.scrollHeight + 2, Math.max(88, root.clientHeight * .4)) + "px";
+      field.style.height = Math.min(field.scrollHeight + 2, Math.max(132, root.clientHeight * .5)) + "px";
     }
     function paint(next) {
       if (left) return;
@@ -79,13 +79,13 @@ window.FlowEditor = (() => {
       }
       if (changed || recording) fit();
       html(find(".send"), !ask || recording ? "" : state.busy ? button("stop-answer","Stop") :
-        button("mic","Mic",!state.canAsk) + button("ask","Ask",!state.canAsk));
+        button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       const preview = find(".preview");
       preview.hidden = state.preview == null;
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
         button("discard","Discard") + button("accept","Use edit",!state.preview));
       find("footer").textContent = dirty ? "Saving…" : state.notice ||
-        (recording ? "Dictation adds to your draft as you pause" : ask ? "Return to send · Shift Return for a new line" :
+        (recording ? "Dictation adds to your draft as you pause" : ask ? "Return adds a new line · Click Send to ask" :
         state.id ? "Saved · " + (field.value.match(/\S+/g)||[]).length + " words" : "");
     }
     const request = (action, value, base) => api("flow-window/editor", {
@@ -116,12 +116,6 @@ window.FlowEditor = (() => {
       dirty = true; fit(); clearTimeout(saveTimer);
       find("footer").textContent = "Saving…";
       saveTimer = setTimeout(()=>run("save"), state.capture ? 60 : 300);
-    };
-    field.onkeydown = e => {
-      if (state.mode==="ask" && e.key==="Enter" && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        if (!state.capture && !state.busy) run("ask");
-      }
     };
     root.onclick = e => {
       const b = e.target.closest("[data-cmd]");

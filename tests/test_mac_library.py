@@ -114,7 +114,8 @@ class Library(unittest.TestCase):
 
     def test_capture_stop_only_finishes_the_active_take(self):
         pill = Mock(_click_utterance=True, _press_talking=True)
-        pill.session.mode = "refine"
+        pill.session.mode = "dictate"
+        pill._click_window = self.w
         self.w.landing = PillLanding(pill)
         self.w.begin_capture("notes")
         self.w.stop_capture()
