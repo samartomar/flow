@@ -85,7 +85,7 @@ window.FlowEditor = (() => {
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
         button("discard","Discard") + button("accept","Use edit",!state.preview));
       find("footer").textContent = dirty ? "Saving…" : state.notice ||
-        (ask && recording ? "Dictation adds to your draft as you pause" : ask ? "Return to send · Shift Return for a new line" : recording ? "Choose a style after recording" :
+        (recording ? "Dictation adds to your draft as you pause" : ask ? "Return to send · Shift Return for a new line" :
         state.id ? "Saved · " + (field.value.match(/\S+/g)||[]).length + " words" : "");
     }
     const request = (action, value, base) => api("flow-window/editor", {

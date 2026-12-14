@@ -413,7 +413,6 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertTrue(self.w.activated)
         self.assertIs(self.view.tk.focus_get(), self.view.widget("note-editor"))
-        self.assertTrue(self.w.refine_focused_note())
 
     def test_send_preview_is_exact_plain_text_and_back_restores_rich_editor(self):
         self.w.new_note("# Title\n\n- Exact **text**")
@@ -867,15 +866,32 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("composer-entry").get(), "A follow-up")
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    def test_note_dictation_appends_to_edits_and_saves_only_on_finish(self):
+        self.w.begin_capture("notes")
+        self.w.append_dictation("One.")
+        self.view.widget("capture-input").insert("end", " Typed.")
+        self.w.append_dictation("Two.")
+        self.assertEqual(self.view.capture_input(), "One. Typed. Two.")
+        self.assertFalse(self.store.list())
+        self.w.finish_note_dictation()
+        self.w.end_capture()
+        self.assertEqual(self.w.current_note.text, "One. Typed. Two.")
+        self.assertFalse(self.w.current.choose_style)
+        self.w.begin_capture("notes")
+        self.w.append_dictation("Cancelled.")
+        self.w.end_capture()
+        self.assertEqual(len(self.store.list()), 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_recording_preview_keeps_old_note_and_finishes_without_empty_note(self):
         self.w.open_refine_note("Original")
         self.w.begin_capture("notes")
         self.update()
         self.assertIsNone(self.view.widget("note-editor"))
         self.assertTrue(self.view.widget("capture-status").winfo_ismapped())
-        self.w.landing.stop_refine = mock.Mock()
+        self.w.landing.stop_notes = mock.Mock()
         self.view.widget("capture-stop").invoke()
-        self.w.landing.stop_refine.assert_called_once()
+        self.w.landing.stop_notes.assert_called_once()
         self.w.finishing_capture()
         self.update()
         self.assertIsNone(self.view.widget("capture-stop"))
@@ -1018,13 +1034,13 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("composer-entry").get(), "Keep my draft")
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
-    def test_sidebar_search_never_focuses_a_note_for_refine(self):
+    def test_sidebar_search_keeps_focus_in_compact_and_expanded_library(self):
         self.w.open_refine_note("Draft")
         self.w.activate()
         self.update()
         self.view.widget("note-editor").focus_force()
         self.update()
-        self.assertTrue(self.view.note_focused())
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("note-editor"))
         for compact in (False, True):
             if compact:
                 self.w.toggle_compact()
@@ -1032,8 +1048,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
                 self.update()
             self.view.widget("library-search").focus_force()
             self.update()
-            self.assertFalse(self.view.note_focused())
-            self.assertFalse(self.w.refine_focused_note())
+            self.assertIs(self.view.tk.focus_get(), self.view.widget("library-search"))
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac library")
     def test_a_newly_selected_note_does_not_inherit_previous_scroll_and_caret(self):

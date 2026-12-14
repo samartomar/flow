@@ -146,20 +146,10 @@ class TestWindowStates(unittest.TestCase):
             w.accept_refinement()
         self.assertEqual(w.current_note.versions[-1].label, "Refine in the Standup style")
 
-    def test_activated_note_without_focus_never_steals_external_capture(self):
-        from flow.flow_window_tk import TkFlowWindow
-        view = TkFlowWindow.__new__(TkFlowWindow)
-        view.tk = mock.Mock()
-        view.tk.focus_get.return_value = None
-        self.assertFalse(view.note_focused())
-
-    def test_focus_required_and_failure_keeps_original(self):
+    def test_manual_style_failure_keeps_original(self):
         s = session(refine_writing=mock.Mock(return_value=True))
         w = self.window(s)
         w.open_refine_note("original")
-        self.assertFalse(w.refine_focused_note())
-        w.activate()
-        self.assertTrue(w.refine_focused_note())
         w.preview_refinement("prompt")
         s.refine_writing.call_args.kwargs["complete"](None, "Agent unavailable")
         self.assertEqual(w.current.refine_notice, "Agent unavailable")

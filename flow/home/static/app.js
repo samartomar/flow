@@ -1448,7 +1448,7 @@
     return `<h1 class="fr-title">You’re set</h1><div class="fr-sendoff">
       <p>${icon("terminal", C.soft, 17)} Open your terminal or editor and click where you’d type.</p>
       <p>${icon("mic", C.soft, 17)} Hold ${holdKeys(d.keys || {})} and talk. Let go, and the words land.</p>
-      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, Refine or Ask.</p>
+      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, ${MAC ? "Notes" : "Refine"} or Ask.</p>
       <p>${icon("warning", C.soft, 17)} If something stops working, the health light names the fix.</p></div>
       <section class="fr-model-card"><h2>Your speech model</h2>${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview")
         : `${modelLine(m.partial, "draws the live preview")}${modelLine(m.final, "writes the words that get pasted")}`}

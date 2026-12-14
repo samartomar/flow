@@ -905,8 +905,6 @@ class TkFlowWindow:
             if w.capture_mode == "notes":
                 self.head.pack_forget()
                 self._label(self.body, "New note", size=24, bold=True).pack(anchor="w", pady=12)
-                self._label(self.body, "Choose a style after you finish speaking.",
-                            role="ink-3", size=15, wrap=380).pack(anchor="w")
                 field = self._register("capture-input", self._text(self.body, size=17 if self.wide else 15))
                 field.pack(fill="both", expand=True, pady=(18, 0))
                 field.insert("1.0", getattr(self, "_note_capture", ""))
@@ -1082,20 +1080,6 @@ class TkFlowWindow:
 
     def flush_note(self):
         self._flush_editor()
-
-    def note_focused(self):
-        widget = self.tk.focus_get()
-        if widget is None:
-            return False
-        if not self.mac_library:
-            return widget.winfo_toplevel() == self.tk
-        if self.window.current_note is None or not self.pane.winfo_ismapped():
-            return False
-        while widget is not None:
-            if widget is self.pane:
-                return True
-            widget = widget.master
-        return False
 
     def _copy_note(self):
         self.flush_note()

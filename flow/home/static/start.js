@@ -178,7 +178,7 @@
     const model = state.data.model;
     return `${heading("You’re set")}<div class="hint">${icon("terminal")}<span>Open your terminal or editor and click where you’d type.</span></div>
       <div class="hint">${icon("mic")}<span>Hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span> and talk. Let go, and the words land.</span></div>
-      <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, Refine or Ask.</span></div>
+      <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, ${MAC ? "Notes" : "Refine"} or Ask.</span></div>
       <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div>
       ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelLine(model.final, "writes the words that get pasted and draws the live preview") : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
       ${model.alternative && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`}`;

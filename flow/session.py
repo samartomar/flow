@@ -702,6 +702,11 @@ class DecodeWorker:
             self._rescues.append((audio, hotwords, utterance))
             self._cv.notify()
 
+    @property
+    def results_waiting(self) -> bool:
+        with self._cv:
+            return bool(self._out)
+
     def results(self) -> list[tuple]:
         with self._cv:
             out = list(self._out)

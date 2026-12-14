@@ -175,9 +175,8 @@ class PillLanding:
         if not self.ask_recording:
             self.pill._toggle_capture("converse")
 
-    def stop_refine(self) -> None:
-        if (self.pill._click_utterance and self.pill._press_talking
-                and self.pill.session.mode == "refine"):
+    def stop_notes(self) -> None:
+        if self.pill._dictating_notes():
             self.pill._toggle_capture("refine")
 
     def stop_ask(self) -> None:
@@ -371,8 +370,7 @@ class FlowWindow:
             self.new_note()
 
     def begin_capture(self, mode: str) -> None:
-        # The preview is transient. A note is only created by open_refine_note
-        # once the decoder has returned actual words.
+        # Keep the editor transient until Stop so silence creates no empty note.
         self._flush_note()
         self._compact_library = False
         self._capture_spoken = ""
@@ -387,6 +385,10 @@ class FlowWindow:
             self.visible = True
             self.minimised = self.activated = False
             self._refresh()
+
+    def append_dictation(self, text: str) -> None:
+        self._capture_spoken = ""
+        self.update_capture(text)
 
     def update_capture(self, spoken: str) -> None:
         """Mirror settled speech in the active field. Draft events are cumulative."""
@@ -440,8 +442,16 @@ class FlowWindow:
 
     def stop_capture(self) -> None:
         if self.capture_mode and not self.capture_finishing:
-            stop = self.landing.stop_ask if self.capture_mode == "ask" else self.landing.stop_refine
+            stop = self.landing.stop_ask if self.capture_mode == "ask" else self.landing.stop_notes
             stop()
+
+    def finish_note_dictation(self) -> None:
+        if self.capture_mode == "notes" and self.view is not None:
+            text = self.view.capture_input()
+            if text.strip():
+                self.capture_mode = ""
+                self.capture_finishing = False
+                self.new_note(text, YOU_SAID)
 
     def end_capture(self) -> None:
         if self.capture_mode:
@@ -486,13 +496,6 @@ class FlowWindow:
         self.visible = True
         self.minimised = self.activated = False
         return self.new_note(text, YOU_SAID, target, target_app, choose_style=True)
-
-    def refine_focused_note(self) -> bool:
-        if (not self.visible or self.minimised or not self.activated or self.current_note is None
-                or self.view is not None and not self.view.note_focused()):
-            return False
-        self.show_refine_styles(True)
-        return True
 
     def show_refine_styles(self, show=None):
         self._flush_note()

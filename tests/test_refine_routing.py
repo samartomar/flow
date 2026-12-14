@@ -68,7 +68,7 @@ class WindowRouting(unittest.TestCase):
         p._pump_events()
         self.assertIsNone(p._landing)
         p._toggle_capture(REFINE)
-        p.session.talk_start.assert_called_once()
+        p.session.start.assert_called_once()
 
     def test_inflight_agent_rejects_new_capture_and_release(self):
         p = self.p
@@ -81,13 +81,12 @@ class WindowRouting(unittest.TestCase):
         p.session.send.assert_not_called()
         self.assertIsNone(p._landing)
 
-    def test_no_agent_can_still_capture_an_unconfigured_note(self):
+    def test_note_dictation_needs_no_agent(self):
         self.p.session.provider = ""
-        with mock.patch("flow.sounds.capture"):
-            self.p._toggle_capture(REFINE)
-        self.p.session.talk_start.assert_called_once()
-        self.p._ask()
-        self.window.open_refine_note.assert_called_once_with("Meet tomorrow")
+        self.p._toggle_capture(REFINE)
+        self.p.session.start.assert_called_once()
+        self.window.begin_capture.assert_called_once_with("notes")
+        self.p.session.send.assert_not_called()
 
     def test_focus_changed_before_release_never_delivers_to_the_new_target(self):
         p = self.p
@@ -162,9 +161,10 @@ class WindowRouting(unittest.TestCase):
         self.assertEqual(calls, [("activate", 10), ("probe", 10)])
         p.on_send.assert_called_once_with("edited", 10)
 
-    def test_focused_note_opens_style_chooser_without_capture(self):
-        self.window.refine_focused_note.return_value = True
+    def test_focused_note_does_not_open_style_chooser(self):
         self.p._toggle_capture(REFINE)
+        self.window.refine_focused_note.assert_not_called()
+        self.p.session.start.assert_called_once()
         self.p.session.talk_start.assert_not_called()
 
     def test_configured_overrides_fallback_even_after_mode_restore(self):

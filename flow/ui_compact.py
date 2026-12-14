@@ -2318,7 +2318,8 @@ class CompactPill(tk.Tk):
                 # and a hold long enough to queue two finals fired on the first
                 # of them, pasting half an utterance and stranding the rest.
                 self._last_draft = ev.text
-                if self._click_window is not None and ev.text == self.session.draft.text:
+                if (self._click_window is not None and not self._dictating_notes()
+                        and ev.text == self.session.draft.text):
                     self._click_window.update_capture(ev.text)
                 if self._drafting is not None and self._panel_mode == DRAFTING:
                     # The draft changed under a hold - words added, "change X to Y" -
@@ -2590,9 +2591,18 @@ class CompactPill(tk.Tk):
         if not (self._send_pending or self._ask_pending):
             return
         if not self.session.busy:
+            # A final can land between this frame's drain and the busy check.
+            if self._dictating_notes() and self.session.worker.results_waiting:
+                return
             paste = self._send_pending
             self._send_pending = self._ask_pending = False
             self._send_since = None
+            if self._dictating_notes():
+                self._handsfree_tail = False
+                self._land_note()
+                self._click_window.finish_note_dictation()
+                self._restore_click_mode()
+                return
             if self._handsfree_tail:
                 self._handsfree_tail = False
                 if self.session.draft.revision != self._handsfree_revision:
@@ -2812,6 +2822,9 @@ class CompactPill(tk.Tk):
         here needs to know which happened: an empty return delivers nothing,
         and the refusal notes say why when the answer is neither.
         """
+        if self._dictating_notes():
+            self._land_note()
+            return
         if self._drafting is not None:
             # A held draft goes as it stands: it has been read, changed and kept.
             self._send_draft(submit)
@@ -3343,10 +3356,18 @@ class CompactPill(tk.Tk):
         Tk to run. A press that moved past the drag slop is a drag, not a
         hold, and never reaches `talk_start`.
         """
-        if (self._press_at is None or self._press_talking
-                or self._press_moved or self._split_press):
+        if self._press_at is None or self._press_talking or self._press_moved:
             return
         if time.perf_counter() - self._press_at < PILL_HOLD_SEC:
+            return
+        if self._split_press:
+            if self._split_press != REFINE or not self._mac_workspace():
+                return
+            # Release ends the hold without also starting hands-free.
+            self._split_press = ""
+            self._toggle_capture(REFINE, compact=True, hold=True)
+            if not self._press_talking:
+                self._press_at = None
             return
         self._talk_start()
         if not self._press_talking:
@@ -3454,6 +3475,8 @@ class CompactPill(tk.Tk):
             if self.hotkeys is not None else None
         keys = chord.describe() if chord is not None else ""
         keys = keys if isinstance(keys, str) else ""
+        if mode == REFINE and self._mac_workspace():
+            names[REFINE] = "Dictate into Notes"
         if mode in (REFINE, CONVERSE):
             action = "refine_once" if mode == REFINE else "ask_once"
             keys = self._shortcut_hint(action) or keys
@@ -3555,7 +3578,7 @@ class CompactPill(tk.Tk):
         else:
             self._toggle_capture(mode, compact=True)
 
-    def _toggle_capture(self, mode: str, *, compact: bool = False) -> None:
+    def _toggle_capture(self, mode: str, *, compact: bool = False, hold: bool = False) -> None:
         """One start/stop path for a shortcut, the pill and the conversation mic."""
         live = vars(self.session).get("ask_live")
         if live is not None and live.enabled:
@@ -3566,6 +3589,13 @@ class CompactPill(tk.Tk):
             return
         if self._send_pending or self._ask_pending:
             return
+        notes = mode == REFINE and self._mac_workspace()
+        if notes and self._dictating_notes():
+            if self._handsfree:
+                self._handsfree_off()
+            elif self._press_talking:
+                self._talk_end(send=True)
+            return
         if self._click_utterance and self.session.mode == mode:
             if self._press_talking:
                 self._talk_end(send=True)
@@ -3575,27 +3605,42 @@ class CompactPill(tk.Tk):
             return
         if self._capture_blocked():
             return
-        if mode == REFINE and self._mac_workspace():
-            if self.session.flow_window.refine_focused_note() is True:
-                return
-        elif not self._cli_offered():
+        if not notes and not self._cli_offered():
             self._say(NO_CLI_LINE)
             return
         self._click_return_mode = self.session.mode
+        capture_mode = DICTATE if notes else mode
+        if capture_mode != self.session.mode:
+            self.session.toggle_mode(to=capture_mode)
+        if notes:
+            self._draft_at_hold = self.session.draft.text
+            self._note_revision = self.session.draft.revision
+        if notes and not hold:
+            self._toggle()
+        else:
+            self._talk_start()
         self._click_utterance = True
-        if mode != self.session.mode:
-            self.session.toggle_mode(to=mode)
-        self._talk_start()
-        if not self._press_talking:
+        if not (self._press_talking or self._handsfree):
             self._restore_click_mode()
-        elif self._mac_workspace() and (mode == CONVERSE or self._refine_destination() == "notes"):
+        elif self._mac_workspace():
             self._click_window = self.session.flow_window
             # Open external captures beside the user’s work. The mic inside
             # an existing conversation keeps the layout the user selected.
             if compact:
                 self._click_window.in_home = False
                 self._click_window.compact = True
-            self._click_window.begin_capture("ask" if mode == CONVERSE else "notes")
+            self._click_window.begin_capture("notes" if notes else "ask")
+
+    def _dictating_notes(self):
+        return self._click_window is not None and self._click_window.capture_mode == "notes"
+
+    def _land_note(self):
+        # Consume only the settled phrase. The editor owns the accumulated
+        # text, including anything typed between pauses.
+        draft = self.session.draft
+        if draft.revision != self._note_revision and draft.text.strip():
+            self._click_window.append_dictation(self.session.take_note_draft())
+            self._note_revision = draft.revision
 
     def _restore_click_mode(self) -> None:
         if not self._click_utterance:
@@ -3617,7 +3662,7 @@ class CompactPill(tk.Tk):
         # The speech gate can settle any number of phrases into DRAFT.
         # Only an explicit stop ends the capture. If the panel dismissed a
         # pending send after that stop, release the borrowed mode here.
-        if (self._click_utterance and not self._press_talking
+        if (self._click_utterance and not self._press_talking and not self._handsfree
                 and not (self._ask_pending or self._send_pending)):
             self._restore_click_mode()
 
@@ -3627,6 +3672,7 @@ class CompactPill(tk.Tk):
             return
         draft = getattr(self.session.draft, "text", "")
         gained = draft if isinstance(draft, str) and draft != self._draft_at_hold else ""
+        self._handsfree = False
         self._cancelled_words = self._hold_words or gained
         if self._cancelled_words:
             self.session.delivered(self._cancelled_words, "cancelled", False)
@@ -3843,6 +3889,7 @@ class CompactPill(tk.Tk):
         # Keep the original baseline until that final is in, so silence cannot
         # send an older draft or leave the borrowed mode stuck.
         words = bool(pending or (self._click_utterance and self.session.busy)
+                     or (self._dictating_notes() and self.session.worker.results_waiting)
                      or (draft.strip() and draft != self._draft_at_hold))
         if not self._click_utterance:
             self._draft_at_hold = draft
@@ -3972,6 +4019,8 @@ class CompactPill(tk.Tk):
         # A stop tap queues talk-end *before* toggle. Preserve that final,
         # plus any tail still in the microphone when Stop was clicked.
         self.session.pause(finish=True)
+        if self._dictating_notes():
+            self._click_window.finishing_capture()
         self._ask_pending = False
         self._send_pending = self._handsfree_tail = True
         self._send_since = time.perf_counter()
@@ -3979,6 +4028,10 @@ class CompactPill(tk.Tk):
 
     def _land_handsfree(self) -> None:
         self._handsfree_result = ""
+        if self._dictating_notes():
+            self._land_note()
+            self._hold_words = ""
+            return
         text = self.session.send(dictate=True)
         self._hold_words = ""
         if text:
@@ -4006,7 +4059,7 @@ class CompactPill(tk.Tk):
             self._land_handsfree()
             self._handsfree_heard_at = now
             return
-        if now - self._handsfree_heard_at >= HANDSFREE_IDLE_SEC:
+        if not self._dictating_notes() and now - self._handsfree_heard_at >= HANDSFREE_IDLE_SEC:
             self._handsfree_off(HANDSFREE_IDLE_TEXT)
 
     def _on_press(self, e=None) -> None:
@@ -4146,10 +4199,10 @@ class CompactPill(tk.Tk):
             if moved:
                 return
             if hit == "recording":
-                if self._click_utterance:
-                    self._talk_end(send=True)
-                elif self._handsfree:
+                if self._handsfree:
                     self._handsfree_off()
+                elif self._click_utterance:
+                    self._talk_end(send=True)
             elif hit.endswith("-menu"):
                 self._open_capsule_menu(hit[:-5])
             elif hit == "pin":
@@ -6400,7 +6453,7 @@ class CompactPill(tk.Tk):
             _capsule(c, x + 113, y + 4, x + 188, y + 30, fill=CHIP, outline="")
             _round_rect(c, x + 121, y + 12, x + 131, y + 22, 2, fill=tint, outline="")
         name = {DICTATE: "Dictate", REFINE: "Refine", CONVERSE: "Ask"}[mode]
-        c.create_text(x + 157, y + 17, text=name, font=FONT_CHIP, fill=tint)
+        c.create_text(x + 157, y + 17, text="Notes" if self._dictating_notes() else name, font=FONT_CHIP, fill=tint)
 
     def _draw_pin(self, c, x, y, tint) -> None:
         hovered = self._hover_part == "pin"
