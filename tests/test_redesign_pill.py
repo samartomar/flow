@@ -79,6 +79,39 @@ class TestPrimaryPill(unittest.TestCase):
         p._mac_reshape.assert_called_once()
 
     @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_hover_ignores_stale_motion_and_bridges_gaps(self):
+        p = panel_pill(mode=DICTATE, armed=False, x=500, y=800)
+        p.session.flow_window = mock.Mock()
+        p._text_width = lambda *_: 82
+        p._mac_reshape = mock.Mock()
+        p._draw()
+        p.tk = mock.Mock()
+        p.winfo_rootx = lambda: p._shell_xy[0]
+        p.winfo_rooty = lambda: p._shell_xy[1]
+        p.winfo_pointerxy = lambda: (581, 817)
+        p._pump_split()
+        p._set_split(True)
+        self.assertEqual(p._hover_part, REFINE)
+        height = p._shell_h
+        for x, part in [(547, REFINE), (522, DICTATE), (547, DICTATE),
+                        (581, REFINE), (621, REFINE), (644, CONVERSE)]:
+            p.winfo_pointerxy = lambda: (x, 817)
+            p._pump_split()
+            self.assertEqual(p._shell_h, height)
+            self.assertEqual(p._hover_part, part)
+            if x in (547, 621):
+                gap = SimpleNamespace(x=x-500, y=p._capsule_off+17)
+                self.assertFalse(p._split_hit(gap))
+        p._canvas_hover(SimpleNamespace(type=uc.tk.EventType.Motion, x=144, y=17))
+        p._canvas_hover(SimpleNamespace(type=uc.tk.EventType.Leave))
+        self.assertEqual(p._shell_h, height)
+        self.assertEqual(p._hover_part, CONVERSE)
+        p.winfo_pointerxy = lambda: (720, 817)
+        p._pump_split()
+        self.assertFalse(p._hovering)
+        self.assertFalse(p._split_tooltip())
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
     def test_mac_meter_replaces_the_normal_strip_and_keeps_stop_and_pin(self):
         p = panel_pill(State.LISTENING, mode=DICTATE, capturing=True, _handsfree=True)
         p.session.flow_window = mock.Mock()

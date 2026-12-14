@@ -1538,9 +1538,8 @@ class CompactPill(tk.Tk):
         self.canvas.bind("<B1-Motion>", self._on_motion)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Button-3>", self._on_menu)
-        self.canvas.bind("<Enter>", self._on_enter)
-        self.canvas.bind("<Leave>", self._on_leave)
-        self.canvas.bind("<Motion>", self._on_hover)
+        for event in ("<Enter>", "<Leave>", "<Motion>"):
+            self.canvas.bind(event, self._canvas_hover)
         if sys.platform == "darwin":
             # A Mac's other right-click. Tk 9 on Aqua reports the secondary button
             # as Button-3, as everywhere (its tk.tcl: `<<ContextMenu>> <Button-3>`),
@@ -3404,6 +3403,18 @@ class CompactPill(tk.Tk):
                 and not self._mic_gone and not self._recover and not self.pinned
                 and self._drafting is None and vars(self).get("_active_pill_menu") is None)
 
+    def _canvas_hover(self, event) -> None:
+        # Aqua queues Motion and Leave with pre-resize coordinates. On the Mac
+        # workspace _pump_split already samples screen coordinates every frame.
+        if self._mac_workspace():
+            return
+        if event.type == tk.EventType.Enter:
+            self._on_enter(event)
+        elif event.type == tk.EventType.Leave:
+            self._on_leave(event)
+        else:
+            self._on_hover(event)
+
     def _on_enter(self, e=None) -> None:
         first = not self._hovering
         self._hovering = True
@@ -3473,6 +3484,11 @@ class CompactPill(tk.Tk):
                 if _hit(rect, x, y):
                     self._hover_part = mode
                     break
+            # Keep the last label across the narrow gaps. Clicks continue
+            # to use the individual capsule rectangles in _split_hit.
+            if (not self._hover_part and self._mac_workspace() and self._split_tooltip_visible
+                    and 0 <= x < SPLIT_W and 0 <= y < PILL_H):
+                self._hover_part = previous
         if self._hover_part and not self._split_tooltip_visible \
                 and self._split_open_at is None:
             self._split_open_at = time.perf_counter() + SPLIT_OPEN_SEC
