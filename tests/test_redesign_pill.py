@@ -45,7 +45,8 @@ class TestPrimaryPill(unittest.TestCase):
         self.assertTrue(p._idle_bar())
         p.armed = p._handsfree = p.session.capturing = True
         p._draw()
-        self.assertEqual((p._shell_w, p._shell_h), (192, 34))
+        self.assertEqual((p._shell_w, p._shell_h), (112, 30))
+        self.assertEqual(p._mac_pieces(), [(0, 0, 112, 30, 15, "all")])
         p.armed = p._handsfree = p.session.capturing = False
         p._say("Ready")
         self.assertFalse(p._idle_bar())
@@ -76,6 +77,44 @@ class TestPrimaryPill(unittest.TestCase):
         p._pump_split()
         self.assertEqual(p._hover_part, CONVERSE)
         p._mac_reshape.assert_called_once()
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_meter_replaces_the_normal_strip_and_keeps_stop_and_pin(self):
+        p = panel_pill(State.LISTENING, mode=DICTATE, capturing=True, _handsfree=True)
+        p.session.flow_window = mock.Mock()
+        p.session.asr.loading = False
+        p.session.hearing = True
+        p._meter_level = .74
+        p._pump_listening()
+        p._draw()
+        self.assertFalse(p._notice_visible())
+        self.assertFalse(p.paint.texts)
+        bars = [coords for coords, colour, width in p.paint.lines if width == 2 and colour == uc.TEXT]
+        self.assertEqual(len(bars), 13)
+        self.assertGreater(bars[6][3] - bars[6][1], bars[0][3] - bars[0][1])
+        self.assertEqual(p._split_hit(SimpleNamespace(x=14, y=15)), "pin")
+        p._handsfree_off = mock.Mock()
+        p._on_press(SimpleNamespace(x=97, y=15, x_root=237, y_root=417))
+        p._on_release()
+        p._handsfree_off.assert_called_once_with()
+        p.session.failures = [{"code": "mic_silent"}]
+        p._pump_listening()
+        self.assertIn("Hearing nothing", p._notice_text)
+        self.assertEqual(p._mac_pieces()[0][2:4], (112, 30))
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_finishing_keeps_the_meter_size_until_the_result_lands(self):
+        p = panel_pill(mode=DICTATE, armed=False, _send_pending=True)
+        p.session.flow_window = mock.Mock()
+        p.session.busy = True
+        p._pump_listening()
+        p._draw()
+        self.assertEqual((p._shell_w, p._shell_h), (112, 30))
+        self.assertFalse(p._notice_visible())
+        self.assertEqual(p._split_hit(SimpleNamespace(x=49, y=15)), "recording")
+        p.session.busy = p._send_pending = False
+        p._draw()
+        self.assertEqual((p._shell_w, p._shell_h), (40, 8))
 
     def test_aqua_drops_hover_when_a_resized_window_misses_leave(self):
         p = pill(State.IDLE, _hovering=True, _hover_part="pin",

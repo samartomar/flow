@@ -159,6 +159,7 @@ SPLIT_CLOSE_SEC = 0.300
 SPLIT_GAP = 6
 SPLIT_W = PILL_W
 IDLE_W, IDLE_H = 40, 8
+METER_W, METER_H = 112, 30
 TOOLTIP_H = 30
 TOOLTIP_HINT_H = 44
 SPLIT_RECTS = (
@@ -3426,7 +3427,17 @@ class CompactPill(tk.Tk):
         return ((self._shell_w - SPLIT_W) / 2 if self._row_offset is None
                 else self._row_offset)
 
+    def _mac_meter_visible(self):
+        return self._mac_workspace() and (self._recording() or self._finishing())
+
+    def _meter_origin(self):
+        return (self._row_x() + (SPLIT_W - METER_W) / 2,
+                self._capsule_off + (PILL_H - METER_H) / 2)
+
     def _primary_mark_rect(self) -> tuple:
+        if self._mac_workspace() and self._recording():
+            x, y = self._meter_origin()
+            return (x, y, x + 28, y + METER_H)
         ox = self._row_x()
         return (ox + PRIMARY_MARK_X, self._capsule_off,
                 ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
@@ -3460,6 +3471,7 @@ class CompactPill(tk.Tk):
     def _split_tooltip(self) -> tuple[str, ...]:
         part = self._hover_part
         if (self._panel_open or not part or not self._split_tooltip_visible
+                or (self._mac_workspace() and self._finishing())
                 or vars(self).get("_active_pill_menu") is not None
                 or (self._recording() and part not in ("pin", "draft"))):
             return ()
@@ -3500,6 +3512,8 @@ class CompactPill(tk.Tk):
     def _split_hit(self, e) -> str:
         if not self._split or e is None:
             return ""
+        if self._mac_workspace() and self._finishing():
+            return "recording"
         if not self.lite and _hit(self._primary_mark_rect(),
                                   self.design(e.x), self.design(e.y)):
             if self._drafting is not None:
@@ -3509,6 +3523,10 @@ class CompactPill(tk.Tk):
         x = self.design(e.x) - self._row_x()
         y = self.design(e.y) - self._capsule_off
         if self._recording():
+            if self._mac_workspace():
+                mx, my = self._meter_origin()
+                return "recording" if _hit((mx, my, mx + METER_W, my + METER_H),
+                                            self.design(e.x), self.design(e.y)) else ""
             return "recording" if _hit((0, 0, SPLIT_W, PILL_H), x, y) else ""
         for mode, rect, chevron in SPLIT_RECTS:
             if chevron is not None and _hit(chevron, x, y):
@@ -5088,6 +5106,8 @@ class CompactPill(tk.Tk):
             name = getattr(mic, "device_name", "")
             name = name if isinstance(name, str) and name else "microphone"
             return f"Hearing nothing from {name}"
+        if self._mac_meter_visible():
+            return ""
         if self._finishing():
             return "Finishing what you said"
         if self._handsfree and not self._press_talking:
@@ -5615,17 +5635,19 @@ class CompactPill(tk.Tk):
         tip_w, tip_h = self._split_tooltip_size()
         if tip_h:
             tip_h += CARD_GAP  # Space between the tooltip and its capsule.
-        w = self._panel_w() if self._panel_open else PILL_W
+        recording = self._recording()
+        meter = self._mac_meter_visible()
+        row_w, row_h = (METER_W, METER_H) if meter else (PILL_W, PILL_H)
+        w = self._panel_w() if self._panel_open else row_w
         w = max(w, tip_w)
         if self._notice_visible():
             # The window grows around the primary capsules so the strip has
             # room for its sentence.
             w = max(w, self._notice_w)
-        h = PILL_H + panel_h + tip_h + notice_h
+        h = row_h + panel_h + tip_h + notice_h
         idle = self._idle_bar()
         if idle:
             w, h = IDLE_W, IDLE_H
-        recording = self._recording()
         # A tooltip can move between controls without resizing the shell.
         # Its Mac mask must move with the text.
         tip = (self._hover_part, tip_w) if tip_h else None
@@ -5663,7 +5685,7 @@ class CompactPill(tk.Tk):
         # overflow instead: a capsule that moved a few pixels is a smaller lie
         # than a message nobody can read at all.
         # Keep the full row's origin even when the actual hit area shrinks.
-        capsule_off = (h - PILL_H) / 2 if idle else panel_h + tip_h + notice_h
+        capsule_off = h - (PILL_H + (IDLE_H if idle else row_h)) / 2
         y = max(top, min(self._capsule_y - self.dev(capsule_off), bottom - dh))
         anchor = self._saved_row_anchor
         if anchor is None:
@@ -5676,7 +5698,8 @@ class CompactPill(tk.Tk):
             if y < wb and y + dh > wy and left <= limit < x < wr:
                 self._saved_row_anchor = anchor
                 x = limit
-        self._row_offset = None if idle else max(0, min(self.design(anchor - x), w - SPLIT_W))
+        inset = (SPLIT_W - row_w) / 2
+        self._row_offset = None if idle else max(-inset, min(self.design(anchor - x), w - SPLIT_W + inset))
         self._shell_w, self._shell_h = w, h
         self._capsule_off = capsule_off
         self._shell_xy = (x, y)
@@ -5707,7 +5730,9 @@ class CompactPill(tk.Tk):
         if self._panel_open:
             pieces.append((0, 0, self._panel_w(), self._panel_h(), 18,
                            "all" if self._redesign_card() else "top"))
-        if self._recording():
+        if self._mac_meter_visible():
+            pieces.append((*self._meter_origin(), METER_W, METER_H, METER_H / 2, "all"))
+        elif self._recording():
             pieces.append((ox, band_h, SPLIT_W, PILL_H, PILL_H / 2, "all"))
         else:
             pieces.extend((ox + x1, band_h + y1, x2 - x1, y2 - y1, PILL_H / 2, "all")
@@ -6401,7 +6426,7 @@ class CompactPill(tk.Tk):
         session = self.session
         return (
             self._ring_colour(), self._glyph_tint(), self._live_meter(),
-            self._click_utterance, self._handsfree,
+            self._click_utterance, self._handsfree, self._mac_meter_visible(),
             self._mic_gone, bool(self.pinned),
             bool(self._flash), bool(self._recover),
             self._panel_open, self._panel_mode,
@@ -6457,6 +6482,37 @@ class CompactPill(tk.Tk):
             self._present()
             return
 
+    def _draw_mac_meter(self, c):
+        x, y = self._meter_origin()
+        mid = y + METER_H / 2
+        _round_rect(c, x, y, x + METER_W, y + METER_H, METER_H / 2, fill="#101012", outline="")
+        if self._finishing():
+            c.create_text(x + METER_W / 2, mid, text="Finishing…", font=FONT_CHIP, fill=TEXT)
+            return
+        if self._drafting is not None:
+            glyphs.draft(c, x + 8, mid - 7, TEXT, size=14)
+        elif self.pinned or self._hover_part == "pin":
+            glyphs.pin(c, x + 8, mid - 7, TEXT, size=14)
+        elif self._click_window is not None:
+            if self._click_window.capture_mode == "notes":
+                glyphs.edit(c, x + 8, mid - 7, REFINE_GOLD, size=14)
+            else:
+                glyphs.mode(c, x + 8, mid - 7, MODE_TINT[CONVERSE], CONVERSE, size=14)
+        else:
+            glyphs.mic(c, x + 9, mid - 8, HEARING, size=12)
+
+        stop = self._handsfree or self._click_utterance
+        levels = self._live_meter()
+        for i, level in enumerate(levels[1:-1] if stop else levels):
+            bar = x + 30 + i * (4 if stop else 5)
+            half = min(9, level) - .5
+            c.create_line(bar, mid - half, bar, mid + half, width=2,
+                          capstyle=tk.ROUND, fill=TEXT)
+        if stop:
+            cx = x + METER_W - 15
+            c.create_oval(cx - 10, mid - 10, cx + 10, mid + 10, fill=TEXT, outline="")
+            _round_rect(c, cx - 4, mid - 4, cx + 4, mid + 4, 2, fill=SHELL, outline="")
+
     def _draw_recording(self, c, x, y) -> None:
         """One active mode with a fixed pin and room for the level meter."""
         mode = DICTATE if self._handsfree else self.session.mode
@@ -6511,6 +6567,9 @@ class CompactPill(tk.Tk):
             for i, line in enumerate(lines):
                 c.create_text(tx + tip_w / 2, 15 + i * 14, text=line,
                               font=FONT_BODY, fill=TEXT if i == 0 else MUTED)
+        if self._mac_meter_visible():
+            self._draw_mac_meter(c)
+            return
         if self._recording():
             self._draw_recording(c, ox, oy)
             return
