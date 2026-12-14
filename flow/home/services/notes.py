@@ -57,7 +57,7 @@ class NotesService:
                 "edited": _edited(note),
                 "label": _LABELS.get(note.versions[-1].label, "Not sent"),
             } for note in notes],
-            "shortcut": "opt+shift+s",
+            "shortcut": (getattr(self.api.home.hotkeys, "chosen", None) or {}).get("open_notes", ""),
         }
 
     def notes_new(self, _body: dict) -> dict:

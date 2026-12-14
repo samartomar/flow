@@ -67,7 +67,7 @@ HOTKEY_LABELS = {
     "open_notes": "Open notes",
     "quit": "Quit Flow",
 }
-if sys.platform == "darwin":
+if sys.platform in ("darwin", "win32"):
     HOTKEY_LABELS.update(refine_once="Start or stop dictation in Notes", ask_once="Start or stop dictation in Ask")
 
 #: What this machine is called in a sentence: "on this PC" was written on Windows and
@@ -227,9 +227,14 @@ def _midnight(now: float) -> float:
     return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
+def _days_ago(at: float, now: float) -> int:
+    # Local calendar dates also work across DST and near the Windows epoch.
+    return (date.fromtimestamp(now) - date.fromtimestamp(at)).days
+
+
 def _day(at: float, now: float) -> str:
     """The heading an entry is grouped under: Today, Yesterday, or the date."""
-    days_ago = (date.fromtimestamp(now) - date.fromtimestamp(at)).days
+    days_ago = _days_ago(at, now)
     if days_ago <= 0:
         return "Today"
     if days_ago == 1:
@@ -241,7 +246,7 @@ def _day(at: float, now: float) -> str:
 def _when(at: float, now: float) -> str:
     """A conversation's time, the way a list of them reads it."""
     d = time.localtime(at)
-    days_ago = (date.fromtimestamp(now) - date.fromtimestamp(at)).days
+    days_ago = _days_ago(at, now)
     if days_ago <= 0:
         return f"Today, {time.strftime('%H:%M', d)}"
     if days_ago == 1:

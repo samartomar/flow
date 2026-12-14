@@ -127,6 +127,8 @@ class TestFirstRunSurface(unittest.TestCase):
                 try:
                     production = browser.new_page(viewport={"width": 1440, "height": 900})
                     reference = browser.new_page(viewport={"width": 1440, "height": 900})
+                    # The reference captures Mac-specific permission prompts and keycaps.
+                    production.add_init_script("Object.defineProperty(navigator, 'platform', {value: 'MacIntel'})")
                     production.goto(home.url("start"), wait_until="load")
                     production.wait_for_selector(".fr-body")
                     for state in ("1-welcome", "2-permissions-asking", "3-permissions-not-in-list",

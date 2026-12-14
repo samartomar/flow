@@ -368,6 +368,18 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
 
 
 class TestThisMacCaptureGuards(unittest.TestCase):
+    def test_windows_requests_pause_without_toggling_a_paused_player(self):
+        import ctypes
+        from flow import media
+
+        user = mock.Mock()
+        user.GetForegroundWindow.return_value = 42
+        with mock.patch.object(media.sys, "platform", "win32"), \
+                mock.patch.object(ctypes, "windll", mock.Mock(user32=user), create=True):
+            self.assertTrue(media.pause(SimpleNamespace(pause_media=True)))
+        self.assertEqual(user.PostMessageW.call_args.args[1:], (0x0319, 42, 47 << 16))
+        user.keybd_event.assert_not_called()
+
     def test_ignored_app_refuses_capture_and_pause_media_runs_only_when_enabled(self):
         import threading
         from flow.session import Session

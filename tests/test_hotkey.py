@@ -344,6 +344,19 @@ class Registered(unittest.TestCase):
 class TestWhatRegisteredIsWhatIsReported(Registered):
     """`Hotkeys.chosen` is what the OS accepted, and an override does not change that."""
 
+    def test_direct_capture_keys_are_opt_in_and_can_be_rebound(self):
+        keys, _ = self.register()
+        self.assertNotIn("ask_once", keys.chosen)
+        self.assertNotIn("refine_once", keys.chosen)
+        keys, _ = self.register({"ask_once": "alt+shift+2", "refine_once": "alt+shift+1"})
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
+        self.assertEqual(keys.chosen["refine_once"], "alt+shift+1")
+        with mock.patch.object(hotkey, "user32", FakeUser32()):
+            keys.rebind_styles({}, {"ask_once": "alt+shift+3"})
+            keys._register_style_keys()
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+3")
+        self.assertNotIn("refine_once", keys.chosen)
+
     def test_cancel_survives_a_busy_primary_and_the_task_manager_shortcut(self):
         keys, _fake = self.register(taken=("ctrl+alt+esc", "ctrl+shift+esc"))
         self.assertEqual(keys.chosen["cancel"], "ctrl+alt+shift+esc")

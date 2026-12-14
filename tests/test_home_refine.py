@@ -24,6 +24,11 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 let page;
 const window = {FlowPages: {register: (name, value) => { assert.equal(name, 'refine'); page = value; }}};
+const runtime = {};
+const path = require('node:path');
+const runtimePath = path.join(path.dirname(process.argv[1]), 'runtime.js');
+vm.runInNewContext(fs.readFileSync(runtimePath, 'utf8'), {window: runtime});
+window.FlowPages.keycaps = runtime.FlowPages.keycaps;
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window});
 const context = {esc: String, icon: () => '', C: {}, keys: String, state: {}};
 const sample = 'so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know and ask if anyone can pair on it tomorrow';
@@ -35,6 +40,7 @@ const styles = [
 ];
 const html = page.render({sample, styles, selected: 'prompt', kinds: styles, apps: []}, context);
 assert.match(html, /Example dictation/);
+assert.match(html, />Alt<.*>Shift<.*>1</);
 for (const style of styles) {
   assert.ok(html.includes(style.label));
   assert.ok(html.includes(style.result));

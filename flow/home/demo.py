@@ -649,7 +649,8 @@ class FakeHotkeys:
     def __init__(self) -> None:
         self.chosen = {"toggle": "ctrl+alt+space", "send": "ctrl+alt+enter",
                        "cancel": "ctrl+alt+esc", "mode": "ctrl+alt+M", "quit": "ctrl+alt+Q",
-                       "paste_last": "alt+shift+Z", "rewrite": "alt+shift+X"}
+                       "paste_last": "alt+shift+Z", "rewrite": "alt+shift+X",
+                       "open_notes": "alt+shift+S"}
         self.failed: list[str] = []
         self.chord = FakeChord("ctrl+win")
         self.ask_chord = FakeChord("ctrl+alt+win")

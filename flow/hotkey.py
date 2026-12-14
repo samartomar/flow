@@ -105,6 +105,10 @@ from .shortcuts import (  # noqa: F401 - the shared table, re-exported
 )
 
 
+# These actions are opt-in on Windows. Ctrl+1 and Ctrl+2 switch browser tabs.
+CAPTURE_ACTIONS = ("refine_once", "ask_once")
+
+
 class Hotkeys:
     """Registers combos and reports presses by name.
 
@@ -125,7 +129,8 @@ class Hotkeys:
         #: table with this person's choices inserted into it — mutating the caller's
         #: `DEFAULT_BINDINGS` would make the second `Hotkeys` of a process inherit the
         #: first one's overrides.
-        self.bindings, self.ignored = overridden(overrides, bindings)
+        optional = {name: [] for name in CAPTURE_ACTIONS if name in (overrides or {})}
+        self.bindings, self.ignored = overridden(overrides, {**bindings, **optional})
         #: action -> the binding this person chose for it, which is registered even
         #: when it collides with AltGr: a choice is a decision, and is said out loud
         #: rather than overruled (`altgr_lines`).
@@ -157,6 +162,8 @@ class Hotkeys:
         self._ids: dict[int, str] = {}
         self._next_id = 1
         self._style_keys: dict[str, str] = {}
+        self._capture_keys = {key: value for key, value in self._chosen_by_person.items()
+                              if key in CAPTURE_ACTIONS}
         self._tid: int | None = None
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="hotkeys")
@@ -195,8 +202,11 @@ class Hotkeys:
             except queue.Empty:
                 return out
 
-    def rebind_styles(self, style_keys: dict[str, str]) -> None:
+    def rebind_styles(self, style_keys: dict[str, str], hotkeys: dict[str, str] | None = None) -> None:
         self._style_keys = dict(style_keys)
+        if hotkeys is not None:
+            self._capture_keys = {key: value for key, value in person_bindings(hotkeys).items()
+                                  if key in CAPTURE_ACTIONS}
         if self._tid is not None:
             user32.PostThreadMessageW(self._tid, WM_FLOW_STYLE, 0, 0)
 
@@ -204,12 +214,15 @@ class Hotkeys:
         from .shortcuts import with_style_keys
 
         for ident, action in list(self._ids.items()):
-            if action.startswith("style:"):
+            if action.startswith("style:") or action in CAPTURE_ACTIONS:
                 user32.UnregisterHotKey(None, ident)
                 self._ids.pop(ident, None)
                 self.chosen.pop(action, None)
-        self.failed = [name for name in self.failed if not name.startswith("style:")]
-        for action, alternatives in with_style_keys({}, self._style_keys).items():
+        self.failed = [name for name in self.failed
+                       if not name.startswith("style:") and name not in CAPTURE_ACTIONS]
+        bindings = with_style_keys({}, self._style_keys)
+        bindings.update({name: [combo] for name, combo in self._capture_keys.items()})
+        for action, alternatives in bindings.items():
             mods, vk = alternatives[0]
             if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
                 self._ids[self._next_id] = action

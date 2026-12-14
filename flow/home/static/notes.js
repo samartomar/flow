@@ -1,19 +1,14 @@
 "use strict";
 (() => {
-  let shown = {count: 0, notes: [], shortcut: "opt+shift+s"};
-  const shortcut = (value, mac) => {
-    const names = mac ? {opt: "⌥", shift: "⇧", s: "S"} : {opt: "Alt", shift: "Shift", s: "S"};
-    return String(value || "opt+shift+s").split("+").map((part) =>
-      `<span class="kbd">${names[part] || part}</span>`).join("");
-  };
+  let shown = {count: 0, notes: [], shortcut: ""};
 
   const newButton = (context, secondary = false) =>
-    `<button type="button" class="btn ${secondary ? "btn-secondary sm" : "primary btn-primary"}" data-act="note-new" title="New note  ${context.HERE === "this Mac" ? "⌥⇧S" : "Alt+Shift+S"}">${context.icon("plus", "currentColor", 14)} New note</button>`;
+    `<button type="button" class="btn ${secondary ? "btn-secondary sm" : "primary btn-primary"}" data-act="note-new">${context.icon("plus", "currentColor", 14)} New note</button>`;
 
   const empty = (context) => `<section class="empty notes-empty">
     <strong>No notes yet</strong>
-    <p class="notes-empty-copy">Start a note with</p>
-    <p class="notes-empty-copy notes-empty-shortcut"><span class="keys notes-empty-keys">${shortcut("opt+shift+s", context.HERE === "this Mac")}</span><span>, or click New note.</span></p>
+    <p class="notes-empty-copy">Click New note to start writing.</p>
+    ${shown.shortcut ? `<p class="notes-empty-copy notes-empty-shortcut">Open notes from any app with <span class="keys notes-empty-keys">${window.FlowPages.keycaps(shown.shortcut, context)}</span></p>` : ""}
     ${newButton(context, true)}
   </section>`;
 

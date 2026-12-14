@@ -84,6 +84,11 @@ const document = {
     : null,
   getElementById: (id) => fields[id] || null,
 };
+const runtime = {};
+const path = require('node:path');
+const runtimePath = path.join(path.dirname(process.argv[1]), 'runtime.js');
+vm.runInNewContext(fs.readFileSync(runtimePath, 'utf8'), {window: runtime});
+window.FlowPages.keycaps = runtime.FlowPages.keycaps;
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document});
 (async () => {
 const fixture = {
@@ -110,6 +115,8 @@ const context = {
   location: {hash: '#/ask'}, toast: () => {},
 };
 const html = page.render(fixture, context);
+assert.match(html, /Open conversation/);
+assert.match(html, /Click Send to ask/);
 assert.equal((html.match(/class="ask-conversation"/g) || []).length, 4);
 assert.equal((html.match(/class="ask-lens[ "]/g) || []).length, 3);
 for (const id of ['retry', 'cache', 'job', 'mora']) assert.match(html, new RegExp(`data-conv="${id}"`));

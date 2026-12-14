@@ -231,7 +231,7 @@
     const views = [welcome, permissions, keys, mic, languages, style, practice, history, done];
     const body = views[state.step](data);
     const action = primary();
-    return `<div class="fr"><header class="frtop"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="brand"><span class="mark">${icon("voice")}</span>Flow</div><nav class="steps" aria-label="First-run progress">${LABELS.map((label, index) =>
+    return `<div class="fr"><header class="frtop">${MAC ? '<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>' : ""}<div class="brand"><span class="mark">${icon("voice")}</span>Flow</div><nav class="steps" aria-label="First-run progress">${LABELS.map((label, index) =>
       `<span class="${index < state.step ? "done" : index === state.step ? "on" : ""}" ${index === state.step ? 'aria-current="step"' : ""}>${index < state.step ? icon("check") : ""}${label}</span>`).join("")}</nav>
       ${state.step < 8 ? '<button type="button" class="btn sm skip" data-act="fr-skip">Skip setup</button>' : ""}</header>
       <main class="frmain"><section class="frcard fr-body">${body}<footer class="frfoot">${state.step > 0 && state.step < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}

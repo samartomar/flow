@@ -5,9 +5,10 @@ from . import SERVICES
 
 
 def _home_when(at: float, now: float) -> str:
-    if at >= _midnight(now):
+    days_ago = _api._days_ago(at, now)
+    if days_ago <= 0:
         return time.strftime("%H:%M", time.localtime(at))
-    if at >= _midnight(now - 86400):
+    if days_ago == 1:
         return "Yesterday"
     day = time.localtime(at)
     return f"{day.tm_mday} {time.strftime('%b', day)}"

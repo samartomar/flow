@@ -64,5 +64,14 @@
     details.open = false;
     details.querySelector("summary").focus();
   }, true);
-  window.FlowPages = Object.freeze({register, ensure, load, render, action});
+  function keycaps(shortcut, {HERE, esc}) {
+    const names = HERE === "this Mac"
+      ? {ctrl: "⌃", control: "⌃", alt: "⌥", opt: "⌥", option: "⌥", shift: "⇧", cmd: "⌘", command: "⌘", win: "⌘", meta: "⌘"}
+      : {ctrl: "Ctrl", control: "Ctrl", alt: "Alt", opt: "Alt", option: "Alt", shift: "Shift", cmd: "Win", command: "Win", win: "Win", meta: "Win"};
+    return String(shortcut).split(/\s*\+\s*|\s+/).filter(Boolean).map(part => {
+      const name = names[part.toLowerCase()] || (/^[a-z]$/i.test(part) ? part.toUpperCase() : part);
+      return `<span class="kbd">${esc(name)}</span>`;
+    }).join("");
+  }
+  window.FlowPages = Object.freeze({register, ensure, load, render, action, keycaps});
 })();

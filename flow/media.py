@@ -12,9 +12,18 @@ def pause(profile) -> bool:
     try:
         if sys.platform == "win32":
             import ctypes
+            from ctypes import wintypes
 
-            ctypes.windll.user32.keybd_event(0xB3, 0, 0, 0)
-            ctypes.windll.user32.keybd_event(0xB3, 0, 2, 0)
+            # APPCOMMAND_MEDIA_PAUSE leaves paused players alone. A simulated
+            # Play/Pause key could resume playback into the microphone.
+            user = ctypes.windll.user32
+            user.GetForegroundWindow.restype = wintypes.HWND
+            user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                         wintypes.WPARAM, wintypes.LPARAM]
+            target = user.GetForegroundWindow()
+            if not target:
+                return False
+            return bool(user.PostMessageW(target, 0x0319, target, 47 << 16))
         elif sys.platform == "darwin":
             subprocess.run(["osascript", "-e", 'tell application "Music" to pause'],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

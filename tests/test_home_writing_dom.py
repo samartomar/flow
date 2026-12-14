@@ -33,6 +33,15 @@ class WritingPages(unittest.TestCase):
     def visit(self, page):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page={page}")
 
+    def test_windows_setup_uses_desktop_microphone_access_and_explicit_send(self):
+        self.page.add_init_script("Object.defineProperty(navigator, 'platform', {value: 'Win32'})")
+        self.visit("start")
+        expect(self.page.locator(".modes")).to_contain_text("Click Send to ask")
+        expect(self.page.locator(".frtop .lights")).to_have_count(0)
+        self.page.locator('[data-act="fr-next"]').click()
+        expect(self.page.locator(".frcard")).to_contain_text("Allow desktop apps")
+        expect(self.page.get_by_role("button", name="Open microphone settings")).to_be_visible()
+
     def test_recent_notes_first(self):
         self.store.create()
         self.store.create("# Team lunch\n\nFriday")

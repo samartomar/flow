@@ -80,7 +80,7 @@ class RefineService:
                 mac_bindings(self.api.profile.style_shortcuts))
             table.register()
         elif callable(getattr(hotkeys, "rebind_styles", None)):
-            hotkeys.rebind_styles(self.api.profile.style_shortcuts)
+            hotkeys.rebind_styles(self.api.profile.style_shortcuts, self.api.profile.hotkeys)
 
     def set_refine_key(self, body: dict) -> dict:
         from flow.recorder import validate
