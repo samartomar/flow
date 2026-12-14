@@ -132,11 +132,11 @@ class OnThisMac(unittest.TestCase):
         self.assertFalse(wm.bring_forward(0))
 
     def test_the_front_window_belongs_to_the_front_app(self):
-        from flow.ui import mac_front_pid
-
+        # NSWorkspace caches focus until its run loop runs. Accessibility
+        # and the on-screen window owner are the live sources used for paste.
         wid = wm.foreground_hwnd()
         if wid:
-            self.assertEqual(wm.window_pid(wid), mac_front_pid())
+            self.assertEqual(wm.window_pid(wid), wm._front_pid())
             self.assertTrue(wm.window_alive(wid))
 
 

@@ -559,8 +559,6 @@ body.first .page { align-items: stretch; padding: 18px 28px 32px; overflow-y: au
   .nav a { justify-content: center; padding: 0; }
   .page { padding: 20px 18px 32px; }
   .page-head { flex-wrap: wrap; }
-
-
   .hotkey { flex-wrap: wrap; }
   .hotkey .what { width: 100%; }
   .app-row { grid-template-columns: minmax(0, 1fr); }
@@ -650,6 +648,36 @@ body.first .page { align-items: stretch; padding: 18px 28px 32px; overflow-y: au
   .lens-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chain-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* A single, stationary toolbar above both navigation and the active page. */
+body { --toolbar-height: 46px; }
+#app-header { height:var(--toolbar-height); display:flex; align-items:center; gap:8px; padding:0 16px; position:relative; z-index:65; background:var(--canvas); }
+#app-header .brand { padding:0; font-size:var(--size-body); }
+#app-header .brand-mark { width:20px; height:20px; }
+#app-header .icon-btn { width:34px; height:34px; border-radius:9px; }
+#app-header .icon-btn:hover { background:var(--hover); }
+#app-header + .app { height:calc(100% - var(--toolbar-height)); }
+.rail { padding-top:0; }
+.nav-gap { display:none; }
+.home-tools { margin-left:auto; display:flex; align-items:center; gap:3px; position:relative; }
+.home-pop #alerts-list { max-height:55vh; overflow:auto; }
+.home-pop #alerts-list button { color:var(--waiting-text); font-weight:500; }
+.home-pop #alerts-list p:not(:first-child) { margin-top:8px; border-top:1px solid var(--line); }
+.home-pop a { text-decoration:none; }
+body.first #sidebar-toggle, body.first #app-header .brand { display:none; }
+body.first #app-header { position:absolute; top:4px; right:6px; padding:0; background:none; }
+body.first #app-header + .app { height:100%; }
+body.first .frtop { padding-right:126px; }
+.home-tool > summary { display:grid; place-items:center; list-style:none; position:relative;  }
+.home-tool > summary::-webkit-details-marker { display:none; }
+.home-tool > summary i { position:absolute; top:4px; right:5px; width:7px; height:7px; background:var(--wrong-text); border-radius:50%; }
+.home-tool[open] > summary { background:var(--hover); }
+.home-pop { position:absolute; top:calc(100% + 6px); right:0; z-index:20; display:grid; gap:4px; width:min(260px, 78vw); padding:10px; background:var(--sheet); border:1px solid var(--line); border-radius:14px; box-shadow:var(--elev-1); }
+.home-pop h2, .home-pop p { padding:4px 8px; }
+.home-pop p { color:var(--ink-2); overflow-wrap:anywhere; }
+.home-pop :is(a,button) { display:flex; align-items:center; justify-content:space-between; padding:8px; border-radius:7px; text-align:left; color:var(--ink); }
+.home-pop :is(a,button):hover { background:var(--hover); }
+[data-act="play-clip"][aria-pressed="true"] { background:var(--pressed); }
 
 /* Flow components. Uses only tokens.css. Plain CSS, no build step (as Flow Home is made).
    State classes (.is-hover, .is-pressed, .is-focus, .is-loading, .is-error) exist so the
@@ -957,33 +985,3 @@ code, kbd, .code { font-family: var(--font-code); font-size: var(--size-caption)
 .app select:focus-visible { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in oklab, var(--focus) 22%, transparent); }
 .app select:disabled { background-color: var(--sheet-sunken); color: var(--ink-disabled); border-color: var(--line); }
 #toast.toast:not(.success):not(.error):not(.progress):not(.info) { display: block; width: max-content; }
-
-/* A single, stationary toolbar above both navigation and the active page. */
-body { --toolbar-height: 46px; }
-#app-header { height:var(--toolbar-height); display:flex; align-items:center; gap:8px; padding:0 16px; position:relative; z-index:65; background:var(--canvas); }
-#app-header .brand { padding:0; font-size:15px; }
-#app-header .brand-mark { width:20px; height:20px; }
-#app-header .icon-btn { width:34px; height:34px; border-radius:9px; }
-#app-header .icon-btn:hover { background:var(--hover); }
-#app-header + .app { height:calc(100% - var(--toolbar-height)); }
-.rail { padding-top:0; }
-.nav-gap { display:none; }
-.home-tools { margin-left:auto; display:flex; align-items:center; gap:3px; position:relative; }
-.home-pop #alerts-list { max-height:55vh; overflow:auto; }
-.home-pop #alerts-list button { color:var(--waiting-text); font-weight:500; }
-.home-pop #alerts-list p:not(:first-child) { margin-top:8px; border-top:1px solid var(--line); }
-.home-pop a { text-decoration:none; }
-body.first #sidebar-toggle, body.first #app-header .brand { display:none; }
-body.first #app-header { position:absolute; top:4px; right:6px; padding:0; background:none; }
-body.first #app-header + .app { height:100%; }
-body.first .frtop { padding-right:126px; }
-.home-tool > summary { display:grid; place-items:center; list-style:none; position:relative;  }
-.home-tool > summary::-webkit-details-marker { display:none; }
-.home-tool > summary i { position:absolute; top:4px; right:5px; width:7px; height:7px; background:var(--wrong-text); border-radius:50%; }
-.home-tool[open] > summary { background:var(--hover); }
-.home-pop { position:absolute; top:calc(100% + 6px); right:0; z-index:20; display:grid; gap:4px; width:min(260px, 78vw); padding:10px; background:var(--sheet); border:1px solid var(--line); border-radius:14px; box-shadow:var(--elev-1); }
-.home-pop h2, .home-pop p { padding:4px 8px; }
-.home-pop p { color:var(--ink-2); overflow-wrap:anywhere; }
-.home-pop :is(a,button) { display:flex; align-items:center; justify-content:space-between; padding:8px; border-radius:7px; text-align:left; color:var(--ink); }
-.home-pop :is(a,button):hover { background:var(--hover); }
-[data-act="play-clip"][aria-pressed="true"] { background:var(--pressed); }

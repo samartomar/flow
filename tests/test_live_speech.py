@@ -103,6 +103,7 @@ class TestLiveSpeech(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.player.input.strip(), b"Done.")
 
+    @unittest.skipIf(sys.platform == "win32", "Mac Live uses POSIX select on a subprocess pipe")
     def test_dynamic_worker_starts_playback_only_after_pcm_and_stops_when_closed(self):
         # No device: exercise the real IPC protocol against an isolated subprocess.
         script = """

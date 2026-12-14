@@ -1,6 +1,7 @@
 """Exercise playback with fake microphone blocks and a disposable Downloads folder."""
 import base64
 import io
+import os
 import time
 import unittest
 import wave
@@ -212,7 +213,9 @@ class Playback(unittest.TestCase):
             for _ in range(2):
                 name = app.call("/api/history/export-audio", body)[1]["name"]
                 self.assertEqual((downloads / name).read_bytes(), wave_bytes)
-                self.assertEqual((downloads / name).stat().st_mode & 0o777, 0o600)
+                # Windows permissions are inherited ACLs, not Unix mode bits.
+                if os.name == "posix":
+                    self.assertEqual((downloads / name).stat().st_mode & 0o777, 0o600)
             self.assertEqual(len(list(downloads.iterdir())), 2)
             for endpoint in ("audio", "export-audio"):
                 self.assertEqual(app.call("/api/history/" + endpoint, {"id": "unknown"})[0], 404)

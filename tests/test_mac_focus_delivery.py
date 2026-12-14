@@ -89,7 +89,7 @@ class FocusDelivery(TestCase):
 
     def test_activating_a_note_focuses_the_rebuilt_widget_that_was_clicked(self):
         view = TkFlowWindow.__new__(TkFlowWindow)
-        view.window = mock.Mock(activated=False)
+        view.window = mock.Mock(activated=False, capture_mode=None)
         view.window.activate.side_effect = view.activate
         view.tk, view._entry, view._editor = mock.Mock(), mock.Mock(), mock.Mock()
         view._focus_after = None
