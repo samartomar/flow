@@ -11,7 +11,7 @@ import threading
 from .speak import say_safe
 
 _SOCIAL = {
-    "You're welcome.", "Hello!", "I'm good, thanks. How are you?",
+    "Yes, I can hear you.", "You're welcome.", "Hello!", "I'm good, thanks. How are you?",
     "I'm here to help. What's on your mind?",
 }
 _DIGITS = "zero one two three four five six seven eight nine".split()

@@ -221,7 +221,10 @@ The first installs a shared, isolated Python 3.12 MLX environment.
 - **Qwen voices** adds Ryan, Aiden, Serena and Vivian with Mac speech fallback.
 - **AmphionLive 1.7B** adds **Reflect**. The local text model suggests one
   question about the latest part of your draft. Its suggestion stays separate
-  from what you send. It cannot submit work.
+  from what you send. It cannot submit work. Live reads that question aloud
+  and can suggest one automatically after a pause. To use only the button,
+  uncheck **Voice → Reflect after a pause**. Say “Can you hear me?” for a
+  quick voice check that stays out of the draft.
 
 Remove packs in the same settings. Removing the last pack also removes the
 shared runtime. The base install includes neither model.

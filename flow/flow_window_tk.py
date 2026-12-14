@@ -1175,6 +1175,10 @@ class TkFlowWindow:
                 option(native, voice.name, "say:" + voice.name)
         menu.add_cascade(label="Mac voices", menu=native)
         menu.add_separator()
+        if live.has_amphion:
+            auto = menu.auto = tk.BooleanVar(master=button, value=live.auto_reflect)
+            menu.add_checkbutton(label="Reflect after a pause", variable=auto,
+                                 command=lambda: live.set_auto_reflect(auto.get()))
         menu.add_command(label="Preview voice", command=live.preview_voice,
                          state="disabled" if self.session.asking or live.speaking else "normal")
         menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())

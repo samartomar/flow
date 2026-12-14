@@ -288,7 +288,7 @@ class AskLiveTest(unittest.TestCase):
         self.live.tick()
         self.voice.speak.assert_called_once()
 
-    def test_reflection_is_display_only_and_never_included_in_handoff(self):
+    def test_reflection_is_spoken_and_never_included_in_handoff(self):
         from pathlib import Path
         self.begin()
         self.say("Review the proposed layout.")
@@ -300,6 +300,8 @@ class AskLiveTest(unittest.TestCase):
             self.live.reflect()
             pump(self.s, lambda ev: self.live.reflection.endswith("?"))
             self.assertEqual(self.live.reflection, "What should be easier to find?")
+            self.live.tick()
+            self.voice.speak.assert_called_once_with(self.live.reflection)
             agent.assert_not_called()
             self.assertTrue(self.live.handoff())
             pump(self.s, lambda ev: not self.s.asking)
@@ -313,3 +315,48 @@ class AskLiveTest(unittest.TestCase):
         self.s.asr.take_drops = Mock(return_value=[Mock(final=True, text="Local only")])
         self.s._pump_drops()
         self.s.history.keep.assert_not_called()
+
+    def test_voice_check_is_local_and_preserves_draft(self):
+        self.begin()
+        self.say("I'm thinking about a change.")
+        self.say("Hey Flo, can you hear me?")
+        self.voice.speak.assert_called_once_with("Yes, I can hear you.", social=True)
+        self.assertEqual(self.live.draft, "I'm thinking about a change.")
+        self.assertFalse(self.s.asking)
+
+    def test_local_question_after_pause_never_dispatches_or_repeats(self):
+        from pathlib import Path
+        proc = Mock()
+        proc.communicate.return_value = (b"What should be easier to find?", None)
+        with (patch("flow.ask_live.monotonic", return_value=10) as clock,
+              patch("flow.live_models.pack_path", return_value=Path("/local")),
+              patch("flow.live_runtime.launch", return_value=proc) as launch,
+              patch("flow.session.ask") as agent):
+            self.begin()
+            self.say("I want a simpler dashboard.")
+            launch.assert_not_called()
+            clock.return_value = 13
+            self.live.tick()
+            launch.assert_called_once()
+            pump(self.s, lambda ev: self.live.reflection.endswith("?"))
+            self.live.tick()
+            clock.return_value = 30
+            self.live.tick()
+            self.voice.speak.assert_called_once_with("What should be easier to find?")
+            agent.assert_not_called()
+            self.assertEqual(self.live.draft, "I want a simpler dashboard.")
+
+    def test_clear_or_disable_auto_reflection_cancels_waiting_reply(self):
+        with (patch("flow.ask_live.monotonic", return_value=10) as clock,
+              patch("flow.live_runtime.launch") as launch):
+            self.begin()
+            self.say("I have a thought about the page.")
+            self.live.clear_draft()
+            clock.return_value = 14
+            self.live.tick()
+            self.say("I have another thought about the page.")
+            self.live.set_auto_reflect(False)
+            clock.return_value = 19
+            self.live.tick()
+            launch.assert_not_called()
+            self.voice.speak.assert_not_called()

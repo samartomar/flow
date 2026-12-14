@@ -143,6 +143,8 @@ class RealTkFlowWindowTest(unittest.TestCase):
         live.voice_choice = "qwen:ryan"
         live.choose_voice = mock.Mock()
         live.preview_voice = mock.Mock()
+        live.has_amphion = live.auto_reflect = True
+        live.set_auto_reflect = mock.Mock()
         self.w.open("conversation")
         self.view.widget("live-toggle").invoke()
         self.update()
@@ -155,6 +157,8 @@ class RealTkFlowWindowTest(unittest.TestCase):
             live.choose_voice.assert_called_once_with("qwen:serena")
             menu.invoke("Preview voice")
             live.preview_voice.assert_called_once_with()
+            menu.invoke("Reflect after a pause")
+            live.set_auto_reflect.assert_called_once_with(False)
             live.has_qwen = False
             button.invoke()
             self.assertNotIn("Serena · Qwen", [

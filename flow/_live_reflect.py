@@ -12,7 +12,8 @@ def main():
     model, tokenizer = load(str(Path.cwd()))
     messages = [
         {"role": "system", "content": "Ask one short open-ended question to help someone think "
-         "about their idea. No claims, advice, tools, actions or task updates. Only a question."},
+         "about their goals, priorities or trade-offs. Do not repeat or rephrase their request. "
+         "No claims, advice, tools, actions or task updates. Only a question."},
         {"role": "user", "content": text},
     ]
     prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,

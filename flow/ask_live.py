@@ -26,6 +26,9 @@ class AskLive:
         self.status = ""
         self.draft = self.reflection = ""
         self._reflector = None
+        self._reflect_at = None
+        self._reflection_to_say = ""
+        self.auto_reflect = getattr(session.profile, "ask_live_auto_reflect", True) is not False
         self._models = {}
         self._check_after = 0
         self._voice = self._capture = None
@@ -87,7 +90,19 @@ class AskLive:
         return bool(self.enabled and self.available and self.draft and not self._hearing
                     and self._reflector is None and self.has_amphion)
 
+    def set_auto_reflect(self, enabled):
+        self.auto_reflect = enabled
+        if not enabled:
+            self._cancel_reflection()
+        profile = self.session.profile
+        if profile is not None:
+            profile.ask_live_auto_reflect = enabled
+            if not profile.save():
+                self._notice = "Changed for this session only"
+
     def _cancel_reflection(self):
+        self._reflect_at = None
+        self._reflection_to_say = ""
         self.reflection = ""
         proc, self._reflector = self._reflector, None
         if proc is not None:
@@ -97,6 +112,7 @@ class AskLive:
     def reflect(self):
         if not self.can_reflect:
             return
+        self._reflect_at = None
         from .live_runtime import launch
         try:
             proc = launch("_live_reflect.py", self._models["amphion"] / "thinker_mlx")
@@ -119,6 +135,7 @@ class AskLive:
             def display():
                 if self._reflector is proc:
                     self._reflector = None
+                    self._reflection_to_say = result
                     self.reflection = result or "Couldn't generate a local question. Try again."
             self.session.post(display)
 
@@ -150,6 +167,7 @@ class AskLive:
         self.enabled = True
         self._conversation = s.conversation
         self._ready = self._hearing = self._heard_words = False
+        self._last_reflection = float("-inf")
         self._answer = self._pending = self._notice = ""
         self.status = "Starting microphone…"
         try:
@@ -203,6 +221,8 @@ class AskLive:
     def interrupt(self):
         if self.enabled:
             self._pending = ""
+            self._reflect_at = None
+            self._reflection_to_say = ""
             self._voice.stop()
 
     def read_aloud(self, text):
@@ -225,6 +245,8 @@ class AskLive:
             self.interrupt()
         elif re.fullmatch(r"ask\s+flow[.!?]*", text.strip(), re.I):
             self.handoff()
+        elif re.fullmatch(r"(?:(?:hey|hello|hi) )?(?:flow? )?(?:can you hear me|are you there|are you listening)(?: now| flow?)?", key):
+            self._voice.speak("Yes, I can hear you.", social=True)
         elif _CHECK_IN.fullmatch(key):
             self._voice.speak("I'm good, thanks. How are you?", social=True)
         elif key in ("what are you doing today", "what are you up to today"):
@@ -243,8 +265,12 @@ class AskLive:
             else:
                 self.read_aloud(self._answer or "I don't have a confirmed result yet.")
         elif text.strip():
-            self._cancel_reflection()
             self.draft = (self.draft + " " + text.strip()).strip()
+            # Wait for a natural pause. Never launch work from this timer.
+            if (self.auto_reflect and not self.session.agent_busy and len(text.split()) >= 3
+                    and not re.search(r"\b(?:uh|um|and|then|because|but|so|to)$", key)
+                    and monotonic() - self._last_reflection >= 12):
+                self._reflect_at = monotonic() + 2
             self._notice = ""
 
     def tick(self):
@@ -267,8 +293,7 @@ class AskLive:
             self.interrupt()
         self._capture.playback(self._voice.playing or s.talking)
         for kind, value in self._capture.poll():
-            if kind != "text":
-                s.diag.write("ask_mic", effect=kind)
+            s.diag.write("ask_mic", effect=kind)
             if kind == "error":
                 self.stop()
                 self.status = value
@@ -286,12 +311,24 @@ class AskLive:
                 self._hearing = False
             if kind == "text":
                 self._heard_words = True
+                self._cancel_reflection()
                 self._turn(value)
                 if not self.enabled:
                     return
-        if not self._hearing and not s.talking and self._pending:
-            self._voice.speak(self._pending)
-            self._pending = ""
+        if not self._hearing and not s.talking:
+            if self._pending:
+                self._voice.speak(self._pending)
+                self._pending = ""
+                self._reflection_to_say = ""
+            elif self._reflection_to_say and not self.speaking:
+                self._voice.speak(self._reflection_to_say)
+                self._reflection_to_say = ""
+                self._last_reflection = monotonic()
+                s.diag.write("ask_mic", effect="reflection_voice")
+            elif self._reflect_at is not None and monotonic() >= self._reflect_at:
+                self._reflect_at = None
+                if self.can_reflect and not self.speaking and not s.agent_busy:
+                    self.reflect()
         if self._voice.playing or s.talking:
             self._hearing = False
             self.status = "Speaking · mic paused"
