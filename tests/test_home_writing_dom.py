@@ -55,6 +55,8 @@ class WritingPages(unittest.TestCase):
         expect(banner).to_be_visible()
         self.assertLess(banner.bounding_box()["height"], 150)
         self.assertGreater(banner.locator(".note").bounding_box()["width"], 240)
+        tools = self.page.locator("#app-header").bounding_box()
+        self.assertGreaterEqual(banner.bounding_box()["y"], tools["y"] + tools["height"])
 
     def test_recent_notes_first(self):
         self.store.create()
