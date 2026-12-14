@@ -86,10 +86,13 @@
     languageQuery = "";
     languageExpanded = false;
     languageDirty = false;
-    const selected = (data.languages?.selected || []).map((code) => names[code] || code);
+    const available = data.languages?.choices || [];
+    const selected = (data.languages?.selected || []).map((code) =>
+      available.find(choice => choice.code === code)?.name || names[code] || code);
+    const languages = selected.length > 3 ? `${selected.length} languages selected` : selected.join(", ");
     return `<div class="settings-group"><h4>Listening</h4><div class="settings-rows">` +
       microphoneValueRow(data) +
-      settings.valueRow({name: "Languages", value: selected.join(", ") || "None",
+      settings.valueRow({name: "Languages", value: languages || "None",
         detail: data.languages?.unsupported || "", action: "settings-section", actionValue: "languages"}) +
       `</div></div><div class="settings-group"><h4>Sending and sounds</h4><div class="settings-rows">` +
       settings.valueRow({name: "Send word", value: `Say “${data.send?.word || "boom"}” to send a held draft`,

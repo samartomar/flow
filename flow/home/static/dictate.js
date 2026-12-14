@@ -8,34 +8,43 @@
     return context.state.dictate;
   }
 
-  function keycaps(shortcut, context) {
-    const mac = context.HERE.toLowerCase().includes("mac");
-    const names = mac ? {ctrl: "⌃", win: "⌘", alt: "⌥", shift: "⇧"}
-      : {ctrl: "Ctrl", win: "Win", alt: "Alt", shift: "Shift"};
-    return String(shortcut || "").split("+").filter(Boolean)
-      .map((key) => `<span class="kbd">${context.esc(names[key] || key)}</span>`).join("");
-  }
-
-  function header(context) {
-    return `<div class="page-head dictate-head"><div class="grow"><h1>Dictate</h1><p class="sub">What Flow writes when you talk, and how well it hears you</p></div><div class="right"><span class="t-caption">Hold <span class="keys">${keycaps(context.shortcuts?.dictate, context)}</span> to dictate</span></div></div>`;
+  function header(context, state) {
+    const add = state.tab === "corrections"
+      ? `<button type="button" class="btn btn-primary" data-act="correction-open">${context.icon("plus", context.C.primary, 16)} Add correction</button>` : "";
+    return `<div class="page-head dictate-head"><h1>Dictionary</h1><div class="right">${add}</div></div>`;
   }
 
   function tabs(state) {
-    return `<div class="tabsline dictate-tabs" role="tablist" aria-label="Dictate">${[
-      ["corrections", "Corrections"], ["say", "Things you can say"], ["voice", "Your voice"],
+    return `<div class="tabsline dictate-tabs" role="tablist" aria-label="Dictionary">${[
+      ["corrections", "Corrections"], ["say", "Voice commands"], ["voice", "Voice & languages"],
     ].map(([id, label]) => `<button type="button" role="tab" aria-selected="${state.tab === id}" class="tab ${state.tab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>`;
   }
 
   function corrections(data, context) {
     const c = data.corrections;
     const offers = c.learned.filter((pair) => pair.status === "offer");
-    const rows = c.pairs.map((pair) => `<div class="pair"><span class="from">${context.esc(pair.wrong)}</span><span class="arrow">${context.icon("send", context.C.soft, 16)}</span><span>${context.esc(pair.right)}</span><span class="src">${context.esc(pair.source)}</span><span class="n">${pair.used ? `${pair.used} times` : "Not yet"}</span></div>`).join("");
-    const learned = offers.length ? `<div class="offer offer-explain">${context.icon("info", context.C.soft, 16)}<div class="what"><b>Seen misheard in ${context.esc(c.project || "your project")}</b><div class="t-caption">Names from your project that Flow wrote wrong and you fixed. Each is offered once.</div></div></div>${offers.map((pair) => `<div class="offer"><span class="from">${context.esc(pair.wrong)}</span>${context.icon("send", context.C.soft, 16)}<span class="offer-right">${context.esc(pair.right)}</span><button type="button" class="btn btn-secondary sm" data-act="learned" data-action="never" data-wrong="${context.esc(pair.wrong)}" data-right="${context.esc(pair.right)}">Not this one</button><button type="button" class="btn btn-secondary sm" data-act="learned" data-action="fix" data-wrong="${context.esc(pair.wrong)}" data-right="${context.esc(pair.right)}">Keep</button></div>`).join("")}` : "";
-    return `<div class="toolbar dictate-toolbar"><span class="ink-2">${c.pairs.length} of ${c.cap} pairs</span><button type="button" class="btn btn-primary sm" data-act="correction-open">${context.icon("plus", context.C.primary, 16)} Add a correction</button></div><div class="today dictate-pairs"><div class="pair pair-head"><span>When Flow writes</span><span></span><span>Write instead</span><span>From</span><span>Used</span></div>${rows || '<p class="empty">No corrections yet. Add one by example.</p>'}${learned}</div>`;
+    const {esc, icon, C} = context;
+    const rows = c.pairs.map(pair => `<tr>
+      <td>${esc(pair.wrong)}</td><td>${icon("send", C.soft, 16)}</td>
+      <td><strong>${esc(pair.right)}</strong></td>
+      <td title="${esc(pair.source)}">${pair.used ? esc(pair.used) + (pair.used === 1 ? " time" : " times") : "Not yet"}</td>
+    </tr>`).join("");
+    const example = `<section class="spell-example">
+      <div><h2>Names, spelled your way</h2><p>Correct a word once. Flow remembers it.</p></div>
+      <button type="button" data-act="correction-open" data-example="true" aria-label="Try a spelling correction example">
+        <span>open eye</span>${icon("send", "currentColor", 18)}<strong>OpenAI</strong>
+      </button></section>`;
+    const learned = offers.length ? `<div class="offer offer-explain">${context.icon("info", context.C.soft, 16)}<div class="what"><b>Suggested corrections for ${context.esc(c.project || "your project")}</b><div class="t-caption">Choose which spellings Flow should remember.</div></div></div>${offers.map((pair) => `<div class="offer"><span class="from">${context.esc(pair.wrong)}</span>${context.icon("send", context.C.soft, 16)}<span class="offer-right">${context.esc(pair.right)}</span><button type="button" class="btn btn-secondary sm" data-act="learned" data-action="never" data-wrong="${context.esc(pair.wrong)}" data-right="${context.esc(pair.right)}">Skip</button><button type="button" class="btn btn-secondary sm" data-act="learned" data-action="fix" data-wrong="${context.esc(pair.wrong)}" data-right="${context.esc(pair.right)}">Keep</button></div>`).join("")}` : "";
+    return `${rows ? "" : example}
+      ${learned ? `<section class="dictate-pairs">${learned}</section>` : ""}
+      ${rows ? `<table class="spelling-table">
+        <caption>${c.pairs.length} of ${c.cap} corrections</caption>
+        <thead><tr><th>Heard</th><th></th><th>Write instead</th><th>Used</th></tr></thead>
+        <tbody>${rows}</tbody></table>` : ""}`;
   }
 
   function commands(data, context) {
-    return `<div class="card dictate-commands"><div class="cmds">${data.commands.map((row) => `<div class="cmd"><b>“${context.esc(row.say)}”</b><span>${context.esc(row.does)}</span></div>`).join("")}</div></div>`;
+    return `<div class="card dictate-commands"><h2>Say this while dictating</h2><div class="cmds">${data.commands.map((row) => `<div class="cmd"><b>“${context.esc(row.say)}”</b><span>${context.esc(row.does)}</span></div>`).join("")}</div></div>`;
   }
 
   function date(at) {
@@ -52,19 +61,19 @@
     const tunedDate = last?.at ? last.at.replace(/^0/, "").replace(/ \d{4}$/, "") : "";
     const tuning = !["idle", "done", "failed"].includes(tune.state);
     const tuneAction = tune.state === "listening" && tune.enough ? "tune-finish" : "tune-start";
-    const tuneLabel = tune.state === "listening" && tune.enough ? "Finish tuning" : tuning ? "Tuning…" : "Tune again";
+    const tuneLabel = tune.state === "listening" && tune.enough ? "Finish tuning" : tuning ? "Tuning…" : last ? "Tune again" : "Set up";
     const checkAction = v.check.state === "ready" ? "check-record" : v.check.state === "recording" ? "check-stop" : "check-start";
-    const checkLabel = v.check.state === "ready" ? "Record sentence" : v.check.state === "recording" ? "Stop recording" : v.check.state === "decoding" ? "Decoding…" : "Measure again";
+    const checkLabel = v.check.state === "ready" ? "Record sentence" : v.check.state === "recording" ? "Stop recording" : v.check.state === "decoding" ? "Checking your speech…" : a.percent == null ? "Check accuracy" : "Measure again";
     const measuring = v.check.state === "decoding";
     const cancelCheck = ["ready", "recording", "decoding"].includes(v.check.state)
       ? '<button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button>' : "";
     const checkDetail = v.check.state === "ready" ? [v.check.note, v.check.sentence].filter(Boolean).join(" · ") : v.check.state === "recording" ? `Recording sentence ${v.check.index + 1} of ${v.check.total}` : v.check.note || v.check.error || trend;
     const names = v.languages.choices.filter((row) => v.languages.selected.includes(row.code)).map((row) => row.name);
-    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Tuned to</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(names.join(", "))}<span class="sub">${context.esc(v.languages.unsupported)}</span></span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>`;
+    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Microphone setup</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(names.join(", "))}<span class="sub">${context.esc(v.languages.unsupported)}</span></span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>`;
   }
 
   function modal(context) {
-    return `<div class="dictate-scrim"><section class="dialog dictate-dialog" role="dialog" aria-modal="true" aria-labelledby="dictate-add-title"><header><h2 id="dictate-add-title">Add a correction</h2><button type="button" class="icon-btn" aria-label="Close" data-act="correction-close">${context.icon("close", context.C.soft, 16)}</button></header><div class="body"><div class="field"><label for="dictate-fix-wrong">When Flow writes</label><input id="dictate-fix-wrong" class="input" maxlength="40" autofocus></div><div class="field"><label for="dictate-fix-right">Write instead</label><input id="dictate-fix-right" class="input" maxlength="40"></div><span class="help dictate-voice-help">${context.icon("mic", context.C.soft, 16)} Not sure what Flow writes? Hold the keys and say the word.</span></div><footer><button type="button" class="btn btn-secondary" data-act="correction-close">Cancel</button><button type="button" class="btn btn-primary" data-act="correction-add">Add</button></footer></section></div>`;
+    return `<div class="dictate-scrim"><section class="dialog dictate-dialog" role="dialog" aria-modal="true" aria-labelledby="dictate-add-title"><header><h2 id="dictate-add-title">Add a correction</h2><button type="button" class="icon-btn" aria-label="Close" data-act="correction-close">${context.icon("close", context.C.soft, 16)}</button></header><div class="body"><div class="field"><label for="dictate-fix-wrong">When Flow writes</label><input id="dictate-fix-wrong" placeholder="open eye" class="input" maxlength="40" autofocus></div><div class="field"><label for="dictate-fix-right">Write instead</label><input id="dictate-fix-right" placeholder="OpenAI" class="input" maxlength="40"></div><span class="help dictate-voice-help">${context.icon("mic", context.C.soft, 16)} Enter the spelling you saw and the one you want next time.</span></div><footer><button type="button" class="btn btn-secondary" data-act="correction-close">Cancel</button><button type="button" class="btn btn-primary" data-act="correction-add" disabled>Save correction</button></footer></section></div>`;
   }
 
   function render(data, context) {
@@ -73,7 +82,7 @@
     const state = view(context);
     const body = state.tab === "say" ? commands(data, context) :
       state.tab === "voice" ? voice(data, context) : corrections(data, context);
-    return `${header(context)}<div class="dictate-body">${tabs(state)}${body}</div>${state.adding ? modal(context) : ""}`;
+    return `${header(context, state)}<div class="dictate-body">${tabs(state)}${body}</div>${state.adding ? modal(context) : ""}`;
   }
 
   const actions = {
@@ -85,7 +94,13 @@
     "correction-open": (_element, context) => {
       view(context).adding = true;
       context.redraw();
-      document.getElementById("dictate-fix-wrong")?.focus();
+      const from = document.getElementById("dictate-fix-wrong");
+      if (_element.dataset?.example) {
+        from.value = "open eye";
+        document.getElementById("dictate-fix-right").value = "OpenAI";
+        syncSave();
+        from.select();
+      } else from.focus();
     },
     "correction-close": (_element, context) => {
       view(context).adding = false;
@@ -95,7 +110,7 @@
     "correction-add": (_element, context) => {
       const wrong = document.getElementById("dictate-fix-wrong").value.trim();
       const right = document.getElementById("dictate-fix-right").value.trim();
-      if (!wrong || !right) return;
+      if (!wrong || !right || wrong === right) return;
       return context.run(async () => {
         const page = await context.api("dictate/correction", {wrong, right});
         view(context).adding = false;
@@ -142,6 +157,16 @@
     },
   };
 
+  function syncSave() {
+    const from = document.getElementById("dictate-fix-wrong")?.value.trim();
+    const to = document.getElementById("dictate-fix-right")?.value.trim();
+    const save = document.querySelector('[data-act="correction-add"]');
+    if (save) save.disabled = !from || !to || from === to;
+  }
+
+  if (typeof document !== "undefined") document.addEventListener("input", event => {
+    if (event.target?.id?.startsWith("dictate-fix-")) syncSave();
+  });
   if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target?.id === "dictate-fix-right" && latestContext) {
       event.preventDefault();

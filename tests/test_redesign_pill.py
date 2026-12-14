@@ -28,6 +28,7 @@ class TestPrimaryPill(unittest.TestCase):
             p._draw()
             self.assertEqual(p._mac_pieces(), [(0, 0, 40, 8, 4, "all")])
             self.assertEqual(p._shell_xy, (576, 813))
+            self.assertEqual([line[1] for line in p.paint.lines[-4:]], ["#efeff4"] * 3 + ["#bb94ff"])
             p._on_enter(SimpleNamespace(x=8, y=4))
             p._draw()
             self.assertEqual(p._shell_xy, (500, 800))

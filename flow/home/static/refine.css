@@ -4,20 +4,22 @@
 .page-head:has(+ .refine-page) .sub { overflow-wrap: normal; word-break: normal; }
 .page-head:has(+ .refine-page) .right { margin-left: auto; flex: none; display: flex; align-items: center; gap: 12px; }
 .refine-page { display: grid; gap: 20px; align-content: start; min-width: 0; width: 100%; }
-.refine-page .said { max-width: 46em; margin: 0; }
+.refine-page .said { max-width: none; margin: 0; }
 .refine-page .said .k { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; color: var(--ink-3); font: var(--text-caption); }
 .refine-page .stylegrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .stylecard { position: relative; min-width: 0; border-radius: 12px; background: var(--sheet); box-shadow: var(--elev-0); display: grid; align-content: start; }
-.stylecard.on { box-shadow: 0 0 0 2px var(--ink); }
+.stylecard.on { box-shadow: 0 0 0 2px var(--ask-text); }
 .stylecard-main { width: 100%; min-width: 0; padding: 16px 16px 0; border: 0; border-radius: 12px 12px 0 0; background: transparent; color: var(--ink); display: grid; gap: 10px; text-align: left; cursor: pointer; font: var(--text-body); }
 .stylecard-main:hover, .stylecard-edit:hover, .stylecard > .where:hover { background: var(--hover); }
 .stylecard-main:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
-.stylecard-edit { position: absolute; top: 16px; left: 16px; z-index: 1; width: 16px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
+.stylecard-edit { position: absolute; top: 12px; right: 12px; z-index: 1; width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
 .stylecard-edit:focus-visible, .stylecard > .where:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 24px; }
+.stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 32px; }
 .stylecard .top b { flex: 1; min-width: 0; font: 600 var(--size-lead)/24px var(--font-ui); white-space: nowrap; }
-.stylecard .out { white-space: pre-line; color: var(--ink-2); font: 14px/21px var(--font-ui); }
-.stylecard .out.empty { display: block; padding: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ink-3); }
+.stylecard .out { display: block; margin-top: 12px; padding: 12px 14px; border-radius: 10px 10px 10px 2px; white-space: pre-line; color: var(--ink-2); background: var(--sheet-sunken); font: var(--text-body); }
+.stylecard.on .out { background: color-mix(in srgb, var(--ask-text) 9%, var(--sheet)); }
+.stylecard .top > svg { color: var(--ask-text); flex-shrink: 0; }
+.stylecard > .where svg { vertical-align: middle; margin-right: 4px; }
 .stylecard > .where { justify-self: start; margin: 10px 16px 16px; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: var(--text-caption); text-align: left; cursor: pointer; }
 .key-editor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 16px 14px; }
 .key-editor .input { width: 160px; }

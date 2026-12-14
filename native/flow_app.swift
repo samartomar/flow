@@ -274,6 +274,13 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
             recovering = false
             web.load(URLRequest(url: u))
         }
+        bringForward()
+    }
+
+    func bringForward() {
+        // Stay in the Dock after the first explicit open, including after Cmd-W.
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -332,9 +339,12 @@ func editMenu() -> NSMenu {
     let appItem = NSMenuItem()
     let appMenu = NSMenu()
     appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    appMenu.addItem(.separator())
+    appMenu.addItem(withTitle: "Quit Flow", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appItem.submenu = appMenu
     main.addItem(appItem)
     let editItem = NSMenuItem()
+    editItem.title = "Edit"
     let edit = NSMenu(title: "Edit")
     edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
     let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
@@ -500,7 +510,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
 
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        core.request("open-home")
+        if home.window.isVisible || home.window.isMiniaturized {
+            home.bringForward()
+        } else {
+            core.request("open-home")
+        }
         return false
     }
 

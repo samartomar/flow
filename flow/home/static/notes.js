@@ -12,17 +12,17 @@
 
   const empty = (context) => `<section class="empty notes-empty">
     <strong>No notes yet</strong>
-    <p class="notes-empty-copy">Notes open in the Flow window beside your work. Start one with</p>
-    <p class="notes-empty-copy notes-empty-shortcut"><span class="keys notes-empty-keys">${shortcut("opt+shift+s", context.HERE === "this Mac")}</span><span>, or keep an answer from Ask.</span></p>
+    <p class="notes-empty-copy">Start a note with</p>
+    <p class="notes-empty-copy notes-empty-shortcut"><span class="keys notes-empty-keys">${shortcut("opt+shift+s", context.HERE === "this Mac")}</span><span>, or click New note.</span></p>
     ${newButton(context, true)}
   </section>`;
 
   const card = (note, context) => {
-    const meta = [note.label, note.edited].filter(Boolean).join(" · ");
+    const meta = [note.label === "Not sent" ? "Saved" : note.label, note.edited].filter(Boolean).join(" · ");
     return `<button type="button" class="notecard" data-act="flow-window-open" data-tab="notes" data-item="${context.esc(note.id)}" aria-label="Open ${context.esc(note.title)}">
       <strong>${context.esc(note.title)}</strong>
       <p>${context.esc(note.excerpt)}</p>
-      <span class="m">${context.esc(meta)}</span>
+      <span class="m">${context.icon("note", context.C.soft, 14)} ${context.esc(meta)}</span>
     </button>`;
   };
 
@@ -31,7 +31,7 @@
     render(data, context) {
       if (Array.isArray(data?.notes)) shown = data;
       const notes = shown.notes;
-      return `<div class="page-head notes-head"><div class="grow"><h1>Notes</h1><p class="sub">Yours until you delete them</p></div>${newButton(context)}</div>
+      return `<div class="page-head notes-head"><div class="grow"><h1>Notes</h1><p class="sub">Type or dictate. Changes save automatically.</p></div>${newButton(context)}</div>
         <div class="notes-body">${notes.length
           ? `<div class="notesgrid">${notes.map((note) => card(note, context)).join("")}</div>`
           : empty(context)}</div>`;

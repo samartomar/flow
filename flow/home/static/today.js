@@ -5,7 +5,7 @@
   const openMenus = new Set();
   try { storedDismissedTip = localStorage.getItem("flow-tip-dismissed") || ""; } catch (_) { /* private */ }
 
-  const OUTCOMES = {dictated: "Dictated", asked: "Asked", set_aside: "Set aside",
+  const OUTCOMES = {dictated: "Dictated", asked: "Asked", set_aside: "Not pasted",
     not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said"};
   const wordCount = (row) => row.words || String(row.text || "").trim().split(/\s+/).filter(Boolean).length;
   const project = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
@@ -26,8 +26,8 @@
   }
 
   function where(row) {
+    if (row.outcome === "set_aside") return row.why || "Speech was unclear";
     if (row.landing) return row.landing;
-    if (row.outcome === "set_aside") return row.why || "Too quiet to be sure it was you";
     if (row.outcome === "not_pasted") return row.note || "Nothing was pasted";
     if (row.outcome === "asked") return row.workspace ? `About the ${row.workspace} project` : row.ws ? `About the ${project(row.ws)} project` : row.agent || row.cli || "Agent";
     if (row.outcome === "cancelled") return row.note || "Cancelled before anything was pasted";
@@ -41,7 +41,7 @@
     const recovery = row.recover && row.outcome !== "kept_as_said";
     const word = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" : "Recover";
     if (recovery) return `<div class="today-actions keep"><button type="button" class="btn sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? 'disabled title="Start Flow to paste"' : ""}>${word}</button></div>`;
-    return `<div class="today-actions"><button type="button" class="btn ghost sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 13)}Copy</button><button type="button" class="btn ghost sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${icon("paste", C.muted, 13)}Paste again</button><details class="row-more" data-row-menu="${esc(row.id || row.text)}" ${openMenus.has(row.id || row.text) ? "open" : ""}><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 14)}</summary><div class="row-menu today-menu" role="menu"><button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button><button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button><button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button></div></details></div>`;
+    return `<div class="today-actions"><button type="button" class="icon-btn sm" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 16)}</button><button type="button" class="icon-btn sm" aria-label="Paste again" title="Paste again" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${icon("paste", C.muted, 16)}</button><details class="row-more" data-row-menu="${esc(row.id || row.text)}" ${openMenus.has(row.id || row.text) ? "open" : ""}><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 14)}</summary><div class="row-menu today-menu" role="menu"><button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button><button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button><button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button></div></details></div>`;
   }
 
   function todayRow(row, data, context, example = false) {
@@ -108,7 +108,28 @@
     const widths = [55, 35, 0, 0, 0, 0, 60];
     const rows = widths.map((width) => `<article class="today-row"><span><i class="today-skel h12 w36"></i></span><div><i class="today-skel h15 w94"></i>${width ? `<i class="today-skel h15 w${width}"></i>` : ""}<i class="today-skel h22 w150"></i></div></article>`).join("");
     const rail = [20, 44, 14, 44, 14, 28, 1, 44, 1, 14, 28].map((height, index) => `<i class="today-skel h${height} w${[60, 45, 80, 100, 60, 130, 100, 80, 100, 90, 120][index]}"></i>`).join("");
-    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${note}Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">What you said</h2>${count == null ? "" : `<span class="note today-count">${count} today</span>`}<a class="btn ghost sm" href="#/history">All history${chevron}</a></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
+    return `<div class="today-loading" aria-label="Loading Today"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${date}</p></div><button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${note}Open notes</button></div><div class="today-layout"><section class="today-main"><div class="section-head"><h2 class="grow">Recent activity</h2>${count == null ? "" : `<span class="note today-count">${count} today</span>`}<a class="btn ghost sm" href="#/history">All history${chevron}</a></div><div class="today-list">${rows}</div></section><aside class="today-rail"><section class="card summary-card">${rail}</section></aside></div></div>`;
+  }
+
+  function recentRows(data, context) {
+    const recent = data.recent || [];
+    const rows = [];
+    for (let i = 0; i < recent.length;) {
+      const first = recent[i++];
+      if (first.outcome !== "set_aside" || recent[i]?.outcome !== "set_aside") {
+        rows.push(todayRow(first, data, context));
+        continue;
+      }
+      const start = i - 1;
+      while (recent[i]?.outcome === "set_aside") i++;
+      const group = recent.slice(start, i);
+      const key = "unclear-" + group[group.length - 1].id;
+      rows.push(`<details class="today-unclear" data-row-menu="${context.esc(key)}" ${openMenus.has(key) ? "open" : ""}>
+        <summary>Review ${group.length} unclear transcripts <span>Nothing was pasted</span></summary>
+        ${group.map(row => todayRow(row, data, context)).join("")}
+      </details>`);
+    }
+    return rows.join("");
   }
 
   function render(data, context) {
@@ -119,23 +140,29 @@
     const steps = data.setup || [];
     const done = steps.filter((item) => item.done).length;
     const nextStep = steps.find((item) => !item.done && item.action && item.id !== "model");
-    const rows = (data.recent || []).map((row) => todayRow(row, data, context)).join("");
+    const rows = recentRows(data, context);
     const example = todayRow({id: "", text: "Remind the team the demo starts at ten.", outcome: "dictated", app: "Slack"}, data, context, true);
     const dismissedTip = state.dismissedTip || storedDismissedTip;
     const tips = (data.tips || []).filter((tip) => tip.id !== dismissedTip).slice(0, 1);
     return `<div class="today-page"><div class="page-head"><div class="grow"><h1>Today</h1><p class="sub today-date">${esc(data.date || "")}</p></div>${data.day_one ? "" : `<button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes" title="Open notes">${icon("note", C.text, 14)}Open notes</button>`}</div>
       ${banners(data, context)}
-      <div class="today-layout"><section class="today-main">${data.day_one ? setupCard(data, steps, done, nextStep, context) : ""}<div class="section-head"><h2 class="grow">What you said</h2>${data.day_one ? "" : `<span class="note today-count">${Number(s.today_count ?? (data.recent || []).length).toLocaleString()} today</span><a class="btn ghost sm" href="#/history">All history${icon("chevron-right", C.muted, 13)}</a>`}</div><div class="today-list ${data.running ? "" : "stopped"}">
-        ${rows || (data.day_one ? `<div class="today-empty"><strong>Nothing said yet</strong><p>Click where you’d type in any app, hold ${shortcut(data.shortcuts?.dictate, esc)} and talk. Let go, and the words land there and show up here.</p><div class="example-row">${example}</div></div>` : '<p class="note empty-list">Nothing yet. Hold your dictation keys and say something.</p>')}
+      <div class="today-layout"><section class="today-main">${data.day_one ? setupCard(data, steps, done, nextStep, context) : ""}<div class="section-head"><h2 class="grow">Recent activity</h2>${data.day_one ? "" : `<span class="note today-count">${Number(s.today_count ?? (data.recent || []).length).toLocaleString()} today</span><a class="btn ghost sm" href="#/history">All history${icon("chevron-right", C.muted, 13)}</a>`}</div><div class="today-list ${data.running ? "" : "stopped"}">
+        ${rows || (data.day_one ? `<div class="today-empty"><strong>Nothing said yet</strong><p>Click where you’d type in any app, hold ${shortcut(data.shortcuts?.dictate, esc)} and talk. Let go, and the words land there and show up here.</p><div class="example-row">${example}</div></div>` : '<p class="note empty-list">Your recent dictation will appear here.</p>')}
         ${!data.day_one && Number(s.today_count || 0) > (data.recent || []).length ? `<div class="today-list-foot"><span>${Number(s.today_count) - (data.recent || []).length} more today</span><a class="btn ghost sm" href="#/history">Show all${icon("chevron-down", C.muted, 13)}</a></div>` : ""}
-      </div></section><aside class="today-rail">${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Rewrite what you said</h2><p>After a rough line lands, hold the keys again and say <strong>polish that</strong>. Flow rewrites it in place and shows what changed.</p></section>` : `<section class="card summary-card">
-        <h2>${icon("chart", C.muted, 15)}How well Flow hears you</h2><div class="today-accuracy"><span class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</span><span>of your words come out right the first time</span></div>
+      </div></section><aside class="today-rail">
+        ${data.running && data.shortcuts?.dictate && !data.day_one ? `<section class="card summary-card today-guide">
+          <h2>${icon("mic", C.muted, 16)}Dictate in any app</h2>
+          <p>Click where you want to type. Hold ${esc(data.shortcuts.dictate.split("+").map(key => ({ctrl:"Control", cmd:"Command", opt:"Option", shift:"Shift"})[key] || key).join(" + "))} while you speak. Release to paste.</p>
+          <a class="quiet-link" href="#/dictate">Add a spelling correction</a>
+        </section>` : ""}
+        ${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Save a note</h2><p>Open Notes to type or dictate something you want to keep. You can edit or copy it later.</p></section>` : `<section class="card summary-card">
+        <h2>${icon("chart", C.muted, 15)}How well Flow hears you</h2>${a.percent == null ? '<p class="note">Read a short passage to check how accurately Flow hears you.</p>' : `<div class="today-accuracy"><span class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</span><span>of your words come out right the first time</span></div>`}
         ${sparkline(a.series)}
         ${a.previous_percent != null ? `<div class="today-trend">${icon("check", C.green, 13)} ${a.trend === "steady" ? "Unchanged" : a.trend === "down" ? "Down" : "Up"} from ${a.previous_percent}% on ${shortDate(a.previous_at)}</div>` : ""}
-        <button type="button" class="btn sm" data-act="check-start" title="Read one paragraph aloud, under a minute">${icon("retry", C.text, 13)}Measure again</button>
+        <button type="button" class="btn sm" data-act="check-start" title="Read one paragraph aloud, under a minute">${icon("retry", C.text, 13)}${a.percent == null ? "Check accuracy" : "Measure again"}</button>
         <hr class="rule"><div class="today-figures"><div><strong class="today-words">${Number(s.today_words || 0).toLocaleString()}</strong><span>words today</span></div><div><strong class="today-apps">${Number(s.apps || 0).toLocaleString()}</strong><span>apps you dictated into</span></div></div>
         <hr class="rule"><div class="today-privacy">${icon("shield", C.muted, 15)}<span>${esc(receipt.sentence || `Your audio never left ${HERE}.`)}</span></div>
-        <button type="button" class="quiet-link" data-act="receipt-open">${receipt.texts ? `See the ${receipt.texts} texts` : "Show what left"}${icon("chevron-right", C.muted, 13)}</button>
+        <button type="button" class="quiet-link" data-act="receipt-open">${receipt.texts ? `See the ${receipt.texts} texts` : "View sharing details"}${icon("chevron-right", C.muted, 13)}</button>
         ${state.receiptItems ? `<div class="receipt-detail">${state.receiptItems.map((item) => `<p><span class="note">${esc(item.agent)} · ${esc(item.kind)}</span>${esc(item.text)}</p>`).join("") || '<p class="note">Nothing left this machine today.</p>'}<button type="button" class="quiet-link" data-act="receipt-close">Hide the texts</button></div>` : ""}
         ${tips.map((tip) => `<hr class="rule"><div class="today-tip"><span><strong>${esc(tip.title)}</strong> ${esc(tip.text)}</span><button type="button" class="icon-btn sm" aria-label="Dismiss tip" title="Dismiss" data-act="tip-dismiss" data-id="${esc(tip.id)}">${icon("x", C.soft, 13)}</button></div>`).join("")}
       </section>`}</aside></div></div>`;
@@ -188,7 +215,7 @@
       }
     }, true);
     document.addEventListener("toggle", (event) => {
-      const menu = event.target.closest?.(".row-more[data-row-menu]");
+      const menu = event.target.closest?.("details[data-row-menu]");
       if (menu) {
         if (menu.open) openMenus.add(menu.dataset.rowMenu);
         else openMenus.delete(menu.dataset.rowMenu);

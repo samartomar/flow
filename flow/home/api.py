@@ -200,12 +200,12 @@ ENGINE_NAMES = {"parakeet": "Parakeet", "native": "Apple speech"}
 #: Why the speech filter set words aside, as somebody reading History needs to hear it.
 #: The reasons are `clean.invented_reason`'s.
 SET_ASIDE_WHY = {
-    "filler": "what speech models write when they hear only the room",
-    "unconfident": "Flow was not sure these were words",
-    "unconfident-tokens": "Flow was not sure these were words",
-    "unconfident-words": "Flow was not sure these were words",
-    "unconfirmed-quiet-word": "The recording did not confirm the quiet word",
-    "empty": "nothing but noise",
+    "filler": "Possible background noise",
+    "unconfident": "Speech was unclear",
+    "unconfident-tokens": "Speech was unclear",
+    "unconfident-words": "Speech was unclear",
+    "unconfirmed-quiet-word": "Audio was too quiet",
+    "empty": "No clear speech",
 }
 
 

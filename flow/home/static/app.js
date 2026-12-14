@@ -75,6 +75,10 @@
   const STROKE = "var(--stroke)";
   // GENERATED from design/redesign/system/icons.py; do not hand-edit these drawings.
   const GENERATED_PATHS = {
+    mail: '<rect x="1.5" y="3" width="13" height="10" rx="2"/><path d="m2 4 6 5 6-5"/>',
+    tidy: '<path d="m2 5 2 2 3-4M9 5h5M2 11l2 2 3-4m2 2h5"/>',
+    spark: '<path d="m6.5 3 1.4 4.1L12 8.5l-4.1 1.4L6.5 14l-1.4-4.1L1 8.5l4.1-1.4Z M12 1v4m-2-2h4"/>',
+    dictionary: '<rect x="2.5" y="1.5" width="11" height="13" rx="1.8"/><path d="M3 11h10M6 8l2-4 2 4M7 7h2"/>',
     mic: '<rect x="5.6" y="1.6" width="4.8" height="8.4" rx="2.4"/><path d="M3.2 7.6a4.8 4.8 0 0 0 9.6 0"/><path d="M8 12.4v2.2"/>',
     "mic-off": '<rect x="5.6" y="1.6" width="4.8" height="8.4" rx="2.4"/><path d="M3.2 7.6a4.8 4.8 0 0 0 9.6 0"/><path d="M8 12.4v2.2"/><path d="M2.4 2.2 13.6 14"/>',
     refine: '<path d="M10.6 2.6 13.4 5.4 6 12.8 2.6 13.4 3.2 10Z"/><path d="M9.2 4 12 6.8"/>',
@@ -165,8 +169,8 @@
     { id: "home", label: "Today", icon: "home" },
     { id: "history", label: "History", icon: "history" },
     { id: "notes", label: "Notes", icon: "note", window: "notes" },
-    { id: "dictate", label: "Dictate", icon: "mic", tint: C.type },
-    { id: "refine", label: "Refine", icon: "refine", tint: C.refine },
+    { id: "dictate", label: "Dictionary", icon: "dictionary", tint: C.type },
+    { id: "refine", label: "Writing styles", icon: "refine", tint: C.refine },
     { id: "ask", label: "Ask", icon: "ask", tint: C.ask },
     { id: "settings", label: "Settings", icon: "settings" },
   ];
@@ -181,7 +185,7 @@
       const open = n.window ? `data-act="flow-window-open" data-tab="${esc(n.window)}"` : "";
       const badge = Number(live?.badges?.[n.id] || 0);
       const count = badge > 0 ? `<span class="count" aria-label="${badge}">${badge}</span>` : "";
-      return `<a href="#/${n.id}" data-route="${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint)}<span class="nav-text">${esc(n.label)}</span>${count}</a>${n.id === "notes" ? '<div class="nav-gap" aria-hidden="true"></div>' : ""}`;
+      return `<a href="#/${n.id}" data-route="${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint, 19, 1.55)}<span class="nav-text">${esc(n.label)}</span>${count}</a>${n.id === "notes" ? '<div class="nav-gap" aria-hidden="true"></div>' : ""}`;
     };
     document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
     document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
@@ -311,7 +315,7 @@
   const rowKey = (r) => r.id || r.text;
   const wordCount = (r) => r.words || String(r.text || "").trim().split(/\s+/).filter(Boolean).length;
   const OUTCOME_WORD = {
-    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Set aside",
+    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Not pasted",
     not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said",
   };
 
@@ -373,7 +377,7 @@
   function todayRow(r, running = true) {
     const key = rowKey(r), expanded = homeState.expandedRows.has(key), count = wordCount(r);
     const long = count > 40 || String(r.text || "").length > 260;
-    const where = r.landing || (r.outcome === "set_aside" ? "Too quiet to be sure it was you" :
+    const where = r.landing || (r.outcome === "set_aside" ? "Speech was unclear" :
       r.outcome === "not_pasted" ? "Nothing was pasted" : r.outcome === "asked" ? (r.cli || "Agent") :
       r.app ? `Pasted in ${r.app}` : "");
     return `<article class="today-row ${["set_aside", "not_pasted"].includes(r.outcome) ? "aside" : ""}" tabindex="0" data-row="${esc(key)}">
@@ -1095,7 +1099,7 @@
 
   function entryMeta(e) {
     if (e.kind === "set_aside") {
-      return `<span class="where">${icon("aside", C.amber, 14)}Set aside, not pasted</span>`;
+      return `<span class="where">${icon("aside", C.amber, 14)}Not pasted · Unclear speech</span>`;
     }
     const where = e.app ? `<span class="where">${icon("terminal", C.muted, 14)}${esc(e.app)}</span>` : "";
     const parts = [];
@@ -1136,7 +1140,7 @@
 
   function renderHistory(d) {
     const head = (actions) => `
-      <div class="page-head"><div class="grow"><h1>History</h1><p class="sub">What you dictated, where it went, and anything Flow set aside.</p></div>${actions || ""}</div>`;
+      <div class="page-head"><div class="grow"><h1>History</h1><p class="sub">Find, copy or paste a past recording’s text.</p></div>${actions || ""}</div>`;
     if (d.choice === "") return head() + keepChoice(d);
     if (d.choice === "off") {
       return head() + `
@@ -1152,7 +1156,7 @@
           `<option value="${n}" ${n === d.days ? "selected" : ""}>Keep ${n} days</option>`).join("")}</select>
         <button type="button" class="btn" data-act="${d.paused ? "history-resume" : "history-pause"}">${icon(d.paused ? "play" : "pause", C.text, 14)}${d.paused ? "Resume" : "Pause"}</button>
       </div>`;
-    const filters = [["all", "All"], ["dictated", "Dictated"], ["refined", "Refined"], ["set_aside", "Set aside"]];
+    const filters = [["all", "All"], ["dictated", "Dictated"], ["refined", "Refined"], ["set_aside", "Unclear speech"]];
     let lastDay = "";
     const list = d.entries.map((e) => {
       const heading = e.day !== lastDay ? `<h3 class="day">${esc(e.day)}</h3>` : "";
@@ -1599,7 +1603,7 @@
     const chain = `<section class="card"><div class="row"><h2 class="grow">Test the whole chain</h2><button type="button" class="btn sm ${d.chain.state === "done" ? "" : "primary"}" data-act="chain-start" ${["listening", "decoding"].includes(d.chain.state) ? "disabled" : ""}>${icon("refresh", C.text, 14)}${d.chain.state === "done" ? "Test again" : "Test the whole chain"}</button></div><div class="chain-steps">${d.chain.steps.map((s) => `<div class="chain-step ${esc(s.state)}"><strong>${esc(s.name)}</strong><span class="note">${esc(s.detail || s.state)}</span></div>`).join("")}</div>${d.chain.error ? `<p class="note warn">${esc(d.chain.error)}</p>` : ""}</section>`;
     const voice = `${chain}<section class="card"><div class="row"><h2 class="grow">Your voice</h2><button type="button" class="btn sm" data-act="check-start">${icon("wave", C.text, 14)}Measure again</button></div>${v.accuracy.percent == null ? "" : `<p class="accuracy-number">${v.accuracy.percent}% <span class="note">of your words come out right the first time</span></p>`}${history}</section>${tuneCard(v.tune)}${checkCard(v.check, { terms: [], learned: [] })}`;
     const body = dictateTab === "say" ? say : dictateTab === "voice" ? voice : corrections;
-    return `<div class="page-head"><div class="grow"><h1>Dictate</h1><p class="sub">What Flow writes when you talk, and how well it hears you.</p></div></div>
+    return `<div class="page-head"><div class="grow"><h1>Dictionary</h1><p class="sub">Teach Flow how to spell names and terms.</p></div></div>
       <div class="tabsline">${[["corrections", "Corrections"], ["say", "Things you can say"], ["voice", "Your voice"]].map(([id, label]) => `<button type="button" class="tab ${dictateTab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>${body}`;
   }
 

@@ -114,13 +114,13 @@ const html = page.render(fixture, context);
 assert.equal((html.match(/class="ask-conversation"/g) || []).length, 4);
 assert.equal((html.match(/class="ask-lens[ "]/g) || []).length, 3);
 for (const id of ['retry', 'cache', 'job', 'mora']) assert.match(html, new RegExp(`data-conv="${id}"`));
-assert.match(html, /11, kept while History is on/);
-assert.match(html, /14:20 · 4 turns/);
+assert.match(html, /11 saved in History/);
+assert.match(html, /14:20 · 4 questions/);
 assert.match(html, /11 Dec · changed 3 files/);
 assert.match(html, /A job in billing · done/);
 assert.match(html, /No project · Plain/);
 assert.match(html, />Change</);
-assert.match(html, /New lens/);
+assert.match(html, /New answer style/);
 for (const id of ['retry', 'cache', 'job', 'mora']) {
   page.actions['flow-window-open']({dataset: {tab: 'conversations', conv: id}}, context);
 }
@@ -141,7 +141,7 @@ assert.equal(context.location.hash, '#/ask');
 const off = JSON.parse(JSON.stringify(fixture));
 off.history = {choice: 'off', keeping: false};
 const offHtml = page.render(off, context);
-assert.match(offHtml, /11, this session only while History is off/);
+assert.match(offHtml, /11 in this session · History is off/);
 assert.doesNotMatch(offHtml, /kept while History is on/);
 assert.doesNotMatch(html, /id="ask-text"/);
 console.log(JSON.stringify({opened, requests, conversations: 4, lenses: 3}));

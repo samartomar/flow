@@ -64,7 +64,7 @@ window.FlowEditor = (() => {
       if (recording) html(notice, state.finishing ? "Finishing…" : "● Listening" + button("stop","Stop"));
       const versions = state.versions.filter(v=>!v.current).map(v=>({key:v.id,label:v.time+" · "+v.snippet}));
       html(find(".tools"), recording ? "" : ask ?
-        select("lens","Lens",state.lenses) + (state.messages.length ? button("copy","Copy") + button("to-note","To note") : "") :
+        select("lens","Answer style",state.lenses) + (state.messages.length ? button("copy","Copy") + button("to-note","To note") : "") :
         state.id ? (versions.length ? select("restore","Restore version",versions) : "") +
         button("copy","Copy") + button("insert","Insert") + select("refine","Refine",state.styles) : button("new","New note"));
       messages.hidden = !ask;

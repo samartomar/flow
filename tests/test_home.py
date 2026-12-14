@@ -417,7 +417,7 @@ class TestTheRedesignedRail(unittest.TestCase):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         nav = js[js.index("const NAV = ["):js.index("function renderNav")]
         labels = ['label: "Today"', 'label: "History"', 'label: "Notes"',
-                  'label: "Dictate"', 'label: "Refine"', 'label: "Ask"',
+                  'label: "Dictionary"', 'label: "Writing styles"', 'label: "Ask"',
                   'label: "Settings"']
         self.assertEqual([nav.index(label) for label in labels], sorted(nav.index(label) for label in labels))
         for page in ("home", "history", "notes", "dictate", "refine", "ask", "settings"):

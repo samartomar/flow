@@ -359,7 +359,8 @@ class WhatTheMenuShows(unittest.TestCase):
 
     def test_opening_flow_again_opens_home_not_the_pill(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
-        reopen = swift.split("func applicationShouldHandleReopen", 1)[1].split("}", 1)[0]
+        reopen = swift.split("func applicationShouldHandleReopen", 1)[1].split("func applicationWillTerminate", 1)[0]
+        self.assertIn("home.bringForward()", reopen)
         self.assertIn('core.request("open-home")', reopen)
         self.assertNotIn("show-pill", reopen)
 

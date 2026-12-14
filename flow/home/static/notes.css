@@ -30,3 +30,5 @@
   .notesgrid { grid-template-columns: minmax(0, 1fr); }
   .notes-head .btn { width: 100%; }
 }
+
+.notecard .m svg { vertical-align: middle; margin-right: 4px; }

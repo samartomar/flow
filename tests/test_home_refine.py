@@ -34,13 +34,13 @@ const styles = [
   {key: 'tidy', label: 'Tidy up', result: 'The release is slipping to Thursday because the decode bug isn’t fixed yet. Can you tell the team and ask who can pair on it tomorrow?', shortcut: null},
 ];
 const html = page.render({sample, styles, selected: 'prompt', kinds: styles, apps: []}, context);
-assert.match(html, /You said, once/);
+assert.match(html, /Example dictation/);
 for (const style of styles) {
   assert.ok(html.includes(style.label));
   assert.ok(html.includes(style.result));
 }
 assert.match(html, /Default/);
-assert.match(html, /no key/);
+assert.match(html, /Add shortcut/);
 assert.match(html, /New style/);
 assert.match(html, /Style for each app/);
 assert.doesNotMatch(html, />Change key</);
@@ -181,7 +181,7 @@ const context = {
   redraw: () => { calls.push(['redraw']); }, toast: () => {},
 };
 let html = page.render(data, context);
-assert.match(html, /You said, once/);
+assert.match(html, /Example dictation/);
 assert.doesNotMatch(html, /Original prompt\./);
 page.actions['style-open']({dataset: {key: 'prompt'}}, context);
 html = page.render(data, context);
@@ -323,7 +323,7 @@ class RefineApiTest(unittest.TestCase):
         release = threading.Event()
 
         def answer(text, instruction, **kwargs):
-            self.assertTrue(text.startswith("so the release is slipping"))
+            self.assertEqual(text, "um invite the team to lunch on friday at noon")
             self.assertTrue(kwargs["polish"])
             self.assertEqual(kwargs["kind"], "prompt")
             self.assertEqual(kwargs["instructions"], "Write a terse prompt.")

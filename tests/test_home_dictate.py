@@ -184,12 +184,14 @@ const data = {
 };
 (async () => {
   let html = page.render(data, context);
-  assert.match(html, /2 of 64 pairs/);
+  assert.match(html, /2 of 64 corrections/);
+  assert.match(html, /<h1>Dictionary/);
+  assert.match(html, /Voice commands/);
   assert.match(html, /From your fixes/);
   assert.match(html, /22 times/);
   assert.match(html, /Not yet/);
   assert.match(html, /retry_budget/);
-  assert.match(html, /Not this one/);
+  assert.match(html, /Skip/);
   assert.doesNotMatch(html, /role="dialog"/);
   page.actions['languages-change']({}, context);
   assert.equal(context.location.hash, '#/settings/languages');
@@ -198,7 +200,7 @@ const data = {
   assert.deepEqual(focused, ['dictate-fix-wrong']);
   html = page.render(data, context);
   assert.match(html, /role="dialog" aria-modal="true"/);
-  assert.match(html, /Not sure what Flow writes\? Hold the keys and say the word\./);
+  assert.match(html, /Enter the spelling you saw and the one you want next time\./);
   await page.actions['correction-add']({}, context);
   assert.equal(calls[calls.length - 2][0], 'dictate/correction');
   assert.equal(JSON.stringify(calls[calls.length - 2][1]), JSON.stringify({wrong: 'Kubernetis', right: 'Kubernetes'}));

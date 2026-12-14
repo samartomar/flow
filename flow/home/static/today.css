@@ -155,3 +155,11 @@
   .today-skel { animation: none; }
   .today-actions { transition: none; }
 }
+
+.today-guide p { color: var(--ink-2); margin: 0; }
+.today-guide a { text-decoration: underline; text-underline-offset: 3px; }
+.today-meta .today-where { flex: 1 1 110px; }
+.today-unclear summary { padding: 14px 20px; cursor: pointer; color: var(--ink); font: var(--text-body); }
+.today-unclear summary span { display: inline-block; color: var(--ink-3); font: var(--text-caption); margin-left: 8px; }
+.today-unclear summary:hover { background: var(--row-hover); }
+.today-unclear + .today-row, .today-row + .today-unclear, .today-unclear[open] summary { border-top: 1px solid var(--line); }

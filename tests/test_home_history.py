@@ -35,6 +35,14 @@ class HistoryPageTest(unittest.TestCase):
             self.assertEqual(view["landing"], label)
             self.assertEqual(view["outcome"], "dictated")
 
+    def test_unclear_speech_has_a_plain_reason_and_can_be_recovered(self):
+        from flow.home.api import _entry_view
+        for reason, expected in (("unconfident", "Speech was unclear"),
+                                 ("filler", "Possible background noise")):
+            row = _entry_view(dict(id="a", kind=SET_ASIDE, text="Okay.", at=1, reason=reason), 1)
+            self.assertEqual(row["why"], expected)
+            self.assertTrue(row["recover"])
+
     def seed(self, h):
         h.profile.history = "keep"
         now = time.time()

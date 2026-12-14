@@ -13,7 +13,7 @@ func testHealthIcons() {
     for state in states {
         let image = healthIcon(state)
         expect(image.isTemplate, "\(state) is not a template image")
-        expect(image.size == NSSize(width: 18, height: 18), "\(state) has the wrong size")
+        expect(image.size == NSSize(width: 16, height: 16), "\(state) has the wrong size")
         expect(image.accessibilityDescription == "Flow: \(healthWord(state))",
                "\(state) has the wrong accessibility label")
         if let data = image.tiffRepresentation { drawings.insert(data) }
@@ -173,7 +173,19 @@ func testNotificationsAndPermissionFix() {
            "notification contains dictated text")
 }
 
+func testOpenFlowAppearsInDock() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let home = HomeWindow()
+    home.show("about:blank")
+    expect(app.activationPolicy() == .regular, "Open Flow should show the Dock icon")
+    expect(home.window.isVisible, "Home should be visible")
+    home.close()
+    expect(app.activationPolicy() == .regular, "Closing Home must keep the Dock shortcut")
+}
+
 testHealthIcons()
+testOpenFlowAppearsInDock()
 testReadyMenu()
 testNeedsYouAndStoppedMenus()
 testMenuCommandsHaveRequestIDs()

@@ -39,6 +39,20 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
         self.page.wait_for_selector("#page h1")
 
+    def test_unclear_transcripts_can_be_reviewed_without_hiding_pasted_text(self):
+        def change(data):
+            for row in data["recent"][:2]:
+                row.update(outcome="set_aside", recover=True, why="Speech was unclear")
+        self.load(change=change)
+        group = self.page.locator(".today-unclear").first
+        expect(group.locator("summary")).to_contain_text("Review 2 unclear transcripts")
+        expect(group.locator(".today-row").first).to_be_hidden()
+        expect(self.page.locator(".today-list > .today-row").first).to_be_visible()
+        group.locator("summary").click()
+        expect(group.locator(".today-row")).to_have_count(2)
+        expect(group.locator('[data-act="history-recover"]').first).to_be_visible()
+        expect(group.locator(".today-outcome").first).to_have_text("Not pasted")
+
     def test_trailing_more_menu_reachable_by_keyboard_and_pointer(self):
         self.load()
         self.page.route("**/api/history/heard", lambda route: route.fulfill(json={
@@ -65,7 +79,10 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.route("**/api/flow-window/open", lambda route: route.fulfill(json={"ok": True}))
         with self.page.expect_request("**/api/flow-window/open") as requested:
             self.page.locator(".page-head [data-tab='notes']").click()
-        self.assertEqual(json.loads(requested.value.post_data), {"tab": "notes", "item": ""})
+        expected = {"tab": "notes", "item": ""}
+        if self.page.evaluate("navigator.platform.includes('Mac')"):
+            expected["inline"] = True
+        self.assertEqual(json.loads(requested.value.post_data), expected)
         self.assertEqual(self.page.evaluate("location.hash"), "#/home")
 
     def test_populated_rows_counts_answer_and_recovery_use_real_actions(self):
@@ -132,7 +149,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(cancelled.locator("[data-act='history-recover']").inner_text(), "Recover")
         kept = self.page.locator("[data-row='r2']")
         self.assertIn("Kept as said", kept.locator(".today-outcome").inner_text())
-        self.assertIn("Paste again", kept.locator("[data-act='history-recover']").inner_text())
+        self.assertEqual(kept.locator("[data-act='history-recover']").get_attribute("aria-label"), "Paste again")
 
     def test_complete_rail_uses_real_measurements_receipt_and_dismissal(self):
         self.load()
@@ -317,7 +334,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(self.page.locator(".today-rail").evaluate("(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"), 2)
         self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1024)
         self.page.locator(".today-rail").scroll_into_view_if_needed()
-        self.assertTrue(self.page.locator(".summary-card").is_visible())
+        self.assertTrue(self.page.locator(".summary-card:not(.today-guide)").is_visible())
 
     def test_200_percent_text_keeps_header_and_list_from_overlapping(self):
         self.load()
@@ -415,7 +432,7 @@ class TestTodayRealDom(unittest.TestCase):
             self.load()
             expected = theme
             self.assertEqual(self.page.locator("html").get_attribute("data-theme"), expected)
-            colours[theme] = self.page.locator(".summary-card").evaluate("(el) => getComputedStyle(el).backgroundColor")
+            colours[theme] = self.page.locator(".summary-card:not(.today-guide)").evaluate("(el) => getComputedStyle(el).backgroundColor")
             self.assertEqual(self.page.locator(".appearance-toggle").count(), 0)
         self.assertNotEqual(colours["light"], colours["dark"])
         self.assertEqual(colours["dark"], colours["system"])

@@ -42,3 +42,8 @@
   .ask-conversation { grid-template-columns: 1fr; }
   .ask-meta { white-space: normal; }
 }
+
+.ask-project .name, .ask-conversation strong { display: flex; gap: 8px; align-items: center; }
+.ask-conversation strong svg, .ask-project .name svg { flex: none; }
+.ask-lens.on .ask-lens-top > svg { color: var(--ask-text); }
+.ask-head .btn { flex: none; }

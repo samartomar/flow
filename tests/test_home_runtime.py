@@ -43,7 +43,7 @@ class TestHomeShellComposition(unittest.TestCase):
         self.source = (STATIC / "app.js").read_text(encoding="utf-8")
 
     def test_rail_uses_drawn_names_real_badges_and_compact_hooks(self):
-        for drawn in ('icon: "note"', 'icon: "mic"', 'icon: "refine"',
+        for drawn in ('icon: "note"', 'icon: "dictionary"', 'icon: "refine"',
                       'icon: "ask"', 'icon: "settings"'):
             self.assertIn(drawn, self.source)
         self.assertIn("live?.badges?.[n.id]", self.source)

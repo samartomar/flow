@@ -10,9 +10,9 @@
   let pendingCorrection = null;
 
   const FILTERS = [["all", "All"], ["dictated", "Dictated"], ["refined", "Refined"],
-    ["asked", "Asked"], ["set_aside", "Set aside"]];
+    ["asked", "Asked"], ["set_aside", "Unclear speech"]];
   const OUTCOMES = {dictated: "Dictated", refined: "Refined", asked: "Asked",
-    set_aside: "Set aside", not_pasted: "Not pasted", cancelled: "Cancelled",
+    set_aside: "Not pasted", not_pasted: "Not pasted", cancelled: "Cancelled",
     kept_as_said: "Kept as said"};
 
   function load(context) {
@@ -44,8 +44,8 @@
   }
 
   function where(row) {
+    if (row.outcome === "set_aside") return row.why || "Speech was unclear";
     if (row.landing) return row.landing;
-    if (row.outcome === "set_aside") return row.why || "Too quiet to be sure it was you";
     if (row.outcome === "not_pasted") return row.note || "Nothing was pasted";
     if (row.outcome === "cancelled") return row.note || "Cancelled before it landed";
     if (row.outcome === "asked") return row.workspace ? `About the ${row.workspace} project` : row.ws ? `About ${row.ws}` : (row.cli || "Ask");
@@ -58,7 +58,7 @@
       row.outcome === "kept_as_said" ? "Paste again" : "Recover";
     return `<div class="history-actions">
       <button type="button" class="btn btn-quiet sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 14)} Copy</button>
-      <button type="button" class="btn btn-quiet sm" data-act="history-recover" data-id="${esc(row.id)}">${icon("paste", C.muted, 14)} Paste again</button>
+      ${row.recover && row.outcome !== "kept_as_said" ? "" : `<button type="button" class="btn btn-quiet sm" data-act="history-recover" data-id="${esc(row.id)}">${icon("paste", C.muted, 14)} Paste again</button>`}
       <details class="history-more"><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 16)}</summary><div class="row-menu history-menu" role="menu">
         <button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button>
         <button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button>
@@ -155,8 +155,9 @@
 
   function header(data, context, loading = false) {
     const total = Number(data.total_count || 0);
-    const subtitle = `${total.toLocaleString()} ${total === 1 ? "thing" : "things"} you said in the last ${context.esc(data.days || 30)} days, kept on ${context.HERE}`;
-    return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div><div class="history-head-actions"><button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div></div>`;
+    const enabled = data.choice !== "" && data.choice !== "off";
+    const subtitle = !enabled ? "Choose whether to save your transcripts." : `${total.toLocaleString()} ${total === 1 ? "entry" : "entries"} · Last ${context.esc(data.days || 30)} days`;
+    return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div>${enabled ? `<div class="history-head-actions"><button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div>` : ""}</div>`;
   }
 
   function toolbar(data, context, loading = false) {

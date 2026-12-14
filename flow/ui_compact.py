@@ -6587,7 +6587,11 @@ class CompactPill(tk.Tk):
     def _draw_split(self, c) -> None:
         self._sync_shell()
         if self._idle_bar():
-            _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2, fill="#79797c", outline="#ababaf")
+            _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2, fill="#292932", outline="#555560")
+            # Four strokes echo the app icon while keeping the idle hit area tiny.
+            for x, height in ((14, 2), (18, 4), (22, 3), (26, 6)):
+                c.create_line(x, (IDLE_H - height) / 2, x, (IDLE_H + height) / 2,
+                              width=1.5, fill="#bb94ff" if x == 26 else "#efeff4")
             return
         ox = self._row_x()
         oy = self._capsule_off

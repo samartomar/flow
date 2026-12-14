@@ -53,6 +53,20 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
         self.page.wait_for_selector(".history-item")
 
+    def test_dictionary_example_can_be_edited_and_saved(self):
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
+        self.page.locator(".spell-example button").click()
+        save = self.page.locator('[data-act="correction-add"]')
+        replacement = self.page.locator("#dictate-fix-right")
+        self.assertEqual(replacement.input_value(), "OpenAI")
+        replacement.fill("")
+        self.assertTrue(save.is_disabled())
+        replacement.fill("Open AI")
+        self.assertTrue(save.is_enabled())
+        save.click()
+        row = self.page.locator(".spelling-table tbody tr").first
+        self.assertIn("Open AI", row.inner_text())
+
     def test_compact_rail_uses_real_mic_agent_and_drawn_density(self):
         self.load_history()
         status = self.page.locator("#status")

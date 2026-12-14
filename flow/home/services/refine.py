@@ -7,8 +7,13 @@ import threading
 from .. import api as _api
 from . import SERVICES
 
-SAMPLE = ("so the release is slipping to thursday because uh the decode bug isn’t fixed yet, "
-          "can you let the team know and ask if anyone can pair on it tomorrow")
+SAMPLE = "um invite the team to lunch on friday at noon"
+SAMPLE_EXAMPLES = {
+    "prompt": "Write a short message inviting the team to lunch on Friday at noon.",
+    "email": "Hi team,\nWould you like to join me for lunch on Friday at noon?",
+    "message": "Team lunch on Friday at noon? 🥗",
+    "tidy": "Invite the team to lunch on Friday at noon.",
+}
 TUNE_CLAUSES = {
     "keep": "Keep my wording where it already works.",
     "shorter": "Make it shorter without dropping any facts or requests.",
@@ -47,6 +52,8 @@ class RefineService:
             if self.api.profile is not None else {}
         previews = getattr(self.api.home, "refine_previews", {})
         styles = [{**row, "result": previews.get(row["key"], ""),
+                   "example": SAMPLE_EXAMPLES.get(row["key"], "")
+                   if row["builtin"] and not row["edited"] else "",
                    "shortcut": shortcuts.get(row["key"]) or None,
                    "tune": tuning(row)} for row in writing["styles"]]
         pending = getattr(self.api.home, "refine_preview_pending", set())

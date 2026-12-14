@@ -50,8 +50,8 @@ a:hover { color: var(--waiting-text); }
   letter-spacing: 0; color: var(--soft);
 }
 .nav a {
-  display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px;
-  border-radius: var(--radius-control); text-decoration: none; color: var(--muted); font-weight: 400; font-size: var(--size-body);
+  display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 12px;
+  border-radius: var(--radius-control); text-decoration: none; color: var(--ink-2); font-weight: 500; font-size: var(--size-body);
 }
 .nav a:hover { background: var(--hover); color: var(--text); }
 .nav a[aria-current="page"] { font-weight: 500; background: var(--sheet); color: var(--text); box-shadow: var(--elev-1); }
