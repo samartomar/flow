@@ -303,6 +303,10 @@ class SettingsService:
         elif action == "ask":
             self.api.profile.ask_chord = shortcut
         elif action in HOTKEY_LABELS:
+            register = getattr(self.api.home.hotkeys, "rebind_capture", None)
+            if action in ("refine_once", "ask_once") and callable(register):
+                if not register(action, shortcut):
+                    raise ApiError("Windows could not register this shortcut. Try another key.")
             table = dict(self.api.profile.hotkeys)
             if shortcut:
                 table[action] = shortcut

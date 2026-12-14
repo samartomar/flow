@@ -290,6 +290,20 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
                                     {"shortcut": shortcut, "platform": platform})[1]
                     self.assertTrue(result["accepted"])
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows global hotkeys")
+    def test_refused_capture_key_keeps_the_previous_shortcut(self):
+        from flow.home.demo import FakeHotkeys
+
+        h = Pumped(self)
+        h.home.hotkeys = FakeHotkeys()
+        h.home.hotkeys.rebind_capture = mock.Mock(return_value=False)
+        h.profile.hotkeys["ask_once"] = "alt+shift+2"
+        status, result = h.call("POST", "/api/settings/recorder",
+                                {"action": "ask_once", "shortcut": "alt+shift+3"})
+        self.assertEqual(status, 400)
+        self.assertIn("Windows could not register", str(result))
+        self.assertEqual(h.profile.hotkeys["ask_once"], "alt+shift+2")
+
     def test_settings_delivers_the_dedicated_native_recorder_queue_once(self):
         from flow.home.demo import FakeHotkeys
 

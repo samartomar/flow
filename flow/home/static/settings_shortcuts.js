@@ -129,6 +129,12 @@
         action: current.action, shortcut,
       });
       if (!recorder || recorder !== current || serial !== sequence) return;
+      if (out.recorder?.accepted === false) {
+        recorder.phase = "refused";
+        recorder.result = out.recorder;
+        redraw();
+        return;
+      }
       recorder.phase = "success";
       recorder.result = {accepted: true, binding: out.recorder?.binding || shortcut,
         undo: out.recorder?.undo};

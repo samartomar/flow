@@ -348,12 +348,14 @@ class TestWhatRegisteredIsWhatIsReported(Registered):
         keys, _ = self.register()
         self.assertNotIn("ask_once", keys.chosen)
         self.assertNotIn("refine_once", keys.chosen)
-        keys, _ = self.register({"ask_once": "alt+shift+2", "refine_once": "alt+shift+1"})
+        keys, _ = self.register({" ASK_ONCE ": "alt+shift+2", "refine_once": "alt+shift+1"})
         self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
         self.assertEqual(keys.chosen["refine_once"], "alt+shift+1")
-        with mock.patch.object(hotkey, "user32", FakeUser32()):
-            keys.rebind_styles({}, {"ask_once": "alt+shift+3"})
-            keys._register_style_keys()
+        with mock.patch.object(hotkey, "user32", FakeUser32(["alt+shift+4"])):
+            self.assertFalse(keys._register_capture("ask_once", "alt+shift+4"))
+            self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
+            self.assertTrue(keys._register_capture("ask_once", "alt+shift+3"))
+            self.assertTrue(keys._register_capture("refine_once", ""))
         self.assertEqual(keys.chosen["ask_once"], "alt+shift+3")
         self.assertNotIn("refine_once", keys.chosen)
 
