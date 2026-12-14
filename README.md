@@ -203,8 +203,14 @@ the current conversation and workspace. As with typed Ask, text may leave the
 Mac. Live stays on while the conversation is open, even in the background.
 
 Try “Any updates?” while waiting. Up to three spoken follow-ups can queue.
-Short greetings and status replies are local. The test Mac uses cached clips
-and a local Qwen voice with macOS speech as fallback. While the voice plays,
+Short greetings and status replies are local. Live gives you six seconds
+to continue after phrases like “and then” and discards abandoned fragments.
+Work starts silently, with progress shown in the conversation.
+
+While listening, choose **Voice** to select a Qwen voice on the test Mac or
+an installed Mac voice, then use **Preview voice** to hear it. Live remembers
+your selection separately from regular Ask. Automatic uses a mix of cached
+clips and Qwen, with macOS speech as fallback. While the voice plays,
 the mic pauses to avoid echo. Click **Stop voice** to resume listening early.
 Long answers stay on screen.
 

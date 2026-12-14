@@ -27,7 +27,10 @@ _CLIPS = {
     "I don't have a confirmed result yet.": ("unconfirmed", "a4942675fe39ccb69c7d5093514eb9e9752106273575fbf3dda63f06d54c2770"),
     "I'm ready.": ("ready", "92f8820bc8c9c8423fd0e132aca0d2c8e6d5aecc43930014eeaa89ea848972c1"),
 }
-_SOCIAL = {"You're welcome.", "Hello!"}
+_SOCIAL = {
+    "You're welcome.", "Hello!", "I'm good, thanks. How are you?",
+    "I'm here to help. What's on your mind?",
+}
 _DIGITS = "zero one two three four five six seven eight nine".split()
 
 
@@ -63,7 +66,7 @@ def _spoken(text: str) -> str:
     return " ".join(text.split())
 
 
-def _neural(folder: Path):
+def _neural(folder: Path, speaker="ryan"):
     runtime = folder.parent / "amphion4"
     python = runtime / ".venv/bin/python"
     if not (python.is_file() and (folder / "qwen/model.safetensors").is_file()
@@ -71,7 +74,7 @@ def _neural(folder: Path):
         return None
     env = dict(PATH="/usr/bin:/bin", HOME=str(folder / "home"),
                HF_HOME=str(folder / "home/hf"), HF_HUB_OFFLINE="1", TOKENIZERS_PARALLELISM="false")
-    return subprocess.Popen([str(python), "-I", "-u", str(Path(__file__).with_name("_live_talker.py"))],
+    return subprocess.Popen([str(python), "-I", "-u", str(Path(__file__).with_name("_live_talker.py")), speaker],
                             cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, bufsize=0)
 
@@ -79,7 +82,8 @@ def _neural(folder: Path):
 class LiveSpeech:
     """One playback worker per Live session. A new utterance supersedes an old one."""
 
-    def __init__(self):
+    def __init__(self, selection=None):
+        self.selection = selection or ""
         self._lock = threading.Condition()
         self._epoch = 0
         self._pending = ""
@@ -142,7 +146,11 @@ class LiveSpeech:
             self._helper = None
 
     def _play(self, folder, line, token):
-        if folder and line in _CLIPS:
+        if self.selection.startswith("say:"):
+            name = self.selection[4:]
+            if self._native(["/usr/bin/say", "-v", name], say_safe(line).encode(), token, 12 + len(line) / 5):
+                return
+        elif folder and not self.selection and line in _CLIPS:
             clip = _clip(folder, line)
             if clip and self._native(["/usr/bin/afplay", str(clip)], None, token, 10):
                 return
@@ -175,7 +183,7 @@ class LiveSpeech:
         try:
             if self._helper is None or self._helper.poll() is not None:
                 self._discard_helper()
-                self._helper = _neural(folder)
+                self._helper = _neural(folder, self.selection.removeprefix("qwen:") or "ryan")
             proc = self._helper
             if proc is None:
                 return False

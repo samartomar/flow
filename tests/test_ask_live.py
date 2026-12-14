@@ -195,3 +195,57 @@ class AskLiveTest(unittest.TestCase):
             self.say("Stop Live.")
             self.assertFalse(self.live.enabled)
             agent.assert_called_once()
+
+    def test_greetings_are_local_and_real_work_has_no_spoken_preamble(self):
+        self.begin()
+        with patch("flow.session.ask", return_value=("Eight.", "local")) as agent:
+            self.say("Hey, how are you?")
+            self.say("What are you doing today?")
+            self.assertEqual(self.voice.speak.call_count, 2)
+            self.assertTrue(all(c.kwargs.get("social") for c in self.voice.speak.call_args_list))
+            agent.assert_not_called()
+            self.voice.reset_mock()
+            self.say("Hey, how are you handling errors?")
+            self.voice.speak.assert_not_called()
+            pump(self.s, lambda ev: not self.s.asking)
+            self.live.tick()
+            agent.assert_called_once()
+            self.voice.speak.assert_called_once_with("Eight.")
+
+    def test_mid_sentence_pause_does_not_dispatch_fragments(self):
+        self.begin()
+        with patch("flow.session.ask", return_value=("Answer", "local")) as agent:
+            self.say("And then")
+            self.assertFalse(self.s.asking)
+            self.voice.speak.assert_not_called()
+            self.say("check the project name.")
+            pump(self.s, lambda ev: not self.s.asking)
+            self.assertIn("And then check the project name.", agent.call_args.args[0])
+
+    def test_abandoned_fragment_expires_and_cannot_contaminate_next_request(self):
+        self.begin()
+        with patch("flow.ask_live.monotonic", return_value=10):
+            self.say("I don't know what to say to you 'cause uh")
+            self.assertFalse(self.s.asking)
+        with patch("flow.ask_live.monotonic", return_value=22):
+            self.live.tick()
+            self.say("Hello!")
+            self.voice.speak.assert_called_once_with("Hello!", social=True)
+
+    def test_voice_choice_survives_restart_and_leaves_regular_voice_alone(self):
+        import tempfile
+        from pathlib import Path
+        from flow.profile import Profile
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / "profile.json"
+        self.s.profile = Profile(path)
+        self.s.profile.voice = "Aman"
+        self.begin()
+        self.live.choose_voice("say:Karen")
+        self.live._speech_factory.assert_called_with("say:Karen")
+        profile = Profile(path)
+        self.assertEqual(profile.ask_live_voice, "say:Karen")
+        self.assertEqual(profile.voice, "Aman")
+        self.live.preview_voice()
+        self.live.tick()
+        self.voice.speak.assert_called_once()

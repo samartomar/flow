@@ -1141,6 +1141,38 @@ class TkFlowWindow:
                          lambda option_id=option.id: self.window.answer_job(view.number, option_id),
                          primary=option.label == "Go ahead").pack(side="left", padx=3)
 
+    def _live_voice_menu(self):
+        from .live_speech import _runtime
+        from .speak import installed_voices
+
+        live = self.window.ask_live
+        button = self.widget("live-voice")
+        if not live or not live.enabled or button is None:
+            return
+        previous = getattr(button, "voice_menu", None)
+        if previous:
+            previous.destroy()
+        menu = button.voice_menu = tk.Menu(button, tearoff=False)
+        selected = menu.selection = tk.StringVar(master=button, value=live.voice_choice or "")
+
+        def option(parent, label, key):
+            parent.add_radiobutton(label=label, variable=selected, value=key,
+                                   command=lambda: live.choose_voice(key or None))
+
+        option(menu, "Automatic", "")
+        if _runtime():
+            for name in ("Ryan", "Aiden", "Serena", "Vivian"):
+                option(menu, f"{name} · Qwen", "qwen:" + name.lower())
+        native = tk.Menu(menu, tearoff=False)
+        for voice in installed_voices():
+            if voice.engine == "say":
+                option(native, voice.name, "say:" + voice.name)
+        menu.add_cascade(label="Mac voices", menu=native)
+        menu.add_separator()
+        menu.add_command(label="Preview voice", command=live.preview_voice,
+                         state="disabled" if self.session.asking or live.speaking else "normal")
+        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
     def _sync_live_status(self, live):
         label = self.widget("live-status")
         meter = self.widget("live-meter")
@@ -1153,12 +1185,20 @@ class TkFlowWindow:
         stop = self.widget("stop-voice")
         if label.cget("text") != text:
             label.configure(text=text)
+        choice = self.widget("live-voice")
         if live.speaking and not stop.winfo_manager():
-            label.configure(wraplength=WINDOW_W - 82 - stop.winfo_reqwidth())
+            if choice is not None:
+                choice.pack_forget()
+            label.configure(wraplength=WINDOW_W - 86 - stop.winfo_reqwidth())
             stop.pack(side="right", before=label)
         elif not live.speaking and stop.winfo_manager():
             stop.pack_forget()
-            label.configure(wraplength=WINDOW_W - 44)
+            if choice is not None:
+                choice.pack(side="right", before=label)
+        if choice is not None and not live.speaking:
+            width = WINDOW_W - 86 - choice.winfo_reqwidth()
+            if int(label.cget("wraplength")) != width:
+                label.configure(wraplength=width)
 
     def _live_switch(self, box, live):
         def switch(canvas, x, y, colour, *, size):
@@ -1191,6 +1231,9 @@ class TkFlowWindow:
             row = tk.Frame(parent, bg=self.palette["sheet"])
             row.pack(fill="x", pady=(0, 7))
             if live.enabled:
+                self._register("live-voice", self._button(
+                    row, "Voice ▾", self._live_voice_menu, quiet=True,
+                )).pack(side="right")
                 meter = self._register("live-meter", tk.Canvas(
                     row, width=32, height=14, bg=self.palette["sheet"], highlightthickness=0))
                 meter.pack(side="left", padx=(5, 1))

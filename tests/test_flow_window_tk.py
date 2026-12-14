@@ -136,6 +136,25 @@ class RealTkFlowWindowTest(unittest.TestCase):
             self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth(), name)
 
     @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
+    def test_live_voice_menu_select_and_preview(self):
+        live = self.live_controller()
+        live.voice_choice = "qwen:ryan"
+        live.choose_voice = mock.Mock()
+        live.preview_voice = mock.Mock()
+        self.w.open("conversation")
+        self.view.widget("live-toggle").invoke()
+        self.update()
+        button = self.view.widget("live-voice")
+        self.assertTrue(button.winfo_ismapped())
+        with mock.patch.object(tk.Menu, "tk_popup"), mock.patch("flow.live_speech._runtime", return_value=self.tmp.name):
+            button.invoke()
+            menu = button.voice_menu
+            menu.invoke("Serena · Qwen")
+            live.choose_voice.assert_called_once_with("qwen:serena")
+            menu.invoke("Preview voice")
+            live.preview_voice.assert_called_once_with()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Live prototype is Mac only")
     def test_live_mic_stops_when_leaving_ask(self):
         live = self.live_controller()
         self.w.open("conversation")

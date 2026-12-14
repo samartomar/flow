@@ -4,11 +4,11 @@ from pathlib import Path
 import sys
 
 
-def render(voice, text):
+def render(voice, text, speaker="ryan"):
     from amphionlive_mlx.talker import TalkerFrameInput
     import numpy as np
 
-    state = voice.new_session("ryan")
+    state = voice.new_session(speaker)
     # Remove leading silence. Stop at the model's end-of-speech signal.
     audible = False
     for i in range(1200):
@@ -34,9 +34,10 @@ def main():
     import sounddevice as sd
     from amphionlive_mlx.talker import MlxAudioTalkerBackend
 
-    voice = MlxAudioTalkerBackend(str(Path("qwen").resolve()), default_voice="ryan")
+    speaker = sys.argv[1] if len(sys.argv) > 1 else "ryan"
+    voice = MlxAudioTalkerBackend(str(Path("qwen").resolve()), default_voice=speaker)
     for line in sys.stdin:
-        patches = render(voice, json.loads(line))
+        patches = render(voice, json.loads(line), speaker)
         first = next(patches)
         with sd.RawOutputStream(samplerate=48000, channels=1, dtype="int16") as out:
             print("playing", file=status, flush=True)

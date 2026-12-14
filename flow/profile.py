@@ -644,6 +644,8 @@ class Profile:
         #: The live voice in Ask (`flow.live`): codex's realtime voice talks and the
         #: agent works. Off unless chosen - it sends speech to OpenAI as audio.
         self.live_voice: bool = False
+        # Independent of the realtime provider and regular read-aloud voice.
+        self.ask_live_voice: str | None = None
         #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
         #: executable, lower case, to "draft" (they wait as a draft you talk to and then
         #: send) or "paste" (at once). An app not named pastes at once, as Flow always has.
@@ -831,6 +833,7 @@ class Profile:
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
         self.live_voice = take("live_voice", _flag, False)
+        self.ask_live_voice = take("ask_live_voice", _text)
         landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
         self.landing = {k.lower(): v for k, v in landing.items()
                         if isinstance(k, str) and v in ("draft", "paste")}
@@ -995,6 +998,7 @@ class Profile:
             "cli_effort": self.cli_effort,
             "acp": self.acp,
             "live_voice": self.live_voice,
+            "ask_live_voice": self.ask_live_voice,
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),

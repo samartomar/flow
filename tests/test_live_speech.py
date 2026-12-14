@@ -143,3 +143,18 @@ for line in sys.stdin:
     def _worker(self, script):
         return self.real_popen([sys.executable, "-I", "-c", script], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, bufsize=0)
+
+    def test_selected_mac_voice_bypasses_clips_and_neural_speech(self):
+        self.voice.close()
+        self.voice = live.LiveSpeech("say:Karen")
+        self.addCleanup(self.voice.close)
+        with patch.object(live, "_clip") as clip, patch.object(live, "_neural") as neural:
+            self.voice.speak("Hello!", social=True)
+            self.wait_idle()
+            self.voice.speak("Here's the result.")
+            self.wait_idle()
+            self.assertEqual(self.launch.call_count, 2)
+            for call in self.launch.call_args_list:
+                self.assertEqual(call.args[0], ["/usr/bin/say", "-v", "Karen"])
+            clip.assert_not_called()
+            neural.assert_not_called()
