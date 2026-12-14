@@ -2665,7 +2665,9 @@ class CompactPill(tk.Tk):
             else:
                 self._ask()
             return
-        if (self._send_since is not None
+        # An attached Notes or Ask editor owns the draft until its final
+        # decode arrives. Only a delayed external paste can change targets.
+        if (self._click_window is None and self._send_since is not None
                 and time.perf_counter() - self._send_since
                 >= PTT_PASTE_WAIT_SEC):
             # The ceiling, and it is not a discard: the words are in the draft
@@ -4023,8 +4025,9 @@ class CompactPill(tk.Tk):
                 self._send_pending = True
             elif self.session.mode in PANEL_SPEC:
                 self._ask_pending = True
-                if self._click_window is not None and (pending or self.session.busy):
-                    self._click_window.finishing_capture()
+            if self._click_window is not None and (
+                    pending or self.session.busy or self.session.worker.results_waiting):
+                self._click_window.finishing_capture()
             # The 5 ms clock again, for the other half of the gesture: the
             # decode landing. On the frame alone the release-to-paste path
             # carries up to two more repaints of latency, which the

@@ -30,6 +30,7 @@ const window = {FlowSettings: {esc: String, registerSection: (name, value) => {
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, console});
 const data = {
   shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {keys: 'ctrl+alt+win'}, hotkeys: [
+    {action: 'ask_once', shortcut: '', override: 'alt+shift+2', note: 'Not active. Try again.'},
     {action: 'paste_last', label: 'Paste last', shortcut: 'alt+shift+z'},
     {action: 'rewrite', label: 'Refine what landed', shortcut: 'alt+shift+x'},
     {action: 'open_notes', label: 'Open notes', shortcut: 'alt+shift+s'},
@@ -47,6 +48,7 @@ for (const text of ['Talking', 'One press', 'Refine as a style', 'Dictate', 'Ask
 assert.equal((html.match(/data-act="shortcut-record"/g) || []).length, 11);
 assert.ok(html.includes('data-action="refine_once"'));
 assert.ok(html.includes('data-action="ask_once"'));
+assert.ok(html.includes('Not active. Try again.'));
 assert.ok(html.includes('data-action="style:chat"'));
 assert.ok(!html.includes('Refine as Chat message'));
 """
@@ -180,6 +182,10 @@ const base = {shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {}, hotkeys: []}
   html = definition.render(base, context);
   assert.match(html, /Dictate is now/);
   assert.match(html, /Undo/);
+  const failing = {...context, api: async () => { throw new Error("save failed"); },
+    run: async (fn) => { await assert.rejects(fn(), /save failed/); }};
+  await definition.actions['shortcut-undo']({dataset: {}}, failing);
+  assert.match(definition.render(base, context), /Undo/);
   await definition.actions['shortcut-undo']({dataset: {}}, context);
   assert.ok(!definition.render(base, context).includes('class="recorder'));
 

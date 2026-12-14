@@ -91,7 +91,7 @@
     const available = new Map((shortcuts.hotkeys || []).map((item) => [item.action, item]));
     const presses = fixed.map(([action, label]) => {
       const item = available.get(action) || {};
-      return row(action, label, item.shortcut || item.override || "");
+      return row(action, label, item.shortcut || item.override || "", item.note);
     }).join("");
     const styleKeys = data.style_shortcuts || {};
     const styles = (data.writing?.styles || []).map((style) =>
@@ -202,8 +202,11 @@
     const token = recorder?.result?.undo;
     if (!token) return;
     shared = context;
-    await shared.run(() => shared.api("settings/recorder", {undo: token}));
-    cancel();
+    await shared.run(async () => {
+      const page = await shared.api("settings/recorder", {undo: token});
+      if (recorder?.result?.undo === token) cancel();
+      return page;
+    });
   };
   const modifier = (event) => event.key === "Control" ? "ctrl" :
     ["Alt", "AltGraph"].includes(event.key) ? "alt" : event.key === "Shift" ? "shift" :

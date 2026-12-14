@@ -63,6 +63,20 @@ class RefineApps(unittest.TestCase):
             expected = {key + ".exe": style for key, style in expected.items()}
         self.assertEqual(saved.kinds, expected)
 
+    @unittest.skipIf(sys.platform == "darwin", "Mac also offers a delivery destination")
+    def test_default_style_changes_without_an_unsupported_delivery_control(self):
+        p = self.page
+        row = p.locator(".fallback-row")
+        expect(row).to_contain_text("Everywhere else")
+        row.get_by_text("Change").click()
+        expect(row.locator("#refine-fallback")).to_have_count(0)
+        row.locator("#refine-default").select_option("tidy")
+        row.get_by_text("Save").click()
+        expect(row.get_by_text("Change")).to_be_visible()
+        p.reload()
+        expect(row).to_contain_text("Tidy up")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac delivery destinations")
     def test_fallback_can_change_without_losing_style_or_app_rules(self):
         self.add("Mail", "email")
         p = self.page
@@ -82,4 +96,4 @@ class RefineApps(unittest.TestCase):
             saved.load()
             self.assertEqual(saved.refine_fallback, route)
             self.assertEqual(saved.refine_kind, "tidy")
-            self.assertEqual(saved.kinds, {"mail.exe" if sys.platform == "win32" else "mail": "email"})
+            self.assertEqual(saved.kinds, {"mail": "email"})

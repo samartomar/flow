@@ -17,6 +17,15 @@ class RefinePageTest(unittest.TestCase):
             capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @mock.patch("sys.platform", "win32")
+    def test_windows_only_offers_style_when_no_app_matches(self):
+        h = Pumped(self)
+        h.profile.refine_fallback = "clipboard"
+        status, page = h.call("GET", "/api/refine")
+        self.assertEqual(status, 200)
+        self.assertNotIn("delivery", page)
+        self.assertEqual(page["selected"], h.profile.refine_kind)
+
     def test_same_utterance_has_four_drawn_results_and_default(self):
         self.run_page(r"""
 const assert = require('node:assert/strict');

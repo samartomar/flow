@@ -311,14 +311,17 @@ def overridden(
     return out, ignored
 
 
-def person_bindings(overrides: dict | None) -> dict[str, tuple[int, int]]:
-    """action -> the binding this person chose for it: the entries `overridden` puts in
-    front, read the same way. What is not usable is not here, and is said by
-    `overridden`."""
-    out: dict[str, tuple[int, int]] = {}
+def parsed_overrides(overrides: dict | None):
+    """Yield valid profile entries in order. The last valid spelling wins."""
     for name, combo in (overrides or {}).items():
         action = name.strip().lower() if isinstance(name, str) else ""
         binding, _reason = parse(combo)
         if action and binding is not None:
-            out[action] = binding
-    return out
+            yield action, combo, binding
+
+
+def person_bindings(overrides: dict | None) -> dict[str, tuple[int, int]]:
+    """action -> the binding this person chose for it: the entries `overridden` puts in
+    front, read the same way. What is not usable is not here, and is said by
+    `overridden`."""
+    return {action: binding for action, _, binding in parsed_overrides(overrides)}
