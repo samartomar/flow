@@ -15,7 +15,7 @@
 .today-row + .today-row { border-top: 1px solid var(--line); }
 .today-list .today-row.aside { background: var(--sheet); }
 .today-list .today-row:hover { background: var(--row-hover); }
-.today-row:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
+.today-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .today-time { padding-top: 2px; color: var(--ink-3); font: var(--text-caption); font-variant-numeric: tabular-nums; }
 .today-row-body { min-width: 0; }
 .today-text { margin: 0; color: var(--ink); font: 400 calc(var(--size-body) + 1px)/22px var(--sans); white-space: pre-wrap; overflow-wrap: break-word; hyphens: manual; }
@@ -137,10 +137,10 @@
 
 
 .today-meta .today-where { flex: 1 1 110px; }
-.today-unclear summary { padding: 14px 20px; cursor: pointer; color: var(--ink); font: var(--text-body); }
-.today-unclear summary span { display: inline-block; color: var(--ink-3); font: var(--text-caption); margin-left: 8px; }
-.today-unclear summary:hover { background: var(--row-hover); }
-.today-unclear + .today-row, .today-row + .today-unclear, .today-unclear[open] summary { border-top: 1px solid var(--line); }
+.today-unclear > summary { padding: 14px 20px; cursor: pointer; color: var(--ink); font: var(--text-body); }
+.today-unclear > summary span { display: inline-block; color: var(--ink-3); font: var(--text-caption); margin-left: 8px; }
+.today-unclear > summary:hover { background: var(--row-hover); }
+.today-unclear + .today-row, .today-row + .today-unclear, .today-unclear[open] > summary { border-top: 1px solid var(--line); }
 
 .home-day { margin-top:24px; }
 .home-day h2 { padding:8px 4px; font:600 12px/18px var(--sans); text-transform:uppercase; letter-spacing:.06em; color:var(--ink-2); border-bottom:1px solid var(--line); }
@@ -153,3 +153,107 @@
   .today-figures { display:grid; gap:14px; }
   .today-figures > div { gap:8px; }
 }
+
+.today-main > .section-head { border:0; padding-bottom:12px; }
+.today-main > .today-guide { margin-bottom:26px; }
+.today-list { border:1px solid var(--line); border-radius:16px; }
+.today-list > :first-child { border-top-left-radius:15px; border-top-right-radius:15px; }
+.today-list > :last-child { border-bottom-left-radius:15px; border-bottom-right-radius:15px; }
+.today-row { grid-template-columns:68px minmax(0,1fr); padding:15px 16px; gap:16px; }
+.today-time { font-size:13px; font-variant-numeric:tabular-nums; }
+.today-list .today-row:is(:hover,:focus-within,:has(details[open])) { background:var(--sheet-sunken); }
+.today-actions .icon-btn { color:var(--ink); }
+.today-actions .icon-btn:hover,.today-actions details[open] summary { background:var(--pressed); }
+.today-row:has(.row-more[open]) { z-index:2; }
+@container (max-width:620px) {
+  .today-main > .section-head { padding-bottom:3px; }
+  .today-page .playback-choice .row-menu { right:-80px; }
+}
+.today-menu { background:var(--sheet); border-color:var(--ink); width:max-content; max-width:min(260px,70vw); border-radius:12px; padding:6px; }
+.today-menu button { display:flex; align-items:center; gap:10px; padding:10px 12px; font:var(--text-body); }
+.today-menu [data-act="history-delete"] { color:var(--wrong-text); }
+.today-menu button svg { flex:none; }
+.today-actions:has([aria-pressed="true"]) { opacity:1; }
+.home-day h2 { padding:10px 0; border:0; }
+.today-list-foot { min-height:42px; padding:6px 16px; color:var(--ink-3); font:var(--text-caption); }
+@container (min-width: 540px) {
+  .today-row-body:has(.ordinary) { padding-right:96px; }
+  .today-row-body:has(.ordinary [data-act="play-clip"]) { padding-right:126px; }
+  .ordinary .today-actions { right:10px; top:12px; }
+}
+@container (max-width: 539px) {
+  .today-row { grid-template-columns:44px minmax(0,1fr); padding:10px; gap:8px; }
+  .today-actions { opacity:1; }
+  .today-meta { row-gap:4px; }
+  .today-page .page-head { gap:6px; flex-wrap:wrap; }
+}
+
+/* Home shortcuts and statistics share a warm inset surface. */
+.today-page .today-guide, .today-rail .home-stats {
+  background: var(--sheet-sunken);
+  border: 0;
+  border-radius: 16px;
+  box-shadow: none;
+}
+.today-page .today-guide {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 16px 20px;
+  color: var(--ink);
+}
+.today-guide p { margin: 0; line-height: 28px; }
+.today-guide .keys { flex-wrap: wrap; }
+.today-guide .icon-btn { margin: 0 -6px 0 auto; }
+.today-guide p a:hover .kbd { border-color: var(--ink-3); }
+.today-rail .home-stats {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 24px 22px 16px;
+  gap: 20px;
+}
+.home-stats .today-figures {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+.home-stats .today-figures > div {
+  align-items: baseline;
+  gap: 0 8px;
+  font: 400 14px/20px var(--sans);
+  color: var(--ink-2);
+}
+.home-stats .today-figures strong,
+.home-stats .accuracy-number {
+  color: var(--ink);
+  font: 400 26px/32px Georgia, "Times New Roman", serif;
+  letter-spacing: -.025em;
+  font-variant-numeric: lining-nums;
+  overflow-wrap: anywhere;
+}
+.home-stats .today-accuracy, .home-privacy {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.home-stats .today-accuracy { gap: 12px; }
+.home-stats .today-accuracy h2 { justify-content: space-between; color: var(--ink); }
+.home-stats .today-accuracy meter { width: 100%; accent-color: var(--hearing-mark); }
+.home-stats .today-accuracy .btn { justify-self: start; }
+.home-stats .today-trend { color: var(--ink-2); }
+.home-privacy summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  list-style: none;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.home-privacy summary::-webkit-details-marker { display: none; }
+.home-privacy summary:hover { color: var(--ink); }
+.home-privacy summary .icon:last-child { margin-left: auto; }
+.home-privacy[open] summary .icon:last-child { transform: rotate(180deg); }
+.home-privacy .today-privacy { margin-top: 12px; font: var(--text-caption); }
+.home-privacy .quiet-link { margin-top: 6px; padding-inline: 0; }
+.home-privacy .receipt-detail { background: var(--sheet); }
+.home-privacy .receipt-detail .note { display: block; margin-bottom: 4px; }

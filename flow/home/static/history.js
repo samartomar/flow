@@ -58,11 +58,13 @@
     const recoverWord = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" :
       row.outcome === "kept_as_said" ? "Paste again" : "Recover";
     return `<div class="history-actions">
+      ${context.playButton?.(row) || ""}
       <button type="button" class="btn btn-quiet sm" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 14)} Copy</button>
       ${row.recover && row.outcome !== "kept_as_said" ? "" : `<button type="button" class="btn btn-quiet sm" data-act="history-recover" data-id="${esc(row.id)}">${icon("paste", C.muted, 14)} Paste again</button>`}
       <details class="history-more"><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 16)}</summary><div class="row-menu history-menu" role="menu">
         <button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button>
         <button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button>
+        ${row.playable ? `<button type="button" role="menuitem" data-act="export-clip" data-id="${esc(row.id)}">Save audio to Downloads</button>` : ""}
         <button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button>
       </div></details>
       ${row.recover && row.outcome !== "kept_as_said" ? `<button type="button" class="btn sm history-recover" data-act="history-recover" data-id="${esc(row.id)}">${recoverWord}</button>` : ""}
@@ -158,7 +160,7 @@
     const total = Number(data.total_count || 0);
     const enabled = data.choice !== "" && data.choice !== "off";
     const subtitle = !enabled ? "Choose whether to save your transcripts." : `${total.toLocaleString()} ${total === 1 ? "entry" : "entries"} · Last ${context.esc(data.days || 30)} days`;
-    return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div>${enabled ? `<div class="history-head-actions"><button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div>` : ""}</div>`;
+    return `<div class="page-head history-head"><div class="grow"><h1>History</h1><p class="sub">${subtitle}</p></div>${enabled ? `<div class="history-head-actions">${loading ? "" : context.playbackControl?.(data.playback_enabled, data.paused) || ""}<button type="button" class="btn" data-act="${data.paused ? "history-resume" : "history-pause"}" ${loading ? "disabled" : ""}>${context.icon(data.paused ? "play" : "pause", context.C.text, 14)} ${data.paused ? "Resume history" : "Pause history"}</button></div>` : ""}</div>`;
   }
 
   function toolbar(data, context, loading = false) {

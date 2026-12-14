@@ -707,6 +707,8 @@ class Profile:
         #: asked" and "said no" are different facts, and the History page asks only
         #: the first.
         self.history: str | None = None
+        # Deliberately absent from save/load: audio playback expires on quit.
+        self.keep_audio_session = False
         #: How long a kept entry lasts, in days: 7, 30 or 90.
         self.history_days: int = HISTORY_DAYS_DEFAULT
         #: Field names that were present in the file and unusable, so a caller can say so

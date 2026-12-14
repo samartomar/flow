@@ -781,7 +781,7 @@ class TestTheHistoryPage(unittest.TestCase):
         h.session.history.flush()
         _c, page = h.call("/api/history/list", {"kind": "set_aside"})
         self.assertEqual([e["text"] for e in page["entries"]], ["Thank you."])
-        self.assertIn("room", page["entries"][0]["why"])
+        self.assertEqual("Possible background noise", page["entries"][0]["why"])
         _c, page = h.call("/api/history/list", {"query": "REPORT"})
         self.assertEqual([e["text"] for e in page["entries"]], ["send the report"])
         self.assertEqual(page["counts"], {"all": 1, "dictated": 1, "refined": 0,

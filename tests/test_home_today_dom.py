@@ -39,6 +39,47 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
         self.page.wait_for_selector("#page h1")
 
+    def test_session_playback_decodes_only_new_recordings_and_clears_on_disable(self):
+        self.h.profile.history = "keep"
+        self.h.profile.welcomed = True
+        history = self.h.session.history
+        history.add("dictated", "Earlier")
+        history.flush()
+        page = self.page
+        page.route("**/api/state", lambda route: route.fulfill(json={"health": "ready", "capturing": False, "failures": []}))
+        page.add_init_script("""
+            const start = AudioBufferSourceNode.prototype.start;
+            AudioBufferSourceNode.prototype.start = function(...args) {
+                document.body.dataset.started = this.buffer.duration;
+                return start.apply(this, args);
+            };
+        """)
+        page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
+        choice = page.locator(".playback-choice summary")
+        with page.expect_response("**/api/home"):
+            choice.click()
+        expect(page.locator(".playback-choice[open]")).to_have_count(1)
+        page.keyboard.press("Escape")
+        expect(page.locator(".playback-choice[open]")).to_have_count(0)
+        choice.click()
+        page.locator('[data-act="session-playback"]').click()
+        expect(choice).to_contain_text("Playback on")
+        history.add("dictated", "Latest", playback=(history.playback_epoch, bytes(32000 * 4)))
+        history.flush()
+        page.reload()
+        play = page.locator('[data-act="play-clip"]')
+        expect(play).to_have_count(1)
+        play.hover()
+        play.click()
+        page.wait_for_selector("body[data-started]")
+        self.assertAlmostEqual(float(page.locator("body").get_attribute("data-started")), 4, places=2)
+        play.click()
+        expect(play).to_have_attribute("aria-pressed", "false")
+        choice.click()
+        page.locator('[data-act="session-playback"]').click()
+        expect(play).to_have_count(0)
+        self.assertIsNone(history.playback_epoch)
+
     def test_home_uses_shortcut_and_stats_and_only_searches_saved_history(self):
         self.load(change=lambda data: data["stats"].update(saved_minutes=6))
         expect(self.page.locator(".today-page h1")).to_have_text("Home")
@@ -78,10 +119,10 @@ class TestTodayRealDom(unittest.TestCase):
                 row.update(outcome="set_aside", recover=True, why="Speech was unclear")
         self.load(change=change)
         group = self.page.locator(".today-unclear").first
-        expect(group.locator("summary")).to_contain_text("Review 2 unclear transcripts")
+        expect(group.locator(":scope > summary")).to_contain_text("Review 2 unclear transcripts")
         expect(group.locator(".today-row").first).to_be_hidden()
         expect(self.page.locator(".today-list > .today-row").first).to_be_visible()
-        group.locator("summary").click()
+        group.locator(":scope > summary").click()
         expect(group.locator(".today-row")).to_have_count(2)
         expect(group.locator('[data-act="history-recover"]').first).to_be_visible()
         expect(group.locator(".today-outcome").first).to_have_text("Not pasted")
@@ -99,6 +140,11 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertTrue(row.locator('[data-act="history-fix"]').evaluate("el => el === document.activeElement"))
         self.page.keyboard.press("Escape")
         self.assertTrue(summary.evaluate("el => el === document.activeElement && !el.parentElement.open"))
+        with self.page.expect_response("**/api/home"):
+            summary.click()
+        summary.evaluate("el => el.blur()")
+        self.page.keyboard.press("Escape")
+        expect(row.locator("details[open]")).to_have_count(0)
         summary.click()
         row.locator('[data-act="history-delete"]').click(trial=True)
         row.locator('[data-act="history-heard"]').click()
@@ -183,17 +229,36 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertIn("Kept as said", kept.locator(".today-outcome").inner_text())
         self.assertEqual(kept.locator("[data-act='history-recover']").get_attribute("aria-label"), "Paste again")
 
+    def test_single_measurement_and_unavailable_totals_use_only_real_stats(self):
+        def change(data):
+            data["stats"].update(all_words=None, saved_minutes=0)
+            data["accuracy"] = {"percent": 89}
+            data["shortcuts"]["gesture"] = "toggle"
+        self.load(change=change)
+        expect(self.page.locator(".today-total")).to_have_count(0)
+        expect(self.page.locator(".today-figures")).to_contain_text("0 min saved")
+        expect(self.page.locator(".today-accuracy meter")).to_have_attribute("value", "89")
+        expect(self.page.locator(".today-guide")).to_contain_text("Press again to paste.")
+
     def test_complete_rail_uses_real_measurements_receipt_and_dismissal(self):
-        self.load()
+        self.load(change=lambda data: data["stats"].update(all_words=52782, saved_minutes=9))
         self.assertEqual(self.page.locator(".accuracy-number").inner_text(), "94%")
         self.assertEqual(self.page.locator(".today-trend").inner_text().strip(), "Up from 91% on 3 Nov")
         self.assertEqual(self.page.locator(".today-spark path").get_attribute("d").count("L"), 6)
         self.assertEqual(self.page.locator(".today-words").inner_text(), "1,284")
-        self.assertEqual(self.page.locator(".today-apps").inner_text(), "6")
+        expect(self.page.locator(".today-total")).to_have_text("52,782")
+        expect(self.page.locator(".today-figures")).to_contain_text("9 min saved")
+        expect(self.page.locator(".today-rail .summary-card")).to_have_count(1)
+        expect(self.page.locator(".today-privacy")).to_be_hidden()
+        self.page.locator(".home-privacy summary").click()
+        expect(self.page.locator(".today-privacy")).to_be_visible()
         self.assertIn("Your audio never left this Mac", self.page.locator(".today-privacy").inner_text())
         self.page.route("**/api/home/receipt", lambda route: route.fulfill(json={"items": [{"agent": "Claude Code", "kind": "refine", "text": "Real receipt text"}]}))
         self.page.locator("[data-act='receipt-open']").click()
         self.assertIn("Real receipt text", self.page.locator(".receipt-detail").inner_text())
+        expect(self.page.locator(".receipt-detail")).to_be_visible()
+        self.page.locator("[data-act='receipt-close']").click()
+        expect(self.page.locator(".receipt-detail")).to_have_count(0)
         self.page.locator("[data-act='tip-dismiss']").click()
         self.assertEqual(self.page.locator(".today-tip").count(), 0)
         self.assertEqual(self.page.evaluate("localStorage.getItem('flow-tip-dismissed')"), "dictation-guide")
@@ -303,7 +368,7 @@ class TestTodayRealDom(unittest.TestCase):
             ".today-answer": ("15px", "22px"),
             ".today-main > .section-head h2": ("12px", "18px"),
             ".summary-card h2": ("15px", "22px"),
-            ".today-figures strong": ("16px", "22px"),
+            ".today-figures strong": ("26px", "32px"),
         }
         for selector, (font_size, line_height) in expectations.items():
             with self.subTest(selector=selector):

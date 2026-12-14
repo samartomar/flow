@@ -11,8 +11,8 @@ run will ask the same question the same way.
 
 **One file, five kinds.** What a Send handed over (dictated, or refined by the agent CLI),
 what the speech filter set aside, and both halves of an Ask. One file rather than two
-because one choice governs all of it, and "everything Flow keeps is in history.jsonl" is a
-sentence somebody can check with Notepad.
+because one choice governs all of it. Optional playback is kept separately in bounded
+memory until disabled or quit. Only an explicit export writes a WAV file.
 
 **Written off the session's thread.** A Send ends in a paste on the UI thread, and the
 2026-08-15 measurement that moved `profile.save()` off that frame applies here with more
@@ -36,7 +36,14 @@ import secrets
 import threading
 import time
 import traceback
+from collections import OrderedDict
 from pathlib import Path
+
+from . import SAMPLE_RATE
+
+# Mono, signed 16-bit PCM. Never include these bytes in an entry or writer queue.
+PLAYBACK_BYTES = 600 * SAMPLE_RATE * 2
+PLAYBACK_COUNT = 128
 
 #: Beside the profile, in the folder that already holds everything Flow knows about
 #: somebody — the Settings page's "Settings folder" button opens it.
@@ -212,6 +219,9 @@ class History:
         #: to have made a choice, so it keeps nothing, which is what the flag promises.
         self.profile = profile
         self._items: list[dict] = []
+        self._audio_lock = threading.Lock()
+        self._audio: OrderedDict[str, bytes] = OrderedDict()
+        self._audio_epoch = object()
         self._ops: queue.SimpleQueue = queue.SimpleQueue()
         self._thread: threading.Thread | None = None
         self._start_lock = threading.Lock()
@@ -251,6 +261,39 @@ class History:
     def keeping(self) -> bool:
         return self.choice == KEEP and not self.paused
 
+    @property
+    def playback_epoch(self) -> object | None:
+        # An old decode must not become eligible after an off/on round trip.
+        if self.keeping and getattr(self.profile, "keep_audio_session", False) is True:
+            return self._audio_epoch
+        return None
+
+    def set_playback(self, enabled: bool) -> None:
+        with self._audio_lock:
+            self.profile.keep_audio_session = enabled
+            if not enabled:
+                self._audio_epoch = object()
+                self._audio.clear()
+
+    def playable_ids(self) -> set[str]:
+        with self._audio_lock:
+            return set(self._audio) if self.playback_epoch is not None else set()
+
+    def audio(self, entry_id: str) -> bytes | None:
+        def read():
+            self._prune()
+            with self._audio_lock:
+                if self.playback_epoch is not None:
+                    return self._audio.get(entry_id)
+        return self._call(read) if self.playback_epoch is not None else None
+
+    def _discard_audio(self, entries):
+        with self._audio_lock:
+            if not self._audio:
+                return
+            for entry in entries:
+                self._audio.pop(entry["id"], None)
+
     # -- the session's side: enqueue, never wait -----------------------------------
 
     def keep(self, entry: dict | None) -> bool:
@@ -261,14 +304,24 @@ class History:
         self._ops.put((self._append, (dict(entry),), None))
         return True
 
-    def add(self, kind: str, text: str, **fields) -> dict | None:
+    def add(self, kind: str, text: str, *, playback=None, **fields) -> dict | None:
         """Make an entry and keep it. None when nothing is being kept."""
         if not self.keeping:
             return None
         entry = make_entry(kind, text, **fields)
         if not entry["text"] and kind != ANSWERED:
             return None
-        self.keep(entry)
+        if kind == DICTATED and playback:
+            epoch, pcm = playback
+            with self._audio_lock:
+                if epoch is not None and epoch is self.playback_epoch and 0 < len(pcm) <= PLAYBACK_BYTES:
+                    self._audio[entry["id"]] = pcm
+                    size = sum(map(len, self._audio.values()))
+                    while len(self._audio) > PLAYBACK_COUNT or size > PLAYBACK_BYTES:
+                        _, old = self._audio.popitem(last=False)
+                        size -= len(old)
+        if not self.keep(entry):
+            self._discard_audio([entry])
         return entry
 
     def revise(self, entry_id: str, **changes) -> bool:
@@ -386,6 +439,9 @@ class History:
 
     def forget(self) -> bool:
         """Everything kept, and the file. What choosing "off" means."""
+
+        if self.profile is not None:
+            self.set_playback(False)
 
         def wipe() -> bool:
             self._items = []
@@ -533,6 +589,8 @@ class History:
         if self._items[0]["at"] >= cutoff and len(self._items) <= MAX_ENTRIES:
             return False
         kept = [e for e in self._items if e["at"] >= cutoff][-MAX_ENTRIES:]
+        retained = {e["id"] for e in kept}
+        self._discard_audio(e for e in self._items if e["id"] not in retained)
         self._items = kept
         if self.newest is not None and self.newest["at"] < cutoff:
             self.newest = None
@@ -545,6 +603,7 @@ class History:
 
         def drop() -> int:
             before = len(self._items)
+            self._discard_audio(e for e in self._items if doomed(e))
             self._items = [e for e in self._items if not doomed(e)]
             gone = before - len(self._items)
             if gone:
@@ -576,6 +635,14 @@ class History:
 class NullHistory:
     """No history at all — `--no-profile`, the tests, the harnesses — with the same
     methods answering "nothing kept", so no caller needs to ask which it has."""
+
+    playback_epoch = None
+
+    def playable_ids(self) -> set[str]:
+        return set()
+
+    def audio(self, entry_id):
+        return None
 
     path = None
     profile = None

@@ -986,3 +986,11 @@ body.first .frtop { padding-right:126px; }
 .home-pop p { color:var(--ink-2); overflow-wrap:anywhere; }
 .home-pop :is(a,button) { display:flex; align-items:center; justify-content:space-between; padding:8px; border-radius:7px; text-align:left; color:var(--ink); }
 .home-pop :is(a,button):hover { background:var(--hover); }
+.playback-choice { position:relative; margin-left:auto; }
+.playback-choice summary { display:flex; align-items:center; gap:5px; list-style:none; cursor:pointer; padding:6px; border-radius:8px; font:var(--text-caption); color:var(--ink-2); }
+.playback-choice summary::-webkit-details-marker { display:none; }
+.playback-choice summary:hover,.playback-choice[open] summary { background:var(--hover); }
+.playback-choice .row-menu { width:min(270px,64vw); padding:14px; color:var(--ink); font:var(--text-body); }
+.playback-choice p { margin:8px 0 12px; color:var(--ink-2); }
+.playback-choice .row-menu .btn { text-align:center; background:var(--sheet-sunken); height:auto; padding:8px; }
+[data-act="play-clip"][aria-pressed="true"] { background:var(--pressed); }

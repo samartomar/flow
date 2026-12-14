@@ -1,11 +1,16 @@
 """History service behind Home's public API router."""
 
+import base64
+import io
+import wave
+
+from ... import SAMPLE_RATE
 from .. import api as _api
 from . import SERVICES
 
 
 class HistoryService:
-    METHODS = ('_history', 'history_page', '_history_view', '_memory_entry', 'history_recover', 'history_heard', 'history_choice', 'history_days', 'history_pause', 'history_delete', 'history_clear', 'history_fix')
+    METHODS = ('history_audio', 'history_export_audio', 'history_playback', '_history', 'history_page', '_history_view', '_memory_entry', 'history_recover', 'history_heard', 'history_choice', 'history_days', 'history_pause', 'history_delete', 'history_clear', 'history_fix')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -34,8 +39,11 @@ class HistoryService:
         answers = {entry.get("conv"): entry["text"]
                    for entry in h.entries((ANSWERED,)) if entry.get("conv")} if h.choice == KEEP else {}
 
+        playable = h.playable_ids()
+
         def view(entry):
             result = _entry_view(entry, now)
+            result["playable"] = entry["id"] in playable
             if entry["kind"] == ASKED and entry.get("ws"):
                 result["workspace"] = _leaf(entry["ws"])
             if entry["kind"] == ASKED and entry.get("conv") in answers:
@@ -58,6 +66,7 @@ class HistoryService:
         hotkeys = self.api.home.hotkeys
         return {
             "profile": profile is not None,
+            "playback_enabled": h.playback_epoch is not None,
             "choice": h.choice,
             "keeping": h.keeping,
             "paused": h.paused,
@@ -111,6 +120,55 @@ class HistoryService:
         text = entry["text"]
         self.api._call(lambda: surface._paste_last(text=text))
         return self.api._history_view(body)
+
+    def history_playback(self, body: dict) -> dict:
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ApiError("Choose whether to keep audio for this session.")
+        self.api._need_profile()
+        h = self.api._history()
+
+        def apply():
+            if enabled and not h.keeping:
+                raise ApiError("Turn on History and resume it first.")
+            if h.profile is not None:
+                h.set_playback(enabled)
+            return {"enabled": enabled}
+
+        return self.api._call(apply)
+
+    def _recording(self, body):
+        entry_id = body.get("id")
+        h = self.api._history()
+        pcm = h.audio(entry_id) if isinstance(entry_id, str) else None
+        entry = h.get(entry_id) if pcm else None
+        if not entry or entry["kind"] != DICTATED:
+            raise ApiError("Recording unavailable.", 404)
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as out:
+            out.setparams((1, 2, SAMPLE_RATE, 0, "NONE", ""))
+            out.writeframes(pcm)
+        return entry["at"], buffer.getvalue()
+
+    def history_audio(self, body: dict) -> dict:
+        _, wav = self._recording(body)
+        return {"wav": base64.b64encode(wav).decode("ascii")}
+
+    def history_export_audio(self, body: dict) -> dict:
+        at, wav = self._recording(body)
+        folder = Path.home() / "Downloads"
+        stem = time.strftime("Flow-%Y%m%d-%H%M%S", time.localtime(at))
+        for index in range(1000):
+            path = folder / (stem + (f"-{index}" if index else "") + ".wav")
+            try:
+                with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
+                    out.write(wav)
+                return {"name": path.name}
+            except FileExistsError:
+                continue
+            except OSError:
+                break
+        raise ApiError("Could not save the recording in Downloads.")
 
     def history_heard(self, body: dict) -> dict:
         entry_id = body.get("id")
@@ -181,7 +239,10 @@ class HistoryService:
 
     def history_pause(self, body: dict) -> dict:
         """Stop keeping until resumed or until Flow quits. The choice is untouched."""
-        self.api._history().paused = bool(body.get("paused"))
+        h = self.api._history()
+        h.paused = bool(body.get("paused"))
+        if h.paused and h.profile is not None:
+            h.set_playback(False)
         return self.api._history_view(body)
 
     def history_delete(self, body: dict) -> dict:

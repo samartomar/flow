@@ -38,11 +38,24 @@
   function rowActions(row, running, context) {
     const {esc, icon, C} = context;
     if (String(row.id).startsWith("memory-")) return `<div class="today-actions"><button type="button" class="icon-btn sm" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 16)}</button></div>`;
-    const stopped = !running;
+    const id = esc(row.id);
     const recovery = row.recover && row.outcome !== "kept_as_said";
     const word = ["set_aside", "not_pasted"].includes(row.outcome) ? "Paste it" : "Recover";
-    if (recovery) return `<div class="today-actions keep"><button type="button" class="btn sm" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? 'disabled title="Start Flow to paste"' : ""}>${word}</button></div>`;
-    return `<div class="today-actions"><button type="button" class="icon-btn sm" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${esc(row.id)}">${icon("copy", C.muted, 16)}</button><button type="button" class="icon-btn sm" aria-label="Paste again" title="Paste again" data-act="history-recover" data-id="${esc(row.id)}" ${stopped ? "disabled" : ""}>${icon("paste", C.muted, 16)}</button><details class="row-more" data-row-menu="${esc(row.id || row.text)}" ${openMenus.has(row.id || row.text) ? "open" : ""}><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 14)}</summary><div class="row-menu today-menu" role="menu"><button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button><button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button><button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button></div></details></div>`;
+    const item = (action, glyph, text) => `<button type="button" role="menuitem" data-act="${action}" data-id="${id}">${icon(glyph, "currentColor", 16)}${text}</button>`;
+    return `<div class="today-actions${recovery ? " keep" : ""}">
+      ${context.playButton?.(row) || ""}
+      <button type="button" class="icon-btn sm" aria-label="Copy" title="Copy" data-act="history-copy" data-id="${id}">${icon("copy", C.text, 17)}</button>
+      <button type="button" class="${recovery ? "btn" : "icon-btn"} sm" aria-label="${recovery ? word : "Paste again"}" title="${running ? "Paste again" : "Start Flow to paste"}" data-act="history-recover" data-id="${id}" ${running ? "" : "disabled"}>${recovery ? word : icon("paste", C.text, 17)}</button>
+      <details class="row-more" data-row-menu="${id}" ${openMenus.has(row.id) ? "open" : ""}>
+        <summary class="icon-btn sm" title="More actions" aria-label="More actions">${icon("more", C.text, 17)}</summary>
+        <div class="row-menu today-menu" role="menu">
+          ${item("history-fix", "edit", "Fix a word")}
+          ${item("history-heard", "mic", "What Flow heard")}
+          ${row.heard && row.heard !== row.text ? item("copy-original", "copy", "Copy original words") : ""}
+          ${row.playable ? item("export-clip", "download", "Save audio to Downloads") : ""}
+          ${item("history-delete", "trash", "Delete transcript")}
+        </div>
+      </details></div>`;
   }
 
   function todayRow(row, data, context) {
@@ -52,7 +65,7 @@
     const bad = ["set_aside", "not_pasted", "cancelled"].includes(row.outcome);
     const kind = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "not_pasted" ? "error" : bad ? "warning" : "mic";
     const colour = row.outcome === "asked" ? C.ask : row.outcome === "refined" ? C.refine : C.muted;
-    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}"><span class="today-time">${esc(row.time || "")}</span><div class="today-row-body"><div class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id || "")}">${esc(row.text)}</div>${row.answer ? `<div class="today-answer">${esc(row.answer)}</div>` : ""}${long ? `<button type="button" class="quiet-link today-show-all" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}${icon(expanded ? "chevron-up" : "chevron-down", C.muted, 13)}</button>` : ""}<div class="today-meta ${row.outcome === "dictated" && !row.recover ? "ordinary" : ""}"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${icon(kind, colour, 13)}${esc(outcome(row))}</span><span class="today-where">${esc(where(row))}</span>${rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
+    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}"><span class="today-time">${esc(row.time || "")}</span><div class="today-row-body"><div class="today-text ${long && !expanded ? "clamped" : ""}" data-text="${esc(row.id || "")}">${esc(row.text)}</div>${row.answer ? `<div class="today-answer">${esc(row.answer)}</div>` : ""}${long ? `<button type="button" class="quiet-link today-show-all" data-act="row-expand" data-row-key="${esc(key)}">${expanded ? "Show less" : `Show all ${wordCount(row)} words`}${icon(expanded ? "chevron-up" : "chevron-down", C.muted, 13)}</button>` : ""}<div class="today-meta ${!bad && row.outcome !== "kept_as_said" ? "ordinary" : ""}"><span class="today-outcome ${bad ? `bad ${esc(row.outcome)}` : ""}">${icon(kind, colour, 13)}${esc(outcome(row))}</span><span class="today-where">${esc(where(row))}</span>${rowActions(row, data.running, context)}</div>${state.heardView && state.heardView.id === row.id ? context.renderHeard(state.heardView) : ""}</div></article>`;
   }
 
   function banners(data, context) {
@@ -113,8 +126,9 @@
     return `<span class="keys">${String(shortcut || "your dictation keys").split("+").map((key) => `<span class="kbd">${esc(symbols[key.trim().toLowerCase()] || key.trim())}</span>`).join("")}</span>`;
   }
 
-  function header(data, {icon, C, esc}) {
+  function header(data, {icon, C, esc, playbackControl}) {
     return `<div class="page-head"><div class="grow"><h1>Home</h1><p class="sub today-date">${esc(data.date || "")}</p></div>
+      ${!data.day_one && data.history?.choice === "keep" ? playbackControl?.(data.playback_enabled, data.history.paused) || "" : ""}
       ${data.day_one ? "" : `<button type="button" class="btn sm" data-act="flow-window-open" data-tab="notes">${icon("note", C.text, 14)}Open notes</button>`}</div>`;
   }
 
@@ -130,22 +144,21 @@
   function guide(data, {state, esc, icon, C}) {
     const key = data.shortcuts?.dictate;
     const id = "dictation-guide";
+    const toggle = data.shortcuts?.gesture === "toggle";
     if (!data.running || (state.dismissedTip || storedDismissedTip) === id) return "";
     return `<section class="today-tip today-guide">
-      <div><h2>Dictate in any app</h2>
-        <p>${key ? `Click where you want to type. Hold ${shortcut(key, esc)} while you speak. Release to paste.` : "Choose a keyboard shortcut to type with your voice."}</p>
-        <a class="btn sm" href="${key ? "#/dictate" : "#/settings/shortcuts"}">${key ? "Add a spelling correction" : "Choose shortcut"}${icon("chevron-right", C.muted, 13)}</a>
-      </div>
+      ${icon("mic", C.muted, 18)}
+      <p>${key ? `${toggle ? "Press" : "Hold"} <a href="#/settings/shortcuts" aria-label="Change dictation shortcut, ${esc(key)}" title="Change shortcut">${shortcut(key, esc)}</a> to dictate. ${toggle ? "Press again" : "Release"} to paste.` : '<a href="#/settings/shortcuts">Choose a dictation shortcut</a>'}</p>
       <button type="button" class="icon-btn sm" aria-label="Dismiss tip" title="Dismiss" data-act="tip-dismiss" data-id="${id}">${icon("close", C.muted, 16)}</button>
     </section>`;
   }
 
-  function figures(stats, {icon, C}) {
-    const apps = Number(stats.apps || 0);
+  function figures(stats) {
+    const number = value => Number(value).toLocaleString();
     return `<div class="today-figures">
-      <div>${icon("mic", C.muted, 16)}<strong class="today-words">${Number(stats.today_words || 0).toLocaleString()}</strong> words today</div>
-      ${stats.saved_minutes == null ? "" : `<div title="Estimated from your dictation time and typing speed">${icon("history", C.muted, 16)}<strong>${Number(stats.saved_minutes).toLocaleString()}</strong> min saved</div>`}
-      ${apps ? `<div>${icon("app", C.muted, 16)}<strong class="today-apps">${apps.toLocaleString()}</strong> ${apps === 1 ? "app" : "apps"}</div>` : ""}
+      ${stats.all_words == null ? "" : `<div><strong class="today-total">${number(stats.all_words)}</strong> total words</div>`}
+      <div><strong class="today-words">${number(stats.today_words || 0)}</strong> words today</div>
+      ${stats.saved_minutes == null ? "" : `<div title="Estimated time saved today compared with typing"><strong>${number(stats.saved_minutes)}</strong> min saved</div>`}
     </div>`;
   }
 
@@ -184,8 +197,8 @@
     const label = !history ? "Recent activity" : mixed ? "Today’s dictations & questions" : "Today’s dictations";
     return `<div class="today-page">${header(data, context)}
       ${banners(data, context)}
-      ${data.day_one ? "" : guide(data, context)}
       <div class="today-layout"><section class="today-main">
+        ${data.day_one ? "" : guide(data, context)}
         ${data.day_one ? setupCard(data, steps, done, nextStep, context) : ""}
         <div class="section-head"><h2>${label}</h2>
           ${data.day_one ? "" : `<span class="note today-count">${Number(s.today_count ?? (data.recent || []).length).toLocaleString()} today</span>
@@ -202,16 +215,21 @@
         <div class="today-list">${recentRows({recent: group.entries, running: data.running}, context)}</div>
         </section>`).join("") : ""}
       </section><aside class="today-rail">
-        ${data.day_one ? "" : `<section class="card home-stats"><h2>Today</h2>${figures(s, context)}</section>`}
-        ${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Save a note</h2><p>Type or dictate a note, then edit or copy it later.</p><button type="button" class="btn btn-secondary sm" data-act="flow-window-open" data-tab="notes">Open notes</button></section>` : `<section class="card summary-card">
-        <h2>${icon("chart", C.muted, 15)}How well Flow hears you</h2>${a.percent == null ? '<p class="note">Read a short passage to check how accurately Flow hears you.</p>' : `<div class="today-accuracy"><span class="accuracy-number">${a.percent == null ? "—" : `${a.percent}%`}</span><span>of your words come out right the first time</span></div>`}
-        ${sparkline(a.series)}
-        ${a.previous_percent != null ? `<div class="today-trend">${icon("check", C.green, 13)} ${a.trend === "steady" ? "Unchanged" : a.trend === "down" ? "Down" : "Up"} from ${a.previous_percent}% on ${shortDate(a.previous_at)}</div>` : ""}
-        <button type="button" class="btn sm" data-act="check-start" title="Read one paragraph aloud, under a minute">${icon("retry", C.text, 13)}${a.percent == null ? "Check accuracy" : "Measure again"}</button>
-      </section><section class="card summary-card"><h2>Privacy</h2>
-        <div class="today-privacy">${icon("shield", C.muted, 15)}<span>${esc(receipt.sentence || `Your audio never left ${HERE}.`)}</span></div>
+        ${data.day_one ? `<section class="card summary-card day-one-tip"><h2>${icon("refine", C.muted, 15)}Save a note</h2><p>Type or dictate a note, then edit or copy it later.</p><button type="button" class="btn btn-secondary sm" data-act="flow-window-open" data-tab="notes">Open notes</button></section>` : `<section class="card summary-card home-stats" aria-label="Dictation statistics">
+        ${figures(s)}
+        <section class="today-accuracy">
+          <h2>Voice accuracy${a.percent == null ? "" : `<span class="accuracy-number">${Number(a.percent)}%</span>`}</h2>
+          ${a.percent == null ? '<p class="note">Read a short passage to see how well Flow hears you.</p>' :
+            sparkline(a.series) || `<meter min="0" max="100" value="${Number(a.percent)}" aria-label="Voice accuracy"></meter>`}
+          ${a.previous_percent != null ? `<div class="today-trend">${a.trend === "steady" ? "Unchanged" : a.trend === "down" ? "Down" : "Up"} from ${a.previous_percent}% on ${shortDate(a.previous_at)}</div>` : ""}
+          <button type="button" class="btn sm" data-act="check-start" title="Read one paragraph aloud, under a minute">${icon("retry", C.text, 13)}${a.percent == null ? "Check accuracy" : "Measure again"}</button>
+        </section>
+        <details class="home-privacy" data-row-menu="home-privacy" ${openMenus.has("home-privacy") ? "open" : ""}>
+          <summary>${icon("shield", C.muted, 15)}Privacy${icon("chevron-down", C.muted, 14)}</summary>
+        <div class="today-privacy"><span>${esc(receipt.sentence || `Your audio never left ${HERE}.`)}</span></div>
         <button type="button" class="quiet-link" data-act="receipt-open">${receipt.texts ? `See the ${receipt.texts} texts` : "View sharing details"}${icon("chevron-right", C.muted, 13)}</button>
         ${state.receiptItems ? `<div class="receipt-detail">${state.receiptItems.map((item) => `<p><span class="note">${esc(item.agent)} · ${esc(item.kind)}</span>${esc(item.text)}</p>`).join("") || '<p class="note">Nothing left this machine today.</p>'}<button type="button" class="quiet-link" data-act="receipt-close">Hide the texts</button></div>` : ""}
+        </details>
       </section>`}</aside></div></div>`;
   }
 
@@ -255,6 +273,9 @@
 
   if (typeof document !== "undefined") {
     document.addEventListener("click", (event) => {
+      for (const details of document.querySelectorAll(".today-actions details[open]")) {
+        if (!details.contains(event.target)) details.open = false;
+      }
       const menu = event.target.closest?.(".row-more[data-row-menu] [role=menuitem]")?.closest("details");
       if (menu) {
         openMenus.delete(menu.dataset.rowMenu);

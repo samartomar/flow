@@ -108,6 +108,7 @@ class TodayService:
         h = self.api._history()
         earlier = {}
         if h.choice == KEEP:
+            playable = h.playable_ids()
             midnight = _midnight(now)
             today_entries = []
             # Home previews three previous active days. History keeps the full list.
@@ -121,13 +122,14 @@ class TodayService:
                 group = earlier.setdefault(day, {"day": day, "entries": [], "count": 0})
                 group["count"] += 1
                 if len(group["entries"]) < 5:
-                    group["entries"].append(_entry_view(entry, now))
+                    group["entries"].append({**_entry_view(entry, now), "playable": entry["id"] in playable})
             answers = {}
             for answer in reversed(h.entries((ANSWERED,))):
                 if answer["at"] >= _midnight(now) and answer.get("conv"):
                     answers[answer["conv"]] = answer["text"]
             views = [_entry_view(e, now) for e in today_entries]
             for row in views:
+                row["playable"] = row["id"] in playable
                 row["side"] = "ask" if row["kind"] == ASKED else "dictate"
                 if row["kind"] == ASKED:
                     row["answer"] = answers.get(row.get("conv"), "")
@@ -143,7 +145,7 @@ class TodayService:
                 recent.append({"id": f"memory-{index}", "side": side,
                                "kind": item["kind"], "text": item["text"],
                                "outcome": "asked" if side == "ask" else "dictated",
-                               "recover": False})
+                               "recover": False, "playable": False})
             today_count = len(recent)
             apps = 0
         snapshot = build_snapshot(s, self.api.home.surface)
@@ -168,6 +170,7 @@ class TodayService:
             "setup": setup,
             "first_run": first_run,
             "recent": recent,
+            "playback_enabled": h.playback_epoch is not None,
             "earlier": list(earlier.values()),
             "mode": live["mode"],
             "workspace": live["workspace"],

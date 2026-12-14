@@ -56,7 +56,9 @@
   }, true);
   window.document?.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    const details = event.target.closest?.(rowMenu);
+    // WebKit may leave focus on the page after clicking a summary.
+    const details = event.target.closest?.(rowMenu) ||
+      window.document.querySelector("details.row-more[open], details.history-more[open]");
     if (!details?.open) return;
     event.stopPropagation();
     details.open = false;

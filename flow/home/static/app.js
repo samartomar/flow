@@ -267,6 +267,14 @@
   window.addEventListener("hashchange", () => closeTools());
   window.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
+    const choice = document.querySelector(".playback-choice[open]");
+    if (choice) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      choice.open = false;
+      choice.querySelector("summary").focus();
+      return;
+    }
     const tool = toolbar.querySelector("details[open]");
     if (!tool) return;
     event.preventDefault();
@@ -1765,7 +1773,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, icon, C, HERE, state: homeState, todayRow, renderHeard, redraw, run, show,
+    return {api, esc, icon, C, HERE, playbackControl, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
       current, location, toast, fetchPage, openFlowWindow};
   }
 
@@ -2009,7 +2017,93 @@
       });
   }
 
+  // Keep the decoded clip only while it plays. Start the AudioContext inside
+  // the click so macOS WebKit can unlock playback before the request resolves.
+  let clip = null;
+  function playbackControl(enabled, paused) {
+    if (paused) return "";
+    return `<details class="playback-choice">
+      <summary title="Original audio playback">${icon("speaker", enabled ? C.green : C.muted, 16)} Playback${enabled ? " on" : ""}</summary>
+      <div class="row-menu"><strong>Original recordings</strong>
+        <p>${enabled ? "Recent dictations are in memory. Turning playback off clears them." :
+          "Keep up to 10 minutes of new dictations in memory on this device until you quit. Older transcripts have no recording."}</p>
+        <button type="button" class="btn sm" data-act="session-playback" data-enable="${!enabled}">${enabled ? "Turn off and clear audio" : "Enable until quit"}</button>
+      </div></details>`;
+  }
+  function playButton(row) {
+    if (!row.playable) return "";
+    const active = clip?.id === row.id;
+    const label = active ? "Stop playback" : "Play recording";
+    return `<button type="button" class="icon-btn sm" data-act="play-clip" data-id="${esc(row.id)}"
+      aria-label="${label}" title="${label}" aria-pressed="${active}">${icon(active ? "stop" : "play", C.text, 18)}</button>`;
+  }
+  function syncClipButtons() {
+    document.querySelectorAll('[data-act="play-clip"]').forEach(button => {
+      const active = clip?.id === button.dataset.id;
+      button.title = active ? "Stop playback" : "Play recording";
+      button.setAttribute("aria-label", button.title);
+      button.setAttribute("aria-pressed", String(active));
+      button.innerHTML = icon(active ? "stop" : "play", C.text, 18);
+    });
+  }
+  function stopClip() {
+    if (!clip) return;
+    const {audio} = clip;
+    clip = null;
+    audio.close().catch(() => {});
+    syncClipButtons();
+  }
+  async function playClip(button) {
+    const id = button.dataset.id;
+    const stop = clip?.id === id;
+    stopClip();
+    if (stop) return;
+    if (live?.capturing) return toast("Finish dictating before playing a recording.");
+    let request;
+    try {
+      const audio = new AudioContext();
+      clip = request = {id, audio};
+      syncClipButtons();
+      const [, result] = await Promise.all([audio.resume(), api("history/audio", {id})]);
+      if (clip !== request) return;
+      const bytes = Uint8Array.from(atob(result.wav), c => c.charCodeAt(0));
+      const buffer = await audio.decodeAudioData(bytes.buffer);
+      if (clip !== request) return;
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      source.onended = () => { if (clip === request) stopClip(); };
+      source.start();
+    } catch (error) {
+      if (request && clip !== request) return;
+      stopClip();
+      toast(error.message || "Could not play this recording.", true);
+    }
+  }
+  window.addEventListener("pagehide", stopClip);
+  window.addEventListener("hashchange", stopClip);
+  document.addEventListener("click", event => {
+    const choice = document.querySelector(".playback-choice[open]");
+    if (choice && !choice.contains(event.target)) choice.open = false;
+    if (clip && event.target.closest('[data-act="history-delete"],[data-act="history-clear"],[data-act="history-pause"]')) stopClip();
+  }, true);
+
   const ACT = {
+    "play-clip": playClip,
+    "session-playback": el => run(async () => {
+      stopClip();
+      const enabled = el.dataset.enable === "true";
+      await api("history/playback", {enabled});
+      return fetchPage(current());
+    }, el.dataset.enable === "true" ? "Playback on for new dictations until quit" : "Recordings cleared"),
+    "export-clip": el => run(async () => {
+      const result = await api("history/export-audio", {id: el.dataset.id});
+      toast("Saved " + result.name + " in Downloads");
+    }, "", false),
+    "copy-original": el => {
+      const row = findEntry(el.dataset.id);
+      if (row?.heard) copy(row.heard, "Original words copied");
+    },
     "flow-window-open": (el) => openFlowWindow(el.dataset.tab, el.dataset.conv || el.dataset.item || ""),
     "failure-fix": (el) => {
       if (recoveryMode) {
@@ -2519,6 +2613,7 @@
     try {
       const previousTheme = live?.theme;
       live = await api("state");
+      if (live.capturing) stopClip();
       if (!appearance.disabled && live.theme && live.theme !== previousTheme &&
           live.theme !== window.flowTheme.current()) updateAppearance(live.theme);
       if (recorderState && live.button_event) recordShortcut(live.button_event);
@@ -2571,7 +2666,11 @@
         || live.exchanges !== cur.exchanges.length);
       if (moving || listening || talked || ((name === "home" || name === "history") && polls % 5 === 0)) {
         const fresh = await fetchPage(name);
-        if (current() === name) { data = fresh; draw(name, false); }
+        // Keep the active menu and its keyboard focus intact across background polls.
+        if (current() === name && !document.querySelector(".playback-choice[open], .row-more[open], .history-more[open]")) {
+          data = fresh;
+          draw(name, false);
+        }
       }
       if (name === "ask") elapsed();
       // The first run re-reads while something on it is moving: the microphone test,

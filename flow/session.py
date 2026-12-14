@@ -578,6 +578,7 @@ class Utterance:
     id: int
     audio: np.ndarray
     generation: int
+    playback_epoch: object | None = None
 
 
 @dataclass(frozen=True)
@@ -1198,6 +1199,12 @@ class Session:
         self.following_up = False
         self.state = State.IDLE
         self._utter: list[np.ndarray] = []
+        self._utter_playback = None
+        self._block_epoch = None
+        self._eligible_blocks = 0
+        self._playback_revision = -1
+        self._playback_ids: tuple[int, ...] = ()
+        self._playback_handoff = None
         #: The audio of the utterance being decoded, kept until routing is done so a
         #: suspected mis-heard command can be re-decoded without asking the user to
         #: say it again.
@@ -1208,8 +1215,8 @@ class Session:
         #: is refused: everything spoken before a deliberate pause belongs to a session
         #: the user stopped.
         self._capture_generation = 0
-        #: A bounded tail of what has been submitted, for inspection only — the record
-        #: that decides anything rides with the work. Bounded because R8 says a long
+        #: The bounded decode tail also supplies opt-in playback by exact utterance
+        #: ID. Never keep extra references for a draft. Bounded because R8 says a long
         #: session costs what a short one costs, and because a list of every utterance
         #: with its audio is a recording of the room.
         self._sent: deque[Utterance] = deque(maxlen=8)
@@ -2907,6 +2914,9 @@ class Session:
             self._count_discarded_blocks(blocks, "editing")
             return
 
+        epoch = getattr(self.history, "playback_epoch", None)
+        if epoch is not self._block_epoch:
+            self._block_epoch, self._eligible_blocks = epoch, 0
         for block in blocks:
             started, stopped = self.gate.push(block, hang_blocks=hang_blocks)
             self._heard_blocks += 1
@@ -2915,10 +2925,16 @@ class Session:
                 self._heard_peak = level
                 self._heard_peak_threshold = self.gate.last_threshold_db
             if self.gate.speaking:
+                if not self._utter:
+                    self._utter_playback = epoch
                 if started:
                     # The gate could only open once it heard something loud, so the
                     # quiet head of that very word is already behind us. Take it back.
                     self._utter.extend(self.gate.take_preroll())
+                    # Never replay pre-roll from before opt-in, even if it was
+                    # needed by the recognizer for the start of the first word.
+                    if len(self._utter) > self._eligible_blocks:
+                        self._utter_playback = None
                 self._utter.append(block)
                 self._last_activity = time.perf_counter()
                 # Neither of the two CLI states may be overwritten here. REFINING was
@@ -2934,6 +2950,7 @@ class Session:
                     self._finalise()
             elif stopped:
                 self._finalise()
+            self._eligible_blocks += 1
 
         # A send trigger the partial decoder heard, once the speaker has stopped. The
         # utterance is spent here — no final, no hangover — because the final would be
@@ -2987,11 +3004,7 @@ class Session:
             return
         audio = np.concatenate(self._utter)
         self._utterance_id += 1
-        record = Utterance(self._utterance_id, audio, self._capture_generation)
-        # Kept only so the *bounded* tail is inspectable — the record that matters travels
-        # with the work. `_sent` exists for the tests and for a reader trying to follow an
-        # id through a log, and it is capped for R8: a long session must cost what a short
-        # one costs, and an unbounded list of every utterance ever spoken is a recording.
+        record = Utterance(self._utterance_id, audio, self._capture_generation, self._utter_playback)
         self._sent.append(record)
         self._last_audio = audio
         # The send words are deliberately *not* handed to the decoder. Biasing toward
@@ -3044,7 +3057,7 @@ class Session:
         a rescue) do not have to invent a reading.
 
         `record` is the utterance this text was decoded *from*, and it is what makes the
-        rescue path honest: `_remember_append` used to read `_last_audio`, a slot the next
+        rescue path honest: `_append_dictation` used to read `_last_audio`, a slot the next
         utterance overwrites, so a slow decode left the rescue pointing at somebody else's
         sound. Also None for the callers that are not a decode — a replay routes text that
         never had audio, and inventing an identity for it would be worse than admitting
@@ -3146,15 +3159,13 @@ class Session:
 
         if not self.draft.text:
             trace("append")
-            self.draft.append(utterance)
-            self._remember_append(utterance, record)
+            self._append_dictation(utterance, record)
             self._after_draft_change()
             return
 
         if forced == "append":
             trace("append")
-            self.draft.append(utterance)
-            self._remember_append(utterance, record)
+            self._append_dictation(utterance, record)
             self._after_draft_change()
             return
 
@@ -3173,8 +3184,7 @@ class Session:
             self.rescue_last_append()
             return
         if p.kind == "append":
-            self.draft.append(utterance)
-            self._remember_append(utterance, record)
+            self._append_dictation(utterance, record)
         elif p.kind == "undo":
             # P8: an undo that lands straight on top of an append is the signature of
             # a command the router read as dictation. Recorded before the undo, since
@@ -3278,6 +3288,7 @@ class Session:
         a minute (decisions.md 2026-09-23, "Correcting a Type paste"). `submitted` is a
         paste Enter went in behind. Every other handover ends what was changeable.
         """
+        handoff, self._playback_handoff = self._playback_handoff, None
         raw = text or ""
         text = raw.strip()
         if not text:
@@ -3324,6 +3335,8 @@ class Session:
                                  "kept_as_said" if self._refine_failed else "dictated")
             if self._refine_failed:
                 fields["style"] = self.refine_kind
+            if handoff and handoff[0] is raw and handoff[1] == self.draft.revision:
+                fields["playback"] = self._dictation_audio(handoff[2])
             entry = self.history.add(DICTATED, text, **fields)
         self._refine_failed = False
         landed = refined is not None and refined["text"].strip() == text
@@ -3414,7 +3427,10 @@ class Session:
         if (not before or before[-1].isspace() or text[0].isspace()
                 or text.startswith(_JOINS_LEFT) or before.endswith(_JOINS_RIGHT)):
             return text
-        return " " + text
+        joined = " " + text
+        if self._playback_handoff and self._playback_handoff[0] is text:
+            self._playback_handoff = (joined, *self._playback_handoff[1:])
+        return joined
 
     def _end_paste_run(self, why: str) -> None:
         fix, self._paste_fix = self._paste_fix, None
@@ -4067,15 +4083,13 @@ class Session:
         if not self.thread.last:
             # Nothing to follow, so this is just dictation with an odd opening.
             if rest:
-                self.draft.append(rest)
-                self._remember_append(rest, record)
+                self._append_dictation(rest, record)
             self._emit("note", "nothing sent yet - treating that as dictation")
             self._after_draft_change()
             return
         self.following_up = True
         if rest:
-            self.draft.append(rest)
-            self._remember_append(rest, record)
+            self._append_dictation(rest, record)
         self._emit("note", f"following up on {len(self.thread)} sent")
         self._after_draft_change()
 
@@ -4101,7 +4115,7 @@ class Session:
             return
         self._recent.append((role, text))
 
-    def _remember_append(self, utterance: str, record: Utterance | None = None) -> None:
+    def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
         """Keep the last dictation, with **its own** audio, for a reinterpretation.
 
         The audio comes from the record this text was decoded from, not from
@@ -4109,9 +4123,31 @@ class Session:
         the next utterance to have been captured meanwhile is the case rescue exists to
         serve, and reading the slot paired the words with the wrong sound.
         """
+        # Track only uninterrupted spoken appends. Never infer a recording from
+        # matching words or from the most recently completed decode.
+        revision = self.draft.revision
+        empty = not self.draft.text
+        self.draft.append(utterance)
+        if empty:
+            self._playback_ids = ()
+        if (record is not None and record.playback_epoch is not None
+                and self.draft.revision == revision + 1
+                and (empty or self._playback_revision == revision)
+                and len(self._playback_ids) < self._sent.maxlen):
+            self._playback_ids += (record.id,)
+            self._playback_revision = self.draft.revision
         self._last_append = Append(utterance, record, self.draft.revision)
         self._remember_recent(RECENT_SAID, utterance)
         self._count_dictation(utterance, record)
+
+    def _dictation_audio(self, ids):
+        epoch = self.history.playback_epoch
+        records = {r.id: r for r in self._sent if r.playback_epoch is epoch}
+        if epoch is None or any(key not in records for key in ids):
+            return None
+        pcm = b"".join((np.clip(records[key].audio, -1, 1) * 32767).astype("<i2").tobytes()
+                       for key in ids)
+        return epoch, pcm
 
     def _count_dictation(self, utterance: str, record: Utterance | None) -> None:
         """Count what just reached the draft from speech. The seam `flow --stats` reads.
@@ -4266,7 +4302,7 @@ class Session:
         that does not contain the word.
 
         The re-decode is of `record`'s audio — the utterance this plan came from — for
-        the same reason `_remember_append` takes one. Asking the decoder to re-listen to
+        the same reason `_append_dictation` takes one. Asking the decoder to re-listen to
         whatever was captured most recently is the version of this that sounds right and
         re-reads a different sentence.
         """
@@ -5945,6 +5981,9 @@ class Session:
         if self._refine_op is not None:
             self._emit("note", "still rewriting - one moment")
             return ""
+        self._playback_handoff = None
+        if (dictate or self.mode == DICTATE) and self._playback_revision == self.draft.revision:
+            self._playback_handoff = (self.draft.text, self.draft.revision + 1, self._playback_ids)
         text = self.draft.clear()
         # Cleared here rather than in `_after_draft_change`, which send() does not call:
         # a stale timestamp would leave the countdown armed against an empty draft.
