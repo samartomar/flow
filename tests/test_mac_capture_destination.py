@@ -25,6 +25,23 @@ class TestCaptureDestination(unittest.TestCase):
         p.session.talk_end.return_value = False
         p.session.toggle_mode.side_effect = lambda to: setattr(p.session, "mode", to)
 
+    def test_pill_opens_compact_even_after_expanding_the_previous_capture(self):
+        p = self.p
+        p.session.history = None
+        p.session.conversation, p.session.exchanges, p.session.reply = "original", [], ""
+        window = p.session.flow_window = FlowWindow(
+            p.session, NoteStore(self.enterContext(tempfile.TemporaryDirectory())), PillLanding(p))
+        for mode in (CONVERSE, REFINE):
+            with self.subTest(mode=mode):
+                window.compact = False
+                p._activate_capsule(mode)
+                self.assertTrue(window.visible)
+                self.assertTrue(window.compact)
+                self.assertFalse(window.sidebar_visible)
+                window.toggle_compact()
+                self.assertFalse(window.compact)
+                p._cancel()
+
     def test_ask_opens_before_the_first_word_and_keeps_its_destination_until_send(self):
         p = self.p
         p._activate_capsule(CONVERSE)

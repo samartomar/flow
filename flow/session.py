@@ -4396,6 +4396,7 @@ class Session:
         """
         return (
             self.auto_ask
+            and not self._holding  # a pause inside manual capture is not a send
             and self.mode == CONVERSE
             and not self.editing
             and self._refine_op is None

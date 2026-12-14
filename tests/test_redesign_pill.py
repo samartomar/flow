@@ -305,7 +305,7 @@ class TestTheSplitIsOneWindowOfThreeCapsules(unittest.TestCase):
             self.assertFalse(later._split_hint)
 
 
-class TestACapsuleClickIsOneUtterance(unittest.TestCase):
+class TestCapsuleClickRecording(unittest.TestCase):
     def started(self, mode=REFINE):
         p = pill(State.LISTENING, mode=DICTATE, panel_flows=False,
                  _split=True, _shell_w=192)
@@ -327,14 +327,27 @@ class TestACapsuleClickIsOneUtterance(unittest.TestCase):
         self.assertEqual(p.session.mode, DICTATE)
         self.assertFalse(p._click_utterance)
 
-    def test_handsfree_pause_ends_the_same_utterance(self):
-        p = self.started(CONVERSE)
-        p._hold_words = "what changed"
-        p.session.draft.text = "what changed"
-        p.session.state = State.DRAFT
-        p.session.busy = False
-        p._pump_click_utterance()
-        p.session.talk_end.assert_called_once_with()
+    def test_handsfree_pauses_keep_both_phrases_until_explicit_stop(self):
+        for mode in (REFINE, CONVERSE):
+            with self.subTest(mode=mode):
+                p = self.started(mode)
+                p.session.busy = p.session.talk_end.return_value = False
+                for draft in ("what changed", "what changed since Friday"):
+                    p._hold_words = p.session.draft.text = draft
+                    p.session.state = State.DRAFT
+                    for _ in range(5):
+                        p._pump_click_utterance()
+                        p._pump_send()
+                    p.session.talk_end.assert_not_called()
+                    p.session.send.assert_not_called()
+                    self.assertTrue(p._press_talking)
+                    self.assertTrue(p.armed)
+                p._activate_capsule(mode)
+                p._pump_send()
+                p._pump_send()
+                p.session.talk_end.assert_called_once_with()
+                p.session.send.assert_called_once_with()
+                self.assertFalse(p._click_utterance)
 
     def test_escape_cancels_and_keeps_a_recoverable_copy(self):
         p = self.started()

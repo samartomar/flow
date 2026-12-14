@@ -284,6 +284,20 @@ class TestTheMicrophoneIsShutAndSaysSo(unittest.TestCase):
 class TestTheCountdownIsHeld(unittest.TestCase):
     """The premature-fire class this item must not ship."""
 
+    def test_auto_ask_cannot_send_during_a_recording_pause(self):
+        s = session()
+        self.addCleanup(s.close)
+        s.toggle_mode(to=CONVERSE)
+        s.auto_ask = True
+        s.talk_start()
+        s.draft.set("first thought")
+        s._after_draft_change()
+        s._settled_at = time.perf_counter() - AUTO_ASK_SEC - 10
+        with mock.patch.object(s, "send") as send:
+            s._pump_auto_ask()
+            send.assert_not_called()
+        self.assertIsNone(s.auto_ask_in)
+
     def test_nothing_is_asked_while_the_editor_is_open(self):
         s = session()
         s.toggle_mode(to=CONVERSE)

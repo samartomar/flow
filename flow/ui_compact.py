@@ -1998,7 +1998,7 @@ class CompactPill(tk.Tk):
             if name == "toggle":
                 self._toggle()
             elif name in ("refine_once", "ask_once"):
-                self._toggle_capture(REFINE if name == "refine_once" else CONVERSE)
+                self._activate_capsule(REFINE if name == "refine_once" else CONVERSE)
             elif name == "warm":
                 # The chord's press-down, one put ahead of `talk`, so the
                 # models load during the hold instead of inside the sentence.
@@ -3548,9 +3548,9 @@ class CompactPill(tk.Tk):
         if mode == DICTATE:
             self._toggle()
         else:
-            self._toggle_capture(mode)
+            self._toggle_capture(mode, compact=True)
 
-    def _toggle_capture(self, mode: str) -> None:
+    def _toggle_capture(self, mode: str, *, compact: bool = False) -> None:
         """One start/stop path for a shortcut, the pill and the conversation mic."""
         live = vars(self.session).get("ask_live")
         if live is not None and live.enabled:
@@ -3585,6 +3585,10 @@ class CompactPill(tk.Tk):
             self._restore_click_mode()
         elif self._mac_workspace() and (mode == CONVERSE or self._refine_destination() == "notes"):
             self._click_window = self.session.flow_window
+            # Open external captures beside the user’s work. The mic inside
+            # an existing conversation keeps the layout the user selected.
+            if compact:
+                self._click_window.compact = True
             self._click_window.begin_capture("ask" if mode == CONVERSE else "notes")
 
     def _restore_click_mode(self) -> None:
@@ -3604,20 +3608,12 @@ class CompactPill(tk.Tk):
             window.end_capture()
 
     def _pump_click_utterance(self) -> None:
-        if not self._click_utterance:
-            return
-        if not self._press_talking:
-            # Closing the panel can dismiss a pending send during final decode.
-            if not (self._ask_pending or self._send_pending):
-                self._restore_click_mode()
-            return
-        if self.session.busy:
-            return
-        if self.session.state is not State.DRAFT:
-            return
-        draft = getattr(self.session.draft, "text", "")
-        if self._hold_words or (isinstance(draft, str) and draft != self._draft_at_hold):
-            self._talk_end(send=True)
+        # The speech gate can settle any number of phrases into DRAFT.
+        # Only an explicit stop ends the capture. If the panel dismissed a
+        # pending send after that stop, release the borrowed mode here.
+        if (self._click_utterance and not self._press_talking
+                and not (self._ask_pending or self._send_pending)):
+            self._restore_click_mode()
 
     def _cancel(self) -> None:
         if not self._press_talking and not self._click_utterance:
