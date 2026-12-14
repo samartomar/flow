@@ -48,6 +48,34 @@ class TestConversationConsent(unittest.TestCase):
 
 
 class TestSessionStreaming(unittest.TestCase):
+    def test_spoken_ask_stays_in_one_window_after_shortcut_restores_dictate(self):
+        from test_ask_stream import session as real_session
+        from flow.session import CONVERSE, DICTATE
+
+        s = real_session()
+        self.addCleanup(s.close)
+        s.flow_window = mock.Mock()
+        s.mode = CONVERSE
+        s._ask_op = 7
+        s.toggle_mode(to=DICTATE)
+        s._partial_reply(7, False, "First")
+        s._ask_result = (7, ("First response", "local"), ())
+        s._pump_ask()
+        events = [(ev.kind, ev.text) for ev in s.events()
+                  if ev.kind in ("window_partial", "answer", "reply_partial", "reply")]
+        self.assertEqual(events, [("window_partial", "First"), ("answer", "First response")])
+        self.assertEqual(s.exchanges[-1]["text"], "First response")
+
+    def test_ask_with_a_window_does_not_open_a_second_recording_panel(self):
+        from test_ui_compact import panel_pill
+        from flow.session import CONVERSE
+
+        p = panel_pill(mode=CONVERSE, panel_flows=True)
+        p.session.flow_window = mock.Mock()
+        p._talk_start()
+        self.assertTrue(p._press_talking)
+        self.assertFalse(p._panel_open)
+
     def test_typed_ask_streams_to_the_window_not_the_pill_card(self):
         from test_ask_stream import session as real_session
 
@@ -101,6 +129,11 @@ class TestPillConversationHome(unittest.TestCase):
         p.session.flow_window = mock.Mock()
         p.session.talk_end.return_value = True
         p._talk_end(send=True)
+        p.session.flow_window.open.assert_not_called()
+        p.session.draft.text = "follow up"
+        p.session.busy = False
+        p._pump_send()
+        p.session.send.assert_called_once_with()
         p.session.flow_window.open.assert_called_once_with("conversation")
 
 
@@ -112,6 +145,16 @@ class TestConversationActions(unittest.TestCase):
 
     def window(self, s=None, landing=None):
         return FlowWindow(s or session(), self.store, landing=landing or Landing())
+
+    def test_refine_card_does_not_replace_the_open_conversations_answer(self):
+        s = session()
+        w = self.window(s)
+        s.flow_window = w
+        w.open_conversation()
+        w.offer_event(SimpleNamespace(kind="answer", text="Ask result"))
+        w.offer_event(SimpleNamespace(kind="reply", text="Refine result"))
+        w.pump_events()
+        self.assertEqual(w.current_answer, "Ask result")
 
     def test_streaming_answer_arrives_in_the_conversation_with_all_actions(self):
         s = session(exchanges=[make_entry(ASKED, "Where does retry live?")])

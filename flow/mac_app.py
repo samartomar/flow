@@ -5,13 +5,15 @@ permissions, and starts this core with `FLOW_APP=1`. The two talk over the core'
 pipes, the shape `keys_mac` already uses with `flow_keys`:
 
 - **in, on stdin**, one command a line, each the same thing the pill's own menu does:
-  `open-home`, `paste-last`, `show-pill`, `hide-pill`, `pin` (pin the window you are in,
-  or let the pin go: the pill's pin end), `mode <dictate|refine|converse>`, `quit`; and
+  `open-home [page]`, `open-notes`, `paste-last`, `show-pill`, `hide-pill`,
+  `toggle-draft`, `hide-hour`, `pin` (pin the window you are in, or let the pin go: the
+  pill's pin end), `mode <dictate|refine|converse>`, `quit`; and
   `access <mic> <listen> <ax>`, each `on`, `off` or `ask` (not asked yet): the three
   permissions as Flow.app sees them, sent at start and whenever one changes, which Home's
   first run draws (Mac parity slice 4). It is kept here, not handed to the pill.
 - **out, on stdout**, lines that start `@flow-app `: `ready`, `mode <m>`, `last 0|1`,
-  `fn 0|1` (whether Fn is a talk key, so the menu offers its keyboard tip only then),
+  `last-text <base64>`, `status <base64>` (the Ready menu's microphone and agent),
+  `draft 0|1`, `fn 0|1` (the legacy keyboard state),
   `state idle|listening|speaking` (the legacy activity line), `health <state>`,
   `failure-info <code> <sentence-base64> <label-base64> <action>` (the shared ladder),
   `failure <code>` / `fixed <code>` (the shared snapshot), and `pill 0|1` (whether the
@@ -107,6 +109,9 @@ def state_of(session) -> str:
     mic is deaf while Flow talks (`Session.hearing`). Only a real True counts."""
     if getattr(session, "talking", False) is True:
         return "speaking"
+    live = getattr(session, "ask_live", None)
+    if getattr(live, "enabled", False) is True:
+        return "speaking" if live.speaking else "listening"
     if getattr(session, "capturing", False) is True:
         return "listening"
     return "idle"
@@ -132,6 +137,18 @@ def target_name(surface) -> str:
         return name or "-"
     except Exception:  # noqa: BLE001
         return "-"
+
+
+def encoded(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def status_line(snapshot: dict) -> str:
+    """The microphone and agent named in the Ready menu's disabled status row."""
+    mic = snapshot["mic"]["name"] or "No microphone"
+    provider = snapshot["agent"]["name"]
+    agent = {"claude": "Claude Code", "codex": "Codex"}.get(provider, provider)
+    return " · ".join(part for part in (mic, agent) if part)
 
 
 def fn_talks(hotkeys) -> bool:
@@ -245,6 +262,12 @@ class Link:
                 s.hide_pill()
             elif word == "pin" and callable(getattr(s, "_toggle_pin", None)):
                 s._toggle_pin()
+            elif word == "open-notes" and callable(getattr(s, "_open_notes", None)):
+                s._open_notes()
+            elif word == "toggle-draft" and callable(getattr(s, "_toggle_landing", None)):
+                s._toggle_landing()
+            elif word == "hide-hour" and callable(getattr(s, "_hide_for_hour", None)):
+                s._hide_for_hour()
             elif word == "mode" and arg in MODES:
                 s._pick_mode(arg)
             elif word == "quit":
@@ -259,8 +282,7 @@ class Link:
         from .failure import _CAUSES
 
         for code, (sentence, label, action) in _CAUSES.items():
-            encode = lambda text: base64.b64encode(text.encode("utf-8")).decode("ascii")
-            self.emit("failure-info", code, encode(sentence), encode(label), action)
+            self.emit("failure-info", code, encoded(sentence), encoded(label), action)
 
     def report(self) -> None:
         """Tell Flow.app what its menu shows, when it changed."""
@@ -271,6 +293,10 @@ class Link:
         last = getattr(session, "last_handed", "")
         self._say("mode", mode if mode in MODES else "")
         self._say("last", "1" if isinstance(last, str) and last else "0")
+        last_text = encoded(last) if isinstance(last, str) else ""
+        if self._said.get("last-text") != last_text:
+            self._said["last-text"] = last_text
+            self.emit("last-text", last_text)
         self._say("fn", "1" if fn_talks(getattr(self.surface, "hotkeys", None)) else "0")
         self._say("state", state_of(session))
         self._say("pill", "1" if getattr(self.surface, "pill_wanted", False) is True else "0")
@@ -279,6 +305,9 @@ class Link:
         from .snapshot import build_snapshot
 
         snap = build_snapshot(session, self.surface, access=self.access)
+        self._say("status", encoded(status_line(snap)))
+        holds = getattr(self.surface, "_holds_here", None)
+        self._say("draft", "1" if callable(holds) and holds() is True else "0")
         self._say("health", snap["health"])
         failures = ",".join(f["code"] for f in snap["failures"])
         if self._said.get("failures") != failures:

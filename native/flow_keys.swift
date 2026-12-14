@@ -206,6 +206,8 @@ final class Keys {
             emit("K")
         case .leftMouseDown, .rightMouseDown:
             // An ordinary click can move the caret. Its window is all Flow may know.
+            let name = type == .leftMouseDown ? "mouse1" : "mouse2"
+            emit("b \(name) \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
             emit("c \(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))")
         case .otherMouseDown, .otherMouseUp:
             let button = event.getIntegerValueField(.mouseEventButtonNumber)
@@ -602,9 +604,11 @@ func post(_ key: CGKeyCode, command: Bool) -> Bool {
     else { return false }
     // A private source, and flags set outright, so what the target reads is exactly
     // Cmd (or nothing) rather than whatever the combined session state holds.
-    let flags: CGEventFlags = command ? .maskCommand : []
+    // A Command flag on key-up leaves hidSystemState reporting Command
+    // until another keyboard event. A second paste can then refuse itself.
+    down.flags = command ? .maskCommand : []
+    up.flags = []
     for event in [down, up] {
-        event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: INPUT_MARK)
     }
     down.post(tap: .cghidEventTap)
@@ -647,8 +651,10 @@ func paste(pid: pid_t, submit: Bool, back: Int = 0, window: Int = 0,
     // Asked again after the waits, which is where another window could have come
     // forward: the payload was prepared for this app and must not land in another.
     guard frontPid() == pid else { return "front" }
-    if back > 0 {
+    if window != 0 || back > 0 {
         guard window != 0, frontWindow() == window else { return "window" }
+    }
+    if back > 0 {
         for _ in 0..<back {
             guard post(KEY_DELETE, command: false) else { return "access" }
         }
@@ -659,7 +665,7 @@ func paste(pid: pid_t, submit: Bool, back: Int = 0, window: Int = 0,
         // The paste lands first; without the gap both events can arrive in one turn
         // of the target's run loop and the Return can win.
         _ = wait(0.05, until: { false })
-        guard frontPid() == pid else { return "submit" }
+        guard frontPid() == pid, window == 0 || frontWindow() == window else { return "submit" }
         _ = post(KEY_RETURN, command: false)
     }
     return nil

@@ -12,7 +12,7 @@
       "x": 0,
       "y": -200,
       "w": 700,
-      "text": "Three things, one pill.\nThe glyph colour is which thing (Type, Refine, Ask); the ring colour is what Flow is doing (hearing, CLI, wrong). Tap cycles the mode, hold talks, right-click is the only menu.\nA panel never replaces the pill: it rises above it and the pill becomes its foot, still holdable."
+      "text": "Three primary capsules, one 192×34 pill (decided 2026-12-13).\nThe icon colour is which thing (Dictate, Refine, Ask); the active capsule's ring colour is what Flow is doing (hearing, CLI, wrong). Click a capsule for one utterance; its chevron opens that mode's menu.\nA panel never replaces the primary capsules: it rises above the same three capsules, which stay mounted and holdable."
     },
     {
       "id": "same-panel",

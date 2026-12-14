@@ -77,6 +77,96 @@ class TestWindowStates(unittest.TestCase):
     def window(self, s=None, landing=None):
         return FlowWindow(s or session(), self.store, landing=landing)
 
+    def test_theme_toggle_uses_effective_system_appearance_and_rolls_back_failed_save(self):
+        profile = SimpleNamespace(theme="system", save=mock.Mock(return_value=True))
+        w = self.window(session(profile=profile))
+        with mock.patch("flow.flow_window._system_dark", return_value=True):
+            w.toggle_theme()
+        self.assertEqual(profile.theme, "light")
+        profile.save.return_value = False
+        w.toggle_theme()
+        self.assertEqual(profile.theme, "light")
+        self.assertIn("Could not save", w.notice)
+
+    def test_refine_keeps_the_original_target_when_focus_moves(self):
+        landing = Landing()
+        w = self.window(landing=landing)
+        w.open_refine_note("send the plan", target=88, target_app="Mail")
+        self.assertEqual(w.current.target_app, "Mail")
+        w.send_note()
+        self.assertEqual(landing.calls, [("send the plan", 88)])
+
+    def test_no_original_target_cannot_send_to_a_later_window(self):
+        landing = Landing()
+        w = self.window(landing=landing)
+        w.open_refine_note("keep this", target=0)
+        self.assertFalse(w.current.target_app)
+        self.assertIn("no target", w.send_note())
+        self.assertFalse(landing.calls)
+
+    def test_refine_from_capture_preserves_original_until_acceptance(self):
+        s = session(refine_writing=mock.Mock(return_value=True))
+        landing = Landing()
+        w = self.window(s, landing)
+        w.open_refine_note("send the plan")
+        self.assertTrue(w.visible and w.current.choose_style)
+        self.assertFalse(w.activated)
+        w.preview_refinement("email")
+        s.refine_writing.assert_called_once_with("send the plan", "email", complete=mock.ANY)
+        s.refine_writing.call_args.kwargs["complete"]("Hi team, here is the plan.", "")
+        self.assertEqual(w.current_note.text, "send the plan")
+        self.assertFalse(landing.calls)
+        w.accept_refinement()
+        note = w.current_note
+        self.assertEqual([v.label for v in note.versions], [YOU_SAID, "Refine as an email"])
+        self.assertEqual(note.text, "Hi team, here is the plan.")
+        self.assertEqual(w.send_note(), "")
+        self.assertEqual(landing.calls, [(note.text, 99)])
+        w.restore_version(note.versions[0].id)
+        self.assertEqual(w.current_note.text, "send the plan")
+
+    def test_refine_preview_stays_with_source_tab_and_rejects_stale_result(self):
+        s = session(refine_writing=mock.Mock(return_value=True))
+        w = self.window(s)
+        w.open_refine_note("first")
+        first = w.current
+        w.preview_refinement("tidy")
+        w.open_refine_note("second")
+        s.refine_writing.call_args.kwargs["complete"]("First.", "")
+        self.assertIsNone(w.current.refinement)
+        w.select_tab(first)
+        self.assertEqual(first.refinement.result, "First.")
+        w.type_note("later edit")
+        w.accept_refinement()
+        self.assertEqual(w.current_note.text, "later edit")
+        w.preview_refinement("message")
+        w.discard_refinement()
+        s.refine_writing.call_args.kwargs["complete"]("Late", "")
+        self.assertIsNone(first.refinement)
+        self.assertEqual(w.current_note.text, "later edit")
+
+    def test_custom_preview_keeps_its_label_after_style_is_removed(self):
+        from flow import kinds
+        s = session(refine_writing=mock.Mock(return_value=True))
+        w = self.window(s)
+        w.open_refine_note("standup now")
+        with mock.patch.dict(kinds._CUSTOM, clear=True):
+            kinds.register([{"key": "my:standup", "name": "Standup"}])
+            w.preview_refinement("my:standup")
+            s.refine_writing.call_args.kwargs["complete"]("Today’s plan", "")
+            w.accept_refinement()
+        self.assertEqual(w.current_note.versions[-1].label, "Refine in the Standup style")
+
+    def test_manual_style_failure_keeps_original(self):
+        s = session(refine_writing=mock.Mock(return_value=True))
+        w = self.window(s)
+        w.open_refine_note("original")
+        w.preview_refinement("prompt")
+        s.refine_writing.call_args.kwargs["complete"](None, "Agent unavailable")
+        self.assertEqual(w.current.refine_notice, "Agent unavailable")
+        self.assertEqual(w.current_note.text, "original")
+        self.assertTrue(w.current.choose_style)
+
     def test_open_is_unfocused_until_clicked_and_minimises_to_the_tab_strip(self):
         w = self.window()
         w.new_note("A note")
@@ -173,6 +263,24 @@ class TestWindowStates(unittest.TestCase):
         body = str([item for item in canvas.texts if item[0][1] >= 66])
         self.assertNotIn("Question A", body)
         self.assertIn("Question B", body)
+
+    def test_home_reopens_an_existing_tab_without_another_conversations_answer(self):
+        s = session(conversation="conv-a", exchanges=[make_entry(ASKED, "Unanswered")])
+        w = self.window(s)
+        w.open_conversation()
+        s.conversation = "conv-b"
+        s.exchanges = [make_entry(ASKED, "Question B"), make_entry(ANSWERED, "Answer B")]
+        s.reply = "Answer B"
+        w.open_conversation()
+
+        w.open("conversations", "conv-a")
+
+        self.assertEqual(s.conversation, "conv-a")
+        self.assertEqual(w.current_answer, "")
+        self.assertEqual(w.suggestions(), [])
+        self.assertEqual([entry["text"] for entry in s.exchanges], ["Unanswered"])
+        w.open("conversations", "conv-b")
+        self.assertEqual(w.current_answer, "Answer B")
 
     def test_open_notes_selects_a_note_even_when_a_conversation_was_current(self):
         w = self.window()
@@ -506,19 +614,23 @@ class TestFormattedAnswers(unittest.TestCase):
                             for chunk, tags in text.inserts))
         self.assertTrue(any("link" in tags and chunk == "Runbook"
                             for chunk, tags in text.inserts))
-        text.bindings[("link", "<Button-1>")](None)
+        specific = [key for key in text.bindings if key[0].startswith("link-")]
+        self.assertEqual(len(specific), 1)
+        text.bindings[specific[0]](None)
         opened.assert_called_once_with("https://example.com/runbook")
 
-    def test_links_in_different_answers_keep_distinct_bindings(self):
+    def test_two_answer_links_bind_only_their_own_urls(self):
         text = FakeText()
         opened = mock.Mock()
-        render_answer(text, "[First](https://example.com/one)", open_link=opened, clear=False)
-        render_answer(text, "[Second](https://example.com/two)", open_link=opened, clear=False)
-        specific = [key for key in text.bindings if key[0] != "link"]
+        render_answer(text, "[First](https://example.com/one) and [Second](https://example.com/two)",
+                      open_link=opened)
+        specific = [key for key in text.bindings if key[0].startswith("link-")]
         self.assertEqual(len(specific), 2)
+        self.assertNotIn(("link", "<Button-1>"), text.bindings)
         for key, url in zip(specific, ("https://example.com/one", "https://example.com/two")):
             text.bindings[key](None)
-            opened.assert_called_with(url)
+        self.assertEqual(opened.call_args_list, [
+            mock.call("https://example.com/one"), mock.call("https://example.com/two")])
 
 
 if __name__ == "__main__":

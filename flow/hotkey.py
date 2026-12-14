@@ -924,6 +924,7 @@ class Chord:
 # -- mouse and headset holds ---------------------------------------------------------
 
 WH_MOUSE_LL = 14
+WM_LBUTTONDOWN, WM_RBUTTONDOWN = 0x0201, 0x0204
 WM_MBUTTONDOWN, WM_MBUTTONUP = 0x0207, 0x0208
 WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
 VK_MEDIA_PLAY_PAUSE = 0xB3
@@ -940,6 +941,10 @@ def headset_event(message: int, virtual_key: int) -> tuple[str, str] | None:
 
 
 def button_event(message: int, mouse_data: int = 0) -> tuple[str, str] | None:
+    if message == WM_LBUTTONDOWN:
+        return "b", "mouse1"
+    if message == WM_RBUTTONDOWN:
+        return "b", "mouse2"
     if message in (WM_MBUTTONDOWN, WM_MBUTTONUP):
         return ("b" if message == WM_MBUTTONDOWN else "B"), "mouse3"
     if message in (WM_XBUTTONDOWN, WM_XBUTTONUP):
@@ -961,6 +966,7 @@ class MouseHook:
         self.presses = presses
         self.listeners = []
         self.button_events = queue.Queue()
+        self.recorder_events = queue.Queue()
         self.installed = False
         self._hook = None
         self._key_hook = None
@@ -981,6 +987,7 @@ class MouseHook:
 
     def feed(self, kind: str, name: str) -> None:
         self.button_events.put((kind, name))
+        self.recorder_events.put((kind, name))
         for listener in list(self.listeners):
             listener.feed(kind, name)
 

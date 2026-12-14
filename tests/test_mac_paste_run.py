@@ -131,6 +131,11 @@ class TheLongForm(unittest.TestCase):
         self.assertIsNone(helper.paste(42, submit=True))
         self.assertEqual(pipe.written, ["paste 1 42 1\n"])
 
+    def test_a_targeted_paste_also_verifies_the_window_without_deleting(self):
+        helper, pipe = wired()
+        self.assertIsNone(helper.paste(42, window=9001))
+        self.assertEqual(pipe.written, ["paste 1 42 0 0 9001 1\n"])
+
     def test_a_take_back_names_its_count_and_its_window(self):
         helper, pipe = wired()
         self.assertIsNone(helper.paste(42, back=16, window=9001))
@@ -148,6 +153,11 @@ class TheLongForm(unittest.TestCase):
 
 class TheHelperSource(unittest.TestCase):
     """What only a real Mac can run, held in place by reading the Swift."""
+
+    def test_command_is_released_on_the_paste_key_up(self):
+        post = self.src.split("func post(", 1)[1].split("down.post(", 1)[0]
+        self.assertIn("down.flags = command ? .maskCommand : []", post)
+        self.assertIn("up.flags = []", post)
 
     def setUp(self):
         self.src = SWIFT.read_text(encoding="utf-8")

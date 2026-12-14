@@ -13,7 +13,7 @@ Saying words and having them land rewritten in a chosen style by the agent CLI.
 _Avoid_: Polish (as a name for the job), rewrite mode
 
 **Ask**:
-Putting a question to the agent CLI and getting an answer on Flow's answer card, as a conversation that remembers earlier turns.
+Putting a question to the agent CLI and getting an answer in a conversation in the Flow window, which remembers earlier turns.
 _Avoid_: Converse, chat, query
 
 ## Keys

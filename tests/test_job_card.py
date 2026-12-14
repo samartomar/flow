@@ -48,8 +48,9 @@ class TestItComesUp(unittest.TestCase):
         news(p)
         self.assertTrue(p._panel_open)
         self.assertEqual(p._panel_mode, uc.JOB)
-        self.assertEqual(p._panel_heard, "claude - the hotkey test - needs you")
-        self.assertIn("2. add the test", p._panel_result)
+        self.assertIn("1. find the chord", p._panel_heard)
+        self.assertIn("Claude Code waits for you.", p._panel_heard)
+        self.assertEqual(p._panel_result, "")
         spec = p._spec()
         self.assertTrue(spec["send"] and spec["decline"])
         self.assertFalse(p._can_edit())
@@ -87,13 +88,14 @@ class TestItIsAnswered(unittest.TestCase):
         p._panel_send()
         p.session.answer_job.assert_called_once_with(1, "exit-plan-default")
 
-    def test_not_this_is_its_last(self):
+    def test_see_the_plan_opens_the_agents_detail(self):
         p = card_pill(waiting_job())
         news(p)
         layout = p._panel_layout()
-        x1, y1, x2, y2 = p._card_action_rects(layout.footer_y)["job_decline"]
+        x1, y1, x2, y2 = p._card_action_rects(layout.footer_y)["job_plan"]
         p._panel_click(mock.Mock(x=p.dev((x1 + x2) // 2), y=p.dev((y1 + y2) // 2)))
-        p.session.answer_job.assert_called_once_with(1, "reject")
+        self.assertIn("2. add the test", p._panel_result)
+        p.session.answer_job.assert_not_called()
 
     def test_a_job_at_work_shows_no_buttons(self):
         job = waiting_job()

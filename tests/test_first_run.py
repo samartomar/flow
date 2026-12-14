@@ -108,7 +108,34 @@ def wait_for(test, check, timeout=5.0):
 # ------------------------------------------------------------------------------ the eight steps
 
 
+class TestOnboardingService(unittest.TestCase):
+    def test_start_routes_use_the_self_registered_onboarding_service(self):
+        from flow.home.services.onboarding import OnboardingService
+
+        h = Pumped(self)
+        route = h.home.api._page_routes["start_page"]
+        self.assertIsInstance(route.__self__, OnboardingService)
+        self.assertEqual(h.call("/api/start", method="GET")[0], 200)
+
+
 class TestTheEightSteps(unittest.TestCase):
+    def test_optional_name_and_playback_preferences_survive_restart(self):
+        h = Pumped(self)
+        status, page = h.call("/api/start/step", {
+            "step": "welcome", "action": "continue", "display_name": "  Samar  ",
+        })
+        self.assertEqual(status, 200, page)
+        self.assertEqual(h.call("/api/home", method="GET")[1]["display_name"], "Samar")
+        self.assertTrue(h.profile.keep_audio_session)
+        h.call("/api/history/choice", {"choice": "keep"})
+        self.assertEqual(h.call("/api/history/playback", {"enabled": False})[0], 200)
+        saved = Profile(h.profile.path)
+        saved.load()
+        self.assertEqual(saved.display_name, "Samar")
+        self.assertFalse(saved.keep_audio_session)
+        self.assertEqual(h.call("/api/settings/name", {"display_name": ""})[0], 200)
+        self.assertEqual(h.call("/api/home", method="GET")[1]["display_name"], "")
+
     def test_the_order_is_fixed_and_a_finished_action_writes_no_text(self):
         h = Pumped(self)
         status, page = h.call("/api/start", method="GET")
@@ -624,7 +651,7 @@ class TestHandsFreeIsSaidWhereTheKeysAlreadyAre(unittest.TestCase):
         # silently falls back to the shipped default - which is the bug this half exists
         # to prevent.
         api = (Path(__file__).resolve().parent.parent / "flow" / "home" /
-               "page_services.py").read_text(encoding="utf-8")
+               "services" / "onboarding.py").read_text(encoding="utf-8")
         self.assertIn('"send": {"word": self.api._send_word()}', api)
         self.assertIn("def _send_word", api)
 

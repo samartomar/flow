@@ -13,13 +13,17 @@ around `Shell_NotifyIconW`, verified against the real shell by hand; what these 
 the decision Flow makes around it.
 """
 
+import importlib.util
 import queue
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import flow.tray as tray
 import flow.ui as ui
+import flow.ui_compact as compact
 
 
 #: Constructing a `Tray` needs `_WNDPROC`, which exists only on Windows — see
@@ -179,6 +183,9 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
         icon.health = "ready"
         icon.failure = None
         icon.events = queue.Queue()
+        icon._notification_code = ""
+        icon._notification_action = ""
+        icon._toast_hwnd = 0
         return icon
 
     def test_all_five_health_states_have_words_and_modify_the_real_icon_record(self):
@@ -196,20 +203,212 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
                 self.assertEqual(data.szTip, f"Flow: {word}")
                 self.assertEqual(shell.Shell_NotifyIconW.call_args.args[0], tray._NIM_MODIFY)
 
+    def test_a_blocked_microphone_names_the_cause_in_the_tooltip(self):
+        icon = self.icon()
+        shell = mock.Mock()
+        failure = {"code": "mic_gone", "sentence": "The microphone is unavailable.",
+                   "fix": {"label": "Open microphone settings",
+                           "action": "choose_microphone"}}
+        with mock.patch.object(tray, "_shell", return_value=shell), \
+                mock.patch.object(icon, "_load_health_icon", return_value=0):
+            icon.set_health("needs_you", failure)
+        self.assertEqual(icon.title, "Flow: microphone blocked")
+        data = shell.Shell_NotifyIconW.call_args.args[1]._obj
+        self.assertEqual(data.szTip, "Flow: microphone blocked")
+
+    def test_each_health_loads_its_drawn_waveform_for_the_os_theme_and_dpi(self):
+        for health in ("ready", "listening", "working", "needs_you", "stopped"):
+            for theme in ("light", "dark"):
+                with self.subTest(health=health, theme=theme):
+                    icon = self.icon()
+                    icon.health = health
+                    user32 = mock.Mock()
+                    user32.GetSystemMetrics.return_value = 24
+                    user32.CreateIconFromResourceEx.return_value = 0x1234
+                    with mock.patch.object(tray.ctypes, "windll",
+                                           mock.Mock(user32=user32), create=True), \
+                            mock.patch.object(tray, "_windows_theme", return_value=theme), \
+                            mock.patch.object(tray, "icon_resource", return_value=b"DIB") as resource:
+                        handle = icon._load_health_icon()
+                    self.assertEqual(handle, 0x1234)
+                    resource.assert_called_once_with(health, theme, 24)
+                    args = user32.CreateIconFromResourceEx.call_args.args
+                    self.assertEqual(tray.ctypes.string_at(args[0], args[1]), b"DIB")
+                    self.assertEqual(args[1:], (3, True, 0x00030000, 24, 24, 0))
+                    user32.LoadImageW.assert_not_called()
+                    self.assertEqual(icon._hicon, 0x1234)
+
+    def test_the_developer_exporter_round_trips_runtime_icons_without_packaged_assets(self):
+        from scripts import make_tray_icons
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(make_tray_icons.main(["--output", directory]), 0)
+            self.assertEqual(make_tray_icons.main(["--output", directory, "--check"]), 0)
+            self.assertEqual(len(list(Path(directory).glob("*.ico"))), 10)
+
+    def menu(self, icon, chosen=0):
+        user32 = mock.Mock()
+        user32.CreatePopupMenu.side_effect = (9, 10)
+        user32.TrackPopupMenu.return_value = chosen
+        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+            icon._popup()
+        return user32
+
+    def labels(self, user32, menu=9):
+        return [call.args[3] for call in user32.AppendMenuW.call_args_list
+                if call.args[0] == menu and call.args[3] is not None]
+
+    def test_the_ready_menu_is_complete_and_in_the_drawn_order(self):
+        icon = self.icon()
+        user32 = self.menu(icon)
+        self.assertEqual(self.labels(user32), [
+            "Ready", "Open Flow", "Open notes\tAlt+Shift+S",
+            "Paste last\tAlt+Shift+Z", "Show the pill", "Microphone",
+            "Hide the pill for an hour", "Settings", "Quit Flow",
+        ])
+        show = next(call for call in user32.AppendMenuW.call_args_list
+                    if call.args[3] == "Show the pill")
+        self.assertTrue(show.args[1] & tray._MF_CHECKED)
+
+    def test_the_needs_you_menu_puts_its_cause_and_fix_first(self):
+        icon = self.icon()
+        icon.health = "needs_you"
+        icon.failure = {
+            "code": "mic_gone", "sentence": "Windows privacy settings block it.",
+            "fix": {"label": "Open microphone settings", "action": "choose_microphone"},
+        }
+        user32 = self.menu(icon)
+        self.assertEqual(self.labels(user32)[:4], [
+            "Microphone blocked", "Windows privacy settings block it.",
+            "Open microphone settings", "Open Flow",
+        ])
+        self.assertEqual(self.labels(user32)[4:], [
+            "Open notes\tAlt+Shift+S", "Paste last\tAlt+Shift+Z", "Show the pill",
+            "Microphone", "Hide the pill for an hour", "Settings", "Quit Flow",
+        ])
+
     def test_a_stopped_menu_offers_the_two_decided_recovery_actions(self):
         icon = self.icon()
         icon.health = "stopped"
         icon.failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
                         "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        user32 = self.menu(icon)
+        self.assertEqual(self.labels(user32), [
+            "Dictation has stopped", "Restart dictation", "Report the crash…",
+            "Open Flow", "Settings", "Quit Flow",
+        ])
+
+    def test_the_complete_menu_actions_reach_the_existing_ui_queue(self):
+        expected = {
+            tray._ID_OPEN_NOTES: tray.OPEN_NOTES,
+            tray._ID_SETTINGS: tray.SETTINGS,
+            tray._ID_MICROPHONE: tray.MICROPHONE,
+            tray._ID_HIDE_HOUR: tray.HIDE_HOUR,
+        }
+        for command, event in expected.items():
+            with self.subTest(event=event):
+                icon = self.icon()
+                self.menu(icon, command)
+                self.assertEqual(icon.events.get_nowait(), event)
+
+    def test_the_windows_action_queue_reaches_real_compact_pill_methods(self):
+        p = compact.CompactPill.__new__(compact.CompactPill)
+        icon = self.icon()
+        p._tray = icon
+        p._tray_events = icon.events
+        p._hidden = False
+        p._open_notes = mock.Mock()
+        p._open_home = mock.Mock()
+        p._hide_for_hour = mock.Mock()
+        tray.bind(p)
+        for event in (tray.OPEN_NOTES, tray.SETTINGS, tray.MICROPHONE, tray.HIDE_HOUR):
+            p._tray_events.put(event)
+            p._drain_tray()
+        p._open_notes.assert_called_once_with()
+        self.assertEqual(p._open_home.call_args_list, [mock.call("settings")] * 2)
+        p._hide_for_hour.assert_called_once_with()
+
+    def test_the_stopped_supervisor_opens_settings_from_the_new_menu(self):
+        from flow import recovery
+
+        path = Path(tray.__file__).resolve().parent.parent / "packaging" / "entrypoint.py"
+        spec = importlib.util.spec_from_file_location("flow_test_entrypoint", path)
+        entrypoint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entrypoint)
+        icon = mock.Mock()
+        icon.events = queue.Queue()
+        icon.events.put(tray.SETTINGS)
+        icon.events.put(tray.RESTART)
+        icon.start.return_value = True
+        server = mock.Mock()
+        with mock.patch.object(entrypoint, "_connection",
+                               return_value={"token": "secret", "port": 8765}), \
+                mock.patch.object(recovery, "RecoveryServer", return_value=server), \
+                mock.patch.object(tray, "Tray", return_value=icon), \
+                mock.patch.object(tray, "available", return_value=True), \
+                mock.patch.object(entrypoint.webbrowser, "open") as opened:
+            self.assertIsNone(entrypoint._recover(2))
+        self.assertIn("page=settings", opened.call_args.args[0])
+
+    def stopped_toast(self, action):
+        icon = self.icon()
         user32 = mock.Mock()
-        user32.CreatePopupMenu.return_value = 9
-        user32.TrackPopupMenu.return_value = 0
+        user32.CreateWindowExW.side_effect = (100, 101, 102, 103, 104, 105)
+        user32.GetDpiForWindow.return_value = 96
+
+        def workarea(_action, _param, rect, _flags):
+            rect._obj.right = 1440
+            rect._obj.bottom = 900
+
+        user32.SystemParametersInfoW.side_effect = workarea
+        failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
+                   "draft": "private dictated words",
+                   "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
         with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
-            icon._popup()
-        labels = [call.args[3] for call in user32.AppendMenuW.call_args_list]
-        self.assertIn("Stopped", labels)
-        self.assertIn("Restart dictation", labels)
-        self.assertIn("Report the crash…", labels)
+            icon.notify(failure)
+            self.assertEqual(user32.PostMessageW.call_args.args[1], tray._WM_TOAST_SHOW)
+            icon._on_message(icon.hwnd, tray._WM_TOAST_SHOW, 0, 0)
+            texts = [call.args[2] for call in user32.CreateWindowExW.call_args_list]
+            self.assertIn("Dictation has stopped", texts)
+            self.assertIn("Holding your shortcut does nothing until it restarts.", texts)
+            self.assertIn("Report the crash…", texts)
+            self.assertIn("Restart dictation", texts)
+            self.assertNotIn("private dictated words", " ".join(texts))
+            icon._on_message(100, tray._WM_COMMAND, action, 0)
+        return icon, user32
+
+    def test_a_toast_callback_error_cannot_escape_into_windows(self):
+        icon = self.icon()
+        with mock.patch.object(icon, "_create_stopped_toast",
+                               side_effect=OSError("no window")):
+            self.assertEqual(icon._on_message(icon.hwnd, tray._WM_TOAST_SHOW, 0, 0), 0)
+
+    def test_stopped_toast_report_and_restart_are_independent_actions(self):
+        for command, expected in ((tray._ID_TOAST_REPORT, tray.REPORT),
+                                  (tray._ID_TOAST_RESTART, tray.RESTART)):
+            with self.subTest(expected=expected):
+                icon, _user32 = self.stopped_toast(command)
+                self.assertEqual(icon.events.get_nowait(), expected)
+                self.assertTrue(icon.events.empty())
+
+    def test_stopped_toast_is_once_per_cause_and_withdraws_when_fixed(self):
+        from flow.notifications import Notifications
+
+        icon = self.icon()
+        user32 = mock.Mock()
+        failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
+                   "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
+        notifications = Notifications(icon)
+        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+            notifications.sync({"failures": [failure]})
+            notifications.sync({"failures": [failure]})
+            shows = [call for call in user32.PostMessageW.call_args_list
+                     if call.args[1] == tray._WM_TOAST_SHOW]
+            self.assertEqual(len(shows), 1)
+            notifications.sync({"failures": []})
+            self.assertEqual(user32.PostMessageW.call_args.args[1], tray._WM_TOAST_HIDE)
+        self.assertEqual(icon._notification_code, "")
+        self.assertEqual(icon._notification_action, "")
 
     def test_a_toast_contains_only_the_failure_and_is_withdrawn_by_cause(self):
         icon = self.icon()

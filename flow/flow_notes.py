@@ -65,11 +65,19 @@ def _atomic(path: Path, text: str) -> None:
             pass
 
 
+def _valid_label(label) -> bool:
+    # A custom style may be renamed or deleted after its version is saved.
+    return label in LABELS or (
+        isinstance(label, str) and len(label) <= 80 and label.isprintable()
+        and label.startswith(("Refine as ", "Refine in "))
+    )
+
+
 def _version(raw: dict) -> Version | None:
     if not isinstance(raw, dict):
         return None
     ident, label, text, at = (raw.get(k) for k in ("id", "label", "text", "at"))
-    if (not isinstance(ident, str) or not ident or label not in LABELS
+    if (not isinstance(ident, str) or not ident or not _valid_label(label)
             or not isinstance(text, str) or isinstance(at, bool)
             or not isinstance(at, (int, float))):
         return None
@@ -125,7 +133,7 @@ class NoteStore:
 
     def _write(self, note_id: str, text: str, label: str,
                restored_from: str = "") -> Note:
-        if label not in LABELS:
+        if not _valid_label(label):
             raise ValueError(f"unknown note version label: {label}")
         if not isinstance(text, str):
             raise TypeError("note text must be a string")

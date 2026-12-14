@@ -6,6 +6,24 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-13 — The three capsules are the primary pill
+
+Samar reviewed the current resting bar beside the split control, said the old bar did not
+make sense with the three selection pills, and then said of the split, “this will become
+main.” The polished Dictate / Refine / Ask capsules are therefore the primary resting and
+control surface. This supersedes the earlier instruction that the 120×34 resting pill must
+not change, the old-target regression hash, and R6's mount-on-hover presentation.
+
+The capsules stay mounted during opening, listening, waiting and outcomes, including below
+cards. The active capsule carries the state ring. Strips remain for target read-back and
+transient actions; cards remain for outcomes and failures that require a choice. One-
+utterance activation, chevron menus, pointer dragging, landing/recovery, draft/pin and the
+keyboard lifecycle keep their existing behavior. The 150 ms enter and 300 ms leave delays
+now govern tooltips rather than the existence of the control.
+
+*Reopen only on Samar's word.* Visual acceptance uses the supplied split reference and
+real native captures; worker inspection is not independent acceptance.
+
 ### 2026-12-12 — Parakeet v3 language narrowing: record-only picker for now
 
 The R13 prerequisite was checked before the languages picker. The 55 recordings under

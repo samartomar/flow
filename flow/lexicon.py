@@ -335,7 +335,7 @@ def _append(path: Path, text: str, line: str, terms, corrections) -> str:
 
 
 def remove_entry(path: Path | str, *, term: str | None = None,
-                 wrong: str | None = None) -> str:
+                 wrong: str | None = None, expected_right: str | None = None) -> str:
     """Take one entry out of the file, on an explicit tap. "" once it is gone, else why not.
 
     The second thing Flow may do to this file after creating it, and held to the first
@@ -348,6 +348,7 @@ def remove_entry(path: Path | str, *, term: str | None = None,
     `term` names a word to listen for, `wrong` a correction by its left side — matched
     the way `entries` matches them, case-insensitively — and every line that would read
     as that entry is removed, so it is gone rather than shadowed by a duplicate.
+    Undo passes `expected_right` to remove only a single unchanged, freshly added line.
     """
     if (term is None) == (wrong is None):
         raise ValueError("name a term or a correction, not both")
@@ -369,6 +370,8 @@ def remove_entry(path: Path | str, *, term: str | None = None,
             removed += 1
             continue
         if wrong is not None and arrow and left.strip().lower() == key:
+            if expected_right is not None and (removed or line.rstrip("\r\n") != f"{wrong} -> {expected_right}"):
+                return "The correction changed. Check your dictionary before removing it."
             removed += 1
             continue
         kept.append(line)

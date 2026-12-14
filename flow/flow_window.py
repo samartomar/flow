@@ -17,8 +17,9 @@ import webbrowser
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import theme
+from . import kinds, theme
 from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
+from .flow_window_model import JobView, job_view, lens_rows, version_rows
 
 WINDOW_W, WINDOW_H, STRIP_H = 460, 640, 44
 _SYSTEM_THEME = [0.0, False]
@@ -67,6 +68,10 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
     widget.tag_config("link", foreground=colors["waiting-text"], underline=True)
     link_count = 0
     link_prefix = secrets.token_hex(6)
+    links = getattr(widget, "_flow_links", None)
+    if clear or links is None:
+        links = {}
+        widget._flow_links = links
 
     def inline(text: str, tags=()) -> None:
         nonlocal link_count
@@ -76,11 +81,10 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             link_count += 1
             unique = f"link-{link_prefix}-{link_count}"
             url = match.group(2)
+            links[unique] = url
             callback = lambda _event=None, dest=url: opener(dest)
             widget.insert("end", match.group(1), (*tags, "link", unique))
             widget.tag_bind(unique, "<Button-1>", callback)
-            if link_count == 1:
-                widget.tag_bind("link", "<Button-1>", callback)
             pos = match.end()
         _plain(text[pos:], tags)
 
@@ -104,7 +108,7 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             in_code = not in_code
             continue
         if in_code:
-            widget.insert("end", raw + "\n", ("code",))
+            widget.insert("end", raw + "\n", ("code", "code-block"))
         elif raw.startswith("#"):
             heading = raw.lstrip("#").strip()
             inline(heading, ("heading",))
@@ -162,12 +166,33 @@ class PillLanding:
     def stop_dictation(self) -> None:
         self.pill._talk_end(send=False)
 
+    @property
+    def ask_recording(self) -> bool:
+        window = getattr(self.pill, "_click_window", None)
+        if window is not None:
+            return window.capture_mode == "ask" and (self.pill._handsfree or self.pill._press_talking)
+        return (self.pill._click_utterance and self.pill._press_talking
+                and self.pill.session.mode == "converse")
+
     def start_ask(self) -> None:
-        self.pill._to_side(ask=True)
-        self.pill._talk_start()
+        if not self.ask_recording:
+            self.pill._toggle_capture("converse")
+
+    def stop_notes(self) -> None:
+        if self.pill._click_window is not None and self.pill._click_window.capture_mode == "notes":
+            self.pill._toggle_capture("refine")
 
     def stop_ask(self) -> None:
-        self.pill._talk_end(send=True)
+        if self.ask_recording:
+            self.pill._toggle_capture("converse")
+
+
+@dataclass
+class Refinement:
+    source_version: str
+    style: str
+    label: str
+    result: str = ""
 
 
 @dataclass
@@ -180,6 +205,11 @@ class FlowTab:
     exchanges: list = field(default_factory=list)
     answer: str = ""
     streaming: str = ""
+    subtitle: str = ""
+    drawer_answer: str = ""
+    choose_style: bool = False
+    refinement: Refinement | None = None
+    refine_notice: str = ""
 
 
 class FlowWindow:
@@ -191,6 +221,14 @@ class FlowWindow:
         self.conversations = ConversationStore(history) if history is not None else None
         self.tabs: list[FlowTab] = []
         self.current: FlowTab | None = None
+        self.empty_notes = False
+        self.in_home = False
+        self.compact = False
+        self._compact_library = False
+        self._expanded_library = True
+        self._last_note: FlowTab | None = None
+        self.capture_mode = ""
+        self.capture_finishing = False
         self.visible = False
         self.activated = False
         self.windows = sys.platform == "win32"
@@ -198,7 +236,12 @@ class FlowWindow:
         self.previewing = False
         self.ask_drawer = False
         self.versions_open = False
+        self.selected_version = ""
         self.lenses_open = False
+        self.lens_repeat = False
+        self.more_open = False
+        self.composer_text = ""
+        self.job_changes_open = False
         self.streaming = ""
         self.answer = ""
         self.notice = ""
@@ -208,6 +251,8 @@ class FlowWindow:
         self._refining_note = ""
         self._dictating_note = ""
         self._dictation_stopping = False
+        self._live_tab: FlowTab | None = None
+        self._streaming_stopped = False
 
     @property
     def palette(self):
@@ -215,23 +260,346 @@ class FlowWindow:
         choice = getattr(profile, "theme", "light")
         return theme.DARK if choice == "dark" or (choice == "system" and _system_dark()) else theme.LIGHT
 
+    def toggle_theme(self) -> None:
+        profile = getattr(self.session, "profile", None)
+        if profile is None:
+            return
+        previous = profile.theme
+        profile.theme = "light" if self.palette is theme.DARK else "dark"
+        if not profile.save():
+            profile.theme = previous
+            self.notice = "Could not save the theme."
+        self._sync()
+
+    @property
+    def library_mode(self) -> str:
+        if self.capture_mode:
+            return self.capture_mode
+        return "ask" if self.current and self.current.kind == "conversation" else "notes"
+
+    @property
+    def sidebar_visible(self) -> bool:
+        return self._compact_library if self.compact else self._expanded_library
+
+    def dock_in_home(self) -> bool:
+        home = getattr(self.session, "home", None)
+        if sys.platform != "darwin" or getattr(home, "flow_window", None) is not self:
+            return False
+        self._flush_note()
+        why = home.open(self.library_mode, section="editor")
+        if why:
+            self.notice = why
+            return False
+        self.in_home = True
+        self.compact = self.activated = self._compact_library = False
+        self._refresh()
+        return True
+
+    def toggle_compact(self) -> None:
+        if self.compact and self.dock_in_home():
+            return
+        self.in_home = False
+        self._flush_note()
+        self.compact = not self.compact
+        self._compact_library = False
+        self._refresh()
+
+    def toggle_sidebar(self) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        if self.compact:
+            self._compact_library = not self._compact_library
+        else:
+            self._expanded_library = not self._expanded_library
+        self._refresh()
+
+    def library_items(self) -> list[dict]:
+        """Keep Notes independent of History. Include the current unsaved Ask."""
+        if self.library_mode == "notes":
+            rows = [dict(id=n.id, title=n.title, text=n.text, at=n.versions[-1].at)
+                    for n in self.notes.list()]
+        else:
+            kept = self.conversations.list() if self.conversations else []
+            chats = {c["conv"]: dict(id=c["conv"], title=c.get("title") or "New conversation",
+                                     text=c.get("ws", ""), at=c.get("last", 0))
+                     for c in kept}
+            for tab in self.tabs:
+                if tab.kind != "conversation":
+                    continue
+                # A cleared or expired conversation must not reappear via
+                # an old in-memory tab. The active conversation stays usable.
+                if tab is not self.current and tab.id not in chats:
+                    continue
+                recent = tab.exchanges[-1] if tab.exchanges else {}
+                row = chats.setdefault(tab.id, dict(id=tab.id, title=tab.title, text="",
+                                                     at=recent.get("at", 0)))
+                if recent.get("text") and recent["text"] != row["title"]:
+                    row["text"] = recent["text"]
+            rows = list(chats.values())
+        return sorted(rows, key=lambda row: row["at"], reverse=True)
+
+    def switch_library(self, mode: str) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        self._compact_library = False
+        self._close_transients()
+        self.visible, self.minimised = True, False
+        if mode == "ask":
+            self.open_conversation()
+        elif self._last_note is not None:
+            self.select_tab(self._last_note)
+        else:
+            self.open("notes")
+
+    def select_library_item(self, item_id: str) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        self._compact_library = False
+        self._close_transients()
+        if self.library_mode == "notes":
+            self.open_note(item_id)
+        elif self.current is None or self.current.id != item_id:
+            if getattr(self.session, "agent_busy", False) is True:
+                raise ValueError("Wait for the current answer before changing conversations")
+            self.open_conversation(item_id)
+        else:
+            self._refresh()
+
+    def new_library_item(self) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        self._compact_library = False
+        self._close_transients()
+        if self.library_mode == "ask":
+            if getattr(self.session, "agent_busy", False) is True:
+                raise ValueError("Wait for the current answer before starting a conversation")
+            self._keep_current_conversation()
+            self.session.new_conversation()
+            self.open_conversation()
+        else:
+            self.new_note()
+
+    def begin_capture(self, mode: str) -> None:
+        # Keep the editor transient until Stop so silence creates no empty note.
+        self._flush_note()
+        self._compact_library = False
+        self._capture_spoken = ""
+        self._capture_prefix = ""
+        self._capture_display = ""
+        self.capture_mode = mode
+        self.capture_finishing = False
+        if mode == "ask":
+            self.open("conversation")
+        else:
+            self._close_transients()
+            self.visible = True
+            self.minimised = self.activated = False
+            self._refresh()
+
+        if sys.platform == "darwin" and not self.in_home:
+            self.activate()
+
+    def preview_dictation(self, text: str) -> None:
+        """Revise only the current utterance. A rejected decode removes its preview."""
+        self.update_capture(text, interim=True)
+
+    def append_dictation(self, text: str) -> None:
+        self.preview_dictation(text)
+        # Each settled phrase belongs to the editor, including on Stop.
+        self._capture_spoken = ""
+
+    def update_capture(self, spoken: str, *, interim=False) -> None:
+        """Draft events are cumulative. Interim words instead replace one phrase."""
+        if not self.capture_mode or self.view is None or spoken == self._capture_spoken:
+            return
+        current = self.view.capture_input()
+        previous = self._capture_spoken
+        if not previous:
+            self._capture_prefix = current
+        if interim and previous:
+            # Replace the last prediction only. Preserve edits before and after
+            # it, and never restore an outdated prefix over the writer's changes.
+            span = self._capture_display[len(self._capture_prefix):]
+            start = len(self._capture_prefix)
+            if not current.startswith(self._capture_display):
+                if not span or current.count(span) != 1:
+                    return
+                start = current.index(span)
+            suffix = current[start + len(span):]
+            prefix = self._capture_prefix = current[:start]
+            space = " " if prefix and not prefix[-1].isspace() and spoken[:1].isalnum() else ""
+            self._capture_display = prefix + space + spoken
+            self._capture_spoken = spoken
+            self.view.set_capture_input(self._capture_display + suffix)
+            return
+        if previous and current == self._capture_display and current.endswith(previous):
+            # A correction or undo can replace a whole settled phrase.
+            current = current[:-len(previous)]
+            if current == self._capture_prefix + " ":
+                current = self._capture_prefix
+            addition = spoken
+        elif spoken.startswith(previous):
+            # Typing between bursts must survive the next cumulative decode.
+            addition = spoken[len(previous):]
+        elif previous and previous in current:
+            start = current.rfind(previous)
+            current = current[:start] + spoken + current[start + len(previous):]
+            addition = ""
+        else:
+            # The writer has edited the spoken text itself. Keep their edits.
+            addition = ""
+        if current and not current[-1].isspace() and addition[:1].isalnum():
+            current += " "
+        self._capture_spoken = spoken
+        self._capture_display = current + addition
+        self.view.set_capture_input(self._capture_display)
+
+    def commit_capture(self) -> None:
+        """Include the last decode and any field edits in the single Stop action."""
+        if not self.capture_mode or self.view is None:
+            return
+        draft = self.session.draft
+        self.update_capture(draft.text)
+        composed = self.view.capture_input()
+        if composed != draft.text:
+            draft.set(composed)
+
+    def capture_sent(self) -> None:
+        if self.capture_mode == "ask" and self.view is not None:
+            self.view.set_capture_input("")
+            self._capture_spoken = ""
+
+    def finishing_capture(self) -> None:
+        if self.capture_mode:
+            self.capture_finishing = True
+            self._refresh()
+
+    def stop_capture(self) -> None:
+        if self.capture_mode and not self.capture_finishing:
+            stop = self.landing.stop_ask if self.capture_mode == "ask" else self.landing.stop_notes
+            stop()
+
+    def finish_note_dictation(self) -> None:
+        if self.capture_mode == "notes" and self.view is not None:
+            self.preview_dictation("")
+            text = self.view.capture_input()
+            if text.strip():
+                self.capture_mode = ""
+                self.capture_finishing = False
+                self.new_note(text, YOU_SAID)
+
+    def end_capture(self) -> None:
+        if self.capture_mode:
+            if self.capture_mode == "ask":
+                self.preview_dictation("")
+            self.capture_mode = ""
+            self.capture_finishing = False
+            self._refresh()
+
     def _capture_target(self):
         capture = getattr(self.landing, "capture", None)
         return capture() if callable(capture) else (None, "")
 
     def new_note(self, text: str = "", label: str = YOU_TYPED,
-                 target=None, target_app: str = ""):
-        if target is None or not target_app:
+                 target=None, target_app: str = "", *, choose_style=False):
+        self._flush_note()
+        self._compact_library = False
+        if target is None or (not target_app and not choose_style):
             captured, app = self._capture_target()
             target = captured if target is None else target
             target_app = target_app or app
         note = self.notes.create(text, label)
-        tab = FlowTab(note.id, "note", note.title, target, target_app)
+        tab = FlowTab(note.id, "note", note.title, target, target_app, choose_style=choose_style)
         self.tabs.append(tab)
         self.current = tab
         self.previewing = False
         self._refresh()
         return note
+
+    def _flush_note(self):
+        if self.view is not None:
+            self.view.flush_note()
+
+    def open_refine_note(self, text: str, *, target=None, target_app=""):
+        """Save the spoken original and let the user choose how to write it."""
+        self.capture_mode = ""
+        self.capture_finishing = False
+        self._flush_note()
+        self._keep_current_conversation()
+        self._close_transients()
+        self.visible = True
+        self.minimised = self.activated = False
+        return self.new_note(text, YOU_SAID, target, target_app, choose_style=True)
+
+    def show_refine_styles(self, show=None):
+        self._flush_note()
+        tab = self.current
+        if tab is None or tab.kind != "note":
+            return
+        self._close_transients()
+        tab.choose_style = not tab.choose_style if show is None else show
+        tab.refine_notice = ""
+        self._refresh()
+
+    def preview_refinement(self, style: str) -> bool:
+        self._flush_note()
+        note, tab = self.current_note, self.current
+        if not note or not kinds.valid(style):
+            return False
+        if tab.refinement and not tab.refinement.result:
+            return False
+        if not note.text.strip():
+            tab.refine_notice = "Add some words before refining."
+            self._refresh()
+            return False
+        preview = Refinement(note.versions[-1].id, kinds.get(style).label,
+                             "Refine " + kinds.written(style))
+        tab.refinement = preview
+        tab.choose_style = False
+        tab.refine_notice = ""
+
+        def complete(text, error):
+            if tab.refinement is not preview:
+                return
+            if text:
+                preview.result = text
+            else:
+                tab.refinement = None
+                tab.choose_style = True
+                tab.refine_notice = error or "No refinement returned. Try again."
+            if self.current is tab:
+                self._refresh()
+
+        refine = getattr(self.session, "refine_writing", None)
+        if not callable(refine) or not refine(note.text, style, complete=complete):
+            complete(None, "Refine is unavailable. Try again shortly.")
+            return False
+        self._refresh()
+        return True
+
+    def discard_refinement(self):
+        self.current.refinement = None
+        self.current.refine_notice = ""
+        self._refresh()
+
+    def accept_refinement(self):
+        self._flush_note()
+        tab = self.current
+        preview = tab.refinement
+        if not preview or not preview.result:
+            return
+        tab.refinement = None
+        if preview.source_version != self.current_note.versions[-1].id:
+            tab.refine_notice = "Note changed. Choose a style to refine the latest version."
+            tab.choose_style = True
+            self._refresh()
+            return
+        tab.refine_notice = ""
+        self._update_note(preview.result, preview.label)
 
     def start_dictation(self) -> bool:
         note = self.current_note
@@ -254,10 +622,46 @@ class FlowWindow:
             stop()
         self._dictation_stopping = True
 
+    @property
+    def ask_recording(self) -> bool:
+        return getattr(self.landing, "ask_recording", False) is True
+
+    @property
+    def ask_live(self):
+        return vars(self.session).get("ask_live") if sys.platform == "darwin" else None
+
+    @property
+    def live_available(self) -> bool:
+        live = self.ask_live
+        return live is not None and getattr(live, "available", True)
+
+    def toggle_live(self) -> None:
+        live = self.ask_live
+        if live is None:
+            return
+        if live.enabled:
+            self.stop_live()
+        elif (self.live_available and self.visible and not self.minimised and self.can_ask and not self.ask_recording
+              and (self.current is None or self.current.kind == "conversation")):
+            live.toggle()
+            self._live_tab = self.current if live.enabled else None
+        self._refresh()
+
+    def stop_live(self) -> None:
+        self._live_tab = None
+        live = self.ask_live
+        if live is not None and live.enabled:
+            live.stop()
+
     def start_conversation_dictation(self) -> bool:
-        start = getattr(self.landing, "start_ask", None)
-        if self.current is None or self.current.kind != "conversation" or not callable(start):
+        live = self.ask_live
+        if live is not None and live.enabled:
             return False
+        start = getattr(self.landing, "start_ask", None)
+        # The empty window has an "Ask anything" composer too.
+        if (self.current is not None and self.current.kind != "conversation") or not callable(start):
+            return False
+        self._streaming_stopped = False
         start()
         return True
 
@@ -270,8 +674,15 @@ class FlowWindow:
         draft = getattr(self.session, "draft", None)
         text = text or getattr(draft, "text", "")
         note = self.new_note(text, YOU_SAID, target, target_app)
-        if self.current is not None and self.current.target_app:
-            self.current.title = f"Draft for {self.current.target_app}"
+        if self.current is not None:
+            self.current.subtitle = "From the held draft"
+            since = getattr(draft, "held_since", None)
+            if since is not None and text == draft.text:
+                minutes = int((time.monotonic() - since) // 60)
+                if minutes > 0:
+                    self.current.subtitle = f"From the draft held {minutes} min ago"
+            if self.current.target_app:
+                self.current.title = f"Draft for {self.current.target_app}"
         clear = getattr(draft, "clear", None)
         if callable(clear):
             clear()
@@ -292,11 +703,15 @@ class FlowWindow:
             raise ValueError("choose a note first")
         changed = self.notes.update(note.id, text, label)
         self.current.title = changed.title
+        self.current.refine_notice = ""
         self._refresh()
         return changed
 
     def type_note(self, text: str):
         return self._update_note(text, YOU_TYPED)
+
+    def dictate_note(self, text: str):
+        return self._update_note(text, YOU_SAID)
 
     def refine_note(self, text: str):
         return self._update_note(text, REFINE_PROMPT)
@@ -347,7 +762,10 @@ class FlowWindow:
         return problem
 
     def send_note(self) -> str:
+        self._flush_note()
         note = self.current_note
+        if note is not None and not self.current.target:
+            return "No insert · no target window available. Use Copy instead."
         return self._land(note.text) if note is not None else "not pasted: choose a note first"
 
     def use_as_prompt(self, text: str) -> str:
@@ -367,6 +785,10 @@ class FlowWindow:
         return note
 
     def read_aloud(self, text: str) -> bool:
+        live = self.ask_live
+        if live is not None and live.enabled:
+            # Use the player that mutes capture to avoid transcribing our own voice.
+            return live.read_aloud(text)
         speaker = getattr(self.session, "speaker", None)
         say = getattr(speaker, "say", None)
         if not callable(say):
@@ -375,21 +797,45 @@ class FlowWindow:
         return True
 
     def ask(self, question: str) -> str:
+        if self.capture_mode:
+            return "Finish recording first"
         if not self.can_ask:
             return "no agent CLI found - choose an agent first"
         why = self.session.ask(question)
         self.notice = why
+        if not why:
+            self._streaming_stopped = False
         self._refresh()
         return why
 
     def ask_about_note(self, question: str) -> str:
+        self._flush_note()
         note = self.current_note
         if note is None:
             return "choose a note first"
+        self.current.choose_style = False
         self.ask_drawer = True
         prompt = (f"{question}\n\nAnswer about this Markdown note:\n"
                   f"<note>\n{note.text}\n</note>")
         return self.ask(prompt)
+
+    @property
+    def drawer_answer(self) -> str:
+        return self.current.drawer_answer if self.current is not None else ""
+
+    def close_ask_drawer(self) -> None:
+        self.ask_drawer = False
+        if self.current is not None:
+            self.current.drawer_answer = ""
+        self.answer = ""
+        self.streaming = ""
+        self._refresh()
+
+    def add_drawer_answer_to_note(self):
+        answer = self.drawer_answer
+        if not answer:
+            raise ValueError("ask about the note first")
+        return self.add_line_to_note(answer)
 
     @property
     def current_exchanges(self) -> list:
@@ -405,8 +851,45 @@ class FlowWindow:
             (e.get("text", "") for e in reversed(self.current_exchanges)
              if e.get("kind") == "answered" and e.get("text")), "")
 
+    def toggle_more(self) -> None:
+        self.more_open = not self.more_open
+        self.lenses_open = False
+        self._refresh()
+
+    def suggestions(self) -> list[str]:
+        if self.streaming or not self.current_answer:
+            return []
+        return ["What breaks if the worker crashes?", "Write the test first"]
+
+    def update_composer(self, text: str) -> None:
+        self.composer_text = text
+        self.lenses_open = text == "/" and self.current is not None \
+            and self.current.kind == "conversation"
+        if self.lenses_open:
+            self.lens_repeat = False
+        self._refresh()
+
+    def lens_rows(self):
+        return lens_rows(getattr(self.session, "profile", None))
+
+    def choose_lens(self, lens: str) -> bool:
+        if not self.session.select_lens(lens):
+            return False
+        self.lenses_open = False
+        self.more_open = False
+        self._refresh()
+        return True
+
     def toggle_lenses(self) -> None:
         self.lenses_open = not self.lenses_open
+        self.lens_repeat = self.lenses_open
+        self.more_open = False
+        self._refresh()
+
+    def toggle_lens_choices(self) -> None:
+        self.lenses_open = not self.lenses_open
+        self.lens_repeat = False
+        self.more_open = False
         self._refresh()
 
     def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
@@ -425,6 +908,9 @@ class FlowWindow:
             return "ask something first"
         if not self.session.select_lens(lens):
             return "that lens is not available"
+        self.lenses_open = False
+        self.lens_repeat = False
+        self.more_open = False
         return self.ask(question)
 
     def restore_version(self, version_id: str):
@@ -437,31 +923,85 @@ class FlowWindow:
         self._refresh()
         return restored
 
-    def show_versions(self) -> None:
-        self.versions_open = not self.versions_open
+    def version_rows(self):
+        note = self.current_note
+        return version_rows(note) if note is not None else []
+
+    @property
+    def restore_label(self) -> str:
+        row = next((row for row in self.version_rows() if row.id == self.selected_version), None)
+        return f"Restore {row.time}" if row is not None else "Restore"
+
+    def select_version(self, version_id: str) -> None:
+        if version_id not in {row.id for row in self.version_rows()}:
+            raise KeyError(version_id)
+        self.selected_version = version_id
         self._refresh()
 
+    def restore_selected_version(self):
+        if not self.selected_version:
+            raise ValueError("choose a version first")
+        return self.restore_version(self.selected_version)
+
+    def show_versions(self) -> None:
+        self.versions_open = not self.versions_open
+        if self.versions_open:
+            noncurrent = [row for row in self.version_rows() if not row.current]
+            self.selected_version = noncurrent[-1].id if noncurrent else ""
+        self._refresh()
+
+    def job_view(self, job) -> JobView:
+        return job_view(job)
+
+    def show_job_changes(self, number: int) -> str:
+        job = next((job for job in self.job_rows if job.num == number), None)
+        if job is None or getattr(job, "question", None) is None:
+            raise KeyError(number)
+        self.job_changes_open = not self.job_changes_open
+        self._refresh()
+        return job.question.detail if self.job_changes_open else ""
+
+    def _close_transients(self) -> None:
+        self.previewing = False
+        self.ask_drawer = False
+        self.versions_open = False
+        self.lenses_open = False
+        self.more_open = False
+        self.selected_version = ""
+        self.job_changes_open = False
+
     def open(self, tab: str = "", item: str = "") -> None:
+        if self.capture_mode and (item or self.capture_mode != "ask" or tab != "conversation"):
+            return
+        self._flush_note()
+        self._compact_library = False
         self.visible = True
         self.activated = False
         self.minimised = False
+        self._close_transients()
         if item:
-            found = next((t for t in self.tabs if t.id == item), None)
-            if found is None and tab == "notes":
+            kind = "note" if tab == "notes" else "conversation"
+            found = next((t for t in self.tabs if t.id == item and t.kind == kind), None)
+            known_other_kind = any(t.id == item for t in self.tabs)
+            if found is None and not known_other_kind and tab == "notes":
                 found = self.open_note(item)
-            elif found is None and tab == "conversations":
+            elif found is None and not known_other_kind and tab == "conversations":
                 found = self.open_conversation(item)
+            if found is not None and found.kind == "conversation":
+                # A Home deep link must switch the live session and answer
+                # actions along with the tab shown in the transcript.
+                self.select_tab(found)
+                return
             if found is not None:
                 self.current = found
         elif tab == "notes":
-            note_tab = self.current if self.current is not None \
-                and self.current.kind == "note" else next(
-                    (t for t in reversed(self.tabs) if t.kind == "note"), None)
+            note_tab = self._last_note
             if note_tab is None:
                 stored = self.notes.list()
                 if stored:
-                    note_tab = self.open_note(stored[-1].id)
+                    note_tab = self.open_note(max(stored, key=lambda n: n.versions[-1].at).id)
             self.current = note_tab
+            self.empty_notes = note_tab is None
         elif tab in ("conversations", "conversation"):
             self.open_conversation()
         self._refresh()
@@ -513,24 +1053,26 @@ class FlowWindow:
                 or tab.id != getattr(self.session, "conversation", "")):
             return
         tab.exchanges = list(getattr(self.session, "exchanges", []))
+        if tab.title == "New conversation":
+            tab.title = next((e["text"] for e in tab.exchanges
+                              if e.get("kind") == "asked" and e.get("text")), tab.title)
         tab.answer = self.answer or getattr(self.session, "reply", "") or tab.answer
         tab.streaming = self.streaming
 
     def select_tab(self, tab: FlowTab) -> None:
         if tab not in self.tabs:
             raise ValueError("that tab is not open")
+        self._close_transients()
         if tab is self.current:
             self._refresh()
             return
         self._keep_current_conversation()
         if tab.kind == "conversation" and tab.id != getattr(self.session, "conversation", ""):
-            resumed = False
             if self.conversations is not None:
                 why = self.conversations.resume(self.session, tab.id)
-                if why and not tab.exchanges:
+                if why:
                     raise ValueError(why)
-                resumed = not why
-            if not resumed:
+            else:
                 self.session.conversation = tab.id
                 self.session.exchanges = list(tab.exchanges)
                 self.session.reply = tab.answer
@@ -545,6 +1087,7 @@ class FlowWindow:
         self._refresh()
 
     def open_conversation(self, conversation: str = "") -> FlowTab:
+        self._streaming_stopped = False
         found = next((t for t in self.tabs if t.kind == "conversation"
                       and t.id == conversation), None) if conversation else None
         if (conversation and found is None
@@ -576,6 +1119,7 @@ class FlowWindow:
             return False
         stopped = bool(stop())
         if stopped:
+            self._streaming_stopped = True
             self.streaming = ""
             self._refresh()
         return stopped
@@ -585,7 +1129,8 @@ class FlowWindow:
 
     def pump_events(self) -> None:
         pending = []
-        if getattr(self.session, "flow_window", None) is self:
+        attached = getattr(self.session, "flow_window", None) is self
+        if attached:
             while True:
                 try:
                     pending.append(self._events.get_nowait())
@@ -614,18 +1159,35 @@ class FlowWindow:
                 tab = next((t for t in self.tabs if t.id == note_id), None)
                 if tab is not None:
                     tab.title = changed.title
+            elif attached and kind in ("reply", "reply_partial"):
+                # Attached Ask uses answer/window_partial. A pill result
+                # must never replace the text used by conversation actions.
+                continue
             elif kind in ("reply_partial", "window_partial"):
+                if self._streaming_stopped:
+                    continue
                 self.streaming = text
                 if self.ask_drawer:
                     self.answer = text
+                    if self.current is not None:
+                        self.current.drawer_answer = text
             elif kind in ("reply", "answer"):
                 self.streaming = ""
                 self.answer = text
+                if self.ask_drawer and self.current is not None:
+                    self.current.drawer_answer = text
             elif kind == "error":
                 self.notice = text
             elif kind == "conversation":
                 self.answer = ""
                 self.streaming = ""
+            elif kind == "mode" and self.ask_recording:
+                # Rebuilding the mic under a held press loses its release on Aqua.
+                continue
+            elif kind in ("state", "draft", "partial", "disarm", "note"):
+                # The pill owns these updates. Rebuilding Notes on every
+                # dictation frame destroys the focused editor before delivery.
+                continue
             self._refresh()
         if self._dictation_stopping and not getattr(self.session, "busy", False):
             clear = getattr(getattr(self.session, "draft", None), "clear", None)
@@ -761,6 +1323,15 @@ class FlowWindow:
                         x += 86
 
     def _refresh(self) -> None:
+        if self.current is not None:
+            self.empty_notes = False
+            if self.current.kind == "note":
+                self._last_note = self.current
+        if self._live_tab is not None and (
+            self.current is not self._live_tab or not self.visible or self.minimised or not self.can_ask
+        ):
+            self.stop_live()
+        self._keep_current_conversation()
         self._sync()
 
 

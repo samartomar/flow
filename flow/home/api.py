@@ -66,6 +66,8 @@ HOTKEY_LABELS = {
     "open_notes": "Open notes",
     "quit": "Quit Flow",
 }
+if sys.platform == "darwin":
+    HOTKEY_LABELS.update(refine_once="Start or stop dictation in Notes", ask_once="Start or stop dictation in Ask")
 
 #: What this machine is called in a sentence: "on this PC" was written on Windows and
 #: read wrong on the first Mac to open Home. One name, so a message cannot say both.
@@ -198,12 +200,12 @@ ENGINE_NAMES = {"parakeet": "Parakeet", "native": "Apple speech"}
 #: Why the speech filter set words aside, as somebody reading History needs to hear it.
 #: The reasons are `clean.invented_reason`'s.
 SET_ASIDE_WHY = {
-    "filler": "what speech models write when they hear only the room",
-    "unconfident": "Flow was not sure these were words",
-    "unconfident-tokens": "Flow was not sure these were words",
-    "unconfident-words": "Flow was not sure these were words",
-    "unconfirmed-quiet-word": "The recording did not confirm the quiet word",
-    "empty": "nothing but noise",
+    "filler": "Possible background noise",
+    "unconfident": "Speech was unclear",
+    "unconfident-tokens": "Speech was unclear",
+    "unconfident-words": "Speech was unclear",
+    "unconfirmed-quiet-word": "Audio was too quiet",
+    "empty": "No clear speech",
 }
 
 
@@ -274,12 +276,19 @@ def _entry_view(e: dict, now: float) -> dict:
                 "ws", "conv", "style", "corrected"):
         if key in e:
             view[key] = e[key]
+    # "dictated" and "refined" describe the content, even on older rows
+    # whose handoff failed. Never report failure as a successful paste.
+    label = {"kept": "Kept in History", "inserted": "Inserted in Flow",
+             "copied": "Copied to clipboard"}.get(e.get("how"))
+    if label:
+        view["landing"] = label
     outcome = e.get("outcome") or (
         "set_aside" if e["kind"] == SET_ASIDE else
-        "not_pasted" if e.get("how") in ("not pasted", "not copied") else
         "refined" if e["kind"] == REFINED else
         "asked" if e["kind"] == ASKED else "dictated"
     )
+    if e.get("how") in ("not pasted", "not copied"):
+        outcome = "not_pasted"
     view["outcome"] = outcome
     view["recover"] = outcome in ("set_aside", "not_pasted", "cancelled", "kept_as_said")
     if e["kind"] == SET_ASIDE:
@@ -423,6 +432,9 @@ class Api:
             ("POST", "/api/voice/check"): self.check,
             ("GET", "/api/history"): self.history_page,
             ("POST", "/api/history/list"): self.history_page,
+            ("POST", "/api/history/audio"): self.history_audio,
+            ("POST", "/api/history/export-audio"): self.history_export_audio,
+            ("POST", "/api/history/playback"): self.history_playback,
             ("POST", "/api/history/heard"): self.history_heard,
             ("POST", "/api/history/recover"): self.history_recover,
             ("POST", "/api/history/choice"): self.history_choice,
@@ -457,8 +469,10 @@ class Api:
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
             ("POST", "/api/settings/report-preview"): self.report_preview,
             ("POST", "/api/settings/build"): self.settings_build,
+            ("POST", "/api/settings/ask-live"): self.settings_ask_live,
             ("POST", "/api/settings/recorder/validate"): self.recorder_validate,
             ("POST", "/api/settings/recorder"): self.record_shortcut,
+            ("POST", "/api/settings/name"): self.set_display_name,
             ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
             ("POST", "/api/settings/read_answers"): self.set_read_answers,
@@ -481,17 +495,11 @@ class Api:
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
             ("POST", "/api/flow-window/open"): self.open_flow_window,
+            ("POST", "/api/flow-window/editor"): self.flow_editor,
         }
 
     def _bind_page_services(self) -> None:
-        self._page_routes = {}
-        for service in (cls(self) for cls in (
-                _page_services.TodayService, _page_services.HistoryService,
-                _page_services.WritingService, _page_services.AskService,
-                _page_services.OnboardingService, _page_services.SettingsService,
-                _page_services.FlowWindowService)):
-            for name in service.METHODS:
-                self._page_routes[name] = getattr(service, name)
+        _services.bind(self)
 
     def _send_word(self) -> str:
         return _page_services.OnboardingService._send_word(self)
@@ -505,10 +513,9 @@ class Api:
                 object.__getattribute__(self, "_page_routes")
             except AttributeError:
                 self._bind_page_services()
-        try:
-            return self._page_routes[name]
-        except KeyError as exc:
-            raise AttributeError(name) from exc
+        if name not in self._page_routes:
+            raise AttributeError(name)
+        return lambda *args: _services.dispatch(self, name, *args)
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         route = self.routes.get((method, path))
@@ -594,6 +601,7 @@ class Api:
             loading = bool(getattr(asr, "loading", False))
             names = getattr(asr, "names", None) if not loading else None
             return {
+                "theme": getattr(self.profile, "theme", None),
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
                 "capturing": bool(getattr(s, "capturing", False)),
                 "hearing": bool(getattr(s, "hearing", False)),
@@ -1364,3 +1372,4 @@ def pick_folder() -> str:
 __all__ = ["Api", "ApiError", "human"]
 
 from . import page_services as _page_services
+from .services import SERVICES as _services

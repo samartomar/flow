@@ -78,9 +78,11 @@ def _recover(status: int) -> int | None:
                         restart.set()
                     elif event == tray.REPORT:
                         webbrowser.open("https://github.com/samartomar/flow/issues/new")
-                    elif event == tray.HOME and connection is not None:
+                    elif event in (tray.HOME, tray.SETTINGS) and connection is not None:
+                        page = "settings" if event == tray.SETTINGS else "home"
                         webbrowser.open(
-                            f"http://127.0.0.1:{connection['port']}/#token={connection['token']}")
+                            f"http://127.0.0.1:{connection['port']}/"
+                            f"#token={connection['token']}&page={page}")
                     elif event == tray.QUIT:
                         return status
     finally:

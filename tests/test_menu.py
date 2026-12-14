@@ -56,15 +56,18 @@ class FakeMenu:
         self.checks: list[tuple[str, object]] = []
         self.cascades: dict = {}
         self.order: list[str] = []
+        self.options: dict[str, dict] = {}
 
     def add_command(self, label="", command=None, **kw) -> None:
         self.commands[label] = command
         self.order.append(label)
+        self.options[label] = kw
 
     def add_radiobutton(self, label="", value="", command=None, **kw) -> None:
         self.commands[label] = command
         self.radios.append((label, value))
         self.order.append(label)
+        self.options[label] = kw
 
     def add_checkbutton(self, label="", command=None, variable=None, **kw) -> None:
         self.commands[label] = command
@@ -86,6 +89,7 @@ class FakeMenu:
         self.checks.clear()
         self.cascades.clear()
         self.order.clear()
+        self.options.clear()
 
     def add_cascade(self, label="", menu=None, **kw) -> None:
         self.cascades[label] = menu

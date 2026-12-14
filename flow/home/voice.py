@@ -304,6 +304,7 @@ class Check(_Task):
     def __init__(self, home) -> None:
         super().__init__(home)
         self.sentences = accuracy.SENTENCES
+        self._cancel = threading.Event()
         self.index = 0
         self.scores: list[accuracy.Score] = []
         self.note = ""
@@ -311,15 +312,12 @@ class Check(_Task):
 
     @property
     def busy(self) -> bool:
-        return self.state in ("ready", "recording", "decoding")
+        return self.state in ("recording", "decoding")
 
     def start(self) -> str:
         with self._lock:
-            if self.busy:
+            if self.busy or self.state == "ready":
                 return "the check is already running"
-            why = self._borrow()
-            if why:
-                return why
             self.state, self.error, self.note = "ready", "", ""
             self.index, self.scores, self.last = 0, [], None
         return ""
@@ -330,6 +328,12 @@ class Check(_Task):
             if self.state != "ready":
                 return "start the check first" if self.state in ("idle", "done", "failed") \
                     else "already listening"
+            # Reading the prompt must never reserve the microphone. The page
+            # can be closed or left between sentences for an arbitrary time.
+            why = self._borrow()
+            if why:
+                return why
+            self._cancel.clear()
             self.state, self.note, self.level_db = "recording", "", -90.0
             self._stop.clear()
         threading.Thread(target=self._take, daemon=True, name="check").start()
@@ -342,15 +346,26 @@ class Check(_Task):
             self._stop.set()
 
     def cancel(self) -> None:
-        self._stop.set()
         with self._lock:
-            if self.state in ("ready", "recording", "decoding"):
+            if self.state == "ready":
                 self.state = "idle"
-        self._give_back()
+            elif self.busy:
+                self._cancel.set()
+                self._stop.set()
+
+    def _finish(self, state: str) -> None:
+        # On the session thread, after the worker closes its stream. Release
+        # ownership before advertising that a new take can be started.
+        with self._lock:
+            if self._lent:
+                self._lent = False
+                self.home.session.return_mic()
+            self.state = "idle" if self._cancel.is_set() else state
 
     def _take(self) -> None:
         sentence = self.sentences[self.index]
         mic = None
+        outcome = "ready"
         try:
             mic = self._mic()
             gate = self._gate()
@@ -372,15 +387,14 @@ class Check(_Task):
                 time.sleep(0.02)
             mic.stop()
             mic = None
-            if self.state == "idle":  # cancelled while recording
+            if self._cancel.is_set():  # cancelled while recording
                 return
             if not spoke or not blocks:
                 self.note = "Flow heard nothing - check the microphone on Settings, then try again"
-                self.state = "ready"
                 return
             self.state = "decoding"
             heard = self.home.session.asr.text(np.concatenate(blocks), final=True)
-            if self.state == "idle":
+            if self._cancel.is_set():
                 return
             score = accuracy.align(sentence, heard)
             self.scores.append(score)
@@ -388,20 +402,17 @@ class Check(_Task):
             self.index += 1
             if self.index >= len(self.sentences):
                 record_accuracy(self.home, accuracy.per_hundred(self.scores))
-                self.state = "done"
-                self._give_back()
-            else:
-                self.state = "ready"
+                outcome = "done"
         except Exception as exc:
-            self.state = "failed"
+            outcome = "failed"
             self.error = f"the check stopped: {exc}"
-            self._give_back()
         finally:
             if mic is not None:
                 try:
                     mic.stop()
                 except Exception:
                     pass
+            self.home.session.post(lambda: self._finish(outcome))
 
     def public(self) -> dict:
         def score(s: accuracy.Score) -> dict:

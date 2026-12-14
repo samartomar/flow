@@ -179,6 +179,9 @@ exclude = [
     "NEEDS_YOU.md",
     "docs/decisions.md",
     "docs/history/",
+    # Historical audit reports and architecture notes are repository references.
+    "docs/audit-*/",
+    "docs/architecture.md",
     # Every design source and generated drawing is the visual target for building the UI,
     # not something an install runs. Besides keeping the repository's design tools out of
     # the install, excluding the whole directory keeps CRLF checkouts below the size guard.
@@ -187,10 +190,10 @@ exclude = [
     # when the Parakeet engine's source took the sdist 3,811 B over the guard. It is shown
     # by GitHub from the repository, and nothing an installing machine runs reads it.
     "docs/flow.gif",
-    # The browser/pill photograph recorder is development evidence tooling, not something
-    # an install runs. Keeping it in the repository but out of the sdist also holds the
-    # package under its 2 MB guard as the first-run UI grows.
-    "scripts/home_reel.py",
+    # Benchmarks, captures, evidence, probes, and build tools are development tooling,
+    # not something an install runs. Keeping the whole directory in the repository but
+    # out of the sdist also holds the package under its 2 MB guard as the UI grows.
+    "scripts/",
 ]
 
 [tool.uv]

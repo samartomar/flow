@@ -193,8 +193,10 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 2)
+        self.assertEqual(html.count("<script"), 4)
+        self.assertIn('<script src="/editor.js" defer></script>', html)
         self.assertIn('<script src="/theme.js"></script>', html)
+        self.assertIn('<script src="/runtime.js" defer></script>', html)
         self.assertIn('<script src="/app.js" defer></script>', html)
 
     def test_the_saved_theme_is_applied_before_styles_and_the_first_draw(self):
@@ -206,17 +208,13 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
         self.assertIn('localStorage.getItem("flow-theme")', bootstrap)
         self.assertIn('"light"', bootstrap)
 
-    def test_light_dark_and_system_are_always_available_outside_settings(self):
+    def test_shared_toolbar_toggles_appearance_without_a_menu(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn('id="appearance"', html)
-        nav = js[js.index("function renderNav"):js.index("let live = null;")]
-        self.assertIn('getElementById("appearance")', nav)
-        self.assertIn('data-act="theme-menu"', nav)
-        self.assertIn('Object.entries(labels)', nav)
-        self.assertIn('data-value="${value}"', nav)
-        for choice in ("light", "dark", "system"):
-            self.assertIn(f'{choice}: "{choice.capitalize()}"', nav)
+        self.assertIn('getElementById("appearance")', js)
+        self.assertIn('darkMode() ? "light" : "dark"', js)
+        self.assertNotIn('data-act="theme-menu"', js)
 
     def test_system_theme_changes_recolour_the_svg_icons_without_a_restart(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
@@ -293,7 +291,8 @@ class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
         # the one path that did not.
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn("if (current() !== name) return;", js)
-        self.assertIn("if (current() === name) { data = fresh; draw(name, false); }", js)
+        self.assertRegex(js, r'if \(current\(\) === name && !document\.querySelector\("[^"]+"\)\) \{'
+                             r'\s*data = fresh;\s*draw\(name, false\);\s*\}')
 
 
 # ------------------------------------------------------------------------------ bridge
@@ -414,8 +413,8 @@ class TestTheRedesignedRail(unittest.TestCase):
     def test_the_order_is_decided_and_each_destination_uses_its_page_payload(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         nav = js[js.index("const NAV = ["):js.index("function renderNav")]
-        labels = ['label: "Today"', 'label: "History"', 'label: "Notes"',
-                  'label: "Dictate"', 'label: "Refine"', 'label: "Ask"',
+        labels = ['label: "Home"', 'label: "History"', 'label: "Notes"',
+                  'label: "Dictionary"', 'label: "Writing styles"', 'label: "Ask"',
                   'label: "Settings"']
         self.assertEqual([nav.index(label) for label in labels], sorted(nav.index(label) for label in labels))
         for page in ("home", "history", "notes", "dictate", "refine", "ask", "settings"):
@@ -426,17 +425,6 @@ class TestTheRedesignedRail(unittest.TestCase):
 
 
 class TestTodayAndHistorySurface(unittest.TestCase):
-    def test_today_has_rows_actions_accuracy_receipt_and_one_tip(self):
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        home = js[js.index("const OUTCOME_WORD"):js.index("// ------------------------------------------------------------------ Models")]
-        for words in ("<h1>Today</h1>", "Dictated", "Refined as", "Asked", "Set aside",
-                      "Not pasted", "Cancelled", "Kept as said", "Copy", "Paste again", "More",
-                      "How well Flow hears you", "Measure again", "What left ${HERE} today",
-                      "Show all ${wordCount(r)} words", "What Flow heard"):
-            self.assertIn(words, home)
-        self.assertIn("today-actions", home)
-        self.assertIn("receipt-open", home)
-
     def test_history_skeleton_waits_300ms_and_long_rows_clamp_to_three_lines(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         css = (STATIC / "app.css").read_text(encoding="utf-8")
@@ -494,8 +482,7 @@ class TestTheHomePage(unittest.TestCase):
         status, page = h.call("GET", "/api/home")
         self.assertEqual(status, 200)
         self.assertEqual([s["id"] for s in page["setup"]],
-                         ["mic", "model", "agent", "workspace", "voice", "words",
-                          "permissions", "languages", "history"])
+                         ["mic", "permissions", "agent", "languages", "model", "workspace", "history"])
         self.assertEqual({r["side"] for r in page["recent"]}, {"dictate", "ask"})
 
     def test_the_counts_come_from_this_sessions_files_and_not_the_home_folder(self):
@@ -508,34 +495,6 @@ class TestTheHomePage(unittest.TestCase):
         _args, kwargs = read.call_args
         self.assertEqual(Path(kwargs["profile"]), h.profile.path)
         self.assertEqual(Path(kwargs["trace"]), h.folder / "diag.jsonl")
-
-    def _words_step(self, h, engine_cls, lines):
-        from flow.home.demo import FakeParakeet, FakeTranscriber
-        from flow.lexicon import Lexicon
-        path = h.folder / "lexicon.txt"
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        asr = {"parakeet": FakeParakeet, "whisper": FakeTranscriber}[engine_cls]()
-        asr.lexicon = Lexicon(path)
-        h.session.asr = asr
-        return {s["id"]: s for s in h.call("GET", "/api/home")[1]["setup"]}["words"]
-
-    def test_even_on_whisper_the_setup_teaches_corrections_not_plain_words(self):
-        step = self._words_step(Pumped(self), "whisper", ["kubectl"])
-        self.assertEqual(step["title"], "Fix the names Flow mishears")
-        self.assertFalse(step["done"])
-
-    def test_on_parakeet_a_plain_word_does_not_finish_the_words_step(self):
-        # Parakeet ignores the word list (decisions.md 2026-12-11), so the step asks for a
-        # correction and a plain word cannot mark it done.
-        step = self._words_step(Pumped(self), "parakeet", ["kubectl"])
-        self.assertEqual(step["title"], "Fix the names Flow mishears")
-        self.assertFalse(step["done"])
-        self.assertIn("change X to Y", step["detail"])
-
-    def test_on_parakeet_a_correction_finishes_the_words_step(self):
-        step = self._words_step(Pumped(self), "parakeet", ["cube cuttle -> kubectl"])
-        self.assertTrue(step["done"])
-        self.assertEqual(step["detail"], "1 correction")
 
     def test_today_uses_kept_rows_and_counts_egress_without_previewing_content(self):
         h = Pumped(self)
@@ -965,6 +924,24 @@ class TestOpeningTheWindow(unittest.TestCase):
         h = Pumped(self)
         self.assertTrue(h.home.url("nowhere").endswith("&page=home"))
 
+    def test_native_microphone_route_reaches_the_picker_in_new_and_open_windows(self):
+        h = Pumped(self)
+        with mock.patch.object(window_mod, "launch", return_value=window_mod.ISOLATED) as launch:
+            self.assertEqual(h.home.open("settings/microphone"), "")
+        self.assertTrue(launch.call_args.args[0].endswith("&page=settings&section=microphone"))
+        with mock.patch.object(window_mod, "focus", return_value=True):
+            self.assertEqual(h.home.open("settings/microphone"), "")
+        self.assertEqual(h.home.take_navigate(), "settings/microphone")
+
+    def test_settings_navigation_carries_the_agent_section_for_new_and_open_windows(self):
+        h = Pumped(self)
+        with mock.patch.object(window_mod, "launch", return_value=window_mod.ISOLATED) as launch:
+            self.assertEqual(h.home.open("settings", section="agent"), "")
+        self.assertTrue(launch.call_args.args[0].endswith("&page=settings&section=agent"))
+        with mock.patch.object(window_mod, "focus", return_value=True):
+            self.assertEqual(h.home.open("settings", section="agent"), "")
+        self.assertEqual(h.home.take_navigate(), "settings/agent")
+
 
 class TestTheWindowIsEdgeInAppMode(unittest.TestCase):
     def test_its_flags(self):
@@ -1199,6 +1176,7 @@ class TestTheTranscriberSwap(unittest.TestCase):
 class TestTheMicrophoneSwitch(unittest.TestCase):
     def session(self):
         s = Session.__new__(Session)
+        s._mic_on_loan = ""
         s.mic = mock.Mock(device_name="Yeti Nano")
         s.mic.use.return_value = ""
         s.profile = mock.Mock(calibrated=False)

@@ -478,7 +478,8 @@ class FakeHelper:
         #: The helper's NSPasteboard commands, as `(verb, *args)` (Mac parity slice 3).
         self.clips: list[tuple] = []
 
-    def paste(self, pid, submit=False):
+    def paste(self, pid, submit=False, *, window=0):
+        self.window = window
         self.pastes.append((pid, submit))
         return self.answer
 
@@ -630,6 +631,16 @@ class TestAPasteGoesToTheWindowItIsAimedAt(TestTheHelperRoute):
         with patch:
             ok, *_rest = self.run_paste(helper, hwnd=55)
         self.assertTrue(ok)
+        self.assertEqual(helper.pastes, [(777, False)])
+        self.assertEqual(helper.window, 55)
+
+    def test_a_refusal_in_a_different_window_of_the_same_app_does_not_retry(self):
+        patch, _wm = self.aimed(names=("ChatGPT", "com.openai.codex", "ChatGPT"))
+        helper = FakeHelper(answer="window")
+        with patch:
+            ok, *_rest = self.run_paste(helper, hwnd=55)
+        self.assertFalse(ok)
+        self.assertEqual(helper.window, 55)
         self.assertEqual(helper.pastes, [(777, False)])
 
     def test_a_gone_or_flow_window_falls_back_to_the_last_app(self):

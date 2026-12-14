@@ -1526,11 +1526,20 @@ def _run_app(args, desktop_launch=None) -> int:
                 session.flow_window = flow_window
             else:
                 flow_window.landing = PillLanding(surface)
+            if sys.platform == "darwin":
+                from .ask_live import AskLive
+                if (previous := vars(session).get("ask_live")) is not None:
+                    previous.stop()
+                session.ask_live = AskLive(session, flow_window)
             attach_tk(flow_window, surface)
             home.flow_window = flow_window
         if app_link is not None:
             app_link.attach(surface)
             mac_app.hide_from_dock()
+        if sys.platform == "win32" and name == "compact":
+            from . import tray
+
+            tray.bind(surface)
         return surface
 
     say_gesture(design, args.arm)

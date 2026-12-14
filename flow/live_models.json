@@ -1,0 +1,126 @@
+{
+  "qwen": {
+    "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-4bit",
+    "revision": "08c72cad5e2fd0f41730c8bd1f28149585e46361",
+    "files": {
+      "README.md": [
+        1068,
+        "3880953e06b74d29bd04dadd111d511a04a2a427fbeb0eb23d1db3fc91fc65e9"
+      ],
+      "config.json": [
+        6058,
+        "612cb591b44547319e5c68a78c0e93e4defb57882a4aa9ef5f06cc2f071ed036"
+      ],
+      "generation_config.json": [
+        245,
+        "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"
+      ],
+      "merges.txt": [
+        1671839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+      ],
+      "model.safetensors": [
+        1006772520,
+        "4ab02a20be381700f6e73dbb5efdc424cadf9f1d0652cbffd662872ea41e296a"
+      ],
+      "model.safetensors.index.json": [
+        71447,
+        "f3b84ec5c1b38220008c3a300b8a73502f7d4ec67b232e0193d9376909fc4e3e"
+      ],
+      "preprocessor_config.json": [
+        127,
+        "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119"
+      ],
+      "speech_tokenizer/config.json": [
+        2336,
+        "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+      ],
+      "speech_tokenizer/configuration.json": [
+        76,
+        "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"
+      ],
+      "speech_tokenizer/model.safetensors": [
+        682293092,
+        "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+      ],
+      "speech_tokenizer/preprocessor_config.json": [
+        234,
+        "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"
+      ],
+      "tokenizer_config.json": [
+        7344,
+        "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+      ],
+      "vocab.json": [
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      ]
+    }
+  },
+  "amphion": {
+    "repo": "AmphionLive/AmphionLive-1.0-1.7B-MLX-4bit",
+    "revision": "25fc7abe8623045514ef7684cd5e1557e00737c6",
+    "files": {
+      "LICENSE": [
+        11358,
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ],
+      "LICENSE-BASE-QWEN.txt": [
+        11343,
+        "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+      ],
+      "LICENSE-ENCODER.txt": [
+        2629,
+        "be21b29b1c69af5b4a4e60a6bd7bc933eec374e52be29d1ebb9e6a17a6588491"
+      ],
+      "LICENSE-MIMO.txt": [
+        1128,
+        "cc1bfe06c8a1e496a99ade12a095bebc8fa564b2361c019cef251c332e48a052"
+      ],
+      "NOTICE": [
+        472,
+        "8f08230ec1bec5f0b878c35b20a4c75894aa49673cb1cd15fa933858c637ea31"
+      ],
+      "NOTICE-BASE.txt": [
+        225,
+        "53961a1040f5036beaf24df8010ff7937ffe7649dff83e32fbe803774f8534d2"
+      ],
+      "README.md": [
+        4080,
+        "445c07cb9c66d477cbfe4d6641d5804eacc363c7cfa458e4aa154bb28c91874a"
+      ],
+      "thinker_mlx/README.md": [
+        211,
+        "01ca5bc2b098f741b118131fae085bc9cf7f0fca737a8f029f405bd58a5033a9"
+      ],
+      "thinker_mlx/chat_template.jinja": [
+        3916,
+        "59a64ebb4df6d1489d09a91267cf3ceb106162d4a893c4f84833cfb8c897ff63"
+      ],
+      "thinker_mlx/config.json": [
+        1837,
+        "dcc20afa15b7c7b7d1d32bcc4fa8a5f7c2ffce4b81129c1320724cfad97f8c36"
+      ],
+      "thinker_mlx/generation_config.json": [
+        214,
+        "5292414bc5c987a1498cf50e6370ecf4939f451e023c74bb3facbdce8445a153"
+      ],
+      "thinker_mlx/model.safetensors": [
+        968080210,
+        "5a0da6913742629a39c33f0e5d272b3d383bb7b3b902b609442159ee56042098"
+      ],
+      "thinker_mlx/model.safetensors.index.json": [
+        49771,
+        "b2e5b0437ba3dd97c262018713af2fea5c010a8a95d6e24ee6dd045f4cac8ce0"
+      ],
+      "thinker_mlx/tokenizer.json": [
+        11423222,
+        "bcf03774334462d6e34b5005cb11120a62275f146ee2953e68731ecdbce84fbb"
+      ],
+      "thinker_mlx/tokenizer_config.json": [
+        692,
+        "1cc816812993bff176eb4f7495433b736f06fba9b6e7b05cac7b4a1780650c95"
+      ]
+    }
+  }
+}

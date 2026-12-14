@@ -52,6 +52,18 @@ class FakeSurface:
     def _pick_mode(self, mode):
         self.calls.append(("mode", mode))
 
+    def _open_notes(self):
+        self.calls.append("notes")
+
+    def _toggle_landing(self):
+        self.calls.append("draft")
+
+    def _hide_for_hour(self):
+        self.calls.append("hour")
+
+    def _holds_here(self):
+        return getattr(self, "holds_draft", False)
+
     def quit_app(self):
         self.calls.append("quit")
 
@@ -110,6 +122,13 @@ class TheMenuBarDoesWhatThePillMenuDoes(unittest.TestCase):
             self.assertTrue(self.link.dispatch(line), line)
         self.assertEqual(self.surface.calls,
                          ["home", "paste", "show", "hide", "pin", ("mode", "refine"), "quit"])
+
+    def test_drawn_menu_actions_use_the_existing_surface_behavior(self):
+        for line in ("open-notes", "toggle-draft", "hide-hour",
+                     "open-home settings"):
+            self.assertTrue(self.link.dispatch(line), line)
+        self.assertEqual(self.surface.calls,
+                         ["notes", "draft", "hour", ("home", "settings")])
 
     def test_the_surface_is_told_the_menu_bar_stands_in_for_it(self):
         self.assertTrue(self.surface.menu_bar)
@@ -175,16 +194,20 @@ class WhatTheMenuShows(unittest.TestCase):
         lk.report()
         lines = [line for line in out.getvalue().splitlines()
                  if not line.startswith("@flow-app failure-info ")]
+        import base64
+        status = base64.b64encode(b"MacBook Pro Microphone \xc2\xb7 Claude Code").decode()
         self.assertEqual(lines,
                          ["@flow-app ready", "@flow-app mode dictate", "@flow-app last 0",
-                          "@flow-app fn 0", "@flow-app state idle", "@flow-app pill 0",
-                          "@flow-app pin -", "@flow-app target -",
+                          "@flow-app last-text ", "@flow-app fn 0", "@flow-app state idle",
+                          "@flow-app pill 0", "@flow-app pin -", "@flow-app target -",
+                          "@flow-app status " + status, "@flow-app draft 0",
                           "@flow-app health ready"])
         s.session.mode = "converse"
         s.session.last_handed = "hello"
         lk.report()
-        self.assertEqual(out.getvalue().splitlines()[-2:],
-                         ["@flow-app mode converse", "@flow-app last 1"])
+        self.assertEqual(out.getvalue().splitlines()[-3:],
+                         ["@flow-app mode converse", "@flow-app last 1",
+                          "@flow-app last-text aGVsbG8="])
 
     def test_the_icon_follows_the_mic_and_the_speaker(self):
         lk, out = link()
@@ -205,6 +228,39 @@ class WhatTheMenuShows(unittest.TestCase):
         self.assertEqual(states, ["@flow-app state idle", "@flow-app pill 0",
                                   "@flow-app state listening", "@flow-app state speaking",
                                   "@flow-app state idle", "@flow-app pill 1"])
+
+    def test_the_complete_menu_gets_status_last_text_and_draft_state(self):
+        import base64
+
+        lk, out = link()
+        s = FakeSurface()
+        s.session.last_handed = "Look at why the export job stopped"
+        s.holds_draft = True
+        lk.attach(s)
+        with mock.patch.object(mac_app, "target_name", return_value="Terminal"):
+            lk.report()
+        lines = out.getvalue().splitlines()
+        encoded = lambda text: base64.b64encode(text.encode()).decode()
+        self.assertIn("@flow-app status " + encoded(
+            "MacBook Pro Microphone · Claude Code"), lines)
+        self.assertIn("@flow-app last-text " + encoded(s.session.last_handed), lines)
+        self.assertIn("@flow-app draft 1", lines)
+
+    def test_live_microphone_shows_up_in_the_menu_even_when_the_pill_is_idle(self):
+        lk, out = link()
+        s = FakeSurface()
+        live = s.session.ask_live = mock.Mock(enabled=True, speaking=False)
+        lk.attach(s)
+        lk.report()
+        self.assertIn("@flow-app health listening", out.getvalue().splitlines())
+        self.assertEqual(mac_app.state_of(s.session), "listening")
+        live.speaking = True
+        lk.report()
+        self.assertIn("@flow-app health working", out.getvalue().splitlines())
+        self.assertEqual(mac_app.state_of(s.session), "speaking")
+        live.enabled = False
+        lk.report()
+        self.assertIn("@flow-app health ready", out.getvalue().splitlines())
 
     def test_health_and_named_failures_come_from_the_shared_snapshot(self):
         lk, out = link()
@@ -265,7 +321,7 @@ class WhatTheMenuShows(unittest.TestCase):
     def test_the_launcher_offers_pin_and_unpin(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
         for bit in ('"Unpin \\(pinned)"', '"Pin to \\(target.isEmpty', 'core.request("pin")',
-                    '"pin.fill"', 'case "pin":', 'case "target":'):
+                    'case "pin":', 'case "target":'):
             self.assertIn(bit, swift)
 
     def test_the_target_is_named_as_a_mac_shows_it(self):
@@ -294,14 +350,17 @@ class WhatTheMenuShows(unittest.TestCase):
 
     def test_the_launcher_draws_each_state_and_offers_show_or_hide(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
-        for bit in ('"mic.fill"', '"speaker.wave.2.fill"', '"waveform"',
+        for bit in ("func healthIcon(_ state: String)", "image.isTemplate = true",
                     'pillShown ? "Hide the pill" : "Show the pill"',
                     'core.request(pillShown ? "hide-pill" : "show-pill")'):
             self.assertIn(bit, swift)
+        self.assertNotIn("NSImage(systemSymbolName:", swift)
+        self.assertIn('item?.button?.title = ""', swift)
 
     def test_opening_flow_again_opens_home_not_the_pill(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
-        reopen = swift.split("func applicationShouldHandleReopen", 1)[1].split("}", 1)[0]
+        reopen = swift.split("func applicationShouldHandleReopen", 1)[1].split("func applicationWillTerminate", 1)[0]
+        self.assertIn("home.bringForward()", reopen)
         self.assertIn('core.request("open-home")', reopen)
         self.assertNotIn("show-pill", reopen)
 
@@ -311,10 +370,6 @@ class WhatTheMenuShows(unittest.TestCase):
                                                     fn_chord=None)))
         self.assertTrue(mac_app.fn_talks(mock.Mock(chord=mock.Mock(mods=frozenset({"fn"})),
                                                    fn_chord=None)))
-
-    def test_the_launcher_offers_the_fn_tip_only_when_fn_talks(self):
-        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
-        self.assertIn("if fnTalks && !fnIsFlows() {", swift)
 
     def test_the_launcher_parses_the_same_prefix(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
@@ -439,7 +494,7 @@ class TheGrantsSurviveARebuild(unittest.TestCase):
     def test_what_is_on_is_noted_at_launch_and_at_each_menu_open(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
         self.assertIn("defer { noteGranted() }", swift)
-        self.assertIn("menu.removeAllItems()\n        noteGranted()", swift)
+        self.assertIn("menu.removeAllItems()\n        notePermissions()", swift)
 
     def test_the_setup_no_longer_names_fn(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")

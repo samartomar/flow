@@ -74,6 +74,10 @@ def pillglyph(color, name):
 
 
 def frame(step, title, lede, body, primary="Continue", secondary=None, compact=False):
+    css = CSS
+    if step == 0:
+        css = CSS.replace(".hint {", ".fr-name { display:grid; gap:6px; text-align:left; }\n"
+                          ".fr-name .input { width:100%; }\n.hint {")
     st = ""
     for i, s in enumerate(STEPS):  # step == len(STEPS) means all done
         cls = "done" if i < step else ("on" if i == step else "")
@@ -81,7 +85,7 @@ def frame(step, title, lede, body, primary="Continue", secondary=None, compact=F
     sec = f'<button class="btn btn-secondary">{secondary}</button>' if secondary else "<span></span>"
     pri = f'<button class="btn btn-primary">{primary}</button>' if primary else ""
     return f"""<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><title>Flow · first run · {STEPS[step] if step < len(STEPS) else "done"}</title>
-<link rel="stylesheet" href="../../system/tokens.css"><link rel="stylesheet" href="../../system/components.css"><style>{CSS}</style></head>
+<link rel="stylesheet" href="../../system/tokens.css"><link rel="stylesheet" href="../../system/components.css"><style>{css}</style></head>
 <body>{H.SPRITE}<div class="fr"><div class="frtop"><div class="lights"><i></i><i></i><i></i></div>
 <div class="brand"><span class="mark">{I("voice")}</span>Flow</div><div class="steps">{st}</div>
 {'<button class="btn btn-secondary sm skip">Skip setup</button>' if step < len(STEPS) else ''}</div>
@@ -95,6 +99,7 @@ def welcome():
     body = (f'<div class="modes"><div class="mode">{pillglyph(P["DICTATE"], "mic")}<b>Dictate</b><p>Talk, and your words land where you were typing.</p></div>'
             f'<div class="mode">{pillglyph(P["REFINE"], "refine")}<b>Refine</b><p>Say “polish that”, and Flow rewrites what just landed.</p></div>'
             f'<div class="mode">{pillglyph(P["ASK"], "ask")}<b>Ask</b><p>Ask Claude Code about your project, by voice.</p></div></div>'
+            '<label class="fr-name">What should Flow call you?<input class="input" maxlength="60" placeholder="First name (optional)"></label>'
             f'<div class="hint">{I("shield")}<span>Your voice is turned into text on this Mac. No account.</span></div>')
     return frame(0, "Talk, and Flow writes it", "", body, "Set it up · 2 minutes")
 
@@ -144,7 +149,7 @@ def lang_step():
              ("Polski", False), ("Русский", False), ("Українська", False)]
     l = "".join(f'<div class="lang {"on" if on else ""}"><span class="box">{I("check") if on else ""}</span>{n}</div>' for n, on in names)
     body = (f'<div class="langs">{l}</div><button class="btn btn-secondary sm" style="justify-self:start">Show all 25 {I("chevron-down")}</button>'
-            f'<div class="hint">{I("info")}<span>Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</span></div>')
+            f'<div class="hint">{I("info")}<span>Your answer is saved, but it doesn’t narrow detection yet. Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</span></div>')
     return frame(4, "Which languages do you speak?", "Flow writes the language you spoke. It doesn’t translate.", body, "Use these 2", "Back")
 
 
@@ -174,10 +179,10 @@ def style_step():
 
 
 def history_step():
-    body = ('<div class="choice"><div class="c on"><b>Keep 30 days</b><p>Find and paste things again, and see how well Flow hears you.</p></div>'
+    body = ('<div class="choice"><div class="c"><b>Keep 30 days</b><p>Find and paste text again. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.</p></div>'
             '<div class="c"><b>Don’t keep</b><p>Nothing is written down. Paste last still works until you quit.</p></div></div>'
             f'<div class="hint">{I("shield")}<span>Either way, your voice never leaves this Mac.</span></div>')
-    return frame(7, "Keep what you say?", "", body, "Keep 30 days", "Back")
+    return frame(7, "Keep what you say?", "", body, None, "Back")
 
 
 def done():

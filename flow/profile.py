@@ -341,6 +341,7 @@ SCREEN_MODES = ("click", "always", "never")
 #: "auto" reads as Prompt. `REFINE_KINDS` is the built-ins; the user's own styles are
 #: valid too, and are checked against `styles` when the profile is read.
 REFINE_KIND_DEFAULT = kinds.PROMPT
+REFINE_FALLBACKS = ("notes", "direct", "clipboard")
 REFINE_KINDS = kinds.ORDER
 
 #: How many styles of their own somebody may keep. A picker, not a library.
@@ -564,6 +565,7 @@ class Profile:
         #: program's own entry above decides it. It stays selected until changed, in
         #: Flow Home or the pill's menu.
         self.refine_kind: str = REFINE_KIND_DEFAULT
+        self.refine_fallback = "notes"
         #: The user's own styles: [{"key": "my:...", "name": ..., "instructions": ...}].
         self.styles: list[dict] = []
         #: A built-in style's instructions as the user edited them, by key. Absent means
@@ -642,6 +644,10 @@ class Profile:
         #: The live voice in Ask (`flow.live`): codex's realtime voice talks and the
         #: agent works. Off unless chosen - it sends speech to OpenAI as audio.
         self.live_voice: bool = False
+        # Independent of the realtime provider and regular read-aloud voice.
+        self.ask_live_voice: str | None = None
+        self.ask_live_enabled = False
+        self.ask_live_auto_reflect = True
         #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
         #: executable, lower case, to "draft" (they wait as a draft you talk to and then
         #: send) or "paste" (at once). An app not named pastes at once, as Flow always has.
@@ -701,6 +707,9 @@ class Profile:
         #: asked" and "said no" are different facts, and the History page asks only
         #: the first.
         self.history: str | None = None
+        # Only the preference persists. Recordings expire when Flow quits.
+        self.keep_audio_session = True
+        self.display_name = ""
         #: How long a kept entry lasts, in days: 7, 30 or 90.
         self.history_days: int = HISTORY_DAYS_DEFAULT
         #: Field names that were present in the file and unusable, so a caller can say so
@@ -797,6 +806,8 @@ class Profile:
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
         self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
+        route = take("refine_fallback", _text, "notes")
+        self.refine_fallback = route if route in REFINE_FALLBACKS else "notes"
         self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
         if self.refine_kind not in self.style_keys():
             self.refine_kind = REFINE_KIND_DEFAULT
@@ -827,6 +838,9 @@ class Profile:
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
         self.live_voice = take("live_voice", _flag, False)
+        self.ask_live_voice = take("ask_live_voice", _text)
+        self.ask_live_enabled = take("ask_live_enabled", _flag, False)
+        self.ask_live_auto_reflect = take("ask_live_auto_reflect", _flag, True)
         landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
         self.landing = {k.lower(): v for k, v in landing.items()
                         if isinstance(k, str) and v in ("draft", "paste")}
@@ -882,6 +896,8 @@ class Profile:
             self.faults.append("history")
             history = None
         self.history = history
+        self.keep_audio_session = take("playback", _flag, True)
+        self.display_name = take("display_name", _text, "")[:60]
         days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
         if days not in HISTORY_DAYS:
             self.faults.append("history_days")
@@ -966,6 +982,7 @@ class Profile:
             "apps": dict(self.apps),
             "kinds": dict(self.kinds),
             "refine_kind": self.refine_kind,
+            "refine_fallback": self.refine_fallback,
             "styles": [dict(e) for e in self.styles],
             "style_edits": dict(self.style_edits),
             "style_used": dict(self.style_used),
@@ -990,6 +1007,9 @@ class Profile:
             "cli_effort": self.cli_effort,
             "acp": self.acp,
             "live_voice": self.live_voice,
+            "ask_live_voice": self.ask_live_voice,
+            "ask_live_enabled": self.ask_live_enabled,
+            "ask_live_auto_reflect": self.ask_live_auto_reflect,
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),
@@ -1009,6 +1029,8 @@ class Profile:
             "ignored_apps": list(self.ignored_apps),
             "cli_timeout": self.cli_timeout,
             "warm": self.warm,
+            "playback": self.keep_audio_session,
+            "display_name": self.display_name,
             "history": self.history if self.history in HISTORY_CHOICES else None,
             "history_days": (self.history_days if self.history_days in HISTORY_DAYS
                              else HISTORY_DAYS_DEFAULT),

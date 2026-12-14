@@ -1,0 +1,68 @@
+"use strict";
+(() => {
+  const routes = new Set(("home today history notes dictate refine voice styles ask lenses models " +
+    "settings settings_listening settings_shortcuts settings_speech_agent settings_mac_data start first_run").split(" "));
+  const pages = {}, loads = {};
+  const register = (name, page) => {
+    if (!routes.has(name) || typeof page?.render !== "function") throw new Error("Invalid Flow page");
+    pages[name] = page;
+  };
+  const ensure = (name) => {
+    if (!routes.has(name)) return Promise.resolve();
+    if (pages[name]) return Promise.resolve(pages[name]);
+    if (loads[name]) return loads[name];
+    const asset = name === "home" ? "today" : name;
+    const script = document.createElement("script");
+    script.src = `/${asset}.js`;
+    script.dataset.page = name;
+    loads[name] = new Promise((resolve, reject) => {
+      script.onload = () => resolve(pages[name]);
+      script.onerror = () => reject(new Error(`Could not load ${name}`));
+    });
+    document.head.appendChild(script);
+    if (!document.querySelector(`link[data-page="${name}"]`)) {
+      const style = document.createElement("link");
+      style.rel = "stylesheet";
+      style.href = `/${asset}.css`;
+      style.dataset.page = name;
+      document.head.appendChild(style);
+    }
+    return loads[name];
+  };
+  const render = (name, data, context) => pages[name]?.render(data, context);
+  const load = (name, context) => {
+    const page = pages[name];
+    if (page?.load) return typeof page.load === "function" ? page.load(context) : context.api(page.load);
+  };
+  const action = (name, actionName, element, context) => {
+    const handler = pages[name]?.actions?.[actionName];
+    if (typeof handler !== "function") return false;
+    handler(element, context);
+    return true;
+  };
+  // Today and History share native disclosure menus inside scrolling lists.
+  const rowMenu = "details.row-more[data-row-menu], details.history-more";
+  window.document?.addEventListener("toggle", (event) => {
+    const details = event.target;
+    if (!details.open || !details.matches(rowMenu)) return;
+    const popup = details.querySelector(".row-menu");
+    popup.style.removeProperty("top");
+    popup.style.removeProperty("bottom");
+    const bounds = popup.getBoundingClientRect();
+    if (bounds.bottom > window.innerHeight && details.getBoundingClientRect().top > bounds.height + 8) {
+      popup.style.top = "auto";
+      popup.style.bottom = "30px";
+    }
+  }, true);
+  window.document?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    // WebKit may leave focus on the page after clicking a summary.
+    const details = event.target.closest?.(rowMenu) ||
+      window.document.querySelector("details.row-more[open], details.history-more[open]");
+    if (!details?.open) return;
+    event.stopPropagation();
+    details.open = false;
+    details.querySelector("summary").focus();
+  }, true);
+  window.FlowPages = Object.freeze({register, ensure, load, render, action});
+})();

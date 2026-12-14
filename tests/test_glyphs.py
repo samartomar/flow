@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from flow import glyphs  # noqa: E402
 from flow.session import CONVERSE, DICTATE, REFINE  # noqa: E402
-from test_ui_compact import Canvas  # noqa: E402
+from test_ui_compact import Canvas, pill  # noqa: E402
 
 
 class Recording(Canvas):
@@ -366,15 +366,15 @@ class TestTheTwoSurfacesShareTheDrawings(unittest.TestCase):
         # ever decided that they should differ.
         from flow import ui, ui_compact
         shipped, compact = Recording(), Recording()
-        p = ui_compact.CompactPill.__new__(ui_compact.CompactPill)
-        p.paint = compact
-        p._mic_gone = False
-        p._meter_level = 0.0
+        p = pill(armed=False)
+        p.paint = p.canvas = compact
         p._glyph_tint = lambda: "#ABCDEF"
-        p._draw_face(compact, 0, ui_compact.BARS)
-        glyphs.mic(shipped, ui_compact.MIC_X, ui_compact.MIC_Y, "#ABCDEF")
+        p._draw()
+        glyphs.mic(shipped, 15, 8, "#ABCDEF")
         self.assertTrue(shipped.items)
-        self.assertEqual(shipped.items, compact.items[:len(shipped.items)])
+        self.assertTrue(any(
+            compact.items[i:i + len(shipped.items)] == shipped.items
+            for i in range(len(compact.items) - len(shipped.items) + 1)))
         # And the shipped surface reaches for the same function.
         self.assertIs(ui.glyphs, glyphs)
 

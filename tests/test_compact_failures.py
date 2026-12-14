@@ -39,7 +39,8 @@ class TestSnapshotFailuresOnThePill(unittest.TestCase):
         expected = ladder("not_pasted", True)
         self.assertTrue(p._panel_open)
         self.assertEqual(p._panel_mode, uc.FAILURE)
-        self.assertIn(expected["sentence"], " ".join(texts(p)).replace("\n", " "))
+        self.assertIn("This app blocked typing. Your words are on the clipboard.",
+                      " ".join(texts(p)).replace("\n", " "))
         self.assertIn(expected["fix"]["label"], texts(p))
         self.assertNotIn("Send", texts(p))
 

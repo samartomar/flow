@@ -34,7 +34,8 @@ def _canonical(shortcut: str) -> str:
 
 
 def validate(shortcut, *, platform: str | None = None, owned=(),
-             allow_modifier_only: bool = False) -> dict:
+             allow_modifier_only: bool = False, allow_voiceover: bool = False,
+             allow_buttons: bool = True) -> dict:
     platform = platform or sys.platform
     if not isinstance(shortcut, str) or not shortcut.strip():
         return {"accepted": False, "code": "invalid", "reason": REFUSALS["invalid"]}
@@ -43,14 +44,17 @@ def validate(shortcut, *, platform: str | None = None, owned=(),
         code = "mouse_left" if shortcut == "mouse1" else "mouse_right"
         return {"accepted": False, "code": code, "reason": REFUSALS[code]}
     if shortcut in BUTTONS:
+        if not allow_buttons:
+            return {"accepted": False, "code": "invalid", "reason": REFUSALS["invalid"]}
         if shortcut in owned:
             return {"accepted": False, "code": "button_in_use",
                     "reason": REFUSALS["button_in_use"]}
         return {"accepted": True, "binding": shortcut}
     canonical = _canonical(shortcut)
     owned_keys = {_canonical(str(item)) for item in owned if isinstance(item, str)}
+    defaults = shortcuts.mac_bindings(None) if platform == "darwin" else shortcuts.DEFAULT_BINDINGS
     owned_keys.update(shortcuts.describe(mods, vk)
-                      for choices in shortcuts.DEFAULT_BINDINGS.values()
+                      for choices in defaults.values()
                       for mods, vk in choices)
     if canonical in owned_keys:
         return {"accepted": False, "code": "flow_key", "reason": REFUSALS["flow_key"]}
@@ -62,12 +66,20 @@ def validate(shortcut, *, platform: str | None = None, owned=(),
             parts = [part.strip() for part in shortcut.split("+")]
             if len(parts) > 1 and all(part in shortcuts._MOD_BITS
                                       or part in shortcuts._MOD_ALIASES for part in parts):
+                mods = sum(shortcuts._MOD_BITS.get(shortcuts._MOD_ALIASES.get(part, part), 0)
+                           for part in parts)
+                if platform == "darwin" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT \
+                        and not allow_voiceover:
+                    return {"accepted": False, "code": "voiceover", "reason": REFUSALS["voiceover"]}
+                if platform == "win32" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT:
+                    return {"accepted": False, "code": "altgr", "reason": REFUSALS["altgr"]}
                 return {"accepted": True, "binding": canonical}
         code = "no_modifier" if "needs ctrl" in why else "invalid"
         return {"accepted": False, "code": code,
                 "reason": REFUSALS[code] if code == "no_modifier" else why}
     mods, _vk = binding
-    if platform == "darwin" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT:
+    if platform == "darwin" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT \
+            and not allow_voiceover:
         return {"accepted": False, "code": "voiceover", "reason": REFUSALS["voiceover"]}
     if platform == "win32" and mods & shortcuts.MOD_CONTROL and mods & shortcuts.MOD_ALT:
         return {"accepted": False, "code": "altgr", "reason": REFUSALS["altgr"]}

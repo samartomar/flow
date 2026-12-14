@@ -246,6 +246,17 @@ def _flow_pids() -> set[int]:
     return pids
 
 
+def front_surface() -> str:
+    """Distinguish native Home from the Tk core and an external editor."""
+    try:
+        front = _front_pid()
+        if os.environ.get("FLOW_APP") == "1" and front == os.getppid():
+            return "home"
+        return "core" if front == os.getpid() else ""
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
 def owned_by_flow(wid) -> bool:
     return bool(wid) and window_pid(wid) in _flow_pids()
 
@@ -400,7 +411,7 @@ def window_title(wid) -> str:
         _lib()[0].CFRelease(app)
 
 
-def focused_editable() -> bool | None:
+def focused_editable(target=0) -> bool | None:
     """Whether Accessibility proves a focused editable element, or None if unknown."""
     lib = _lib()
     if lib is None or not lib[2].AXIsProcessTrusted():
@@ -413,7 +424,12 @@ def focused_editable() -> bool | None:
         ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
         focused = _ax_copy(system, "AXFocusedUIElement")
         if not focused:
-            return False
+            # Electron can report kAXErrorNoValue or kAXErrorCannotComplete
+            # for a working composer. No AX node is inconclusive only when
+            # the captured, non-Flow window is still in front.
+            if not target or foreground_hwnd() != target or owned_by_flow(target):
+                return False
+            return None
         try:
             role_value = _ax_copy(focused, "AXRole")
             try:
@@ -436,6 +452,19 @@ def focused_editable() -> bool | None:
 #: How long bring-forward waits for the switch by default: `inject.FORWARD_WAIT_SEC`'s
 #: value, so both platforms give up on a refused switch at the same moment.
 FORWARD_WAIT_SEC = 0.3
+
+
+def restore_panel_target(wid) -> None:
+    """Return focus after a popup or editor took it, before the normal paste checks."""
+    if not wid:
+        return
+    try:
+        owner = window_pid(wid)
+        ours = _flow_pids()
+        if owner and owner not in ours and _front_pid() in ours:
+            bring_forward(wid)
+    except (OSError, ValueError, TypeError):
+        return
 
 
 def bring_forward(wid, wait: float = FORWARD_WAIT_SEC) -> bool:

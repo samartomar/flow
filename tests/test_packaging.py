@@ -320,6 +320,10 @@ class TestTheReleaseWorkflow(unittest.TestCase):
         self.assertIn("copy_metadata", spec)
         self.assertIn('copy_metadata("flow")', spec)
 
+    def test_tray_health_icons_are_generated_instead_of_bundled(self):
+        spec = self.SPEC.read_text(encoding="utf-8")
+        self.assertNotIn('os.path.join(ROOT, "flow", "assets", "tray")', spec)
+
     def test_and_the_models_are_not_in_it(self):
         # 605 MiB of weights that every other install downloads on first use. If a
         # future spec starts bundling them, the README's "not in the zip" paragraph is
@@ -408,6 +412,10 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
     def test_nor_are_the_design_sources(self):
         self.assertEqual(self.carried("/design/"), [])
 
+    def test_nor_are_the_development_tools(self):
+        self.assertTrue(any((ROOT / "scripts").glob("*.py")))
+        self.assertEqual(self.carried("/scripts/"), [])
+
     def test_the_thing_being_installed_is_still_in_it(self):
         # The half a whitelist gets wrong. An sdist that excludes the package is a
         # smaller failure to notice than one that ships too much.
@@ -422,6 +430,10 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
                        "/flow/assets/fonts/IBMPlexSans-Regular.ttf"):
             with self.subTest(needed=needed):
                 self.assertTrue(self.carried(needed), f"{needed} was excluded")
+
+    def test_tray_health_icons_are_generated_instead_of_shipped(self):
+        self.assertEqual(self.carried("/flow/assets/tray/"), [])
+        self.assertTrue(self.carried("/flow/tray_icons.py"))
 
     def test_it_is_small_enough_that_nobody_has_to_think_about_it(self):
         size = self.tarball.stat().st_size
@@ -441,8 +453,9 @@ class TestThePyprojectSaysSoOutLoud(unittest.TestCase):
         return sdist["exclude"]
 
     def test_every_directory_the_item_named_is_excluded(self):
-        for path in (".bench/", ".claude/", ".serena/", "tests/", "LOOP_PLAN.md",
-                     "NEEDS_YOU.md", "design/", "docs/decisions.md", "docs/history/"):
+        for path in (".bench/", ".claude/", ".serena/", "tests/", "scripts/",
+                     "LOOP_PLAN.md", "NEEDS_YOU.md", "design/", "docs/decisions.md",
+                     "docs/history/", "docs/audit-*/", "docs/architecture.md"):
             with self.subTest(path=path):
                 self.assertIn(path, self.excluded())
 

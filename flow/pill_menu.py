@@ -1,0 +1,194 @@
+"""The Mac pill's Plex popup. Keep Tk's menu model for checkbuttons and invocation."""
+
+from __future__ import annotations
+
+import ctypes
+import tkinter as tk
+
+from . import glyphs
+from .ui import (CHIP, FONT_BODY, FONT_CHIP, MUTED, RING_OUTER, SHELL, TEXT,
+                 _objc_send, _round_rect, _shell_window, mac_panel, mac_shape)
+
+
+def key_hint(shortcut):
+    modifiers = {"ctrl": "⌃", "alt": "⌥", "option": "⌥", "opt": "⌥",
+                 "shift": "⇧", "win": "⌘", "cmd": "⌘", "command": "⌘"}
+    return "".join(modifiers.get(part.lower(), part.upper()) for part in shortcut.split("+"))
+
+
+def _mark(canvas, label, y, selected):
+    if selected:
+        canvas.create_line(17, y, 21, y + 4, 29, y - 5, width=1.5, fill=TEXT)
+        return
+    for prefix, icon in (("Paste last", glyphs.copy), ("Pin to ", glyphs.pin),
+                         ("Unpin ", glyphs.pin), ("Microphone", glyphs.mic),
+                         ("Project:", glyphs.folder), ("New conversation", glyphs.new),
+                         ("Open notes", glyphs.draft), ("Hide the pill", glyphs.close)):
+        if label.startswith(prefix) and label != "Hide the pill for an hour":
+            icon(canvas, 15, y - 8, MUTED, size=16)
+            return
+    mark = {"Open Flow": "⌂", "Hide the pill for an hour": "Ⅱ", "Quit Flow": "◯"}.get(label)
+    if label.startswith("Edit "):
+        mark = "↗"
+    if label.startswith("Flow in "):
+        mark = "▣"
+    if mark:
+        canvas.create_text(23, y, text=mark, fill=MUTED, font=("Helvetica", -16))
+
+
+def _watch_outside(panel, width, height, buttons):
+    # Aqua can send FocusOut while a non-activating panel is mapping or
+    # as the pointer crosses to its canvas. Only a new press outside
+    # counts. Watch while the popup exists, without grabbing input.
+    was_down = bool(buttons())
+
+    def poll():
+        nonlocal was_down
+        if not panel.winfo_exists():
+            return
+        down = bool(buttons())
+        if down and not was_down:
+            x, y = panel.winfo_pointerxy()
+            if not (0 <= x - panel.winfo_rootx() < width and
+                    0 <= y - panel.winfo_rooty() < height):
+                panel.destroy()
+                return
+        was_down = down
+        panel.master.after(25, poll)
+
+    panel.master.after(25, poll)
+
+
+class PillMenu(tk.Menu):
+    popup = None
+
+    def __init__(self, parent):
+        super().__init__(parent, tearoff=0)
+
+    def _rows(self):
+        top = 6
+        last = self.index("end")
+        for i in range(0 if last is None else last + 1):
+            kind = self.type(i)
+            height = 9 if kind == "separator" else 30
+            yield i, kind, top, top + height
+            top += height
+
+    def winfo_reqheight(self):
+        return max((bottom for _, _, _, bottom in self._rows()), default=6) + 6
+
+    def winfo_reqwidth(self):
+        return 252
+
+    def dismiss(self):
+        if self.popup is not None:
+            self.popup.destroy()
+
+    def tk_popup(self, x, y, entry=""):
+        self.master._dismiss_pill_menu()
+        left, top, right, bottom = self.master.work
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        # Allow the platform's scrolling menu for an unusually long list.
+        if h > bottom - top or w > right - left:
+            return super().tk_popup(x, y, entry)
+        x = max(left, min(x, right - w))
+        y = max(top, min(y, bottom - h))
+        panel = self.popup = tk.Toplevel(self.master)
+        self.master._active_pill_menu = self
+
+        def closed(event):
+            if event.widget is panel and self.popup is panel:
+                self.popup = None
+                self.master._active_pill_menu = None
+
+        panel.bind("<Destroy>", closed)
+        panel.withdraw()
+        _shell_window(panel, self.master.lite, 1.0)
+        panel.geometry(f"{w}x{h}+{x}+{y}")
+        canvas = tk.Canvas(panel, width=w, height=h, bg=SHELL, highlightthickness=0, bd=0)
+        canvas.pack()
+        _round_rect(canvas, 1, 1, w - 1, h - 1, 12, fill=SHELL, outline=RING_OUTER)
+        enabled = {}
+        active = None
+        for i, kind, start, end in self._rows():
+            cy = (start + end) // 2
+            if kind == "separator":
+                canvas.create_line(12, cy, w - 12, cy, fill=RING_OUTER)
+                continue
+            label = self.entrycget(i, "label")
+            heading = label in ("Refine writes as", "Ask answers as")
+            if self.entrycget(i, "state") != "disabled":
+                enabled[i] = (start, end)
+            selected = False
+            if kind in ("checkbutton", "radiobutton"):
+                value = self.getvar(self.entrycget(i, "variable"))
+                selected = str(value) == str(self.entrycget(i, "value" if kind == "radiobutton" else "onvalue"))
+            hint = key_hint(self.entrycget(i, "accelerator"))
+            if label == "Microphone" or label.startswith("Project:"):
+                hint = "›"
+            if hint:
+                canvas.create_text(w - 16, cy, text=hint, anchor="e", font=FONT_BODY, fill=MUTED)
+            _mark(canvas, label, cy, selected)
+            room = w - 56 - self.master._text_width(hint, FONT_BODY)
+            if self.master._text_width(label, FONT_BODY) > room:
+                label = label[:40]
+                while label and self.master._text_width(label + "…", FONT_BODY) > room:
+                    label = label[:-1]
+                label += "…"
+            canvas.create_text(16 if heading else 38, cy, text=label, anchor="w",
+                               font=FONT_CHIP if heading else FONT_BODY,
+                               fill=TEXT if i in enabled else MUTED)
+
+        def select(index):
+            nonlocal active
+            canvas.delete("highlight")
+            active = index
+            if index is not None:
+                start, end = enabled[index]
+                _round_rect(canvas, 6, start, w - 6, end, 6, fill=CHIP, outline="", tags="highlight")
+                canvas.tag_lower("highlight", 2)
+
+        def move(direction):
+            indices = list(enabled)
+            if indices:
+                idx = indices.index(active) if active is not None else (-1 if direction == 1 else 0)
+                select(indices[(idx + direction) % len(indices)])
+
+        def hit(event):
+            px = event.x_root - panel.winfo_rootx()
+            py = event.y_root - panel.winfo_rooty()
+            return next((idx for idx, (a, b) in enabled.items() if 0 <= px < w and a <= py < b), None)
+
+        def choose(index):
+            panel.destroy()
+            if index is not None:
+                self.invoke(index)
+
+        def hover(event):
+            if event.widget is canvas:
+                select(hit(event))
+
+        panel.bind("<Escape>", lambda _: panel.destroy())
+        panel.bind("<Down>", lambda _: move(1))
+        panel.bind("<Up>", lambda _: move(-1))
+        panel.bind("<Return>", lambda _: choose(active))
+        panel.bind("<Motion>", hover)
+        panel.bind("<ButtonPress-1>", lambda e: choose(hit(e)))
+        try:
+            panel.deiconify()
+            panel.update_idletasks()
+            mac_panel(panel)
+            mac_shape(panel, [(0, 0, w, h, 12, "all")])
+            # A reply can raise the pill over this popup while the target
+            # application is still active. A Tk grab would redirect every
+            # panel click to the covered menu, including Close and Send.
+            # Do not activate Python over the destination text field.
+            panel.focus_set()
+            native = _objc_send(ctypes.c_ulong)
+            if native is not None:
+                send, cls, sel = native
+                event, pressed = cls(b"NSEvent"), sel(b"pressedMouseButtons")
+                _watch_outside(panel, w, h, lambda: send(event, pressed))
+        except tk.TclError:
+            self.dismiss()
+            raise

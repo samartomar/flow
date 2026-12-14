@@ -74,7 +74,7 @@ class TestThePanelStaysOnTheMonitorThePillIsOn(unittest.TestCase):
     def test_the_band_opens_where_the_capsule_is_standing(self):
         p = screen_pill(RIGHT, x=2820, y=900)
         p._open_panel()
-        p.geometry.assert_called_once_with("400x234+2820+700")
+        p.geometry.assert_called_once_with("400x234+2716+700")
         # Said as the property rather than only as the number: the window is
         # inside the monitor it was on, which is what the number is for.
         self.assertGreaterEqual(p._shell_xy[0], RIGHT[1][0])
@@ -106,31 +106,23 @@ class TestThePanelStaysOnTheMonitorThePillIsOn(unittest.TestCase):
 
 
 class TestTheNoticeStripStaysOffTheTaskbar(unittest.TestCase):
-    """The strip is the one thing on this surface that grows *downward*, from
-    a capsule already stood `PANEL_BOTTOM_OFFSET` above the taskbar — so it is
-    the one thing that can leave the bottom of the work area, and nothing
-    clamped it."""
+    """The strip grows above the anchored capsule and stays inside the work area."""
 
     def notice(self, p):
         p._notice = uc.COPIED_FRAMES
         p._notice_w = uc.PILL_W
         p._sync_shell()
 
-    def test_the_window_is_shifted_up_rather_than_run_under_the_taskbar(self):
+    def test_the_whole_strip_and_capsule_stay_above_the_taskbar(self):
         p = screen_pill(LEFT, x=900, y=1010)
         self.notice(p)
-        h = uc.PILL_H + uc.NOTICE_H
-        self.assertEqual(p._shell_xy[1] + h, LEFT[1][3])
-        # The capsule moved, and the tracked anchor says so. Off-screen is a
-        # bigger lie than a capsule that shifted 30 px to keep its sentence
-        # readable — but an anchor that still claimed the old position would
-        # grow the *next* band from a capsule that is not there.
-        self.assertEqual(p._capsule_y, p._shell_xy[1])
+        self.assertEqual(p._capsule_y + uc.PILL_H, LEFT[1][3])
+        self.assertEqual(p._capsule_y - (p._shell_xy[1] + uc.NOTICE_H), uc.CARD_GAP)
 
     def test_a_strip_with_room_leaves_the_capsule_exactly_where_it_was(self):
         p = screen_pill(LEFT, x=900, y=400)
         self.notice(p)
-        self.assertEqual(p._shell_xy, (900, 400))
+        self.assertEqual(p._shell_xy, (900, 400 - uc.NOTICE_H - uc.CARD_GAP))
         self.assertEqual(p._capsule_y, 400)
 
 

@@ -433,6 +433,7 @@ class Helper:
         #: Called as `listener(kind, name)` for every key line, on the reader thread.
         self.listeners: list = []
         self.button_events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.recorder_events: queue.Queue[tuple[str, str]] = queue.Queue()
         #: Whether VoiceOver is on, as the helper last said (`vo 0|1`); None before.
         self.voiceover: bool | None = None
         #: Called when a restore found somebody had copied since (`kept`).
@@ -537,8 +538,9 @@ class Helper:
             self._tell("vo", self.voiceover)
         elif head in ("b", "B"):
             name = rest.split(" ", 1)[0].strip()
-            if name in ("mouse3", "mouse4", "mouse5", "headset_call"):
+            if name in ("mouse1", "mouse2", "mouse3", "mouse4", "mouse5", "headset_call"):
                 self.button_events.put((head, name))
+                self.recorder_events.put((head, name))
                 self._tell(head, name)
         elif head == "c":
             # A mouse button went down, over this window number. Anything else on the
@@ -637,7 +639,8 @@ class Helper:
 
         `back` Backspaces go in first, and the helper posts them only while window
         number `window` is the one in front (`window` otherwise); `v` False is a
-        take-back with no paste after it. With neither, the line is the short form every
+        take-back with no paste after it. An explicit window also guards a plain
+        paste. Without these options, the line is the short form every
         helper since 2026-12-06 understands."""
         if not self.alive:
             return "exited"
@@ -650,7 +653,7 @@ class Helper:
                 self._pending[ident] = slot
             try:
                 tail = (f" {int(back)} {int(window)} {1 if v else 0}"
-                        if back or not v else "")
+                        if back or window or not v else "")
                 with self._write_lock:
                     self.proc.stdin.write(
                         f"paste {ident} {int(pid)} {1 if submit else 0}{tail}\n")
@@ -863,6 +866,7 @@ class MacHotkeys:
     def __init__(self, helper: Helper) -> None:
         self.helper = helper
         self.button_events = helper.button_events
+        self.recorder_events = helper.recorder_events
         self._hook = MacHook()
         self.presses: queue.Queue[str] = queue.Queue()
         self.chord: MacChord | None = None
@@ -983,8 +987,7 @@ def _take_shortcuts(hotkeys: MacHotkeys, profile, say) -> None:
     if profile is not None and "hotkeys" in getattr(profile, "faults", ()):
         say(BAD_BLOCK_LINE)
     overrides = getattr(profile, "hotkeys", None) if profile is not None else None
-    bindings = shortcuts.with_style_keys(
-        shortcuts.DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {}))
+    bindings = shortcuts.mac_bindings(getattr(profile, "style_shortcuts", {}))
     table = hotkeys.take_shortcuts(overrides if isinstance(overrides, dict) else None,
                                    bindings)
     for line in table.lines():

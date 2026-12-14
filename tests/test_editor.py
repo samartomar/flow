@@ -147,6 +147,31 @@ class TestTheEditIsAnOrdinaryDraftChange(unittest.TestCase):
         self.assertEqual(s.begin_edit(), "deploy the roleback plan")
         self.assertTrue(s.editing)
 
+    def test_completed_refine_learns_from_visible_text_and_leaves_next_dictation_clean(self):
+        diag = RecordingDiag()
+        s = session(diag=diag)
+        initial = "deploy the roleback plan"
+        corrected = "deploy the rollback plan"
+        was = s.draft.revision
+        self.assertEqual(s.begin_edit(initial=initial), initial)
+        self.assertEqual(diag.records[-1]["chars"], len(initial))
+        with mock.patch.object(s, "_learn_typed", return_value=1) as learn:
+            s.commit_edit(corrected)
+        learn.assert_called_once_with(initial, corrected)
+        self.assertFalse(s.editing)
+        self.assertEqual(s.draft.revision, was)
+        s.draft.append("a fresh dictation")
+        self.assertEqual(s.draft.text, "a fresh dictation")
+
+    def test_panel_edit_preserves_a_new_draft_and_does_not_change_future_draft_edits(self):
+        s = session()
+        s.begin_edit(initial="previous result")
+        s.draft.set("new words")
+        s.commit_edit("corrected result")
+        self.assertEqual(s.begin_edit(), "new words")
+        s.commit_edit("new words corrected")
+        self.assertEqual(s.draft.text, "new words corrected")
+
     def test_committing_moves_the_revision_and_pushes_undo(self):
         s = session()
         s.draft.set("deploy the roleback plan")
@@ -258,6 +283,20 @@ class TestTheMicrophoneIsShutAndSaysSo(unittest.TestCase):
 
 class TestTheCountdownIsHeld(unittest.TestCase):
     """The premature-fire class this item must not ship."""
+
+    def test_auto_ask_cannot_send_during_a_recording_pause(self):
+        s = session()
+        self.addCleanup(s.close)
+        s.toggle_mode(to=CONVERSE)
+        s.auto_ask = True
+        s.talk_start()
+        s.draft.set("first thought")
+        s._after_draft_change()
+        s._settled_at = time.perf_counter() - AUTO_ASK_SEC - 10
+        with mock.patch.object(s, "send") as send:
+            s._pump_auto_ask()
+            send.assert_not_called()
+        self.assertIsNone(s.auto_ask_in)
 
     def test_nothing_is_asked_while_the_editor_is_open(self):
         s = session()

@@ -267,10 +267,6 @@ class TheHelperSource(unittest.TestCase):
         self.assertIn('emit("vo ', self.src)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheBundledHelper(unittest.TestCase):
     """Mac parity slice 3: Flow.app carries the helper, trusted only by source hash."""
 
@@ -304,3 +300,35 @@ class TheBundledHelper(unittest.TestCase):
     def test_outside_flow_app_there_is_none(self):
         with mock.patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(keys_mac.bundled())
+
+
+class OnePressCapture(unittest.TestCase):
+    def test_mac_capture_keys_fall_back_when_already_taken(self):
+        helper = FakeHelper(taken=[(shortcuts.MOD_CONTROL, ord("1"))])
+        table = MacShortcuts(helper, queue.Queue(), bindings=shortcuts.mac_bindings({}))
+        table.register()
+        self.assertEqual(table.chosen["refine_once"], "ctrl+shift+1")
+        self.assertEqual(table.chosen["ask_once"], "ctrl+2")
+        self.assertNotIn("ask_once", shortcuts.DEFAULT_BINDINGS)
+
+    def test_recorder_reserves_capture_keys_on_mac(self):
+        from flow.recorder import validate
+        self.assertEqual(validate("ctrl+2", platform="darwin")["code"], "flow_key")
+
+    def test_capture_keys_borrow_the_capsule_and_stop_on_second_press(self):
+        from flow.session import REFINE, CONVERSE, DICTATE, State
+        from test_ui_compact import pill
+        for action, mode in [("refine_once", REFINE), ("ask_once", CONVERSE)]:
+            p = pill(State.LISTENING, mode=DICTATE, panel_flows=False)
+            p.session.toggle_mode.side_effect = lambda to=None: setattr(p.session, "mode", to)
+            p.hotkeys = mock.Mock()
+            p.hotkeys.drain.return_value = [action]
+            p._drain_hotkeys()
+            self.assertEqual(p.session.mode, mode)
+            p.session.talk_start.assert_called_once()
+            p._drain_hotkeys()
+            p.session.talk_end.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
