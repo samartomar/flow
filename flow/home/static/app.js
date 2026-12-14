@@ -125,6 +125,7 @@
     chart: '<path d="M2.6 13.4h10.8"/><path d="M4.6 11V7.6M8 11V4.4M11.4 11V8.8"/>',
     chain: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.6.6"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.6-.6"/>',
     eye: '<path d="M1.8 8S4 3.6 8 3.6 14.2 8 14.2 8 12 12.4 8 12.4 1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="2"/>',
+    account: '<circle cx="8" cy="8" r="6.6"/><circle cx="8" cy="6.1" r="2.2"/><path d="M3.8 13a4.3 4.3 0 0 1 8.4 0"/>',
     bell: '<path d="M4 11.2V7.4a4 4 0 0 1 8 0v3.8l1.2 1.2H2.8Z"/><path d="M6.6 13.6a1.6 1.6 0 0 0 2.8 0"/>',
     sun: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1"/>',
     moon: '<path d="M12.8 9.6A5.4 5.4 0 0 1 6.4 3.2a5.4 5.4 0 1 0 6.4 6.4Z"/>',
@@ -166,7 +167,7 @@
   const wordsSteer = () => !live || live.engine === "whisper";
   // ------------------------------------------------------------------ the rail
   const NAV = [
-    { id: "home", label: "Today", icon: "home" },
+    { id: "home", label: "Home", icon: "home" },
     { id: "history", label: "History", icon: "history" },
     { id: "notes", label: "Notes", icon: "note", window: "notes" },
     { id: "dictate", label: "Dictionary", icon: "dictionary", tint: C.type },
@@ -1395,7 +1396,7 @@
     return `<h1 class="fr-title">How should Refine write?</h1><div class="said"><span class="label">You said, once</span>${esc(w.sample)}</div>
       <p class="note">Choose by seeing the same sentence written each way.</p>
       <div class="fr-style-grid">${w.styles.map((s) => `<button type="button" class="fr-style ${startStyle === s.key ? "on" : ""}" data-act="fr-style" data-key="${esc(s.key)}"><b>${esc(s.label)}</b><span>${esc(s.result)}</span></button>`).join("")}</div>
-      <p class="fine">${icon("refine", C.soft, 14)} Other apps can get their own style later on the Refine page.</p>`;
+      <p class="fine">${icon("refine", C.soft, 14)} Other apps can get their own style in Writing styles.</p>`;
   }
 
   function practiceText(d) {
@@ -1712,7 +1713,7 @@
   }
 
   function homeSkeleton() {
-    return `<div class="page-head"><div class="grow"><h1>Today</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
+    return `<div class="page-head"><div class="grow"><h1>Home</h1></div></div><div class="today-layout"><div class="history-skeleton" aria-label="Loading Today">${'<div class="skeleton-row"></div>'.repeat(5)}</div><div class="skeleton-row"></div></div>`;
   }
 
   const editorOpen = () => /^#\/(notes|ask)\/editor$/.test(location.hash);
@@ -1803,7 +1804,10 @@
     // answer lands, so the answer is what is on screen.
     pageEl.scrollTop = fresh ? 0
       : name === "notes" && bottom ? pageEl.scrollHeight : top;
-    if (fresh && name === "settings" && !active?.closest?.(".settings-dialog")) {
+    if (fresh && name === "history" && location.hash === "#/history/search") {
+      history.replaceState(null, "", "#/history");
+      (pageEl.querySelector("#history-q") || pageEl).focus();
+    } else if (fresh && name === "settings" && !active?.closest?.(".settings-dialog")) {
       pageEl.querySelector('[data-act="settings-close"]')?.focus({preventScroll: true});
     } else if (fresh && name !== "ask" && name !== "settings") {
       pageEl.focus({ preventScroll: true });
@@ -1872,7 +1876,8 @@
     if (!data) return null;
     const pool = data.entries || data.recent || [].concat((data.current && data.current.exchanges) || [],
       (data.viewing && data.viewing.exchanges) || []);
-    return pool.find((e) => e.id === id) || null;
+    return pool.find((e) => e.id === id) ||
+      data.earlier?.flatMap(group => group.entries).find(e => e.id === id) || null;
   }
 
   // The words last selected inside an entry, so "Fix a word" can start from them. Kept
@@ -1944,6 +1949,7 @@
     },
     "confirm-no": () => { pendingConfirm = null; redraw(); },
     "settings-section": (el) => { settingsSection = el.dataset.value; recorderState = null; redraw(); },
+    "search-history": () => { location.hash = "#/history/search"; },
     "settings-close": () => { location.hash = "#/home"; },
     "dictate-tab": (el) => { dictateTab = el.dataset.value; redraw(); },
     "correction-focus": () => { const box = document.getElementById("fix-wrong"); if (box) box.focus(); },

@@ -139,7 +139,7 @@ const html = page.render({
   recent: [{id: '1', text: 'hello world', outcome: 'dictated'}], running: true,
   agent_available: true, day_one: false, tips: [{id: 'tip', title: 'Tip', text: 'Words'}],
 }, context);
-assert.match(html, /<h1>Today<\/h1>/);
+assert.match(html, /<h1>Home<\/h1>/);
 assert.match(html, /hello world/);
 assert.match(html, /class="today-words">3</);
 assert.match(html, /class="note today-count">1 today/);

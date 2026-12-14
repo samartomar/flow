@@ -38,7 +38,7 @@
     const themeControl = `<div class="settings-segment" role="group" aria-label="Look">${[
       ["light", "Light"], ["dark", "Dark"], ["system", "Match the system"],
     ].map(([value, label]) => `<button type="button" class="${theme === value ? "on" : ""}" data-act="mac-theme" data-value="${value}" aria-pressed="${theme === value}">${label}</button>`).join("")}</div>`;
-    return `<div class="settings-group"><h4>This Mac</h4><div class="settings-rows settings-mac-data">` +
+    return `<div class="settings-group"><div class="settings-rows settings-mac-data">` +
       toggle({name: "Open at login", value: "Start Flow when you log in", on: !!mac.open_at_login, action: "mac-login"}) +
       row({name: "Apps Flow ignores", value: appsLabel(mac.ignored_apps), detail: "Flow never listens or pastes there", action: "mac-ignored-apps", actionValue: (mac.ignored_apps || []).join(", ")}) +
       `<div class="settings-value-row"><span class="settings-name">Look</span><span class="settings-value"></span>${themeControl}</div>` +
@@ -58,14 +58,14 @@
   function renderData(data) {
     const history = data.history || {};
     const agent = data.agent?.label || "your agent";
-    return `<div class="settings-group"><h4>Your data</h4><div class="settings-rows settings-mac-data">` +
+    return `<div class="settings-group"><div class="settings-rows settings-mac-data">` +
       actionRow({name: "History", value: history.keeping ? `Kept ${history.days} days` : "Not kept",
         action: "data-history", label: "Change", actionValue: `${history.choice || "off"}:${history.days || 30}`}) +
       actionRow({name: "What leaves this Mac", value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
-        action: "data-egress", label: "See it"}) +
+        action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
-        action: "data-report-preview", label: "Copy report…"}) +
-      actionRow({name: "Start over", value: "Forget history, corrections or voice tuning",
+        action: "data-report-preview", label: "Preview report"}) +
+      actionRow({name: "Start over", value: "Forget history, corrections, learned words and voice tuning",
         action: "data-start-over", label: "Start over…", danger: true}) +
       "</div></div>";
   }

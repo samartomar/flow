@@ -41,6 +41,10 @@ window.FlowEditor = (() => {
       field.style.height = "auto";
       field.style.height = Math.min(field.scrollHeight + 2, Math.max(132, root.clientHeight * .5)) + "px";
     }
+    function updateSend() {
+      const send = find('[data-cmd="ask"]');
+      if (send) send.disabled = !state.canAsk || !field.value.trim();
+    }
     function paint(next) {
       if (left) return;
       if (next.closed) { location.hash = "#/" + (state?.mode || location.hash.split("/")[1]); return; }
@@ -82,6 +86,7 @@ window.FlowEditor = (() => {
       if (started) field.focus({preventScroll:true});
       html(find(".send"), !ask || recording ? "" : state.busy ? button("stop-answer","Stop") :
         button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
+      updateSend();
       const preview = find(".preview");
       preview.hidden = state.preview == null;
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
@@ -115,7 +120,7 @@ window.FlowEditor = (() => {
     }
     filter.oninput = list;
     field.oninput = () => {
-      dirty = true; fit(); clearTimeout(saveTimer);
+      dirty = true; fit(); updateSend(); clearTimeout(saveTimer);
       find("footer").textContent = "Saving…";
       saveTimer = setTimeout(()=>run("save"), state.capture ? 60 : 300);
     };

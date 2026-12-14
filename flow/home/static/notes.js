@@ -30,7 +30,8 @@
     load: "notes",
     render(data, context) {
       if (Array.isArray(data?.notes)) shown = data;
-      const notes = shown.notes;
+      // The Notes service returns edits oldest first. Keep its cached response intact.
+      const notes = shown.notes.slice().reverse();
       return `<div class="page-head notes-head"><div class="grow"><h1>Notes</h1><p class="sub">Type or dictate. Changes save automatically.</p></div>${newButton(context)}</div>
         <div class="notes-body">${notes.length
           ? `<div class="notesgrid">${notes.map((note) => card(note, context)).join("")}</div>`

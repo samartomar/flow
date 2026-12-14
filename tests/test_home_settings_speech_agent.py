@@ -32,7 +32,7 @@ const html = window.FlowSettings.render('speech', {speech_model: {
 }}, context);
 assert.match(html, /On this Mac\. Your voice never leaves it\./);
 assert.match(html, /Parakeet/);
-assert.match(html, /Open Dictate/);
+assert.match(html, /Voice &amp; languages/);
 assert.equal((html.match(/settings-speech-build/g) || []).length, 1);
 assert.doesNotMatch(html, /<select/);
 """

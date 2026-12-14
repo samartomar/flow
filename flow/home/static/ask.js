@@ -1,7 +1,13 @@
 "use strict";
 
 (() => {
-  let lensComposer = false;
+  let lensComposer = null;
+  const ready = () => lensComposer?.name.trim() && lensComposer.instructions.trim();
+  if (typeof document !== "undefined") document.addEventListener?.("input", ({target}) => {
+    if (!lensComposer || !["lens-new-name", "lens-new-text"].includes(target.id)) return;
+    lensComposer[target.id === "lens-new-name" ? "name" : "instructions"] = target.value;
+    document.querySelector('[data-act="lens-new"]').disabled = !ready();
+  });
 
   const leaf = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
   const turns = (conversation) => conversation.turns ?? conversation.asked ??
@@ -51,7 +57,7 @@
       capture && `press <span class="keys">${shortcut(capture, context)}</span>`,
     ].filter(Boolean).join(" or ");
     const guidance = context.HERE === "this Mac"
-      ? `Type${controls ? " or " + controls + " to dictate" : " a question"}. Click Send to ask ${esc(agent)}.`
+      ? `Open chat to type${controls ? " or " + controls + " to dictate" : " a question"}. Click Send to ask ${esc(agent)}.`
       : controls ? `Hold <span class="keys">${shortcut(hold, context)}</span> and ask ${esc(agent)}. Answers open in the Flow window.`
       : "Open chat to type your question.";
     const rows = [conversations.current, ...(conversations.past || [])].filter(Boolean).slice(0, 4);
@@ -59,8 +65,8 @@
       <div class="ask-home">
       <section class="ask-project" aria-label="Ask project"><span class="name">${icon("folder", context.C.soft, 16)} Current project</span><span class="value">${esc(leaf(project.current) || "No project")}</span><select class="ask-project-select" data-change="ws" aria-label="Project"><option value="">No project</option>${(project.recent || []).map((path) => `<option value="${esc(path)}" ${project.current === path ? "selected" : ""}>${esc(leaf(path))}</option>`).join("")}</select><button type="button" class="btn sm" data-act="project-change">Change</button></section>
       <section><div class="section-head"><h2>Conversations</h2><span class="note">${esc(retention)}</span></div><div class="ask-conversations">${rows.map((row) => conversationRow(row, context)).join("")}</div></section>
-      <section><div class="section-head"><h2>Answer style</h2><button type="button" class="btn sm more" data-act="lens-new-focus">${icon("plus", "currentColor", 13)} New answer style</button></div>
-      ${lensComposer ? `<div class="ask-new-lens"><input id="lens-new-name" class="input" placeholder="Name" aria-label="Name of the new lens" maxlength="40"><textarea id="lens-new-text" class="input" rows="4" placeholder="Answer as…" aria-label="Instructions for the new lens"></textarea><div class="row"><button type="button" class="btn sm primary" data-act="lens-new">Save answer style</button><button type="button" class="btn ghost sm" data-act="lens-new-focus">Cancel</button></div></div>` : ""}
+      <section><div class="section-head"><h2>Answer style</h2><span class="note">Select a default</span><button type="button" class="btn sm more" data-act="lens-new-focus">${icon("plus", "currentColor", 13)} New answer style</button></div>
+      ${lensComposer ? `<div class="ask-new-lens"><input id="lens-new-name" class="input" value="${esc(lensComposer.name)}" placeholder="Style name" aria-label="Answer style name" maxlength="40"><textarea id="lens-new-text" class="input" rows="4" placeholder="Answer as…" aria-label="Answer style instructions" maxlength="4000">${esc(lensComposer.instructions)}</textarea><div class="row"><button type="button" class="btn sm primary" data-act="lens-new" ${ready() ? "" : "disabled"}>Save answer style</button><button type="button" class="btn ghost sm" data-act="lens-new-cancel">Cancel</button></div></div>` : ""}
       <div class="ask-lenses">${lenses.map((lens) => { const selected = data.lenses.selected === lens.key; return `<button type="button" class="ask-lens ${selected ? "on" : ""}" data-act="lens-select" data-key="${esc(lens.key)}" aria-pressed="${selected}"><span class="ask-lens-top">${icon(({architecture: "models", business: "chart", none: "ask"})[lens.key] || "lens", "currentColor", 18)}<strong>${esc(lens.label)}</strong>${selected ? `<span class="tag">${icon("check", "currentColor", 13)} Default</span>` : ""}</span><span class="ask-lens-copy">${esc(lens.summary || lens.instructions || "Short and direct.")}</span></button>`; }).join("")}</div></section></div>`;
   }
 
@@ -93,15 +99,26 @@
     "lens-select": (element, context) => context.run(async () => {
       await context.api("settings/lens", {key: element.dataset.key, select: true});
       return context.fetchPage(context.current());
-    }, "Selected"),
-    "lens-new-focus": (_element, context) => { lensComposer = !lensComposer; context.redraw(); },
+    }, "Default answer style changed"),
+    "lens-new-focus": (_element, context) => {
+      if (!lensComposer) {
+        lensComposer = {name: "", instructions: ""};
+        context.redraw();
+      }
+      document.querySelector("#lens-new-name")?.focus();
+    },
+    "lens-new-cancel": (_element, context) => {
+      lensComposer = null;
+      context.redraw();
+      document.querySelector('[data-act="lens-new-focus"]')?.focus();
+    },
     "lens-new": (element, context) => context.run(async () => {
       const name = document.getElementById("lens-new-name")?.value || "";
       const instructions = document.getElementById("lens-new-text")?.value || "";
       await context.api("settings/lens/new", {name, instructions});
-      lensComposer = false;
+      lensComposer = null;
       return context.fetchPage(context.current());
-    }, "Lens added"),
+    }, "Answer style added"),
   };
 
   window.FlowPages.register("ask", {load: "ask", render, actions});

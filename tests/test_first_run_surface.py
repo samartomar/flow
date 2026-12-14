@@ -219,6 +219,12 @@ const data = {
     final: {name: 'large', installed: true}, single: false, ready: true}, send: {word: 'boom'}, lite: false,
 };
 const states = JSON.parse(process.argv[2]), output = {};
+const liveView = (current, fields) => {
+  vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+  return page.render({...data, first_run: {current}, ...fields}, context);
+};
+output['mic-off'] = liveView('permissions', {mac_access: {mic: 'off', listen: 'on', ax: 'on'}});
+output['practice-live'] = liveView('practice', {practice: {state: 'done', fixed: 'My draft'}});
 for (const state of states) {
   window.flowFirstRunCapture(state);
   output[state] = page.render(data, context);
@@ -236,8 +242,14 @@ console.log(JSON.stringify(output));
             check=False, capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
-        self.assertEqual(set(views), {*states, "model-pending", "history-explicit"})
+        self.assertEqual(set(views), {*states, "model-pending", "history-explicit", "mic-off", "practice-live"})
         self.assertIn("Talk, and Flow writes it", views["1-welcome"])
+        self.assertIn(">Notes</b>", views["1-welcome"])
+        self.assertIn("Type or dictate a draft. Click Send", views["1-welcome"])
+        self.assertNotIn(">Refine</b>", views["1-welcome"])
+        self.assertIn("Dictate, Notes or Ask", views["15-done"])
+        self.assertIn('data-act="fr-access" data-value="mic"', views["mic-off"])
+        self.assertIn('data-act="fr-refine">Rewrite</button>', views["practice-live"])
         self.assertIn("Open Input Monitoring", views["2-permissions-asking"])
         self.assertNotIn("fr-access-help", views["2-permissions-asking"])
         self.assertIn("Flow isn’t in the list?", views["3-permissions-not-in-list"])
@@ -256,13 +268,16 @@ console.log(JSON.stringify(output));
         positions = [views["10-languages"].index(name) for name in language_names]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("Български", views["10-languages"])
+        self.assertIn("Writing styles", views["10b-style"])
         self.assertIn("Use Prompt in Terminal", views["10b-style"])
         self.assertIn("can you let the team know</div>", views["10b-style"])
         self.assertNotIn("anyone can pair", views["10b-style"])
         self.assertIn("Skip practice", views["11-practice-empty"])
         self.assertIn("It landed.", views["12-practice-landed"])
-        self.assertNotIn("Refine within practice", views["12-practice-landed"])
-        self.assertIn("Rewritten as a prompt", views["13-practice-refined"])
+        self.assertIn("speak your prompt, then pause", views["11-practice-empty"])
+        self.assertIn("Rewrite", views["12-practice-landed"])
+        self.assertNotIn("polish that", views["12-practice-landed"])
+        self.assertIn("Rewritten in your selected style", views["13-practice-refined"])
         self.assertIn("Keep 30 days", views["14-history"])
         self.assertEqual(views["14-history"].count('aria-pressed="false"'), 2)
         self.assertNotIn('aria-pressed="true"', views["14-history"])
@@ -338,7 +353,8 @@ console.log(JSON.stringify(output));
                                 check=False, capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         busy, silent, none = json.loads(result.stdout)
-        self.assertIn("Continue with the built-in mic", busy)
+        self.assertIn("Use the system default mic", busy)
+        self.assertNotIn("Zoom", busy)
         self.assertIn('data-act="fr-listen"', silent)
         self.assertIn("Try again", silent)
         self.assertIn('data-act="fr-listen"', none)

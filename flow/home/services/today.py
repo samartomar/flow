@@ -106,9 +106,22 @@ class TodayService:
         saved = max(0, round(today.words / stats.TYPING_WPM - today.ms / 60000))
         now = time.time()
         h = self.api._history()
+        earlier = {}
         if h.choice == KEEP:
-            today_entries = [e for e in h.entries(HISTORY_FILTERS["all"])
-                             if e["at"] >= _midnight(now)]
+            midnight = _midnight(now)
+            today_entries = []
+            # Home previews three previous active days. History keeps the full list.
+            for entry in h.entries(HISTORY_FILTERS["all"]):
+                if entry["at"] >= midnight:
+                    today_entries.append(entry)
+                    continue
+                day = _day(entry["at"], now)
+                if day not in earlier and len(earlier) == 3:
+                    break
+                group = earlier.setdefault(day, {"day": day, "entries": [], "count": 0})
+                group["count"] += 1
+                if len(group["entries"]) < 5:
+                    group["entries"].append(_entry_view(entry, now))
             answers = {}
             for answer in reversed(h.entries((ANSWERED,))):
                 if answer["at"] >= _midnight(now) and answer.get("conv"):
@@ -155,6 +168,7 @@ class TodayService:
             "setup": setup,
             "first_run": first_run,
             "recent": recent,
+            "earlier": list(earlier.values()),
             "mode": live["mode"],
             "workspace": live["workspace"],
             "cli": live["cli"],

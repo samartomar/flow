@@ -28,28 +28,6 @@
 }
 .settings-speech-select { max-width: 112px; }
 .settings-agent-current { display: flex; align-items: center; gap: 6px; }
-.settings-value-row .settings-switch-track {
-  width: 34px;
-  height: 20px;
-  border: 1px solid var(--control-edge);
-  border-radius: 999px;
-  background: var(--sheet);
-}
-.settings-value-row .settings-switch-track::after {
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  background: var(--ink-3);
-}
-.settings-value-row .settings-switch[aria-checked="true"] .settings-switch-track {
-  border-color: var(--primary);
-  background: var(--primary);
-}
-.settings-value-row .settings-switch[aria-checked="true"] .settings-switch-track::after {
-  background: var(--on-primary);
-  transform: translateX(14px);
-}
 .settings-project-search {
   display: flex;
   align-items: center;

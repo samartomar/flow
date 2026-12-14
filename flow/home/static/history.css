@@ -63,7 +63,9 @@
 .history-empty strong { font-weight: 600; overflow-wrap: anywhere; }
 .history-empty p { margin: 0; color: var(--ink-2); }
 .history-list-foot { padding: 10px 20px; color: var(--ink-3); font: var(--text-caption); }
-.history-choice { align-self: start; max-width: 620px; }
+.history-choice { align-self: start; max-width: 540px; border: 0; }
+.history-choice .note { font: var(--text-body); color: var(--ink-2); }
+.history-choices { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
 .history-skeleton-row { pointer-events: none; }
 .history-skeleton-row .skel { background: linear-gradient(90deg, var(--pressed), var(--line), var(--pressed)); background-size: 200% 100%; }
 .history-skeleton-body { display: grid; gap: 8px; padding: 3px 0; }

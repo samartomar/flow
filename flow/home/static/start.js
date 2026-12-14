@@ -59,8 +59,9 @@
 
   function welcome() {
     const modes = [["mic", "Dictate", "Talk, and your words land where you were typing."],
-      ["refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
-      ["ask", "Ask", `Ask ${MAC ? "Claude Code" : "your coding agent"} about your project, by voice.`]];
+      MAC ? ["note", "Notes", "Type or dictate. Notes save automatically."]
+        : ["refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
+      ["ask", "Ask", MAC ? "Type or dictate a draft. Click Send to ask." : "Ask your coding agent about your project, by voice."]];
     return `${heading("Talk, and Flow writes it")}<div class="modes">${modes.map(([glyph, name, copy]) =>
       `<div class="mode"><span class="g ${glyph}">${icon(glyph)}</span><b>${name}</b><p>${copy}</p></div>`).join("")}</div>
       <div class="hint">${icon("shield")}<span>Your voice is turned into text on ${state.context.HERE}. No account.</span></div>`;
@@ -95,7 +96,7 @@
     const silent = state.mic === "silent" || (!state.mic && state.data.first_run.last?.step === "mic" && state.data.first_run.last?.failure === "mic_silent");
     const none = (!m.devices.length && !m.current) || state.data.first_run.last?.failure === "mic_gone";
     let devices = m.devices.length ? m.devices.map((device) => ({name: device.name, value: device.name,
-      detail: device.default ? "Built in" : "Connected"})) : [{name: m.current || `${MAC ? "macOS" : "Windows"} default`, value: "", detail: "Built in"}];
+      detail: device.default ? "System default" : "Connected"})) : [{name: m.current || `${MAC ? "macOS" : "Windows"} default`, value: "", detail: "System default"}];
     if (state.mic) devices = [{name: "MacBook Pro Microphone", value: "", detail: "Built in"},
       {name: "AirPods Pro", value: "AirPods Pro", detail: busy ? "In use by Zoom" : "Not connected", busy}];
     const chosen = state.mic ? "" : (m.chosen || "");
@@ -104,7 +105,7 @@
       return `<label class="opt ${on ? "on" : ""}"><input type="radio" name="fr-mic" value="${esc(device.value)}" data-fr-mic ${on ? "checked" : ""}><span class="fr-radio">${on ? icon("check") : ""}</span><span class="grow">${esc(device.name)}<span class="s">${esc(device.detail)}</span></span>${device.busy ? `<span class="tag needs-you">${icon("warning")} Busy</span>` : on ? meter(9, !silent && (listen.state === "listening" || heard), silent ? "silent" : "") : ""}</label>`;
     }).join("")}</div>
       ${heard ? `<div class="bigmeter">${meter(15, true)}</div><div class="ok fr-centre">${icon("check")} Flow can hear you.</div>` : ""}
-      ${busy ? `<div class="bad">${icon("warning")}<div><b>AirPods are busy.</b> Zoom has them. Close the call, or keep the built-in mic.</div></div>` : ""}
+      ${busy ? `<div class="bad">${icon("warning")}<div>${state.mic ? "<b>AirPods are busy.</b> Zoom has them. Close the call, or keep the built-in mic." : "<b>This microphone is busy.</b> Close the other app or choose another mic."}</div></div>` : ""}
       ${silent ? `<div class="bad">${icon("mic-off")}<div><b>Nothing heard from this mic.</b> Is it muted? Try speaking closer, or pick another one.</div></div>` : ""}
       ${none ? '<p class="fr-warning">No microphone found. Connect one and try again.</p>' : lastFailure("mic")}`;
   }
@@ -123,10 +124,10 @@
 
   function style() {
     const writing = state.data.writing, target = targetName(state.data.target_app);
-    return `${heading("How should Refine write?")}<div class="said-fr"><span class="t-caption">You said, once</span>${esc(writing.sample)}</div>
-      <div class="t-caption fr-style-question">How should Refine write in ${esc(target)}, where you work most?</div><div class="choice four">${writing.styles.map((item) =>
+    return `${heading("Choose a writing style")}<div class="said-fr"><span class="t-caption">You said, once</span>${esc(writing.sample)}</div>
+      <div class="t-caption fr-style-question">Which style should Flow use in ${esc(target)}?</div><div class="choice four">${writing.styles.map((item) =>
         `<button type="button" class="c ${state.style === item.key ? "on" : ""}" data-act="fr-style" data-key="${esc(item.key)}" aria-pressed="${state.style === item.key}"><b>${esc(item.label)}</b><p>${esc(item.result)}</p></button>`).join("")}</div>
-      <div class="hint">${icon("refine")}<span>Mail, Slack and other apps get their own style. Change any of them on the Refine page.</span></div>`;
+      <div class="hint">${icon("refine")}<span>Change your default or set a style for each app in Writing styles.</span></div>`;
   }
 
   function practiceRefined() {
@@ -139,16 +140,16 @@
     const text = state.practice === "landed" ? "can you add a test for the hold that breaks when a third key comes in"
       : state.practice === "refined" ? "Add a test for the hold that breaks when a third key is pressed."
         : state.data.practice.fixed || "";
-    return `${heading("Try it on an agent")}<div class="practice" id="fr-practice" role="textbox" aria-label="Agent prompt practice" aria-readonly="true" tabindex="0" data-act="fr-practice-start"><span class="p">~/practice</span> $ claude<br><br>&gt; <span class="landed">${esc(text)}</span><span class="c"></span></div>
-      ${refined ? `<div class="ok">${icon("check")} Rewritten as a prompt, where it landed.</div>`
-        : landed ? `<div class="ok">${icon("check")} It landed.</div><div class="hint">${icon("refine")}<span>Now hold the keys again and say <b>polish that</b>.</span></div>${state.practice ? "" : '<button type="button" class="btn sm fr-refine" data-act="fr-refine">Refine within practice</button>'}`
-          : `<div class="hint">${icon("mic")}<span>Click the box, hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span>, say what you’d ask your agent, and let go.</span></div>`}
+    return `${heading("Practice a prompt")}<div class="practice" id="fr-practice" role="textbox" aria-label="Agent prompt practice" aria-readonly="true" tabindex="0" data-act="fr-practice-start"><span class="p">~/practice</span> $ claude<br><br>&gt; <span class="landed">${esc(text)}</span><span class="c"></span></div>
+      ${refined ? `<div class="ok">${icon("check")} Rewritten in your selected style.</div>`
+        : landed ? `<div class="ok">${icon("check")} It landed.</div><div class="hint">${icon("refine")}<span>Click <b>Rewrite</b> to try your selected style.</span></div>${state.practice ? "" : '<button type="button" class="btn sm fr-refine" data-act="fr-refine">Rewrite</button>'}`
+          : `<div class="hint">${icon("mic")}<span>Click the box, speak your prompt, then pause. This is a practice box.</span></div>`}
       ${state.data.practice.error ? `<p class="fr-warning">${esc(state.data.practice.error)}</p>` : lastFailure("practice")}`;
   }
 
   function history() {
     const choice = (value, title, copy) => `<button type="button" class="c ${state.history === value ? "on" : ""}" data-act="fr-history" data-value="${value}" aria-pressed="${state.history === value}"><b>${title}</b><p>${copy}</p></button>`;
-    return `${heading("Keep what you say?")}<div class="choice">${choice("keep", `Keep ${state.data.history.days || 30} days`, "Find and paste things again, and see how well Flow hears you.")}${choice("off", "Don’t keep", "Nothing is written down. Paste last still works until you quit.")}</div>
+    return `${heading("Keep what you say?")}<div class="choice">${choice("keep", `Keep ${state.data.history.days || 30} days`, "Find and paste things again, and see how well Flow hears you.")}${choice("off", "Don’t keep", "Dictations stay out of History. Paste last still works until you quit.")}</div>
       <div class="hint">${icon("shield")}<span>Either way, your voice never leaves ${state.context.HERE}.</span></div>`;
   }
 
@@ -189,7 +190,9 @@
     if (state.step === 0) return {label: "Set it up · 2 minutes", action: "fr-next"};
     if (state.step === 1) {
       if (!MAC || accessAll(state.access || d.mac_access)) return {label: "Continue", action: "fr-next"};
-      const key = !((state.access || d.mac_access || {}).listen === "on") ? "listen" : "ax";
+      const access = state.access || d.mac_access || {};
+      if (access.mic !== "on") return {label: "Allow Microphone", action: "fr-access", value: "mic"};
+      const key = access.listen !== "on" ? "listen" : "ax";
       return {label: key === "listen" ? "Open Input Monitoring" : "Open Accessibility", action: "fr-access", value: key};
     }
     if (state.step === 2) return state.keysLit ? {label: "Continue", action: "fr-next"} : null;
@@ -198,7 +201,8 @@
       const busy = state.mic === "busy" || (!state.mic && /busy|in use|another app/i.test(d.mic.listen.error || ""));
       const retry = state.mic === "silent" || ["mic_silent", "mic_gone"].includes(failure)
         || (!d.mic.devices.length && !d.mic.current);
-      if (busy) return {label: "Continue with the built-in mic", action: "fr-next"};
+      if (state.mic === "busy") return {label: "Continue with the built-in mic", action: "fr-next"};
+      if (busy) return d.mic.chosen ? {label: "Use the system default mic", action: "fr-next"} : {label: "Try again", action: "fr-listen"};
       if (retry) return {label: "Try again", action: "fr-listen"};
       return {label: d.mic.listen.heard || state.mic === "heard" ? "Continue" : "I spoke — check the mic", action: "fr-next"};
     }

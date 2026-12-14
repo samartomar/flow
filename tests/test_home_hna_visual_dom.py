@@ -53,6 +53,59 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
         self.page.wait_for_selector(".history-item")
 
+    def test_microphone_deep_link_tests_only_while_open(self):
+        actions = []
+        def listen(route):
+            actions.append(route.request.post_data_json["action"])
+            route.fulfill(json={})
+        self.page.route("**/api/start/listen", listen)
+        self.load_history()
+        self.page.evaluate('location.hash = "#/settings/microphone"')
+        self.page.wait_for_selector(".listening-mic-page")
+        with self.page.expect_request("**/api/start/listen"):
+            self.page.keyboard.press("Escape")
+        self.page.wait_for_selector(".today-page")
+        self.assertEqual(actions, ["start", "stop"])
+
+    def test_home_search_opens_all_history_ready_to_type(self):
+        self.load_history()
+        data = json.loads((ROOT / "tests/fixtures/today.json").read_text())["populated"]
+        self.page.route("**/api/home", lambda route: route.fulfill(json=data))
+        self.page.locator('[data-route="home"]').click()
+        self.page.locator('[data-act="search-history"]').click()
+        self.page.wait_for_selector("#history-q:focus")
+        self.page.keyboard.type("export")
+        self.assertEqual(self.page.locator("#history-q").input_value(), "export")
+
+    def test_dictionary_keyboard(self):
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
+        example = self.page.locator(".spell-example button")
+        example.click()
+        self.page.locator('[data-act="correction-add"]').press("Tab")
+        self.assertTrue(self.page.locator(".dictate-dialog :focus").count())
+        self.page.keyboard.press("Escape")
+        self.assertTrue(example.evaluate("el => el === document.activeElement"))
+        example.click()
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_selector(".spelling-table tbody tr")
+        self.page.get_by_role("button", name="Undo").click()
+        self.page.wait_for_selector(".spelling-table tbody tr", state="detached")
+
+    def test_history_consent_and_pause(self):
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
+        choice = self.page.locator(".history-choice")
+        self.assertIn("30 days", choice.inner_text())
+        choice.locator('[data-act="history-decline"]').click()
+        self.page.wait_for_selector(".history-choice", state="visible")
+        self.page.get_by_text("History is off", exact=True).first.wait_for()
+        self.assertIn("30 days", choice.inner_text())
+        choice.locator('[data-act="history-keep"]').click()
+        self.page.locator('[data-act="history-pause"]').click()
+        self.page.wait_for_selector(".history-paused")
+        self.assertNotIn("Dictate something", self.page.locator(".history-empty").inner_text())
+        self.page.locator(".history-head-actions button").click()
+        self.page.wait_for_selector('[data-act="history-pause"]')
+
     def test_dictionary_example_can_be_edited_and_saved(self):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
         self.page.locator(".spell-example button").click()

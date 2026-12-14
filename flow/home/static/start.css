@@ -152,3 +152,4 @@ body.first .appearance { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .fr *, .fr *::before, .fr *::after { animation: none !important; transition: none !important; }
 }
+.practice + .hint { min-height: 24px; }

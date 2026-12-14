@@ -37,6 +37,26 @@ class TestTodayApi(unittest.TestCase):
         self.assertEqual(page["first_run"]["current"], "welcome")
         self.assertTrue(page["day_one"])
 
+    def test_home_groups_earlier_dates_separately_from_today(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        now = time.time()
+        now = time.mktime((*time.localtime(now)[:3], 12, 0, 0, 0, 0, -1))
+        for days in (4, 3, 2, 1):
+            for i in range(6):
+                h.session.history.add("dictated", f"word {i}", at=now - days * 86400 - 6 + i)
+        h.session.history.flush()
+        page = h.call("GET", "/api/home")[1]
+        self.assertEqual(page["stats"]["today_count"], 0)
+        self.assertEqual(len(page["earlier"]), 3)
+        yesterday = page["earlier"][0]
+        self.assertEqual(yesterday["day"], "Yesterday")
+        self.assertEqual(yesterday["count"], 6)
+        self.assertEqual(len(yesterday["entries"]), 5)
+        self.assertEqual(yesterday["entries"][0]["text"], "word 5")
+        h.profile.history = "off"
+        self.assertEqual(h.call("GET", "/api/home")[1]["earlier"], [])
+
     def test_counts_apps_and_ask_answers_come_from_real_kept_entries(self):
         h = Pumped(self)
         h.profile.history = "keep"

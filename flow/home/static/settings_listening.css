@@ -20,12 +20,15 @@
   display: grid;
   gap: 2px;
   width: 340px;
+  max-height: min(100vh - 48px, 50vh + 146px);
+  overflow-y: auto;
   max-width: calc(100vw - 32px);
   padding: 8px;
   border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--elev-3);
 }
+.listening-mic-head { display: flex; align-items: center; justify-content: space-between; }
 .listening-popover h4, .listening-mic-page h4 {
   margin: 0;
   padding: 4px 10px 6px;
@@ -94,6 +97,7 @@
   color: var(--ink);
   font: var(--text-body);
 }
+.listening-search input:focus-visible { outline: none; }
 .listening-search input::placeholder { color: var(--ink-3); }
 .listening-languages { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; }
 .listening-language {

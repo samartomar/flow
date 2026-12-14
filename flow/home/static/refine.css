@@ -15,8 +15,8 @@
 .stylecard-edit { position: absolute; top: 12px; right: 12px; z-index: 1; width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
 .stylecard-edit:focus-visible, .stylecard > .where:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 32px; }
-.stylecard .top b { flex: 1; min-width: 0; font: 600 var(--size-lead)/24px var(--font-ui); white-space: nowrap; }
-.stylecard .out { display: block; margin-top: 12px; padding: 12px 14px; border-radius: 10px 10px 10px 2px; white-space: pre-line; color: var(--ink-2); background: var(--sheet-sunken); font: var(--text-body); }
+.stylecard .top b { flex: 1; min-width: 0; font: 600 var(--size-lead)/24px var(--font-ui); overflow-wrap: anywhere; }
+.stylecard .out { display: block; margin-top: 12px; padding: 12px 14px; border-radius: 10px 10px 10px 2px; white-space: pre-line; overflow-wrap: anywhere; color: var(--ink-2); background: var(--sheet-sunken); font: var(--text-body); }
 .stylecard.on .out { background: color-mix(in srgb, var(--ask-text) 9%, var(--sheet)); }
 .stylecard .top > svg { color: var(--ask-text); flex-shrink: 0; }
 .stylecard > .where svg { vertical-align: middle; margin-right: 4px; }
@@ -31,8 +31,8 @@
 .refine-tune .switch[role="switch"]::before { content: none; }
 .refine-instructions .field { gap: 8px; }
 .refine-instructions textarea { min-height: 40px; max-height: 240px; field-sizing: content; line-height: 20px; }
-.editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
-.editor-actions > span { display: flex; gap: 8px; }
+.editor-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.editor-actions > span { display: flex; flex-wrap: wrap; gap: 8px; }
 .refine-composer .field { margin-bottom: 12px; }
 .refine-page section > .section-head { display: flex; align-items: center; gap: 12px; }
 .refine-page section > .section-head h2 { flex: 1; margin: 0; }

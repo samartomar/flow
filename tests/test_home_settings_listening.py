@@ -145,7 +145,7 @@ const context = {
   page.actions['listening-mic-open']({}, context);
   await Promise.resolve();
   const html = window.FlowSettings.render('everyday', data, context);
-  assert.ok(html.includes('Speak, and see which one hears you'));
+  assert.ok(html.includes('Speak to test your microphone'));
   assert.ok(html.includes('data-listening-popover'));
   assert.ok(html.includes('data-meter'));
   assert.ok(html.includes('In use by another app'));

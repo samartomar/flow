@@ -39,8 +39,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  flex-shrink: 0;
+  padding: 6px 10px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -49,6 +50,7 @@
   text-align: left;
   cursor: pointer;
 }
+.settings-nav-row:hover { background: var(--row-hover); }
 .settings-nav-row.on {
   background: var(--sheet);
   box-shadow: var(--elev-1);
@@ -157,6 +159,7 @@
 .settings-modal-body { color: var(--ink-2); font: var(--text-body); }
 .settings-modal-actions { flex-wrap: wrap; }
 @media (max-width: 1100px) {
+  .settings-nav-row { gap: 6px; padding-inline: 6px; }
   .settings-dialog {
     grid-template-columns: 180px minmax(0, 1fr);
     width: 760px;

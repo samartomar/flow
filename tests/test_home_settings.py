@@ -32,6 +32,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, 
   assert.equal(added.length, 0);
   assert.throws(() => window.FlowSettings.registerSection('../secret', {render: () => ''}));
   await window.FlowSettings.ensure('everyday');
+  await window.FlowSettings.ensure('languages');
   assert.deepEqual(added.map((el) => el.src || el.href), ['/settings_listening.js', '/settings_listening.css']);
   window.FlowSettings.registerSection('everyday', {
     title: 'Every day',
@@ -66,6 +67,37 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, 
 
 
 class TestSettingsDialogKeyboard(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
+    def test_speech_deep_link_navigation_and_leaving_shortcut_capture(self):
+        from playwright.sync_api import sync_playwright
+
+        from flow.home import demo
+        from scripts.home_reel import _channel
+
+        home, _session = demo.build()
+        self.addCleanup(home.close)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel=_channel(), headless=True)
+            try:
+                page = browser.new_page(viewport={"width": 1120, "height": 740})
+                page.goto(home.url("home"))
+                page.evaluate("location.hash = '#/settings/speech'")
+                page.locator('[data-act="speech-open-dictate"]').wait_for()
+                page.locator('[data-settings-nav="shortcuts"]').click()
+                page.locator('[data-action="dictate"][data-act="shortcut-record"]').click()
+                page.locator('[data-act="shortcut-cancel"]').wait_for()
+                page.locator('[data-settings-nav="everyday"]').click()
+                page.locator('[data-act="listening-mic-open"]').wait_for()
+                page.keyboard.press("Escape")
+                page.locator(".settings-dialog").wait_for(state="detached")
+                page.locator('[data-route="settings"]').click()
+                page.locator('[data-settings-nav="speech"]').click()
+                page.locator('[data-act="speech-open-dictate"]').click()
+                page.locator(".dictate-voice").wait_for()
+                self.assertEqual(page.get_by_role("tab", selected=True).inner_text(), "Voice & languages")
+            finally:
+                browser.close()
+
     @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
     def test_enlarged_settings_focus_and_navigation(self):
         from playwright.sync_api import sync_playwright

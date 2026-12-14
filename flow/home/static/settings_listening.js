@@ -30,26 +30,33 @@
     return `<div class="settings-value-row"><span class="settings-name">Microphone</span>` +
       `<span class="settings-value">${esc(data.mic?.current || "System default")} ${meter(device, true)}` +
       `<span class="settings-detail">${esc(preferred(data))}</span></span>` +
-      `<button type="button" class="btn btn-secondary sm" data-act="listening-mic-open">Change</button></div>`;
+      `<button type="button" class="btn btn-secondary sm" data-act="listening-mic-open" aria-label="Change Microphone">Change</button></div>`;
+  };
+  let microphonePage = false;
+  const leaveMicrophone = () => {
+    if (!microphonePage) return;
+    microphonePage = false;
+    stopListening();
   };
   const microphoneOptions = (data, context) => [...(data.mic?.devices || [])].sort((a, b) =>
     Number(b.name === data.mic?.current) - Number(a.name === data.mic?.current)).map((device) => {
     const selected = device.name === data.mic?.current;
     const preferredOn = preferredDevice(data) === device.name && data.mic?.order?.[0] === device.name;
-    const detail = device.busy ? "In use by another app" : device.default ? "Built in" :
+    const detail = device.busy ? "In use by another app" : selected ? "Selected" : device.default ? "System default" :
       `${device.connected === false ? "Not connected" : "Connected"}${preferredOn ? " · preferred when on" : ""}`;
     return `<button type="button" class="listening-mic-option${selected ? " on" : ""}${device.busy ? " busy" : ""}"` +
       ` data-act="listening-mic-select" data-name="${esc(device.name)}"${device.busy ? " disabled" : ""}>` +
       `<span class="listening-mic-check">${selected ? context.icon("check", context.C.green, 16) : ""}</span>` +
       `<span>${esc(device.name)}<span class="settings-detail">${esc(detail)}</span></span>` +
-      (device.busy ? `<span class="tag needs-you">${context.icon("warning", context.C.amber, 14)} Busy</span>` : meter(device, selected && !!popover)) +
+      (device.busy ? `<span class="tag needs-you">${context.icon("warning", context.C.amber, 14)} Busy</span>` : meter(device, selected && (!!popover || microphonePage))) +
       `</button>`;
   }).join("") || '<p class="note">No microphones found.</p>';
   const microphonePopover = (data, context) => {
     if (popover !== "microphone") return "";
     const device = preferredDevice(data), on = !!device && data.mic?.order?.[0] === device;
     return `<div class="listening-popover-layer" data-listening-overlay><section class="listening-popover" data-listening-popover` +
-      ` role="dialog" aria-modal="true" aria-labelledby="listening-mic-title"><h4 id="listening-mic-title">Speak, and see which one hears you</h4>` +
+      ` role="dialog" aria-modal="true" aria-labelledby="listening-mic-title"><div class="listening-mic-head"><h4 id="listening-mic-title">Speak to test your microphone</h4>` +
+      `<button type="button" class="icon-btn" aria-label="Close microphone picker" data-act="listening-mic-close">${context.icon("x", context.C.soft, 16)}</button></div>` +
       `<div>${microphoneOptions(data, context)}</div>${device ? `<div class="listening-popover-foot"><button type="button" class="settings-switch"` +
       ` role="switch" aria-checked="${on}" data-act="listening-mic-prefer"><span class="settings-switch-track"></span>` +
       `<span>Prefer AirPods when connected</span></button></div>` : ""}</section></div>`;
@@ -71,12 +78,13 @@
     popover = "microphone";
     context.redraw();
     context.run(() => context.api("start/listen", {action: "start"}), "", false);
-    focusSoon('[data-act="listening-mic-select"]:not([disabled])');
+    const available = currentData.mic?.devices?.some(device => !device.busy);
+    focusSoon(available ? '[data-act="listening-mic-select"]:not([disabled])' : '[data-act="listening-mic-close"]');
   };
   const selectMicrophone = (element, context) => context.run(async () => {
     const out = await context.api("settings/mic", {name: element.dataset.name});
     await context.api("start/listen", {action: "stop"});
-    await context.api("start/listen", {action: "start"});
+    if (popover || microphonePage) await context.api("start/listen", {action: "start"});
     return out;
   }, "Microphone selected");
   const everyday = (data, context) => {
@@ -123,7 +131,7 @@
       `<div class="settings-group"><h4>Which languages do you speak?</h4><div class="listening-languages">` +
       (shown.map((choice) => `<label class="listening-language${languageDraft.includes(choice.code) ? " on" : ""}">` +
         `<input type="checkbox" data-settings-change="listening-language" value="${esc(choice.code)}"${languageDraft.includes(choice.code) ? " checked" : ""}>` +
-        `<span class="listening-check">${languageDraft.includes(choice.code) ? context.icon("check", context.C.onPrimary || context.C.soft, 14) : ""}</span>` +
+        `<span class="listening-check">${languageDraft.includes(choice.code) ? context.icon("check", "currentColor", 14) : ""}</span>` +
         `<span>${esc(choice.name)}</span><span class="listening-sample">${esc(samples[choice.code] || "")}</span></label>`).join("") ||
         '<p class="note">No languages match this search.</p>') + `</div>` +
       (!languageExpanded && !query && matches.length > 12 ? `<button type="button" class="btn btn-secondary sm listening-more" data-act="listening-languages-more">Show ${matches.length - 12} more ${context.icon("chevron-down", context.C.soft, 14)}</button>` : "") +
@@ -167,8 +175,16 @@
   });
   settings.registerSection("microphone", {
     title: "Microphone",
-    render: (data, context) => `<button type="button" class="btn btn-secondary sm listening-back" data-act="settings-section" data-value="everyday">Every day</button>` +
-      `<div class="listening-mic-page"><h4>Speak, and see which one hears you</h4>${microphoneOptions(data, context)}</div>`,
+    leave: leaveMicrophone,
+    render: (data, context) => {
+      currentContext = context;
+      if (!microphonePage) {
+        microphonePage = true;
+        context.run(() => context.api("start/listen", {action: "start"}), "", false);
+      }
+      return `<button type="button" class="btn btn-secondary sm listening-back" data-act="settings-section" data-value="everyday">Every day</button>` +
+        `<div class="listening-mic-page"><h4>Speak to test the selected microphone</h4>${microphoneOptions(data, context)}</div>`;
+    },
     actions: {"listening-mic-select": selectMicrophone},
   });
   settings.registerSection("languages", {
@@ -233,5 +249,12 @@
       stopListening();
     }
   }, true);
-  window.addEventListener?.("pagehide", () => { if (popover) stopListening(); });
+  const leaveSettings = () => {
+    leaveMicrophone();
+    if (popover) { popover = ""; stopListening(); }
+  };
+  window.addEventListener?.("hashchange", () => {
+    if (currentContext?.current() !== "settings") leaveSettings();
+  });
+  window.addEventListener?.("pagehide", leaveSettings);
 })();

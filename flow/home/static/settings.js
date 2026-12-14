@@ -13,7 +13,7 @@
   const titles = {microphone: "Microphone", languages: "Languages", updates: "Updates"};
   const sections = {}, loads = {};
   let selected = "everyday", shared = null, opener = null, open = false, layer = null;
-  let pendingFocus = "";
+  let pendingFocus = "", renderedSection = "";
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
   const root = (name) => ["microphone", "languages"].includes(name) ? "everyday" :
@@ -25,7 +25,7 @@
   const valueRow = ({name, value, detail = "", action = "", actionValue = "", disabled = false}) =>
     `<div class="settings-value-row"><span class="settings-name">${esc(name)}</span>` +
     `<span class="settings-value">${esc(value || "None")}${detail ? `<span class="settings-detail">${esc(detail)}</span>` : ""}</span>` +
-    (action ? `<button type="button" class="btn btn-secondary sm" data-act="${esc(action)}"` +
+    (action ? `<button type="button" class="btn btn-secondary sm" aria-label="Change ${esc(name)}" data-act="${esc(action)}"` +
       `${actionValue ? ` data-value="${esc(actionValue)}"` : ""}${disabled ? " disabled" : ""}>Change</button>` : "") + "</div>";
   const switchRow = ({name, value, on, action}) =>
     `<div class="settings-value-row"><span class="settings-name">${esc(name)}</span>` +
@@ -60,7 +60,7 @@
   const ensure = (name) => {
     const asset = assets[name];
     if (!asset) return Promise.resolve(false);
-    if (loads[name]) return loads[name];
+    if (loads[asset]) return loads[asset];
     const script = document.createElement("script");
     script.src = `/${asset}.js`;
     script.dataset.settingsSection = name;
@@ -68,13 +68,13 @@
     style.rel = "stylesheet";
     style.href = `/${asset}.css`;
     style.dataset.settingsSection = name;
-    loads[name] = new Promise((resolve) => {
+    loads[asset] = new Promise((resolve) => {
       script.onload = () => resolve(true);
-      script.onerror = () => { delete loads[name]; resolve(false); };
+      script.onerror = () => { delete loads[asset]; resolve(false); };
     });
     document.head.appendChild(script);
     if (!document.querySelector(`link[data-settings-section="${name}"]`)) document.head.appendChild(style);
-    return loads[name];
+    return loads[asset];
   };
   const registerSection = (name, definition) => {
     if (!assets[name] || typeof definition?.render !== "function") throw new Error("Invalid Settings section");
@@ -99,7 +99,8 @@
   const draw = (data, context) => {
     remember(context);
     const first = !open;
-    const scrollTop = first ? 0 : document.querySelector("[data-settings-body]")?.scrollTop || 0;
+    const scrollTop = first || renderedSection !== selected ? 0 : document.querySelector("[data-settings-body]")?.scrollTop || 0;
+    renderedSection = selected;
     open = true;
     const definition = sections[selected];
     const title = definition?.title || titles[selected] || roots.find(([id]) => id === selected)?.[1] || "Settings";
@@ -141,7 +142,7 @@
       return;
     }
     const observer = new MutationObserver(() => {
-      if (pageElement.querySelector("h1")?.textContent !== "Today") return;
+      if (!pageElement.querySelector(".today-page")) return;
       observer.disconnect();
       setTimeout(restore, 0);
     });
@@ -154,16 +155,22 @@
   };
   const close = (context = shared) => {
     if (layer) { page.actions["settings-modal-cancel"](null, context); return; }
+    sections[selected]?.leave?.();
     open = false;
     if (context) context.location.hash = "#/home";
     scheduleRestore();
   };
   const select = (name, context = shared, focus = false, refresh = true) => {
     if (!assets[name]) return false;
+    if (selected !== name) sections[selected]?.leave?.();
     selected = name;
     layer = null;
     if (focus) pendingFocus = `[data-settings-nav="${root(name)}"]`;
-    if (refresh) context?.show();
+    if (refresh) {
+      // show() reads the section from the URL, including on entry from a deep link.
+      window.history?.replaceState(null, "", "#/settings/" + name);
+      context?.show();
+    }
     return true;
   };
   const modal = ({title, body = "", confirmLabel = "Save", cancelLabel = "Cancel", onConfirm, onCancel, danger = false}) => {

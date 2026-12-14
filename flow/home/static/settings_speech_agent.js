@@ -75,6 +75,7 @@
 
   const speech = {
     title: "Speech",
+    leave() { clearTimeout(progressTimer); currentSection = ""; },
     render(data, context) {
       currentSection = "speech";
       const model = data.speech_model || {};
@@ -84,15 +85,14 @@
         `<span class="settings-value">On this Mac. Your voice never leaves it.</span></div>` +
         `<div class="settings-value-row settings-speech-build"><span class="settings-name">Model</span>` +
         `<span class="settings-value">${modelValue(model)}</span>${modelControl(model)}</div>` +
-        `<div class="settings-value-row"><span class="settings-name">How well it hears you</span>` +
-        `<span class="settings-value">On the Dictate page</span>` +
-        `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Open Dictate</button></div></div>` +
+        `<div class="settings-value-row"><span class="settings-name">Accuracy</span>` +
+        `<span class="settings-value">Check how well Flow hears you</span>` +
+        `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Voice &amp; languages</button></div></div>` +
         liveOptions(data.ask_live);
     },
     actions: {
       "speech-open-dictate": (_element, context) => {
-        clearTimeout(progressTimer);
-        currentSection = "";
+        context.state.dictate = {tab: "voice", adding: false};
         window.FlowSettings.close(context);
         context.location.hash = "#/dictate";
       },
@@ -142,6 +142,7 @@
 
   const agent = {
     title: "Agent and projects",
+    leave() { agentChoosing = false; projectPicker = false; projectQuery = ""; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -167,11 +168,11 @@
         const name = path ? leaf(path) : "No project";
         return `<button type="button" class="settings-project-row ${selected ? "on" : ""}" data-act="project-select" ` +
           `data-path="${esc(path)}" data-project-name="${esc(`${name} ${path}`.toLowerCase())}" aria-pressed="${selected}">` +
-          `${context.icon(path ? "folder" : "x", selected ? context.C.text : context.C.soft, 16)}` +
+          `${context.icon(path ? "folder" : "ask", selected ? context.C.text : context.C.soft, 16)}` +
           `<span><strong>${esc(name)}</strong>${path ?
             `<span class="settings-detail settings-project-path-full" title="${esc(path)}">${esc(path)}</span>` +
             `<span class="settings-detail settings-project-path-compact">${esc(compactPath(path))}</span>` :
-            '<span class="settings-detail">Ask answers about anything</span>'}</span>` +
+            '<span class="settings-detail">Ask without a project folder</span>'}</span>` +
           `${selected ? context.icon("check", context.C.text, 16) : ""}</button>`;
       };
       const search = projectPicker || projectQuery ?
@@ -181,7 +182,7 @@
       return `<div class="settings-group"><h4>Your agent</h4><div class="settings-rows">` +
         `<div class="settings-value-row"><span class="settings-name">Agent</span><span class="settings-value">${agentValue}</span>` +
         `${agentChoosing ? "" : '<button type="button" class="btn btn-secondary sm" data-act="agent-choose">Change</button>'}</div>` +
-        `${readAloud}</div></div><div class="settings-group"><h4>Ask is about</h4>${search}` +
+        `${readAloud}</div></div><div class="settings-group"><h4>Project for Ask</h4>${search}` +
         `<div class="settings-rows settings-project-list">${projects.map(projectRow).join("")}${projectRow("")}</div>` +
         `<p class="note" data-project-empty hidden>No projects match.</p>` +
         `<button type="button" class="btn btn-secondary sm settings-project-add" data-act="project-add">` +

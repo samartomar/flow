@@ -39,6 +39,39 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
         self.page.wait_for_selector("#page h1")
 
+    def test_home_uses_shortcut_and_stats_and_only_searches_saved_history(self):
+        self.load(change=lambda data: data["stats"].update(saved_minutes=6))
+        expect(self.page.locator(".today-page h1")).to_have_text("Home")
+        expect(self.page.locator(".today-guide .kbd")).to_have_text(["⌃", "⌘"])
+        expect(self.page.locator(".today-figures")).to_contain_text("6 min saved")
+        expect(self.page.get_by_role("button", name="Search history")).to_be_visible()
+        self.load(change=lambda data: data["history"].update(choice="off"))
+        expect(self.page.get_by_role("button", name="Search history")).to_have_count(0)
+        expect(self.page.locator(".section-head h2")).to_have_text("Recent activity")
+
+    def test_header_tools_and_earlier_days(self):
+        def earlier(data):
+            data["earlier"] = [{"day": "Yesterday", "count": 1,
+                                "entries": [dict(data["recent"][0], id="old", text="Earlier text")]}]
+        self.load(change=earlier)
+        expect(self.page.locator(".home-day h2")).to_contain_text("Yesterday")
+        expect(self.page.locator(".home-day .today-text")).to_contain_text("Earlier text")
+        self.page.locator('summary[aria-label="Notifications"]').click()
+        expect(self.page.locator(".home-pop:visible")).to_contain_text("Notifications")
+        self.page.keyboard.press("Escape")
+        expect(self.page.locator(".home-tool[open]")).to_have_count(0)
+        self.page.locator('summary[aria-label="Appearance"]').click()
+        self.page.locator('[data-act="home-theme"][data-value="dark"]').click()
+        expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
+        self.page.locator('summary[aria-label="Profile"]').click()
+        self.page.locator('.home-pop a[href="#/settings/data"]').click()
+        expect(self.page.locator("#settings-title")).to_have_text("Your data")
+
+    def test_paused_history_explains_why_new_words_are_missing(self):
+        self.load(change=lambda data: data["history"].update(paused=True))
+        expect(self.page.locator(".today-main")).to_contain_text("History is paused")
+        expect(self.page.locator(".today-row")).to_have_count(7)
+
     def test_unclear_transcripts_can_be_reviewed_without_hiding_pasted_text(self):
         def change(data):
             for row in data["recent"][:2]:
@@ -58,8 +91,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.route("**/api/history/heard", lambda route: route.fulfill(json={
             "heard": "test", "corrected": "Test.", "landed": "Test.", "words": [],
         }))
-        foot = self.page.locator(".today-list-foot").bounding_box()
-        self.assertLessEqual(foot["y"] + foot["height"], 900)
+        self.page.locator(".today-list-foot").scroll_into_view_if_needed()
         row = self.page.locator(".today-row:has(summary)").last
         summary = row.locator("summary")
         summary.press("Enter")
@@ -164,17 +196,39 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertIn("Real receipt text", self.page.locator(".receipt-detail").inner_text())
         self.page.locator("[data-act='tip-dismiss']").click()
         self.assertEqual(self.page.locator(".today-tip").count(), 0)
-        self.assertEqual(self.page.evaluate("localStorage.getItem('flow-tip-dismissed')"), "fix-word")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('flow-tip-dismissed')"), "dictation-guide")
 
-    def test_day_one_has_three_of_seven_download_example_and_real_choices(self):
+    def test_setup_reflects_history_choice_and_opens_permissions_setup(self):
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
+        keep = self.page.locator('[data-act="today-history-keep"]')
+        keep.click()
+        expect(keep).to_have_count(0, timeout=1500)
+        expect(self.page.locator(".setup-checklist .check").last).to_contain_text("30 days")
+        self.page.locator(".setup-checklist .check").nth(1).locator("a").click()
+        expect(self.page).to_have_url(self.server.origin + "/#/start")
+        expect(self.page.locator("body")).to_contain_text("Permissions")
+
+    def test_setup_shortcuts(self):
+        def change(data):
+            data["setup"][0]["done"] = False
+            data["history"]["days"] = 7
+        self.load("day_one", change)
+        self.assertEqual(self.page.locator(".setup-checklist a").first.get_attribute("href"),
+                         "#/settings/microphone")
+        self.assertIn("7 days", self.page.locator('[data-act="today-history-keep"]').inner_text())
+        self.page.route("**/api/flow-window/open", lambda route: route.fulfill(json={"ok": True}))
+        with self.page.expect_request("**/api/flow-window/open") as request:
+            self.page.locator(".day-one-tip [data-tab='notes']").click()
+        self.assertEqual(json.loads(request.value.post_data)["tab"], "notes")
+
+    def test_day_one_has_three_of_seven_download_and_real_choices(self):
         self.load("day_one")
         self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
         self.assertEqual(self.page.locator(".setup-today .check").count(), 7)
         self.assertIn("400 of 640 MB", self.page.locator(".setup-download").inner_text())
         self.assertEqual(self.page.locator(".page-head [data-tab='notes']").count(), 0)
         self.assertIn("Nothing said yet", self.page.locator(".today-empty").inner_text())
-        self.assertEqual(self.page.locator(".example-row .today-row").count(), 1)
-        self.assertEqual(self.page.locator(".example-row .today-time").inner_text(), "09:14")
+        self.assertEqual(self.page.locator(".today-row").count(), 0)
         self.page.route("**/api/settings/workspace/add", lambda route: route.fulfill(json={"ok": True}))
         with self.page.expect_request("**/api/settings/workspace/add"):
             self.page.locator("[data-act='today-workspace']").click()
@@ -217,7 +271,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(self.page.locator("[data-act='history-recover']:disabled").count(), 7)
         self.page.route("**/api/failure/fix", lambda route: route.fulfill(json={"ok": True}))
         with self.page.expect_request("**/api/failure/fix") as restarted:
-            self.page.locator("[data-action='restart_dictation']").click()
+            self.page.locator(".today-banner [data-action='restart_dictation']").click()
         self.assertEqual(json.loads(restarted.value.post_data), {"action": "restart_dictation"})
         self.assertEqual(self.page.locator("[data-action='report_crash']").inner_text(), "Report the crash…")
 
@@ -247,9 +301,9 @@ class TestTodayRealDom(unittest.TestCase):
         expectations = {
             ".today-text": ("15px", "22px"),
             ".today-answer": ("15px", "22px"),
-            ".today-main > .section-head h2": ("15px", "22px"),
+            ".today-main > .section-head h2": ("12px", "18px"),
             ".summary-card h2": ("15px", "22px"),
-            ".today-figures strong": ("24px", "30px"),
+            ".today-figures strong": ("16px", "22px"),
         }
         for selector, (font_size, line_height) in expectations.items():
             with self.subTest(selector=selector):
@@ -286,7 +340,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertLessEqual(box["y"] + box["height"], 768, str((box, geometry)))
         self.assertEqual(focused.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
 
-    def test_loading_after_300ms_preserves_header_seven_rows_and_rail(self):
+    def test_loading_after_300ms_preserves_header_and_seven_rows(self):
         data = copy.deepcopy(FIXTURES["populated"])
         def delayed(route):
             time.sleep(0.65)
@@ -312,17 +366,17 @@ class TestTodayRealDom(unittest.TestCase):
         self.page.wait_for_selector(".today-page:not(.today-loading)")
         proof = self.page.evaluate("window.todayLoadingProof")
         self.assertGreaterEqual(proof.pop("at"), 250)
-        self.assertEqual(proof, {"rows": 7, "visible": True, "date": True, "notes": 1, "count": "41 today", "allHistory": 1, "rail": 1})
+        self.assertEqual(proof, {"rows": 7, "visible": True, "date": True, "notes": 1, "count": None, "allHistory": 0, "rail": 0})
 
-    def test_laptop_keeps_hearing_card_aligned_with_first_item(self):
+    def test_laptop_places_statistics_to_right_of_dictations(self):
         self.load()
         for width in (1081, 1147, 1200, 1440):
             with self.subTest(width=width):
                 self.page.set_viewport_size({"width": width, "height": 680})
                 listing = self.page.locator(".today-list").bounding_box()
-                summary = self.page.locator(".summary-card").first.bounding_box()
+                summary = self.page.locator(".home-stats").bounding_box()
+                self.assertLess(summary["y"], listing["y"])
                 self.assertGreater(summary["x"], listing["x"] + listing["width"])
-                self.assertAlmostEqual(summary["y"], listing["y"], delta=1)
                 self.assertLessEqual(summary["x"] + summary["width"], width)
                 self.assertLessEqual(self.page.locator("#page").evaluate(
                     "el => el.scrollWidth - el.clientWidth"), 1)
@@ -334,7 +388,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(self.page.locator(".today-rail").evaluate("(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"), 2)
         self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 1024)
         self.page.locator(".today-rail").scroll_into_view_if_needed()
-        self.assertTrue(self.page.locator(".summary-card:not(.today-guide)").is_visible())
+        self.assertTrue(self.page.locator(".summary-card:has(.today-accuracy)").is_visible())
 
     def test_200_percent_text_keeps_header_and_list_from_overlapping(self):
         self.load()
@@ -391,7 +445,7 @@ class TestTodayRealDom(unittest.TestCase):
         message = self.page.locator(".today-banner > div").first.bounding_box()
         controls = [self.page.locator(".page-head [data-tab='notes']").bounding_box(),
                     self.page.locator("[data-action='report_crash']").bounding_box(),
-                    self.page.locator("[data-action='restart_dictation']").bounding_box()]
+                    self.page.locator(".today-banner [data-action='restart_dictation']").bounding_box()]
         for control in controls:
             self.assertGreaterEqual(control["x"], 0)
             self.assertLessEqual(control["x"] + control["width"], 1024)
@@ -432,7 +486,7 @@ class TestTodayRealDom(unittest.TestCase):
             self.load()
             expected = theme
             self.assertEqual(self.page.locator("html").get_attribute("data-theme"), expected)
-            colours[theme] = self.page.locator(".summary-card:not(.today-guide)").evaluate("(el) => getComputedStyle(el).backgroundColor")
+            colours[theme] = self.page.locator(".summary-card:has(.today-accuracy)").evaluate("(el) => getComputedStyle(el).backgroundColor")
             self.assertEqual(self.page.locator(".appearance-toggle").count(), 0)
         self.assertNotEqual(colours["light"], colours["dark"])
         self.assertEqual(colours["dark"], colours["system"])

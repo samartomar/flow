@@ -81,7 +81,7 @@
     const tune = state.tune || style.tune || {};
     const instructions = state.draft ?? style.instructions;
     const switches = Object.entries(TUNE_LABELS).map(([key, label]) => `<label class="switch-row"><button type="button" class="switch ${tune[key] ? "on" : ""}" role="switch" aria-checked="${tune[key] ? "true" : "false"}" aria-label="${esc(label)}" data-act="tune-toggle" data-switch="${key}"><span></span></button><span>${esc(label)}</span></label>`).join("");
-    return `<section class="card refine-tune"><h3>Tune ${esc(style.label)}</h3><div class="tune-switches">${switches}</div></section><section class="card refine-instructions"><h3>${esc(style.label)} instructions</h3><div class="field"><label for="style-text">Instructions</label>${style.builtin ? "" : `<input id="style-name" class="input" value="${esc(state.name ?? style.label)}" aria-label="Style name" maxlength="40">`}<textarea id="style-text" class="input" rows="8" maxlength="4000" aria-label="Instructions for ${esc(style.label)}">${esc(instructions)}</textarea></div><div class="editor-actions"><button type="button" class="btn btn-quiet sm" data-act="style-reset" data-key="${esc(style.key)}">Back to the original</button><span><button type="button" class="btn btn-secondary sm" data-act="style-try" data-key="${esc(style.key)}">Try it on what you said</button><button type="button" class="btn btn-primary sm" data-act="style-save" data-key="${esc(style.key)}">Save</button></span></div></section>`;
+    return `<section class="card refine-tune"><h3>Tune ${esc(style.label)}</h3><div class="tune-switches">${switches}</div></section><section class="card refine-instructions"><h3>${esc(style.label)} instructions</h3><div class="field"><label for="style-text">Instructions</label>${style.builtin ? "" : `<input id="style-name" class="input" value="${esc(state.name ?? style.label)}" aria-label="Style name" maxlength="40">`}<textarea id="style-text" class="input" rows="8" maxlength="4000" aria-label="Instructions for ${esc(style.label)}">${esc(instructions)}</textarea></div><div class="editor-actions"><button type="button" class="btn btn-quiet sm" data-act="style-reset" data-key="${esc(style.key)}">Back to the original</button><span><button type="button" class="btn btn-secondary sm" data-act="style-try" data-key="${esc(style.key)}">Try it on what you said</button><button type="button" class="btn btn-quiet sm" data-act="style-close">Cancel</button><button type="button" class="btn btn-primary sm" data-act="style-save" data-key="${esc(style.key)}">Save</button></span></div></section>`;
   }
 
   function render(data, context) {
@@ -95,7 +95,7 @@
       const error = (data.preview_errors || {})[style.key];
       const result = pending ? "Trying this style…" : error || style.result || style.example || "Edit this style to try it.";
       const mark = {email: "mail", message: "ask", tidy: "tidy", prompt: "terminal"}[style.key] || "spark";
-      const recorder = state.key === style.key ? `<div class="key-editor"><input id="refine-key-${esc(style.key)}" class="input" data-refine-key-recorder value="${esc(state.keyDraft ?? style.shortcut ?? "")}" placeholder="Press a shortcut" aria-label="Shortcut for ${esc(style.label)}"><button type="button" class="btn sm" data-act="key-save" data-key="${esc(style.key)}">Save key</button><span class="note">Clear the shortcut to remove it.</span></div>` : "";
+      const recorder = state.key === style.key ? `<div class="key-editor"><input id="refine-key-${esc(style.key)}" class="input" data-refine-key-recorder value="${esc(state.keyDraft ?? style.shortcut ?? "")}" placeholder="Press a shortcut" aria-label="Shortcut for ${esc(style.label)}"><button type="button" class="btn sm" data-act="key-save" data-key="${esc(style.key)}">Save key</button><button type="button" class="btn btn-quiet sm" data-act="key-cancel">Cancel</button><span class="note">Clear the shortcut to remove it.</span></div>` : "";
       return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(style.key)}"><button type="button" class="stylecard-edit" data-act="style-open" data-key="${esc(style.key)}" aria-label="Edit ${esc(style.label)}">${icon("edit", C.soft, 16)}</button><button type="button" class="stylecard-main" data-act="style-select" data-key="${esc(style.key)}" aria-pressed="${selected ? "true" : "false"}"><span class="top">${icon(mark, "currentColor", 18)}<b>${esc(style.label)}</b>${selected ? `<span class="tag">${icon("check", C.soft, 14)} Default</span>` : ""}</span><span class="out ${!style.result ? "empty" : ""}">${esc(result)}</span></button><button type="button" class="where" data-act="key-open" data-key="${esc(style.key)}" aria-label="Change shortcut for ${esc(style.label)}">${icon("keyboard", C.soft, 15)} ${style.shortcut ? esc(keyName(style.shortcut)) : "Add shortcut"}</button>${recorder}</article>`;
     }).join("");
     const apps = appRows(data, state, esc);
@@ -118,7 +118,7 @@
       ? `${routeSelect}<select id="refine-default" aria-label="Default style" ${data.delivery === "notes" ? "hidden" : ""}>${options(data, data.selected, esc)}</select>
          <button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>`
       : `<span class="value">${esc(summary)}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
-    return `<div class="page-head"><div><h1>Writing styles</h1><div class="sub">Select a default. Use the pencil to customize it.</div></div><div class="right"><button type="button" class="btn btn-secondary" data-act="style-new-focus">${icon("plus", C.text, 16)} New style</button></div></div><div class="page-body refine-page">${styleComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}Example dictation</div>${esc(data.sample)}</div><div class="stylegrid">${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn btn-secondary sm more" data-act="app-add-focus">${icon("plus", C.text, 14)} Add an app</button></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">${data.delivery ? "When no app is configured" : "Everywhere else"}</span>${everywhere}</div></div>${appComposer}</section></div>`;
+    return `<div class="page-head"><div><h1>Writing styles</h1><div class="sub">Choose how Refine rewrites your words. Use the pencil to edit a style.</div></div><div class="right"><button type="button" class="btn btn-secondary" data-act="style-new-focus">${icon("plus", C.text, 16)} New style</button></div></div><div class="page-body refine-page">${styleComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}Example dictation</div>${esc(data.sample)}</div><div class="stylegrid">${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2><button type="button" class="btn btn-secondary sm more" data-act="app-add-focus">${icon("plus", C.text, 14)} Add an app</button></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">${data.delivery ? "When no app is configured" : "Everywhere else"}</span>${everywhere}</div></div>${appComposer}</section></div>`;
   }
 
   const refresh = (context) => context.fetchPage("refine");
@@ -135,8 +135,10 @@
       focus("style-text");
     },
     "style-close": (_element, context) => {
+      const key = view(context).open;
       context.state.refine = {...view(context), open: null, draft: null};
       context.redraw();
+      document.querySelector(`[data-act="style-open"][data-key="${CSS.escape(key)}"]`)?.focus();
     },
     "tune-toggle": (element, context) => {
       syncDraft(context);
@@ -187,6 +189,7 @@
       });
     },
     "style-new-focus": (_element, context) => {
+      if (view(context).composer) return focus("style-new-name");
       context.state.refine = {...view(context), composer: true, error: "", newName: "", newText: ""};
       context.redraw();
       focus("style-new-name");
@@ -214,6 +217,12 @@
       context.state.refine = {...view(context), key: element.dataset.key, keyDraft: null};
       context.redraw();
       focus(`refine-key-${element.dataset.key}`);
+    },
+    "key-cancel": (_element, context) => {
+      const key = view(context).key;
+      context.state.refine = {...view(context), key: null, keyDraft: null};
+      context.redraw();
+      document.querySelector(`[data-act="key-open"][data-key="${CSS.escape(key)}"]`)?.focus();
     },
     "key-save": (element, context) => context.run(async () => {
       await context.api("refine/key", {key: element.dataset.key,
@@ -277,7 +286,9 @@
 
   if (typeof document !== "undefined") document.addEventListener("input", (event) => {
     const id = event.target?.id;
-    if (!latestContext || !["style-new-name", "style-new-text"].includes(id)) return;
+    if (!latestContext) return;
+    if (id === "style-text" || id === "style-name") return syncDraft(latestContext);
+    if (!["style-new-name", "style-new-text"].includes(id)) return;
     const state = view(latestContext);
     if (!state.composer) return;
     if (id === "style-new-name") state.newName = event.target.value;
@@ -292,12 +303,17 @@
 
   if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
     const input = event.target?.closest?.("[data-refine-key-recorder]");
-    if (!input) return;
+    if (event.key === "Escape" && event.target?.closest?.(".key-editor")) {
+      event.preventDefault();
+      return actions["key-cancel"](null, latestContext);
+    }
+    if (!input || event.key === "Tab") return;
     event.preventDefault();
     if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
     if (["Backspace", "Delete"].includes(event.key) && !event.ctrlKey && !event.altKey
         && !event.shiftKey && !event.metaKey) {
       input.value = "";
+      view(latestContext).keyDraft = "";
       return;
     }
     const parts = [];
@@ -307,6 +323,7 @@
     if (event.metaKey) parts.push("cmd");
     parts.push(event.key === " " ? "space" : event.key.toLowerCase());
     input.value = parts.join("+");
+    view(latestContext).keyDraft = input.value;
   });
 
   window.FlowPages.register("refine", {load: "refine", render, actions});

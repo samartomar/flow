@@ -1,4 +1,4 @@
-.settings-body > .settings-group > h4 { line-height: 18px; }
+.settings-body > .settings-group:has(.settings-shortcut-row) > h4 { line-height: 18px; }
 .settings-shortcut-row { min-height: 52px; padding: 12px 16px; }
 .settings-shortcut-row .settings-value { color: var(--ink); }
 .settings-shortcut-row .settings-detail { margin-top: 0; line-height: 16px; }

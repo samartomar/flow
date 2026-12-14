@@ -30,7 +30,7 @@
     ` data-shortcut-row="${esc(action)}"><span class="settings-name">${esc(name)}</span>` +
     `<span class="settings-value">${keys(shortcut)}${detail ? `<span class="settings-detail">${esc(detail)}</span>` : ""}</span>` +
     `<button type="button" class="btn btn-secondary sm" data-act="shortcut-record" ` +
-    `data-action="${esc(action)}">${shortcut ? "Change" : "Set key"}</button></div>`;
+    `aria-label="${shortcut ? "Change" : "Set key for"} ${esc(name)}" data-action="${esc(action)}">${shortcut ? "Change" : "Set key"}</button></div>`;
   const group = (title, rows) => `<section class="settings-group"><h4>${title}</h4>` +
     `<div class="settings-rows">${rows}</div></section>`;
   const shortcutOwner = (shortcut) => {
@@ -104,10 +104,13 @@
     if (timer !== null) clearInterval(timer);
     timer = null;
   };
-  const cancel = () => {
+  const leave = () => {
     sequence++;
     stop();
     recorder = null;
+  };
+  const cancel = () => {
+    leave();
     redraw();
   };
   const listen = () => {
@@ -165,10 +168,11 @@
   };
   const poll = async () => {
     if (polling || !recorder || recorder.phase !== "listening") return;
+    const current = recorder;
     polling = true;
     try {
       const live = await shared.api("settings");
-      if (live.recorder?.event) {
+      if (recorder === current && live.recorder?.event) {
         recorder.device_name = live.recorder.device_name || "";
         await record(live.recorder.event);
       }
@@ -232,7 +236,7 @@
   window.addEventListener("keydown", capture, true);
   window.addEventListener("keyup", release, true);
   window.FlowSettings.registerSection("shortcuts", {
-    title: "Shortcuts", render,
+    title: "Shortcuts", render, leave,
     actions: {
       "shortcut-record": start,
       "shortcut-cancel": cancel,

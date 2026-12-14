@@ -416,7 +416,7 @@ class TestTheRedesignedRail(unittest.TestCase):
     def test_the_order_is_decided_and_each_destination_uses_its_page_payload(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         nav = js[js.index("const NAV = ["):js.index("function renderNav")]
-        labels = ['label: "Today"', 'label: "History"', 'label: "Notes"',
+        labels = ['label: "Home"', 'label: "History"', 'label: "Notes"',
                   'label: "Dictionary"', 'label: "Writing styles"', 'label: "Ask"',
                   'label: "Settings"']
         self.assertEqual([nav.index(label) for label in labels], sorted(nav.index(label) for label in labels))

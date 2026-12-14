@@ -20,10 +20,10 @@
 .ask-lenses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .ask-lens { min-width: 0; display: grid; gap: 10px; align-content: start; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); color: var(--ink); text-align: left; cursor: pointer; }
 .ask-lens:hover { background: var(--hover); }
-.ask-lens.on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.ask-lens.on { border-color: var(--ask-text); box-shadow: 0 0 0 1px var(--ask-text); }
 .ask-lens-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ask-lens-top > svg { color: var(--ink-3); }
-.ask-lens-top strong { flex: 1; font: 600 var(--size-lead)/22px var(--sans); }
+.ask-lens-top strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 600 var(--size-lead)/22px var(--sans); }
 .ask-lens-top .tag { display: inline-flex; align-items: center; gap: 3px; color: var(--ink-3); font: var(--text-caption); }
 .ask-lens-copy { color: var(--ink-2); font: var(--text-body); white-space: pre-line; overflow-wrap: anywhere; }
 .ask-new-lens { display: grid; gap: 10px; margin-bottom: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet-sunken); }

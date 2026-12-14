@@ -92,6 +92,7 @@
       context.redraw();
     },
     "correction-open": (_element, context) => {
+      view(context).fromExample = !!_element.dataset?.example;
       view(context).adding = true;
       context.redraw();
       const from = document.getElementById("dictate-fix-wrong");
@@ -105,7 +106,8 @@
     "correction-close": (_element, context) => {
       view(context).adding = false;
       context.redraw();
-      document.querySelector("[data-act='correction-open']")?.focus();
+      const opener = view(context).fromExample ? ".spell-example button" : ".dictate-head [data-act='correction-open']";
+      document.querySelector(opener)?.focus();
     },
     "correction-add": (_element, context) => {
       const wrong = document.getElementById("dictate-fix-wrong").value.trim();
@@ -168,11 +170,21 @@
     if (event.target?.id?.startsWith("dictate-fix-")) syncSave();
   });
   if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.target?.id === "dictate-fix-right" && latestContext) {
+    const dialog = event.target?.closest?.(".dictate-dialog");
+    if (!dialog || !latestContext || event.isComposing) return;
+    if (event.key === "Tab") {
+      const controls = dialog.querySelectorAll("button:enabled, input:enabled");
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    } else if (event.key === "Enter" && event.target.matches("input")) {
       event.preventDefault();
-      actions["correction-add"]({}, latestContext);
-    }
-    if (event.key === "Escape" && latestContext && view(latestContext).adding) {
+      const save = dialog.querySelector('[data-act="correction-add"]');
+      if (!save.disabled) save.click();
+      else if (event.target.id === "dictate-fix-wrong") document.getElementById("dictate-fix-right").focus();
+    } else if (event.key === "Escape") {
       event.preventDefault();
       actions["correction-close"]({}, latestContext);
     }

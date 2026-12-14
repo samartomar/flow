@@ -17,6 +17,7 @@
 
   function load(context) {
     latestContext = context;
+    if (context.location?.hash === "#/history/search") Object.assign(view, {kind: "all", query: ""});
     return context.api("history/list", {...view}).then((data) => {
       currentData = data;
       return data;
@@ -172,15 +173,15 @@
     view.kind = data.kind || view.kind;
     view.query = data.query || "";
     if (data.choice === "") {
-      return `${header({...data, total_count: 0}, context)}<section class="card history-choice"><h2>Keep what you said on ${context.HERE}?</h2><p class="note">History lets you copy, paste, and inspect what Flow heard. It stays on this device.</p><div class="row"><button type="button" class="btn primary" data-act="history-keep">Keep history</button><button type="button" class="btn" data-act="history-decline">Don’t keep</button></div></section>`;
+      return `${header({...data, total_count: 0}, context)}<section class="card history-choice"><h2>Keep what you said on ${context.HERE}?</h2><p class="note">Flow stores transcripts on this device for ${context.esc(data.days || 30)} days. You can copy, paste, or review what Flow heard.</p><div class="history-choices"><button type="button" class="btn btn-primary" data-act="history-keep">Keep history</button><button type="button" class="btn" data-act="history-decline">Don’t keep</button></div></section>`;
     }
     if (data.choice === "off") {
-      return `${header(data, context)}<section class="card history-choice"><h2>History is off</h2><p class="note">Flow keeps times and word counts, never the words. Today: ${Number(data.today?.words || 0).toLocaleString()} words.</p><button type="button" class="btn" data-act="history-keep" ${data.profile ? "" : "disabled"}>Keep a history</button></section>`;
+      return `${header(data, context)}<section class="card history-choice"><h2>History is off</h2><p class="note">Flow keeps times and word counts, never the words. Today: ${Number(data.today?.words || 0).toLocaleString()} words.</p><button type="button" class="btn" data-act="history-keep" ${data.profile ? "" : "disabled"}>Keep for ${context.esc(data.days || 30)} days</button></section>`;
     }
     const groups = data.groups || [];
     const list = groups.map((group) => `<section class="history-day"><div class="history-daybar">${context.esc(group.day)} · ${group.count.toLocaleString()}${data.query ? ` ${group.count === 1 ? "match" : "matches"}` : ""}</div>${group.entries.map((row) => historyRow(row, data, context)).join("")}</section>`).join("");
     const empty = data.query ? `<div class="history-empty"><strong>Nothing you said matches “${context.esc(data.query)}”</strong><p>Searched the last ${context.esc(data.days)} days.</p><button type="button" class="btn sm" data-act="history-clear-search">Clear search</button></div>` :
-      `<div class="history-empty"><strong>${data.total_count ? "Nothing of this kind is kept yet." : "Nothing kept yet."}</strong><p>Dictate something, and it shows up here the moment it lands.</p></div>`;
+      `<div class="history-empty"><strong>${data.total_count ? "Nothing of this kind is kept yet." : "Nothing kept yet."}</strong>${data.paused ? "" : view.kind === "all" ? "<p>Dictate something, and it shows up here the moment it lands.</p>" : '<button type="button" class="btn sm" data-act="history-kind" data-value="all">Show all history</button>'}</div>`;
     return `${header(data, context)}${data.paused ? `<section class="history-paused" role="status">${context.icon("pause", context.C.amber, 16)}<span>Paused: nothing you say is kept until you resume, or until Flow restarts.</span><button type="button" class="btn sm" data-act="history-resume">Resume</button></section>` : ""}${data.error ? `<section class="history-error" role="alert">${context.esc(data.error)}</section>` : ""}<div class="history-page">${toolbar(data, context)}<div class="history-list">${list || empty}</div>${data.more ? `<div class="history-list-foot">Showing ${data.entries.length.toLocaleString()} of ${data.match_count.toLocaleString()} · search to find the rest</div>` : ""}</div>`;
   }
 
