@@ -175,6 +175,11 @@ class PillLanding:
         if not self.ask_recording:
             self.pill._toggle_capture("converse")
 
+    def stop_refine(self) -> None:
+        if (self.pill._click_utterance and self.pill._press_talking
+                and self.pill.session.mode == "refine"):
+            self.pill._toggle_capture("refine")
+
     def stop_ask(self) -> None:
         if self.ask_recording:
             self.pill._toggle_capture("converse")
@@ -214,6 +219,13 @@ class FlowWindow:
         self.conversations = ConversationStore(history) if history is not None else None
         self.tabs: list[FlowTab] = []
         self.current: FlowTab | None = None
+        self.empty_notes = False
+        self.compact = False
+        self._compact_library = False
+        self._expanded_library = True
+        self._last_note: FlowTab | None = None
+        self.capture_mode = ""
+        self.capture_finishing = False
         self.visible = False
         self.activated = False
         self.windows = sys.platform == "win32"
@@ -245,12 +257,140 @@ class FlowWindow:
         choice = getattr(profile, "theme", "light")
         return theme.DARK if choice == "dark" or (choice == "system" and _system_dark()) else theme.LIGHT
 
+    @property
+    def library_mode(self) -> str:
+        if self.capture_mode:
+            return self.capture_mode
+        return "ask" if self.current and self.current.kind == "conversation" else "notes"
+
+    @property
+    def sidebar_visible(self) -> bool:
+        return self._compact_library if self.compact else self._expanded_library
+
+    def toggle_compact(self) -> None:
+        self._flush_note()
+        self.compact = not self.compact
+        self._compact_library = False
+        self._refresh()
+
+    def toggle_sidebar(self) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        if self.compact:
+            self._compact_library = not self._compact_library
+        else:
+            self._expanded_library = not self._expanded_library
+        self._refresh()
+
+    def library_items(self) -> list[dict]:
+        """Keep Notes independent of History. Include the current unsaved Ask."""
+        if self.library_mode == "notes":
+            rows = [dict(id=n.id, title=n.title, text=n.text, at=n.versions[-1].at)
+                    for n in self.notes.list()]
+        else:
+            kept = self.conversations.list() if self.conversations else []
+            chats = {c["conv"]: dict(id=c["conv"], title=c.get("title") or "New conversation",
+                                     text=c.get("ws", ""), at=c.get("last", 0))
+                     for c in kept}
+            for tab in self.tabs:
+                if tab.kind != "conversation":
+                    continue
+                # A cleared or expired conversation must not reappear via
+                # an old in-memory tab. The active conversation stays usable.
+                if tab is not self.current and tab.id not in chats:
+                    continue
+                recent = tab.exchanges[-1] if tab.exchanges else {}
+                row = chats.setdefault(tab.id, dict(id=tab.id, title=tab.title, text="",
+                                                     at=recent.get("at", 0)))
+                if recent.get("text") and recent["text"] != row["title"]:
+                    row["text"] = recent["text"]
+            rows = list(chats.values())
+        return sorted(rows, key=lambda row: row["at"], reverse=True)
+
+    def switch_library(self, mode: str) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        self._compact_library = False
+        self._close_transients()
+        self.visible, self.minimised = True, False
+        if mode == "ask":
+            self.open_conversation()
+        elif self._last_note is not None:
+            self.select_tab(self._last_note)
+        else:
+            self.open("notes")
+
+    def select_library_item(self, item_id: str) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        self._compact_library = False
+        self._close_transients()
+        if self.library_mode == "notes":
+            self.open_note(item_id)
+        elif self.current is None or self.current.id != item_id:
+            if getattr(self.session, "agent_busy", False) is True:
+                raise ValueError("Wait for the current answer before changing conversations")
+            self.open_conversation(item_id)
+        else:
+            self._refresh()
+
+    def new_library_item(self) -> None:
+        if self.capture_mode:
+            return
+        self._flush_note()
+        self._compact_library = False
+        self._close_transients()
+        if self.library_mode == "ask":
+            if getattr(self.session, "agent_busy", False) is True:
+                raise ValueError("Wait for the current answer before starting a conversation")
+            self._keep_current_conversation()
+            self.session.new_conversation()
+            self.open_conversation()
+        else:
+            self.new_note()
+
+    def begin_capture(self, mode: str) -> None:
+        # The preview is transient. A note is only created by open_refine_note
+        # once the decoder has returned actual words.
+        self._flush_note()
+        self._compact_library = False
+        self.capture_mode = mode
+        self.capture_finishing = False
+        if mode == "ask":
+            self.open("conversation")
+        else:
+            self._close_transients()
+            self.visible = True
+            self.minimised = self.activated = False
+            self._refresh()
+
+    def finishing_capture(self) -> None:
+        if self.capture_mode:
+            self.capture_finishing = True
+            self._refresh()
+
+    def stop_capture(self) -> None:
+        if self.capture_mode and not self.capture_finishing:
+            stop = self.landing.stop_ask if self.capture_mode == "ask" else self.landing.stop_refine
+            stop()
+
+    def end_capture(self) -> None:
+        if self.capture_mode:
+            self.capture_mode = ""
+            self.capture_finishing = False
+            self._refresh()
+
     def _capture_target(self):
         capture = getattr(self.landing, "capture", None)
         return capture() if callable(capture) else (None, "")
 
     def new_note(self, text: str = "", label: str = YOU_TYPED,
                  target=None, target_app: str = "", *, choose_style=False):
+        self._flush_note()
+        self._compact_library = False
         if target is None or (not target_app and not choose_style):
             captured, app = self._capture_target()
             target = captured if target is None else target
@@ -269,6 +409,8 @@ class FlowWindow:
 
     def open_refine_note(self, text: str, *, target=None, target_app=""):
         """Save the spoken original and let the user choose how to write it."""
+        self.capture_mode = ""
+        self.capture_finishing = False
         self._flush_note()
         self._keep_current_conversation()
         self._close_transients()
@@ -545,6 +687,8 @@ class FlowWindow:
         return True
 
     def ask(self, question: str) -> str:
+        if self.capture_mode:
+            return "Finish recording first"
         if not self.can_ask:
             return "no agent CLI found - choose an agent first"
         why = self.session.ask(question)
@@ -717,6 +861,10 @@ class FlowWindow:
         self.job_changes_open = False
 
     def open(self, tab: str = "", item: str = "") -> None:
+        if self.capture_mode and (item or self.capture_mode != "ask" or tab != "conversation"):
+            return
+        self._flush_note()
+        self._compact_library = False
         self.visible = True
         self.activated = False
         self.minimised = False
@@ -737,14 +885,13 @@ class FlowWindow:
             if found is not None:
                 self.current = found
         elif tab == "notes":
-            note_tab = self.current if self.current is not None \
-                and self.current.kind == "note" else next(
-                    (t for t in reversed(self.tabs) if t.kind == "note"), None)
+            note_tab = self._last_note
             if note_tab is None:
                 stored = self.notes.list()
                 if stored:
-                    note_tab = self.open_note(stored[-1].id)
+                    note_tab = self.open_note(max(stored, key=lambda n: n.versions[-1].at).id)
             self.current = note_tab
+            self.empty_notes = note_tab is None
         elif tab in ("conversations", "conversation"):
             self.open_conversation()
         self._refresh()
@@ -796,6 +943,9 @@ class FlowWindow:
                 or tab.id != getattr(self.session, "conversation", "")):
             return
         tab.exchanges = list(getattr(self.session, "exchanges", []))
+        if tab.title == "New conversation":
+            tab.title = next((e["text"] for e in tab.exchanges
+                              if e.get("kind") == "asked" and e.get("text")), tab.title)
         tab.answer = self.answer or getattr(self.session, "reply", "") or tab.answer
         tab.streaming = self.streaming
 
@@ -808,13 +958,11 @@ class FlowWindow:
             return
         self._keep_current_conversation()
         if tab.kind == "conversation" and tab.id != getattr(self.session, "conversation", ""):
-            resumed = False
             if self.conversations is not None:
                 why = self.conversations.resume(self.session, tab.id)
-                if why and not tab.exchanges:
+                if why:
                     raise ValueError(why)
-                resumed = not why
-            if not resumed:
+            else:
                 self.session.conversation = tab.id
                 self.session.exchanges = list(tab.exchanges)
                 self.session.reply = tab.answer
@@ -1065,6 +1213,10 @@ class FlowWindow:
                         x += 86
 
     def _refresh(self) -> None:
+        if self.current is not None:
+            self.empty_notes = False
+            if self.current.kind == "note":
+                self._last_note = self.current
         if self._live_tab is not None and (
             self.current is not self._live_tab or not self.visible or self.minimised or not self.can_ask
         ):

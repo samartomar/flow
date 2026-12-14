@@ -1360,6 +1360,7 @@ class CompactPill(tk.Tk):
     _split_tooltip_visible = False
     _click_utterance = False
     _click_return_mode = None
+    _click_window = None
     _cancelled_words = ""
     _split_press = ""
     _capsule_menu = None
@@ -2651,11 +2652,8 @@ class CompactPill(tk.Tk):
             return True
         return False
 
-    def _route_refine(self, window):
-        """Choose the destination before dispatching any agent work."""
-        if self._capture_blocked():
-            self._restore_click_mode()
-            return
+    def _refine_destination(self) -> str:
+        """Use the same routing rules at microphone start and final decode."""
         profile = self.session.profile
         table = getattr(profile, "kinds", {})
         app = self._landing_app()
@@ -2663,19 +2661,31 @@ class CompactPill(tk.Tk):
             isinstance(name, str) and name.strip().lower() == app and kinds.valid(style)
             for name, style in table.items())
         route = "direct" if assigned else getattr(profile, "refine_fallback", "notes")
-        # A hold-draft preference and a focus change both rule out auto-paste.
+        if self._holds_here() or route not in ("direct", "clipboard") or not self._cli_offered():
+            return "notes"
+        return route
+
+    def _route_refine(self, window):
+        """Choose the destination before dispatching any agent work."""
+        if self._capture_blocked():
+            self._restore_click_mode()
+            return
         original, self._refine_target = self._refine_target, None
         moved = original is not None and original[0] != self.paste_target
-        if (moved or self._holds_here() or route not in ("direct", "clipboard")
-                or not self._cli_offered()):
+        # Showing Notes can itself change the front app. Never turn a visible
+        # Notes capture into an automatic paste after the speaker has started.
+        route = "notes" if moved or self._click_window is not None else self._refine_destination()
+        if route == "notes":
             self._landing = None
-            text = self.session.take_note_draft()
-            self._restore_click_mode()
-            if text and moved:
-                window.open_refine_note(text, target=original[0] or 0,
-                                        target_app=original[1])
-            elif text:
-                window.open_refine_note(text)
+            try:
+                text = self.session.take_note_draft()
+                if text and moved:
+                    window.open_refine_note(text, target=original[0] or 0,
+                                            target_app=original[1])
+                elif text:
+                    window.open_refine_note(text)
+            finally:
+                self._restore_click_mode()
             return
         self._refine_clipboard = route == "clipboard"
         self.session.refine_says_more = False
@@ -2713,8 +2723,8 @@ class CompactPill(tk.Tk):
             self._restore_click_mode()
             return
         if self.session.mode == CONVERSE and window is not None:
-            # Wait for a real question before showing the conversation. Send
-            # adds the turn, so the first frame has its title and transcript.
+            # Send adds the turn. Refresh the conversation opened on click,
+            # or show it for the first time after a push-to-talk hold.
             self._landing = None
             self.session.send()
             self._restore_click_mode()
@@ -3573,16 +3583,25 @@ class CompactPill(tk.Tk):
         self._talk_start()
         if not self._press_talking:
             self._restore_click_mode()
+        elif self._mac_workspace() and (mode == CONVERSE or self._refine_destination() == "notes"):
+            self._click_window = self.session.flow_window
+            self._click_window.begin_capture("ask" if mode == CONVERSE else "notes")
 
     def _restore_click_mode(self) -> None:
         if not self._click_utterance:
             return
         self._click_utterance = False
+        self._refine_target = None
+        window, self._click_window = self._click_window, None
         self._send_pending = self._ask_pending = False
         self._send_since = None
         mode, self._click_return_mode = self._click_return_mode, None
         if mode is not None and self.session.mode != mode:
             self.session.toggle_mode(to=mode)
+        # Keep the destination until the final decode is dispatched. Allowing
+        # a conversation change at mic stop could send words to another chat.
+        if window is not None:
+            window.end_capture()
 
     def _pump_click_utterance(self) -> None:
         if not self._click_utterance:
@@ -3741,8 +3760,7 @@ class CompactPill(tk.Tk):
         if self._mac_workspace() and self.session.mode == REFINE:
             self._refine_target = (self.paste_target, self.session.target_app)
         if self._mac_workspace() or window_ask or not self.panel_flows:
-            # Nothing rises while you talk. An answer card still up goes now: the pill
-            # is the pill again for as long as it is listening.
+            # Click capture uses its workspace instead of a result card.
             self._close_panel()
         elif panel and self.session.mode in PANEL_SPEC:
             self._panel_mode = self.session.mode
@@ -3853,6 +3871,8 @@ class CompactPill(tk.Tk):
                 self._send_pending = True
             elif self.session.mode in PANEL_SPEC:
                 self._ask_pending = True
+                if self._click_window is not None and (pending or self.session.busy):
+                    self._click_window.finishing_capture()
             # The 5 ms clock again, for the other half of the gesture: the
             # decode landing. On the frame alone the release-to-paste path
             # carries up to two more repaints of latency, which the

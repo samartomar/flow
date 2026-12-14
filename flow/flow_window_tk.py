@@ -45,6 +45,16 @@ def _arrow(canvas, x, y, colour, *, size):
                        fill=colour, width=1.5, joinstyle=tk.ROUND)
 
 
+def _sidebar_icon(canvas, x, y, colour, *, size):
+    _rounded(canvas, x, y + 1, x + size, y + size - 1, 2, fill="", outline=colour, width=1.3)
+    canvas.create_line(x + 5, y + 1, x + 5, y + size - 1, fill=colour, width=1.3)
+
+
+def _plus(canvas, x, y, colour, *, size):
+    canvas.create_line(x, y + 7, x + size, y + 7, fill=colour, width=1.5)
+    canvas.create_line(x + 7, y, x + 7, y + size, fill=colour, width=1.5)
+
+
 def _chevron(canvas, x, y, colour, down=False):
     direction = 1 if down else -1
     canvas.create_line(x - 4, y + 2 * direction, x, y - 2 * direction,
@@ -173,7 +183,7 @@ class WindowChrome:
         c, p = self.canvas, owner.palette
         c.delete("all")
         c.configure(bg=p["canvas"])
-        c.create_rectangle(0, STRIP_H - 1, WINDOW_W, STRIP_H,
+        c.create_rectangle(0, STRIP_H - 1, owner.width, STRIP_H,
                            fill=p["line"], outline="")
         left = 12
         if not w.windows:
@@ -184,6 +194,9 @@ class WindowChrome:
                 c.create_oval(x, 16, x + 11, 27, fill=colour, outline="", tags=(tag,))
                 c.tag_bind(tag, "<Button-1>", lambda _e, i=index: self._light(i))
             left += 62
+        if owner.mac_library:
+            self._library(left)
+            return
         right = WINDOW_W - 8
         self._action("restore-window" if w.minimised else "minimise-window",
                      right - 28, w.minimise, chevron=w.minimised)
@@ -225,11 +238,58 @@ class WindowChrome:
                                  font=owner._font(13), tags=(f"tab-{index}",))
             c.tag_bind(item, "<Button-1>", lambda _e, i=index: owner._select_tab(i))
 
+    def _library(self, left):
+        owner, c = self.owner, self.canvas
+        w, p = owner.window, owner.palette
+        # The two persistent destinations replace one tab per opened item.
+        # Use a bounded size for the strip even at double document text size.
+        font = owner._font(13) if owner.text_scale <= 1.25 else ("IBM Plex Sans", -17)
+        for mode, label in (("notes", "Notes"), ("ask", "Ask")):
+            tag = "library-" + mode
+            selected = w.library_mode == mode
+            width = c.tk.call("font", "measure", font, label) + 40
+            _rounded(c, left, 6, left + width, 38, 8,
+                     fill=p["sheet"] if selected else p["canvas"],
+                     outline=p["line"] if selected else "", tags=tag)
+            if mode == "notes":
+                glyphs.draft(c, left + 8, 13, p["refine-mark"], size=18, tags=(tag,))
+            else:
+                glyphs.mode(c, left + 8, 14, p["ask-mark"], "converse", size=16, tags=(tag,))
+            c.create_text(left + 29, 22, text=label, font=font, anchor="w",
+                          fill=p["ink" if selected else "ink-2"], tags=tag)
+            self._bind_library(tag, lambda mode=mode: w.switch_library(mode))
+            left += width + 4
+        right = owner.width - 8
+        if w.minimised:
+            self._action("restore-window", right - 28, w.minimise, chevron=True)
+            return
+        tag = "toggle-compact"
+        text = "Expand" if w.compact else "Compact"
+        x = right - c.tk.call("font", "measure", font, text) - 34
+        c.create_rectangle(x, 6, right, 38, fill=p["canvas"], outline="", tags=tag)
+        c.create_text(x + 24, 22, text=text, anchor="w", font=font, fill=p["ink"], tags=tag)
+        c.create_line(x + 5, 16, x + 5, 28, x + 17, 28, x + 17, 16, x + 5, 16,
+                      fill=p["ink-2"], width=1.4, tags=tag)
+        c.create_line(x + 13, 16, x + 13, 28, fill=p["ink-2"], width=1.4, tags=tag)
+        self._bind_library(tag, w.toggle_compact)
+
+    def _bind_library(self, tag, command):
+        def invoke():
+            if not self.owner.window.activated:
+                self.owner.window.activate()
+            command()
+        action = self.owner._register(tag, ChromeAction(invoke))
+        self.canvas.tag_bind(tag, "<Button-1>", lambda _: action.invoke())
+        self.canvas.tag_bind(tag, "<Enter>", lambda _: self.canvas.configure(cursor="hand2"))
+        self.canvas.tag_bind(tag, "<Leave>", lambda _: self.canvas.configure(cursor=""))
+
     def _light(self, index):
         if index == 0:
             self.owner._close()
         elif index == 1:
             self.owner.window.minimise()
+        elif self.owner.mac_library:
+            self.owner.window.toggle_compact()
 
     def _action(self, name, x, command, *, chevron=None, plus=False):
         owner, c = self.owner, self.canvas
@@ -434,13 +494,23 @@ class TkFlowWindow:
         self._live_available = False
         self._entry_placeholder = ""
         self._last_placeholder = ""
+        self.width = WINDOW_W
+        self._entry_tab = None
+        self._drafts = {}
         self.chrome = WindowChrome(self)
         self.header = self.chrome.canvas
         self.content = tk.Frame(self.tk, bg=self.palette["sheet"])
-        self.head = tk.Frame(self.content, bg=self.palette["sheet"])
+        self.library = None
+        if self.mac_library:
+            from .flow_library_tk import LibrarySidebar
+            self.library = LibrarySidebar(self.content, self)
+        self.pane = tk.Frame(self.content, bg=self.palette["sheet"])
+        self.pane.pack(side="left", fill="both", expand=True)
+        self.banner = tk.Frame(self.pane, bg=self.palette["sheet"], height=1)
+        self.head = tk.Frame(self.pane, bg=self.palette["sheet"])
         self.head.pack(fill="x", padx=16, pady=(12, 10))
-        self.body = tk.Frame(self.content, bg=self.palette["sheet"])
-        self.composer = tk.Frame(self.content, bg=self.palette["sheet"])
+        self.body = tk.Frame(self.pane, bg=self.palette["sheet"])
+        self.composer = tk.Frame(self.pane, bg=self.palette["sheet"])
         # Reserve the footer before the expanding body. A Text widget otherwise
         # consumes the remaining height and Tk silently unmaps later siblings.
         self.composer.pack(side="bottom", fill="x", padx=12, pady=(10, 12))
@@ -448,6 +518,10 @@ class TkFlowWindow:
         self.tk.bind("<Destroy>", self._destroyed)
         self.tk.bind("<Unmap>", self._unmapped)
         self._tick_after = self.tk.after(50, self._tick)
+
+    @property
+    def mac_library(self):
+        return sys.platform == "darwin" and not self.window.windows
 
     def _palette(self):
         return self.window.palette
@@ -473,7 +547,7 @@ class TkFlowWindow:
             return False
         self.palette = palette
         self.tk.configure(bg=palette["sheet"])
-        for frame in (self.content, self.head, self.body, self.composer):
+        for frame in (self.content, self.pane, self.head, self.body, self.composer):
             frame.configure(bg=palette["sheet"])
         return True
 
@@ -589,6 +663,8 @@ class TkFlowWindow:
                 if self._editor is None or self.tk.focus_get() is not None:
                     return
                 target = self._editor
+            if self.library is not None and self.library.search is not None and self.tk.focus_get() is self.library.search:
+                return
             self.tk.lift()
             target.focus_force()
         except tk.TclError:
@@ -605,7 +681,8 @@ class TkFlowWindow:
     def _activate_children(self, widget):
         # Activating redraws the view. Actions must keep their press target
         # alive until release, so they activate themselves on invocation.
-        if not isinstance(widget, WindowAction):
+        if not isinstance(widget, WindowAction) and not getattr(widget, "_activation_bound", False):
+            widget._activation_bound = True
             widget.bind("<ButtonPress-1>", self._clicked, add="+")
         for child in widget.winfo_children():
             self._activate_children(child)
@@ -648,8 +725,8 @@ class TkFlowWindow:
             self._place()
             height = STRIP_H if self.window.minimised else self._expanded_height
             x, y = self._spot
-            self.tk.geometry(f"{WINDOW_W}x{height}+{x}+{y}")
-            self._reserve_space((x, y, x + WINDOW_W, y + height)
+            self.tk.geometry(f"{self.width}x{height}+{x}+{y}")
+            self._reserve_space((x, y, x + self.width, y + height)
                                 if self.window.visible else None)
             if not self.window.visible:
                 self.tk.withdraw()
@@ -659,7 +736,7 @@ class TkFlowWindow:
                 if sys.platform == "win32" and not self.no_activate:
                     self.no_activate = _no_activate(self.tk)
                 elif sys.platform == "darwin" and not self.mac_panel:
-                    self.mac_panel = mac_panel(self.tk, size=(WINDOW_W, height))
+                    self.mac_panel = mac_panel(self.tk, size=(self.width, height))
             self.tk.deiconify()
             self.tk.attributes("-topmost", True)
             if self.window.minimised:
@@ -667,13 +744,38 @@ class TkFlowWindow:
                 self.widgets.clear()
                 self.chrome.draw()
                 return
+            # A mouse hold belongs to the widget that received the press. A
+            # full redraw here destroys that widget and loses its release.
+            mic = self.widget("composer-mic")
+            if (self.mac_library and self.window.capture_mode == "ask"
+                    and mic is not None and mic.pressed_at is not None
+                    and not self.window.capture_finishing):
+                if self.widget("capture-status") is None:
+                    self._capture_banner()
+                mic.sync()
+                return
             composer_text, composer_focus = self._composer_snapshot()
-            editor_focus = (self._editor is not None and self.tk.focus_get() is self._editor)
+            current = self.window.current
+            editor_focus = self._editor is not None and self.tk.focus_get() is self._editor
+            if self.mac_library:
+                if self._entry is not None and self._entry_tab is not None:
+                    if composer_text:
+                        self._drafts[self._entry_tab] = composer_text
+                    else:
+                        self._drafts.pop(self._entry_tab, None)
+                tab_key = (current.kind, current.id) if current else None
+                if tab_key != self._entry_tab:
+                    editor_focus = False
+                if tab_key != self._entry_tab or self._entry is None:
+                    composer_text = self._drafts.get(tab_key, "")
+                    composer_focus = False
+                self._entry_tab = tab_key
+            scroll = self._editor.yview()[0] if editor_focus and self.mac_library else None
             caret = self._editor.index("insert") if editor_focus else None
             self._flush_editor()
             if not self.content.winfo_ismapped():
                 self.content.pack(fill="both", expand=True)
-            for frame in (self.head, self.body, self.composer):
+            for frame in (self.banner, self.head, self.body, self.composer):
                 for child in frame.winfo_children():
                     child.destroy()
             for overlay in self.tk.winfo_children():
@@ -683,7 +785,10 @@ class TkFlowWindow:
             self._live_available = self.window.live_available
             self._editor = None
             self._entry = None
-            current = self.window.current
+            if self._layout_library():
+                self.chrome.draw()
+                self._activate_children(self.pane)
+                return
             if current is None:
                 self._show_empty()
             elif current.kind == "note":
@@ -691,7 +796,7 @@ class TkFlowWindow:
             else:
                 self._show_conversation(current)
             self.chrome.draw()
-            self._activate_children(self.content)
+            self._activate_children(self.pane)
             if self._entry is not None and composer_text:
                 self._entry_placeholder = ""
                 self._entry.delete(0, "end")
@@ -703,24 +808,74 @@ class TkFlowWindow:
             elif editor_focus and self.window.activated and self._editor is not None:
                 self._editor.mark_set("insert", caret)
                 self._editor.focus_set()
+                if scroll is not None:
+                    self._editor.yview_moveto(scroll)
         finally:
             self._refreshing = False
 
+    def _capture_banner(self):
+        w = self.window
+        self.banner.configure(bg=self.palette["hearing-tint"])
+        self.banner.pack_forget()
+        self.banner.pack(before=self.pane.pack_slaves()[0], fill="x")
+        target = "New note" if w.capture_mode == "notes" else "Ask"
+        status = "Finishing" if w.capture_finishing else "Listening"
+        self._register("capture-status", self._label(
+            self.banner, f"●   {status} · {target}", size=14, role="hearing-text",
+        )).pack(side="left", padx=18, pady=10)
+        if not w.capture_finishing:
+            self._register("capture-stop", self._button(
+                self.banner, "Stop", w.stop_capture, quiet=True,
+            )).pack(side="right", padx=12)
+
+    def _layout_library(self):
+        w = self.window
+        if self.library is not None:
+            self.library.frame.pack_forget()
+        if not self.pane.winfo_manager():
+            self.pane.pack(side="left", fill="both", expand=True)
+        self.wide = self.mac_library and not w.compact
+        self.body.pack_configure(padx=40 if self.wide else 16)
+        if not self.mac_library:
+            return False
+        self.banner.pack_forget()
+        if w.sidebar_visible and not (w.compact and w.capture_mode):
+            self.library.refresh()
+            if w.compact:
+                self.pane.pack_forget()
+                self.library.frame.pack(fill="both", expand=True)
+                return True
+            self.library.frame.pack(side="left", fill="y", before=self.pane)
+        if w.capture_mode:
+            self._capture_banner()
+            if w.capture_mode == "notes":
+                self.head.pack_forget()
+                self._label(self.body, "New note", size=24, bold=True).pack(anchor="w", pady=12)
+                self._label(self.body, "Choose a style after you finish speaking.",
+                            role="ink-3", size=15, wrap=380).pack(anchor="w")
+                return True
+        return False
+
     def _place(self):
-        if self._placed:
+        expanded = self.mac_library and not self.window.compact
+        if self._placed and self._expanded == expanded:
             return
+        self._expanded = expanded
         _full, work = _pointer_monitor(
             self.tk.winfo_screenwidth(), self.tk.winfo_screenheight(), self.tk)
         left, top, right, bottom = work
+        self.width = WINDOW_W
         self._expanded_height = WINDOW_H
         offset = 40
         if sys.platform == "darwin":
             # Fit the entire window above the Dock. Take space from the
             # margins first, then from the expanding editor, never the composer.
             available = bottom - top
-            self._expanded_height = min(WINDOW_H, max(STRIP_H, available - 24))
+            self.width = min(1080 if expanded else WINDOW_W, right - left - 24)
+            self._expanded_height = min(740 if expanded else WINDOW_H, max(STRIP_H, available - 24))
             offset = min(offset, max(0, (available - self._expanded_height) // 2))
-        self._spot = (max(left + 20, right - WINDOW_W - 40), top + offset)
+        x = (left + right - self.width) // 2 if expanded else max(left + 12, right - self.width - 40)
+        self._spot = (x, top + offset)
         self._placed = True
 
     def _title(self, tab):
@@ -782,7 +937,17 @@ class TkFlowWindow:
         icon.pack(side="left", padx=(0, 4))
 
     def _show_empty(self):
-        self.head.pack_forget()
+        if self.mac_library:
+            self._heading()
+            if self.window.empty_notes:
+                self._label(self.body, "Your notes", size=24, bold=True).pack(anchor="w", pady=12)
+                self._label(self.body, "Start writing or click Refine on the pill to speak.",
+                            role="ink-3", size=15, wrap=380).pack(anchor="w", pady=8)
+                self._button(self.body, "New note", self._new_item, icon=glyphs.edit,
+                             primary=True).pack(anchor="w", pady=8)
+                return
+        else:
+            self.head.pack_forget()
         empty = tk.Frame(self.body, bg=self.palette["sheet"], padx=4, pady=12)
         empty.pack(fill="both", expand=True)
         self._label(empty, "Nothing open", size=17, bold=True).pack(anchor="w", pady=(0, 10))
@@ -823,11 +988,30 @@ class TkFlowWindow:
             return self._stamp(at)
         return "Yesterday" if age == 1 else then.strftime("%d %b").lstrip("0")
 
+    def _new_item(self):
+        try:
+            self.window.new_library_item()
+        except ValueError as exc:
+            self._label(self.head, str(exc), role="wrong-text", wrap=380).pack(anchor="w")
+            return
+        target = self._editor or self._entry
+        if target:
+            target.focus_set()
+
     def _heading(self):
         self.head.pack(before=self.composer, fill="x", pady=(12, 0))
         heading = tk.Frame(self.head, bg=self.palette["sheet"])
         heading.pack(fill="x", padx=16, pady=(0, 14))
         tk.Frame(self.head, bg=self.palette["line"], height=1).pack(fill="x")
+        if self.mac_library:
+            self._register("toggle-sidebar", self._button(
+                heading, "", self.window.toggle_sidebar, quiet=True, icon=_sidebar_icon,
+                enabled=not self.window.capture_mode,
+            )).pack(side="left", padx=(0, 4))
+            self._register("new-library-item", self._button(
+                heading, "", self._new_item, quiet=True, icon=_plus,
+                enabled=not self.window.capture_mode,
+            )).pack(side="left", padx=(0, 12))
         return heading, tk.Frame(heading, bg=self.palette["sheet"])
 
     def _heading_title(self, titles, tab):
@@ -843,7 +1027,17 @@ class TkFlowWindow:
 
     def note_focused(self):
         widget = self.tk.focus_get()
-        return widget is not None and widget.winfo_toplevel() == self.tk
+        if widget is None:
+            return False
+        if not self.mac_library:
+            return widget.winfo_toplevel() == self.tk
+        if self.window.current_note is None or not self.pane.winfo_ismapped():
+            return False
+        while widget is not None:
+            if widget is self.pane:
+                return True
+            widget = widget.master
+        return False
 
     def _copy_note(self):
         self.flush_note()
@@ -912,33 +1106,60 @@ class TkFlowWindow:
 
     def _show_note(self, tab: FlowTab):
         heading, titles = self._heading()
-        self._register("note-title", self._heading_title(titles, tab))
-        subtitle = tab.subtitle or (f"Insert into {tab.target_app}" if tab.target_app else "Choose where it lands")
-        self._label(titles, self._shorten(subtitle, self._font(12), 190), size=12, role="ink-3").pack(anchor="w")
-        self._register("note-insert", self._button(
-            heading, "Insert", self._insert_note, primary=True, icon=_arrow,
-        )).pack(side="right", padx=(6, 0))
-        self._register("note-copy", self._button(
-            heading, "Copy", self._copy_note, icon=glyphs.copy,
-        )).pack(side="right")
-        titles.pack(side="left", fill="x", expand=True)
-        tools = tk.Frame(self.body, bg=self.palette["sheet"])
-        tools.pack(fill="x", pady=(0, 8))
         current = self.window.version_rows()[0]
-        refine = self._register("note-refine", self._button(
-            tools, "Refine ▴" if tab.choose_style else "Refine ▾",
-            self.window.show_refine_styles, quiet=True, icon=glyphs.edit,
-        ))
-        refine.pack(side="right")
-        font = self._font(13)
-        suffix = f", {current.time} ▾"
-        room = WINDOW_W - 54 - refine.winfo_reqwidth()
-        prefix = "↶  " if self.text_scale == 1 else ""
-        label = self._shorten(prefix + current.label, font,
-                              room - self.tk.tk.call("font", "measure", font, suffix))
-        self._register("note-versions", self._button(
-            tools, label + suffix, self.window.show_versions, quiet=True,
-        )).pack(side="left")
+        subtitle = tab.subtitle or (f"Insert into {tab.target_app}" if tab.target_app else "Choose where it lands")
+        if self.mac_library and self.text_scale == 1:
+            # The title is the first editable line of a note. Keep the tools
+            # above the document so saved notes don't get a second title bar.
+            version_label = "↶  " + current.time + " ▾"
+            self._register("note-versions", self._button(
+                heading, version_label, self.window.show_versions, quiet=True,
+            )).pack(side="left")
+            refine = self._register("note-refine", self._button(
+                heading, "Refine ▴" if tab.choose_style else "Refine ▾",
+                self.window.show_refine_styles, quiet=True, icon=glyphs.edit,
+            ))
+            refine.fill = self.palette["refine-tint-line"]
+            refine.itemconfigure(refine.face, fill=refine.fill)
+            refine.pack(side="right", padx=(8, 0))
+            self._register("note-insert", self._button(
+                heading, "Insert", self._insert_note, quiet=True,
+            )).pack(side="right")
+            self._register("note-copy", self._button(
+                heading, "Copy", self._copy_note, quiet=True, icon=glyphs.copy,
+            )).pack(side="right", padx=6)
+            metadata = tk.Frame(self.body, bg=self.palette["sheet"])
+            metadata.pack(fill="x", pady=(0, 12))
+            self._label(metadata, subtitle, size=12, role="ink-3").pack(side="right")
+            self._register("note-title", self._label(
+                metadata, current.label, size=12, role="ink-3",
+            )).pack(side="left")
+        else:
+            self._register("note-title", self._heading_title(titles, tab))
+            self._label(titles, self._shorten(subtitle, self._font(12), 190), size=12, role="ink-3").pack(anchor="w")
+            self._register("note-insert", self._button(
+                heading, "Insert", self._insert_note, primary=True, icon=_arrow,
+            )).pack(side="right", padx=(6, 0))
+            self._register("note-copy", self._button(
+                heading, "Copy", self._copy_note, icon=glyphs.copy,
+            )).pack(side="right")
+            titles.pack(side="left", fill="x", expand=True)
+            tools = tk.Frame(self.body, bg=self.palette["sheet"])
+            tools.pack(fill="x", pady=(0, 8))
+            refine = self._register("note-refine", self._button(
+                tools, "Refine ▴" if tab.choose_style else "Refine ▾",
+                self.window.show_refine_styles, quiet=True, icon=glyphs.edit,
+            ))
+            refine.pack(side="right")
+            font = self._font(13)
+            suffix = f", {current.time} ▾"
+            room = WINDOW_W - 54 - refine.winfo_reqwidth()
+            prefix = "↶  " if self.text_scale == 1 else ""
+            label = self._shorten(prefix + current.label, font,
+                                  room - self.tk.tk.call("font", "measure", font, suffix))
+            self._register("note-versions", self._button(
+                tools, label + suffix, self.window.show_versions, quiet=True,
+            )).pack(side="left")
         if tab.refine_notice:
             self._label(self.body, tab.refine_notice, role="ink-2", wrap=WINDOW_W - 44).pack(
                 anchor="w", pady=(0, 6))
@@ -960,7 +1181,16 @@ class TkFlowWindow:
                 self.body, "↶  Back to editing", self.window.back_to_editing, quiet=True,
             )).pack(anchor="w")
         else:
-            self._editor = self._register("note-editor", self._text(self.body, size=15))
+            if self.mac_library and self.text_scale == 1 and not self.window.ask_drawer:
+                footer = tk.Frame(self.body, bg=self.palette["sheet"])
+                footer.pack(side="bottom", fill="x", pady=(6, 0))
+                self._register("note-saved", self._label(
+                    footer, "✓  Saved", size=12, role="ink-3",
+                )).pack(side="left")
+                words = len(self.window.current_note.text.split())
+                self._label(footer, f"{words} word" if words == 1 else f"{words} words",
+                            size=12, role="ink-3").pack(side="right")
+            self._editor = self._register("note-editor", self._text(self.body, size=17 if self.wide else 15))
             self._editor.pack(fill="both", expand=True)
             self._editor.configure(state="normal", spacing2=4, insertbackground=self.palette["focus"])
             source = self.window.current_note.text
@@ -970,8 +1200,14 @@ class TkFlowWindow:
             # boundary after a Markdown block so new text is outside the block.
             if source and not source.endswith("\n") and not self._editor.tag_names("end-2c"):
                 self._editor.delete("end-2c", "end-1c")
+            if self.mac_library and self.text_scale == 1:
+                self._editor.tag_config("heading", font=self._font(24, True), spacing3=9)
+                self._editor.configure(spacing2=6, spacing3=5)
             if not tab.subtitle and "\n\n" in source:
-                self._editor.tag_config("lead", font=self._font(15, True), spacing1=6)
+                title_size = 15
+                if self.mac_library and self.text_scale == 1 and len(source.splitlines()[0]) < 72:
+                    title_size = 26 if self.wide else 21
+                self._editor.tag_config("lead", font=self._font(title_size, True), spacing1=6)
                 self._editor.tag_add("lead", "1.0", "1.end")
                 self._editor.tag_lower("lead")
             self._editor.mark_set("insert", "end-1c")
@@ -1073,9 +1309,13 @@ class TkFlowWindow:
         self._heading_title(titles, tab)
         workspace = os.path.basename(getattr(self.session, "workspace", "") or "")
         detail = f"In {workspace}" if self.window.job_rows and workspace else f"About {workspace}" if workspace else "Ask"
-        if self.window.can_ask and not self.window.job_rows:
+        if self.mac_library and not workspace:
+            detail = ""
+        if not self.mac_library and self.window.can_ask and not self.window.job_rows:
             detail += f" · answers as {self._current_lens_label()}"
-        self._label(titles, detail, size=12, role="ink-3", wrap=270 if self.text_scale > 1 else 350).pack(anchor="w")
+        if detail:
+            self._label(titles, detail, size=12, role="ink-3",
+                        wrap=270 if self.text_scale > 1 else 350).pack(anchor="w")
         if self.window.can_ask and not self.window.job_rows:
             self._button(heading, self._current_lens_label() + " ▾",
                          self.window.toggle_lens_choices, quiet=True).pack(side="right")
@@ -1083,6 +1323,12 @@ class TkFlowWindow:
         self.transcript = ConversationTranscript(self.body, self.palette, self)
         self.transcript.frame.pack(fill="both", expand=True)
         self.transcript.render(self.window)
+        if (self.mac_library and self.window.can_ask and not self.transcript.plain
+                and not self.window.streaming and not self.window.job_rows):
+            self._register("ask-welcome", self._label(
+                self.transcript.inner, "What would you like to ask?", size=22, bold=True,
+                wrap=380 if not self.wide else 560,
+            )).pack(anchor="w", pady=16)
         if not self.window.can_ask:
             banner = _panel(self.transcript.inner, self.palette["needs-you-tint"],
                             self.palette["needs-you-tint-line"], fill="x", pady=6)
@@ -1115,7 +1361,7 @@ class TkFlowWindow:
             for i, button in enumerate(actions.winfo_children()):
                 button.grid(row=i // columns, column=i % columns, padx=2, pady=2, sticky="w")
         self.transcript.bind_scrolling(self.transcript.canvas)
-        self._make_composer("Ask a follow-up")
+        self._make_composer("Ask anything" if self.widget("ask-welcome") else "Ask a follow-up")
 
     def _job_card(self, job):
         view = self.window.job_view(job)
@@ -1383,7 +1629,7 @@ class TkFlowWindow:
             if live is not None:
                 self._live_switch(box, live)
             if live is None or not live.enabled:
-                self._register("composer-mic", AskMic(box, self, enabled)).pack(side="left", padx=2)
+                self._register("composer-mic", AskMic(box, self, enabled and not (self.mac_library and self.window.capture_finishing))).pack(side="left", padx=2)
         else:
             mic = self._button(box, "", lambda: None, quiet=True, enabled=enabled, icon=glyphs.mic)
             if enabled:
@@ -1485,7 +1731,16 @@ class TkFlowWindow:
         else:
             self.window.stop_conversation_dictation()
 
+    def _capture_warning(self):
+        warning = "Finish recording first"
+        status = self.widget("capture-status")
+        if status is not None:
+            status.configure(text="●   " + warning)
+        return warning
+
     def _ask_question(self, question):
+        if self.window.capture_mode:
+            return self._capture_warning()
         if self.window.current is None:
             self.window.open_conversation()
         self.window.composer_text = ""
@@ -1497,6 +1752,8 @@ class TkFlowWindow:
         question = self._entry.get().strip()
         if not question or question == "/":
             return ""
+        if self.window.capture_mode:
+            return self._capture_warning()
         if self.window.current is None:
             self.window.open_conversation()
         if self.window.current.kind == "note":
@@ -1509,6 +1766,8 @@ class TkFlowWindow:
         return why
 
     def _edited(self, _event=None):
+        if self.widget("note-saved") is not None and self._editor.edit_modified():
+            self.widget("note-saved").configure(text="Saving…")
         if self._save_after is not None:
             self.tk.after_cancel(self._save_after)
         self._save_after = self.tk.after(500, self._flush_editor)
