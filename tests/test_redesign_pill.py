@@ -20,6 +20,63 @@ from test_menu import FakeMenu, FakeVar  # noqa: E402
 
 
 class TestPrimaryPill(unittest.TestCase):
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_idle_bar_expands_on_hover_and_returns_to_the_same_centre(self):
+        p = panel_pill(mode=DICTATE, armed=False, x=500, y=800)
+        p.session.flow_window = mock.Mock()
+        for _ in range(3):
+            p._draw()
+            self.assertEqual(p._mac_pieces(), [(0, 0, 40, 8, 4, "all")])
+            self.assertEqual(p._shell_xy, (576, 813))
+            p._on_enter(SimpleNamespace(x=8, y=4))
+            p._draw()
+            self.assertEqual(p._shell_xy, (500, 800))
+            self.assertEqual(len(p._mac_pieces()), 3)
+            p._on_leave()
+            self.assertFalse(p._idle_bar())
+            with mock.patch.object(uc.time, "perf_counter", return_value=p._split_close_at + .01):
+                p._pump_split()
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_capture_and_notice_expand_without_hover(self):
+        p = panel_pill(mode=DICTATE, armed=False)
+        p.session.flow_window = mock.Mock()
+        p._draw()
+        self.assertTrue(p._idle_bar())
+        p.armed = p._handsfree = p.session.capturing = True
+        p._draw()
+        self.assertEqual((p._shell_w, p._shell_h), (192, 34))
+        p.armed = p._handsfree = p.session.capturing = False
+        p._say("Ready")
+        self.assertFalse(p._idle_bar())
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_hover_recovers_missed_enter_and_moves_the_tooltip_mask(self):
+        p = panel_pill(mode=DICTATE, armed=False, x=500, y=800)
+        p.session.flow_window = mock.Mock()
+        p._mac_reshape = mock.Mock()
+        p._hidden = True
+        p._draw()
+        self.assertEqual(p._home, (576, 813))
+        p._hidden = False
+        p.tk = mock.Mock()
+        p.winfo_rootx = lambda: p._shell_xy[0]
+        p.winfo_rooty = lambda: p._shell_xy[1]
+        p.winfo_pointerxy = lambda: (510, 817)
+        p._pump_split()
+        self.assertFalse(p._hovering)
+        p.winfo_pointerxy = lambda: (581, 817)
+        p._pump_split()
+        self.assertTrue(p._hovering)
+        p._text_width = lambda *_: 82
+        p._split_hint = False
+        p._set_split(True)
+        p._mac_reshape.reset_mock()
+        p.winfo_pointerxy = lambda: (644, 817)
+        p._pump_split()
+        self.assertEqual(p._hover_part, CONVERSE)
+        p._mac_reshape.assert_called_once()
+
     def test_aqua_drops_hover_when_a_resized_window_misses_leave(self):
         p = pill(State.IDLE, _hovering=True, _hover_part="pin",
                  _split=True, _split_tooltip_visible=True)

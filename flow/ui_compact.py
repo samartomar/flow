@@ -158,6 +158,7 @@ SPLIT_OPEN_SEC = 0.150
 SPLIT_CLOSE_SEC = 0.300
 SPLIT_GAP = 6
 SPLIT_W = PILL_W
+IDLE_W, IDLE_H = 40, 8
 TOOLTIP_H = 30
 TOOLTIP_HINT_H = 44
 SPLIT_RECTS = (
@@ -1122,6 +1123,7 @@ class CompactPill(tk.Tk):
     _capsule_y = 0
     _row_offset = None
     _recording_shape = False
+    _tooltip_shape = None
     #: The monitor this window is placed against, as the two rectangles the
     #: shipped design places against — `full` to centre on, `work` to stand on.
     #: Class defaults so a `__new__`-built fixture can read them without a Tk.
@@ -3382,6 +3384,14 @@ class CompactPill(tk.Tk):
             self._hover_part = ""
         self._sync_shell()
 
+    def _idle_bar(self) -> bool:
+        return (self._mac_workspace() and not self._hovering and self._split_close_at is None
+                and self._press_at is None and not self._panel_open and not self._notice
+                and not self._capture_wanted() and not self.armed and not self._click_utterance
+                and not self._send_pending and not self._ask_pending and not self._flash
+                and not self._mic_gone and not self._recover and not self.pinned
+                and self._drafting is None and vars(self).get("_active_pill_menu") is None)
+
     def _on_enter(self, e=None) -> None:
         first = not self._hovering
         self._hovering = True
@@ -3407,10 +3417,10 @@ class CompactPill(tk.Tk):
         previous = self._hover_part
         self._hover_part = ""
         self._split_open_at = None
-        if previous:
-            self._sync_shell()
         if self._split:
             self._split_close_at = time.perf_counter() + SPLIT_CLOSE_SEC
+        if previous:
+            self._sync_shell()
 
     def _row_x(self) -> float:
         return ((self._shell_w - SPLIT_W) / 2 if self._row_offset is None
@@ -3681,13 +3691,23 @@ class CompactPill(tk.Tk):
         self._show_cancelled()
 
     def _pump_split(self) -> None:
-        # Aqua can miss Leave when the window is reshaped under the pointer.
-        # Only poll while a hover is active, using the actual mapped position.
-        if sys.platform == "darwin" and self._hovering and "tk" in vars(self):
+        # Aqua can miss both Enter and Leave when a nonactivating panel
+        # resizes. Check the actual bar before expanding, never its hidden row.
+        if (sys.platform == "darwin" and "tk" in vars(self) and not self._hidden
+                and (self._hovering or self._mac_workspace())):
             px, py = self.winfo_pointerxy()
-            x = px - self.winfo_rootx() - self.dev(self._row_x())
-            y = py - self.winfo_rooty() - self.dev(self._capsule_off)
-            if not (0 <= x < self.dev(SPLIT_W) and 0 <= y < self.dev(PILL_H)):
+            x, y = px - self.winfo_rootx(), py - self.winfo_rooty()
+            inside = (0 <= x < self.dev(self._shell_w) and 0 <= y < self.dev(self._shell_h)
+                      and 0 <= x - self.dev(self._row_x()) < self.dev(SPLIT_W)
+                      and 0 <= y - self.dev(self._capsule_off) < self.dev(PILL_H))
+            if inside and self._mac_workspace():
+                event = tk.Event()
+                event.x, event.y = x, y
+                if self._hovering:
+                    self._on_hover(event)
+                else:
+                    self._on_enter(event)
+            elif self._hovering and not inside:
                 self._on_leave()
         now = time.perf_counter()
         if self._split_open_at is not None and now >= self._split_open_at:
@@ -5602,9 +5622,16 @@ class CompactPill(tk.Tk):
             # room for its sentence.
             w = max(w, self._notice_w)
         h = PILL_H + panel_h + tip_h + notice_h
+        idle = self._idle_bar()
+        if idle:
+            w, h = IDLE_W, IDLE_H
         recording = self._recording()
-        changed = recording != self._recording_shape
+        # A tooltip can move between controls without resizing the shell.
+        # Its Mac mask must move with the text.
+        tip = (self._hover_part, tip_w) if tip_h else None
+        changed = recording != self._recording_shape or tip != self._tooltip_shape
         self._recording_shape = recording
+        self._tooltip_shape = tip
         if not reposition and (w, h) == (self._shell_w, self._shell_h):
             if changed:
                 self._mac_reshape()
@@ -5635,7 +5662,8 @@ class CompactPill(tk.Tk):
         # under the taskbar with its sentence half-covered. Shifted up by the
         # overflow instead: a capsule that moved a few pixels is a smaller lie
         # than a message nobody can read at all.
-        capsule_off = panel_h + tip_h + notice_h
+        # Keep the full row's origin even when the actual hit area shrinks.
+        capsule_off = (h - PILL_H) / 2 if idle else panel_h + tip_h + notice_h
         y = max(top, min(self._capsule_y - self.dev(capsule_off), bottom - dh))
         anchor = self._saved_row_anchor
         if anchor is None:
@@ -5648,10 +5676,13 @@ class CompactPill(tk.Tk):
             if y < wb and y + dh > wy and left <= limit < x < wr:
                 self._saved_row_anchor = anchor
                 x = limit
-        self._row_offset = max(0, min(self.design(anchor - x), w - SPLIT_W))
+        self._row_offset = None if idle else max(0, min(self.design(anchor - x), w - SPLIT_W))
         self._shell_w, self._shell_h = w, h
         self._capsule_off = capsule_off
         self._shell_xy = (x, y)
+        if self._hidden and self._mac_workspace():
+            # A withdrawn row may have shrunk since the tray saved its corner.
+            self._home = self._shell_xy
         # Where the capsule actually ended up, which is only where it was when
         # no clamp bit. The anchor has to be re-derived rather than kept, or
         # the next sync grows its band from a capsule that is no longer there
@@ -5668,6 +5699,8 @@ class CompactPill(tk.Tk):
         and any notice strip. The same arithmetic
         `_draw`, `_draw_panel` and `_draw_notice` lay those down with."""
         w, h = self._shell_w, self._shell_h
+        if (w, h) == (IDLE_W, IDLE_H):
+            return [(0, 0, w, h, h / 2, "all")]
         band_h = self._capsule_off
         pieces = []
         ox = self._row_x()
@@ -6376,7 +6409,7 @@ class CompactPill(tk.Tk):
             self._panel_result, self._panel_failed, self._card_title, self._changes_open,
             bool(self._notice), self._notice_text, self._notice_w,
             self._notice_action, self._notice_action_label,
-            self._shell_w, self._shell_h, self._split, self._hover_part,
+            self._shell_w, self._shell_h, self._split, self._hover_part, self._idle_bar(),
             self._drafting is not None,
             # The two the drawing reads off the session directly: the strip
             # prints the workspace, and the mode is what `_glyph_tint` has
@@ -6461,6 +6494,9 @@ class CompactPill(tk.Tk):
 
     def _draw_split(self, c) -> None:
         self._sync_shell()
+        if self._idle_bar():
+            _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2, fill="#79797c", outline="#ababaf")
+            return
         ox = self._row_x()
         oy = self._capsule_off
         lines = self._split_tooltip()
