@@ -160,6 +160,7 @@ SPLIT_GAP = 6
 SPLIT_W = PILL_W
 IDLE_W, IDLE_H = 40, 8
 METER_W, METER_H = 112, 30
+MAC_HANDSFREE_QUIET_BLOCKS = 5  # 320 ms at 64 ms per audio block.
 TOOLTIP_H = 30
 TOOLTIP_HINT_H = 44
 SPLIT_RECTS = (
@@ -1822,7 +1823,10 @@ class CompactPill(tk.Tk):
         self._sync_outline()
         self._watch_paste_run()
         if self.armed:
-            self.session.tick()
+            if self._handsfree and not self._press_talking and self._mac_workspace():
+                self.session.tick(hang_blocks=MAC_HANDSFREE_QUIET_BLOCKS)
+            else:
+                self.session.tick()
             hearing = getattr(self.session, "hearing", True)
             target = self._norm(self.session.level_db) if hearing else 0.0
             if self._finishing():
@@ -6426,7 +6430,7 @@ class CompactPill(tk.Tk):
         session = self.session
         return (
             self._ring_colour(), self._glyph_tint(), self._live_meter(),
-            self._click_utterance, self._handsfree, self._mac_meter_visible(),
+            self._click_utterance, self._handsfree, self._mac_meter_visible(), self._meter_mode(),
             self._mic_gone, bool(self.pinned),
             bool(self._flash), bool(self._recover),
             self._panel_open, self._panel_mode,
@@ -6482,6 +6486,11 @@ class CompactPill(tk.Tk):
             self._present()
             return
 
+    def _meter_mode(self):
+        if self._click_window is not None:
+            return REFINE if self._click_window.capture_mode == "notes" else CONVERSE
+        return DICTATE if self._handsfree else self.session.mode
+
     def _draw_mac_meter(self, c):
         x, y = self._meter_origin()
         mid = y + METER_H / 2
@@ -6489,25 +6498,26 @@ class CompactPill(tk.Tk):
         if self._finishing():
             c.create_text(x + METER_W / 2, mid, text="Finishing…", font=FONT_CHIP, fill=TEXT)
             return
+        mode = self._meter_mode()
+        tint = HEARING if mode == DICTATE else MODE_TINT[mode]
         if self._drafting is not None:
             glyphs.draft(c, x + 8, mid - 7, TEXT, size=14)
         elif self.pinned or self._hover_part == "pin":
             glyphs.pin(c, x + 8, mid - 7, TEXT, size=14)
-        elif self._click_window is not None:
-            if self._click_window.capture_mode == "notes":
-                glyphs.edit(c, x + 8, mid - 7, REFINE_GOLD, size=14)
-            else:
-                glyphs.mode(c, x + 8, mid - 7, MODE_TINT[CONVERSE], CONVERSE, size=14)
+        elif mode == REFINE:
+            glyphs.edit(c, x + 8, mid - 7, tint, size=14)
+        elif mode == CONVERSE:
+            glyphs.mode(c, x + 8, mid - 7, tint, CONVERSE, size=14)
         else:
-            glyphs.mic(c, x + 9, mid - 8, HEARING, size=12)
+            glyphs.mic(c, x + 9, mid - 8, tint, size=12)
 
         stop = self._handsfree or self._click_utterance
         levels = self._live_meter()
         for i, level in enumerate(levels[1:-1] if stop else levels):
             bar = x + 30 + i * (4 if stop else 5)
             half = min(9, level) - .5
-            c.create_line(bar, mid - half, bar, mid + half, width=2,
-                          capstyle=tk.ROUND, fill=TEXT)
+            c.create_line(bar, mid - half, bar, mid + half, width=1.25,
+                          capstyle=tk.ROUND, fill=tint)
         if stop:
             cx = x + METER_W - 15
             c.create_oval(cx - 10, mid - 10, cx + 10, mid + 10, fill=TEXT, outline="")

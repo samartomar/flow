@@ -2324,13 +2324,13 @@ class Session:
 
     # -- the pump ----------------------------------------------------------
 
-    def tick(self) -> None:
+    def tick(self, *, hang_blocks: int | None = None) -> None:
         if self._mic_open_until and self._mic_started:
             self._poll_mic_open()
         if self._mic_open_until:
             self.pump_results()
             return
-        self._pump_audio()
+        self._pump_audio(hang_blocks=hang_blocks)
         self.pump_results()
         # Deliberately in tick() and not in pump_results(): auto-ask needs a live
         # microphone to mean anything. Disarming is a way of saying "stop", and a pill
@@ -2837,7 +2837,7 @@ class Session:
     def _utter_sec(self) -> float:
         return len(self._utter) * BLOCK / SAMPLE_RATE
 
-    def _pump_audio(self) -> None:
+    def _pump_audio(self, *, hang_blocks: int | None = None) -> None:
         blocks = self.mic.drain()
 
         # A release leaves the stream open for a minute so the next hold starts at
@@ -2907,7 +2907,7 @@ class Session:
             return
 
         for block in blocks:
-            started, stopped = self.gate.push(block)
+            started, stopped = self.gate.push(block, hang_blocks=hang_blocks)
             self._heard_blocks += 1
             level = self.gate.last_level_db
             if self._heard_peak is None or level > self._heard_peak:

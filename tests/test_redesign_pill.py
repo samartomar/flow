@@ -89,7 +89,7 @@ class TestPrimaryPill(unittest.TestCase):
         p._draw()
         self.assertFalse(p._notice_visible())
         self.assertFalse(p.paint.texts)
-        bars = [coords for coords, colour, width in p.paint.lines if width == 2 and colour == uc.TEXT]
+        bars = [coords for coords, colour, width in p.paint.lines if width == 1.25 and colour == uc.HEARING]
         self.assertEqual(len(bars), 13)
         self.assertGreater(bars[6][3] - bars[6][1], bars[0][3] - bars[0][1])
         self.assertEqual(p._split_hit(SimpleNamespace(x=14, y=15)), "pin")
@@ -115,6 +115,40 @@ class TestPrimaryPill(unittest.TestCase):
         p.session.busy = p._send_pending = False
         p._draw()
         self.assertEqual((p._shell_w, p._shell_h), (40, 8))
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_mac_meter_uses_the_destination_colour_even_in_dictate_mode(self):
+        for target, tint in (("notes", uc.REFINE_GOLD), ("ask", uc.MODE_TINT[CONVERSE])):
+            with self.subTest(target=target):
+                p = panel_pill(State.LISTENING, mode=DICTATE, capturing=True, _handsfree=True)
+                p.session.flow_window = p._click_window = SimpleNamespace(capture_mode=target)
+                p._draw()
+                bars = [line for line, colour, width in p.paint.lines
+                        if width == 1.25 and colour == tint]
+                self.assertEqual(len(bars), 13)
+
+    @mock.patch("flow.ui_compact.sys.platform", "darwin")
+    def test_only_mac_handsfree_finishes_a_phrase_after_five_quiet_blocks(self):
+        from test_snappy import FakeMic, TriggerAsr, QUIET, LOUD
+        for handsfree in (True, False):
+            with self.subTest(handsfree=handsfree):
+                mic = FakeMic()
+                session = Session(asr=TriggerAsr(partial="hello"), mic=mic)
+                self.addCleanup(session.close)
+                session.start()
+                p = panel_pill(State.LISTENING, mode=DICTATE, capturing=True,
+                               _handsfree=handsfree, _press_talking=not handsfree)
+                p.session.flow_window = mock.Mock()
+                p.session.tick = session.tick
+                p._handsfree_heard_at = uc.time.monotonic()
+                mic._blocks = [LOUD] * 6 + [QUIET] * 4 + [LOUD] * 4 + [QUIET] * 4
+                p._frame()
+                self.assertTrue(session.gate.speaking)
+                self.assertEqual(len(session._sent), 0)
+                mic._blocks = [QUIET]
+                p._frame()
+                self.assertEqual(len(session._sent), 1 if handsfree else 0)
+                self.assertTrue(session.capturing)
 
     def test_aqua_drops_hover_when_a_resized_window_misses_leave(self):
         p = pill(State.IDLE, _hovering=True, _hover_part="pin",
