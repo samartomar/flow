@@ -1,10 +1,12 @@
 import copy
 import json
+import sys
 import unittest
 import time
 from pathlib import Path
 
 from flow.home.server import HomeServer
+from flow.home.window import find_browser
 from test_home import Pumped
 
 try:
@@ -14,10 +16,10 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = json.loads((ROOT / "tests" / "fixtures" / "today.json").read_text(encoding="utf-8"))
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+BROWSER = find_browser()
 
 
-@unittest.skipUnless(sync_playwright is not None and CHROME.exists(), "Playwright and installed Chrome")
+@unittest.skipUnless(sync_playwright is not None and BROWSER, "Playwright and installed browser")
 class TestTodayRealDom(unittest.TestCase):
     def setUp(self):
         self.h = Pumped(self)
@@ -26,7 +28,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.addCleanup(self.server.stop)
         self.playwright = sync_playwright().start()
         self.addCleanup(self.playwright.stop)
-        self.browser = self.playwright.chromium.launch(executable_path=str(CHROME), headless=True)
+        self.browser = self.playwright.chromium.launch(executable_path=BROWSER[1], headless=True)
         self.addCleanup(self.browser.close)
         self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
         self.page.set_default_timeout(4000)
@@ -97,7 +99,8 @@ class TestTodayRealDom(unittest.TestCase):
     def test_home_uses_shortcut_and_stats_and_only_searches_saved_history(self):
         self.load(change=lambda data: data["stats"].update(saved_minutes=6))
         expect(self.page.locator(".today-page h1")).to_have_text("Welcome back!")
-        expect(self.page.locator(".today-guide .kbd")).to_have_text(["⌃", "⌘"])
+        expected = ["Ctrl", "Win"] if sys.platform == "win32" else ["⌃", "⌘"]
+        expect(self.page.locator(".today-guide .kbd")).to_have_text(expected)
         expect(self.page.locator(".today-figures")).to_contain_text("6 min saved")
         expect(self.page.get_by_role("button", name="Search history")).to_be_visible()
         self.load(change=lambda data: data["history"].update(choice="off"))
@@ -254,7 +257,8 @@ class TestTodayRealDom(unittest.TestCase):
     def test_complete_rail_uses_real_measurements_receipt_and_dismissal(self):
         self.load(change=lambda data: data["stats"].update(all_words=52782, saved_minutes=9))
         self.assertEqual(self.page.locator(".accuracy-number").inner_text(), "94%")
-        self.assertEqual(self.page.locator(".today-trend").inner_text().strip(), "Up from 91% on 3 Nov")
+        previous = time.localtime(FIXTURES["populated"]["accuracy"]["previous_at"])
+        self.assertEqual(self.page.locator(".today-trend").inner_text().strip(), f"Up from 91% on {previous.tm_mday} Nov")
         self.assertEqual(self.page.locator(".today-spark path").get_attribute("d").count("L"), 6)
         self.assertEqual(self.page.locator(".today-words").inner_text(), "1,284")
         expect(self.page.locator(".today-total")).to_have_text("52,782")

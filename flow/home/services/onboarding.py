@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from ..api import (
@@ -163,10 +164,16 @@ class OnboardingService:
         return dict(access) if isinstance(access, dict) else None
 
     def start_access(self, body: dict) -> dict:
-        """Ask Flow.app to ask macOS for one permission, or to relaunch Flow."""
+        """Open microphone privacy settings on Windows, or ask Flow.app for access."""
         from ... import mac_app
 
         which = body.get("which")
+        if sys.platform == "win32" and which == "windows-microphone":
+            try:
+                os.startfile("ms-settings:privacy-microphone")
+            except OSError as exc:
+                raise ApiError("Open Microphone privacy settings in Windows Settings.") from exc
+            return self.api.start_page({})
         link = self.api._mac_link()
         if link is None:
             raise ApiError("Only Flow.app asks for Mac permissions")

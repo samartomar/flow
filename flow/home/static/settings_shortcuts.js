@@ -8,7 +8,7 @@
   const buttons = {mouse3: "Mouse middle button", mouse4: "Mouse side button (back)",
     mouse5: "Mouse side button (forward)", headset_call: "Headset call button"};
   const fixed = [
-    ...(mac ? [["refine_once", "Start or stop dictation in Notes"], ["ask_once", "Start or stop dictation in Ask"]] : []),
+    ["refine_once", "Start or stop dictation in Notes"], ["ask_once", "Start or stop dictation in Ask"],
     ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];
@@ -91,7 +91,7 @@
     const available = new Map((shortcuts.hotkeys || []).map((item) => [item.action, item]));
     const presses = fixed.map(([action, label]) => {
       const item = available.get(action) || {};
-      return row(action, label, item.shortcut || item.override || "");
+      return row(action, label, item.shortcut || item.override || "", item.note);
     }).join("");
     const styleKeys = data.style_shortcuts || {};
     const styles = (data.writing?.styles || []).map((style) =>
@@ -129,6 +129,12 @@
         action: current.action, shortcut,
       });
       if (!recorder || recorder !== current || serial !== sequence) return;
+      if (out.recorder?.accepted === false) {
+        recorder.phase = "refused";
+        recorder.result = out.recorder;
+        redraw();
+        return;
+      }
       recorder.phase = "success";
       recorder.result = {accepted: true, binding: out.recorder?.binding || shortcut,
         undo: out.recorder?.undo};
@@ -196,8 +202,11 @@
     const token = recorder?.result?.undo;
     if (!token) return;
     shared = context;
-    await shared.run(() => shared.api("settings/recorder", {undo: token}));
-    cancel();
+    await shared.run(async () => {
+      const page = await shared.api("settings/recorder", {undo: token});
+      if (recorder?.result?.undo === token) cancel();
+      return page;
+    });
   };
   const modifier = (event) => event.key === "Control" ? "ctrl" :
     ["Alt", "AltGraph"].includes(event.key) ? "alt" : event.key === "Shift" ? "shift" :

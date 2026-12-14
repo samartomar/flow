@@ -1,4 +1,4 @@
-"""The Mac click-to-record surface shows its destination before speech."""
+"""The click-to-record surface shows its destination before speech."""
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -7,12 +7,15 @@ from unittest import mock
 from flow.flow_notes import NoteStore
 from flow.flow_window import FlowWindow, PillLanding
 from flow.session import CONVERSE, DICTATE, REFINE, Event, State
+from flow.ui_compact import PTT_PASTE_WAIT_SEC
 from test_ui_compact import pill
 
 
 class TestCaptureDestination(unittest.TestCase):
+    platform = "darwin"
+
     def setUp(self):
-        self.enterContext(mock.patch("flow.ui_compact.sys.platform", "darwin"))
+        self.enterContext(mock.patch("flow.ui_compact.sys.platform", self.platform))
         self.enterContext(mock.patch("flow.sounds.capture"))
         self.p = p = pill(mode=DICTATE, paste_target=42)
         p.session.flow_window = self.window = mock.Mock()
@@ -113,6 +116,56 @@ class TestCaptureDestination(unittest.TestCase):
         window.switch_library("notes")
         self.assertEqual(window.library_mode, "notes")
 
+    def test_slow_final_keeps_notes_edits_after_the_external_paste_deadline(self):
+        p = self.p
+        s = p.session
+        s.history = None
+        s.conversation, s.exchanges, s.reply = "original", [], ""
+        store = NoteStore(self.enterContext(tempfile.TemporaryDirectory()))
+        window = s.flow_window = FlowWindow(s, store, PillLanding(p))
+        window.view = mock.Mock()
+        window.view.capture_input.return_value = ""
+        window.view.set_capture_input.side_effect = lambda text: setattr(
+            window.view.capture_input, "return_value", text)
+        p._activate_capsule(REFINE)
+        s.state, s.busy = State.DRAFT, False
+        s.draft.revision += 1
+        s.draft.text = s.take_note_draft.return_value = "First."
+        p._pump_handsfree()
+        self.assertEqual(window.view.capture_input(), "First.")
+        window.view.capture_input.return_value += " Typed."
+        s.busy = True
+        window.stop_capture()
+        p._send_since -= PTT_PASTE_WAIT_SEC + 1
+        p._pump_send()
+        p._pump_click_utterance()
+        self.assertTrue(window.capture_finishing)
+        s.busy = False
+        s.draft.revision += 1
+        s.draft.text = s.take_note_draft.return_value = "Last."
+        p._pump_send()
+        self.assertEqual(window.current_note.text, "First. Typed. Last.")
+        self.assertFalse(window.capture_mode)
+        s.send.assert_not_called()
+
+    def test_ask_hold_finishes_on_release_and_keeps_a_slow_result_in_the_composer(self):
+        p = self.p
+        p._toggle_capture(CONVERSE, hold=True)
+        p.session.busy = True
+        p._talk_end(send=True)
+        self.window.finishing_capture.assert_called_once_with()
+        p._send_since -= PTT_PASTE_WAIT_SEC + 1
+        p._pump_send()
+        self.window.end_capture.assert_not_called()
+        p.session.busy = False
+        p.session.draft.revision += 1
+        p.session.draft.text = p.session.take_note_draft.return_value = "Which file?"
+        p._pump_send()
+        self.window.append_dictation.assert_called_once_with("Which file?")
+        self.window.end_capture.assert_called_once_with()
+        p.session.ask.assert_not_called()
+        p.session.send.assert_not_called()
+
     def test_ask_shortcut_and_hold_only_populate_the_composer(self):
         p = self.p
         p.session.busy = False
@@ -196,6 +249,7 @@ class TestCaptureDestination(unittest.TestCase):
         p.session.busy = False
         p.session.worker.results_waiting = True
         p._talk_end(send=True)
+        self.window.finishing_capture.assert_called_once_with()
         p._pump_send()
         self.window.end_capture.assert_not_called()
         p.session.worker.results_waiting = False
@@ -232,3 +286,7 @@ class TestCaptureDestination(unittest.TestCase):
         self.window.begin_capture.assert_not_called()
         self.window.end_capture.assert_not_called()
         self.assertEqual(p.session.mode, DICTATE)
+
+
+class TestWindowsCaptureDestination(TestCaptureDestination):
+    platform = "win32"

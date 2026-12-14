@@ -134,9 +134,8 @@
       ${steps.map((item) => `<div class="check ${item.done ? "done" : ""} ${item.id === "model" && data.model.state === "loading" ? "setup-download" : ""}"><span class="tick">${item.done ? icon("check", "#FFFFFF", 14) : ""}</span><div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : item.id === "model" && data.model.state === "loading" ? `<div class="progress setup-download-bar"><div data-w="${Math.round((data.model.progress || 0) * 100)}"></div></div>` : item.id === "languages" ? `<a class="btn sm ${item === nextStep ? "primary" : ""}" data-act="today-languages" href="#/settings/languages">${esc(item.action)}</a>` : item.id === "workspace" ? `<button type="button" class="btn sm" data-act="today-workspace">${esc(item.action)}</button>` : item.id === "history" ? `<button type="button" class="btn sm" data-act="today-history-keep">Keep ${esc(data.history?.days || 30)} days</button>` : `<a class="btn sm" href="#/${esc(destinations[item.id] || item.page)}" aria-label="Open ${esc(item.title)}">${item.id === "permissions" ? "Open setup" : esc(item.action || "Open")}</a>`}</div>`).join("")}</div></section>`;
   }
 
-  function shortcut(shortcut, esc) {
-    const symbols = {opt: "⌥", ctrl: "⌃", control: "⌃", cmd: "⌘", command: "⌘", meta: "⌘", alt: "⌥", option: "⌥", shift: "⇧"};
-    return `<span class="keys">${String(shortcut || "your dictation keys").split("+").map((key) => `<span class="kbd">${esc(symbols[key.trim().toLowerCase()] || key.trim())}</span>`).join("")}</span>`;
+  function shortcut(value, context) {
+    return value ? `<span class="keys">${window.FlowPages.keycaps(value, context)}</span>` : "your dictation keys";
   }
 
   function header(data, {esc}) {
@@ -154,14 +153,15 @@
     </div>`;
   }
 
-  function guide(data, {state, esc, icon, C}) {
+  function guide(data, context) {
+    const {state, esc, icon, C} = context;
     const key = data.shortcuts?.dictate;
     const id = "dictation-guide";
     const toggle = data.shortcuts?.gesture === "toggle";
     if (!data.running || (state.dismissedTip || storedDismissedTip) === id) return "";
     return `<section class="today-tip today-guide">
       ${icon("mic", C.muted, 18)}
-      <p>${key ? `${toggle ? "Press" : "Hold"} <a href="#/settings/shortcuts" aria-label="Change dictation shortcut, ${esc(key)}" title="Change shortcut">${shortcut(key, esc)}</a> to dictate. ${toggle ? "Press again" : "Release"} to paste.` : '<a href="#/settings/shortcuts">Choose a dictation shortcut</a>'}</p>
+      <p>${key ? `${toggle ? "Press" : "Hold"} <a href="#/settings/shortcuts" aria-label="Change dictation shortcut, ${esc(key)}" title="Change shortcut">${shortcut(key, context)}</a> to dictate. ${toggle ? "Press again" : "Release"} to paste.` : '<a href="#/settings/shortcuts">Choose a dictation shortcut</a>'}</p>
       <button type="button" class="icon-btn sm" aria-label="Dismiss tip" title="Dismiss" data-act="tip-dismiss" data-id="${id}">${icon("close", C.muted, 16)}</button>
     </section>`;
   }
@@ -212,7 +212,7 @@
         </div>
         ${data.history?.paused ? '<p class="note">History is paused. New dictations aren’t saved.</p>' : ""}
         <div class="today-list ${data.running ? "" : "stopped"}">
-        ${rows || (data.day_one ? `<div class="today-empty"><strong>Nothing said yet</strong><p>Click where you’d type in any app, hold ${shortcut(data.shortcuts?.dictate, esc)} and talk. Let go, and the words land there and show up here.</p></div>` : `<p class="note empty-list">${history ? "No saved dictations today." : "History is off. Your transcripts aren’t saved."}</p>`)}
+        ${rows || (data.day_one ? `<div class="today-empty"><strong>Nothing said yet</strong><p>Click where you’d type in any app, hold ${shortcut(data.shortcuts?.dictate, context)} and talk. Let go, and the words land there and show up here.</p></div>` : `<p class="note empty-list">${history ? "No saved dictations today." : "History is off. Your transcripts aren’t saved."}</p>`)}
         ${!data.day_one && Number(s.today_count || 0) > (data.recent || []).length ? `<div class="today-list-foot"><span>${Number(s.today_count) - (data.recent || []).length} more today</span><a class="btn ghost sm" href="#/history">Show all${icon("chevron-down", C.muted, 13)}</a></div>` : ""}
       </div>
       ${history ? (data.earlier || []).map(group => `

@@ -563,7 +563,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertIs(self.view.tk.focus_get(), entry)
 
         self.s.events.return_value = []
-        if sys.platform == "darwin":
+        if self.view.uses_library:
             self.view.widget("composer-send").invoke()
         else:
             entry.event_generate("<Return>")
@@ -726,6 +726,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("use-as-prompt").fill, self.view.palette["primary"])
 
     def test_empty_draft_and_windows_caption_have_their_drawn_structure(self):
+        self.w.compact = True
         # The full-height caption layout needs a monitor tall enough to fit it.
         screen = (0, 0, 1280, 900)
         self.enterContext(mock.patch("flow.flow_window_tk._pointer_monitor",
@@ -829,7 +830,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
                 self.assertTrue(self.view.widget(key).winfo_ismapped(), key)
             self.w.close_ask_drawer()
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_compact_theme_tracks_shared_profile_without_losing_drafts(self):
         from flow import theme
         from flow.profile import Profile
@@ -865,8 +866,9 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertGreater(bounds[0], canvas.bbox("library-ask")[2])
         self.assertLess(bounds[2], canvas.bbox("toggle-compact")[0])
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_library_sizes_sidebar_editor_and_independent_composers(self):
+        self.w.compact = False
         screen = (0, 0, 1280, 900)
         self.enterContext(mock.patch("flow.flow_window_tk._pointer_monitor", return_value=(screen, screen)))
         self.view._placed = False
@@ -904,7 +906,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertEqual(self.view.widget("composer-entry").get(), "A follow-up")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_note_dictation_appends_to_edits_and_saves_only_on_finish(self):
         self.w.begin_capture("notes")
         self.w.append_dictation("One.")
@@ -921,7 +923,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.w.end_capture()
         self.assertEqual(len(self.store.list()), 1)
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_recording_preview_keeps_old_note_and_finishes_without_empty_note(self):
         self.w.open_refine_note("Original")
         self.w.begin_capture("notes")
@@ -940,7 +942,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(len(self.store.list()), 1)
         self.assertEqual(self.view.widget("note-editor").get("1.0", "end-1c"), "Original")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_each_pause_updates_the_input_without_submitting_or_repeating(self):
         from flow.session import Draft
         self.s.draft = Draft()
@@ -978,7 +980,28 @@ class RealTkFlowWindowTest(unittest.TestCase):
                 self.w.end_capture()
                 self.update()
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform == "win32", "Windows capture opens without activation")
+    def test_windows_capture_waits_for_a_click_to_focus_and_keeps_live_hidden(self):
+        self.live_controller()
+        for mode, field in (("notes", "capture-input"), ("ask", "composer-entry")):
+            with self.subTest(mode=mode):
+                self.w.begin_capture(mode)
+                self.update()
+                self.assertFalse(self.w.activated)
+                self.assertTrue(self.view.no_activate)
+                self.assertIsNone(self.view.widget("live-toggle"))
+                self.assertIsNotNone(self.view.widget("toggle-compact"))
+                self.view.widget(field).event_generate("<ButtonPress-1>", x=4, y=4)
+                self.update()
+                self.assertTrue(self.w.activated)
+                self.assertFalse(self.view.no_activate)
+                self.w.preview_dictation("First")
+                self.w.append_dictation("Final")
+                self.assertEqual(self.view.capture_input(), "Final")
+                self.w.end_capture()
+        self.s.ask.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac capture takes focus")
     def test_live_capture_focus_corrections_and_typed_suffix(self):
         for mode, key in (("notes", "capture-input"), ("ask", "composer-entry")):
             self.w.begin_capture(mode)
@@ -1011,7 +1034,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
             self.assertIs(self.view.tk.focus_get(), self.view.widget(target))
         self.s.ask.assert_not_called()
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_expanded_typing_survives_a_prediction_change(self):
         from flow.home.editor import editor_action
         self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
@@ -1026,7 +1049,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.w.append_dictation("Thursday morning")
         self.assertEqual(self.view.capture_input(), "Thursday morning at noon")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_ask_capture_corrections_replace_the_spoken_tail(self):
         self.w.open("conversation")
         self.view._edit_entry()
@@ -1039,7 +1062,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertEqual(self.view.widget("composer-entry").get(), "Before")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_recorded_question_is_editable_until_send_is_clicked(self):
         self.w.compact = True
         self.w.begin_capture("ask")
@@ -1065,7 +1088,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.s.ask.assert_called_once_with("First. Typed. Next.\nSuggestion")
         self.assertEqual(self.view.capture_input(), "")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_expand_chat_keeps_recording_and_wrapped_draft(self):
         from flow.home.editor import editor_action
         self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
@@ -1090,7 +1113,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.w.capture_mode, "ask")
         self.assertEqual(self.view.capture_input(), phrase + "Next thought.")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_expand_note_edits_same_document_and_rejects_stale_write(self):
         from flow.home.editor import editor_action
         self.s.home = SimpleNamespace(flow_window=self.w, open=mock.Mock(return_value=""))
@@ -1108,7 +1131,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         editor_action(self.w, dict(state, action="compact"))
         self.assertEqual(self.w.current_note.text, "Revised")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_capture_banner_preserves_mic_until_hold_release(self):
         def start():
             self.w.landing.ask_recording = True
@@ -1128,7 +1151,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         mic.event_generate("<ButtonRelease-1>", x=10, y=10)
         self.w.landing.stop_ask.assert_called_once()
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_capture_blocks_typed_and_suggested_questions_without_losing_text(self):
         self.w.begin_capture("ask")
         self.update()
@@ -1146,8 +1169,9 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertEqual(self.view.widget("composer-entry").get(), "Keep my draft")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_sidebar_search_keeps_focus_in_compact_and_expanded_library(self):
+        self.w.compact = False
         self.w.open_refine_note("Draft")
         self.w.activate()
         self.update()
@@ -1163,7 +1187,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
             self.update()
             self.assertIs(self.view.tk.focus_get(), self.view.widget("library-search"))
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac library")
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_a_newly_selected_note_does_not_inherit_previous_scroll_and_caret(self):
         lines = "\n".join(f"Line {i}" for i in range(180))
         first = self.store.create("First\n" + lines)

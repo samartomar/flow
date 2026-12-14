@@ -1,7 +1,10 @@
 """Crash supervision with a fake clock and process, at the launcher seam."""
 
+import runpy
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from flow.supervisor import render_swift, run_supervised
 
@@ -81,6 +84,17 @@ class TestOneGeneratedCrashPolicy(unittest.TestCase):
 
 
 class TestTheWindowsLauncherOwnsRecovery(unittest.TestCase):
+    def test_desktop_launch_forwards_only_the_user_arguments_to_the_core(self):
+        path = Path(__file__).resolve().parent.parent / "packaging" / "entrypoint.py"
+        launcher = runpy.run_path(str(path))
+        with mock.patch.object(sys, "argv", ["Flow Desktop.exe", "--home"]), \
+                mock.patch("subprocess.Popen") as start, \
+                mock.patch.object(Path, "exists", return_value=False):
+            start.return_value.wait.return_value = 0
+            self.assertEqual(launcher["_supervise_windows"](), 0)
+        self.assertEqual(start.call_args.args[0], [sys.executable, "--home"])
+        self.assertEqual(start.call_args.kwargs["env"]["FLOW_CORE"], "1")
+
     def test_the_packaged_parent_supervises_and_serves_stopped(self):
         source = (Path(__file__).resolve().parent.parent /
                   "packaging" / "entrypoint.py").read_text(encoding="utf-8")

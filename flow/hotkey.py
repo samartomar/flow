@@ -15,6 +15,7 @@ import ctypes
 import queue
 import threading
 import time
+from concurrent.futures import Future
 from ctypes import wintypes
 
 from .hold import (
@@ -71,6 +72,7 @@ kernel32.LCIDToLocaleName.restype = ctypes.c_int
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
 WM_FLOW_STYLE = 0x0400 + 53
+WM_FLOW_CAPTURE = 0x0400 + 54
 
 from .shortcuts import (  # noqa: F401 - the shared table, re-exported
     MOD_ALT,
@@ -105,6 +107,10 @@ from .shortcuts import (  # noqa: F401 - the shared table, re-exported
 )
 
 
+# These actions are opt-in on Windows. Ctrl+1 and Ctrl+2 switch browser tabs.
+CAPTURE_ACTIONS = ("refine_once", "ask_once")
+
+
 class Hotkeys:
     """Registers combos and reports presses by name.
 
@@ -125,11 +131,17 @@ class Hotkeys:
         #: table with this person's choices inserted into it — mutating the caller's
         #: `DEFAULT_BINDINGS` would make the second `Hotkeys` of a process inherit the
         #: first one's overrides.
-        self.bindings, self.ignored = overridden(overrides, bindings)
+        names = {key.strip().lower() for key in (overrides or {}) if isinstance(key, str)}
+        optional = {name: [] for name in CAPTURE_ACTIONS if name in names}
+        self.bindings, self.ignored = overridden(overrides, {**bindings, **optional})
         #: action -> the binding this person chose for it, which is registered even
         #: when it collides with AltGr: a choice is a decision, and is said out loud
         #: rather than overruled (`altgr_lines`).
         self._chosen_by_person = person_bindings(overrides)
+        # Ctrl+Shift+Esc belongs to Task Manager. Keep Cancel reachable when
+        # another app also owns Ctrl+Alt+Esc.
+        if "cancel" in self.bindings:
+            self.bindings["cancel"].append((MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_ESCAPE))
         #: What registration said about AltGr, one line each, for the startup block:
         #: a shipped combo passed over for its fallback, or a chosen one kept despite
         #: the character it takes. Filled on the hotkey thread before `start` returns.
@@ -153,6 +165,7 @@ class Hotkeys:
         self._ids: dict[int, str] = {}
         self._next_id = 1
         self._style_keys: dict[str, str] = {}
+        self._rebinds = queue.SimpleQueue()
         self._tid: int | None = None
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="hotkeys")
@@ -190,6 +203,45 @@ class Hotkeys:
                 out.append(self.presses.get_nowait())
             except queue.Empty:
                 return out
+
+    def rebind_capture(self, action: str, shortcut: str) -> bool:
+        """Register on the owning thread before Home saves the shortcut."""
+        if action not in CAPTURE_ACTIONS or self._tid is None:
+            return False
+        result = Future()
+        self._rebinds.put((action, shortcut, result))
+        if not user32.PostThreadMessageW(self._tid, WM_FLOW_CAPTURE, 0, 0):
+            result.cancel()
+            return False
+        try:
+            return result.result(timeout=1)
+        except TimeoutError:
+            # Never apply a timed-out request later. If registration already
+            # began, return its actual result before updating the profile.
+            return False if result.cancel() else result.result()
+
+    def _register_capture(self, action: str, shortcut: str) -> bool:
+        previous = next((key for key, name in self._ids.items() if name == action), None)
+        if shortcut:
+            binding, _ = parse(shortcut)
+            if binding is None:
+                return False
+            mods, vk = binding
+            if self.chosen.get(action) == describe(mods, vk):
+                return True
+            if not user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
+                return False
+            self._ids[self._next_id] = action
+            self._next_id += 1
+            self.chosen[action] = describe(mods, vk)
+        else:
+            self.chosen.pop(action, None)
+        if previous is not None:
+            user32.UnregisterHotKey(None, previous)
+            del self._ids[previous]
+        if action in self.failed:
+            self.failed.remove(action)
+        return True
 
     def rebind_styles(self, style_keys: dict[str, str]) -> None:
         self._style_keys = dict(style_keys)
@@ -253,6 +305,11 @@ class Hotkeys:
                 name = self._ids.get(msg.wParam)
                 if name:
                     self.presses.put(name)
+            elif msg.message == WM_FLOW_CAPTURE:
+                while not self._rebinds.empty():
+                    action, shortcut, result = self._rebinds.get()
+                    if result.set_running_or_notify_cancel():
+                        result.set_result(self._register_capture(action, shortcut))
             elif msg.message == WM_FLOW_STYLE:
                 self._register_style_keys()
         for i in self._ids:

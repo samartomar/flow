@@ -6,6 +6,15 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-14 — Windows follows the compact hover pill shipped in #59
+
+Samar requested Windows acceptance against the latest Mac implementation,
+including hover behavior. The merged #59 interaction supersedes the always-mounted
+presentation below for the desktop workspace. A compact bar expands on hover to
+Dictate, Notes and Ask. During capture the meter provides Stop. Notes and Ask
+receive editable text directly, and only an explicit Send submits a question.
+Live remains an experimental Mac feature.
+
 ### 2026-12-13 — The three capsules are the primary pill
 
 Samar reviewed the current resting bar beside the split control, said the old bar did not

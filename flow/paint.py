@@ -462,12 +462,14 @@ class GdiCanvas:
 
     # -- lifecycle ---------------------------------------------------------
 
-    def resize(self, w: int, h: int) -> None:
+    def resize(self, w: int, h: int, *, scale: float | None = None) -> None:
         """Size the bitmap for a window `w` x `h` **design** pixels across."""
         w, h = max(1, int(w)), max(1, int(h))
-        if (w, h) == (self._w, self._h):
+        scale = self.scale if scale is None else max(0.1, float(scale))
+        if (w, h, scale) == (self._w, self._h, self.scale):
             return
         self._release()
+        self.scale = scale
         self._w, self._h = w, h
         pw, ph = self.device_size
         self._buf = ctypes.create_string_buffer(pw * ph * 4)

@@ -54,6 +54,7 @@ class Library(unittest.TestCase):
 
     def test_compact_library_closes_on_open_and_keeps_expanded_preference(self):
         note = self.store.create("One")
+        self.w.compact = False
         self.w.toggle_compact()
         self.assertFalse(self.w.sidebar_visible)
         self.w.toggle_sidebar()

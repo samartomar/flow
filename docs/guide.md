@@ -442,7 +442,7 @@ answer, and the retry budget is spent afterwards exactly as it would have been.
 |---|---|---|
 | arm / disarm the mic | `ctrl+alt+space` | `ctrl+shift+space`, `ctrl+alt+\`, `alt+win+space` |
 | send the draft | `ctrl+alt+enter` | `ctrl+shift+enter` |
-| clear the draft | `ctrl+alt+esc` | `ctrl+shift+esc` |
+| clear the draft | `ctrl+alt+esc` | `ctrl+shift+esc`, then `ctrl+alt+shift+esc` on Windows |
 | dictate ⇄ converse | `ctrl+alt+M` | `ctrl+shift+M` |
 | quit | `ctrl+alt+Q` | `ctrl+shift+Q` |
 | paste the last thing Flow pasted, again ([Paste last](#history-and-paste-last)) | `alt+shift+Z` | `alt+shift+V` |

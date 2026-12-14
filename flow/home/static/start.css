@@ -1,5 +1,10 @@
 body.first .page { min-width: 0; padding: 0; gap: 0; overflow: auto; }
 body.first .appearance { display: none; }
+/* The welcome row reserves room for the floating tools. A recovery banner
+   sits above that row and needs its entire width, including while scrolling. */
+body.first:has(.failure-banners) #app-header { position: relative; inset: auto; padding: 0 16px; }
+body.first:has(.failure-banners) #app-header + .app { height: calc(100% - var(--toolbar-height)); }
+body.first:has(.failure-banners) .fr { min-height: calc(100vh - var(--toolbar-height)); }
 .fr { width: 100%; max-width: none; min-height: 100vh; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; gap: 0; }
 .fr button, .fr input { font: inherit; }
 .fr .btn { height: var(--btn-h); padding: var(--btn-pad); border-radius: var(--btn-radius); border: 1px solid var(--control-edge); background: var(--sheet); color: var(--ink); font-weight: 500; }

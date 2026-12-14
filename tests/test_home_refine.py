@@ -17,6 +17,15 @@ class RefinePageTest(unittest.TestCase):
             capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @mock.patch("sys.platform", "win32")
+    def test_windows_only_offers_style_when_no_app_matches(self):
+        h = Pumped(self)
+        h.profile.refine_fallback = "clipboard"
+        status, page = h.call("GET", "/api/refine")
+        self.assertEqual(status, 200)
+        self.assertNotIn("delivery", page)
+        self.assertEqual(page["selected"], h.profile.refine_kind)
+
     def test_same_utterance_has_four_drawn_results_and_default(self):
         self.run_page(r"""
 const assert = require('node:assert/strict');
@@ -24,6 +33,11 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 let page;
 const window = {FlowPages: {register: (name, value) => { assert.equal(name, 'refine'); page = value; }}};
+const runtime = {};
+const path = require('node:path');
+const runtimePath = path.join(path.dirname(process.argv[1]), 'runtime.js');
+vm.runInNewContext(fs.readFileSync(runtimePath, 'utf8'), {window: runtime});
+window.FlowPages.keycaps = runtime.FlowPages.keycaps;
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window});
 const context = {esc: String, icon: () => '', C: {}, keys: String, state: {}};
 const sample = 'so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know and ask if anyone can pair on it tomorrow';
@@ -35,6 +49,7 @@ const styles = [
 ];
 const html = page.render({sample, styles, selected: 'prompt', kinds: styles, apps: []}, context);
 assert.match(html, /Example dictation/);
+assert.match(html, />Alt<.*>Shift<.*>1</);
 for (const style of styles) {
   assert.ok(html.includes(style.label));
   assert.ok(html.includes(style.result));

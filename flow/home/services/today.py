@@ -66,6 +66,11 @@ class TodayService:
         if calibrated and profile.calibrated_at:
             tuned = time.strftime("%d %b", time.localtime(profile.calibrated_at))
         permissions_done = proved("permissions") or older_profile
+        permissions = "Microphone access for desktop apps"
+        if sys.platform == "darwin":
+            permissions = "Microphone, Input Monitoring and Accessibility"
+            if permissions_done:
+                permissions += " are on"
         languages_done = proved("languages") or older_profile and bool(getattr(profile, "languages", ()))
         history_done = proved("history") or older_profile and getattr(profile, "history", None) is not None
         agent_name = AGENT_NAMES.get(live["cli"], live["cli"]) if live["cli"] else "Ask and Refine"
@@ -77,8 +82,7 @@ class TodayService:
              "done": proved("mic") or older_profile and bool(live["mic"]),
              "detail": live["mic"] or "no microphone found", "page": "settings"},
             {"id": "permissions", "title": "Permissions", "done": permissions_done,
-             "detail": ("Microphone, Input Monitoring and Accessibility are on" if permissions_done
-                        else "Microphone, Input Monitoring and Accessibility"), "page": "settings"},
+             "detail": permissions, "page": "settings"},
             {"id": "agent", "title": agent_name, "done": bool(live["cli"]),
              "detail": (f"Found on {HERE}, for rewriting and questions" if live["cli"]
                         else "install claude or codex to ask questions and refine prompts"),

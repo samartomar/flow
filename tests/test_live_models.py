@@ -64,6 +64,24 @@ class LiveModels(unittest.TestCase):
         self.runtime.remove_runtime.assert_called_once()
         self.assertEqual(self.source["qwen"].read_bytes(), b"test")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows directory locks")
+    def test_a_brief_directory_lock_does_not_lose_a_verified_pack(self):
+        rename = Path.rename
+        blocked = False
+
+        def publish(path, target):
+            nonlocal blocked
+            if target == self.root / "qwen" and not blocked:
+                blocked = True
+                raise PermissionError("directory is still in use")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", publish):
+            models.change("qwen", "download")
+            self.wait()
+        self.assertTrue(blocked)
+        self.assertEqual(models.pack_path("qwen"), self.root / "qwen")
+
     def test_verified_fetch_pins_the_revision(self):
         self.source["qwen"].unlink()
         real = models.parakeet._download
@@ -155,11 +173,23 @@ class LiveModels(unittest.TestCase):
                 models.change(key, "remove")
         self.root.mkdir(parents=True)
         target = self.root / "qwen"
-        target.symlink_to(self.cache)
+        # A valid-looking receipt must never grant access through a link.
+        (self.cache / models._MARKER).write_text('{"pack":"qwen"}')
+        if sys.platform == "win32":
+            # Junctions exercise directory redirection without developer mode.
+            import _winapi
+
+            _winapi.CreateJunction(str(self.cache), str(target))
+        else:
+            target.symlink_to(self.cache, target_is_directory=True)
         for action in ("download", "remove"):
             with self.assertRaises(ValueError):
                 models.change("qwen", action)
-        target.unlink()
+        self.assertTrue(self.source["qwen"].exists())
+        if target.is_junction():
+            target.rmdir()
+        else:
+            target.unlink()
         models.change("qwen", "download")
         self.wait()
         (target / "other").write_text("mine")

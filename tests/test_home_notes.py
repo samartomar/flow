@@ -45,6 +45,12 @@ class TestNotesApi(unittest.TestCase):
         self.assertEqual([NoteStore(self.store.folder).get(note.id).text
                           for note in notes], original)
 
+    def test_open_notes_only_advertises_the_registered_shortcut(self):
+        self.pumped.home.hotkeys = mock.Mock(chosen={})
+        self.assertEqual(self.pumped.call("GET", "/api/notes")[1]["shortcut"], "")
+        self.pumped.home.hotkeys.chosen["open_notes"] = "ctrl+shift+n"
+        self.assertEqual(self.pumped.call("GET", "/api/notes")[1]["shortcut"], "ctrl+shift+n")
+
     def test_live_badge_follows_the_persistent_note_count(self):
         self.assertEqual(self.pumped.call("GET", "/api/state")[1]["badges"]["notes"], 0)
         self.store.create("# One")
@@ -60,6 +66,26 @@ class TestNotesApi(unittest.TestCase):
         self.assertEqual(created.text, "")
         self.assertEqual(created.title, "Untitled note")
         self.assertEqual(self.pumped.call("GET", "/api/notes")[1]["count"], 1)
+
+    def test_windows_inline_note_uses_the_same_store_for_read_and_edit(self):
+        note = self.store.create("Original")
+        window = FlowWindow(self.pumped.session, self.store)
+        window.view = mock.Mock()
+        self.pumped.home.flow_window = window
+        with mock.patch("sys.platform", "win32"):
+            status, opened = self.pumped.call("POST", "/api/flow-window/open", {
+                "tab": "notes", "item": note.id, "inline": True})
+            self.assertEqual(status, 200)
+            self.assertEqual(opened["editor"], "notes")
+            status, draft = self.pumped.call("POST", "/api/flow-window/editor", {"action": "read"})
+            self.assertEqual(status, 200)
+            self.assertEqual(draft["text"], "Original")
+            status, updated = self.pumped.call("POST", "/api/flow-window/editor", {
+                "action": "edit", "mode": "notes", "id": note.id, "capture": draft["capture"],
+                "base": draft["text"], "value": "Edited"})
+            self.assertEqual(status, 200)
+            self.assertEqual(updated["text"], "Edited")
+            self.assertEqual(self.store.get(note.id).text, "Edited")
 
     def test_corrupt_sidecar_keeps_markdown_and_missing_note_opens_no_editor(self):
         note = self.store.create("# Still here\n\nExact Markdown <&> content")
@@ -115,6 +141,11 @@ let page;
 const window = {FlowPages: {register: (name, value) => {
   assert.equal(name, 'notes'); page = value;
 }}};
+const runtime = {};
+const path = require('node:path');
+const runtimePath = path.join(path.dirname(process.argv[1]), 'runtime.js');
+vm.runInNewContext(fs.readFileSync(runtimePath, 'utf8'), {window: runtime});
+window.FlowPages.keycaps = runtime.FlowPages.keycaps;
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window});
 const populated = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const empty = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
@@ -147,8 +178,13 @@ const themedHtml = page.render({theme: 'dark'}, context);
 assert.equal((themedHtml.match(/class="notecard"/g) || []).length, 4);
 const emptyHtml = page.render(empty, context);
 assert.match(emptyHtml, /No notes yet/);
-assert.match(emptyHtml, /Start a note with/);
-assert.match(emptyHtml, /click New note/);
+assert.match(emptyHtml, /Click New note/);
+assert.match(emptyHtml, /Open notes from any app with/);
+assert.doesNotMatch(emptyHtml, /title="New note/);
+const unbound = page.render({...empty, shortcut: ''}, context);
+assert.doesNotMatch(unbound, /Open notes from any app|class="kbd"/);
+const custom = page.render({...empty, shortcut: 'ctrl+shift+n'}, {...context, HERE: 'this PC'});
+assert.match(custom, />Ctrl<.*>Shift<.*>N</);
 assert.equal((emptyHtml.match(/class="kbd"/g) || []).length, 3);
 assert.doesNotMatch(emptyHtml, /class="count"/);
 const unsafe = page.render({notes: [{id: 'a&quot;onmouseover=&quot;x', title: '<img src=x>',

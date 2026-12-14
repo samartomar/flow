@@ -1,9 +1,9 @@
-"""Mac writing workflows, using disposable notes and a local editor stand-in."""
-import sys
+"""Desktop writing workflows, using disposable notes and a local editor stand-in."""
 import unittest
 
 from flow.flow_notes import NoteStore
 from flow.home.server import HomeServer
+from flow.home.window import find_browser
 from test_home import Pumped
 
 try:
@@ -12,7 +12,10 @@ except ImportError:
     sync_playwright = None
 
 
-@unittest.skipUnless(sys.platform == "darwin" and sync_playwright, "Mac browser verification")
+BROWSER = find_browser()
+
+
+@unittest.skipUnless(sync_playwright and BROWSER, "Playwright and installed browser")
 class WritingPages(unittest.TestCase):
     def setUp(self):
         self.h = Pumped(self)
@@ -22,13 +25,38 @@ class WritingPages(unittest.TestCase):
         self.addCleanup(self.server.stop)
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = pw.chromium.launch(executable_path=BROWSER[1], headless=True)
         self.addCleanup(browser.close)
         self.page = browser.new_page(viewport={"width": 1120, "height": 720})
         self.page.set_default_timeout(2000)
 
     def visit(self, page):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page={page}")
+
+    def test_windows_setup_uses_desktop_microphone_access_and_explicit_send(self):
+        self.page.add_init_script("Object.defineProperty(navigator, 'platform', {value: 'Win32'})")
+        self.visit("start")
+        expect(self.page.locator(".modes")).to_contain_text("Click Send to ask")
+        expect(self.page.locator(".frtop .lights")).to_have_count(0)
+        self.page.locator('[data-act="fr-next"]').click()
+        expect(self.page.locator(".frcard")).to_contain_text("Allow desktop apps")
+        expect(self.page.get_by_role("button", name="Open microphone settings")).to_be_visible()
+
+    def test_first_run_failure_uses_the_available_width(self):
+        self.page.route("**/api/state", lambda route: route.fulfill(json={
+            "health": "needs_you", "capturing": False, "failures": [{
+                "level": 3, "code": "missing_model",
+                "sentence": "The speech model is missing. Download it before your next hold.",
+                "fix": {"action": "download", "label": "Download speech model"},
+            }],
+        }))
+        self.visit("start")
+        banner = self.page.locator(".failure-banner").first
+        expect(banner).to_be_visible()
+        self.assertLess(banner.bounding_box()["height"], 150)
+        self.assertGreater(banner.locator(".note").bounding_box()["width"], 240)
+        tools = self.page.locator("#app-header").bounding_box()
+        self.assertGreaterEqual(banner.bounding_box()["y"], tools["y"] + tools["height"])
 
     def test_recent_notes_first(self):
         self.store.create()

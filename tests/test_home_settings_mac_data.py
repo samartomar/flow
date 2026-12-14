@@ -74,7 +74,10 @@ assert.match(html, /data-act="mac-text-size-open"/);
 assert.doesNotMatch(html, /data-act="mac-text-size" data-value="200"/);
 assert.match(html, /Check now/);
 assert.equal((html.match(/role="switch"/g) || []).length, 3);
-assert.equal(sections.mac.title, 'This Mac');
+for (const HERE of ['this Mac', 'this PC']) {
+  const html = sections.data.render({}, {...context, HERE});
+  assert.ok(html.includes('What leaves ' + HERE));
+}
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
 

@@ -191,6 +191,25 @@ class TestTheFileIsBoundedAndForgiving(unittest.TestCase):
         self.assertEqual([e["text"] for e in h.entries()], ["yesterday"])
         self.assertEqual([r["text"] for r in lines(h)], ["yesterday"])
 
+    def test_retention_survives_a_brief_windows_sharing_violation(self):
+        h = kept(self, days=7)
+        locked = PermissionError("history still open")
+        locked.winerror = 32
+        replace = Path.replace
+
+        def retry(tmp, target):
+            if not attempts:
+                attempts.append(target)
+                raise locked
+            return replace(tmp, target)
+
+        attempts = []
+        with mock.patch.object(Path, "replace", retry):
+            h.keep(make_entry(DICTATED, "expired", at=time.time() - 10 * 86400))
+            h.add(DICTATED, "recent")
+            self.assertEqual([row["text"] for row in lines(h)], ["recent"])
+        self.assertEqual(attempts, [h.path])
+
     def test_a_shorter_retention_applies_at_the_next_read(self):
         h = kept(self, days=90)
         h.keep(make_entry(DICTATED, "a month ago", at=time.time() - 31 * 86400))

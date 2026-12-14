@@ -344,6 +344,26 @@ class Registered(unittest.TestCase):
 class TestWhatRegisteredIsWhatIsReported(Registered):
     """`Hotkeys.chosen` is what the OS accepted, and an override does not change that."""
 
+    def test_direct_capture_keys_are_opt_in_and_can_be_rebound(self):
+        keys, _ = self.register()
+        self.assertNotIn("ask_once", keys.chosen)
+        self.assertNotIn("refine_once", keys.chosen)
+        keys, _ = self.register({" ASK_ONCE ": "alt+shift+2", "refine_once": "alt+shift+1"})
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
+        self.assertEqual(keys.chosen["refine_once"], "alt+shift+1")
+        with mock.patch.object(hotkey, "user32", FakeUser32(["alt+shift+4"])):
+            self.assertFalse(keys._register_capture("ask_once", "alt+shift+4"))
+            self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
+            self.assertTrue(keys._register_capture("ask_once", "alt+shift+3"))
+            self.assertTrue(keys._register_capture("refine_once", ""))
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+3")
+        self.assertNotIn("refine_once", keys.chosen)
+
+    def test_cancel_survives_a_busy_primary_and_the_task_manager_shortcut(self):
+        keys, _fake = self.register(taken=("ctrl+alt+esc", "ctrl+shift+esc"))
+        self.assertEqual(keys.chosen["cancel"], "ctrl+alt+shift+esc")
+        self.assertEqual(keys.failed, [])
+
     def test_a_chosen_combo_is_what_the_os_is_asked_for_first(self):
         keys, fake = self.register({"toggle": "ctrl+shift+1"})
         self.assertEqual(fake.asked[0], (MOD_CONTROL | MOD_SHIFT, KEYS["1"]))

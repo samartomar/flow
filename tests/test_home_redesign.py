@@ -290,6 +290,93 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
                                     {"shortcut": shortcut, "platform": platform})[1]
                     self.assertTrue(result["accepted"])
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows global hotkeys")
+    def test_refused_capture_key_keeps_the_previous_shortcut(self):
+        from flow.home.demo import FakeHotkeys
+
+        h = Pumped(self)
+        h.home.hotkeys = FakeHotkeys()
+        h.home.hotkeys.rebind_capture = mock.Mock(return_value=False)
+        h.profile.hotkeys["ask_once"] = "alt+shift+2"
+        status, result = h.call("POST", "/api/settings/recorder",
+                                {"action": "ask_once", "shortcut": "alt+shift+3"})
+        self.assertEqual(status, 400)
+        self.assertIn("Windows could not register", str(result))
+        self.assertEqual(h.profile.hotkeys["ask_once"], "alt+shift+2")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows global hotkeys")
+    def test_undo_restores_a_hand_edited_capture_key(self):
+        from flow.home.demo import FakeHotkeys
+
+        h = Pumped(self)
+        h.home.hotkeys = FakeHotkeys()
+        h.home.hotkeys.rebind_capture = mock.Mock(return_value=True)
+        h.profile.hotkeys[" ASK_ONCE "] = "alt+shift+2"
+        status, page = h.call("POST", "/api/settings/recorder",
+                              {"action": "ask_once", "shortcut": "alt+shift+3"})
+        self.assertEqual(status, 200)
+        status, _ = h.call("POST", "/api/settings/recorder", {"undo": page["recorder"]["undo"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(h.profile.hotkeys["ask_once"], "alt+shift+2")
+        h.home.hotkeys.rebind_capture.assert_called_with("ask_once", "alt+shift+2")
+
+    def capture_settings(self):
+        from flow.home.demo import FakeHotkeys
+
+        h = Pumped(self)
+        keys = h.home.hotkeys = FakeHotkeys()
+        keys.failed = []
+        def register(action, shortcut):
+            if shortcut:
+                keys.chosen[action] = shortcut
+            else:
+                keys.chosen.pop(action, None)
+            if action in keys.failed:
+                keys.failed.remove(action)
+            return True
+
+        keys.rebind_capture = register
+        return h, keys
+
+    def test_retry_inactive_capture_does_not_bypass_other_owners(self):
+        h, keys = self.capture_settings()
+        keys.failed.append("ask_once")
+        keys.chosen.pop("ask_once", None)
+        h.profile.hotkeys = {" ASK_ONCE ": "alt+shift+2", "ask_once": "invalid"}
+        page = h.call("GET", "/api/settings")[1]
+        row = next(r for r in page["shortcuts"]["hotkeys"] if r["action"] == "ask_once")
+        self.assertIn("Not active", row["note"])
+        self.assertEqual(row["override"], "alt+shift+2")
+        body = {"action": "ask_once", "shortcut": "alt+shift+2", "platform": "win32"}
+        validate = "/api/settings/recorder/validate"
+        self.assertTrue(h.call("POST", validate, body)[1]["accepted"])
+        other = {**body, "action": "refine_once"}
+        self.assertFalse(h.call("POST", validate, other)[1]["accepted"])
+        status, page = h.call("POST", "/api/settings/recorder", body)
+        self.assertEqual(status, 200)
+        self.assertTrue(page["recorder"]["accepted"])
+        self.assertEqual(keys.chosen["ask_once"], body["shortcut"])
+        self.assertFalse(keys.failed)
+
+    def test_failed_save_restores_active_capture_and_undo_token(self):
+        h, keys = self.capture_settings()
+        h.profile.hotkeys = {"ask_once": "alt+shift+2", " ASK_ONCE ": "invalid"}
+        keys.chosen["ask_once"] = "alt+shift+2"
+        path = "/api/settings/recorder"
+        body = {"action": "ask_once", "shortcut": "alt+shift+3"}
+        with mock.patch.object(h.profile, "save", return_value=False):
+            self.assertEqual(h.call("POST", path, body)[0], 400)
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
+        self.assertEqual(h.profile.hotkeys, {"ask_once": "alt+shift+2", " ASK_ONCE ": "invalid"})
+        page = h.call("POST", path, body)[1]
+        token = {"undo": page["recorder"]["undo"]}
+        with mock.patch.object(h.profile, "save", return_value=False):
+            self.assertEqual(h.call("POST", path, token)[0], 400)
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+3")
+        self.assertEqual(h.profile.hotkeys, {"ask_once": "alt+shift+3"})
+        self.assertEqual(h.call("POST", path, token)[0], 200)
+        self.assertEqual(keys.chosen["ask_once"], "alt+shift+2")
+
     def test_settings_delivers_the_dedicated_native_recorder_queue_once(self):
         from flow.home.demo import FakeHotkeys
 
@@ -368,6 +455,28 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
 
 
 class TestThisMacCaptureGuards(unittest.TestCase):
+    def test_windows_requests_pause_without_toggling_a_paused_player(self):
+        import threading
+        from flow import media
+
+        started = threading.Event()
+        resume = threading.Event()
+
+        def wait_for_player(*args, **kwargs):
+            started.set()
+            resume.wait(2)
+
+        with mock.patch.object(media.sys, "platform", "win32"), \
+                mock.patch.object(media.subprocess, "run", side_effect=wait_for_player) as run:
+            self.assertTrue(media.pause(SimpleNamespace(pause_media=True)))
+            self.assertTrue(started.wait(1))
+            try:
+                self.assertIn("TryPauseAsync()", run.call_args.args[0][-1])
+                media._pause_windows()
+                run.assert_called_once()
+            finally:
+                resume.set()
+
     def test_ignored_app_refuses_capture_and_pause_media_runs_only_when_enabled(self):
         import threading
         from flow.session import Session
@@ -378,8 +487,10 @@ class TestThisMacCaptureGuards(unittest.TestCase):
         session._closed = False
         session._lifecycle = threading.Lock()
         session._mic_on_loan = ""
-        with self.assertRaisesRegex(RuntimeError, "Flow ignores Music.exe"):
-            session.start()
+        for platform, device in (("win32", "This PC"), ("darwin", "This Mac")):
+            with mock.patch.object(sys, "platform", platform), \
+                    self.assertRaisesRegex(RuntimeError, f"Flow ignores Music.exe.*Settings › {device}"):
+                session.start()
 
         session.target_app = "Terminal.exe"
         session.profile.pause_media = True

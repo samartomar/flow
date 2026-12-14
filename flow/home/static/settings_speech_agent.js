@@ -82,7 +82,7 @@
       scheduleProgress(model, data.ask_live?.packs || [], context);
       return `<div class="settings-rows settings-speech-rows">` +
         `<div class="settings-value-row"><span class="settings-name">Recognition</span>` +
-        `<span class="settings-value">On this Mac. Your voice never leaves it.</span></div>` +
+        `<span class="settings-value">On ${context.HERE}. Your voice never leaves it.</span></div>` +
         `<div class="settings-value-row settings-speech-build"><span class="settings-name">Model</span>` +
         `<span class="settings-value">${modelValue(model)}</span>${modelControl(model)}</div>` +
         `<div class="settings-value-row"><span class="settings-name">Accuracy</span>` +
@@ -153,7 +153,7 @@
         "</select>" :
         `<span class="settings-agent-current"><strong>${esc(data.agent?.label || agentNames[currentAgent] || currentAgent)}</strong>` +
         `${currentAgent === "auto" ? "" : context.icon("check", context.C.text, 14)}</span>` +
-        `<span class="settings-detail">${currentAgent === "auto" ? "Choose the agent Ask uses" : "Found on this Mac"}</span>`;
+        `<span class="settings-detail">${currentAgent === "auto" ? "Choose the agent Ask uses" : `Found on ${context.HERE}`}</span>`;
       const readAloud = data.ask?.speaks ? window.FlowSettings.switchRow({
         name: "Read answers aloud", value: "Speak Ask’s answers as they arrive",
         on: !!data.ask?.read_answers, action: "read-answers",

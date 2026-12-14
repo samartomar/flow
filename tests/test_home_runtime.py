@@ -64,7 +64,7 @@ class TestHomeShellComposition(unittest.TestCase):
 
     def test_native_open_is_shared_and_ask_rows_do_not_enter_legacy_ask(self):
         self.assertIn("function openFlowWindow(tab, item = \"\")", self.source)
-        self.assertIn('api("flow-window/open", {tab, item})', self.source)
+        self.assertIn('api("flow-window/open", {tab, item, inline: true})', self.source)
         context = self.source[self.source.index("function pageContext()"):]
         context = context[:context.index("\n  }\n")]
         self.assertIn("openFlowWindow", context)

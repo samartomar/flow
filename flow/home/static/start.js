@@ -59,9 +59,8 @@
 
   function welcome(data) {
     const modes = [["mic", "Dictate", "Talk, and your words land where you were typing."],
-      MAC ? ["note", "Notes", "Type or dictate. Notes save automatically."]
-        : ["refine", "Refine", "Say “polish that”, and Flow rewrites what just landed."],
-      ["ask", "Ask", MAC ? "Type or dictate a draft. Click Send to ask." : "Ask your coding agent about your project, by voice."]];
+      ["note", "Notes", "Type or dictate. Notes save automatically."],
+      ["ask", "Ask", "Type or dictate a draft. Click Send to ask."]];
     return `${heading("Talk, and Flow writes it")}<div class="modes">${modes.map(([glyph, name, copy]) =>
       `<div class="mode"><span class="g ${glyph}">${icon(glyph)}</span><b>${name}</b><p>${copy}</p></div>`).join("")}</div>
       <label class="fr-name">What should Flow call you?
@@ -71,7 +70,8 @@
   }
 
   function permissions() {
-    if (!MAC && !state.access) return `${heading("Permissions", "This PC needs no Mac permission switches. Flow is ready to check your talk keys next.")}`;
+    if (!MAC && !state.access) return `${heading("Microphone access", "Allow desktop apps to access your microphone in Windows Settings. You’ll test it after the talk keys.")}
+      <button type="button" class="btn" data-act="fr-access" data-value="windows-microphone">Open microphone settings</button>`;
     const access = state.access || state.data.mac_access || {};
     const rows = [["mic", "Microphone", "To hear you"], ["listen", "Input Monitoring", "To notice when you hold the keys"],
       ["ax", "Accessibility", "To paste where you were typing"]];
@@ -182,7 +182,7 @@
     const model = state.data.model;
     return `${heading("You’re set")}<div class="hint">${icon("terminal")}<span>Open your terminal or editor and click where you’d type.</span></div>
       <div class="hint">${icon("mic")}<span>Hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span> and talk. Let go, and the words land.</span></div>
-      <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, ${MAC ? "Notes" : "Refine"} or Ask.</span></div>
+      <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, Notes or Ask.</span></div>
       <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div>
       ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelLine(model.final, "writes the words that get pasted and draws the live preview") : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
       ${model.alternative && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`}`;
@@ -231,7 +231,7 @@
     const views = [welcome, permissions, keys, mic, languages, style, practice, history, done];
     const body = views[state.step](data);
     const action = primary();
-    return `<div class="fr"><header class="frtop"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="brand"><span class="mark">${icon("voice")}</span>Flow</div><nav class="steps" aria-label="First-run progress">${LABELS.map((label, index) =>
+    return `<div class="fr"><header class="frtop">${MAC ? '<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>' : ""}<div class="brand"><span class="mark">${icon("voice")}</span>Flow</div><nav class="steps" aria-label="First-run progress">${LABELS.map((label, index) =>
       `<span class="${index < state.step ? "done" : index === state.step ? "on" : ""}" ${index === state.step ? 'aria-current="step"' : ""}>${index < state.step ? icon("check") : ""}${label}</span>`).join("")}</nav>
       ${state.step < 8 ? '<button type="button" class="btn sm skip" data-act="fr-skip">Skip setup</button>' : ""}</header>
       <main class="frmain"><section class="frcard fr-body">${body}<footer class="frfoot">${state.step > 0 && state.step < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}

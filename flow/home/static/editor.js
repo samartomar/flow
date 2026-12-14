@@ -1,5 +1,5 @@
 "use strict";
-// The expanded Mac workspace lives inside Home's existing page and navigation.
+// The expanded workspace lives inside Home's existing page and navigation.
 window.FlowEditor = (() => {
   let close;
   function unmount() { if (close) close(); close = null; }

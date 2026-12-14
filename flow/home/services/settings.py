@@ -2,9 +2,23 @@
 
 import queue
 
+from ...shortcuts import parsed_overrides
 from .. import api as _api
 from . import SERVICES
 from .settings_mac_data import MacDataService, open_at_login as _open_at_login
+
+
+def _hotkey_overrides(profile):
+    return {action: combo for action, combo, _ in parsed_overrides(getattr(profile, "hotkeys", {}))}
+
+
+def _with_hotkey(table, action, shortcut):
+    # Preserve all unrelated entries, including hand edits we cannot parse.
+    result = {key: value for key, value in table.items()
+              if not isinstance(key, str) or key.strip().lower() != action}
+    if shortcut:
+        result[action] = shortcut
+    return result
 
 
 @SERVICES.register
@@ -40,9 +54,12 @@ class SettingsService:
 
         live = self.api._call(read)
         chosen = getattr(hotkeys, "chosen", {}) if hotkeys is not None else {}
-        overrides = getattr(profile, "hotkeys", {}) if profile is not None else {}
+        overrides = _hotkey_overrides(profile)
         table = getattr(hotkeys, "shortcuts", None) if hotkeys is not None else None
         notes = dict(getattr(table, "clashes", {}) or {})
+        for action in getattr(hotkeys, "failed", ()) or ():
+            if action in ("ask_once", "refine_once"):
+                notes[action] = "Not active. Choose Change to retry this shortcut or pick another."
         for action in getattr(table, "voiceover", ()) or ():
             notes[action] = ("off while VoiceOver runs: it uses Control+Option, and Flow "
                              "gives those keys back until it stops")
@@ -169,12 +186,14 @@ class SettingsService:
 
         return speech_card(self.api)
 
-    def _owned_bindings(self) -> list[str]:
+    def _owned_bindings(self, action="") -> list[str]:
         profile = self.api.profile
         if profile is None:
             return []
-        return [profile.chord, profile.ask_chord,
-                *getattr(profile, "hotkeys", {}).values(),
+        overrides = _hotkey_overrides(profile)
+        if action in ("ask_once", "refine_once") and action in getattr(self.api.home.hotkeys, "failed", ()):
+            overrides.pop(action, None)
+        return [profile.chord, profile.ask_chord, *overrides.values(),
                 *getattr(profile, "style_shortcuts", {}).values()]
 
     def recorder_validate(self, body: dict) -> dict:
@@ -182,7 +201,7 @@ class SettingsService:
 
         action = body.get("action", "")
         return validate(_shortcut(body), platform=body.get("platform"),
-                        owned=self.api._owned_bindings(),
+                        owned=self.api._owned_bindings(action),
                         allow_modifier_only=action in ("dictate", "ask"),
                         allow_buttons=not action or action in ("dictate", "ask"))
 
@@ -234,6 +253,39 @@ class SettingsService:
             previous.stop()
         return True
 
+    def _save_recording(self, action, shortcut):
+        """Keep the Windows registration and profile together, including on Undo."""
+        keys = self.api.home.hotkeys
+        register = getattr(keys, "rebind_capture", None)
+        if action not in ("ask_once", "refine_once") or not callable(register):
+            self.api._call(lambda: self.api._assign_recorded(action, shortcut))
+            self.api._save()
+            return
+
+        def apply():
+            profile = self.api.profile
+            original = profile.hotkeys
+            previous = keys.chosen.get(action, "")
+            inactive = action in getattr(keys, "failed", ())
+            if not register(action, shortcut):
+                raise ApiError("Windows could not register this shortcut. Try another key.")
+            try:
+                profile.hotkeys = _with_hotkey(original, action, shortcut)
+                if not profile.save():
+                    raise ApiError(f"could not save {profile.path}")
+            except Exception:
+                profile.hotkeys = original
+                if not register(action, previous):
+                    # Another program may have claimed the old key during the save.
+                    if register(action, "") and action not in keys.failed:
+                        keys.failed.append(action)
+                    raise ApiError("Could not restore the previous shortcut. Restart Flow.")
+                if inactive and action not in keys.failed:
+                    keys.failed.append(action)
+                raise
+
+        self.api._call(apply)
+
     def record_shortcut(self, body: dict) -> dict:
         import secrets
 
@@ -247,11 +299,7 @@ class SettingsService:
                 raise ApiError("that recording has already been undone or is too old")
             action, shortcut = previous
 
-            def restore() -> None:
-                self.api._assign_recorded(action, shortcut)
-
-            self.api._call(restore)
-            self.api._save()
+            self._save_recording(action, shortcut)
             if not self.api._refresh_hold(action):
                 raise ApiError("the previous hold could not be restored; restart Flow to use it")
             self.api.home.recorder_undo.pop(token, None)
@@ -262,18 +310,14 @@ class SettingsService:
         if action not in ("dictate", "ask", *HOTKEY_LABELS) \
                 and not str(action).startswith("style:"):
             raise ApiError("record the Dictate or Ask hold, a Flow shortcut, or a style key")
-        result = validate(_shortcut(body), owned=self.api._owned_bindings(),
+        result = validate(_shortcut(body), owned=self.api._owned_bindings(action),
                           allow_modifier_only=action in ("dictate", "ask"),
                           allow_buttons=not action or action in ("dictate", "ask"))
         if not result["accepted"]:
             return {**self.api.settings({}), "recorder": {"undo": None, **result}}
         previous = self.api._recorded_value(action)
 
-        def apply() -> None:
-            self.api._assign_recorded(action, result["binding"])
-
-        self.api._call(apply)
-        self.api._save()
+        self._save_recording(action, result["binding"])
         if not self.api._refresh_hold(action):
             self.api._call(lambda: self.api._assign_recorded(action, previous))
             self.api._save()
@@ -294,7 +338,7 @@ class SettingsService:
         if action == "ask":
             return self.api.profile.ask_chord
         if action in HOTKEY_LABELS:
-            return getattr(self.api.profile, "hotkeys", {}).get(action, "")
+            return _hotkey_overrides(self.api.profile).get(action, "")
         return getattr(self.api.profile, "style_shortcuts", {}).get(action.split(":", 1)[1], "")
 
     def _assign_recorded(self, action: str, shortcut: str) -> None:
@@ -303,12 +347,7 @@ class SettingsService:
         elif action == "ask":
             self.api.profile.ask_chord = shortcut
         elif action in HOTKEY_LABELS:
-            table = dict(self.api.profile.hotkeys)
-            if shortcut:
-                table[action] = shortcut
-            else:
-                table.pop(action, None)
-            self.api.profile.hotkeys = table
+            self.api.profile.hotkeys = _with_hotkey(self.api.profile.hotkeys, action, shortcut)
         else:
             key = action.split(":", 1)[1]
             if key not in self.api.profile.style_keys():
@@ -466,12 +505,7 @@ class SettingsService:
                     raise ApiError(f"{shortcut}: {why}")
 
         def apply() -> None:
-            table = dict(profile.hotkeys)
-            if shortcut:
-                table[action] = shortcut
-            else:
-                table.pop(action, None)
-            profile.hotkeys = table
+            profile.hotkeys = _with_hotkey(profile.hotkeys, action, shortcut)
 
         self.api._call(apply)
         self.api._save()
