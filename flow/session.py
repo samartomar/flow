@@ -71,7 +71,7 @@ from .phonetic import MATCH_THRESHOLD, similarity
 from .profile import SCREEN_DEFAULT, SCREEN_MODES, path_key
 from .refine import TIMEOUT_SEC as REFINE_TIMEOUT_SEC
 from .refine import MAX_CHARS as REFINE_MAX_CHARS
-from .refine import ASK_TIMEOUT_SEC, EFFORT_DEFAULT, EFFORTS, Health
+from .refine import ASK_TIMEOUT_SEC, EFFORT_DEFAULT, Health
 from .refine import app_note, ask, available, can_see, named, refine, tail_sent
 from .thread import ASK_CONTEXT_CHARS, Thread
 

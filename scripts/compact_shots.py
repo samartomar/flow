@@ -1,4 +1,4 @@
-"""Photograph the compact pill in every state it can draw, against a fake session.
+"""Photograph historical compact pill states against a fake session.
 
 `shots.py` does this for the shipped design; this is the same discipline for the
 second one. The real `CompactPill` drives against `shots.FakeSession` — no
@@ -36,7 +36,7 @@ for is captured as a PNG, so "it renders" is a set of pictures and not a claim:
   needs-cli a tap with no agent CLI: what the other two modes need
 
 Everything above the last six is the panel flow, which since 2026-11-22 is a setting
-(`Profile.panel_flows`) and is photographed with it on. The last six are the product:
+(`Profile.panel_flows`) and is photographed with it on. The next six show the later flow:
 
   flow-rewriting  "make it an email", said after the words landed: the pill, and
                   under it what is being written and for how long
@@ -56,17 +56,30 @@ The gestures (tap cycles, hold talks) are logic, pinned headless in
 `tests/test_ui_compact.py`; what only pixels can prove is that the ring, the
 tint and the meter land where `design/compact/Main.dc.html` says they do.
 
-    uv run --with pillow python scripts/compact_shots.py
+    uv run --with pillow python scripts/compact_shots.py --legacy-panels
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
+
+# Parse before importing Tk, Pillow or any desktop capture helpers.
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Capture historical compact pill states on the desktop.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--legacy-panels", action="store_true", required=True,
+                        help="Run the demo with a full-screen backdrop and legacy panels.")
+    parser.add_argument("--out", type=Path, metavar="DIR", help="PNG directory (default: .shots)")
+    args = parser.parse_args()
+
+import tkinter as tk  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -129,10 +142,9 @@ def box_shot(pill, name: str, margin: int = 26) -> None:
                  y + box.winfo_height() + margin), name)
 
 
-def main() -> None:
-    # `--out DIR`, as shots.py takes it: where the PNGs land (default `.shots`).
-    if "--out" in sys.argv:
-        shots.OUT = Path(sys.argv[sys.argv.index("--out") + 1]).resolve()
+def main(out: Path | None = None) -> None:
+    if out is not None:
+        shots.OUT = out.resolve()
     sess = shots.FakeSession()
     pill = CompactPill(sess)
 
@@ -864,4 +876,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(args.out)
