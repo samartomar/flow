@@ -155,7 +155,6 @@ PILL_ALPHA = 0.94
 
 SPLIT_OPEN_SEC = 0.150
 SPLIT_CLOSE_SEC = 0.300
-SPLIT_GAP = 6
 SPLIT_W = PILL_W
 IDLE_W, IDLE_H = 40, 8
 METER_W, METER_H = 112, 30
@@ -501,20 +500,6 @@ CONTINUE_W = 132
 #: where the one irreversible chip has always been.
 EDIT_LABEL = "Edit"
 EDIT_W = 62
-
-#: The editor's own window, in design px — the same width as the palette's standalone
-#: box. Spelled here rather than set to `BOX_W` because `BOX_W` is defined further down
-#: with the palette's own constants, and a forward reference that happens to work today
-#: is a NameError waiting for the day somebody moves one of them.
-EDITOR_W = 360
-#: Tall enough for a prompt's worth of text and no taller. It floats over the panel
-#: rather than replacing it, and a box that covered the result would hide the thing being
-#: corrected.
-EDITOR_H = 220
-#: The button row under the text. Escape and Ctrl+Enter both work — ui.py's editor binds
-#: both — but the buttons are the discoverable way out, and a shortcut nobody can find is
-#: not a way out.
-EDITOR_BTN_H = 30
 
 
 def _edit_rect(footer_y: int) -> tuple:
@@ -1348,7 +1333,6 @@ class CompactPill(tk.Tk):
     _focus_before_click = None
     _split_open_at = None
     _split_close_at = None
-    _split_hint_seen = False
     _split_hint = False
     _split_tooltip_visible = False
     _click_utterance = False

@@ -928,98 +928,6 @@
       "Audio arrived during the last silent hold, but Flow produced no words.";
   }
 
-  function renderSettings(d) {
-    window.flowTheme.apply(d.theme);
-    const mic = d.mic;
-    const sh = d.shortcuts;
-    const devices = [`<option value="" ${mic.chosen ? "" : "selected"}>The system default${!mic.chosen && mic.current ? " (" + esc(mic.current) + ")" : ""}</option>`]
-      .concat(mic.devices.map((dev) => `<option value="${esc(dev.name)}" ${dev.name === mic.chosen ? "selected" : ""}>${esc(dev.name)}</option>`)).join("");
-    const hot = sh.available ? `
-      <div class="hotkey"><span class="what">Talk</span>${keys(sh.chord.describe) || '<span class="note">off</span>'}<span class="grow"></span>${seg([["hold", "Hold"], ["toggle", "Toggle"]], sh.chord.gesture, "gesture", "How the talk keys work")}</div>
-      <div class="hotkey"><label class="what" for="chord-keys">Talk keys</label><input id="chord-keys" class="input mono grow" value="${esc(sh.chord.keys)}" placeholder="${MAC ? "ctrl+cmd" : "ctrl+win"} - empty turns it off"><button type="button" class="btn sm" data-act="chord">Save</button></div>
-      <div class="hotkey"><span class="what">Ask</span>${keys(sh.ask_chord.describe) || '<span class="note">off</span>'}<span class="grow"></span><span class="note">hold, ask, let go${MAC ? "; tap for the live voice" : ""}</span></div>
-      <div class="hotkey"><label class="what" for="ask-chord-keys">Ask keys</label><input id="ask-chord-keys" class="input mono grow" value="${esc(sh.ask_chord.keys)}" placeholder="${MAC ? "ctrl+opt+cmd" : "ctrl+alt+win"} - empty turns it off"><button type="button" class="btn sm" data-act="ask-chord">Save</button></div>
-      ${sh.hotkeys.map((h) => `
-      <div class="hotkey"><span class="what">${esc(h.label)}</span>${h.shortcut ? keys(h.shortcut) : '<span class="note">not registered</span>'}<span class="grow"></span>
-        <span class="rebind"><input class="input mono" data-hotkey="${esc(h.action)}" value="${esc(h.override)}" placeholder="${MAC ? "ctrl+opt+..." : "ctrl+alt+..."}" aria-label="New keys for ${esc(h.label)}">
-        <button type="button" class="btn sm" data-act="hotkey" data-action="${esc(h.action)}">Save</button></span></div>${h.note ? `
-      <p class="note">${esc(h.note)}</p>` : ""}`).join("")}
-      <p class="fine">Hold and Toggle change now. New keys take effect the next time Flow starts.${MAC ? " On a Mac, opt is Alt and cmd is Win: a profile means the same keys on both." : ""}</p>`
-      : `<p class="note">${sh.lite ? "No global shortcuts in Lite: hold the pill to talk. Nothing to grant but the microphone." : "Global shortcuts are off for this launch."}</p>`;
-    const ws = d.workspaces;
-    const wsRows = ws.recent.map((p) => `
-      <div class="ws"><label><input type="radio" name="ws" value="${esc(p)}" data-change="ws" ${p === ws.current ? "checked" : ""}>${icon("folder", C.green, 16)}<span class="mono ellipsis">${esc(p)}</span></label>
-        <button type="button" class="icon-btn" aria-label="Forget ${esc(p)}" data-act="ws-forget" data-path="${esc(p)}">${icon("x", C.soft, 14)}</button></div>`).join("");
-    return `
-      <div class="page-head"><div class="grow"><h1>Settings</h1><p class="sub">Everything Flow remembers about how you like it. The pill never grows one of these.</p></div></div>
-      ${d.profile ? "" : '<section class="card tight"><p class="note warn">Flow was started with --no-profile: changes here last until it quits.</p></section>'}
-      <div class="split">
-        <div class="col">
-          <section class="card">
-            <h2>Check microphone</h2>
-            <p id="silent-hold" class="note" ${mic.last_silent_blocks == null ? "hidden" : ""}>${silentHoldMessage(mic.last_silent_blocks)}</p>
-            <label for="mic">Change microphone</label>
-            <div class="row"><select id="mic" class="grow" data-change="mic" aria-label="Microphone">${devices}</select>${bars(12)}</div>
-            <p class="note">${mic.flag ? "Chosen by --device for this launch. " : ""}${mic.chosen || mic.flag
-              ? "If it goes away, Flow keeps trying this one and tells you - it never switches to another on its own."
-              : `Follows the one ${OS} uses, and moves with it when you plug something in.`}</p>
-            <button type="button" class="btn sm" data-act="mic-check">Test microphone</button>
-            <span id="mic-check-status" class="note" role="status"></span>
-          </section>
-          <section class="card"><h2>Shortcuts</h2>${hot}</section>
-          <section class="card">
-            <h2>Saying send</h2>
-            <div class="row"><select id="send" data-change="send" aria-label="Send word">${d.send.presets.concat(d.send.presets.includes(d.send.word) ? [] : [d.send.word]).map((w) =>
-              `<option value="${esc(w)}" ${w === d.send.word ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>
-              <p class="note grow">Say &ldquo;${esc(d.send.word)}&rdquo; on its own to send${d.send.pastes ? `, or &ldquo;${esc(d.send.enter_word)}&rdquo; to send and press Enter` : ""}.</p></div>
-            <p class="fine">Each word here was tested against hundreds of real recordings so it does not fire by accident.</p>
-          </section>
-          <section class="card">
-            <h2>Start and update</h2>
-            <div class="setting"><div class="text"><b>Load the speech model when Flow starts</b><span class="note">The first words come faster; starting takes a moment longer.</span></div>${sw(d.startup.warm, "warm", "Load the model at startup")}</div>
-            <div class="setting"><div class="text"><b>Flow ${esc(d.version)}</b><span class="note" id="update-line">${d.startup.check ? "Flow asks GitHub about updates once at each start." : "Flow asks for updates only when you press Check now."}</span></div>${sw(d.startup.check, "check-update", "Check for updates automatically")}<button type="button" class="btn" data-act="update">${icon("refresh", C.text, 15)}Check now</button></div>
-          </section>
-        </div>
-        <div class="col">
-          <section class="card">
-            <div class="row"><h2 class="grow">Workspaces</h2><button type="button" class="btn" data-act="ws-add">${icon("plus", C.text, 15)}Add a folder</button></div>
-            <p class="note">The project folder Ask and Refine answer about. Kept notes are written there.</p>
-            <div class="col">${wsRows}
-              <div class="ws"><label><input type="radio" name="ws" value="" data-change="ws" ${ws.current ? "" : "checked"}>${icon("chat", C.soft, 16)}<span class="note">No workspace: just talk</span></label></div>
-            </div>
-            <div class="row"><input id="ws-path" class="input mono grow" placeholder="or paste a folder path" aria-label="Folder path"><button type="button" class="btn sm" data-act="ws-add-path">Add</button></div>
-          </section>
-          <section class="card">
-            <h2>Ask</h2>
-            <p class="note">Which lens Ask answers through, and whether answers are read aloud, are on <a href="#/lenses">Lenses</a>.</p>
-          </section>
-          <section class="card">
-            <h2>Appearance</h2>
-            <div class="setting"><div class="text"><b>Home theme</b><span class="note">Light, dark, or the same as ${OS}. The pill always stays dark.</span></div>${seg([["light", "Light"], ["dark", "Dark"], ["system", "System"]], d.theme, "theme", "Home theme")}</div>
-          </section>
-          ${MAC ? "" : `<section class="card">
-            <h2>The pill</h2>
-            <div class="setting"><div class="text"><b>Show a panel while I refine and ask</b><span class="note">The earlier flow: a panel rises above the pill and a rewrite waits there for Send. Off, a rewrite goes straight where you were typing and an answer shows on a card.</span></div>${sw(d.flows.panel, "panel-flows", "Show a panel while I refine and ask")}</div>
-          </section>`}
-          <section class="card">
-            <h2>What Refine writes</h2>
-            <p class="note">Refine writes in the style you select, everywhere, unless a program has its own. <a href="#/styles">Styles</a> shows each one in full and lets you change it or add your own.</p>
-          </section>
-          <section class="card">
-            <h2>What leaves ${HERE}</h2>
-            <div class="privacy">${icon("circlecheck", C.green, 18)}<div class="col"><b>Your voice never does</b><span class="note">Speech is recognised here. No account, no key.</span></div></div>
-            <div class="privacy">${icon("terminal", C.blue, 18)}<div class="col"><b>Ask and Refine send text to your agent CLI</b><span class="note">The words, and the workspace path when one is set.</span></div></div>
-            <div class="privacy">${icon("lock", C.soft, 18)}<div class="col"><b>The program in front picks its style only if you gave it one</b><span class="note">Its name is checked against your list when you refine. Window titles are not read for this, and nothing is kept or sent.</span></div></div>
-            <div class="privacy">${icon("lock", C.soft, 18)}<div class="col"><b>The trace keeps timings and counts, never words</b><span class="note">Flow's own diagnostics, on ${HERE}.</span></div></div>
-            <div class="privacy">${icon("history", d.history && d.history.keeping ? C.green : C.soft, 18)}<div class="col"><b>${d.history && d.history.keeping
-              ? `History keeps your words for ${esc(d.history.days)} days`
-              : d.history && d.history.choice === "off" ? "History is off: your words are not kept" : "History keeps nothing until you choose"}</b><span class="note">On ${HERE} only. <a href="#/history">History</a> changes it.</span></div></div>
-            <div class="row wrap"><button type="button" class="btn sm" data-act="open" data-what="settings">${icon("folder", C.text, 14)}Settings folder</button><button type="button" class="btn sm" data-act="open" data-what="trace">${icon("folder", C.text, 14)}Trace folder</button></div>
-          </section>
-        </div>
-      </div>`;
-  }
-
   // ------------------------------------------------------------------ Voice
   // A sentence as Flow heard it: missed words struck, extra words marked.
   function diff(steps) {
@@ -1175,20 +1083,6 @@
         ${d.profile ? `<p class="fine">Kept in <span class="mono">${esc(d.path)}</span>, a plain file you can open. Choosing "Don't keep it" later deletes it.</p>`
           : '<p class="note warn">Flow was started with --no-profile, so there is nowhere to keep a history this launch.</p>'}
       </section>`;
-  }
-
-  function entryMeta(e) {
-    if (e.kind === "set_aside") {
-      return `<span class="where">${icon("aside", C.amber, 14)}Not pasted · Unclear speech</span>`;
-    }
-    const where = e.app ? `<span class="where">${icon("terminal", C.muted, 14)}${esc(e.app)}</span>` : "";
-    const parts = [];
-    if (e.kind === "refined") parts.push(`refined by ${esc(e.cli || "the CLI")}${e.secs != null ? ` in ${esc(e.secs)} s` : ""}`);
-    else if (e.words) parts.push(`${esc(e.words)} word${e.words === 1 ? "" : "s"}`);
-    const how = e.how === "not pasted" || e.how === "not copied"
-      ? `<span class="bad" title="${esc(e.note || "")}">${esc(e.how)}</span>` : esc(e.how || "");
-    if (how) parts.push(how);
-    return `${where}<span class="fine">${parts.join(" &middot; ")}</span>${e.fixed ? '<span class="badge">fixed here</span>' : ""}`;
   }
 
   function fixForm(e, lexicon) {
@@ -1371,7 +1265,6 @@
   }
 
   // ------------------------------------------------------------------ the first run
-  const START_STEPS = ["welcome", "permissions", "keys", "mic", "languages", "style", "practice", "history"];
   const START_LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Languages", "Style", "Practice", "History"];
   let startStep = 0;
   let startStyle = "prompt";
