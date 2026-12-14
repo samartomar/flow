@@ -114,7 +114,6 @@ from .theme import (
     RECOVER, STRIP, REFINE as REFINE_TINT,
 )
 from . import kinds
-from . import live
 from .snapshot import build_snapshot
 from .notifications import Notifications
 
@@ -847,19 +846,6 @@ def _capsule_ring(c: tk.Canvas, x1, y1, x2, y2, colour: str, width=1) -> None:
     pts = _capsule_points(x1, y1, x2, y2, inset=inset)
     pts = pts + [pts[0]]
     c.create_line(_flat(pts), fill=colour, width=width)
-
-
-#: How much of the last handover the menu's Paste last row quotes: enough to recognise
-#: the words, short enough that the menu stays the width its other rows set.
-MENU_QUOTE_CHARS = 34
-
-
-def _menu_quote(text: str) -> str:
-    """The words Paste last would paste, as one quoted menu line."""
-    flat = " ".join(text.split())
-    if len(flat) > MENU_QUOTE_CHARS:
-        flat = flat[: MENU_QUOTE_CHARS - 1].rstrip() + "…"
-    return f"“{flat}”"
 
 
 def _hit(rect, x, y) -> bool:
@@ -4549,19 +4535,6 @@ class CompactPill(tk.Tk):
             opener()
         else:
             self._open_home("notes")
-
-    def _add_live_row(self, m) -> None:
-        """The live voice in Ask, ticked (`flow.live`). Only where it can run - the
-        extra installed and codex there - so the row never offers a voice that will
-        not come; the guide says how to get it."""
-        session = self.session
-        on = getattr(session, "live_voice", None)
-        if (self.lite or not isinstance(on, bool)
-                or getattr(session, "profile", None) is None or live.available()):
-            return
-        self._live_var = tk.BooleanVar(master=self, value=on)
-        m.add_checkbutton(label="Live voice in Ask (codex)", variable=self._live_var,
-                          command=lambda: session.set_live_voice(self._live_var.get()))
 
     def _add_landing_row(self, m) -> None:
         """Whether this app holds a draft, ticked: the switch the tap makes, reachable

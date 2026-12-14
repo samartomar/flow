@@ -323,6 +323,20 @@ class TestWindowStates(unittest.TestCase):
         with mock.patch("flow.flow_window._system_dark", return_value=True):
             self.assertEqual(w.palette, __import__("flow.theme", fromlist=["DARK"]).DARK)
 
+    def test_lens_selection_repeats_only_after_again_as(self):
+        from flow.flow_window_tk import TkFlowWindow
+
+        view = TkFlowWindow.__new__(TkFlowWindow)
+        view.window = mock.Mock(lens_repeat=False)
+        view._lens_selected("business")
+        view.window.choose_lens.assert_called_once_with("business")
+        view.window.again_as.assert_not_called()
+
+        view.window.lens_repeat = True
+        view._lens_selected("architecture")
+        view.window.again_as.assert_called_once_with("architecture")
+        view.window.choose_lens.assert_called_once_with("business")
+
     def test_empty_composer_never_submits_its_placeholder_as_a_question(self):
         from flow.flow_window_tk import TkFlowWindow
 

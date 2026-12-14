@@ -41,8 +41,8 @@ from .lexicon import (
 )
 from . import paint, tray
 from .notes import Notes
-from .profile import DESIGNS, path_key, resolve_workspace
-from .refine import EFFORT_DEFAULT, EFFORTS, available
+from .profile import DESIGNS, resolve_workspace
+from .refine import available
 from .session import CONVERSE, DICTATE, REFINE, Session, State
 from .stats import today_note
 from .thread import MAX_TURNS as THREAD_MAX_TURNS

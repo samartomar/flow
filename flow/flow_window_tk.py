@@ -2009,9 +2009,3 @@ class TkFlowWindow:
 
     def transcript_text(self):
         return "\n".join(getattr(self.transcript, "plain", []))
-
-    def _lenses(self):
-        return [(row.key, row.label) for row in self.window.lens_rows()]
-
-    def _again(self, key):
-        self.window.again_as(key)
