@@ -729,7 +729,16 @@ class History:
             with tmp.open("w", encoding="utf-8", newline="\n") as f:
                 for e in self._items:
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
-            tmp.replace(self.path)
+            # Windows can briefly lock the just-appended file. Retry the move
+            # before another append can hide a failed retention rewrite.
+            for delay in (0.04, 0.08, 0.16, None):
+                try:
+                    tmp.replace(self.path)
+                    break
+                except OSError as exc:
+                    if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                        raise
+                    time.sleep(delay)
             self.error = ""
             self.unreadable = 0
             return True
