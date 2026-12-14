@@ -56,9 +56,11 @@
     const checkAction = v.check.state === "ready" ? "check-record" : v.check.state === "recording" ? "check-stop" : "check-start";
     const checkLabel = v.check.state === "ready" ? "Record sentence" : v.check.state === "recording" ? "Stop recording" : v.check.state === "decoding" ? "Decoding…" : "Measure again";
     const measuring = v.check.state === "decoding";
-    const checkDetail = v.check.state === "ready" ? v.check.sentence : v.check.state === "recording" ? `Recording sentence ${v.check.index + 1} of ${v.check.total}` : v.check.note || v.check.error || trend;
+    const cancelCheck = ["ready", "recording", "decoding"].includes(v.check.state)
+      ? '<button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button>' : "";
+    const checkDetail = v.check.state === "ready" ? [v.check.note, v.check.sentence].filter(Boolean).join(" · ") : v.check.state === "recording" ? `Recording sentence ${v.check.index + 1} of ${v.check.total}` : v.check.note || v.check.error || trend;
     const names = v.languages.choices.filter((row) => v.languages.selected.includes(row.code)).map((row) => row.name);
-    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></div><div class="row"><span class="name">Tuned to</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(names.join(", "))}<span class="sub">${context.esc(v.languages.unsupported)}</span></span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>`;
+    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Tuned to</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(names.join(", "))}<span class="sub">${context.esc(v.languages.unsupported)}</span></span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>`;
   }
 
   function modal(context) {
@@ -122,6 +124,9 @@
     },
     "check-record": (_element, context) => {
       return context.run(() => context.api("voice/check", {action: "record", page: "dictate"}));
+    },
+    "check-cancel": (_element, context) => {
+      return context.run(() => context.api("voice/check", {action: "cancel", page: "dictate"}));
     },
     "check-stop": (_element, context) => {
       return context.run(() => context.api("voice/check", {action: "stop", page: "dictate"}));

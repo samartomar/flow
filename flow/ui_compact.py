@@ -2013,6 +2013,9 @@ class CompactPill(tk.Tk):
                 else:
                     self._talk_start()
             elif name == "talk-end":
+                if not self._press_talking and self._mic_owner():
+                    self._side_since = None
+                    continue
                 # A hold released inside the settle still dictated: the side
                 # changes before its words are routed, never after.
                 self._settle_side()
@@ -3635,6 +3638,18 @@ class CompactPill(tk.Tk):
             self._split_tooltip_visible = False
             self._sync_shell()
 
+    def _mic_owner(self) -> str:
+        owner = getattr(self.session, "mic_on_loan", "")
+        return owner if isinstance(owner, str) else ""
+
+    def _mic_reserved(self) -> bool:
+        owner = self._mic_owner()
+        if not owner:
+            return False
+        self._mic_gone = False
+        self._say(owner)
+        return True
+
     def _talk_start(self, panel: bool = True) -> None:
         """The hold beginning, shared by the mouse pump and the `talk` hotkey.
 
@@ -3680,7 +3695,11 @@ class CompactPill(tk.Tk):
         self._handsfree_tail = False
         self._press_talking = True
         try:
-            self.session.talk_start()
+            if self.session.talk_start() is False:
+                self._press_talking = self.armed = False
+                self._side_since = None
+                self._mic_reserved()
+                return
         except Exception as exc:
             self._press_talking = False
             self.armed = False
@@ -3689,13 +3708,8 @@ class CompactPill(tk.Tk):
                 app = getattr(self.session, "target_app", "this app")
                 self._say(f"Flow doesn’t listen in {app}")
                 return
-            self._flash = FLASH_FRAMES
-            loan = getattr(self.session, "mic_on_loan", "")
-            if isinstance(loan, str) and loan:
-                # Flow Home is tuning to this voice: the microphone is fine and busy,
-                # so the strip says why instead of the slash that means "gone".
-                self._say(message)
-            else:
+            if not self._mic_reserved():
+                self._flash = FLASH_FRAMES
                 self._mic_gone = True
             return
         self._mic_gone = False
@@ -3873,6 +3887,8 @@ class CompactPill(tk.Tk):
         if self._handsfree:
             self._handsfree_off()
         else:
+            if self._mic_reserved():
+                return
             try:
                 self.session.start()
             except Exception:

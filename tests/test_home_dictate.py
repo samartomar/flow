@@ -224,6 +224,9 @@ const data = {
   html = page.render(data, context);
   assert.match(html, /Record sentence/);
   assert.match(html, /Read this sentence\./);
+  assert.match(html, /check-cancel/);
+  await page.actions['check-cancel']({}, context);
+  assert.equal(calls[calls.length - 2][1].action, 'cancel');
   await page.actions['check-record']({}, context);
   assert.equal(calls[calls.length - 2][0], 'voice/check');
   assert.equal(JSON.stringify(calls[calls.length - 2][1]), JSON.stringify({action: 'record', page: 'dictate'}));

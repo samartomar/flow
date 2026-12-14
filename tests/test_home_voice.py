@@ -306,6 +306,30 @@ class TestTheCompactPillSaysWhyItCannotListen(unittest.TestCase):
         p._send_since = None
         return p
 
+    def test_repeated_dictate_taps_on_a_borrowed_mic_never_draw_a_red_slash(self):
+        p = self.pill()
+        p.session.start.side_effect = RuntimeError("on loan")
+        p._mic_gone = p._handsfree = p._click_utterance = p.armed = False
+        p._toggle()
+        p._toggle()
+        self.assertFalse(p._mic_gone)
+        self.assertFalse(p.armed)
+        self.assertIn("tuned", p._say.call_args.args[0])
+        p.session.mic_on_loan = ""
+        p.session.start.side_effect = None
+        p._toggle()
+        self.assertTrue(p.armed)
+        self.assertTrue(p._handsfree)
+
+    def test_a_refused_hold_does_not_claim_recording_started(self):
+        p = self.pill()
+        p.session.talk_start.side_effect = None
+        p.session.talk_start.return_value = False
+        p._talk_start()
+        self.assertFalse(p._press_talking)
+        self.assertFalse(p.armed)
+        self.assertIn("tuned", p._say.call_args.args[0])
+
     def test_a_hold_while_it_is_lent_says_why_and_draws_no_dead_microphone(self):
         p = self.pill()
         p._mic_gone = False
@@ -319,15 +343,39 @@ class TestTheCompactPillSaysWhyItCannotListen(unittest.TestCase):
 
 
 class TestTheAccuracyCheckEndToEnd(unittest.TestCase):
+    def test_idle_check_does_not_block_the_pill_or_another_mic_task(self):
+        h = Pumped(self)
+        h.call("/api/voice/check", {"action": "start", "page": "dictate"})
+        self.assertEqual(h.home.voice.check.state, "ready")
+        self.assertFalse(h.session.mic_on_loan)
+        self.assertFalse(h.home.voice.busy())
+        self.assertFalse(h.session.lend_mic("Another task"))
+        self.assertEqual(h.call("/api/voice/check", {"action": "record"})[0], 400)
+        h.call("/api/voice/check", {"action": "cancel"})
+        self.assertEqual(h.session.mic_on_loan, "Another task")
+
+    def test_silent_sentence_releases_mic_for_dictation(self):
+        h = Pumped(self)
+        h.home.mic_factory = lambda: mock.Mock(drain=lambda: [])
+        check = h.home.voice.check
+        check.start()
+        check.record()
+        self.assertTrue(h.session.mic_on_loan)
+        check.stop()
+        h.wait(check, ("ready",))
+        self.assertFalse(h.session.mic_on_loan)
+        self.assertEqual(check.index, 0)
+
     def test_five_takes_scored_and_the_microphone_back(self):
         h = Pumped(self, rate=8.0)
         h.profile.history = "keep"
         self.assertEqual(h.call("/api/voice/check", {"action": "start"})[0], 200)
-        self.assertTrue(h.session.mic_on_loan)
+        self.assertFalse(h.session.mic_on_loan)
         check = h.home.voice.check
         for _ in accuracy.SENTENCES:
             self.assertEqual(h.call("/api/voice/check", {"action": "record"})[0], 200)
             h.wait(check, ("ready", "done", "failed"))
+            self.assertFalse(h.session.mic_on_loan)
         self.assertEqual(check.state, "done")
         page = h.call("/api/voice", method="GET")[1]
         self.assertIsNotNone(page["check"]["per_hundred"])
@@ -363,6 +411,7 @@ class TestTheAccuracyCheckEndToEnd(unittest.TestCase):
     def test_one_task_at_a_time(self):
         h = Pumped(self)
         h.call("/api/voice/check", {"action": "start"})
+        h.call("/api/voice/check", {"action": "record"})
         status, body = h.call("/api/voice/tune", {"action": "start"})
         self.assertEqual(status, 400)
         self.assertIn("check", body["error"])
