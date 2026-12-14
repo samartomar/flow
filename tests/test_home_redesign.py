@@ -399,16 +399,26 @@ class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
 
 class TestThisMacCaptureGuards(unittest.TestCase):
     def test_windows_requests_pause_without_toggling_a_paused_player(self):
-        import ctypes
+        import threading
         from flow import media
 
-        user = mock.Mock()
-        user.GetForegroundWindow.return_value = 42
+        started = threading.Event()
+        resume = threading.Event()
+
+        def wait_for_player(*args, **kwargs):
+            started.set()
+            resume.wait(2)
+
         with mock.patch.object(media.sys, "platform", "win32"), \
-                mock.patch.object(ctypes, "windll", mock.Mock(user32=user), create=True):
+                mock.patch.object(media.subprocess, "run", side_effect=wait_for_player) as run:
             self.assertTrue(media.pause(SimpleNamespace(pause_media=True)))
-        self.assertEqual(user.PostMessageW.call_args.args[1:], (0x0319, 42, 47 << 16))
-        user.keybd_event.assert_not_called()
+            self.assertTrue(started.wait(1))
+            try:
+                self.assertIn("TryPauseAsync()", run.call_args.args[0][-1])
+                media._pause_windows()
+                run.assert_called_once()
+            finally:
+                resume.set()
 
     def test_ignored_app_refuses_capture_and_pause_media_runs_only_when_enabled(self):
         import threading
