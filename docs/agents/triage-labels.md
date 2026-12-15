@@ -1,6 +1,6 @@
 # Triage labels
 
-Use the five default canonical roles. Missing labels are proposed for creation as part of this setup approval.
+Use the five default canonical roles. Propose any missing label, and create it only with approval.
 
 | Skill role | Tracker label |
 | --- | --- |

@@ -439,6 +439,26 @@ blocks, including 256 retained while the microphone lingered. This meets the
 the next press pays the device-open cost. A hold over an already armed microphone
 leaves capture active. Windows retains its existing stream-reuse policy.
 
+### 2026-12-10 — One speech recognizer for Dictate, Refine, and Ask
+
+We chose Parakeet for all three jobs so people can choose language coverage
+and model weights without configuring engines or hardware. Flow selects the
+backend and defaults to multilingual v3. Dictate keeps the spoken language.
+Live, spoken replies and the agents behind Refine and Ask keep their own roles.
+
+The [migration](https://github.com/samartomar/flow/issues/42) shipped build
+selection, staged switching, profile migration and opt-in cleanup of obsolete
+Flow downloads. Models offers a choice only when at least two builds qualify
+on the machine. Keep a working recognizer available through interrupted
+downloads. Retire each previous path only after the
+[platform checks](https://github.com/samartomar/flow/issues/43) pass.
+
+**Qualify English v2** when paired runs against the fixed pre-migration
+control on the same hardware show a repeatable improvement in errors per
+100 words or time from chord release to text landing, with the other measure
+holding steady. Bring trade-offs to Samar. Decoder timing alone cannot
+establish how long a user waits for text.
+
 ### 2026-12-09 — First-run speech recognition selects Parakeet v3
 
 The [migration spec](https://github.com/samartomar/flow/issues/42) supersedes the
