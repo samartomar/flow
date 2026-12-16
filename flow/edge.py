@@ -545,9 +545,15 @@ class Synth:
                             if epoch != self._epoch:
                                 return
                         stream.write(bytes(pending[i:i + CHUNK_FRAMES * 2]))
+                        with self._lock:
+                            if self._epoch == epoch and self.started_at is None:
+                                self.started_at = time.monotonic()
                     pending = bytearray()
             if pending and stream is not None:
                 stream.write(bytes(pending))
+                with self._lock:
+                    if self._epoch == epoch and self.started_at is None:
+                        self.started_at = time.monotonic()
             elif pending:
                 # Shorter than the cushion: the whole reply fits in one go.
                 stream = sd.RawOutputStream(
@@ -560,6 +566,9 @@ class Synth:
                         return
                     self._stream = stream
                 stream.write(bytes(pending))
+                with self._lock:
+                    if self._epoch == epoch and self.started_at is None:
+                        self.started_at = time.monotonic()
         except Exception:
             pass
         finally:
@@ -596,6 +605,7 @@ class Synth:
             # Set before either worker starts, for the reason `speak.Speaker.say` gives:
             # the microphone has to be gated before the first sample, or the reply's
             # opening syllable is transcribed as the user's.
+            self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
             self._settled, self._trouble = settled, ""

@@ -20,7 +20,8 @@
 .flow-editor .tools label select {max-width:145px;padding:3px 0}
 .flow-editor select {max-width:116px}
 .flow-editor [data-choice=refine] {background:var(--refine-tint-line)}
-.flow-editor [data-cmd=ask] {background:var(--primary);color:var(--on-primary)}
+.flow-editor button[data-cmd=ask] {background:var(--primary);color:var(--on-primary)}
+.flow-editor button[data-cmd=ask]:enabled:hover {background:var(--primary-hover)}
 .flow-editor [data-cmd=sidebar],.flow-editor aside header button {font-size:var(--size-title)}
 .flow-editor input {width:100%;border:0;border-radius:9px;padding:9px 12px;background:var(--selected)}
 .flow-editor .items {flex:1;overflow:auto;padding:12px 0}
@@ -115,7 +116,7 @@
 .flow-editor .chat-options summary {display:flex;align-items:center;justify-content:center;cursor:pointer;width:32px;height:32px;border-radius:8px}
 .flow-editor .chat-options summary::-webkit-details-marker {display:none}
 .flow-editor .chat-options[open] summary,.flow-editor .chat-options summary:hover {background:var(--hover)}
-.flow-editor .chat-options > div {position:absolute;z-index:5;top:calc(100% - 4px);right:10px;width:min(272px,95%);padding:12px;display:grid;gap:6px;background:var(--sheet);border:1px solid var(--line);box-shadow:0 8px 28px #0002;border-radius:14px}
+.flow-editor .chat-options > div {max-height:70vh;overflow-y:auto;position:absolute;z-index:5;top:calc(100% - 4px);right:10px;width:min(272px,95%);padding:12px;display:grid;gap:6px;background:var(--sheet);border:1px solid var(--line);box-shadow:0 8px 28px #0002;border-radius:14px}
 .flow-editor .chat-options label {padding:4px 6px;min-width:0}
 .flow-editor .tools .chat-options select {max-width:100%;width:100%;font-size:14px}
 .flow-editor .chat-options button {text-align:left}
@@ -124,3 +125,25 @@
 .flow-editor .ask-recover button {color:var(--ask-text)}
 .flow-editor .switch-workspace h2 {text-align:left;font-size:20px}
 .flow-editor .switch-workspace [value=switch] {background:var(--primary);color:var(--on-primary)}
+.flow-editor dialog.review-work {max-width:min(640px,90%);text-align:right}
+.flow-editor .review-work h2,.flow-editor .review-work pre {text-align:left}
+.flow-editor .review-work pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto;padding:14px;background:var(--sheet-sunken);user-select:text}
+
+.flow-editor .voice-activity:not([hidden]) {
+  display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;
+  margin:6px 20px;padding:9px 12px;border-radius:10px;
+  color:var(--ask-text);background:var(--ask-tint);font-size:14px;
+}
+.flow-editor .voice-activity strong {font-weight:600;font-variant-numeric:tabular-nums}
+.flow-editor .voice-hint {margin-left:auto}
+.flow-editor .voice-meter {display:flex;align-items:center;gap:2px;height:18px}
+.flow-editor .voice-meter i {width:3px;height:5px;border-radius:3px;background:currentColor;opacity:.35;transition:height .12s}
+.flow-editor .voice-meter i.on {height:14px;opacity:1}
+.flow-editor .voice-meter i.on:nth-child(odd) {height:10px}
+.flow-editor .voice-activity[data-working=true] i {opacity:1;height:8px}
+@media (prefers-reduced-motion:no-preference) {
+  .flow-editor .voice-activity[data-working=true] i {animation:ask-wave .85s ease-in-out infinite alternate}
+  .flow-editor .voice-activity[data-working=true] i:nth-child(2n) {animation-delay:-.35s}
+  .flow-editor .voice-activity[data-working=true] i:nth-child(3n) {animation-delay:-.6s}
+}
+@keyframes ask-wave {from {transform:scaleY(.5)} to {transform:scaleY(2)}}

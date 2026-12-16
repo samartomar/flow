@@ -77,6 +77,17 @@ class TestTheProcessStaysWarm(FakeAgent):
         self.assertEqual(len(pids), 1)
         self.assertEqual(self.methods().count("initialize"), 1)
 
+    def test_voice_session_is_scoped_to_one_conversation(self):
+        from flow.voice_workspace import Conversation
+        voice = Conversation()
+        self.ask("one", conversation=voice)
+        self.ask("two", conversation=voice)
+        self.ask("rewrite")
+        self.ask("new conversation", conversation=Conversation())
+        ids = [r["params"]["sessionId"] for r in self.requests() if r["method"] == "session/prompt"]
+        self.assertEqual(ids[0], ids[1])
+        self.assertEqual(len(set(ids)), 3)
+
     def test_every_call_gets_a_fresh_session_so_one_rewrite_never_sees_another(self):
         self.ask("one")
         self.ask("two")

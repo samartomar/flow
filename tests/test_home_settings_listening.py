@@ -32,12 +32,12 @@ vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const data = {
   mic: {current: 'MacBook Pro Microphone', devices: [{name: 'MacBook Pro Microphone', level_db: -90}], order: ['AirPods Pro']},
   languages: {selected: ['en', 'es'], unsupported: 'Hindi and Hinglish speech isn’t supported. English with an Indian accent is.'},
-  send: {word: 'boom', enter_word: 'enter boom'},
+  send: {word: 'boom', enter_word: 'go boom'},
   this_mac: {sounds: true, pause_media: false}, pill: {shown: true},
 };
 const html = window.FlowSettings.render('everyday', data, {esc: (v) => String(v), icon: () => '', C: {}});
 for (const copy of ['Listening', 'Microphone', 'Languages', 'Sending and sounds', 'Send word',
-  'Say “boom” to send a held draft', '“enter boom” also presses Enter', 'Sounds',
+  'Say “boom” to send a held draft', '“go boom” also presses Enter', 'Sounds',
   'Pause media', 'Show the pill', 'English, Español', 'Prefers AirPods Pro when connected']) {
   assert.ok(html.includes(copy), copy);
 }
@@ -73,7 +73,7 @@ const calls = [];
 const data = {
   mic: {current: 'Built in', devices: [], order: []},
   languages: {selected: ['en'], choices: []},
-  send: {word: 'boom', enter_word: 'enter boom', presets: ['boom', 'tango']},
+  send: {word: 'boom', enter_word: 'go boom', presets: ['boom', 'tango']},
   this_mac: {sounds: true, pause_media: false}, pill: {shown: true},
 };
 const context = {

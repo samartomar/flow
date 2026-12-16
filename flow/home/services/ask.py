@@ -1,6 +1,7 @@
 """Ask Home and conversation actions behind Home's public API router."""
 
 from ... import answer_styles, perspectives
+from ...voice_turn import trigger_words
 from .. import api as _api
 from . import SERVICES
 
@@ -36,6 +37,8 @@ class AskService:
                 "exchanges": [dict(e) for e in getattr(s, "exchanges", [])],
                 "asking": bool(getattr(s, "asking", False)),
                 "workspace": getattr(s, "workspace", None),
+                "hands_free_enter": trigger_words(s)[1],
+                "hands_free": vars(s).get("ask_live") is not None,
                 "cli": getattr(route["cli"], "name", None) or getattr(s, "provider", "") or "",
                 "effort": route["effort"],
                 "model": route["model"],
@@ -100,6 +103,8 @@ class AskService:
                         "recent": list(getattr(self.api.profile, "workspaces", []) or [])
                         if self.api.profile is not None else []},
             "shortcuts": self.api._shortcut_names(),
+            "hands_free": live["hands_free"],
+            "hands_free_enter": live["hands_free_enter"],
             "cli": live["cli"],
             "open_surface": "flow-window",
         }

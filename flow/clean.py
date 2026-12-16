@@ -275,14 +275,15 @@ def normalise(text: str) -> str:
 # Match complete hesitation sounds, never parts of words, units like mm,
 # acronyms, quoted examples or compounds such as "uh-oh".
 _HESITATION = re.compile(
-    r"(?<!\S)(?:[Uu]h+[m]*|[Uu]mm+|[Uu]m|[Ee]rm+|[Hh]mm+|[Mm]mm+)(?=$|[\s,.!?])"
+    r"(?<!\S)(?:[Uu]h+m*|[Uu]m+s?|[Ee]rm+|[Hh]mm+|[Mm]mm+|"
+    r"[Mm] [Mm]m|^[Mm]m|[Mm]m(?=,)|(?<=[.!?] )[Mm]m|mM)(?=$|[\s,.!?])"
 )
 # Bare "um" is also a normal German preposition and Portuguese article.
 _ENGLISH_CONTEXT = re.compile(
     r"\b(?:I|we|they|you|the|this|that|is|it|and|please|can|could|would|should|just|to|my)\b", re.I
 )
 _RESTART = re.compile(
-    r"\b((?:I|we|you|they|he|she|it|the|a|to|and|but)(?: [a-z']+){0,2})"
+    r"\b((?:I|we|you|they|he|she|it|the|a|to|and|but|if there|if we)(?: [a-z']+){0,2})"
     r"(?:,? \1)+\b", re.I,
 )
 
@@ -297,6 +298,11 @@ def clean_speech(text: str) -> str:
     for i in reversed(range(len(sounds))):
         match = sounds[i]
         before, after = text[:match.start()], text[match.end():]
+        if match[0].lower() == "mm":
+            if re.search(r"(?:\d|\b(?:unit|units|in|per|from|of|as|concentration))$", before.rstrip(), re.I):
+                continue
+            if match[0] == "mM" and before and not english and not after.startswith(","):
+                continue
         if re.search(r"\b(?:word|type|spell|write|literal|say|called|named)$", before.strip(), re.I):
             continue
         if match[0].lower() == "um" and not english and not after.startswith((",", "...")):
@@ -309,7 +315,7 @@ def clean_speech(text: str) -> str:
                 before = before.removesuffix(",")
             after = after[1:]
         after = after.lstrip()
-        if not before:
+        if not before or before.endswith((".", "!", "?")):
             after = after.lstrip(".!? ")
             if after and match[0][0].isupper():
                 after = after[0].upper() + after[1:]
@@ -352,6 +358,20 @@ def concise_speech(text: str) -> str:
         return short.capitalize() if phrase[0].isupper() else short
 
     return _SHORTEN.sub(replace, text)
+
+
+def draft_speech(text, decode, profile, asr):
+    """Apply the selected level to accepted speech only, after routing commands."""
+    if not decode or decode.get("corrected") != text:
+        return text
+    level = getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
+    if level == "medium":
+        return concise_speech(text)
+    if level == "none" and decode.get("heard"):
+        raw = normalise(decode["heard"])
+        lexicon = getattr(asr, "lexicon", None)
+        return lexicon.apply(raw) if lexicon else raw
+    return text
 
 
 def cleanup_examples(text: str = _CLEANUP_SAMPLE) -> dict[str, str]:

@@ -66,7 +66,7 @@
   const liveOptions = (live) => {
     if (!live) return "";
     const toggle = window.FlowSettings.switchRow({name: "Ask Live", on: live.enabled, action: "ask-live-toggle",
-      value: "Show Live in Ask. Spoken drafts stay on this Mac until you use Ask Flow to send the text to your agent."});
+      value: "Show Live in Ask. Spoken drafts stay on this Mac until you send them with the dictation Enter command or the Send button."});
     const models = live.packs?.length ? `<div class="settings-group settings-live-packs">` +
       `<h4>Optional Live models</h4><div class="settings-rows">${live.packs.map(livePack).join("")}</div>` +
       `<p class="settings-detail">Live works with built-in Mac voices. The first model needs about 520 MB of extra space for shared software.</p></div>` : "";
@@ -88,6 +88,14 @@
         `<div class="settings-value-row"><span class="settings-name">Accuracy</span>` +
         `<span class="settings-value">Check how well Flow hears you</span>` +
         `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Voice &amp; languages</button></div></div>` +
+        (data.hands_free_enter ? `<div class="settings-value-row">
+          <span class="settings-name">Hands-free Ask</span>
+          <span class="settings-value">Say “${esc(data.hands_free_enter)}” as a separate sentence. This follows your dictation send word.</span></div>
+          <div class="settings-value-row">
+          <label class="settings-name" for="hands-free-excerpts">Project excerpts</label>
+          <span class="settings-value">Let your agent read the selected workspace in place and include relevant files and skills in hands-free questions. Only enable for trusted projects.</span>
+          <input type="checkbox" id="hands-free-excerpts" data-settings-change="hands-free-excerpts"
+            ${data.hands_free_excerpts !== false ? "checked" : ""}></div>` : "") +
         liveOptions(data.ask_live);
     },
     actions: {
@@ -121,6 +129,9 @@
       },
     },
     changes: {
+      "hands-free-excerpts": (element, context) => {
+        context.run(() => context.api("settings/ask-live", {hands_free_excerpts: element.checked}));
+      },
       "speech-build": (element, context) => {
         context.run(() => context.api("settings/build", {build: element.value}));
       },

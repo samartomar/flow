@@ -321,6 +321,14 @@ class TestTheHallucinationGate(_TempCase):
                      "Ich komme um fünf.", "Eu quero um café.", "The word um is a filler."):
             self.assertEqual(self.hear(text, [-0.1]), text)
         self.assertEqual(self.hear("Mmm, uhh.", [-0.1]), "")
+        self.assertEqual(self.hear("Mm, not exactly.", [-0.1]), "Not exactly.")
+        self.assertEqual(self.hear("M mm a report.", [-0.1]), "A report.")
+        self.assertEqual(self.hear("Use those fillers. M mm a test.", [-0.1]), "Use those fillers. A test.")
+        self.assertEqual(self.hear("It is mM important.", [-0.1]), "It is important.")
+        self.assertEqual(self.hear("Check if there if there is a risk.", [-0.1]), "Check if there is a risk.")
+        self.assertEqual(self.hear("We need mM, umms a report.", [-0.1]), "We need a report.")
+        for text in ("Use 5 mM buffer.", "Use 2 mm tubing.", "MM Corp", "Type mm here."):
+            self.assertEqual(self.hear(text, [-0.1]), text)
         self.assertEqual(self.hear("Can you, um, help me?", [-0.1]), "Can you help me?")
         self.assertEqual(self.hear("I I think I think it works.", [-0.1]), "I think it works.")
 

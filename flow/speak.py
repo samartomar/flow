@@ -713,11 +713,14 @@ class MacSay:
             epoch = self._epoch
             # Gated before the process exists, for the reason `Speaker.say` gives: the
             # first syllable must not be heard as the user's.
+            self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
             try:
                 proc = subprocess.Popen(
-                    self.argv(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                    self.argv() + ["-i"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    # Finder/launchd omit TERM. Without it say -i exits before speaking.
+                    env=dict(os.environ, TERM="xterm"),
                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                 )
             except (OSError, ValueError):
@@ -737,6 +740,21 @@ class MacSay:
                 proc.stdin.close()
         except (OSError, ValueError):
             pass  # stopped while writing: the process is already ending
+        # say -i emits its first progress marker on the first spoken word.
+        # Drain without retaining or logging any of the highlighted text.
+        output = getattr(proc, "stdout", None)
+        if output is not None:
+            try:
+                if output.read(1):
+                    with self._lock:
+                        if epoch == self._epoch:
+                            self.started_at = time.monotonic()
+                while output.read(4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+            finally:
+                output.close()
         try:
             proc.wait()
         except Exception:
@@ -864,6 +882,10 @@ class Speaker:
             self._synth = synth
         return synth
 
+    @property
+    def playback_started(self):
+        return getattr(self._live() or self, "started_at", None)
+
     def _live(self):
         """The synth already built for the chosen voice, or None. Never builds one.
 
@@ -947,6 +969,8 @@ class Speaker:
             line = proc.stdout.readline()
             if not line:
                 break
+            if STATE_PREFIX in line and "Speaking" in line and self.started_at is None:
+                self.started_at = time.monotonic()
             if STATE_PREFIX in line and "Ready" in line:
                 break
         with self._lock:
@@ -1016,6 +1040,7 @@ class Speaker:
         ceiling = len(text.split()) / WORDS_PER_SEC + CEILING_SLACK_SEC
         with self._lock:
             already = self._speaking
+            self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
         if not self._write(_SAY.format(b64=b64)):

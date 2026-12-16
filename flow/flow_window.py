@@ -220,6 +220,9 @@ class FlowTab:
     choose_style: bool = False
     refinement: Refinement | None = None
     refine_notice: str = ""
+    access: str = "Explore"
+    access_workspace: str = ""
+    check_status: str = ""
 
 
 class FlowWindow:
@@ -753,12 +756,26 @@ class FlowWindow:
 
     @property
     def ask_live(self):
-        return vars(self.session).get("ask_live") if sys.platform == "darwin" else None
+        return vars(self.session).get("ask_live")
 
     @property
     def live_available(self) -> bool:
         live = self.ask_live
-        return live is not None and getattr(live, "available", True)
+        return live is not None and (getattr(live, "hands_free", False) is True or
+                                     (sys.platform == "darwin" and getattr(live, "available", True)))
+
+    def toggle_hands_free(self) -> None:
+        live = self.ask_live
+        if live is None:
+            return
+        if live.enabled:
+            self.stop_live()
+        elif (self.can_ask and not self.capture_mode and not self.ask_recording
+              and not self.session.agent_busy and self.visible and not self.minimised
+              and (self.current is None or self.current.kind == "conversation")):
+            live.toggle(hands_free=True)
+            self._live_tab = self.current if live.enabled else None
+        self._refresh()
 
     def toggle_live(self) -> None:
         live = self.ask_live
@@ -772,8 +789,11 @@ class FlowWindow:
             self._live_tab = self.current if live.enabled else None
         self._refresh()
 
-    def stop_live(self) -> None:
+    def live_stopped(self) -> None:
         self._live_tab = None
+
+    def stop_live(self) -> None:
+        self.live_stopped()
         live = self.ask_live
         if live is not None and live.enabled:
             live.stop()
@@ -921,12 +941,12 @@ class FlowWindow:
         say(text)
         return True
 
-    def ask(self, question: str) -> str:
+    def ask(self, question: str, *, spoken=False) -> str:
         if self.capture_mode:
             return "Finish recording first"
         if not self.can_ask:
             return "no agent CLI found - choose an agent first"
-        why = self.session.ask(question)
+        why = self.session.ask(question, spoken=True) if spoken else self.session.ask(question)
         self.notice = why
         if not why:
             self._streaming_stopped = False
@@ -1025,6 +1045,71 @@ class FlowWindow:
         self.perspective_repeat = False
         self.more_open = False
         self._refresh()
+
+    @property
+    def access_level(self):
+        tab = self.current
+        if tab and tab.kind == "conversation" and tab.access_workspace == (getattr(self.session, "workspace", "") or ""):
+            return tab.access
+        return "Explore"
+
+    def choose_access(self, level):
+        from .ask_access import LEVELS
+        if (level not in LEVELS or not self.current or self.current.kind != "conversation"
+                or getattr(self.session, 'agent_busy', False) or self.capture_mode or self.streaming
+                or getattr(self, "_checking", False)):
+            raise ValueError("Finish the current action before changing access.")
+        self.current.access = level
+        self.current.access_workspace = getattr(self.session, "workspace", "") or ""
+        self._refresh()
+
+    def approve_check(self, tab, workspace, action, command):
+        from .ask_access import allowed, check_command, run_check
+        import threading
+        if (not tab or self.current is not tab or action not in ("test", "build")
+                or not allowed(self.access_level, action) or workspace != self.ask_workspaces()[0]
+                or not workspace or getattr(self.session, 'agent_busy', False) or self.capture_mode
+                or getattr(self, "_checking", False) or command != check_command(workspace, action)):
+            raise ValueError("Check access and review this command again.")
+        self._checking = True
+        tab.check_status = action.title() + " running…"
+        self._refresh()
+
+        def done(result):
+            self._checking = False
+            tab.check_status = action.title() + " " + result
+            if self.current is tab:
+                self.notice = tab.check_status
+                self._refresh()
+
+        def work():
+            try:
+                result = run_check(workspace, command)
+            except (OSError, ValueError, RuntimeError):
+                result = "could not start"
+            self.session.post(lambda: done(result))
+
+        threading.Thread(target=work, daemon=True, name="approved-check").start()
+
+    def approve_answer(self, tab, workspace, text, action):
+        """Bind the approval to what the user actually reviewed."""
+        from .voice_workspace import apply_answer, save_answer
+        from .ask_access import allowed
+        if not allowed(self.access_level, action) or getattr(self, "_checking", False):
+            raise ValueError("Choose Execute and review the change before saving.")
+        if (self.current is not tab or tab is None or tab.kind != "conversation"
+                or not workspace or self.ask_workspaces()[0] != workspace
+                or not text or self.current_answer != text or self.streaming
+                or getattr(self.session, "agent_busy", False) or self.capture_mode):
+            raise ValueError("The conversation changed. Review the answer again.")
+        if action == "document":
+            name = save_answer(workspace, text)
+        elif action == "patch":
+            name = apply_answer(workspace, text)
+        else:
+            raise ValueError("Choose an available workspace action.")
+        self.notice = f"Saved {name}"
+        return self.notice
 
     def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
         return [

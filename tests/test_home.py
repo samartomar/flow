@@ -789,7 +789,7 @@ class TestTheSettingsPage(unittest.TestCase):
             status, _ = h.call("POST", "/api/settings/send", {"word": "tango"})
             self.assertEqual(status, 200)
             self.assertEqual((h.profile.send_word, h.profile.send_enter_word),
-                             ("tango", "enter tango"))
+                             ("tango", "go tango"))
             status, body = h.call("POST", "/api/settings/send", {"word": "hello"})
         self.assertEqual(status, 400)
         self.assertIn("listed words", body["error"])

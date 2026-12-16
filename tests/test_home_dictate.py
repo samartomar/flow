@@ -99,14 +99,14 @@ class DictateServiceTest(unittest.TestCase):
             {"say": "make it shorter", "does": "Refines it shorter"},
             {"say": "new line · new paragraph", "does": "Breaks the line"},
             {"say": "boom", "does": "Sends a held draft"},
-            {"say": "enter boom", "does": "Sends and presses Enter"},
+            {"say": "go boom", "does": "Sends and presses Enter"},
             {"say": "done", "does": "Ends one piece of writing"},
         ])
         for phrase, kind in (("scratch that", "undo"),
                              ("change Tuesday to Thursday", "local"),
                              ("polish that", "semantic"), ("make it shorter", "semantic"),
                              ("new line", "local"), ("new paragraph", "local"),
-                             ("boom", "send_trigger"), ("enter boom", "send_trigger")):
+                             ("boom", "send_trigger"), ("go boom", "send_trigger")):
             with self.subTest(phrase=phrase):
                 self.assertEqual(edits.plan(phrase, "Meeting on Tuesday").kind, kind)
         languages = page["voice"]["languages"]

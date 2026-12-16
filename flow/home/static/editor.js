@@ -19,6 +19,11 @@ window.FlowEditor = (() => {
         <select aria-label="Workspace"></select><span class="chat-provider"></span></label>
       <div class="tools"></div><button data-cmd="compact">Compact</button></header>
       <div class="recording" hidden></div><div class="messages"></div>
+      <button data-cmd="latest" hidden>↓ Jump to latest</button>
+      <div class="voice-activity" hidden>
+        <span class="voice-meter" aria-hidden="true">${"<i></i>".repeat(8)}</span>
+        <strong role="status"></strong><span class="voice-hint"></span>
+      </div>
       <div class="compose"><textarea aria-label="Draft" rows="1"></textarea><div class="send"></div></div>
       <div class="note-format" hidden></div>
       <div class="note-transform" hidden>
@@ -29,6 +34,10 @@ window.FlowEditor = (() => {
       <dialog aria-label="Delete note"><form method="dialog">
         <p></p><button value="cancel" autofocus>Cancel</button>
         <button value="delete">Delete</button>
+      </form></dialog>
+      <dialog class="review-work" aria-label="Review workspace change"><form method="dialog">
+        <h2></h2><p></p><pre></pre>
+        <button value="cancel" autofocus>Cancel</button><button value="approve"></button>
       </form></dialog>
       <dialog class="switch-workspace" aria-label="Switch workspace"><form method="dialog">
         <h2>Start a new conversation?</h2><p></p>
@@ -56,6 +65,10 @@ window.FlowEditor = (() => {
       workspace.parentElement.hidden = !ask;
       if (!ask) return;
       find(".chat-provider").textContent = ({codex:"Codex",claude:"Claude Code",agy:"Antigravity","kiro-cli":"Kiro CLI"})[state.agent] || "";
+      if (state.handsFree) find(".chat-provider").textContent += " · " + state.access;
+      find(".chat-provider").title = state.handsFree ?
+        [state.access + " · No web browsing · GitHub status only", state.voiceSession ? "Agent session" : "Recent conversation context",
+         ...(state.voiceSkills?.length ? ["Skills found · " + state.voiceSkills.join(", ")] : [])].join("\n") : "";
       const path = state.workspace || "";
       workspace.title = path || "No workspace";
       workspace.disabled = recording || !!state.busy || !!state.stream;
@@ -91,9 +104,24 @@ window.FlowEditor = (() => {
     };
     // Answer rewrites belong to this view only. Never edit the transcript or composer.
     const rewrites = new Map();
+    const latest = find('[data-cmd="latest"]');
+    let following = true;
+    function jumpToLatest() {
+      following = true;
+      latest.hidden = true;
+      messages.scrollTop = messages.scrollHeight;
+    }
+    messages.onscroll = () => {
+      if (messages.hidden) return;
+      following = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 24;
+      latest.hidden = following;
+    };
+    const resizeMessages = new ResizeObserver(() => {
+      if (following && !messages.hidden) jumpToLatest();
+    });
+    resizeMessages.observe(messages);
     function renderMessages() {
       const top = messages.scrollTop;
-      const follow = messages.scrollHeight-top-messages.clientHeight < 32;
       const content = state.messages.map((m,i)=>{
         if(m.kind==="asked") return `<div class="question">${esc(m.text)}</div>`;
         const edit = rewrites.get(i);
@@ -107,7 +135,8 @@ window.FlowEditor = (() => {
         ? '<div class="ask-recover">No answer received. '+button("edit-question","Edit question")+'</div>' : "";
       if (html(messages, content + recover + (state.stream ? `<div class="answer">${esc(state.stream)}</div>` :
           !state.messages.length ? "<h2>What would you like to ask?</h2>" : ""))) {
-        messages.scrollTop = follow ? messages.scrollHeight : top;
+        if (following) jumpToLatest();
+        else messages.scrollTop = top;
       }
     }
     function transformAnswer(index) {
@@ -257,6 +286,17 @@ window.FlowEditor = (() => {
       find("article b").textContent = ask && state.title !== "New conversation" ? state.title : "";
       filter.placeholder = ask ? "Search conversations" : "Search notes";
       list();
+      const activity = find(".voice-activity");
+      activity.hidden = !state.handsFree;
+      if (state.handsFree) {
+        const label = activity.querySelector("strong");
+        const status = state.voiceStatus || "Starting microphone…";
+        if (label.textContent !== status) label.textContent = status;
+        activity.dataset.working = String(state.busy || state.speaking);
+        activity.querySelectorAll("i").forEach((bar, i) => bar.classList.toggle("on", i < state.micLevel));
+        activity.querySelector(".voice-hint").textContent = state.busy || state.speaking ||
+          status.includes(state.sendPhrase) ? "" : "Say “" + state.sendPhrase + "” to send";
+      }
       const notice = find(".recording");
       notice.hidden = !recording;
       if (recording) html(notice, state.finishing ? "Finishing…" : "● Listening" + button("stop","Stop"));
@@ -268,9 +308,16 @@ window.FlowEditor = (() => {
       const focusChoice = keepOpen && document.activeElement?.dataset.choice;
       const toolsChanged = html(find(".tools"), recording ? "" : ask ?
         `<details class="chat-options"><summary aria-label="Conversation options" title="Conversation options">${icon("more","currentColor",20)}</summary><div>` +
+        `<label>Workspace access${select("access","Workspace access",["Explore","Develop","Execute"].map(key=>({key,label:key,current:key===state.access})))}</label>` +
+        `<small>${state.access==="Execute" ? "Review each file change before applying." : state.access==="Develop" ? "Review patches and approve project checks." : "Inspect files and check Git or GitHub."}</small>` +
+        (state.checks?.test ? button("test","Run tests…",state.checking || state.busy) + button("build","Build wheel…",state.checking || state.busy) : "") +
+        (state.checkStatus ? `<small>${esc(state.checkStatus)}</small>` : "") +
         `<label>Answer style${select("answer-style","Answer style",state.answer_styles || [])}</label>` +
         `<label>Perspective${select("perspective","Perspective",state.perspectives || [])}</label>` +
         (state.messages.at(-1)?.kind==="answered" ? button("copy","Copy answer") + button("to-note","To note") : "") +
+        (["Develop","Execute"].includes(state.access) && state.workspace && !state.busy && state.messages.at(-1)?.kind==="answered" ?
+          (state.access==="Execute" ? button("document","Save as Markdown…") : "") +
+          (state.messages.at(-1).text.startsWith("--- a/") ? button("patch","Review code change…") : "") : "") +
         (state.id && (state.messages.length || state.text) ? button("delete-chat","Delete conversation",state.busy) : "") +
         "</div></details>" :
         state.id ? button("insert","Insert") + select("refine","Refine",state.styles) : "");
@@ -278,6 +325,7 @@ window.FlowEditor = (() => {
         find(".chat-options").open=true;
         if (focusChoice) find(`.chat-options [data-choice="${focusChoice}"]`)?.focus({preventScroll:true});
       }
+      if (changed) { following = true; latest.hidden = true; }
       messages.hidden = !ask;
       if (ask) renderMessages();
       field.placeholder = ask ? "Ask a question…" : "Start writing…";
@@ -298,23 +346,34 @@ window.FlowEditor = (() => {
         showSuggestions();
       }
       if (changed || recording || updated) fit();
+      if (ask && updated) field.scrollTop = field.scrollHeight;
       formatter.refresh();
       if (changed && !ask) find(".note-tabs [aria-current=true]")?.scrollIntoView({block:"nearest",inline:"nearest"});
       if (started || (changed && !field.disabled)) field.focus({preventScroll:true});
-      html(find(".send"), !ask || recording ? "" : state.busy ? button("stop-answer","Stop") :
+      const handsFree = state.handsFreeAvailable && !state.busy ?
+        button("start-hands-free","Hands-free",!state.canAsk) : "";
+      html(find(".send"), !ask || recording ? "" : state.handsFree ?
+        button("stop-hands-free","End hands-free") +
+        (state.recovery ? button(state.recovery,state.recovery) : "") +
+        (state.recovery?.startsWith("Confirm ") ? button("Cancel","Cancel") : "") +
+        (state.speaking ? button("stop-voice","Stop voice") : "") +
+        (state.busy ? button("stop-answer","Stop answer") : button("ask","Send",!state.canAsk)) :
+        state.busy ? button("stop-answer","Stop") :
         `<button data-cmd="transforms" title="Transform draft or selection">${icon("spark","currentColor",15)} Transform</button>` +
-        button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
+        handsFree + button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       updateSend();
       const preview = find(".preview");
       preview.hidden = state.preview == null;
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
         button("discard","Discard") + button("accept","Use edit",!state.preview));
-      find("footer").textContent = dirty ? "Saving…" : state.notice ||
+      find("footer").hidden = !!state.handsFree && !dirty && !state.notice && !state.checkStatus;
+      find("footer").textContent = dirty ? "Saving…" : state.handsFree ? state.notice || state.checkStatus || "" : state.voiceStatus || state.notice ||
         (recording ? "Words appear as you speak and may change as you continue" : ask ? "Return adds a new line · Click Send to ask" :
         state.id ? "Saved · " + wordCount(field.value) + " words" : "");
     }
     const request = (action, value, base) => api("flow-window/editor", {
       action, value, base, id:state?.id, mode:state?.mode, capture:state?.capture,
+      listening: !left && !document.hidden && !!state?.handsFree,
       focused: !left && document.hasFocus() && document.activeElement === field
     });
     async function save() {
@@ -346,6 +405,8 @@ window.FlowEditor = (() => {
           }
           return;
         }
+        if(["approve-answer","approve-check"].includes(action) && (state.id!==origin.id || state.mode!=="ask"))
+          throw Error("The conversation changed. Review the answer again.");
         if(action==="workspace" && (state.id!==origin.id || state.mode!=="ask" || state.capture))
           throw Error("The conversation changed. Choose again.");
         const switching = ["new","select","restore","compact","workspace"].includes(action);
@@ -357,10 +418,11 @@ window.FlowEditor = (() => {
         if (action !== "read" || !dirty) paint(result);
         if (["restore","select","workspace"].includes(action)) field.focus({preventScroll:true});
         if (action === "copy") toast("Copied");
+        if (action === "approve-answer") toast(result.notice);
       }).catch(err => { if (!left) toast(err.message,true); }).finally(() => {
         clearTimeout(timer);
         const typingAsk = state?.mode === "ask" && document.activeElement === field;
-        if (!left) timer = setTimeout(()=>run("read"), typingAsk || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
+        if (!left) timer = setTimeout(()=>run("read"), typingAsk || state?.handsFree || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
       });
     }
     // Refresh on focus edges as well as the normal editor poll. A read
@@ -386,6 +448,37 @@ window.FlowEditor = (() => {
       if (menu && (!menu.contains(e.target) || b)) menu.open=false;
       if (!b || !state) return;
       const cmd = b.dataset.cmd;
+      if (cmd==="latest") { jumpToLatest(); return; }
+      if(cmd==="test" || cmd==="build"){
+        const {id,workspace}=state, command=state.checks[cmd], dialog=find(".review-work");
+        dialog.querySelector("h2").textContent=cmd==="test" ? "Run project tests?" : "Build a Python wheel?";
+        dialog.querySelector("p").textContent="This runs project code with your user permissions in " + workspace + ". Only run trusted projects.";
+        dialog.querySelector("pre").textContent=command.map(arg=>JSON.stringify(arg)).join(" ");
+        dialog.querySelector('[value="approve"]').textContent="Run once";
+        dialog.returnValue="";
+        dialog.onclose=()=>{
+          if(dialog.returnValue==="approve" && !left)
+            run("approve-check",cmd,{id,base:{workspace,command,confirmed:true}});
+        };
+        dialog.showModal();
+        return;
+      }
+      if(cmd==="document" || cmd==="patch"){
+        const id=state.id, workspace=state.workspace, text=state.messages.at(-1)?.text;
+        if(!workspace || !text || state.busy) return;
+        const dialog=find(".review-work"), patch=cmd==="patch";
+        dialog.querySelector("h2").textContent=patch ? "Apply this change?" : "Create a Markdown document?";
+        dialog.querySelector("p").textContent=(patch ? "Edit one existing file in " : "Create a new Ask document in ") + workspace;
+        dialog.querySelector("pre").textContent=text;
+        dialog.querySelector('[value="approve"]').textContent=patch ? "Apply change" : "Create document";
+        dialog.returnValue="";
+        dialog.onclose=()=>{
+          if(dialog.returnValue==="approve" && !left)
+            run("approve-answer",cmd,{id,base:{workspace,text,confirmed:true}});
+        };
+        dialog.showModal();
+        return;
+      }
       if(cmd==="edit-question"){
         const question=state.messages.at(-1);
         if(question?.kind==="asked" && !field.value && !state.busy && !state.capture){
@@ -451,7 +544,7 @@ window.FlowEditor = (() => {
     root.onchange = e => {
       if (e.target.dataset.choice && e.target.value) {
         run(e.target.dataset.choice,e.target.value);
-        if (!["answer-style","perspective"].includes(e.target.dataset.choice)) e.target.selectedIndex = 0;
+        if (!["answer-style","perspective","access"].includes(e.target.dataset.choice)) e.target.selectedIndex = 0;
       }
     };
     root.onkeydown = e => {
@@ -482,10 +575,11 @@ window.FlowEditor = (() => {
     const observer = new ResizeObserver(fit);
     observer.observe(root);
     close = () => {
-      left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); formatter.destroy();
+      left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); resizeMessages.disconnect(); formatter.destroy();
       window.removeEventListener("focus", focusChanged);
       window.removeEventListener("blur", focusChanged);
-      if (state?.mode === "ask") queue.then(() => request("read")).catch(() => {});
+      if (state?.mode === "ask") queue.then(() =>
+        request(state.handsFree ? "stop-hands-free" : "read")).catch(() => {});
       if (dirty) queue.then(save).catch(err=>toast(err.message,true));
     };
     run("read");

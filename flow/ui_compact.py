@@ -208,7 +208,7 @@ COPIED_FRAMES = 100
 PASTE_KEYS = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
 COPIED_TEXT = f"Copied. Press {PASTE_KEYS} to paste."
 #: The same line for the enter-variant of the spoken trigger, on ui.py's
-#: `COPIED_ENTER` argument (flow/ui.py:1085): "enter boom" collapses to a copy
+#: `COPIED_ENTER` argument (flow/ui.py:1085): "go boom" collapses to a copy
 #: here like every other send, and the Enter it asked for is the one step the
 #: clipboard cannot take for you. Said rather than dropped — a suffix that
 #: sometimes does something with no signal either way is how somebody learns
@@ -2504,14 +2504,14 @@ class CompactPill(tk.Tk):
                         self._hold_since = None
                         self._restore_click_mode()
             elif ev.kind == "send":
-                # The spoken trigger — "boom", or "enter boom" for a paste
+                # The spoken trigger — "boom", or "go boom" for a paste
                 # that presses Enter after itself (`edits.enter_word`). It
                 # presses the same button the `send` hotkey does, arrived at
                 # by a different route, which is ui.py:4558-4562's rule and
                 # the reason the paste is decided here rather than in the
                 # session: it belongs to this thread and to `paste_target`.
                 # Without this branch the trigger word was simply inert on
-                # this surface, and "enter boom" had nowhere to put its Enter.
+                # this surface, and "go boom" had nowhere to put its Enter.
                 self._send(submit=ev.text == "enter")
             elif ev.kind == "drop":
                 # An utterance Flow rejected. Said, never swallowed: P2 is
@@ -2823,7 +2823,7 @@ class CompactPill(tk.Tk):
         `_deliver`'s, shared with the panel's Send.
 
         `submit` presses Enter after the paste and arrives from one place
-        only: the spoken "enter boom", routed here as a `send` event. No chip
+        only: the spoken "go boom", routed here as a `send` event. No chip
         and no hotkey can set it, which is the same rule the shipped surface
         runs under.
 
@@ -2943,7 +2943,7 @@ class CompactPill(tk.Tk):
         still just a copy: the clipboard cannot press Enter for anybody, so
         the strip names the step that is theirs. Refusing the enter-variant
         was the alternative and it is wrong on `edits.enter_word`'s own
-        argument — a decode that drops a word from "enter boom" yields
+        argument — a decode that drops a word from "go boom" yields
         "boom", so refusing would make the degraded decode the working case.
         """
         if self.on_send:

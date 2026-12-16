@@ -36,7 +36,7 @@ spoken command, both modes, and what is stored where.
 | **Ask it anything** | Converse mode answers questions too, grounded in the project you point it at — or ungrounded if you point it at nothing |
 | **Keep the good parts** | "keep note" files an answer with the question that produced it; "wrap up" writes every kept note into one markdown file in your project |
 | **Fix it by hand** | The **Edit** chip turns the draft into a text box; the mic stands down while you type |
-| **Say the send** | "boom" pastes, "enter boom" pastes and presses Enter — whole utterance only |
+| **Say the send** | "boom" pastes, "go boom" pastes and presses Enter — whole utterance only |
 | **Remember the thread** | Send doesn't erase — "follow up", "follow and …", and "bring back my last prompt" all work |
 | **Silence stays silent** | Whisper invents words on silence and noise; those are filtered out, and every rejection is shown |
 | **Adapts to you** | One 60-second calibration measures your room and your voice instead of guessing |
@@ -217,9 +217,9 @@ Automatic selection excludes Antigravity. Its model selection is independent
 of the other agents.
 
 Flow uses [headless text requests](https://antigravity.google/docs/cli/headless/)
-in a temporary folder with command execution, file writes and MCP tools denied.
+with command execution, file writes and MCP tools denied.
 Screenshots and background coding jobs are outside this integration. Ask
-adds the selected workspace to Antigravity for that request with `--add-dir`.
+runs in the selected workspace when project access is enabled.
 Antigravity can read project files, including the README. Google may receive
 this content. Choose **No workspace** to omit the folder. Refine and
 Transforms do not add the workspace.
@@ -1281,7 +1281,7 @@ nothing at all, and that is a bug to report, not a paste to attempt.
 classified before the clipboard is touched — by window class *or* process name — and a
 draft ending in a newline has that newline stripped when the target is a terminal. That
 is the failure worth preventing, because a trailing newline in a shell does not paste, it
-*runs*. The one Enter Flow will send is the one spoken as `enter boom` below, and it goes
+*runs*. The one Enter Flow will send is the one spoken as `go boom` below, and it goes
 after the paste, into the window that just accepted the text.
 
 Interior newlines are honestly not a guarantee, and Flow says so instead of pretending: a
@@ -1391,7 +1391,7 @@ bubble and names the setting; the text is on the clipboard either way, so Cmd-V 
 the meantime. `--no-paste` puts the old copy-only behaviour back if you would rather Flow
 did not synthesise keystrokes at all.
 
-`enter boom` works the same way — the Return is sent as a key code rather than a typed
+`go boom` works the same way — the Return is sent as a key code rather than a typed
 character, in the same script as the paste so nothing can come forward between them.
 
 **Flow never presses Return for you in a terminal.** A draft ending in a newline does not
@@ -1410,13 +1410,13 @@ Two words press Send, so the last step of the loop does not need the mouse:
 
 ```
 boom             paste the draft into the window you were working in
-enter boom       paste it and press Enter
+go boom       paste it and press Enter
 ```
 
 **Only as the whole utterance.** "boom goes the dynamite" is dictation; a false fire needs
 you to have said nothing else. Measured against the 580 real accented utterances in the
 EdAcc slice, **none of them fires either trigger**. And the pair degrades the safe way: a
-decode that drops a word from "enter boom" leaves "enter" (nothing happens) or "boom"
+decode that drops a word from "go boom" leaves "go" (nothing happens) or "boom"
 (pastes without submitting), never the other direction.
 
 They press the same button the chip does, refusals included — an empty draft, a rewrite
@@ -1459,7 +1459,7 @@ In an app that holds drafts:
   comes back into the draft, not onto the page. With the panel flow on, Refine's own
   panel already waits for its Send.
 - **Send puts it where it was meant to go:** the card's Send, the `send` key, or saying
-  "boom". "enter boom" also presses Enter; no button does. If you have moved to another
+  "boom". "go boom" also presses Enter; no button does. If you have moved to another
   window, it is not pasted there: Paste last puts it where you are.
 
 While a draft is held, what you say is routed three ways — and only the third costs a
@@ -1940,6 +1940,107 @@ moving between dictating and asking does not wait each time.
 - If the voice hangs up (codex's limits, a lost connection), Flow says why, Ask answers on
   the card as it does without the live voice, and the next hold of the Ask keys connects
   again.
+
+### Hands-free Ask on Mac and Windows
+
+Open Ask, check the workspace and choose **Hands-free** beside **Mic**.
+This starts listening and enables spoken replies for this session. It leaves
+your usual **Read answers aloud** preference unchanged. Use **Mic** for
+ordinary dictation when you want to send manually.
+
+The microphone meter follows input while Flow listens. **Transcribing**
+means Flow is turning audio into a draft. **Waiting for reply** shows
+elapsed seconds from Send. **Answering** means reply text has started to
+arrive. During playback the indicator switches to **Speaking**. The timer
+measures the wait and does not predict how long the agent will take.
+
+1. Say “I’m exploring a new onboarding flow. Grill me about it.”
+2. Pause briefly, then say **“Go boom”** on its own. Thinking pauses keep
+   your words in the draft. Only the explicit command or Send submits it.
+3. Wait for **Listening** after the reply. The microphone pauses during
+   playback except for local interruption detection. Say **“Stop speaking”**
+   or use **Stop voice** to cut a reply short.
+4. Answer the question, pause, and say **“Go boom”**. Continue in
+   the same conversation. Say **“Repeat that”** to hear a reply again.
+5. Say **“Stop listening”** or select **End hands-free** to finish.
+   The remaining draft stays in the composer.
+
+The command follows the dictation send word. For example, choosing Tango
+changes it to **“Go tango”** in both places. Say it separately or as the final
+sentence, for example “Inspect the scroll handler. Go Tango.” A clear pause
+helps Flow recognize the sentence boundary.
+“Boom” alone and references to “go boom” in sentences do not submit.
+If Flow hears “Good angle” after your question with Tango selected, it holds the
+draft. Repeat “Go Tango” to send or select **Keep words** to restore the phrase.
+A spoken “Don't send it” blocks voice submission. Review the draft and click
+**Send** if you decide to submit it. “Let's stop here” and “End hands-free”
+close the microphone locally and leave the rest of the draft in place.
+
+Hands-free Ask uses the Dictate cleanup level for recognized speech. Typed
+text stays as entered. In a workspace interview, Flow can supply relevant
+source lines from tracked files alongside the changed files and project docs.
+Short replies such as “Yes” use the previous exchange without a new source scan.
+If you click **Send** during speech, Flow finishes decoding the audio captured
+before your click. Audio after that belongs to your next draft. If the agent is
+busy, wait for the reply and send again.
+
+Long speech is transcribed in sections. A section break never sends your
+draft. After a lost input, Flow retries twice and asks for confirmation
+before a voice send. Check the draft for missing words.
+If playback fails to start, Flow retries with the system voice. Select or say
+**Replay** to hear the reply again. If the agent fails, select or say **Retry**
+while the restored question is unchanged. Long answers are
+shortened for speech while the full text stays in Ask.
+
+Hands-free Ask does not fetch links. Paste the relevant text or select
+a local checkout for a review. Turn off **Speech → Project excerpts** to
+keep future hands-free requests outside the checkout and omit project excerpts
+and skills. Previously shared conversation history remains in context.
+
+### Workspace access in Ask
+
+Choose **Conversation options → Workspace access** in expanded Ask, or
+open the **Workspace** menu in compact Ask. Each new conversation starts
+in **Explore**. Ask uses the selected folder and its current branch, including
+uncommitted files on disk. It does not create a branch or worktree.
+Only select trusted projects. Kiro refuses local startup configuration that
+could run programs before permission checks.
+
+In hands-free Ask, say “Switch to development mode. Go Tango.” using your
+configured send word. Select **Confirm Develop** or **Cancel**. The conversation
+continues and any other dictated text stays in the draft for a separate send.
+Scroll up to read earlier messages and use **Jump to latest** to resume following.
+
+- **Explore** supports read-only project questions. Ask for Git status,
+  branches or a diff summary. Request remote status to check the matching
+  branch on GitHub and list open pull requests using your signed-in GitHub
+  CLI. Flow does not fetch, stage, commit or push.
+- **Develop** adds reviewed one-file patches and individually approved Python
+  project checks. Choose **Run tests** for unittest discovery or **Build
+  wheel** for a temporary wheel. Both run project code under your account,
+  so only approve projects you trust. The checks can have side effects.
+- **Execute** also lets you review a specific Markdown save. A voice command cannot approve a check or write.
+
+Asking about an interview skill does not start an interview. Say “Grill me
+about this design” to start one. Say “End the interview” to leave it.
+
+For project questions, Flow can send excerpts from the selected workspace’s
+AGENTS.md, linked docs, README and relevant changed source files to your
+selected provider. Interview questions can include local skill instructions
+from the workspace or your user skills. Use a workspace you trust. Git status
+runs locally without a shell. Agent read tools vary by provider. Codex can use its read-only shell.
+Hover over the agent in expanded Ask to see session and skill information.
+
+In conversation options, **Save as Markdown** creates a new document after
+review. A proposed single-file unified diff also offers **Review code change**.
+Review the exact path and hunk before applying. Only one matching change in
+an existing supported source file can be applied. No staging, commit or push
+occurs. Spoken answers never approve a write.
+
+Flow asks for one interview question at a time. The agent needs access to
+the selected workspace and its skill to follow a project-specific interview.
+Recent conversation context is bounded. Keep the Ask window open while
+speaking. Switching conversations ends listening.
 
 ### Conversations in Flow Home
 
