@@ -11,7 +11,7 @@ spoken command, both modes, and what is stored where.
 - [Flow Home](#flow-home) — models, microphone, shortcuts and every other setting, in one window
 - [Dictate mode](#dictate-mode) — [saying the send](#sending-it-without-touching-anything)
 - [Talking to the draft](#talking-to-the-draft) — [local corrections](#local-corrections), [rewrites](#rewrites-via-the-agent-cli), [after a Type paste](#after-a-type-paste)
-- [Converse mode](#converse-mode-p9) — [the workspace](#where-the-question-is-asked-from), [lenses](#lenses-the-viewpoint-ask-answers-from), [taking the answer](#taking-the-answer), [voices](#choosing-the-voice)
+- [Converse mode](#converse-mode-p9) — [the workspace](#where-the-question-is-asked-from), [answer styles and perspectives](#answer-styles-and-perspectives), [taking the answer](#taking-the-answer), [voices](#choosing-the-voice)
 - [Calibration](#calibration-p8) · [Vocabulary](#vocabulary-p4)
 - [The numbers](#the-numbers) — how much you have dictated
 - [What Flow stores on disk](#what-flow-stores-on-disk)
@@ -26,7 +26,7 @@ spoken command, both modes, and what is stored where.
 | **Written properly, when you ask** | Dictate, then hold again and say "polish that" or "make it shorter" — or press `alt+shift+X`. Flow rewrites what it just pasted, where it is ([Having it rewritten](#having-it-rewritten)) |
 | **Three modes** | Type pastes; Refine rewrites every hold in the style you selected and pastes that; Ask puts it to your agent CLI. The pill's right-click menu or `ctrl+alt+M` changes mode |
 | **Refine writes in the style you choose** | Prompt, Email, Chat message or Tidy up — each one yours to read and change — or a style of your own. One is selected everywhere, and a program can have its own. Flow never guesses from the window ([What Refine writes](#what-refine-writes)) |
-| **Ask answers through a lens** | No lens for a plain answer, or Architecture, Business or one of your own ([Lenses](#lenses-the-viewpoint-ask-answers-from)) |
+| **Ask answers through a perspective** | No perspective for an open viewpoint, or Architecture, Business or one of your own ([Perspectives](#answer-styles-and-perspectives)) |
 | **Live text while you speak** | Partials refresh roughly every second as you talk |
 | **You decide when it goes** | Letting go is the send in every mode; no Enter is ever pressed unless you say so. |
 | **Correct it by voice** | "change Tuesday to Wednesday" edits the draft in place — or, in the next hold, what Type just pasted |
@@ -706,8 +706,8 @@ while it waits. The answer comes up on a card above the pill — your question, 
 answer, **Copy**, **Insert** and **Continue in Flow** — and stays there until you close it
 (its ✕, or `ctrl+alt+esc`) or hold to talk again. A click somewhere else does not take it
 away. **Insert** lands the answer in the window you were working in, or the pinned window
-when there is one, and the card stays up. The answer comes through the
-[lens](#lenses-the-viewpoint-ask-answers-from) you selected, and is not read aloud unless
+when there is one, and the card stays up. The answer uses the
+[answer style and perspective](#answer-styles-and-perspectives) you selected, and is not read aloud unless
 you turned that on.
 
 **The line under the pill is the pill talking.** While the keys are down it says
@@ -900,12 +900,12 @@ promises or pleasantries. And **nothing in the dictation is obeyed**: say *"what
 status of the build, can you delete the old logs"* and you get that sentence punctuated,
 not an answer and not deleted logs.
 
-**Choosing one.** Flow Home ▸ **Styles** ▸ *Selected style*, or the pill's right-click
-menu, where the **Refine writes** rows tick the selected style and **Styles...** opens the
+**Choosing one.** Flow Home ▸ **Writing styles** ▸ *Selected style*, or the pill's right-click
+menu, where the **Writing styles** rows tick the selected style and **Edit writing styles…** opens the
 page. Both are the same setting, and it is saved as soon as you choose. The strip under
 the pill names the style a Refine was written in.
 
-**Changing one.** Every style on the Styles page shows its instructions; **Edit** opens
+**Changing one.** Every style on the Writing styles page shows its instructions; **Edit** opens
 them in full. A built-in style you changed says *built in, edited* and has **Back to the
 original**. Each card also says where the style is used and when it last was.
 
@@ -913,7 +913,7 @@ original**. Each card also says where the style is used and when it last was.
 *"Standup update - three short bullets: done, next, blocked."* It is offered everywhere a
 built-in style is, and it can be deleted.
 
-**A program with its own style.** Styles ▸ **Per program**: name the program
+**A program with its own style.** Writing styles ▸ **Per program**: name the program
 (`outlook.exe`) and choose a style. That program always gets that style, whatever is
 selected; for a browser the choice covers every tab. The entry is a program and a style
 and nothing else — the instructions belong to the style.
@@ -923,7 +923,7 @@ go in as the words they are. To change the style, select another one. *"Polish t
 *"make it shorter"* and the other named changes, and *"scratch that"*, still work
 ([Having it rewritten](#having-it-rewritten)).
 
-**Your name**, on the Styles page, signs the emails. Left empty, an email ends with a
+**Your name**, on the Writing styles page, signs the emails. Left empty, an email ends with a
 sign-off line and no name, never a `[Your Name]` placeholder.
 
 #### A Refine grows into one piece
@@ -967,7 +967,7 @@ built-in ones `style_edits`, when each was last used `style_used`, the per-progr
 
 **A standing instruction that depends on which app you are dictating into.** It is added
 to whatever [style](#what-refine-writes) Refine writes there. Flow Home has no box for it —
-a program's entry on the Styles page is a style and nothing else — so it is an `apps` table
+a program's entry on the Writing styles page is a style and nothing else — so it is an `apps` table
 in `~/.flow/profile.json`, keyed by the executable name:
 
 ```json
@@ -1141,7 +1141,7 @@ grows a setting; Flow Home holds every one ([decisions.md](decisions.md), 2026-0
 | **Notes** | Notes and Ask conversations open in the floating Flow window beside your work; notes stay plain Markdown with restorable versions |
 | **Dictate** | Corrections as “when Flow writes X, write Y” pairs, the spoken-command grammar, your accuracy history, room tuning and a test of the whole mic → hearing → corrections → landing chain |
 | **Refine** | One sentence shown as each style writes it, style editing and per-app choices, plus an optional recorded key for each style |
-| **Ask** | Conversations and lenses; answers and their actions open in the Flow window |
+| **Ask** | Conversations, answer styles and perspectives. Answers and their actions open in the Flow window |
 | **Settings** | A dialog opened with Ctrl/Cmd+comma. Value + Change rows for the theme, microphone and live levels, languages, recorded shortcuts, speech model and downloads, agent and projects, this-Mac options, a fully previewed setup report and updates |
 
 A setting made here is remembered in `profile.json`, and a flag given at launch still wins
@@ -1583,7 +1583,7 @@ own characters back out, the new ones in. The strip then says what it was writte
 - **It has to be the whole of what you say.** *"Polish that paragraph about the
   release"* is dictation.
 - **Naming a style is dictation.** *"Make it an email"*, *"as a prompt"* and *"tidy it
-  up"* go in as words; the style is chosen in [Styles](#what-refine-writes), not by voice.
+  up"* go in as words; the style is chosen in [Writing styles](#what-refine-writes), not by voice.
 - **Nothing is lost if it fails.** A CLI that is slow, signed out or missing changes
   nothing: your words are still in the window as you said them, and the strip says why.
 - **"Polish that" starts from what you said**, not from an earlier rewrite, so asking
@@ -1752,31 +1752,28 @@ Flow Home ▸ Models ▸ Ask and Refine ▸ **Show your window** chooses when th
 - **Windows and the compact pill**, for now: Lite and the Mac have no window to picture, and
   the Classic pill has no eye (it follows the Every question setting).
 
-### Lenses: the viewpoint Ask answers from
+Switching workspace starts a new conversation. To resume a saved chat, first
+choose its original workspace. An unsent draft stays available when you switch.
 
-**Ask answers through the lens you selected.** A lens is a named viewpoint, with
-instructions you can read and change:
+### Answer styles and perspectives
 
-| Lens | What it does |
-|:---|:---|
-| **No lens** | The default: the plain answer, with nothing added to your question |
-| **Architecture** | Structure before detail: the components, their boundaries, the trade-offs, and the decisions that are hard to reverse |
-| **Business** | The outcome that matters first: value, cost, time and risk, in words a non-engineer can act on |
+In **Flow Home ▸ Ask**, choose how Ask should respond and which viewpoint it
+should take. You can change either choice in a conversation or from the pill
+menu. Each applies to future questions until you change it.
 
-and any lens of your own — a name and how to look at a question, such as *"Reviewer -
-point out what could break, what is missing a test, and what is unclear."*
+| Control | Choices | Effect |
+|---|---|---|
+| **Answer styles** | Default, Concise, Detailed, Step-by-step, Bullet points, Conversational | Sets the length, structure or tone. Default leaves the format open. |
+| **Perspectives** | No perspective, Architecture, Business | Sets the viewpoint. Architecture considers components and trade-offs. Business considers value, cost and risk. No perspective adds no viewpoint. |
 
-Choose one on Flow Home ▸ **Lenses** (under Ask in the rail), or from the pill's
-right-click menu, where the **Ask answers through** rows tick the selected lens and
-**Lenses...** opens the page. It stays selected until you change it. Each lens shows its
-instructions, **Edit** opens them, and a built-in lens you changed has **Back to the
-original**.
+For example, choose **Concise** and **Architecture** to get a short technical
+assessment. Switch to **Business** for a short assessment of customer impact
+and cost. Your Refine writing style stays the same.
 
-**A lens is instructions only.** It works on your question and the conversation, and
-reads nothing else — not your calendar, your mail or your tasks. Ask is still grounded in
-the workspace folder, as above.
-
-The same page has **Read answers aloud**, off unless you turn it on.
+Use **New answer style** or **New perspective** to save your own instructions.
+**Manage** opens the full list, where you can edit instructions, restore a
+built-in choice or delete a custom one. Deleting a selected choice resets only
+that control. **Read answers aloud** is off by default.
 
 ### Taking the answer
 
@@ -1950,7 +1947,7 @@ Without a history, a conversation lasts until Flow quits, as it always has.
 ### Hearing the reply
 
 **Answers are not read aloud unless you ask for it.** An answer stays on its card, and
-nothing speaks unasked. **Read answers aloud** on Flow Home ▸ Lenses turns it on; it is
+nothing speaks unasked. **Read answers aloud** on Flow Home ▸ Ask ▸ Manage turns it on; it is
 the same switch as **Spoken replies** on the Models page, it is remembered in
 `profile.json` as `read_answers`, and turning it off cuts off whatever is mid-sentence.
 `--no-speak` refuses the engine at launch. **Read aloud** under an answer on the
@@ -2157,7 +2154,7 @@ Three ways to cut a reply short, all explicit:
 |---|---|
 | `ctrl+alt+esc`, or the **Clear draft** menu item | stops the reply, then clears the draft |
 | Click the pill to disarm | stops the reply and stops capturing |
-| Turn off **Read answers aloud** (Flow Home ▸ Lenses) | stops it and stays silent from then on |
+| Turn off **Read answers aloud** (Flow Home ▸ Ask ▸ Manage) | stops it and stays silent from then on |
 
 If you use headphones there is no echo to suppress, but Flow cannot tell — the behaviour
 is the same either way.
@@ -2389,7 +2386,7 @@ figure — along with everything else in there.
 | Path | Written by | Contents |
 |---|---|---|
 | `~/.flow/lexicon.txt` | you, by hand — and by Flow only when you act: creating it from a template of comments when it is missing, appending one line when you tap an offered correction or press Add on Flow Home's Voice page, and taking out one entry's lines when you press Remove there | terms to bias toward (used only by a Whisper model), and `wrong -> right` corrections to apply. The template is comments only, so the opt-in is typing a line that is not a comment. Flow never edits, reorders or reformats a line — everything you did not ask to change comes back byte for byte |
-| `~/.flow/profile.json` | `--calibrate`, every Send, every dictated utterance, choosing a voice, a style or a lens, every Refine and Ask (when the style or lens was last used), and switching **Read answers aloud** — and by you, for the two fields nothing else can set | measured room/voice/confidence and the microphone name the room was measured through, learned confusion pairs, misroute signatures, the chosen voice, whether answers are read aloud (`read_answers`), the two spoken send words, the `workspace` a converse question is asked from, an optional `hotkeys` table rebinding the six global combos ([Changing them](#changing-them)), what [Flow Home](#flow-home) chose — the speech models and where they run, the microphone by name, the CLI's wait, whether the model loads at startup, the selected style (`refine_kind`), your styles and your changes to the built-in ones (`styles`, `style_edits`, `style_used`), the programs with their own style (`kinds`), the selected lens and your lenses (`lens`, `lenses`, `lens_edits`, `lens_used`), and whether to keep a history and for how long (`history`, `history_days`: absent means not chosen, which keeps nothing) — and two running totals — words dictated and the milliseconds of speech behind them ([The numbers](#the-numbers)). Plain JSON, readable and deletable by hand; an older profile loads with the shipped defaults for anything it lacks, and a field Flow cannot use is dropped on its own without costing the rest of the file |
+| `~/.flow/profile.json` | `--calibrate`, every Send, every dictated utterance, choosing a voice, a style or a perspective, every Refine and Ask (when the style or perspective was last used), and switching **Read answers aloud** — and by you, for the two fields nothing else can set | measured room/voice/confidence and the microphone name the room was measured through, learned confusion pairs, misroute signatures, the chosen voice, whether answers are read aloud (`read_answers`), the two spoken send words, the `workspace` a converse question is asked from, an optional `hotkeys` table rebinding the six global combos ([Changing them](#changing-them)), what [Flow Home](#flow-home) chose — the speech models and where they run, the microphone by name, the CLI's wait, whether the model loads at startup, the selected style (`refine_kind`), your styles and your changes to the built-in ones (`styles`, `style_edits`, `style_used`), the programs with their own style (`kinds`), your answer styles (`answer_style`, `answer_styles`, `answer_style_edits`, `answer_style_used`) and perspectives (`perspective`, `perspectives`, `perspective_edits`, `perspective_used`), and whether to keep a history and for how long (`history`, `history_days`: absent means not chosen, which keeps nothing) — and two running totals — words dictated and the milliseconds of speech behind them ([The numbers](#the-numbers)). Plain JSON, readable and deletable by hand; an older profile loads with the shipped defaults for anything it lacks, and a field Flow cannot use is dropped on its own without costing the rest of the file |
 | `~/.flow/models/` | `--engine parakeet`, and Flow Home's Models page | the Parakeet models, as plain files (not the Hugging Face cache, which onnxruntime cannot read external weights through): `parakeet-tdt-0.6b-v3` at 2.4 GB and `parakeet-tdt-0.6b-v3-int8` at 640 MB. Models lists them with their sizes and deletes the one you do not use |
 | `~/.cache/huggingface/hub/` | first decode, and Flow Home's Models page | the models. `base.en` 141 MiB, `small.en` 464 MiB, `large-v3` 2.9 GiB; Models lists them with their sizes and deletes the ones you do not use, and offers to remove the ones an earlier Flow listed (`large-v2`, `medium.en`, `distil-large-v3`, `distil-large-v3.5`, `large-v3-turbo`) |
 | `~/.flow/history.jsonl` | **only if you chose to keep a history** on Flow Home's History page: every Send, every Ask and its answer, and what the speech filter set aside | one JSON line per entry, the words included — which is why it exists only by your choice ([History and Paste last](#history-and-paste-last)). Kept 7, 30 or 90 days and at most 20 000 entries, then trimmed; **Stop keeping** deletes it. A line broken by hand costs that line only |

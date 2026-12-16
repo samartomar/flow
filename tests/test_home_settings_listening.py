@@ -278,6 +278,8 @@ class TestListeningApi(unittest.TestCase):
         self.assertEqual(page["pill"], {"shown": True})
         status, page = h.call("POST", "/api/settings/this-mac", {"pill_shown": False})
         self.assertEqual(status, 200)
+        from flow.profile import Profile
+        self.assertFalse(Profile(h.profile.path).pill_shown)
         surface.hide_pill.assert_called_once_with()
         self.assertEqual(page["pill"], {"shown": False})
         surface._hidden = True

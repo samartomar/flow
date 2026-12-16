@@ -26,6 +26,24 @@ class Playback(unittest.TestCase):
             s._finalise()
         return s._sent[-1]
 
+    def test_failed_deletion_keeps_text_and_playback_available_for_retry(self):
+        app = Pumped(self, KEEP)
+        h = app.session.history
+        h.set_playback(True)
+        entry = h.add(DICTATED, "private draft", playback=(h.playback_epoch, b"ab"))
+        h.flush()
+        with mock.patch.object(Path, "replace", side_effect=PermissionError("locked")):
+            for action in ("delete", "clear"):
+                status, page = app.call("/api/history/" + action, {"id": entry["id"]})
+                self.assertEqual(status, 503)
+                self.assertIn("try again", page["error"])
+                self.assertEqual(h.get(entry["id"])["text"], "private draft")
+                self.assertEqual(h.audio(entry["id"]), b"ab")
+                self.assertEqual(h.newest["id"], entry["id"])
+        self.assertEqual(app.call("/api/history/delete", {"id": entry["id"]})[0], 200)
+        self.assertIsNone(h.audio(entry["id"]))
+        self.assertEqual(lines(h), [])
+
     def test_handsfree_pauses_share_one_history_entry(self):
         from test_ui_compact import panel_pill
 
@@ -69,6 +87,38 @@ class Playback(unittest.TestCase):
             self.assertTrue(h.remove(entry["id"]))
             self.assertEqual([e["text"] for e in h.entries()], ["Next session."])
 
+    def test_switching_editors_during_one_recording_keeps_the_session_together(self):
+        s, history = session(self)
+        run = object()
+        s.target_app = "Notes"
+        s.delivered("One", handsfree_run=run)
+        s.target_app = "TextEdit"
+        s.delivered("two", handsfree_run=run)
+        row, = history.entries()
+        self.assertEqual(row["text"], "One two")
+        self.assertEqual(row["app"], "multiple apps")
+
+    def test_refused_pin_keeps_the_pending_suffix_and_one_history_entry(self):
+        s, h = session(self)
+        run = object()
+        s.delivered("Sent.", handsfree_run=run)
+        for phrase in ("First.", "Second."):
+            s.delivered(phrase, "not pasted: no focused editable element",
+                        pinned=True, handsfree_run=run)
+        self.assertEqual(s.last_handed, "First. Second.")
+        entry, = h.entries()
+        self.assertEqual(entry["text"], "Sent. First. Second.")
+        self.assertEqual(entry["last_phrase"], len(s.last_handed))
+        self.assertEqual(entry["how"], "mixed")
+
+    def test_history_only_pauses_share_a_recording(self):
+        s, history = session(self)
+        run = object()
+        for text in ("One", "two"):
+            s.delivered(text, local="kept", handsfree_run=run)
+        s.delivered("Three", local="kept", handsfree_run=object())
+        self.assertEqual([e["text"] for e in history.entries()], ["Three", "One two"])
+
     def test_home_and_history_share_one_replayable_handsfree_row(self):
         app = Pumped(self, KEEP)
         h = app.session.history
@@ -99,6 +149,38 @@ class Playback(unittest.TestCase):
         s.history = History(h.path, h.profile)
         s.history.entries()
         self.assertEqual(s.last_handed, "Last.")
+
+    def test_restart_recovers_only_the_outstanding_part_of_a_recording(self):
+        s, h = session(self)
+        run = object()
+        s.delivered("Already pasted.", handsfree_run=run)
+        s.delivered("Recovered.", handsfree_run=run, local="kept")
+        s.recovered_handoff("Recovered.")
+        for phrase in ("Still here.", "And this."):
+            s.delivered(phrase, handsfree_run=run, local="kept")
+        self.assertEqual(s.last_handed, "Still here. And this.")
+        h.flush()
+        restarted, _ = session(self)
+        restarted.history = History(h.path, h.profile)
+        self.addCleanup(restarted.history.flush)
+        row, = restarted.history.entries()
+        self.assertEqual(row["text"], "Already pasted. Recovered. Still here. And this.")
+        self.assertEqual(restarted.last_handed, s.last_handed)
+
+    def test_restart_limits_pending_words_to_the_retained_history(self):
+        s, h = session(self)
+        run = object()
+        s.delivered("Deleted.", handsfree_run=run, local="kept")
+        self.assertTrue(h.remove(h.entries()[0]["id"]))
+        for phrase in ("One.", "Two."):
+            s.delivered(phrase, handsfree_run=run, local="kept")
+        h.flush()
+        restarted, _ = session(self)
+        restarted.history = History(h.path, h.profile)
+        self.addCleanup(restarted.history.flush)
+        restarted.history.flush()
+        self.assertEqual(restarted.last_handed, "One. Two.")
+        self.assertEqual(restarted.history.newest["last_phrase"], len("One. Two."))
 
     def test_partial_playback_and_deletion_during_handsfree(self):
         h = kept(self)

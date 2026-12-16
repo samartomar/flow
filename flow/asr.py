@@ -18,7 +18,7 @@ from typing import NamedTuple, Protocol
 import numpy as np
 
 from . import SAMPLE_RATE
-from .clean import invented_reason, normalise
+from .clean import clean_speech, invented_reason
 from .lexicon import MAX_TERMS, Lexicon, as_hotwords
 
 #: How many recent drops to keep. Bounded because R8 says a long session must cost what
@@ -634,6 +634,13 @@ class WhisperTranscriber:
         #: Worst avg_logprob of the last decode's kept segments. Drained
         #: by take_confidence(); see there for why it is not a mean.
         self._confidence: float | None = None
+        self._decode: dict | None = None
+
+    def take_decode(self) -> dict | None:
+        """Expose accepted speech before cleanup to the same consumer as Parakeet."""
+        with self._lock:
+            decode, self._decode = self._decode, None
+        return decode
 
     def take_drops(self) -> list[Drop]:
         """Return and clear the recorded rejections.
@@ -909,6 +916,8 @@ class WhisperTranscriber:
         returned as "" and never shown: the caller has already decided the final is
         the text that matters.
         """
+        with self._lock:
+            self._decode = None
         if audio.size == 0:
             return ""
         # Only the tier being used: a partial must never wait on the finals model.
@@ -950,4 +959,9 @@ class WhisperTranscriber:
         # paste all read what this returns, so a name the user has declared has to be
         # right by here or it is wrong everywhere. After `normalise`, so a declared
         # phrase matches tidied words rather than decoder markers and double spaces.
-        return self.lexicon.apply(normalise(" ".join(kept)))
+        heard = " ".join(kept)
+        corrected = self.lexicon.apply(clean_speech(heard))
+        if corrected:
+            with self._lock:
+                self._decode = {"heard": heard, "corrected": corrected, "word_scores": []}
+        return corrected

@@ -40,25 +40,25 @@ class CompleteWindowTest(unittest.TestCase):
         self.assertEqual([a[0] for a in w.answer_actions(answer)[3:]],
                          ["Read aloud", "Again as"])
 
-    def test_slash_opens_lenses_with_the_current_lens_checked_and_selection_retains_text(self):
+    def test_slash_opens_perspectives_with_the_current_perspective_checked_and_selection_retains_text(self):
         s = session()
-        s.profile.lens = "architecture"
-        s.profile.lens_keys = lambda: ("none", "architecture", "business")
-        s.profile.lens_label = lambda key: {
-            "none": "Plain", "architecture": "Architect", "business": "Sceptic"
+        s.profile.perspective = "architecture"
+        s.profile.perspective_keys = lambda: ("none", "architecture", "business")
+        s.profile.perspective_label = lambda key: {
+            "none": "No perspective", "architecture": "Architecture", "business": "Business"
         }[key]
         w = self.conversation(s)
 
         w.update_composer("/")
 
-        self.assertTrue(w.lenses_open)
+        self.assertTrue(w.perspectives_open)
         self.assertEqual(w.composer_text, "/")
-        rows = w.lens_rows()
-        self.assertEqual([row.label for row in rows], ["Plain", "Architect", "Sceptic"])
+        rows = w.perspective_rows()
+        self.assertEqual([row.label for row in rows], ["No perspective", "Architecture", "Business"])
         self.assertEqual([row.current for row in rows], [False, True, False])
-        w.choose_lens("business")
-        s.select_lens.assert_called_once_with("business")
-        self.assertFalse(w.lenses_open)
+        w.choose_perspective("business")
+        s.select_perspective.assert_called_once_with("business")
+        self.assertFalse(w.perspectives_open)
         self.assertEqual(w.composer_text, "/")
 
     def test_finished_conversation_offers_drawn_follow_up_suggestions(self):
@@ -206,7 +206,7 @@ class CompleteWindowTest(unittest.TestCase):
         self.assertIs(w.current.id, note.id)
         self.assertFalse(w.ask_drawer)
         self.assertFalse(w.versions_open)
-        self.assertFalse(w.lenses_open)
+        self.assertFalse(w.perspectives_open)
         w.open("conversations", conversation.id)
         self.assertIs(w.current, conversation)
         self.assertFalse(w.more_open)

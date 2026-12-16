@@ -111,6 +111,27 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.keyboard.type("export")
         self.assertEqual(self.page.locator("#history-q").input_value(), "export")
 
+    def test_dictionary_word_and_snippet(self):
+        page = self.page
+        page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
+        page.get_by_role("tab", name="Vocabulary").click()
+        page.get_by_role("button", name="Add word").click()
+        page.get_by_label("Word", exact=True).fill("Parakeet")
+        page.get_by_role("dialog").get_by_role("button", name="Add word").click()
+        page.get_by_role("button", name="Delete Parakeet").wait_for()
+        page.get_by_role("tab", name="Snippets").click()
+        page.get_by_role("button", name="Add snippet").click()
+        page.get_by_label("Spoken phrase").fill("my closing")
+        page.get_by_label("Insert this text").fill("Thank you,\nAlex <&>")
+        page.get_by_role("button", name="Save snippet").click()
+        page.get_by_role("button", name="Edit my closing").click()
+        self.assertEqual(page.get_by_label("Insert this text").input_value(), "Thank you,\nAlex <&>")
+        page.get_by_label("Spoken phrase").fill("my sign off")
+        page.get_by_role("button", name="Save snippet").click()
+        page.get_by_role("button", name="Delete my sign off").click()
+        page.get_by_role("button", name="Confirm", exact=True).click()
+        page.locator(".spell-example").wait_for()
+
     def test_dictionary_keyboard(self):
         self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
         example = self.page.locator(".spell-example button")
@@ -198,6 +219,19 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         }
         """, {"name": name, "data": data})
 
+    def test_notes_refresh_finds_new_items_without_clearing_search(self):
+        from flow.flow_notes import NoteStore
+        store = self.h.home.note_store = NoteStore(self.h.folder / "notes")
+        store.create("Earlier draft")
+        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=notes")
+        self.page.get_by_role("searchbox", name="Search notes").fill("agenda")
+        self.page.locator(".no-notes").wait_for()
+        store.create("Team agenda")
+        self.page.get_by_role("button", name="Refresh notes").click()
+        self.page.get_by_role("button", name="Open Team agenda").wait_for()
+        self.assertEqual(self.page.locator(".notecard:visible").count(), 1)
+        self.assertEqual(self.page.locator("#notes-search").input_value(), "agenda")
+
     def test_notes_columns_reflow_with_window_width_and_zoom(self):
         notes = json.loads((ROOT / "tests/fixtures/notes_index.json").read_text(encoding="utf-8"))
         self.load_module("notes", notes)
@@ -207,12 +241,14 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
           document.body.append(app);
           app.append(document.querySelector('main'));
         }""")
-        for width, zoom, columns in [(1440, 1, 3), (900, 1, 2), (1024, 2, 1), (560, 1, 1)]:
+        for width, zoom, columns in [(1440, 1, 1), (900, 1, 1), (1024, 2, 1), (560, 1, 1)]:
             with self.subTest(width=width, zoom=zoom):
                 self.page.set_viewport_size({"width": width, "height": 800})
                 self.page.evaluate("(zoom) => document.body.style.zoom = zoom", zoom)
                 self.assertEqual(self.page.locator(".notesgrid").evaluate(
                     "(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"), columns)
+                self.assertTrue(self.page.locator("#page").evaluate(
+                    "(el) => el.scrollWidth <= el.clientWidth + 1"))
 
     def test_notes_drawn_titles_borders_density_and_empty_shortcut_line(self):
         notes = json.loads((ROOT / "tests/fixtures/notes_index.json").read_text(encoding="utf-8"))
@@ -221,25 +257,26 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.assertEqual(self.page.locator('.notes-head h1').evaluate(
             '(el) => getComputedStyle(el).fontSize'), '28px')
         card = self.page.locator('.notecard').first
-        self.assertEqual(card.evaluate('(el) => getComputedStyle(el).borderTopWidth'), '1px')
-        self.assertEqual(card.evaluate('(el) => getComputedStyle(el).minHeight'), '132px')
+        self.assertEqual(card.evaluate('(el) => getComputedStyle(el).borderBottomWidth'), '1px')
+        self.assertEqual(card.evaluate('(el) => getComputedStyle(el).minHeight'), '77px')
         self.assertEqual(card.locator('strong').evaluate('(el) => getComputedStyle(el).fontSize'), '14px')
         self.assertEqual(card.locator('p').evaluate('(el) => getComputedStyle(el).lineHeight'), '20px')
         self.assertEqual(card.locator('.m').evaluate('(el) => getComputedStyle(el).fontSize'), '12px')
-        page_box = self.page.locator('#page').bounding_box()
-        new_box = self.page.locator('.notes-head [data-act="note-new"]').bounding_box()
-        self.assertAlmostEqual(new_box['x'] + new_box['width'], page_box['x'] + page_box['width'] - 40, delta=2)
+        hero = self.page.locator('.notes-hero').bounding_box()
+        new_box = self.page.locator('[data-act="note-new"]').bounding_box()
+        self.assertGreaterEqual(new_box['height'], 40)
+        self.assertLessEqual(new_box['y'] + new_box['height'], hero['y'] + hero['height'])
         heights = [card.evaluate('(el) => el.getBoundingClientRect().height')
                    for card in self.page.locator('.notecard').all()]
         self.assertEqual(len(set(heights[:3])), 1)
-        self.assertTrue(all(132 <= height <= 140 for height in heights))
+        self.assertTrue(all(77 <= height <= 84 for height in heights))
         empty = json.loads((ROOT / "tests/fixtures/notes_empty.json").read_text(encoding="utf-8"))
         self.load_module("notes", empty)
         self.page.evaluate("document.documentElement.style.fontSize = '200%'")
-        copy_box = self.page.locator('.notes-empty-copy').first.bounding_box()
-        keys = self.page.locator('.notes-empty-keys')
+        keys = self.page.locator('.notes-head .keys')
         self.assertEqual(keys.locator('.kbd').count(), 3)
-        self.assertGreaterEqual(keys.bounding_box()['y'], copy_box['y'] + copy_box['height'])
+        self.assertEqual(self.page.locator('[data-act="note-new"]').count(), 1)
+        self.assertLess(keys.bounding_box()['y'], self.page.locator('.notes-hero').bounding_box()['y'])
 
     def test_ask_drawn_title_separate_keycaps_borders_and_spacing(self):
         data = {
@@ -247,12 +284,12 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
             "project": {"current": "/work/billing", "recent": ["/work/billing"]},
             "conversations": {"count": 1, "current": {
                 "conv": "retry", "title": "Retry: worker or scheduler?", "when": "14:20",
-                "turns": 4, "ws_leaf": "billing", "lens": "Architect"}, "past": []},
+                "turns": 4, "ws_leaf": "billing", "perspective": "Architecture"}, "past": []},
             "history": {"choice": "keep", "keeping": True},
-            "lenses": {"selected": "architecture", "lenses": [
-                {"key": "architecture", "label": "Architect", "summary": "How it fits together."},
-                {"key": "business", "label": "Sceptic", "summary": "What could go wrong."},
-                {"key": "none", "label": "Plain", "summary": "Short and direct."}]},
+            "perspectives": {"selected": "architecture", "perspectives": [
+                {"key": "architecture", "label": "Architecture", "summary": "How it fits together."},
+                {"key": "business", "label": "Business", "summary": "Weigh customer value, cost, timing and risk."},
+                {"key": "none", "label": "No perspective", "summary": "Answer without an added viewpoint."}]},
         }
         self.load_module("ask", data)
         self.page.evaluate("document.documentElement.style.fontSize = '200%'")
@@ -263,7 +300,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.assertEqual(keys.all_inner_texts(), ['⌃', '⌥', '⌘'])
         self.assertEqual(self.page.locator('.ask-conversations').evaluate(
             '(el) => getComputedStyle(el).borderTopWidth'), '1px')
-        self.assertEqual(self.page.locator('.ask-lens').first.evaluate(
+        self.assertEqual(self.page.locator('.ask-perspective').first.evaluate(
             '(el) => getComputedStyle(el).borderTopWidth'), '1px')
         self.assertEqual(self.page.locator('.ask-home').evaluate(
             '(el) => getComputedStyle(el).rowGap'), '24px')

@@ -10,17 +10,17 @@
 .stylecard { position: relative; min-width: 0; border-radius: 12px; background: var(--sheet); box-shadow: var(--elev-0); display: grid; align-content: start; }
 .stylecard.on { box-shadow: 0 0 0 2px var(--ask-text); }
 .stylecard-main { width: 100%; min-width: 0; padding: 16px 16px 0; border: 0; border-radius: 12px 12px 0 0; background: transparent; color: var(--ink); display: grid; gap: 10px; text-align: left; cursor: pointer; font: var(--text-body); }
-.stylecard-main:hover, .stylecard-edit:hover, .stylecard > .where:hover { background: var(--hover); }
+.stylecard-main:hover, .stylecard-edit:hover, .stylecard .where:hover { background: var(--hover); }
 .stylecard-main:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
 .stylecard-edit { position: absolute; top: 12px; right: 12px; z-index: 1; width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; }
-.stylecard-edit:focus-visible, .stylecard > .where:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.stylecard-edit:focus-visible, .stylecard .where:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .stylecard .top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 32px; }
 .stylecard .top b { flex: 1; min-width: 0; font: 600 var(--size-lead)/24px var(--font-ui); overflow-wrap: anywhere; }
 .stylecard .out { display: block; margin-top: 12px; padding: 12px 14px; border-radius: 10px 10px 10px 2px; white-space: pre-line; overflow-wrap: anywhere; color: var(--ink-2); background: var(--sheet-sunken); font: var(--text-body); }
 .stylecard.on .out { background: color-mix(in srgb, var(--ask-text) 9%, var(--sheet)); }
 .stylecard .top > svg { color: var(--ask-text); flex-shrink: 0; }
-.stylecard > .where svg { vertical-align: middle; margin-right: 4px; }
-.stylecard > .where { justify-self: start; margin: 10px 16px 16px; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: var(--text-caption); text-align: left; cursor: pointer; }
+.stylecard .where svg { vertical-align: middle; margin-right: 4px; }
+.stylecard .where { justify-self: start; margin: 0; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: var(--text-caption); text-align: left; cursor: pointer; }
 .key-editor { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 16px 14px; }
 .key-editor .input { width: 160px; }
 .key-editor .note { flex-basis: 100%; }
@@ -52,3 +52,42 @@
   .refine-page .stylecard .out { overflow-wrap: anywhere; }
 }
 .refine-page .fallback-row { flex-wrap: wrap; }
+
+.style-workbench { display:grid; grid-template-columns:minmax(0, .85fr) minmax(0, 1.15fr); gap:14px; align-items:start; scroll-margin-top:15px }
+.style-controls,.style-comparison { display:grid; gap:14px; min-width:0 }
+.style-comparison p { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; padding:14px; border-radius:10px; background:var(--sheet-sunken) }
+.style-comparison p[aria-live] { background:color-mix(in srgb,var(--ask-text) 8%,var(--sheet)) }
+.style-actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:10px 16px 14px }
+.stylecard .where { max-width:100%; color:var(--ink-2) }
+.style-apps { padding:0 16px 12px; overflow-wrap:anywhere }
+@media(max-width:880px){.style-workbench{grid-template-columns:1fr}}
+.style-scopes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.style-scopes .btn[aria-pressed=true] { background: var(--ask-text); color: var(--sheet); border-color: transparent; }
+.refine-page .said .k {flex-wrap:wrap; margin-bottom:8px}
+.sample-switch {display:inline-flex; margin-left:auto; padding:3px; border-radius:10px; background:var(--sheet-sunken)}
+.sample-switch button {border:0; border-radius:8px; padding:5px 12px; font:var(--text-body); background:transparent; color:var(--ink-2); cursor:pointer}
+.sample-switch button:hover {background:var(--hover)}
+.sample-switch [aria-pressed=true] {color:var(--ink); background:var(--sheet); box-shadow:var(--elev-1); font-weight:600}
+
+.writing-modes {display:flex;gap:22px;border-bottom:1px solid var(--line)}
+.writing-modes button {border:0;border-bottom:2px solid transparent;padding:4px 0 10px;background:none;color:var(--ink-2);font:var(--text-body);cursor:pointer}
+.writing-modes button[aria-pressed=true] {border-color:var(--ink);font-weight:600;color:var(--ink)}
+.cleanup-try {display:grid;gap:9px;border-radius:18px;padding:18px 22px;background:var(--refine-tint)}
+.cleanup-try > div:first-child,.cleanup-title {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cleanup-try label {font:600 var(--size-lead)/24px var(--font-ui)}
+.cleanup-try textarea {width:100%;resize:vertical;min-height:64px;max-height:200px;background:var(--sheet);font:var(--text-body)}
+.cleanup-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px}
+.cleanup-grid button {display:grid;grid-template-rows:auto 1fr auto;gap:12px;align-content:start;padding:18px;text-align:left;border:1px solid var(--line);background:var(--sheet);color:var(--ink);border-radius:16px;cursor:pointer;font:var(--text-body);min-width:0}
+.cleanup-grid button:hover {border-color:var(--ink-3)}
+.cleanup-grid button[aria-pressed=true] {border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.cleanup-grid [aria-pressed=false] svg {visibility:hidden}
+.cleanup-title {font:600 20px/26px var(--font-ui)}
+.cleanup-help {color:var(--ink-2)}
+.cleanup-result {padding:14px;background:var(--sheet-sunken);border-radius:12px;overflow-wrap:anywhere;white-space:pre-wrap}
+.cleanup-grid [aria-pressed=true] .cleanup-result {background:var(--refine-tint)}
+.style-scopes #style-destination {
+  max-width:min(100%,230px); min-width:0; padding:6px 10px; color:var(--ink);
+  background:var(--sheet); border:1px solid var(--control-edge); border-radius:9px;
+  font:var(--text-body); cursor:pointer;
+}
+.scope-hint {display:flex;align-items:center;flex-wrap:wrap;gap:8px}

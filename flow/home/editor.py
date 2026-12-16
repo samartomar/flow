@@ -10,7 +10,9 @@ def snapshot(w):
     note = w.current_note if mode == "notes" and not w.capture_mode else None
     preview = tab.refinement if note else None
     field = w.view.capture_input() if w.capture_mode or mode == "ask" else ""
+    workspace, folders = w.ask_workspaces() if mode == "ask" else ("", [])
     return {
+        "workspace": workspace, "workspaces": folders,
         "mode": mode, "id": tab.id if tab else "", "title": tab.title if tab else "",
         "rows": w.library_items(), "text": note.text if note else field,
         "capture": w.capture_mode, "finishing": w.capture_finishing,
@@ -22,7 +24,8 @@ def snapshot(w):
         "styles": [{"key": key, "label": kinds.get(key).label} for key in kinds.keys()] if note else [],
         "preview": preview.result if preview else None,
         "notice": tab.refine_notice if note else w.notice,
-        "lenses": [row._asdict() for row in w.lens_rows()] if mode == "ask" else [],
+        "answer_styles": [row._asdict() for row in w.answer_style_rows()] if mode == "ask" else [],
+        "perspectives": [row._asdict() for row in w.perspective_rows()] if mode == "ask" else [],
     }
 
 
@@ -32,6 +35,8 @@ def editor_action(w, body):
         return {"closed": True}
     action = body.get("action", "read")
     if action == "read":
+        if body.get("mode") == "ask" and "focused" in body:
+            w.home_ask_focus(body.get("id"), body["focused"] is True)
         return snapshot(w)
     item = w.current.id if w.current else ""
     if (body.get("id"), body.get("mode"), body.get("capture")) != (item, w.library_mode, w.capture_mode):
@@ -75,7 +80,11 @@ def editor_action(w, body):
     elif action == "copy":
         w.view._copy(w.current_note.text if w.library_mode == "notes" else w.current_answer)
     elif w.library_mode == "ask":
-        if action == "ask":
+        if action == "workspace":
+            if body.get("base") != (w.session.workspace or ""):
+                raise ValueError("The workspace changed. Choose again.")
+            w.switch_ask_workspace(value)
+        elif action == "ask":
             question = w.view.capture_input().strip()
             if question:
                 why = w.ask(question)
@@ -84,8 +93,10 @@ def editor_action(w, body):
                 w.view.set_capture_input("")
         elif action == "mic":
             w.start_conversation_dictation()
-        elif action == "lens":
-            w.choose_lens(value)
+        elif action == "answer-style":
+            w.choose_answer_style(value)
+        elif action == "perspective":
+            w.choose_perspective(value)
         elif action == "stop-answer":
             w.stop_streaming()
         elif action == "to-note" and w.current_answer:

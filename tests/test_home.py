@@ -153,6 +153,18 @@ class TestTheServerAnswersOnlyItsOwnWindow(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.calls, [("POST", "/api/settings/send", {"word": "tango"})])
 
+    def test_large_draft_round_trip_is_limited_to_writing_routes(self):
+        draft = "Project requirements and acceptance criteria. " * 900
+        for path, payload in (
+            ("/api/flow-window/editor", {"action": "edit", "value": draft, "base": draft}),
+            ("/api/transforms/preview", {"text": "東京で会いましょう " * 2700}),
+            ("/api/transforms/replace", {"text": "東京で会いましょう " * 2700}),
+        ):
+            status, _, _ = self.request(path, payload)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(self.calls[-1][2], payload)
+        self.assertEqual(self.request("/api/settings/send", {"value": draft * 2})[0], 400)
+
     def test_the_page_and_its_files_are_served_with_the_policy(self):
         for path in ("/", "/tokens.css", "/app.css", "/theme.js", "/app.js",
                      "/fonts/IBMPlexSans-Regular.ttf"):
@@ -193,7 +205,8 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 4)
+        self.assertEqual(html.count("<script"), 5)
+        self.assertIn('<script src="/note_format.js" defer></script>', html)
         self.assertIn('<script src="/editor.js" defer></script>', html)
         self.assertIn('<script src="/theme.js"></script>', html)
         self.assertIn('<script src="/runtime.js" defer></script>', html)
@@ -1702,51 +1715,67 @@ class TestStylesAreSeenEditedAndYourOwn(unittest.TestCase):
                 self.assertEqual(status, 400)
 
 
-class TestLensesAreSeenEditedAndYourOwn(unittest.TestCase):
-    """decisions.md 2026-11-24: the Lenses page, the Styles page's twin for Ask."""
+class TestPerspectivesAreSeenEditedAndYourOwn(unittest.TestCase):
+    """decisions.md 2026-11-24: the Perspectives page, the Styles page's twin for Ask."""
 
     page = TestWhatRefineWritesIsASetting.page
     post = TestWhatRefineWritesIsASetting.post
 
-    def lenses(self, page):
-        return {l["key"]: l for l in page["lenses"]["lenses"]}
+    def perspectives(self, page):
+        return {l["key"]: l for l in page["perspectives"]["perspectives"]}
 
-    def test_no_lens_is_selected_and_the_built_ins_are_shown(self):
+    def test_no_perspective_is_selected_and_the_built_ins_are_shown(self):
         page = self.page(Pumped(self))
-        self.assertEqual(page["lenses"]["selected"], "none")
-        self.assertEqual(list(self.lenses(page)), ["none", "architecture", "business"])
-        self.assertTrue(self.lenses(page)["none"]["plain"])
+        self.assertEqual(page["perspectives"]["selected"], "none")
+        self.assertEqual(list(self.perspectives(page)), ["none", "architecture", "business"])
+        self.assertTrue(self.perspectives(page)["none"]["plain"])
 
-    def test_a_lens_is_selected_edited_and_put_back(self):
+    def test_a_perspective_is_selected_edited_and_put_back(self):
         h = Pumped(self)
-        _s, page = self.post(h, "/api/settings/lens", {"key": "business", "select": True})
-        self.assertEqual(page["lenses"]["selected"], "business")
-        _s, page = self.post(h, "/api/settings/lens",
+        _s, page = self.post(h, "/api/settings/perspective", {"key": "business", "select": True})
+        self.assertEqual(page["perspectives"]["selected"], "business")
+        _s, page = self.post(h, "/api/settings/perspective",
                              {"key": "business", "instructions": "Money first."})
-        self.assertTrue(self.lenses(page)["business"]["edited"])
-        _s, page = self.post(h, "/api/settings/lens", {"key": "business", "reset": True})
-        self.assertFalse(self.lenses(page)["business"]["edited"])
+        self.assertTrue(self.perspectives(page)["business"]["edited"])
+        _s, page = self.post(h, "/api/settings/perspective", {"key": "business", "reset": True})
+        self.assertFalse(self.perspectives(page)["business"]["edited"])
         saved = Profile(h.profile.path)
-        self.assertEqual((saved.lens, saved.lens_edits), ("business", {}))
+        self.assertEqual((saved.perspective, saved.perspective_edits), ("business", {}))
 
-    def test_your_own_lens_is_added_and_deleted(self):
+    def test_answer_style_crud_keeps_perspective_and_writing_style(self):
         h = Pumped(self)
-        _s, page = self.post(h, "/api/settings/lens/new",
+        writing = h.profile.refine_kind
+        route = "/api/settings/answer-style"
+        self.post(h, "/api/settings/perspective", {"key": "business", "select": True})
+        self.post(h, route + "/new", {"name": "Brief", "instructions": "One line."})
+        self.post(h, route, {"key": "my:brief", "select": True, "instructions": "Two lines."})
+        p = Profile(h.profile.path)
+        self.assertEqual(p.answer_style_instructions(p.answer_style), "Two lines.")
+        self.post(h, route, {"key": "my:brief", "delete": True})
+        self.post(h, route, {"key": "detailed", "instructions": "Give examples."})
+        self.post(h, route, {"key": "detailed", "reset": True})
+        p = Profile(h.profile.path)
+        self.assertEqual((p.answer_style, p.answer_styles, p.answer_style_edits), ("default", [], {}))
+        self.assertEqual((p.perspective, p.refine_kind), ("business", writing))
+
+    def test_your_own_perspective_is_added_and_deleted(self):
+        h = Pumped(self)
+        _s, page = self.post(h, "/api/settings/perspective/new",
                              {"name": "Reviewer", "instructions": "What could break."})
-        self.assertIn("my:reviewer", self.lenses(page))
-        self.post(h, "/api/settings/lens", {"key": "my:reviewer", "select": True})
-        _s, page = self.post(h, "/api/settings/lens", {"key": "my:reviewer", "delete": True})
-        self.assertNotIn("my:reviewer", self.lenses(page))
-        self.assertEqual(page["lenses"]["selected"], "none")
+        self.assertIn("my:reviewer", self.perspectives(page))
+        self.post(h, "/api/settings/perspective", {"key": "my:reviewer", "select": True})
+        _s, page = self.post(h, "/api/settings/perspective", {"key": "my:reviewer", "delete": True})
+        self.assertNotIn("my:reviewer", self.perspectives(page))
+        self.assertEqual(page["perspectives"]["selected"], "none")
 
     def test_what_cannot_be_done_is_refused(self):
         h = Pumped(self)
         for path, body in (
-                ("/api/settings/lens", {"key": "none", "instructions": "x"}),
-                ("/api/settings/lens", {"key": "business", "delete": True}),
-                ("/api/settings/lens", {"key": "memo", "select": True}),
-                ("/api/settings/lens/new", {"name": "Business", "instructions": "x"}),
-                ("/api/settings/lens/new", {"name": "X", "instructions": " "})):
+                ("/api/settings/perspective", {"key": "none", "instructions": "x"}),
+                ("/api/settings/perspective", {"key": "business", "delete": True}),
+                ("/api/settings/perspective", {"key": "memo", "select": True}),
+                ("/api/settings/perspective/new", {"name": "Business", "instructions": "x"}),
+                ("/api/settings/perspective/new", {"name": "X", "instructions": " "})):
             with self.subTest(path=path, body=body):
                 status, _ = self.post(h, path, body)
                 self.assertEqual(status, 400)

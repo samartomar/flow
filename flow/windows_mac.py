@@ -37,6 +37,7 @@ _ON_SCREEN = 1  # kCGWindowListOptionOnScreenOnly
 _INCLUDING = 8  # kCGWindowListOptionIncludingWindow
 _NO_DESKTOP = 16  # kCGWindowListExcludeDesktopElements
 _AX_POINT, _AX_SIZE = 1, 2  # kAXValueCGPointType, kAXValueCGSizeType
+_AX_RANGE = 4  # kAXValueCFRangeType, in UTF-16 code units
 #: How close an AX frame has to be to the window server's, in points. Both are top-left
 #: global coordinates; rounding differs by a fraction.
 _FRAME_SLACK = 2.0
@@ -63,10 +64,14 @@ def _load():
     sig = [
         (cf.CFStringCreateWithCString, c_void_p, [c_void_p, c_char_p, c_uint32]),
         (cf.CFStringGetCString, c_bool, [c_void_p, c_char_p, c_long, c_uint32]),
+        (cf.CFStringGetLength, c_long, [c_void_p]),
         (cf.CFArrayGetCount, c_long, [c_void_p]),
         (cf.CFArrayGetValueAtIndex, c_void_p, [c_void_p, c_long]),
         (cf.CFDictionaryGetValue, c_void_p, [c_void_p, c_void_p]),
         (cf.CFNumberGetValue, c_bool, [c_void_p, c_int, c_void_p]),
+        (cf.CFEqual, c_bool, [c_void_p, c_void_p]),
+        (cf.CFGetTypeID, ctypes.c_ulong, [c_void_p]),
+        (cf.CFStringGetTypeID, ctypes.c_ulong, []),
         (cf.CFRelease, None, [c_void_p]),
         (cf.CFRetain, c_void_p, [c_void_p]),
         (cg.CGWindowListCopyWindowInfo, c_void_p, [c_uint32, c_uint32]),
@@ -75,6 +80,7 @@ def _load():
         (ax.AXUIElementCopyAttributeValue, c_int, [c_void_p, c_void_p, POINTER(c_void_p)]),
         (ax.AXUIElementSetAttributeValue, c_int, [c_void_p, c_void_p, c_void_p]),
         (ax.AXUIElementPerformAction, c_int, [c_void_p, c_void_p]),
+        (ax.AXValueCreate, c_void_p, [c_int, c_void_p]),
         (ax.AXValueGetValue, c_bool, [c_void_p, c_int, c_void_p]),
         (ax.AXIsProcessTrusted, c_bool, []),
         (ax.AXUIElementCreateSystemWide, c_void_p, []),
@@ -511,3 +517,205 @@ def bring_forward(wid, wait: float = FORWARD_WAIT_SEC) -> bool:
         return _front_pid() == pid
     except (OSError, ValueError, TypeError):
         return False
+
+
+def _field_text(cf, ref):
+    if not ref or cf.CFGetTypeID(ref) != cf.CFStringGetTypeID():
+        return None
+    buf = ctypes.create_string_buffer(192001)
+    if cf.CFStringGetCString(ref, buf, len(buf), _UTF8):
+        text = buf.value.decode("utf-8")
+        # Never replace a complete field with a truncated C string.
+        if len(text.encode("utf-16-le")) == 2 * cf.CFStringGetLength(ref):
+            return text
+    return None
+
+
+def _range(span):
+    bounds = (c_long * 2)()
+    if span and _lib()[2].AXValueGetValue(span, _AX_RANGE, byref(bounds)) and min(bounds) >= 0:
+        return tuple(bounds)
+    return None
+
+
+class _SelectedText:
+    """A short-lived reference to exactly one selection. Never synthesize Cmd-V."""
+
+    def __init__(self, cf, element, span, value, text, field=None, whole=False):
+        self.field, self.whole = field, whole
+        self.expected = None
+        self.offset = None
+        self.text = text
+        self.cf = cf
+        self.element = cf.CFRetain(element)
+        self.span = cf.CFRetain(span)
+        self.value = cf.CFRetain(value) if value else None
+
+    def __del__(self):
+        for ref in (self.element, self.span, self.value):
+            if ref:
+                self.cf.CFRelease(ref)
+
+    def focused(self):
+        system = _lib()[2].AXUIElementCreateSystemWide()
+        if not system:
+            return False
+        current = _ax_copy(system, "AXFocusedUIElement")
+        try:
+            return bool(current and self.cf.CFEqual(current, self.element))
+        finally:
+            if current:
+                self.cf.CFRelease(current)
+            self.cf.CFRelease(system)
+
+    def _read(self):
+        value = _ax_copy(self.element, "AXValue")
+        try:
+            return _field_text(self.cf, value)
+        finally:
+            if value:
+                self.cf.CFRelease(value)
+
+    def replace(self, text):
+        if not text or "\x00" in text:
+            return False
+        cf = self.cf
+        span = _ax_copy(self.element, "AXSelectedTextRange")
+        value = _ax_copy(self.element, "AXSelectedText")
+        replacement = cf.CFStringCreateWithCString(None, text.encode(), _UTF8)
+        try:
+            if not (span and replacement and cf.CFEqual(span, self.span)):
+                return False
+            if self.whole:
+                self.offset = 0
+                return self._write_range(0, len(self.field.encode("utf-16-le")) // 2,
+                                         replacement, text, self.field, span)
+            if not value or not cf.CFEqual(value, self.value):
+                return False
+            if self.field is not None:
+                bounds = _range(span)
+                if bounds:
+                    self.offset = bounds[0] * 2
+                if self._read() != self.field:
+                    return False
+            return self._write(replacement, text)
+        finally:
+            for ref in (span, value, replacement):
+                if ref:
+                    cf.CFRelease(ref)
+
+    def _write(self, replacement, text):
+        if _lib()[2].AXUIElementSetAttributeValue(self.element, _key("AXSelectedText"), replacement):
+            return False
+        if self.field is None or self.offset is None:
+            return True
+        raw = self.field.encode("utf-16-le")
+        end = self.offset + len(self.text.encode("utf-16-le"))
+        if self.whole or raw[self.offset:end] == self.text.encode("utf-16-le"):
+            expected = text if self.whole else (
+                raw[:self.offset] + text.encode("utf-16-le") + raw[end:]).decode("utf-16-le")
+            if self._read() != expected:
+                return False
+            self.expected = expected
+            self.written = text
+        return True
+
+    def _write_range(self, start, length, replacement, text, before, previous):
+        ax = _lib()[2]
+        if not previous or self._read() != before:
+            return False
+        span = ax.AXValueCreate(_AX_RANGE, byref((c_long * 2)(start, length)))
+        if not span:
+            return False
+        try:
+            if ax.AXUIElementSetAttributeValue(self.element, _key("AXSelectedTextRange"), span):
+                return False
+            actual = _ax_copy(self.element, "AXSelectedTextRange")
+            try:
+                if not actual or not self.cf.CFEqual(actual, span):
+                    return False
+            finally:
+                if actual:
+                    self.cf.CFRelease(actual)
+            # Selecting the range can itself trigger an editor's change handlers.
+            # Recheck the entire value before writing. Don't leave the next
+            # keystroke poised to overwrite the field if the editor refused us.
+            if self._read() == before and self._write(replacement, text):
+                return True
+            current = _ax_copy(self.element, "AXSelectedTextRange")
+            try:
+                if current and self.cf.CFEqual(current, span) and self._read() == before:
+                    ax.AXUIElementSetAttributeValue(self.element, _key("AXSelectedTextRange"), previous)
+            finally:
+                if current:
+                    self.cf.CFRelease(current)
+            return False
+        finally:
+            self.cf.CFRelease(span)
+
+    def update(self, text):
+        """Undo or retry only while the previously written field is intact."""
+        if self.expected is None or "\x00" in text:
+            return False
+        ref = self.cf.CFStringCreateWithCString(None, text.encode(), _UTF8)
+        if not ref:
+            return False
+        previous = _ax_copy(self.element, "AXSelectedTextRange")
+        try:
+            return self._write_range(self.offset // 2, len(self.written.encode("utf-16-le")) // 2,
+                                     ref, text, self.expected, previous)
+        finally:
+            if previous:
+                self.cf.CFRelease(previous)
+            self.cf.CFRelease(ref)
+
+
+def selected_text(*, allow_field=False, recent=""):
+    """Only read a plain text selection on explicit shortcut invocation."""
+    lib = _lib()
+    if not lib or not lib[2].AXIsProcessTrusted():
+        return None
+    cf, _, ax = lib
+    system = ax.AXUIElementCreateSystemWide()
+    if not system:
+        return None
+    refs = [system]
+
+    def copy(el, name):
+        ref = _ax_copy(el, name)
+        if ref:
+            refs.append(ref)
+        return ref
+
+    try:
+        ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
+        element = copy(system, "AXFocusedUIElement")
+        if not element:
+            return None
+        ax.AXUIElementSetMessagingTimeout(element, AX_TIMEOUT_SEC)
+        role = copy(element, "AXRole")
+        subrole = copy(element, "AXSubrole")
+        if not role or _string(role) not in {"AXTextField", "AXTextArea", "AXWebArea"}:
+            return None
+        if subrole and _string(subrole) == "AXSecureTextField":
+            return None
+        value = copy(element, "AXSelectedText")
+        span = copy(element, "AXSelectedTextRange")
+        if not span:
+            return None
+        # Some editors omit AXSelectedText for a caret. Only a confirmed
+        # zero-length range may fall back to the rest of the field.
+        text = _field_text(cf, value) if value else ""
+        if text is None:
+            return None
+        field = None
+        if allow_field and _string(role) in {"AXTextField", "AXTextArea"}:
+            field = _field_text(cf, copy(element, "AXValue"))
+        if text.strip():
+            return _SelectedText(cf, element, span, value, text, field)
+        bounds = _range(span)
+        if not text and bounds and bounds[1] == 0 and field is not None and (field.strip() or recent):
+            return _SelectedText(cf, element, span, value, field if field.strip() else recent, field, whole=True)
+    finally:
+        for ref in refs:
+            cf.CFRelease(ref)

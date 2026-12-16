@@ -41,6 +41,44 @@ class RefineApps(unittest.TestCase):
         p.locator('[data-act="app-add"]').click()
         expect(p.locator("#app-exe")).to_have_count(0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Installed Mac applications")
+    def test_grouped_destinations_preview_assign_and_revert_only_the_chosen_executable(self):
+        from unittest.mock import patch
+        installed = {"Messages": "messages", "Microsoft Teams": "msteams", "Mail": "mail",
+                     "Notes": "notes", "Safari": "safari"}
+        p = self.page
+        original = self.h.profile.refine_kind
+        self.h.profile.apps = {"msteams": "Keep the ticket number."}
+        self.h.profile.kinds = {"mail": "email"}
+        with patch("flow.home.mac_apps.suggestions", return_value=installed):
+            p.reload()
+            picker = p.get_by_label("Choose an installed app")
+            expect(picker).to_be_visible()
+            self.assertEqual(picker.locator("optgroup").evaluate_all("els => els.map(e=>e.label)"),
+                             ["Personal messages", "Work messages", "Email", "Other"])
+            p.locator("#sample-personal").click()
+            picker.select_option(label="Microsoft Teams")
+            expect(picker).to_be_focused()
+            expect(p.locator(".scope-hint")).to_contain_text("Microsoft Teams uses the default")
+            expect(p.locator("#sample-personal")).to_have_attribute("aria-pressed", "true")
+            self.assertEqual(self.h.profile.kinds, {"mail": "email"})
+            p.locator('[data-act="style-select"][data-key="message"]').click()
+            expect(p.locator(".scope-hint")).to_contain_text("Refine in Microsoft Teams")
+            self.assertEqual(self.h.profile.kinds, {"mail": "email", "msteams": "message"})
+            self.assertEqual(self.h.profile.refine_kind, original)
+            p.reload()
+            picker.select_option(label="Microsoft Teams")
+            expect(p.locator(".stylecard.on")).to_have_attribute("data-style", "message")
+            p.get_by_role("button", name="Use default", exact=True).click()
+            expect(p.locator(".scope-hint")).to_contain_text("Default for other apps")
+            picker.select_option(label="Safari")
+            expect(p.locator(".scope-hint")).to_contain_text("all sites")
+            saved = Profile(self.h.folder / "profile.json")
+            saved.load()
+            self.assertEqual(saved.kinds, {"mail":"email"})
+            self.assertEqual(saved.apps, {"msteams": "Keep the ticket number."})
+            self.assertEqual(saved.refine_kind, original)
+
     def test_independent_changes_survive_reload(self):
         p = self.page
         self.add("Mail.app", "email")
@@ -62,6 +100,22 @@ class RefineApps(unittest.TestCase):
         if sys.platform == "win32":
             expected = {key + ".exe": style for key, style in expected.items()}
         self.assertEqual(saved.kinds, expected)
+
+    def test_adding_app_then_selecting_card_only_changes_that_app(self):
+        p = self.page
+        original = self.h.profile.refine_kind
+        self.add("Mail.app", "email")
+        exe = "mail.exe" if sys.platform == "win32" else "mail"
+        tab = p.locator(f'[data-act="style-scope"][data-exe="{exe}"]')
+        expect(tab).to_have_attribute("aria-pressed", "true")
+        p.locator('[data-act="style-select"][data-key="message"]').click()
+        expect(p.locator(".stylecard.on")).to_have_attribute("data-style", "message")
+        p.reload()
+        expect(p.locator(".stylecard.on")).to_have_attribute("data-style", original)
+        tab.click()
+        expect(p.locator(".stylecard.on")).to_have_attribute("data-style", "message")
+        self.assertEqual(self.h.profile.kinds[exe], "message")
+        self.assertEqual(self.h.profile.refine_kind, original)
 
     @unittest.skipIf(sys.platform == "darwin", "Mac also offers a delivery destination")
     def test_default_style_changes_without_an_unsupported_delivery_control(self):

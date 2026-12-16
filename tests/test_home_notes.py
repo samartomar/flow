@@ -45,6 +45,15 @@ class TestNotesApi(unittest.TestCase):
         self.assertEqual([NoteStore(self.store.folder).get(note.id).text
                           for note in notes], original)
 
+    def test_delete_requires_confirmation_and_valid_note(self):
+        note = self.store.create("Sample")
+        url = "/api/notes/delete"
+        self.assertEqual(self.pumped.call("POST", url, {"id": note.id})[0], 400)
+        self.assertTrue(note.path.exists())
+        status, page = self.pumped.call("POST", url, {"id": note.id, "confirmed": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(page["notes"], [])
+
     def test_open_notes_only_advertises_the_registered_shortcut(self):
         self.pumped.home.hotkeys = mock.Mock(chosen={})
         self.assertEqual(self.pumped.call("GET", "/api/notes")[1]["shortcut"], "")
@@ -117,9 +126,9 @@ class TestNotesPresentation(unittest.TestCase):
     def test_styles_use_drawn_geometry_tokens_responsive_columns_and_scalable_text(self):
         root = Path(__file__).resolve().parent.parent
         css = (root / "flow/home/static/notes.css").read_text(encoding="utf-8")
-        self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", css)
-        self.assertIn("min-height: 132px", css)
-        self.assertIn("-webkit-line-clamp: 3", css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr)", css)
+        self.assertIn("min-height: 77px", css)
+        self.assertIn("text-overflow: ellipsis", css)
         self.assertIn("box-shadow: var(--focus-ring)", css)
         self.assertIn("font-size: 14px", css)
         self.assertIn(".notecard strong { font-size: 14px", css)
@@ -169,20 +178,31 @@ const html = page.render(populated, context);
 assert.equal((html.match(/class="notecard"/g) || []).length, 4);
 assert.match(html, /<h1>Notes<\/h1>/);
 assert.match(html, /Type or dictate. Changes save automatically/);
-assert.match(html, /data-act="note-new"/);
+assert.equal((html.match(/data-act="note-new"/g) || []).length, 1);
+assert.match(html, /Start new note/);
+assert.match(html, /data-act="note-refresh"/);
+assert.match(html, /href="#\/settings\/shortcuts"/);
+assert.equal((html.match(/data-act="note-delete"/g) || []).length, 4);
+let confirmDelete;
+context.askConfirm = (message, yes) => { confirmDelete = yes; };
+page.actions["note-delete"]({dataset: {item: "first"}}, context);
+assert.equal(requests.length, 0);
+confirmDelete();
+assert.equal(requests.pop(), "notes/delete");
 assert.match(html, /data-act="flow-window-open" data-tab="notes" data-item="111111111111111111111111"/);
 assert.match(html, /Sent to Terminal · 09:40/);
 assert.match(html, /From Ask · 11 Dec/);
-assert.doesNotMatch(html, /ask-text|conversation-row|renderAsk|href="#\//);
+assert.doesNotMatch(html, /ask-text|conversation-row|renderAsk/);
 const themedHtml = page.render({theme: 'dark'}, context);
 assert.equal((themedHtml.match(/class="notecard"/g) || []).length, 4);
 const emptyHtml = page.render(empty, context);
 assert.match(emptyHtml, /No notes yet/);
-assert.match(emptyHtml, /Click New note/);
-assert.match(emptyHtml, /Open notes from any app with/);
+assert.equal((emptyHtml.match(/data-act="note-new"/g) || []).length, 1);
+assert.match(emptyHtml, /Open Notes/);
 assert.doesNotMatch(emptyHtml, /title="New note/);
 const unbound = page.render({...empty, shortcut: ''}, context);
-assert.doesNotMatch(unbound, /Open notes from any app|class="kbd"/);
+assert.doesNotMatch(unbound, /class="kbd"/);
+assert.match(unbound, /Set shortcut/);
 const custom = page.render({...empty, shortcut: 'ctrl+shift+n'}, {...context, HERE: 'this PC'});
 assert.match(custom, />Ctrl<.*>Shift<.*>N</);
 assert.equal((emptyHtml.match(/class="kbd"/g) || []).length, 3);
@@ -190,6 +210,8 @@ assert.doesNotMatch(emptyHtml, /class="count"/);
 const unsafe = page.render({notes: [{id: 'a&quot;onmouseover=&quot;x', title: '<img src=x>',
   excerpt: '<script>bad()<\/script>', label: 'Not sent', edited: 'now'}]}, context);
 assert.doesNotMatch(unsafe, /<img src=x|<script>bad/);
+await page.actions['note-refresh']({}, context);
+assert.deepEqual(requests.splice(0), ['notes']);
 await page.actions['note-new']({}, context);
 assert.deepEqual(requests, ['notes/new', 'open:notes:new-note-id', 'notes']);
 assert.equal(location.hash, '#/notes');

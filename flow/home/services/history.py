@@ -5,6 +5,7 @@ import io
 import wave
 
 from ... import SAMPLE_RATE
+from ...history import answers_by_question
 from .. import api as _api
 from . import SERVICES
 
@@ -31,13 +32,16 @@ class HistoryService:
         query = body.get("query") if isinstance(body.get("query"), str) else ""
         query = " ".join(query.split())[:200]
         now = time.time()
-        everything = h.entries(HISTORY_FILTERS["all"]) if h.choice == KEEP else []
-        wanted = HISTORY_FILTERS[kind]
+        snapshot = h.entries() if h.choice == KEEP else []
+        answers = answers_by_question(snapshot)
+        everything = [e for e in snapshot if e["kind"] in HISTORY_FILTERS["all"]]
+        # Searches include rejected fragments. In the default feed they
+        # stay under Unclear speech, separate from the recording.
+        filters = HISTORY_FILTERS if query else {**HISTORY_FILTERS, "all": (*HANDED, ASKED)}
+        wanted = filters[kind]
         matched = [e for e in everything if matches(e, query)]
         shown = [e for e in matched if e["kind"] in wanted]
         count_source = matched if query and matched else everything
-        answers = {entry.get("conv"): entry["text"]
-                   for entry in h.entries((ANSWERED,)) if entry.get("conv")} if h.choice == KEEP else {}
 
         playable = h.playable_ids()
 
@@ -46,8 +50,8 @@ class HistoryService:
             result["playable"] = entry["id"] in playable
             if entry["kind"] == ASKED and entry.get("ws"):
                 result["workspace"] = _leaf(entry["ws"])
-            if entry["kind"] == ASKED and entry.get("conv") in answers:
-                result["answer"] = answers[entry["conv"]]
+            if entry["id"] in answers:
+                result["answer"] = answers[entry["id"]]
             return result
 
         groups = []
@@ -78,7 +82,7 @@ class HistoryService:
             "kind": kind,
             "query": query,
             "counts": {k: sum(1 for e in count_source if e["kind"] in kinds)
-                       for k, kinds in HISTORY_FILTERS.items()},
+                       for k, kinds in filters.items()},
             "entries": [view(e) for e in shown[:HISTORY_PAGE]],
             "groups": groups,
             "match_count": len(shown),
@@ -264,13 +268,19 @@ class HistoryService:
             if not self.api._call(remove):
                 raise ApiError("that entry is already gone")
             return self.api._history_view(body)
-        if not isinstance(entry_id, str) or not self.api._history().remove(entry_id):
-            raise ApiError("that entry is already gone")
+        try:
+            if not isinstance(entry_id, str) or not self.api._history().remove(entry_id):
+                raise ApiError("that entry is already gone")
+        except OSError as exc:
+            raise ApiError(str(exc), 503) from exc
         return self.api._history_view(body)
 
     def history_clear(self, body: dict) -> dict:
         """Every dictation entry. Conversations are the Conversations page's to delete."""
-        self.api._history().clear(DICTATION)
+        try:
+            self.api._history().clear(DICTATION)
+        except OSError as exc:
+            raise ApiError(str(exc), 503) from exc
         return self.api._history_view(body)
 
     def history_fix(self, body: dict) -> dict:

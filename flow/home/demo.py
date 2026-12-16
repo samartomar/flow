@@ -353,6 +353,18 @@ class FakeSession:
         self.exchanges = [dict(e) for e in entries]
         return ""
 
+    def select_answer_style(self, key):
+        if self.profile is None or key not in self.profile.answer_style_keys():
+            return False
+        self.profile.answer_style = key
+        return self.profile.save()
+
+    def select_perspective(self, key):
+        if self.profile is None or key not in self.profile.perspective_keys():
+            return False
+        self.profile.perspective = key
+        return self.profile.save()
+
     def keep_note(self, text: str = "", question: str = "") -> bool:
         if not text:
             return False
@@ -491,6 +503,9 @@ class FakeSession:
         return not self.muted
 
     def set_workspace(self, path) -> bool:
+        if self.asking or self.workspace == (path or None):
+            return False
+        self.new_conversation()
         self.workspace = path or None
         if self.profile is not None and path:
             self.profile.note_workspace(path)

@@ -160,8 +160,8 @@ class TestRefineResultsAppsAndOneOffKeys(unittest.TestCase):
         self.assertEqual(page["selected"], "prompt")
 
 
-class TestAskListsConversationsLensesAndProjects(unittest.TestCase):
-    def test_the_page_data_has_conversations_lenses_and_project_choices(self):
+class TestAskListsConversationsPerspectivesAndProjects(unittest.TestCase):
+    def test_the_page_data_has_conversations_perspectives_and_project_choices(self):
         h = Pumped(self)
         h.profile.workspaces = [str(h.folder)]
         h.session.workspace = str(h.folder)
@@ -169,7 +169,7 @@ class TestAskListsConversationsLensesAndProjects(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("current", page["conversations"])
         self.assertIn("past", page["conversations"])
-        self.assertTrue(page["lenses"]["lenses"])
+        self.assertTrue(page["perspectives"]["perspectives"])
         self.assertEqual(page["project"]["current"], str(h.folder))
         self.assertEqual(page["project"]["recent"], [str(h.folder)])
         self.assertEqual(page["open_surface"], "flow-window")

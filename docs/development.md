@@ -49,6 +49,13 @@ uv run python -m unittest discover -s tests
 About 3,100 tests, ~90 s, no microphone or model required — the fakes are injectable precisely so
 the routing logic, where the subtle bugs live, can be tested without either.
 
+On macOS or Linux, isolate a suspected runaway in a named group with
+`uv run python scripts/test_guard.py --mib 1024 --seconds 120 test_transforms test_ui_compact`.
+Verbose output identifies the active test. The watchdog samples the Python worker's
+resident memory every 100 ms, so a fast allocation can overshoot the threshold.
+It stops the process group with exit status 124 on either limit. Memory in child
+processes is excluded, and children that create separate process groups can outlive it.
+
 **The interpreter is pinned.** `.python-version` holds `3.12`, which is what CI installs and
 what the README promises `uv` will fetch, so `uv sync` builds the same venv here as it does
 there instead of whichever Python the machine happened to offer. It is a floor for

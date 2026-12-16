@@ -26,7 +26,7 @@ import webbrowser
 from datetime import date
 from pathlib import Path
 
-from .. import kinds, languages, lenses, stats
+from .. import answer_styles, kinds, languages, perspectives, stats
 from ..clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ..edits import SEND_WORD_PRESETS, enter_word
 from ..history import (
@@ -285,6 +285,7 @@ def _entry_view(e: dict, now: float) -> dict:
     # "dictated" and "refined" describe the content, even on older rows
     # whose handoff failed. Never report failure as a successful paste.
     label = {"kept": "Kept in History", "inserted": "Inserted in Flow",
+             "mixed": "Multiple destinations",
              "copied": "Copied to clipboard"}.get(e.get("how"))
     if label:
         view["landing"] = label
@@ -365,20 +366,18 @@ def _writing(profile) -> dict:
             "kinds": [{"key": st["key"], "label": st["label"]} for st in styles]}
 
 
-def _lenses(profile) -> dict:
-    """What the Lenses page needs (decisions.md 2026-11-24): every lens with the
-    instructions a question carries through it, which is selected, and when each was
-    last used. The Styles page's shape, for Ask."""
-    selected = getattr(profile, "lens", lenses.NONE) if profile is not None else lenses.NONE
-    edits = getattr(profile, "lens_edits", {}) or {} if profile is not None else {}
-    used = getattr(profile, "lens_used", {}) or {} if profile is not None else {}
-    own = getattr(profile, "lenses", []) or [] if profile is not None else []
+def _ask_choices(profile, catalog) -> dict:
+    field = catalog.FIELD
+    selected = getattr(profile, field, catalog.NONE)
+    edits = getattr(profile, field + "_edits", {}) or {}
+    used = getattr(profile, field + "_used", {}) or {}
+    own = getattr(profile, field + "s", []) or []
     rows = []
-    for key in lenses.ORDER:
-        lens = lenses.BUILT_IN[key]
-        rows.append({"key": key, "label": lens.label, "builtin": True,
-                     "plain": key == lenses.NONE, "edited": bool(edits.get(key)),
-                     "instructions": edits.get(key) or lens.instructions,
+    for key in catalog.ORDER:
+        choice = catalog.BUILT_IN[key]
+        rows.append({"key": key, "label": choice.label, "builtin": True,
+                     "plain": key == catalog.NONE, "edited": bool(edits.get(key)),
+                     "instructions": edits.get(key) or choice.instructions,
                      "used": used.get(key)})
     for entry in own:
         if isinstance(entry, dict) and "key" in entry:
@@ -387,8 +386,11 @@ def _lenses(profile) -> dict:
                          "instructions": entry.get("instructions", ""),
                          "used": used.get(entry["key"])})
     if selected not in [r["key"] for r in rows]:
-        selected = lenses.NONE
-    return {"selected": selected, "lenses": rows}
+        selected = catalog.NONE
+    for row in rows:
+        row["summary"] = (row["instructions"] if row["edited"] else
+                          catalog.SUMMARIES.get(row["key"], row["instructions"]))
+    return {"selected": selected, field + "s": rows}
 
 
 class ApiError(Exception):
@@ -426,6 +428,9 @@ class Api:
             ("POST", "/api/voices/engine"): self.voice_engine,
             ("POST", "/api/voices/piper"): self.piper_voice,
             ("GET", "/api/dictate"): self.dictate_page,
+            ("POST", "/api/dictate/cleanup"): self.dictate_cleanup,
+            ("POST", "/api/dictate/cleanup/preview"): self.dictate_cleanup_preview,
+            ("POST", "/api/dictate/snippet"): self.dictate_snippet,
             ("POST", "/api/dictate/correction"): self.dictate_correction,
             ("POST", "/api/dictate/chain"): self.chain_test,
             ("GET", "/api/voice"): self.voice_page,
@@ -449,6 +454,12 @@ class Api:
             ("POST", "/api/history/delete"): self.history_delete,
             ("POST", "/api/history/clear"): self.history_clear,
             ("POST", "/api/history/fix"): self.history_fix,
+            ("GET", "/api/transforms"): self.transforms_page,
+            ("POST", "/api/transforms/save"): self.save_transform,
+            ("POST", "/api/transforms/cancel"): self.cancel_transform,
+            ("POST", "/api/transforms/preview"): self.preview_transform,
+            ("POST", "/api/transforms/source"): self.transform_source,
+            ("POST", "/api/transforms/replace"): self.replace_selection,
             ("GET", "/api/refine"): self.refine_page,
             ("POST", "/api/refine/key"): self.set_refine_key,
             ("POST", "/api/refine/run"): self.run_refine,
@@ -495,8 +506,10 @@ class Api:
             ("POST", "/api/settings/writing"): self.set_writing,
             ("POST", "/api/settings/style"): self.set_style,
             ("POST", "/api/settings/style/new"): self.new_style,
-            ("POST", "/api/settings/lens"): self.set_lens,
-            ("POST", "/api/settings/lens/new"): self.new_lens,
+            ("POST", "/api/settings/answer-style"): self.set_answer_style,
+            ("POST", "/api/settings/answer-style/new"): self.new_answer_style,
+            ("POST", "/api/settings/perspective"): self.set_perspective,
+            ("POST", "/api/settings/perspective/new"): self.new_perspective,
             ("POST", "/api/settings/flows"): self.set_flows,
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
@@ -650,6 +663,12 @@ class Api:
             kind, name = "", ""
         data["button_event"] = name if kind == "b" else ""
         data["navigate"] = self.home.take_navigate()
+        request = getattr(self.home, "transform_request", None)
+        if request:
+            if request.expired():
+                self.home.transform_request = None
+            else:
+                data["transform_request"] = request.token
         data["version"] = version()
         data["lite"] = bool(self.home.lite)
         return data

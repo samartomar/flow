@@ -105,7 +105,8 @@ voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
 Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
 into `~/Applications`. The Mac selects the qualified multilingual v3 build for its hardware.
 A normal `uv sync` includes the CPU runtime. Flow downloads the int8 weights when it
-selects CPU. Open the app from Spotlight or Finder. Its
+selects CPU. Open the app from Spotlight or Finder. The pill appears by
+default. Settings remembers whether to show it at launch. The app’s
 menu-bar icon shows a microphone while Flow listens and a speaker while it talks, and
 holds Open Flow, Paste last, Show the pill, Pin to <app>, the mode and Quit. The first
 time, Flow asks for three permissions, each naming Flow:
@@ -148,6 +149,15 @@ spoken corrections work without either. [The guide](docs/guide.md#install) has t
 6. For hands-free dictation, tap <kbd>Ctrl</kbd>+<kbd>Win</kbd> once. Speak and pause
    to paste each phrase. Tap again to stop.
 
+Flow cleans up common hesitation sounds and repeated starts locally. Use Refine
+for a broader rewrite. If you keep History, pauses in a hands-free recording
+share an entry. Open **What Flow heard** to check the original wording or
+**Unclear speech** to recover speech that Flow set aside.
+
+To continue hands-free dictation in Ask on Mac, unpin the other app and
+select a conversation in Flow Home. With the question field focused,
+dictation appends to the draft. Press **Send** when ready.
+
 The first run proves eight steps in order: welcome, permissions, keys, microphone,
 languages, style, practice and History, then a send-off with the model download. You can
 skip setup.
@@ -166,7 +176,7 @@ words are in. Change mode from the pill's right-click menu or with
 | Ask | violet | On Mac, the answer and follow-ups stay in the same conversation window. |
 
 **Refine on Mac.** Press **Control+1** to start recording and again to finish.
-Open **Flow Home → Refine → Style for each app** to assign a style to an app.
+Open **Flow Home → Writing styles** to assign a style to an app.
 For other apps, **When no app is configured** lets you open Notes, insert directly
 or copy to the clipboard. The last two options use your default style.
 
@@ -177,7 +187,11 @@ or **Insert** to send the current text back to the captured destination.
 Press **Control+1** while editing a note to choose a style for that note.
 Use **Control+2** to ask a question in the conversation window.
 
-**Choose how Refine writes.** Open **Flow Home → Refine** or use the pill’s right-click
+Choose **Delete** in the library or the trash button in Flow Home. Confirming
+removes that note and its saved versions or that Ask conversation and its
+messages. Copies you pasted elsewhere remain there.
+
+**Choose how Refine writes.** Open **Flow Home → Writing styles** or use the pill’s right-click
 menu. Choose Prompt, Email, Chat message, or Tidy up. In Flow Home you can edit any
 style, add your own, or set one for a particular program. Select Email before dictating
 an email. Saying *"make it an email"* types those words.
@@ -187,9 +201,33 @@ and say *"add that it’s due Friday"*. Flow replaces the email in place. Say *"
 start a new piece. Editing the text yourself or changing windows or styles also starts
 a new piece.
 
-**Choose how Ask answers.** In **Flow Home → Lenses**, leave **No lens** selected for a
-plain answer, choose a viewpoint such as Business, or create your own. Turn on
-**Read answers aloud** here if you want speech. It’s off by default.
+**Transform text once.** Open **Flow Home → Transforms** to try Polish, Refine
+prompt, Make concise, Make a list, Professional or Simplify. Edit a card to
+change its rules and preview your own text, or create a custom transform.
+Choosing a transform sends the text to your configured agent and applies
+the rewrite in place. Select **See changes** to compare, copy, retry or undo.
+The writing style and Ask preferences stay unchanged. Press **Esc** to cancel.
+
+In Flow Home press **⌘⇧K** on Mac or **Ctrl+Shift+K** on Windows to find a
+transform. In an expanded note or Ask draft, select text first to rewrite only
+that part. With no selection the whole draft is used. Ask never sends the draft
+as a question. In History, use **More → Transform a copy**.
+
+On Mac, assign a shortcut to a transform and press it in a supported editable
+field. Flow uses your selection, then the readable field if nothing is selected.
+An empty field can use the last successfully pasted dictation for 60 seconds.
+Flow checks the destination again before inserting. If you switch apps or edit
+the destination while it works, use **Copy result** to keep the rewrite.
+Undo and retry require an unchanged, readable field. For editors that expose
+only a selection, use the app’s own Undo. Transforms accept up to 3,000 words
+and 48,000 characters within the request size limit.
+
+**Choose how Ask answers.** In **Flow Home → Ask**, select an **Answer style**
+for the format and a **Perspective** for the viewpoint. Try **Bullet points**
+with **Business** for a list focused on value, cost and risk. Choose **Default**
+and **No perspective** to leave both open. Each selection stays in effect until
+you change it. Use **Manage** to edit instructions or turn on **Read answers
+aloud**, which is off by default.
 
 Point Refine and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
 and the answers are about your code.

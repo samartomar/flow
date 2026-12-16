@@ -124,6 +124,13 @@ class NoteStore:
         self.get(note_id)
         return self._write(note_id, text, label)
 
+    def delete(self, note_id: str) -> None:
+        path = self._path(note_id)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        path.with_suffix(".versions.json").unlink(missing_ok=True)
+        path.unlink()
+
     def restore(self, note_id: str, version_id: str) -> Note:
         note = self.get(note_id)
         version = next((v for v in note.versions if v.id == version_id), None)

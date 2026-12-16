@@ -51,7 +51,7 @@ Writes go through store.py and the two importers. The ingest loop must not slow 
 - Is async logging acceptable?
 - If logging fails, the write still succeeds and the failure is counted."""
 ROWS = {
-    1: "conversation", 2: "streaming", 3: "unfocused", 4: "lens-list",
+    1: "conversation", 2: "streaming", 3: "unfocused", 4: "perspective-list",
     5: "note", 6: "note-ask-drawer", 7: "send-preview", 8: "versions",
     9: "expand-draft", 10: "job", 11: "empty", 12: "no-agent",
     13: "minimised", 14: "windows",
@@ -262,7 +262,7 @@ class NativeWalk:
         self.session.exchanges = []
         self.session.events = lambda: []
         self.session.answer_job = lambda number, option: True
-        self.session.select_lens = lambda key: True
+        self.session.select_perspective = lambda key: True
         self.session.ask = lambda question: ""
         self.session.stop_ask = lambda: True
         self.session.reply = ANSWER
@@ -338,9 +338,9 @@ class NativeWalk:
         s.profile.theme = case["theme"]
         flow_window_module._system_dark = (lambda: True) if case["theme"] == "system" else self.system_dark
         case["system_color_scheme"] = "dark (controlled OS remap)" if case["theme"] == "system" else "host"
-        s.profile.lens = "business" if number == 6 else "architecture"
-        s.profile.lens_keys = lambda: ("architecture", "business", "none")
-        s.profile.lens_label = lambda key: {
+        s.profile.perspective = "business" if number == 6 else "architecture"
+        s.profile.perspective_keys = lambda: ("architecture", "business", "none")
+        s.profile.perspective_label = lambda key: {
             "none": "Plain", "architecture": "Architect", "business": "Sceptic",
         }[key]
         w.current = conversation
@@ -349,7 +349,7 @@ class NativeWalk:
         w.minimised = False
         w.previewing = False
         w.versions_open = False
-        w.lenses_open = False
+        w.perspectives_open = False
         w.more_open = False
         w.composer_text = ""
         w.job_changes_open = False
@@ -404,9 +404,9 @@ class NativeWalk:
             entry.event_generate("<KeyRelease>", keysym="slash")
             self.update()
             composer_value = w.view.widget("composer-entry").get()
-            if not w.lenses_open or composer_value != "/":
-                raise RuntimeError(f"real slash interaction did not open the lens list: "
-                                   f"text={composer_value!r}, open={w.lenses_open}")
+            if not w.perspectives_open or composer_value != "/":
+                raise RuntimeError(f"real slash interaction did not open the perspective list: "
+                                   f"text={composer_value!r}, open={w.perspectives_open}")
             case["interactions"].append("typed / and generated KeyRelease in composer")
         elif number == 5:
             self.note_state()

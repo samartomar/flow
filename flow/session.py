@@ -28,8 +28,9 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, jobs, kinds, lenses, live, screen, sessions
+from . import acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
+from .clean import DEFAULT_CLEANUP, concise_speech, normalise
 from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
@@ -60,6 +61,7 @@ from .history import (
     ANSWERED,
     ASKED,
     DICTATED,
+    MAX_TEXT,
     REFINED,
     SET_ASIDE,
     NullHistory,
@@ -332,6 +334,10 @@ RECENT_ANSWERED = "answer"
 #: worker-idle check below, this is what bounds partial latency.
 PARTIAL_MIN_GROWTH_SEC = 0.7
 HANDSFREE_PARTIAL_SEC = 0.384  # six 64 ms blocks
+# Accept a shorter natural gap once speech has accumulated. Continuous
+# sound still uses the decoder limit, never an arbitrary mid-word cut.
+HANDSFREE_LONG_SEC = 6.0
+HANDSFREE_LONG_GAP = 3  # 192 ms
 
 #: How long `Session._available` trusts one PATH walk for the agent CLIs.
 CLI_LOOKUP_SEC = 30.0
@@ -1158,6 +1164,7 @@ class Session:
         #: The last thing a Send handed over, and when — what Paste last pastes. In
         #: memory, like Recent; `history.newest` stands in for it after a restart.
         self._handed: tuple[str, float] | None = None
+        self._kept_run = None
         #: The Type pastes a spoken correction can still change, and the correction a
         #: surface has yet to make (decisions.md 2026-09-23, "Correcting a Type paste").
         #: `_paste_ended` is why the last run stopped being changeable, for the note a
@@ -1176,6 +1183,7 @@ class Session:
         self._refined: dict | None = None
         self._refine_failed = False
         self._last_decode: dict | None = None
+        self._rejected_decode: dict | None = None
         self.egress: deque[dict] = deque(maxlen=500)
         #: The words the refine in flight was asked to shape.
         self._refine_before = ""
@@ -2453,7 +2461,13 @@ class Session:
             # History page can hand the words back — the recovery P2 promised and a
             # bubble note that scrolls away never delivered.
             if getattr(drop, "final", False) and drop.text.strip():
-                decode, self._last_decode = self._last_decode, None
+                # Whisper can reject a segment and accept another from the
+                # same recording. Never give the rejection the kept words.
+                decode = self._rejected_decode
+                if decode and decode.get("heard", "").strip() == drop.text.strip():
+                    self._rejected_decode = None
+                else:
+                    decode = None
                 self.history.add(SET_ASIDE, drop.text, reason=drop.reason,
                                  heard=(decode or {}).get("heard", ""),
                                  corrected=(decode or {}).get("corrected", ""),
@@ -2919,7 +2933,10 @@ class Session:
         if epoch is not self._block_epoch:
             self._block_epoch, self._eligible_blocks = epoch, 0
         for block in blocks:
-            started, stopped = self.gate.push(block, hang_blocks=hang_blocks)
+            gap = hang_blocks
+            if gap is not None and self._utter_sec() >= HANDSFREE_LONG_SEC:
+                gap = min(gap, HANDSFREE_LONG_GAP)
+            started, stopped = self.gate.push(block, hang_blocks=gap)
             self._heard_blocks += 1
             level = self.gate.last_level_db
             if self._heard_peak is None or level > self._heard_peak:
@@ -3022,8 +3039,6 @@ class Session:
         for result in self.worker.results():
             kind, text, elapsed, confidence, utterance = result[:5]
             decode = result[5] if len(result) > 5 else None
-            if kind == "final":
-                self._last_decode = decode
             self.diag.write("decode", route=kind, ms=round(elapsed * 1000))
             if kind == "error":
                 self._emit("error", text)
@@ -3031,13 +3046,28 @@ class Session:
                 # Only non-empty: a partial that clean.py filtered to nothing would
                 # otherwise pop an empty bubble open on screen.
                 if text:
-                    self._emit("partial", text)
+                    self._emit("partial", self._dictation_text(text, decode))
                     self._hear_trigger(text)
             elif kind == "rescue":
                 self._finish_rescue(text, utterance)
             elif text:
+                previous = self._last_decode if self.can_rescue else None
+                revision = self.draft.revision
+                self._last_decode = decode
                 self._route(text, confidence, record=utterance)
+                # Before one handover several spoken appends may have reached
+                # the same held draft. Keep the complete original for History.
+                if previous and self.draft.revision == revision:
+                    self._last_decode = previous  # e.g. a spoken send trigger
+                elif previous and decode and self.can_rescue and self._last_append.record is utterance:
+                    self._last_decode = {
+                        key: (previous.get(key, "") + " " + decode.get(key, "")).strip()[:MAX_TEXT]
+                        for key in ("heard", "corrected")
+                    }
+                    self._last_decode["word_scores"] = (
+                        previous.get("word_scores", []) + decode.get("word_scores", []))[:4000]
             else:
+                self._rejected_decode = decode
                 # The utterance decoded to nothing — silence, noise, or a hallucination
                 # that clean.py rejected. Without this the state machine stays on
                 # LISTENING and the pill sits there green with nothing happening.
@@ -3294,7 +3324,6 @@ class Session:
         text = raw.strip()
         if not text:
             return
-        self._handed = (text, time.time())
         # `inject` says "not pasted: ..." for every refusal, and a warning ("your
         # clipboard held an image") for a paste that happened anyway; only the first is
         # a paste that did not land. A copy has no warnings: any problem is a failure.
@@ -3306,10 +3335,21 @@ class Session:
             how = "cancelled"
         else:
             how = "not pasted" if "not pasted" in (problem or "") else "pasted"
+        # While a destination is unavailable, each pause must preserve the
+        # preceding unlanded words even when History is off. Keep individual
+        # handovers intact for History, playback and the landing trace.
+        kept_run = handsfree_run if how in ("kept", "not pasted") else None
+        recovery = text
+        if kept_run is not None and kept_run is self._kept_run and self._handed:
+            recovery = self._handed[0] + " " + text
+        self._handed = (recovery, time.time())
+        self._kept_run = kept_run
         app = self.target_app if isinstance(self.target_app, str) else ""
         fields = {"app": "Flow" if local else app,
                   "words": len(text.split()), "how": how, "note": problem or ""}
         decode, self._last_decode = self._last_decode, None
+        if decode and how == "pasted" and not submitted:
+            self.recent_dictation = (text, time.monotonic())
         if decode:
             fields.update(heard=decode.get("heard", ""), corrected=decode.get("corrected", ""),
                           word_scores=decode.get("word_scores", []))
@@ -3338,8 +3378,12 @@ class Session:
                 fields["style"] = self.refine_kind
             if handoff and handoff[0] is raw and handoff[1] == self.draft.revision:
                 fields["playback"] = self._dictation_audio(handoff[2])
-            if handsfree_run is not None and how in ("pasted", "inserted") and fields["outcome"] == "dictated":
+            if handsfree_run is not None and how in ("pasted", "inserted", "kept", "not pasted") and fields["outcome"] == "dictated":
                 fields["handsfree_run"] = handsfree_run
+                if recovery != text:
+                    # Save the same pending suffix Paste last offers in memory.
+                    # It can span several pauses after the destination closes.
+                    fields["last_phrase"] = len(recovery)
             entry = self.history.add(DICTATED, text, **fields)
         self._refine_failed = False
         landed = refined is not None and refined["text"].strip() == text
@@ -3784,6 +3828,11 @@ class Session:
             run.at = now
         self._emit("edit", fix.note)
 
+    def recovered_handoff(self, text: str) -> None:
+        """After Paste last, subsequent pauses should not replay recovered text."""
+        if self._handed and self._handed[0] == text:
+            self._kept_run = None
+
     @property
     def last_handed(self) -> str:
         """What Paste last pastes: the newest thing a Send handed over.
@@ -4121,6 +4170,23 @@ class Session:
             return
         self._recent.append((role, text))
 
+    def _dictation_text(self, text: str, decode: dict | None) -> str:
+        """Apply the chosen level only to speech accepted for the dictation draft.
+
+        The router always sees the original command grammar. Neither a cleanup
+        substitution nor a filler in a spoken command can change what executes.
+        """
+        if self.mode != DICTATE or not decode or decode.get("corrected") != text:
+            return text
+        level = getattr(self.profile, "cleanup_level", DEFAULT_CLEANUP)
+        if level == "medium":
+            return concise_speech(text)
+        if level == "none" and decode.get("heard"):
+            raw = normalise(decode["heard"])
+            lexicon = getattr(self.asr, "lexicon", None)
+            return lexicon.apply(raw) if lexicon else raw
+        return text
+
     def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
         """Keep the last dictation, with **its own** audio, for a reinterpretation.
 
@@ -4129,6 +4195,11 @@ class Session:
         the next utterance to have been captured meanwhile is the case rescue exists to
         serve, and reading the slot paired the words with the wrong sound.
         """
+        if record is not None:
+            output = self._dictation_text(utterance, self._last_decode)
+            if output != utterance and self._last_decode:
+                self._last_decode["corrected"] = output
+            utterance = output
         # Track only uninterrupted spoken appends. Never infer a recording from
         # matching words or from the most recently completed decode.
         revision = self.draft.revision
@@ -5215,34 +5286,42 @@ class Session:
         self._emit("note", f"Refine writes {kinds.get(key).noun} now")
         return True
 
-    def _lens_here(self) -> tuple[str, str]:
-        """The selected lens's name and instructions, ("", "") for No lens, and when it
-        was used, for the Lenses page."""
+    def _ask_preference(self, catalog) -> tuple[str, str]:
         profile = self.profile
-        key = getattr(profile, "lens", lenses.NONE) if profile is not None else lenses.NONE
-        text_of = getattr(profile, "lens_instructions", None)
+        field = catalog.FIELD
+        key = getattr(profile, field, catalog.NONE)
+        text_of = getattr(profile, field + "_instructions", None)
         text = text_of(key) if callable(text_of) and isinstance(key, str) else ""
         if not text:
             return "", ""
-        label_of = getattr(profile, "lens_label", None)
-        name = label_of(key) if callable(label_of) else key
-        used = getattr(profile, "lens_used", None)
+        label_of = getattr(profile, field + "_label", None)
+        used = getattr(profile, field + "_used", None)
         if isinstance(used, dict):
             used[key] = round(time.time(), 1)
             self._request_save()
-        return name, text
+        return label_of(key) if callable(label_of) else key, text
 
-    def select_lens(self, key: str) -> bool:
-        """Select the lens Ask answers through: the pill's menu and Flow Home set the
-        same field, and it stays selected until changed."""
+    def select_answer_style(self, key: str) -> bool:
         profile = self.profile
-        keys = getattr(profile, "lens_keys", None) if profile is not None else None
+        keys = getattr(profile, "answer_style_keys", None)
         if not callable(keys) or key not in keys():
             return False
-        profile.lens = key
+        profile.answer_style = key
         profile.save()
-        self._emit("note", "Ask answers plainly now" if key == lenses.NONE
-                   else f"Ask answers through the {profile.lens_label(key)} lens now")
+        self._emit("note", f"Answer style · {profile.answer_style_label(key)}")
+        return True
+
+    def select_perspective(self, key: str) -> bool:
+        """Select the perspective Ask answers through: the pill's menu and Flow Home set the
+        same field, and it stays selected until changed."""
+        profile = self.profile
+        keys = getattr(profile, "perspective_keys", None) if profile is not None else None
+        if not callable(keys) or key not in keys():
+            return False
+        profile.perspective = key
+        profile.save()
+        self._emit("note", "No perspective selected" if key == perspectives.NONE
+                   else f"Ask answers through the {profile.perspective_label(key)} perspective now")
         return True
 
     def kind_here(self) -> str:
@@ -5738,6 +5817,10 @@ class Session:
                  if e.get("kind") in (ASKED, ANSWERED) and (e.get("text") or "").strip()]
         if not turns:
             return "that conversation has nothing to carry on from"
+        # Resuming must never send an earlier project's thread to the active agent.
+        if any(path_key(e.get("ws") or None) != path_key(self._refine_cwd)
+               for e in turns if e["kind"] == ASKED):
+            return "Choose the original workspace to resume this conversation, or start a new chat."
         self.thread.clear()
         for e in turns:
             text = e["text"].strip()
@@ -5988,9 +6071,19 @@ class Session:
             self._emit("note", "still rewriting - one moment")
             return ""
         self._playback_handoff = None
-        if (dictate or self.mode == DICTATE) and self._playback_revision == self.draft.revision:
-            self._playback_handoff = (self.draft.text, self.draft.revision + 1, self._playback_ids)
-        text = self.draft.clear()
+        text = self.draft.text
+        if dictate or self.mode == DICTATE:
+            # Expand only on dictation handoff, after command routing. The saved
+            # text cannot trigger a second command, Ask request or Refine prompt.
+            from . import snippets
+            from .lexicon import Lexicon
+
+            lexicon = getattr(self.asr, "lexicon", None)
+            if isinstance(lexicon, Lexicon) and self.can_rescue:
+                text = snippets.expand(lexicon.path, text)
+            if self._playback_revision == self.draft.revision:
+                self._playback_handoff = (text, self.draft.revision + 1, self._playback_ids)
+        self.draft.clear()
         # Cleared here rather than in `_after_draft_change`, which send() does not call:
         # a stale timestamp would leave the countdown armed against an empty draft.
         self._settled_at = None
@@ -6075,10 +6168,20 @@ class Session:
         # `MAX_CHARS` makes that split a no-op, so the framing is intact by construction
         # rather than by luck.
         framing = ask_framing(self._refine_cwd)
-        # The selected lens (decisions.md 2026-11-24): a viewpoint the answer is given
+        # The selected perspective (decisions.md 2026-11-24): a viewpoint the answer is given
         # from, carried after the grounding and counted in the same budget.
-        lens_name, lens_text = self._lens_here()
-        framing += lenses.clause(lens_name, lens_text)
+        perspective_name, perspective_text = self._ask_preference(perspectives)
+        style_name, style_text = self._ask_preference(answer_styles)
+        preferences = sorted(filter(None, (
+            perspectives.clause(perspective_name, perspective_text),
+            answer_styles.clause(style_name, style_text),
+        )), key=len)
+        # Share the remaining space fairly, reserving at least half for the question.
+        space = max(0, REFINE_MAX_CHARS - len(framing) - min(len(question), REFINE_MAX_CHARS // 2))
+        for index, preference in enumerate(preferences):
+            part = preference[:space // (len(preferences) - index)]
+            framing += part
+            space -= len(part)
         budget = max(0, REFINE_MAX_CHARS - len(framing))
         kept = question if len(question) <= budget else question[-budget:]
         framed = kept + framing
@@ -6129,8 +6232,10 @@ class Session:
         # be noise on the common case.
         who = self._provider() or "nobody — no CLI on PATH"
         where = self._workspace_leaf()
-        if lens_text:
-            who = f"{who} through the {lens_name} lens"
+        if style_text:
+            who += f" · {style_name}"
+        if perspective_text:
+            who = f"{who} through the {perspective_name} perspective"
         # The moment of egress names the picture too: what leaves the machine is said as
         # it leaves, the workspace decision's rule.
         if seen:

@@ -3,28 +3,193 @@
 window.FlowEditor = (() => {
   let close;
   function unmount() { if (close) close(); close = null; }
-  function mount(page, {api, esc, toast}) {
+  function mount(page, {api, esc, toast, icon, openTransforms}) {
     unmount();
     let state, timer, saveTimer, left = false, dirty = false, queue = Promise.resolve();
     const root = document.createElement("div");
     root.className = "flow-editor";
+    const ctl = (cmd,label,glyph) => `<button data-cmd="${cmd}" title="${label}" aria-label="${label}">${icon(glyph,"currentColor",16)}</button>`;
     root.innerHTML = `<aside><header><button data-cmd="sidebar">Back</button><h2></h2><button data-cmd="new" aria-label="New" title="New">＋</button></header>
-      <input type="search" aria-label="Search library" placeholder="Search"><div class="items"></div></aside>
+      <input type="search" aria-label="Search library" placeholder="Search">${ctl("search","Search notes","search")}<div class="items"></div>
+      <div class="note-actions"><button data-cmd="transforms" title="Transforms" aria-label="Transforms">${icon("spark","currentColor")}<span>Transforms</span></button>
+      <button data-cmd="format" title="Formatting" aria-label="Formatting">Aa<span>Formatting</span></button></div></aside>
       <article><header><button data-cmd="sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">◫</button>
-      <b></b><div class="tools"></div><button data-cmd="compact">Compact</button></header>
+      <b></b><div class="note-tabs"></div><div class="tools"></div><button data-cmd="compact">Compact</button></header>
+      <label class="chat-workspace" hidden>${icon("folder","currentColor",16)} Workspace
+        <select aria-label="Workspace"></select></label>
       <div class="recording" hidden></div><div class="messages"></div>
-      <div class="compose"><textarea aria-label="Draft" rows="5"></textarea><div class="send"></div></div>
-      <div class="preview" hidden></div><footer role="status"></footer></article>`;
+      <div class="compose"><textarea aria-label="Draft" rows="1"></textarea><div class="send"></div></div>
+      <div class="note-format" hidden></div>
+      <div class="note-transform" hidden>
+        <div class="suggestions"></div>
+        <form><input aria-label="Rewrite instructions" maxlength="500" placeholder="Describe a change…"><button>Apply</button></form>
+      </div>
+      <div class="preview" hidden></div><div class="note-bottom"><footer role="status"></footer><div class="note-buttons"></div></div></article>
+      <dialog aria-label="Delete note"><form method="dialog">
+        <p></p><button value="cancel" autofocus>Cancel</button>
+        <button value="delete">Delete</button>
+      </form></dialog>
+      <dialog class="switch-workspace" aria-label="Switch workspace"><form method="dialog">
+        <h2>Start a new conversation?</h2><p></p>
+        <button value="cancel" autofocus>Cancel</button>
+        <button value="switch">Switch and start new chat</button>
+      </form></dialog>`;
     page.replaceChildren(root);
     root.classList.toggle("fold", root.clientWidth <= 680);
     const find = selector => root.querySelector(selector);
     const field = find("textarea"), filter = find("input"), messages = find(".messages");
     const button = (cmd, name, blocked = false) => `<button data-cmd="${cmd}" ${blocked ? "disabled" : ""}>${name}</button>`;
-    const select = (cmd, name, items) => `<select aria-label="${name}" data-choice="${cmd}"><option value="">${name}</option>` +
+    const select = (cmd, name, items) => `<select title="${name}" aria-label="${name}" data-choice="${cmd}"><option value="" ${cmd === "refine" ? "" : cmd === "restore" ? "disabled selected" : "disabled"}>${name}</option>` +
       items.map(i => `<option value="${esc(i.key)}" ${i.current ? "selected" : ""}>${esc(i.label)}</option>`).join("") + "</select>";
     function html(el, value) {
       if (el._markup !== value) { el.innerHTML = value; el._markup = value; return true; }
     }
+    const formatter = window.FlowNoteFormat.attach(field,find(".note-format"));
+    let tabs = [], suggestions = [], priorities = [], offset = 0, previousAction;
+    let lastContext;
+    const positions = new Map();
+    const drawer = find(".note-transform");
+    const prompt = drawer.querySelector("input");
+    const workspace = find(".chat-workspace select");
+    function showWorkspace(ask, recording) {
+      workspace.parentElement.hidden = !ask;
+      if (!ask) return;
+      const path = state.workspace || "";
+      workspace.title = path || "No workspace";
+      workspace.disabled = recording || !!state.busy || !!state.stream;
+      const paths = state.workspaces || [];
+      const leaf = folder => folder.split(/[\\/]/).filter(Boolean).pop() || folder;
+      html(workspace, '<option value="">No workspace</option>' + paths.map(folder=>{
+        const name = paths.filter(other=>leaf(other)===leaf(folder)).length>1 ? folder : leaf(folder);
+        return `<option value="${esc(folder)}" title="${esc(folder)}">${esc(name)}</option>`;
+      }).join("") + '<option value=":browse">Choose folder…</option>');
+      workspace.value = path;
+    }
+    workspace.onchange = async () => {
+      const id = state.id, base = state.workspace || "";
+      const chosen = workspace.value;
+      workspace.value = base;
+      try {
+        const path = chosen===":browse" ? (await request("pick-workspace")).path : chosen;
+        if ((chosen===":browse" && !path) || path===base || left) return;
+        const valid = () => !left && state.mode==="ask" && state.id===id && (state.workspace || "")===base;
+        if(!valid()) return toast("The conversation changed. Choose again.",true);
+        const dialog = find(".switch-workspace");
+        dialog.querySelector("p").textContent = (path ? "Switch to "+path+"?" : "Remove the workspace?") +
+          " Your unsent draft will move to the new chat. Previous messages stay out of it." +
+          (state.messages.length ? " Only saved conversations can be reopened." : "");
+        dialog.returnValue = "";
+        dialog.onclose = () => {
+          if(dialog.returnValue!=="switch" || left) return;
+          if(valid()) run("workspace",path,{id,base});
+          else toast("The conversation changed. Choose again.",true);
+        };
+        dialog.showModal();
+      } catch(err) { toast(err.message,true); }
+    };
+    // Answer rewrites belong to this view only. Never edit the transcript or composer.
+    const rewrites = new Map();
+    function renderMessages() {
+      const top = messages.scrollTop;
+      const follow = messages.scrollHeight-top-messages.clientHeight < 32;
+      const content = state.messages.map((m,i)=>{
+        if(m.kind==="asked") return `<div class="question">${esc(m.text)}</div>`;
+        const edit = rewrites.get(i);
+        const copy = edit?.source===m.text ? `<div class="answer-edit"><strong>Transformed copy</strong>
+          <div class="answer">${esc(edit.text)}</div>
+          <button data-cmd="copy-edit">Copy rewrite</button><button data-cmd="dismiss-edit">Dismiss</button></div>` : "";
+        return `<div class="reply" data-index="${i}"><div class="answer">${esc(m.text)}</div>
+          ${state.capture ? "" : '<button data-cmd="rewrite-answer">Transform answer</button>'}${copy}</div>`;
+      }).join("");
+      if (html(messages, content + (state.stream ? `<div class="answer">${esc(state.stream)}</div>` :
+          !state.messages.length ? "<h2>What would you like to ask?</h2>" : ""))) {
+        messages.scrollTop = follow ? messages.scrollHeight : top;
+      }
+    }
+    function transformAnswer(index) {
+      const source = state.messages[index].text, doc = root.dataset.document;
+      const sameDocument = () => !left && root.dataset.document===doc && state.messages[index]?.text===source;
+      let expected = rewrites.get(index);
+      const current = () => sameDocument() && !state.capture && rewrites.get(index)===expected;
+      openTransforms({answerTarget:{text:source,label:"Answer",current,sameDocument,apply(text){
+        if(!current()) throw new Error("The answer changed.");
+        if(text===source) rewrites.delete(index);
+        else rewrites.set(index,{source,text});
+        expected = rewrites.get(index);
+        renderMessages();
+        find(`.reply[data-index="${index}"] .answer-edit`)?.scrollIntoView({block:"nearest"});
+      }}});
+    }
+    function notesUI(recording, versions) {
+      tabs = tabs.filter(id=>state.rows.some(r=>r.id===id));
+      if (state.id && !recording && !tabs.includes(state.id)) tabs.push(state.id);
+      html(find(".note-tabs"), tabs.map(id=>{
+        const title = esc(state.rows.find(r=>r.id===id)?.title || "New note");
+        return `<div aria-current="${id===state.id}"><button data-cmd="select" data-id="${esc(id)}" title="${title}">${title}</button>
+          <button data-cmd="close-tab" data-id="${esc(id)}" aria-label="Close tab ${title}">${icon("close","currentColor",12)}</button></div>`;
+      }).join(""));
+      if (recording || !state.id) {
+        drawer.hidden = find(".note-format").hidden = true;
+        html(find(".note-buttons"),"");
+        return;
+      }
+      const history = versions.length ? `<label title="Restore version">${icon("history","currentColor")}${select("restore","Restore version",versions)}</label>` : "";
+      html(find(".note-buttons"),history + ctl("delete-note","Delete note","trash") + button("copy","Copy"));
+    }
+    async function togglePanel(name) {
+      const panel = find(".note-"+name), opening = panel.hidden;
+      drawer.hidden = find(".note-format").hidden = true;
+      panel.hidden = !opening;
+      updateSend();
+      field.focus({preventScroll:true});
+      if (!opening || panel!==drawer) return;
+      try {
+        const catalog = await api("transforms");
+        suggestions = catalog.items.concat(Object.entries(catalog.note_actions || {})
+          .map(([key,item])=>({...item,key:"tx:"+key})));
+        priorities = (catalog.note_priorities || []).map(([pattern,keys])=>[new RegExp(pattern,"im"),keys]);
+        offset = 0;
+        showSuggestions();
+      } catch(err) { toast(err.message,true); }
+    }
+    function showSuggestions() {
+      if (drawer.hidden || !suggestions.length) return;
+      const {selectionStart:start,selectionEnd:end} = field;
+      const from = start===end ? 0 : start;
+      const limit = start===end ? 4096 : Math.min(end,start+4096);
+      const text = field.value.slice(from,limit).trim();
+      const priority = priorities.find(([pattern])=>pattern.test(text))?.[1] || [];
+      // Refresh advances a page within the current context. A new selection
+      // always starts with the relevant choices, never a stale second page.
+      const context = priority.join(",") + (start===end ? "" : "/"+start+"-"+end);
+      if(lastContext !== context) offset = 0;
+      lastContext = context;
+      const preferred = priority.map(key=>suggestions.find(item=>item.key==="tx:"+key)).filter(Boolean);
+      const ordered = preferred.concat(suggestions.filter(item=>!preferred.includes(item)))
+        .filter(item=>item.key!==previousAction);
+      const shown = ordered.slice(offset).concat(ordered.slice(0,offset)).slice(0,3);
+      html(find(".suggestions"),shown.map(i=>`<button data-key="${esc(i.key)}">${esc(i.name)}</button>`).join("") +
+        (ordered.length>3 ? ctl("suggest","New suggestions","retry") : "") +
+        '<button data-act="tx-launch" title="All transforms">More…</button>');
+    }
+    field.addEventListener("selectionchange", showSuggestions);
+    field.addEventListener("select", showSuggestions);
+    function apply(options) {
+      const {selectionStart:start,selectionEnd:end,value} = field, doc = root.dataset.document;
+      if (!(start===end?value:value.slice(start,end)).trim()) {
+        field.focus();
+        return toast("Write something first.");
+      }
+      // The lazy transform module may finish loading after a tab switch.
+      openTransforms({...options,noteTarget:()=>field.isConnected && doc===root.dataset.document &&
+        !field.disabled && !field.readOnly && !state.capture && field.value===value &&
+        field.selectionStart===start && field.selectionEnd===end});
+    }
+    drawer.onclick = e => { if(e.target.dataset.key) apply({key:e.target.dataset.key}); };
+    drawer.querySelector("form").onsubmit = e => {
+      e.preventDefault();
+      if(prompt.value.trim()) apply({instruction:prompt.value.trim()});
+    };
     function list() {
       const q = filter.value.toLowerCase().trim();
       const items = state.rows.filter(r => (r.title + " " + r.text).toLowerCase().includes(q));
@@ -32,8 +197,13 @@ window.FlowEditor = (() => {
         const lines = r.text.trim().split("\n");
         if (lines[0].replace(/^#+ /,"") === r.title) lines.shift();
         const when = r.at ? new Date(r.at * 1000).toLocaleDateString(undefined,{month:"short",day:"numeric"}) : "";
+        const body = lines.join(" ");
+        const index = q ? body.toLowerCase().indexOf(q) : -1;
+        const start = Math.max(0,index-22);
+        const excerpt = index<0 ? esc(body) : (start?"…":"")+esc(body.slice(start,index))+
+          "<mark>"+esc(body.slice(index,index+q.length))+"</mark>"+esc(body.slice(index+q.length,index+q.length+48));
         return `<button data-cmd="select" data-id="${esc(r.id)}" aria-current="${r.id===state.id && state.capture!=="notes"}" ${state.capture?"disabled":""}>
-          <strong>${esc(r.title)}</strong><span>${esc(lines.join(" "))}</span><small>${esc(when)}</small></button>`;
+          <strong>${esc(r.title)}</strong><span>${excerpt}</span><small>${esc(when)}</small></button>`;
       }).join("") || "<p>No matches</p>");
     }
     function fit() {
@@ -44,12 +214,20 @@ window.FlowEditor = (() => {
     function updateSend() {
       const send = find('[data-cmd="ask"]');
       if (send) send.disabled = !state.canAsk || !field.value.trim();
+      const transform = find('.send [data-cmd="transforms"]');
+      if (transform) transform.setAttribute("aria-expanded",String(!drawer.hidden));
+    }
+    function wordCount(text) {
+      const words = text.replace(/^[ \t]*(?:#{1,6}|[-*+](?: \[[ xX]\])?|\d+\.)[ \t]+/gm,"");
+      return (words.match(/\S+/g)||[]).length;
     }
     function paint(next) {
       if (left) return;
       if (next.closed) { location.hash = "#/" + (state?.mode || location.hash.split("/")[1]); return; }
       const started = next.capture && next.capture !== state?.capture;
       const changed = !state || state.mode !== next.mode || state.id !== next.id;
+      if (changed && state?.mode==="notes" && tabs.includes(state.id) && !state.capture)
+        positions.set(state.id,[field.selectionStart,field.selectionEnd,field.scrollTop]);
       state = next;
       const ask = state.mode === "ask", recording = !!state.capture;
       if (changed) filter.value = "";
@@ -58,33 +236,61 @@ window.FlowEditor = (() => {
         return;
       }
       root.classList.toggle("chat", ask);
+      if (changed) {
+        rewrites.clear();
+        messages.replaceChildren();
+        messages._markup = null;
+        prompt.value = "";
+        if (root.clientWidth<=680) root.classList.add("fold");
+      }
+      if (!ask) notesUI(recording,state.versions.filter(v=>!v.current).map(v=>({key:v.id,label:v.time+" · "+v.snippet})));
+      else if(changed || recording || state.busy) drawer.hidden = find(".note-format").hidden = true;
       find("h2").textContent = ask ? "Conversations" : "All notes";
-      find('[data-cmd="new"]').disabled = recording;
-      find("article b").textContent = state.capture==="notes" ? "New note" : state.title;
+      const create = find('aside [data-cmd="new"]');
+      create.disabled = recording;
+      create.title = ask ? "New conversation" : "New note";
+      create.setAttribute("aria-label",create.title);
+      find("article b").textContent = ask && state.title !== "New conversation" ? state.title : "";
       filter.placeholder = ask ? "Search conversations" : "Search notes";
       list();
       const notice = find(".recording");
       notice.hidden = !recording;
       if (recording) html(notice, state.finishing ? "Finishing…" : "● Listening" + button("stop","Stop"));
-      const versions = state.versions.filter(v=>!v.current).map(v=>({key:v.id,label:v.time+" · "+v.snippet}));
+
+      root.dataset.document = state.mode + "/" + (state.id || "");
+      root.dataset.recording = String(recording);
+      showWorkspace(ask,recording);
       html(find(".tools"), recording ? "" : ask ?
-        select("lens","Answer style",state.lenses) + (state.messages.length ? button("copy","Copy") + button("to-note","To note") : "") :
-        state.id ? (versions.length ? select("restore","Restore version",versions) : "") +
-        button("copy","Copy") + button("insert","Insert") + select("refine","Refine",state.styles) : button("new","New note"));
+        `<label>Answer style${select("answer-style","Answer style",state.answer_styles || [])}</label>` +
+        `<label>Perspective${select("perspective","Perspective",state.perspectives || [])}</label>` +
+        (state.messages.length ? button("copy","Copy") + button("to-note","To note") : "") +
+        (state.id && (state.messages.length || state.text) ? button("delete-chat","Delete conversation",state.busy) : "") :
+        state.id ? button("insert","Insert") + select("refine","Refine",state.styles) : "");
       messages.hidden = !ask;
-      if (ask && html(messages, state.messages.map(m=>`<div class="${m.kind==="asked"?"question":"answer"}">${esc(m.text)}</div>`).join("") +
-          (state.stream ? `<div class="answer">${esc(state.stream)}</div>` : !state.messages.length ? "<h2>What would you like to ask?</h2>" : ""))) {
-        messages.scrollTop = messages.scrollHeight;
-      }
+      if (ask) renderMessages();
       field.placeholder = ask ? "Ask a question…" : "Start writing…";
       field.disabled = !ask && !state.id && !recording;
-      if (!dirty && field.value !== state.text) {
+      const updated = !dirty && field.value !== state.text;
+      if (updated) {
         field.value = state.text;
         field.scrollTop = recording ? field.scrollHeight : 0;
       }
-      if (changed || recording) fit();
-      if (started) field.focus({preventScroll:true});
+      if (changed && !ask && !recording) {
+        const [start,end,top] = positions.get(state.id) || [field.value.length,field.value.length,0];
+        field.setSelectionRange(start,end);
+        field.scrollTop=top;
+        offset=0;
+      }
+      if (changed || updated) {
+        previousAction = null;
+        showSuggestions();
+      }
+      if (changed || recording || updated) fit();
+      formatter.refresh();
+      if (changed && !ask) find(".note-tabs [aria-current=true]")?.scrollIntoView({block:"nearest",inline:"nearest"});
+      if (started || (changed && !field.disabled)) field.focus({preventScroll:true});
       html(find(".send"), !ask || recording ? "" : state.busy ? button("stop-answer","Stop") :
+        `<button data-cmd="transforms" title="Transform draft or selection">${icon("spark","currentColor",15)} Transform</button>` +
         button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       updateSend();
       const preview = find(".preview");
@@ -93,10 +299,11 @@ window.FlowEditor = (() => {
         button("discard","Discard") + button("accept","Use edit",!state.preview));
       find("footer").textContent = dirty ? "Saving…" : state.notice ||
         (recording ? "Words appear as you speak and may change as you continue" : ask ? "Return adds a new line · Click Send to ask" :
-        state.id ? "Saved · " + (field.value.match(/\S+/g)||[]).length + " words" : "");
+        state.id ? "Saved · " + wordCount(field.value) + " words" : "");
     }
     const request = (action, value, base) => api("flow-window/editor", {
-      action, value, base, id:state?.id, mode:state?.mode, capture:state?.capture
+      action, value, base, id:state?.id, mode:state?.mode, capture:state?.capture,
+      focused: !left && document.hasFocus() && document.activeElement === field
     });
     async function save() {
       if (!dirty || !state) return;
@@ -105,28 +312,115 @@ window.FlowEditor = (() => {
       dirty = field.value !== value;
       paint(result);
     }
-    function run(action, value) {
+    function run(action, value, origin) {
       clearTimeout(timer);
       queue = queue.then(async () => {
         if (action !== "read") await save();
         if (left || action === "save") return;
-        const result = await request(action, value);
+        if (action === "exit") { if(!dirty) location.hash="#/notes"; return; }
+        if (action === "delete-note" || action === "delete-chat") {
+          const chat = action === "delete-chat";
+          if (state.mode !== (chat ? "ask" : "notes") || state.id !== value || state.capture || dirty)
+            throw Error("The document changed. Review it before deleting.");
+          root.inert = true;
+          try {
+            if (chat) await api("ask/delete", {conv:value, confirmed:true});
+            else await api("notes/delete", {id:value, confirmed:true});
+            toast(chat ? "Conversation deleted" : "Note deleted");
+            const next = await request("read");
+            if (!left) paint(next);
+          } finally {
+            root.inert = false;
+          }
+          return;
+        }
+        if(action==="workspace" && (state.id!==origin.id || state.mode!=="ask" || state.capture))
+          throw Error("The conversation changed. Choose again.");
+        const switching = ["new","select","restore","compact","workspace"].includes(action);
+        if (switching && dirty) throw Error("Finish typing before switching.");
+        if (switching) field.readOnly = true;
+        let result;
+        try { result = await request(action, value, origin?.base); }
+        finally { if(switching) field.readOnly = false; }
         if (action !== "read" || !dirty) paint(result);
+        if (["restore","select","workspace"].includes(action)) field.focus({preventScroll:true});
         if (action === "copy") toast("Copied");
       }).catch(err => { if (!left) toast(err.message,true); }).finally(() => {
         clearTimeout(timer);
-        if (!left) timer = setTimeout(()=>run("read"), state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
+        const typingAsk = state?.mode === "ask" && document.activeElement === field;
+        if (!left) timer = setTimeout(()=>run("read"), typingAsk || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
       });
     }
+    // Refresh on focus edges as well as the normal editor poll. A read
+    // never submits a question or changes the selected conversation.
+    const focusChanged = () => { if (!left && state?.mode === "ask") run("read"); };
+    field.onfocus = field.onblur = focusChanged;
+    window.addEventListener("focus", focusChanged);
+    window.addEventListener("blur", focusChanged);
     filter.oninput = list;
-    field.oninput = () => {
-      dirty = true; fit(); updateSend(); clearTimeout(saveTimer);
+    field.oninput = event => {
+      previousAction = event.detail?.noteAction ? event.detail.key : null;
+      if (event.detail?.noteAction) {
+        if (event.detail.instruction === prompt.value.trim()) prompt.value = "";
+        offset = 0;
+      }
+      dirty = true; showSuggestions(); formatter.refresh(); fit(); updateSend(); clearTimeout(saveTimer);
       find("footer").textContent = "Saving…";
       saveTimer = setTimeout(()=>run("save"), state.capture ? 60 : 300);
     };
     root.onclick = e => {
       const b = e.target.closest("[data-cmd]");
       if (!b || !state) return;
+      const cmd = b.dataset.cmd;
+      const reply = b.closest(".reply");
+      if(reply) {
+        const index = Number(reply.dataset.index);
+        if(cmd==="rewrite-answer") transformAnswer(index);
+        if(cmd==="dismiss-edit") { rewrites.delete(index); renderMessages(); }
+        if(cmd==="copy-edit") navigator.clipboard.writeText(rewrites.get(index).text)
+          .then(()=>toast("Copied")).catch(()=>toast("Select the rewrite to copy it.",true));
+        return;
+      }
+      if(cmd==="copy" && state.mode==="notes"){
+        const copied = formatter.copyNote();
+        if (copied) {
+          copied.then(()=>toast("Copied")).catch(()=>toast("Clipboard unavailable. Select the text and copy it.",true));
+          return;
+        }
+      }
+      if(cmd==="suggest"){
+        offset=(offset+3)%suggestions.filter(i=>i.key!==previousAction).length;
+        showSuggestions();
+        field.focus({preventScroll:true});
+        return;
+      }
+      if(cmd==="search"){ root.classList.remove("fold"); filter.focus(); return; }
+      if(cmd==="transforms" || cmd==="format") {
+        if(!state.capture && (state.id || state.mode==="ask")) togglePanel(cmd==="format"?"format":"transform");
+        return;
+      }
+      if(cmd==="close-tab"){
+        if(state.capture) return;
+        const i = tabs.indexOf(b.dataset.id);
+        tabs.splice(i,1);
+        positions.delete(b.dataset.id);
+        if(b.dataset.id!==state.id) b.parentElement.remove();
+        else if(tabs.length) run("select",tabs[Math.min(i,tabs.length-1)]);
+        else run("exit");
+        return;
+      }
+      if (b.dataset.cmd === "delete-note" || b.dataset.cmd === "delete-chat") {
+        const dialog = find("dialog"), id = state.id, action = b.dataset.cmd;
+        dialog.setAttribute("aria-label", b.getAttribute("aria-label") || b.textContent);
+        find("dialog p").textContent = action === "delete-chat" ?
+          `Delete “${state.title}”, all its messages and any unsent draft?` : `Delete “${state.title}” and all its versions?`;
+        dialog.returnValue = "";
+        dialog.onclose = () => {
+          if (!left && dialog.returnValue === "delete") run(action, id);
+        };
+        dialog.showModal();
+        return;
+      }
       if (b.dataset.cmd==="sidebar") { root.classList.toggle("fold"); fit(); return; }
       if (["select", "new"].includes(b.dataset.cmd) && root.clientWidth <= 680) root.classList.add("fold");
       run(b.dataset.cmd,b.dataset.id);
@@ -134,13 +428,33 @@ window.FlowEditor = (() => {
     root.onchange = e => {
       if (e.target.dataset.choice && e.target.value) {
         run(e.target.dataset.choice,e.target.value);
-        if (e.target.dataset.choice !== "lens") e.target.selectedIndex = 0;
+        if (!["answer-style","perspective"].includes(e.target.dataset.choice)) e.target.selectedIndex = 0;
       }
+    };
+    root.onkeydown = e => {
+      if(state?.mode==="ask" && e.key==="Escape" && !drawer.hidden) {
+        drawer.hidden=true;
+        updateSend();
+        field.focus();
+        return;
+      }
+      if(state?.mode!=="notes" || state.capture || find("dialog").open) return;
+      if(e.key==="Escape") {
+        if(root.clientWidth<=680) root.classList.add("fold");
+        drawer.hidden = find(".note-format").hidden = true;
+        field.focus();
+      }
+      if(!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if(e.code==="KeyT" || e.code==="KeyN") { e.preventDefault(); if(!e.repeat) run("new"); }
+      if(e.code==="KeyF") { e.preventDefault(); root.classList.remove("fold"); filter.focus(); }
     };
     const observer = new ResizeObserver(fit);
     observer.observe(root);
     close = () => {
-      left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect();
+      left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); formatter.destroy();
+      window.removeEventListener("focus", focusChanged);
+      window.removeEventListener("blur", focusChanged);
+      if (state?.mode === "ask") queue.then(() => request("read")).catch(() => {});
       if (dirty) queue.then(save).catch(err=>toast(err.message,true));
     };
     run("read");

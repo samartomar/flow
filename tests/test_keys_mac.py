@@ -539,6 +539,18 @@ class TheStartup(unittest.TestCase):
 class TheHotkeysSurface(unittest.TestCase):
     """What the pill, Home and Help read off `hotkeys`, under the same names."""
 
+    def test_transform_escape_is_visible_before_the_next_ui_drain(self):
+        helper = Helper("/x", own_pid=1)
+        hk = MacHotkeys(helper)
+        with mock.patch.object(helper, "ask"):
+            hk.transform_escape(True)
+            helper._line("h 0")
+            hk.transform_escape(False)
+            self.assertTrue(hk.transform_cancelled.is_set())
+            self.assertEqual(hk.drain(), ["cancel_transform"])
+            hk.transform_escape(True)
+            self.assertFalse(hk.transform_cancelled.is_set())
+
     def test_both_chords_are_fed_from_one_helper(self):
         helper = Helper("/x", own_pid=1)
         hk = MacHotkeys(helper)

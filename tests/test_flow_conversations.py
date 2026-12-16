@@ -195,7 +195,7 @@ class TestConversationActions(unittest.TestCase):
         for action in ("Use as prompt", "To a note", "Keep", "Read aloud", "Again as"):
             self.assertIn(action, str(canvas.texts))
 
-    def test_answer_actions_create_notes_speak_and_ask_through_another_lens(self):
+    def test_answer_actions_create_notes_speak_and_ask_through_another_perspective(self):
         answer = "A finished answer"
         s = session(exchanges=[make_entry(ASKED, "The question"),
                                make_entry(ANSWERED, answer)])
@@ -216,7 +216,7 @@ class TestConversationActions(unittest.TestCase):
         s.speaker.say.assert_called_once_with(answer)
         s.ask.return_value = ""
         self.assertEqual(w.again_as("business"), "")
-        s.select_lens.assert_called_once_with("business")
+        s.select_perspective.assert_called_once_with("business")
         s.ask.assert_called_once_with("The question")
 
     def test_conversation_composer_mic_uses_an_ask_hold(self):

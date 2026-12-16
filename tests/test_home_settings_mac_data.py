@@ -446,7 +446,9 @@ class TestThisMacApi(unittest.TestCase):
         h.profile.history = "keep"
         h.session.history.add("dictated", "private words")
         h.session.history.flush()
+        from flow import snippets
         h.home.lexicon_path.write_text("cue -> queue\n", encoding="utf-8")
+        snippets.change(h.home.lexicon_path, {"action":"add", "phrase":"my name", "text":"Alex"})
         h.profile.record_calibration(-60.0, -30.0, 0.8)
         h.profile.pairs["cue -> queue"] = 2
         h.session.recent.append(("dictated", "private words"))
@@ -454,11 +456,13 @@ class TestThisMacApi(unittest.TestCase):
         status, _error = h.call("POST", "/api/settings/this-mac", {"start_over": True})
         self.assertEqual(status, 400)
         self.assertTrue(h.home.lexicon_path.exists())
+        self.assertTrue(snippets.path_for(h.home.lexicon_path).exists())
         status, page = h.call("POST", "/api/settings/this-mac", {
             "start_over": True, "confirmation": "START OVER"})
         self.assertEqual(status, 200)
         self.assertEqual(page["history"]["choice"], "off")
         self.assertFalse(h.home.lexicon_path.exists())
+        self.assertFalse(snippets.path_for(h.home.lexicon_path).exists())
         self.assertFalse(h.profile.calibrated)
         self.assertFalse(h.profile.pairs)
         self.assertFalse(h.session.recent)

@@ -613,8 +613,8 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
 .chain-step.failed { border-color: var(--wrong-mark); }
 .said { max-width: 58em; padding: {{px:12}} {{px:16}}; border-radius: {{px:10}}; background: var(--sheet-sunken); border: {{px:1}} solid var(--line); color: var(--ink-2); margin-bottom: {{px:14}}; white-space: pre-line; }
 .said .label { display: block; margin-bottom: {{px:4}}; }
-.style-grid, .lens-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: {{px:12}}; margin-bottom: {{px:20}}; }
-.lens-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.style-grid, .perspective-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: {{px:12}}; margin-bottom: {{px:20}}; }
+.perspective-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .style-card { border-radius: {{px:12}}; background: var(--sheet); border: {{px:1}} solid var(--line); padding: {{px:16}}; display: grid; gap: {{px:10}}; align-content: start; }
 .style-card.on { border-color: var(--ink); box-shadow: 0 0 0 {{px:1}} var(--ink); }
 .style-result { white-space: pre-line; color: var(--ink-2); font: {{px:14}}/{{px:21}} var(--font-ui); margin: 0; }
@@ -647,7 +647,7 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
   .settings-dialog { grid-template-columns: {{px:160}} minmax(0, 1fr); }
   .correction-pair { grid-template-columns: minmax(0, 1fr) {{px:20}} minmax(0, 1fr) {{px:70}} {{px:28}}; }
   .correction-pair .note:first-of-type { display: none; }
-  .lens-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .perspective-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chain-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

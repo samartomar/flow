@@ -1454,7 +1454,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
             m.order,
             ["Paste last", "Pin to this app", "Hold drafts in this app",
              "Flow in this app…", "Microphone", "Hide the pill for an hour",
-             "Open Flow", "Open notes", "Hide the pill", "Quit Flow"])
+             "Transforms…", "Open Flow", "Open notes", "Hide the pill", "Quit Flow"])
         self.assertIsNotNone(m.commands["Open notes"])
 
     def test_open_flow_opens_home(self):
@@ -1501,7 +1501,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         p.session.select_style.assert_called_once_with("email")
         p.session.home = mock.Mock()
         p.session.home.open.return_value = ""
-        m.commands["Edit styles…"]()
+        m.commands["Edit writing styles…"]()
         p.session.home.open.assert_called_once_with("styles")
 
     def test_refine_menu_names_the_drawn_draft_choice(self):
@@ -1512,7 +1512,7 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
             p._add_landing_row(m)
         self.assertIn("Hold drafts in Terminal", m.commands)
 
-    def test_a_lens_is_selected_from_the_menu(self):
+    def test_a_perspective_is_selected_from_the_menu(self):
         # decisions.md 2026-11-24: the Styles rows' twin for Ask.
         from flow.profile import Profile
         import tempfile
@@ -1522,12 +1522,12 @@ class TestTheMenuIsWorkspaceDcHtml(unittest.TestCase):
         p.session.profile = Profile(_P(tempfile.mkdtemp()) / "profile.json")
         m = FakeMenu()
         with mock.patch.object(uc.tk, "StringVar", FakeVar),                 mock.patch.object(uc, "_dark_menu", FakeMenu):
-            p._add_lens_rows(m)
-        at = m.order.index("Ask answers as")
+            p._add_perspective_rows(m)
+        at = m.order.index("Perspectives")
         self.assertEqual(m.order[at + 1:at + 5],
-                         ["No lens", "Architecture", "Business", "Edit lenses…"])
+                         ["No perspective", "Architecture", "Business", "Edit perspectives…"])
         m.commands["Business"]()
-        p.session.select_lens.assert_called_once_with("business")
+        p.session.select_perspective.assert_called_once_with("business")
 
     def test_the_modes_are_named_for_the_job_not_the_mechanism(self):
         self.assertEqual(uc.MODE_NAME,
@@ -1726,8 +1726,7 @@ class TestTheTrayStays(unittest.TestCase):
 
 
 class TestTheMenuBarStandsInForThePill(unittest.TestCase):
-    """Under Flow.app on a Mac (Samar, 2026-12-08): the menu-bar icon shows listening
-    and speaking, so the pill is off screen unless a panel needs it or it was asked for."""
+    """Mac launches with a pill. Explicitly hiding it still allows temporary panels."""
 
     def menu_pill(self):
         p = TestTheTrayStays.tray_pill(None)
@@ -1735,20 +1734,31 @@ class TestTheMenuBarStandsInForThePill(unittest.TestCase):
         p._panel_open = False
         return p
 
+    def test_pill_shown_on_launch_until_explicitly_hidden(self):
+        p = self.menu_pill()
+        p._sync_menu_bar()
+        p.withdraw.assert_not_called()
+        self.assertTrue(p.pill_wanted)
+        p.hide_pill()
+        self.assertTrue(p._hidden)
+
     def test_off_screen_with_nothing_to_show(self):
         p = self.menu_pill()
+        p.pill_wanted = False
         p._sync_menu_bar()
         p.withdraw.assert_called_once_with()
         self.assertTrue(p._hidden)
 
     def test_no_tray_is_needed_to_hide(self):
         p = self.menu_pill()
+        p.pill_wanted = False
         with mock.patch.object(uc.tray, "available", return_value=False):
             p._sync_menu_bar()
         self.assertTrue(p._hidden)
 
     def test_a_panel_brings_it_up_and_its_close_takes_it_away(self):
         p = self.menu_pill()
+        p.pill_wanted = False
         p._sync_menu_bar()
         p._panel_open = True
         p._sync_menu_bar()
@@ -1760,6 +1770,7 @@ class TestTheMenuBarStandsInForThePill(unittest.TestCase):
 
     def test_show_the_pill_keeps_it_until_hide(self):
         p = self.menu_pill()
+        p.pill_wanted = False
         p._sync_menu_bar()
         p._reopen()
         self.assertTrue(p.pill_wanted)
@@ -2140,7 +2151,9 @@ class Desk:
                 mock.patch.object(uc, "window_alive", return_value=alive),
                 mock.patch.object(uc, "window_pid", return_value=7),
                 mock.patch.object(uc, "owned_by_flow", return_value=False),
-                mock.patch.object(uc.time, "sleep"))
+                # Replacing time.sleep globally makes other threads spin and
+                # append calls to the same list while assertions traverse it.
+                mock.patch.object(uc, "time", wraps=time, sleep=mock.Mock()))
 
 
 NOTEPAD, BROWSER = 0x42, 0x99
@@ -2690,12 +2703,8 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad",
                              on_send=lambda *_a, **_k: "")
         p._hand("words", NOTEPAD)
-        # Counted by its own argument: `time.sleep` is patched for every thread, and on
-        # a macOS runner a poller another test left running (a speech watcher, the
-        # clipboard restorer) spun on it 8,295 times (CI on #31, 2026-12-09).
-        settles = [c for c in uc.time.sleep.call_args_list
-                   if c == mock.call(uc.PIN_SETTLE_SEC)]
-        self.assertEqual(len(settles), 1)
+        self.assertIsNot(uc.time, time)
+        uc.time.sleep.assert_called_once_with(uc.PIN_SETTLE_SEC)
 
     def test_when_windows_will_not_switch_nothing_is_pasted(self):
         desk = Desk(BROWSER, refuse=True)

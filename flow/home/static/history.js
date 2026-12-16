@@ -64,6 +64,7 @@
       <details class="history-more"><summary class="icon-btn sm" title="More: fix a word, what Flow heard, delete" aria-label="More actions">${icon("more", C.muted, 16)}</summary><div class="row-menu history-menu" role="menu">
         <button type="button" role="menuitem" data-act="history-fix" data-id="${esc(row.id)}">Fix a word</button>
         <button type="button" role="menuitem" data-act="history-heard" data-id="${esc(row.id)}">What Flow heard</button>
+        <button type="button" role="menuitem" data-act="history-transform" data-id="${esc(row.id)}">Transform a copy</button>
         ${row.playable ? `<button type="button" role="menuitem" data-act="export-clip" data-id="${esc(row.id)}">Save audio to Downloads</button>` : ""}
         <button type="button" role="menuitem" data-act="history-delete" data-id="${esc(row.id)}">Delete</button>
       </div></details>
@@ -93,6 +94,8 @@
     const heard = String(detail.heard || "").split(/\s+/).filter(Boolean);
     const corrected = String(detail.corrected || "").split(/\s+/).filter(Boolean);
     const plain = (word) => word.replace(/^\W+|\W+$/g, "").toLocaleLowerCase();
+    // After removing hesitations, positions no longer identify the same words.
+    if (heard.length !== corrected.length) return esc(detail.corrected || "");
     const changes = [];
     for (let index = 0; index < Math.max(heard.length, corrected.length); index += 1) {
       if (plain(heard[index] || "") !== plain(corrected[index] || "")) {
@@ -110,6 +113,7 @@
     if (correction || pendingCorrection) return "";
     const heard = String(detail.heard || "").split(/\s+/).map((word) => word.replace(/^\W+|\W+$/g, "").toLocaleLowerCase());
     const fixed = String(detail.corrected || "").split(/\s+/);
+    if (heard.length !== fixed.length) return "";
     return (detail.words || []).filter((word) => word.unsure).map((word) => {
       const index = heard.indexOf(word.word.toLocaleLowerCase());
       const right = index >= 0 ? fixed[index]?.replace(/^\W+|\W+$/g, "") : "";
@@ -133,6 +137,8 @@
       <div class="history-layer"><span class="history-layer-name">What Flow heard</span><span>${heardWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">Flow fixed</span><span>${fixedWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">${heardView.outcome === "refined" || heardView.kind === "refined" ? "Refine wrote" : "Landed"}</span><span>${context.esc(heardView.landed)}</span></div>
+      ${heardView.heard && heardView.heard !== heardView.landed ?
+        `<button type="button" class="btn sm" data-act="history-copy" data-source="heard" data-id="${context.esc(heardView.id)}">Copy original words</button>` : ""}
       <div class="history-suggestions">${correctionSuggestions(heardView, context)}</div>
       ${correctionForm(context)}
     </section>`;
@@ -256,12 +262,17 @@
     }, "Keeping again"),
     "history-keep": (_element, context) => context.run(() => context.api("history/choice", {choice: "keep"}), "History is on"),
     "history-decline": (_element, context) => context.run(() => context.api("history/choice", {choice: "off"}), "Nothing you say will be kept"),
-    "history-copy": async (element, context) => {
+    "history-transform": (element, context) => {
       const row = findEntry(element.dataset.id);
-      if (!row) return;
+      if (row) context.openTransforms({historyText: row.text});
+    },
+    "history-copy": async (element, context) => {
+      const original = element.dataset.source === "heard";
+      const row = original ? heardView : findEntry(element.dataset.id);
+      if (!row || row.id !== element.dataset.id) return;
       try {
-        await navigator.clipboard.writeText(row.text);
-        context.toast("Copied");
+        await navigator.clipboard.writeText(original ? row.heard : row.text);
+        context.toast(original ? "Original words copied" : "Copied");
       } catch (_) { context.toast("Could not copy — select the text and copy it", true); }
     },
     "history-recover": (element, context) => context.run(async () => {
