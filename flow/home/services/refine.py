@@ -142,10 +142,8 @@ class RefineService:
         def start() -> dict:
             return {
                 "cwd": getattr(session, "_refine_cwd", None),
-                "cli": getattr(session, "_cli", None),
+                **_api.agents.config(session),
                 "timeout": getattr(session, "_cli_timeout", 30),
-                "model": getattr(session, "cli_model", ""),
-                "effort": getattr(session, "cli_effort", "low"),
                 "health": getattr(session, "cli_health", None),
                 "use_acp": getattr(session, "use_acp", False),
                 "name": getattr(profile, "name", ""),

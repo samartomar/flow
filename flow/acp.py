@@ -506,14 +506,24 @@ class Pool:
         offered = [m.get("modelId") for m in models.get("availableModels") or []]
         options = session.get("configOptions") or []
         modes = {o.get("id") for o in options if o.get("category") == "mode"}
+        model_options = [o for o in options if o.get("category") == "model"]
+        if model:
+            if options:
+                supported = any(o.get("currentValue") == model or any(
+                    isinstance(v, dict) and v.get("value") == model for v in o.get("options") or [])
+                    for o in model_options)
+            else:
+                supported = any(m and m.split("[")[0] == model for m in offered) or model in offered
+            if not supported:
+                return None, f"{name} does not offer that model over ACP", True
         for cid, value in choose_config(options, model, effort):
             try:
                 agent.request("session/set_config_option",
                               {"sessionId": sid, "configId": cid, "value": value}, START_SEC)
             except AgentError as exc:
-                # A refused effort or model is worth nothing more than the agent's own
-                # choice. A refused read-only mode is the one setting Refine and Ask must
-                # not run without.
+                # Retry through the same provider's CLI before any prompt leaves Flow.
+                if any(o.get("id") == cid for o in model_options):
+                    return None, f"{name} refused the selected model", True
                 if cid in modes:
                     return None, f"{name} would not stay read-only: {exc}", True
         if not options:
@@ -524,7 +534,8 @@ class Pool:
                     agent.request("session/set_model", {"sessionId": sid, "modelId": pick},
                                   START_SEC)
                 except AgentError:
-                    pass  # the agent's own model answers; a refused switch is not a failure
+                    if model:
+                        return None, f"{name} refused the selected model", True
         chunks: list[str] = []
 
         def on_update(msg: dict) -> None:

@@ -73,18 +73,46 @@ class NotesInteraction(unittest.TestCase):
         self.w.view.capture_input.return_value = ""
         self.w.open("conversations")
         self.visit("ask&section=editor")
+        menu = self.p.get_by_label("Conversation options", exact=True)
         delete = self.p.get_by_role("button", name="Delete conversation")
+        expect(delete).to_be_hidden()
+        menu.click()
         delete.click()
         dialog = self.p.get_by_role("dialog", name="Delete conversation")
         expect(dialog).to_contain_text("all its messages")
         dialog.get_by_text("Cancel", exact=True).click()
         expect(self.p.locator(".messages")).to_contain_text("My first question")
         self.assertEqual(self.h.session.conversation, previous)
+        menu.click()
         delete.click()
         dialog.get_by_text("Delete", exact=True).click()
         expect(self.p.locator(".messages")).to_contain_text("What would you like to ask?")
         self.assertNotEqual(self.h.session.conversation, previous)
         self.assertFalse(self.h.session.exchanges)
+
+    def test_failed_workspace_question_has_a_single_row_header_and_recoverable_text(self):
+        s = self.h.session
+        s.workspace = str(self.h.folder)
+        s.exchanges = [{"kind":"asked","text":"Describe this project","at":1},
+                       {"kind":"answered","text":"","failed":"Antigravity returned no usable answer","at":2}]
+        self.w.view.capture_input.return_value = ""
+        self.w.view.set_capture_input.side_effect = lambda v: setattr(self.w.view.capture_input, "return_value", v)
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        p = self.p
+        header = p.locator("article header")
+        expect(header.locator(".chat-workspace")).to_be_visible()
+        for width in (640, 390):
+            p.locator(".flow-editor").evaluate("(el,n)=>{el.classList.add('fold');el.style.width=n+'px'}",width)
+            self.assertTrue(header.evaluate("el=>el.offsetHeight<=58 && el.scrollWidth<=el.clientWidth"))
+        expect(header.locator("select[data-choice]:visible")).to_have_count(0)
+        p.get_by_label("Conversation options",exact=True).click()
+        expect(p.get_by_label("Answer style",exact=True)).to_be_visible()
+        expect(p.get_by_label("Perspective",exact=True)).to_be_visible()
+        expect(header.locator('[data-cmd="copy"],[data-cmd="to-note"]')).to_have_count(0)
+        p.keyboard.press("Escape")
+        p.get_by_role("button",name="Edit question").click()
+        expect(p.locator(".compose textarea")).to_have_value("Describe this project")
 
     def test_workspace_rejects_stale_missing_and_busy_switches(self):
         s = self.h.session
@@ -104,6 +132,46 @@ class NotesInteraction(unittest.TestCase):
         rejected(value=str(self.h.folder / "missing"))
         s.asking = True
         rejected()
+
+    def test_agent_preferences_and_login_live_only_in_settings(self):
+        from unittest.mock import patch
+        from flow.agent_catalog import Catalog
+        calls = []
+
+        def fake(catalog, name, args, **kwargs):
+            if kwargs.get("login"):
+                calls.append((name, args))
+            if name == "agy" and args == ["login", "--status"]:
+                return (0 if calls else 1), ""
+            if name == "agy" and args == ["models"]:
+                return 0, "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-example\tGemini Example"
+            if name == "kiro-cli":
+                return 0, '{"models":[{"model_name":"auto"}]}'
+            return 1, ""
+
+        with patch.object(Catalog, "run", fake), patch("flow.refine.resolve", return_value="/local/cli"):
+            self.visit("settings&section=agent")
+            p = self.p
+            p.get_by_role("button", name="Sign in with Google").click(timeout=6000)
+            expect(p.locator('[data-provider="agy"] .agent-status')).to_have_text("Connected")
+            self.assertEqual(calls, [("agy", ["login"])])
+            model = p.get_by_label("Antigravity model", exact=True)
+            expect(model.locator("option")).to_have_count(3)
+            expect(model.locator("option:checked")).to_have_text("CLI default")
+            kiro = p.get_by_label("Kiro CLI model", exact=True)
+            expect(kiro.locator("option:checked")).to_have_text("CLI default")
+            expect(kiro.locator("option")).to_have_count(2)
+            with p.expect_response("**/api/agents/preferences"):
+                model.select_option(label="Gemini Example")
+            p.get_by_role("button", name="Use Antigravity", exact=True).click()
+            expect(p.locator(".agent-card.chosen")).to_have_attribute("data-provider", "agy")
+            self.assertEqual(self.h.profile.agents["models"]["agy"], "gemini-example")
+            self.w.view.capture_input.return_value = ""
+            self.w.open("conversations")
+            p.goto("about:blank")
+            self.visit("ask&section=editor")
+            expect(p.locator(".chat-provider")).to_have_text("Antigravity")
+            expect(p.locator(".chat-workspace select")).to_have_count(1)
 
     def test_workspace_switch_is_explicit_and_moves_only_the_draft(self):
         from unittest.mock import patch

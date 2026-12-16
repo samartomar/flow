@@ -162,6 +162,7 @@ class Home:
         return page
 
     def close(self) -> None:
+        self.api.catalog.close()
         # A tuning or a check still listening gives the microphone back first; the
         # process is going, but a stream left open is a stream Windows shows as in use.
         self.voice.tune.cancel()

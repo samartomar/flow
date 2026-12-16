@@ -44,7 +44,8 @@ from ..history import (
 )
 from ..history import DAYS as HISTORY_DAYS
 from ..profile import SCREEN_DEFAULT, SCREEN_MODES, STYLES_MAX
-from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, available, named, style_text
+from .. import agents, agent_catalog
+from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, named, selectable as available, style_text
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
 from ..snapshot import build_snapshot
 from ..version import check_update, version
@@ -144,7 +145,8 @@ MAX_QUESTION_CHARS = 20_000
 #: What people call the programs Flow pastes into most often. Anything else is its own
 #: executable's name, tidied the way the pill's row tidies it (`ui.app_label`).
 AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code",
-               "opencode": "OpenCode", "copilot": "Copilot", "kiro-cli": "Kiro CLI"}
+               "opencode": "OpenCode", "copilot": "Copilot", "kiro-cli": "Kiro CLI",
+               "agy": "Antigravity"}
 
 APP_NAMES = {
     "windowsterminal.exe": "Windows Terminal", "wt.exe": "Windows Terminal",
@@ -406,6 +408,7 @@ class Api:
 
     def __init__(self, home) -> None:
         self.home = home
+        self.catalog = agent_catalog.Catalog()
         self._bind_page_services()
         self.routes = {
             ("GET", "/api/state"): self.state,
@@ -423,6 +426,9 @@ class Api:
             ("POST", "/api/models/cleanup"): self.model_cleanup,
             ("POST", "/api/models/engine/cancel"): self.model_engine_cancel,
             ("POST", "/api/agent"): self.agent,
+            ("POST", "/api/agents/catalog"): self.agent_catalog,
+            ("POST", "/api/agents/login"): self.agent_login,
+            ("POST", "/api/agents/preferences"): self.agent_preferences,
             ("POST", "/api/replies"): self.replies,
             ("POST", "/api/replies/preview"): self.replies_preview,
             ("POST", "/api/voices/engine"): self.voice_engine,
@@ -735,7 +741,7 @@ class Api:
             health = getattr(s, "cli_health", None)
             return {
                 "pinned": pinned.name if pinned is not None else None,
-                "model": getattr(s, "cli_model", "") or "",
+                "model": agents.config(s)["model"],
                 "models": list(getattr(profile, "cli_models", ()) or ()),
                 "effort": getattr(s, "cli_effort", "") or "",
                 "screen": getattr(s, "screen_mode", "") or SCREEN_DEFAULT,
@@ -1072,6 +1078,24 @@ class Api:
         """Take back a speech-engine switch that is waiting for the session to be idle."""
         self._call(self.session.cancel_engine_switch)
         return self.models({})
+
+    def agent_catalog(self, body):
+        name = body.get("refresh", "")
+        if name not in ("", *agents.NAMES):
+            raise ApiError("Unknown agent.")
+        return self.catalog.read(refresh=name)
+
+    def agent_login(self, body):
+        name = body.get("provider")
+        if name not in agents.NAMES:
+            raise ApiError("Unknown agent.")
+        return self.catalog.read(login=name)
+
+    def agent_preferences(self, body):
+        try:
+            return self._call(lambda: agents.update(self.session, body))
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
 
     def agent(self, body: dict) -> dict:
         s = self.session

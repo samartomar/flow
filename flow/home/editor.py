@@ -1,7 +1,7 @@
 """Flow Home's expanded editor uses the same session, draft and note store as the pill."""
 from dataclasses import asdict
 
-from .. import kinds
+from .. import agents, kinds
 
 
 def snapshot(w):
@@ -12,12 +12,14 @@ def snapshot(w):
     field = w.view.capture_input() if w.capture_mode or mode == "ask" else ""
     workspace, folders = w.ask_workspaces() if mode == "ask" else ("", [])
     return {
+        "agent": getattr(agents.conversation_cli(w.session), "name", "") if mode == "ask" else "",
         "workspace": workspace, "workspaces": folders,
         "mode": mode, "id": tab.id if tab else "", "title": tab.title if tab else "",
         "rows": w.library_items(), "text": note.text if note else field,
         "capture": w.capture_mode, "finishing": w.capture_finishing,
         "busy": bool(getattr(w.session, "agent_busy", False)),
         "canAsk": w.can_ask, "stream": w.streaming if mode == "ask" else "",
+        "failed": bool(mode == "ask" and w.current_exchanges and w.current_exchanges[-1].get("failed")),
         "messages": [{"kind": e["kind"], "text": e["text"]} for e in w.current_exchanges
                      if e.get("kind") in ("asked", "answered") and e.get("text")] if mode == "ask" else [],
         "versions": [asdict(row) for row in w.version_rows()] if note else [],

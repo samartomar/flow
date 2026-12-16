@@ -532,7 +532,7 @@ could not close without blocks to close it — and green means "capturing speech
 | `note` | what just happened | line at the bubble's foot, **measured and anchored to its own bottom edge** — it wraps upward into space the bubble reserves for it, four pixels clear of the chip row |
 | `error` | what failed | red flash + note; the draft is never lost |
 | `reply` | the CLI's answer | its own colour, plus spoken aloud |
-| `answer` | the CLI's answer to a question typed on Flow Home, or Home's Wrap up | nothing: the page shows it. Not a `reply`, so the pill's panel does not rise over an exchange it was not showing, and nothing is read aloud |
+| `answer` | the CLI's answer to a question typed on Flow Home, or Home's Wrap up | nothing: the page shows it. Not a `reply`, so the pill's panel does not rise over an exchange it was not showing, and typed Ask answers follow Read answers aloud |
 | `mode` | `dictate` / `converse` | pill badge and chip label (an accompanying `note` is what the user reads) |
 | `drop` | a rejected segment with its evidence | shown as a note — P2 is that a rejection is never *silent* |
 | `conversation` | — | the card clears; the note that follows lands on the cleared card |

@@ -7,7 +7,7 @@
   });
   const roots = (context) => [
     ["everyday", "Every day", "settings"], ["shortcuts", "Shortcuts", "keyboard"],
-    ["speech", "Speech", "models"], ["agent", "Agent and projects", "terminal"],
+    ["speech", "Speech", "models"], ["agent", "Agents & Models", "terminal"],
     ["mac", context.HERE === "this PC" ? "This PC" : "This Mac", "app"], ["data", "Your data", "shield"],
   ];
   const titles = {microphone: "Microphone", languages: "Languages", updates: "Updates"};

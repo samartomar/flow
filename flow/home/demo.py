@@ -479,6 +479,7 @@ class FakeSession:
 
     def set_cli(self, cli) -> None:
         self.cli = cli
+        self.provider = cli.name if cli else "claude"
 
     def set_cli_model(self, model: str) -> None:
         self.cli_model = model.strip()

@@ -41,6 +41,7 @@ from .history import CHOICES as HISTORY_CHOICES
 from .history import DAYS as HISTORY_DAYS
 from .history import DAYS_DEFAULT as HISTORY_DAYS_DEFAULT
 from .languages import CODES as LANGUAGE_CODES
+from . import agents
 from .refine import EFFORT_DEFAULT, EFFORTS, MAX_TIMEOUT_SEC
 
 
@@ -638,6 +639,7 @@ class Profile:
         #: Which model to ask the agent CLI for, "" meaning whatever it defaults to, and
         #: how hard to let it think. Both apply to whichever CLI answers - `refine.tuned`
         #: drops either for a CLI not measured to accept it.
+        self.agents = {}
         self.cli_model: str = ""
         self.cli_effort: str = EFFORT_DEFAULT
         #: Reach agent CLIs over the Agent Client Protocol, warm, before falling back to
@@ -856,6 +858,7 @@ class Profile:
         if self.theme not in THEMES:
             self.faults.append("theme")
             self.theme = THEME_DEFAULT
+        self.agents = take("agents", agents.clean, {})
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
@@ -1034,6 +1037,7 @@ class Profile:
             "gesture": self.gesture,
             "design": self.design,
             "theme": self.theme if self.theme in THEMES else THEME_DEFAULT,
+            "agents": self.agents,
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
             "acp": self.acp,

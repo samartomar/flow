@@ -104,14 +104,23 @@
 .flow-editor.chat .reply button {font:var(--text-caption);color:var(--ask-text)}
 .flow-editor.chat .answer-edit {background:var(--sheet-sunken);padding:12px;border-radius:12px;margin-top:6px}
 .flow-editor.chat .answer-edit strong {display:block;margin-bottom:8px;font:var(--text-caption)}
-.flow-editor.chat:not(.fold) article header b {display:none}
-.flow-editor.chat article header {padding:8px 10px}
-.flow-editor.chat article header button {font-size:14px;padding:5px}
-.flow-editor.chat .tools {flex:1 1 auto;min-width:0;gap:2px}
-.flow-editor.chat .tools label select {max-width:112px}
-.flow-editor.chat .tools select {font-size:14px}
+.flow-editor.chat article header b,.flow-editor.chat article .note-tabs {display:none}
+.flow-editor.chat article header {position:relative;min-height:52px;flex-wrap:nowrap;padding:6px 12px;gap:8px}
+.flow-editor.chat article header button {font-size:14px;padding:6px}
+.flow-editor.chat .tools {flex:none}
 .flow-editor.chat .compose textarea {min-height:2lh}
-.flow-editor .chat-workspace:not([hidden]) {display:flex;align-items:center;gap:6px;padding:5px 20px;background:var(--sheet-sunken);color:var(--ink-2);font:var(--text-caption)}
-.flow-editor .chat-workspace select {min-width:0;max-width:75%;font-size:14px;color:var(--ask-text);padding:4px}
+.flow-editor .chat-workspace:not([hidden]) {display:flex;align-items:center;flex:1;min-width:0;gap:6px;color:var(--ink-2);font:var(--text-caption)}
+.flow-editor .chat-provider {margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flow-editor .chat-workspace select {min-width:0;max-width:60%;text-overflow:ellipsis;font-size:14px;color:var(--ask-text);padding:4px}
+.flow-editor .chat-options summary {display:flex;align-items:center;justify-content:center;cursor:pointer;width:32px;height:32px;border-radius:8px}
+.flow-editor .chat-options summary::-webkit-details-marker {display:none}
+.flow-editor .chat-options[open] summary,.flow-editor .chat-options summary:hover {background:var(--hover)}
+.flow-editor .chat-options > div {position:absolute;z-index:5;top:calc(100% - 4px);right:10px;width:min(272px,95%);padding:12px;display:grid;gap:6px;background:var(--sheet);border:1px solid var(--line);box-shadow:0 8px 28px #0002;border-radius:14px}
+.flow-editor .chat-options label {padding:4px 6px;min-width:0}
+.flow-editor .tools .chat-options select {max-width:100%;width:100%;font-size:14px}
+.flow-editor .chat-options button {text-align:left}
+.flow-editor .chat-options [data-cmd=delete-chat] {border-top:1px solid var(--line);border-radius:0;padding-top:10px}
+.flow-editor .ask-recover {font:var(--text-caption);color:var(--ink-2)}
+.flow-editor .ask-recover button {color:var(--ask-text)}
 .flow-editor .switch-workspace h2 {text-align:left;font-size:20px}
 .flow-editor .switch-workspace [value=switch] {background:var(--primary);color:var(--on-primary)}
