@@ -70,7 +70,17 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
         from pathlib import Path
         cwd = str(Path(__file__).resolve().parents[1])
         empty = refine._agy_result('{"event":"result","result":{"status":"SUCCESS","response":""}}', "", 0)
-        with patch.object(refine, "_invoke", side_effect=[empty, ("A speech app.", "")]) as invoke:
+        # Model three seconds spent in the first call, even on coarse system clocks.
+        with patch.object(refine, "time") as clock, patch.object(refine, "_invoke") as invoke:
+            clock.monotonic.return_value = 100.0
+
+            def respond(*args, **kwargs):
+                if invoke.call_count == 1:
+                    clock.monotonic.return_value += 3.0
+                    return empty
+                return "A speech app.", ""
+
+            invoke.side_effect = respond
             self.assertEqual(refine.ask("Describe this project in one line.", cli=self.cli,
                                         model="gemini-4-hydrogen-high", cwd=cwd),
                              ("A speech app.", "agy"))
@@ -80,7 +90,8 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
             self.assertIn("read_file", call.args[1])
             self.assertIn(str(Path(cwd) / "README.md"), call.args[1])
             self.assertTrue(call.args[0].neutral_cwd)
-        self.assertLess(invoke.call_args_list[1].kwargs["timeout"], invoke.call_args_list[0].kwargs["timeout"])
+        first, retry = invoke.call_args_list
+        self.assertEqual(retry.kwargs["timeout"], first.kwargs["timeout"] - 3.0)
 
     def test_ask_grants_only_the_selected_workspace_even_outside_temp(self):
         from pathlib import Path
