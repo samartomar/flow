@@ -89,7 +89,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
             self.assertIn("gemini-4-hydrogen-high", call.args[0].argv)
             self.assertIn("read_file", call.args[1])
             self.assertIn(str(Path(cwd) / "README.md"), call.args[1])
-            self.assertTrue(call.args[0].neutral_cwd)
+            self.assertFalse(call.args[0].neutral_cwd)
         first, retry = invoke.call_args_list
         self.assertEqual(retry.kwargs["timeout"], first.kwargs["timeout"] - 3.0)
 
@@ -99,10 +99,9 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
         with patch.object(refine, "_invoke", return_value=("Project summary.", "")) as invoke:
             refine.ask("Tell me about this project", cli=self.cli, cwd=cwd)
             cli = invoke.call_args.args[0]
-            self.assertIn("--add-dir", cli.argv)
-            self.assertEqual(cli.argv[cli.argv.index("--add-dir")+1], cwd)
-            self.assertEqual(cli.argv.count("--add-dir"), 1)
-            self.assertTrue(cli.neutral_cwd)
+            self.assertNotIn("--add-dir", cli.argv)
+            self.assertEqual(invoke.call_args.kwargs["cwd"], cwd)
+            self.assertFalse(cli.neutral_cwd)
             self.assertEqual(cli.argv[cli.argv.index("--mode")+1], "plan")
             self.assertIn("write_file(*)", cli.argv[cli.argv.index("--settings")+1])
             refine.ask("No project", cli=self.cli)

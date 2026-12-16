@@ -11,7 +11,31 @@ def snapshot(w):
     preview = tab.refinement if note else None
     field = w.view.capture_input() if w.capture_mode or mode == "ask" else ""
     workspace, folders = w.ask_workspaces() if mode == "ask" else ("", [])
+    live = w.ask_live if mode == "ask" else None
+    hands_free = bool(live and live.enabled and live.hands_free)
+    voice = getattr(w.session, "_voice_conversation", None) if hands_free else None
+    if voice and voice.key[:2] != (w.session.conversation, workspace or None):
+        voice = None
+    checks = {}
+    if mode == "ask" and workspace and w.access_level in ("Develop", "Execute"):
+        from ..ask_access import check_command
+        try:
+            checks = {name: check_command(workspace, name) for name in ("test", "build")}
+        except ValueError:
+            pass
     return {
+        "access": w.access_level if mode == "ask" else "",
+        "checks": checks, "checking": bool(getattr(w, "_checking", False)),
+        "checkStatus": tab.check_status if tab else "",
+        "handsFreeAvailable": bool(live and (not live.enabled or hands_free)),
+        "handsFree": hands_free,
+        "micLevel": max(0, min(8, round((live.level_db + 84) / 8))) if hands_free else 0,
+        "sendPhrase": live.enter_phrase if hands_free else "",
+        "recovery": live.recovery if hands_free else "",
+        "voiceSkills": list(voice.skills) if voice else [],
+        "voiceSession": bool(voice and (voice.agy_id or voice.kiro_id or voice.acp_session)),
+        "voiceStatus": live.status if live and (hands_free or not live.enabled) else "",
+        "speaking": bool(hands_free and live.speaking),
         "agent": getattr(agents.conversation_cli(w.session), "name", "") if mode == "ask" else "",
         "workspace": workspace, "workspaces": folders,
         "mode": mode, "id": tab.id if tab else "", "title": tab.title if tab else "",
@@ -39,6 +63,9 @@ def editor_action(w, body):
     if action == "read":
         if body.get("mode") == "ask" and "focused" in body:
             w.home_ask_focus(body.get("id"), body["focused"] is True)
+            if (w.current and w.current.id == body.get("id") and w.ask_live
+                    and w.ask_live.hands_free and body.get("listening") is True):
+                w.ask_live.touch_home()
         return snapshot(w)
     item = w.current.id if w.current else ""
     if (body.get("id"), body.get("mode"), body.get("capture")) != (item, w.library_mode, w.capture_mode):
@@ -46,6 +73,22 @@ def editor_action(w, body):
     value = body.get("value", "")
     if not isinstance(value, str):
         raise ValueError("Expected text")
+    if w.library_mode == "ask" and w.ask_live and w.ask_live.hands_free:
+        if action in ("stop-hands-free", "new", "workspace", "select"):
+            w.stop_live()
+            if action == "stop-hands-free":
+                return snapshot(w)
+        elif action in ("Replay", "Retry", "Keep words", "Confirm Develop", "Confirm Explore", "Confirm Execute", "Cancel"):
+            if not w.ask_live.recover_answer(action):
+                raise ValueError("The response changed. Check the conversation.")
+            return snapshot(w)
+        elif action == "stop-voice":
+            w.ask_live.interrupt()
+            return snapshot(w)
+        elif action == "ask":
+            if not w.ask_live.send_now():
+                raise ValueError("Check the draft and wait for Flow to finish.")
+            return snapshot(w)
     if action == "edit":
         text = body.get("base")
         if not isinstance(text, str):
@@ -82,7 +125,19 @@ def editor_action(w, body):
     elif action == "copy":
         w.view._copy(w.current_note.text if w.library_mode == "notes" else w.current_answer)
     elif w.library_mode == "ask":
-        if action == "workspace":
+        if action == "access":
+            w.choose_access(value)
+        elif action == "approve-check":
+            review = body.get("base")
+            if not isinstance(review, dict) or review.get("confirmed") is not True:
+                raise ValueError("Review the command before running it.")
+            w.approve_check(w.current, review.get("workspace"), value, review.get("command"))
+        elif action == "approve-answer":
+            review = body.get("base")
+            if not isinstance(review, dict) or review.get("confirmed") is not True:
+                raise ValueError("Review the answer before saving.")
+            w.approve_answer(w.current, review.get("workspace"), review.get("text"), value)
+        elif action == "workspace":
             if body.get("base") != (w.session.workspace or ""):
                 raise ValueError("The workspace changed. Choose again.")
             w.switch_ask_workspace(value)
@@ -93,6 +148,11 @@ def editor_action(w, body):
                 if why:
                     raise ValueError(why)
                 w.view.set_capture_input("")
+        elif action == "start-hands-free":
+            if w.ask_live and not w.ask_live.enabled:
+                w.toggle_hands_free()
+        elif action in ("stop-hands-free", "stop-voice"):
+            pass  # A spoken stop may already have released the microphone.
         elif action == "mic":
             w.start_conversation_dictation()
         elif action == "answer-style":

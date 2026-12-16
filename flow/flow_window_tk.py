@@ -410,6 +410,7 @@ class ConversationTranscript:
         def move(event):
             track = scrollbar.winfo_height()
             self.canvas.yview_moveto((event.y - scrollbar.grab_offset) / track)
+            self._remember_position()
 
         def grab(event):
             first, last = self.canvas.yview()
@@ -466,7 +467,25 @@ class ConversationTranscript:
     def _wheel(self, event):
         delta = -1 if event.num == 4 or event.delta > 0 else 1
         self.canvas.yview_scroll(delta, "units")
+        self._remember_position()
         return "break"
+
+    def _remember_position(self):
+        if self.owner and self.owner.window.current:
+            self.owner._reading_position = (
+                self.owner.window.current, self.canvas.canvasy(0) if self.canvas.yview()[1] < .995 else None)
+            self._position = self.owner._reading_position[1]
+            self._show_jump()
+
+    def _show_jump(self):
+        if self._position is None:
+            self.jump.place_forget()
+        else:
+            self.jump.place(relx=.5, rely=1, y=-4, anchor="s")
+
+    def _latest(self):
+        self.canvas.yview_moveto(1)
+        self._remember_position()
 
     def _answer_text(self, markdown, streaming=False):
         text = self.owner._text(self.inner, disabled=True, size=14)
@@ -531,11 +550,19 @@ class ConversationTranscript:
                 if entry.get("text"):
                     self._answer_text(entry["text"], streaming)
         self._region()
-        if len(entries) > 2:
+        if self.owner:
+            tab, position = getattr(self.owner, "_reading_position", (None, None))
+            self._position = position if tab is window.current else None
+            if not hasattr(self, "jump"):
+                self.jump = self.owner._button(self.frame, "↓ Jump to latest", lambda: self.owner.transcript._latest())
+            self._show_jump()
+
             def follow_tail(_event):
                 self._region()
-                self.canvas.yview_moveto(1.0)
+                height = max(1, self.inner.winfo_height())
+                self.canvas.yview_moveto(1.0 if self._position is None else self._position / height)
             self.inner.bind("<Configure>", follow_tail)
+            self.canvas.bind("<Configure>", lambda event: (self._width(event), follow_tail(event)))
 
 
 class TkFlowWindow:
@@ -700,10 +727,13 @@ class TkFlowWindow:
             available = self.window.live_available
             if live.enabled and not available:
                 self.window.stop_live()
+            was_hands_free = getattr(live, "hands_free", False)
             live.tick()
+            if was_hands_free and not live.enabled:
+                self.refresh()
             if self.window.visible and not self.window.minimised and available != self._live_available:
                 self.refresh()
-            elif self.window.visible and self.widget("live-toggle") is not None:
+            elif self.window.visible and (self.widget("live-toggle") is not None or getattr(live, "hands_free", False)):
                 has_status = self.widget("live-status") is not None
                 showing_live = self.widget("composer-mic") is None
                 if showing_live != live.enabled or has_status != bool(live.enabled or live.status):
@@ -1535,10 +1565,44 @@ class TkFlowWindow:
             pop, self.window.restore_label, self.window.restore_selected_version, enabled=bool(self.window.selected_version),
         )).pack(anchor="e", pady=(6, 0))
 
+    def _access_menu(self, menu):
+        from .ask_access import LEVELS
+        from tkinter import messagebox
+        w = self.window
+        def choose(level):
+            try:
+                w.choose_access(level)
+            except ValueError as exc:
+                messagebox.showerror("Workspace access", str(exc), parent=self.tk)
+        for level in LEVELS:
+            menu.add_command(label=("✓ " if level == w.access_level else "") + level,
+                             command=lambda value=level: choose(value))
+        if w.access_level != "Explore" and w.ask_workspaces()[0]:
+            menu.add_command(label="Run tests…", command=lambda: self._review_check("test"))
+            menu.add_command(label="Build wheel…", command=lambda: self._review_check("build"))
+            if w.current.check_status:
+                menu.add_command(label=w.current.check_status, state="disabled")
+        menu.add_separator()
+
+    def _review_check(self, action):
+        from tkinter import messagebox
+        from .ask_access import check_command
+        w = self.window
+        tab, folder = w.current, w.ask_workspaces()[0]
+        try:
+            command = check_command(folder, action)
+            warning = ("Run project code once with your user permissions? Only run trusted projects."
+                       + "\n\n" + folder + "\n" + " ".join(command))
+            if messagebox.askokcancel("Review workspace command", warning, parent=self.tk):
+                w.approve_check(tab, folder, action, command)
+        except ValueError as exc:
+            messagebox.showerror("Workspace check", str(exc), parent=self.tk)
+
     def _workspace_menu(self, button):
         current, paths = self.window.ask_workspaces()
         tab = self.window.current
         menu = tk.Menu(button, tearoff=False)
+        self._access_menu(menu)
         for path in ["", *paths]:
             menu.add_command(label=("✓ " if path == current else "") + (path or "No workspace"),
                              command=lambda p=path: self._change_workspace(tab, current, p))
@@ -1579,7 +1643,7 @@ class TkFlowWindow:
             path = self.window.ask_workspaces()[0]
             name = os.path.basename(os.path.normpath(path)) or path if path else "No workspace"
             switch = self._register("workspace", self._button(
-                self.head, "Workspace  " + self._shorten(name, self._font(14), 210) + " ▾",
+                self.head, "Workspace  " + self._shorten(name, self._font(14), 168) + " · " + self.window.access_level + " ▾",
                 lambda: self._workspace_menu(switch), quiet=True,
                 enabled=not (self.window.capture_mode or self.window.streaming or
                              getattr(self.session, "agent_busy", False) or self.session.asking),
@@ -1766,7 +1830,8 @@ class TkFlowWindow:
         # selection, the scroll position or an unfinished typed question.
         if live.draft != self._draft_text:
             self._draft_text = live.draft
-            hint = "Say “Ask Flow” on its own to send this draft."
+            from .voice_turn import trigger_words
+            hint = f"Say “{trigger_words(self.session)[1]}” on its own to send this draft."
             self._set_live_text("live-draft", live.draft or hint, "ink" if live.draft else "ink-2")
         if live.reflection != self._reflection:
             self._reflection = live.reflection
@@ -1789,11 +1854,11 @@ class TkFlowWindow:
                 group, "Reflect", live.reflect, enabled=can_reflect, quiet=True,
             )).pack(side="left")
         self._register("live-handoff", self._button(
-            group, "Ask Flow", live.handoff, enabled=can_send, primary=can_send,
+            group, "Send", live.handoff, enabled=can_send, primary=can_send,
         )).pack(side="left", padx=(4, 0))
 
     def _sync_live_status(self, live):
-        if live.enabled:
+        if live.enabled and not getattr(live, "hands_free", False):
             self._sync_live_draft(live)
         label = self.widget("live-status")
         meter = self.widget("live-meter")
@@ -1803,6 +1868,24 @@ class TkFlowWindow:
                 active = level > -84 + 8 * i
                 meter.itemconfigure(str(i + 1), fill=self.palette["ask-mark" if active else "control-edge"])
         text = live.status or "Listening…"
+        if getattr(live, "hands_free", False) and text.startswith("Listening"):
+            text += " · " + self.window.access_level
+        recover = self.widget("recover-answer")
+        if recover is not None:
+            action = live.recovery
+            cancel = self.widget("cancel-access")
+            if action.startswith("Confirm "):
+                if not cancel.winfo_manager():
+                    cancel.pack(side="right", before=label)
+            elif cancel.winfo_manager():
+                cancel.pack_forget()
+            if action:
+                recover.text = action
+                recover.itemconfigure(recover.caption, text=action)
+                if not recover.winfo_manager():
+                    recover.pack(side="right", before=label)
+            elif recover.winfo_manager():
+                recover.pack_forget()
         stop = self.widget("stop-voice")
         if label.cget("text") != text:
             label.configure(text=text)
@@ -1832,6 +1915,32 @@ class TkFlowWindow:
             box, "Live", self.window.toggle_live, chip=True, icon=switch,
         )).pack(side="left", padx=4)
 
+    def _review_answer(self, action):
+        from tkinter import messagebox
+        w = self.window
+        tab, folder, text = w.current, w.ask_workspaces()[0], w.current_answer
+        prompt = "Apply one change" if action == "patch" else "Create a Markdown document"
+        dialog = tk.Toplevel(self.tk)
+        dialog.title(prompt)
+        dialog.transient(self.tk)
+        tk.Label(dialog, text=f"{prompt} in {folder}?", wraplength=540).pack(padx=12, pady=10)
+        preview = tk.Text(dialog, width=70, height=18, wrap="word")
+        preview.insert("1.0", text)
+        preview.configure(state="disabled")
+        preview.pack(fill="both", expand=True, padx=12)
+        def approve():
+            dialog.destroy()
+            try:
+                result = w.approve_answer(tab, folder, text, action)
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("Change not applied", str(exc), parent=self.tk)
+            else:
+                messagebox.showinfo("Workspace", result, parent=self.tk)
+        tk.Button(dialog, text="Cancel", command=dialog.destroy).pack(side="left", padx=12, pady=10)
+        tk.Button(dialog, text=prompt, command=approve).pack(side="right", padx=12)
+        dialog.bind("<Escape>", lambda e: dialog.destroy())
+        dialog.grab_set()
+
     def _make_composer(self, placeholder, enabled=True, parent=None, drawer=False):
         parent = parent or self.composer
         if self.window.more_open and not drawer:
@@ -1842,26 +1951,42 @@ class TkFlowWindow:
             for name, action, _primary in actions:
                 key = "read-aloud" if name == "Read aloud" else "again-as"
                 self._register(key, self._button(overflow, name, action)).pack(fill="x", pady=1)
+            if self.window.access_level in ("Develop", "Execute") and self.window.ask_workspaces()[0] and self.window.current_answer:
+                if self.window.access_level == "Execute":
+                    self._button(overflow, "Save as Markdown…", lambda: self._review_answer("document")).pack(fill="x")
+                if self.window.current_answer.startswith("--- a/"):
+                    self._button(overflow, "Review code change…", lambda: self._review_answer("patch")).pack(fill="x")
         if self.window.perspectives_open and not drawer:
             self._show_perspectives(parent)
         suggestions = self.window.suggestions() if not drawer and self.window.current is not None \
             and self.window.current.kind == "conversation" else []
         is_ask = not drawer and (self.window.current is None or self.window.current.kind == "conversation")
         live = self.window.ask_live if is_ask and enabled and self.window.can_ask and self._live_available else None
+        controller = self.window.ask_live if is_ask and enabled and self.window.can_ask and not self.window.capture_mode else None
+        hands_free = bool(controller and getattr(controller, "hands_free", False))
+        if controller and controller.status and not live:
+            self._label(parent, controller.status, role="wrong-mark", wrap=WINDOW_W - 44).pack()
         if live is not None and (live.enabled or live.status):
-            if live.enabled:
+            if live.enabled and not hands_free:
                 self._make_live_draft(parent)
             row = tk.Frame(parent, bg=self.palette["sheet"])
             row.pack(fill="x", pady=(0, 7))
-            if live.enabled:
+            if live.enabled and not hands_free:
                 self._register("live-voice", self._button(
                     row, "Voice ▾", self._live_voice_menu, quiet=True,
                 )).pack(side="right")
+            if live.enabled:
                 meter = self._register("live-meter", tk.Canvas(
                     row, width=32, height=14, bg=self.palette["sheet"], highlightthickness=0))
                 meter.pack(side="left", padx=(5, 1))
                 for i in range(8):
                     meter.create_rectangle(i * 4, 2, i * 4 + 2, 12, outline="")
+            if hands_free:
+                self._register("recover-answer", self._button(
+                    row, "Confirm Develop", lambda: live.recover_answer(self.widget("recover-answer").text),
+                    quiet=True))
+                self._register("cancel-access", self._button(
+                    row, "Cancel", lambda: live.recover_answer("Cancel"), quiet=True))
             self._register("stop-voice", self._button(row, "Stop voice", live.interrupt))
             self._register("live-status", self._label(
                 row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=WINDOW_W - 44,
@@ -1916,7 +2041,12 @@ class TkFlowWindow:
         else:
             controls = box
         if is_ask:
-            if live is not None:
+            if controller and (hands_free or not controller.enabled):
+                self._register("hands-free", self._button(
+                    controls, "End hands-free" if hands_free else "Hands-free",
+                    self.window.toggle_hands_free, chip=True,
+                )).pack(side="left", padx=2)
+            if live is not None and not hands_free:
                 self._live_switch(controls, live)
             if live is None or not live.enabled:
                 self._register("composer-mic", AskMic(controls, self, enabled and not (self.uses_library and self.window.capture_finishing))).pack(side="left", padx=2)
@@ -2095,6 +2225,8 @@ class TkFlowWindow:
             return self._capture_warning()
         if self.window.current is None:
             self.window.open_conversation()
+        if getattr(self.window.ask_live, "hands_free", False):
+            return "" if self.window.ask_live.send_now() else "Wait for Flow"
         if self.window.current.kind == "note":
             why = self.window.ask_about_note(question)
         else:

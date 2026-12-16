@@ -239,6 +239,14 @@ class TestMacSay(unittest.TestCase):
         self.assertEqual(self._synth("Daniel").argv(),
                          [speak.SAY, "-v", "Daniel", "-r", "193"])
 
+    def test_gui_launch_without_terminal_still_supports_say_progress(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            synth = self._synth()
+            self.addCleanup(synth.close)
+            self.assertTrue(synth.say("Hello"))
+            self.assertNotIn("TERM", os.environ)
+            self.assertEqual(self.popen.call_args.kwargs.get("env", {}).get("TERM"), "xterm")
+
     def test_the_text_goes_on_stdin_and_the_mic_is_gated_until_say_exits(self):
         synth = self._synth()
         self.assertTrue(synth.say("-n is a flag, not a voice"))

@@ -74,11 +74,15 @@ def _has_live(api) -> bool:
 
 
 def live_settings(api) -> dict:
+    result = {}
+    if getattr(api.session, "ask_live", None) is not None and api.profile:
+        result = {"hands_free_enter": api.profile.send_enter_word,
+                  "hands_free_excerpts": api.profile.hands_free_excerpts}
     if not _has_live(api):
-        return {}
+        return result
     from ...live_models import packs
 
-    return {"ask_live": {
+    return {**result, "ask_live": {
         "enabled": bool(getattr(api.profile, "ask_live_enabled", False)),
         "packs": [{**pack, "size": human(pack["bytes"])} for pack in packs()],
     }}
@@ -87,6 +91,20 @@ def live_settings(api) -> dict:
 def change_live(api, body: dict) -> None:
     from ..api import ApiError
 
+    if set(body) == {"hands_free_excerpts"}:
+        enabled = body["hands_free_excerpts"]
+        if not isinstance(enabled, bool) or not api.profile:
+            raise ApiError("Choose whether to include project excerpts")
+
+        def save_excerpts():
+            before = api.profile.hands_free_excerpts
+            api.profile.hands_free_excerpts = enabled
+            if not api.profile.save():
+                api.profile.hands_free_excerpts = before
+                raise ApiError("Could not save the project preference")
+
+        api._call(save_excerpts)
+        return
     if not _has_live(api):
         raise ApiError("Ask Live is available in the Mac app with a saved profile", 404)
 

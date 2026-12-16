@@ -30,7 +30,7 @@ import numpy as np
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
 from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
-from .clean import DEFAULT_CLEANUP, concise_speech, normalise
+from .clean import draft_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
@@ -293,19 +293,9 @@ SCREEN_MODE_NOTE = {
 
 #: How close an utterance has to sound to a configured trigger before Flow says so.
 #:
-#: Swept, not chosen. Over every distinct one- and two-word sequence in the 580 real
-#: EdAcc utterances — **4 866 of them** — against all six shipped presets and their
-#: enter-variants: 0.70 fires 13 times, 0.75 fires 7 (`ZOOM`/boom, `MAN`/mango,
-#: `BOOK`/boom, `DOING`/tango, `POEM`/boom, `TONIC`/tango), and **0.78 and everything
-#: above it fires zero**. Against 25 plausible decoder misses written down before the
-#: sweep ran, 0.78 catches 22, 0.82 catches 21, 0.90 catches 15. So 0.78 is the knee:
-#: the lowest bar with no false fire on real speech, and the one that gives up least.
-#:
-#: Deliberately *not* `edits.MATCH_THRESHOLD` (0.82), and the difference is what the two
-#: numbers buy. That one fires an edit; this one only speaks. A notify rule can afford to
-#: be more sensitive than an editing one, and sharing a constant would tie a note's
-#: sensitivity to a rewrite's caution for no reason but tidiness.
-NEAR_MISS_SIMILARITY = 0.78
+#: Go Tango vs GOOD THING scores 0.833. At 0.84 no hint fires on
+#: the 4,866 EdAcc sequences in test_triggers. This only affects hints.
+NEAR_MISS_SIMILARITY = 0.84
 
 #: How many recent items are kept for the Recent menu. Bounded by count the way `Thread`
 #: is, and for R8's reason: a long session must cost what a short one costs.
@@ -632,8 +622,9 @@ class DecodeWorker:
     backlog. Finals go through a FIFO because losing one would lose the user's words.
     """
 
-    def __init__(self, asr: Transcriber) -> None:
+    def __init__(self, asr: Transcriber, *, separate_partial_errors=False) -> None:
         self._asr = asr
+        self._separate_partial_errors = separate_partial_errors
         self._cv = threading.Condition()
         self._partial: np.ndarray | None = None
         #: (audio, utterance). The record rides with the work rather than being looked up
@@ -783,7 +774,8 @@ class DecodeWorker:
                     extra["cancelled"] = lambda: self._partial_stale
                 text = self._asr.text(audio, final=(kind != "partial"), **extra)
             except Exception as exc:  # a decode failure must not kill the thread
-                text, kind = f"{type(exc).__name__}: {exc}", "error"
+                text = f"{type(exc).__name__}: {exc}"
+                kind = "partial_error" if self._separate_partial_errors and kind == "partial" else "error"
             elapsed = time.perf_counter() - started
             if kind == "partial":
                 with self._cv:
@@ -1344,6 +1336,7 @@ class Session:
         self._hold_pause = 0
         #: The question out was handed over by the live voice, so its answer goes back
         #: to the voice to say rather than to Flow's own.
+        self._voice_conversation = None
         self._ask_live = False
         #: What the voice handed over, said back to it with the answer.
         self._ask_live_task = ""
@@ -4183,16 +4176,7 @@ class Session:
         The router always sees the original command grammar. Neither a cleanup
         substitution nor a filler in a spoken command can change what executes.
         """
-        if self.mode != DICTATE or not decode or decode.get("corrected") != text:
-            return text
-        level = getattr(self.profile, "cleanup_level", DEFAULT_CLEANUP)
-        if level == "medium":
-            return concise_speech(text)
-        if level == "none" and decode.get("heard"):
-            raw = normalise(decode["heard"])
-            lexicon = getattr(self.asr, "lexicon", None)
-            return lexicon.apply(raw) if lexicon else raw
-        return text
+        return draft_speech(text, decode, self.profile, self.asr) if self.mode == DICTATE else text
 
     def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
         """Keep the last dictation, with **its own** audio, for a reinterpretation.
@@ -5613,6 +5597,7 @@ class Session:
         self._new_exchange()
         self.reply = ""
         self._ask_op = None
+        self._voice_conversation = None
         self._ask_stop.set()
         self._refine_open = False
         self._emit("conversation", "")
@@ -5778,12 +5763,13 @@ class Session:
         if self._ask_op is None:
             return False
         self._ask_op = None
+        self._voice_conversation = None
         self._ask_stop.set()
         self._emit("note", "answer stopped")
         self._settle_state()
         return True
 
-    def ask(self, question: str) -> str:
+    def ask(self, question: str, *, spoken=False) -> str:
         """Flow Home's composer: a typed question, into the conversation on screen.
 
         Returns "" when it is on its way, or the reason it is not — which the page shows,
@@ -5802,7 +5788,10 @@ class Session:
         if not self._provider():
             return "no agent CLI found - install claude or codex and sign in to it"
         self.thread.add(question)
-        self._start_ask(question, typed=True)
+        if spoken:
+            self._start_ask(question, typed=True, spoken=True)
+        else:
+            self._start_ask(question, typed=True)
         return ""
 
     def resume(self, conv: str, entries: list[dict]) -> str:
@@ -5831,6 +5820,7 @@ class Session:
             text = e["text"].strip()
             self.thread.add(text if e["kind"] == ASKED else f"(reply) {text}")
         self.conversation = conv
+        self._voice_conversation = None
         self.exchanges.clear()
         self.exchanges.extend(entries[-EXCHANGES_MAX:])
         answers = [e for e in turns if e["kind"] == ANSWERED]
@@ -6134,7 +6124,7 @@ class Session:
         self._set_state(State.IDLE)
         return text
 
-    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False) -> None:
+    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False, spoken: bool = False) -> None:
         """P9: put the draft to the CLI off the hot path (R11) and wait for the reply.
 
         `typed` is a question from Flow Home's composer rather than from the pill; see
@@ -6146,7 +6136,7 @@ class Session:
         if self._screen_taking:
             # The eye was clicked a moment before the release, and the picture is not
             # back yet. The question waits for it - briefly, never for a hung window.
-            self._ask_held = (question, typed, live_task)
+            self._ask_held = (question, typed, live_task, spoken)
             gen = self._screen_gen
             timer = threading.Timer(
                 SCREEN_WAIT_SEC, lambda: self.post(lambda: self._ask_waited_too_long(gen)))
@@ -6172,7 +6162,14 @@ class Session:
         # instructions and none of the prompt. Keeping the framed string inside
         # `MAX_CHARS` makes that split a no-op, so the framing is intact by construction
         # rather than by luck.
-        framing = ask_framing(self._refine_cwd)
+        hands_free = getattr(vars(self).get("ask_live"), "hands_free", False) is True
+        excerpts = not hands_free or getattr(self.profile, "hands_free_excerpts", True) is not False
+        framing = ask_framing(self._refine_cwd if excerpts else None)
+        if hands_free:
+            framing += ("\nThis is a spoken conversation. Keep the reply easy to hear. "
+                        "If the user asks for Grill Me, use the workspace grilling skill if available. "
+                        "During an interview ask only one question at a time, recommend an answer, "
+                        "and wait for their reply before proceeding.")
         # The selected perspective (decisions.md 2026-11-24): a viewpoint the answer is given
         # from, carried after the grounding and counted in the same budget.
         perspective_name, perspective_text = self._ask_preference(perspectives)
@@ -6220,7 +6217,7 @@ class Session:
         self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
                            ws=self._refine_cwd,
-                           via="live" if live_task else "typed" if typed else "voice",
+                           via="live" if live_task else "typed" if typed and not spoken else "voice",
                            cli=self._provider() or "", outcome="asked",
                            screen=getattr(shot, "app", "") or ("window" if shot else ""))
         self.exchanges.append(entry)
@@ -6262,6 +6259,22 @@ class Session:
         # every *earlier* turn — passing the current one would ask the CLI not to
         # answer the thing it was just asked.
         context = self.thread.tail(ASK_CONTEXT_CHARS)[:-1]
+        workspace = self._refine_cwd
+        voice_options = {}
+        if hands_free:
+            from .voice_workspace import Conversation
+            access = getattr(vars(self).get("flow_window"), "access_level", "Explore")
+            identity = (self.conversation, workspace, getattr(cli, "name", None),
+                        route["model"], route["effort"], excerpts)
+            previous = getattr(self, "_voice_conversation", None)
+            if previous is None or previous.key != identity:
+                previous = Conversation(identity, opening=question[:700], excerpts=excerpts, access=access)
+            previous.access = access
+            previous.progress = ""
+            self._voice_conversation = previous
+            voice_options["conversation"] = previous
+        else:
+            self._voice_conversation = None
         # The card is showing all of them; only some of them go. That gap used to be
         # invisible, and an invisible gap is what makes a CLI look like it has forgotten
         # a conversation the user can still see — the note is the difference between
@@ -6290,7 +6303,7 @@ class Session:
             image = shot.path if shot is not None else None
             image_app = getattr(shot, "app", "") if shot is not None else ""
             try:
-                target = self._open_session(halt, say)
+                target = None if hands_free else self._open_session(halt, say)
                 result = None
                 if target is not None:
                     result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
@@ -6307,12 +6320,14 @@ class Session:
                             f"asking a side chat instead")
                         result = None
                 if result is None:
-                    result = ask(framed, cwd=self._refine_cwd, context=context,
+                    result = ask(framed, cwd=workspace, context=context, **voice_options,
                                  cancel=halt, artifact=artifact,
                                  timeout=self.ask_timeout, **route,
                                  skipped=passed_over, health=self.cli_health,
                                  use_acp=self.use_acp, on_chunk=piece,
                                  image=image, image_app=image_app)
+            except (OSError, ValueError, RuntimeError) as exc:
+                result = None, f"Ask could not prepare the workspace ({type(exc).__name__})"
             finally:
                 # Whatever happened - answered, refused, timed out, cancelled - the agent
                 # is finished with the picture, and nothing else ever reads it.
@@ -6668,6 +6683,8 @@ class Session:
         """The answer so far, for the surface that asked: shown while it grows."""
         if op != self._ask_op or not text:
             return
+        if (controller := vars(self).get("ask_live")) is not None and getattr(controller, "hands_free", False):
+            controller.partial(op, text)
         # The shortcut may already have returned to Dictate. Route by the
         # answer surface, independent of the current recording mode.
         if getattr(self, "flow_window", None) is not None:
@@ -6730,7 +6747,8 @@ class Session:
                                  f'{agent}: {said} Say it so every part of what they '
                                  f'asked is answered, each in its own words.')
                 self._live_retelling = True
-            elif self.speaker is not None and not self.muted:
+            elif (self.speaker is not None and not self.muted
+                  and not ((owner := vars(self).get("ask_live")) and owner.owns_answer(op))):
                 spoken = answer
                 if self._ask_artifact:
                     lines = answer.count("\n") + 1
@@ -6746,7 +6764,7 @@ class Session:
             self._emit("note", f"answered via {note}" if not skipped
                        else f"answered via {note}, after {'; then '.join(skipped)}")
         if (live := vars(self).get("ask_live")) is not None:
-            live.completed(op, answer)
+            live.completed(op, answer, note or "")
         # Not IDLE: the microphone was open for the whole wait, so there may be a draft
         # by now — and a rewrite of it may already be out. Reporting nothing held would
         # also stop the countdown that was running on that draft, silently.

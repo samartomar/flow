@@ -104,7 +104,7 @@
         detail: data.languages?.unsupported || "", action: "settings-section", actionValue: "languages"}) +
       `</div></div><div class="settings-group"><h4>Sending and sounds</h4><div class="settings-rows">` +
       settings.valueRow({name: "Send word", value: `Say “${data.send?.word || "boom"}” to send a held draft`,
-        detail: `“${data.send?.enter_word || "enter boom"}” also presses Enter`, action: "listening-send"}) +
+        detail: `“${data.send?.enter_word || "go boom"}” also presses Enter`, action: "listening-send"}) +
       settings.switchRow({name: "Sounds", value: "A tick when Flow starts and stops listening",
         on: !!data.this_mac?.sounds, action: "listening-sounds"}) +
       settings.switchRow({name: "Pause media", value: "Music and video pause while you talk",

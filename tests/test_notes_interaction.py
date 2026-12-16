@@ -216,6 +216,106 @@ class NotesInteraction(unittest.TestCase):
         self.assertIsNone(s.workspace)
         expect(draft).to_have_value("Keep this draft")
 
+    def test_hands_free_in_expanded_ask_preserves_the_draft_on_stop(self):
+        from flow.ask_live import AskLive
+        from test_ask_live import Capture
+        s = self.h.session
+        s.busy = s.agent_busy = s.free_talk = s._holding = False
+        s.opening_mic = s.capturing = False
+        s.live = s.mic = s.asr = None
+        s.diag = Mock()
+        s.lend_mic = Mock(return_value="")
+        s.return_mic = Mock()
+        s.ask_live = AskLive(s, self.w, capture_factory=Mock(return_value=Capture()),
+                            speech_factory=Mock(return_value=Mock(busy=False)))
+        self.w.view.capture_input.return_value = ""
+        self.w.view.set_capture_input.side_effect = lambda v: setattr(self.w.view.capture_input, "return_value", v)
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        self.p.set_viewport_size({"width": 650, "height": 600})
+        field = self.p.locator(".flow-editor textarea")
+        expect(field).to_be_editable()
+        field.fill("Help me explore")
+        self.p.get_by_role("button", name="Hands-free", exact=True).click()
+        expect(self.p.locator(".voice-activity")).to_be_visible()
+        s.ask_live.status = "Waiting for reply · 7s"
+        expect(self.p.locator(".voice-activity")).to_contain_text("Waiting for reply · 7s")
+        self.w.view.set_capture_input("Switch to development mode. Help me explore")
+        s.ask_live._hearing = False
+        self.assertTrue(s.ask_live.handoff())
+        self.p.get_by_role("button", name="Confirm Develop").click()
+        expect(self.p.locator(".chat-provider")).to_contain_text("Develop")
+        expect(field).to_have_value("Help me explore")
+        self.p.get_by_role("button", name="End hands-free").click()
+        expect(self.p.locator(".voice-activity")).to_be_hidden()
+        expect(field).to_have_value("Help me explore")
+        expect(self.p.get_by_role("button", name="Mic", exact=True)).to_be_visible()
+        self.assertFalse(s.ask_live.enabled)
+
+    def test_send_keeps_primary_contrast_on_hover(self):
+        self.w.view.capture_input.return_value = ""
+        self.w.view.set_capture_input.side_effect = lambda v: setattr(self.w.view.capture_input, "return_value", v)
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        self.p.locator(".flow-editor textarea").fill("Ready")
+        send = self.p.get_by_role("button", name="Send", exact=True)
+        expect(send).to_be_enabled()
+        for theme in ("light", "dark"):
+            self.p.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+            send.hover()
+            expected = send.evaluate("b => getComputedStyle(b).getPropertyValue('--primary-hover').trim()")
+            expect(send).to_have_css("background-color", "rgb(%d, %d, %d)" % tuple(bytes.fromhex(expected[1:])))
+
+    def test_ask_follows_new_turns_unless_reading_back(self):
+        self.h.session.exchanges = [{"kind": "asked", "text": "Question " + str(i), "at": i}
+                                    for i in range(45)]
+        self.w.view.capture_input.return_value = ""
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        messages = self.p.locator(".flow-editor .messages")
+        expect(messages.locator(".question").last).to_be_in_viewport()
+        messages.evaluate("el => el.scrollTop = 0")
+        jump = self.p.get_by_role("button", name="Jump to latest")
+        expect(jump).to_be_visible()
+        self.h.session.exchanges.append({"kind": "answered", "text": "Latest reply", "at": 50})
+        self.w._keep_current_conversation()
+        reply = messages.get_by_text("Latest reply")
+        expect(reply).to_be_attached()
+        expect(reply).not_to_be_in_viewport()
+        jump.click()
+        expect(reply).to_be_in_viewport()
+        expect(jump).to_be_hidden()
+
+    def test_workspace_document_is_created_only_after_review(self):
+        self.h.session.workspace = str(self.h.folder)
+        self.h.session.exchanges = [{"kind": "asked", "text": "What next?", "at": 1},
+                                    {"kind": "answered", "text": "Pilot on Friday.", "at": 2}]
+        self.w.view.capture_input.return_value = ""
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        p = self.p
+        p.get_by_label("Conversation options", exact=True).click()
+        access = p.get_by_label("Workspace access", exact=True)
+        expect(access).to_have_value("Explore")
+        expect(p.get_by_role("button", name="Save as Markdown…")).to_have_count(0)
+        access.select_option("Develop")
+        p.get_by_role("button", name="Run tests…").click()
+        p.get_by_role("dialog", name="Review workspace change").get_by_role("button", name="Cancel").click()
+        p.get_by_label("Conversation options", exact=True).click()
+        access.select_option("Execute")
+        expect(p.get_by_role("button", name="Save as Markdown…")).to_be_visible()
+        p.get_by_label("Conversation options", exact=True).click()
+        for decision in ("Cancel", "Create document"):
+            p.get_by_label("Conversation options", exact=True).click()
+            p.get_by_role("button", name="Save as Markdown…").click()
+            preview = p.get_by_role("dialog", name="Review workspace change")
+            expect(preview).to_contain_text("Pilot on Friday.")
+            self.assertEqual(list(self.h.folder.glob("Ask-*.md")), [])
+            preview.get_by_role("button", name=decision).click()
+            expect(preview).to_be_hidden()
+        expect(p.locator(".flow-editor footer")).to_contain_text("Saved Ask-")
+        self.assertEqual(next(self.h.folder.glob("Ask-*.md")).read_text().strip(), "Pilot on Friday.")
+
     def test_ask_transforms_draft_and_answer_independently(self):
         from unittest.mock import patch
         self.h.session.exchanges = [{"kind": "asked", "text": "When?", "at": 1},

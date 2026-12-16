@@ -457,7 +457,7 @@ class Pool:
     def invoke(self, name: str, prompt: str, *, timeout: float, cwd: str | None = None,
                cancel: threading.Event | None = None, model: str = "",
                effort: str = "", on_chunk: Callable[[str], None] | None = None,
-               session_id: str = "", image: str | None = None) -> tuple[str | None, str, bool]:
+               session_id: str = "", image: str | None = None, conversation=None) -> tuple[str | None, str, bool]:
         """Ask `name` one question in a fresh session, or in `session_id`.
 
         `session_id` reopens a session that already exists - the one open in the user's
@@ -488,7 +488,11 @@ class Pool:
                 session = {**agent.request("session/load", params, START_SEC),
                            "sessionId": session_id}
             else:
-                session = agent.take_session(cwd)
+                prior = conversation.acp_session if conversation is not None else None
+                if conversation is not None:
+                    conversation.acp_session = None
+                session = (prior[2] if prior and prior[0] is agent and prior[1] == cwd
+                           else agent.take_session(cwd))
         except AgentError as exc:
             return None, str(exc), True
         blocks: list[dict] = [{"type": "text", "text": prompt}]
@@ -568,13 +572,15 @@ class Pool:
             return None, str(exc), True
         finally:
             agent.listen(sid, None)
-        if not session_id:
+        if not session_id and conversation is None:
             agent.warm(cwd)
         out = "".join(chunks).strip()
         if result.get("stopReason") not in (None, "end_turn") and not out:
             return None, f"{name} stopped: {result.get('stopReason')}", False
         if not out:
             return None, f"{name} answered nothing", False
+        if conversation is not None and not session_id:
+            conversation.acp_session = (agent, cwd, session)
         return out, "", False
 
     @staticmethod

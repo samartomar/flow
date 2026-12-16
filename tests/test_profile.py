@@ -1104,7 +1104,7 @@ class TestAValidProfileIsUnmoved(unittest.TestCase):
         p.floor_db, p.speech_db, p.confidence = -61.5, -24.0, 0.88
         p.calibrated_at, p.calibrated_device = 1_700_000_000.0, "USB Mic"
         p.voice, p.read_answers = "Microsoft Mark", True
-        p.send_word, p.send_enter_word = "tango", "enter tango"
+        p.send_word, p.send_enter_word = "tango", "go tango"
         p.workspace = "D:/dev/flow"
         p.workspaces = ["D:/dev/flow", "D:/dev/other"]
         p.pairs = Counter({"sameer -> Samir": 2})

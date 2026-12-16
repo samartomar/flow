@@ -654,6 +654,7 @@ class Profile:
         self.live_voice: bool = False
         # Independent of the realtime provider and regular read-aloud voice.
         self.ask_live_voice: str | None = None
+        self.hands_free_excerpts = True
         self.ask_live_enabled = False
         self.ask_live_auto_reflect = True
         #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
@@ -780,7 +781,10 @@ class Profile:
         # Absent, null and blank all mean "use the shipped word", because none of them is
         # somebody choosing silence. A *wrong type* is different and is reported.
         self.send_word = take("send_word", _text, edits.SEND_WORD)
-        self.send_enter_word = take("send_enter_word", _text, edits.SEND_ENTER_WORD)
+        self.send_enter_word = take("send_enter_word", _text, edits.enter_word(self.send_word))
+        if (self.send_word in edits.SEND_WORD_PRESETS and
+                self.send_enter_word.casefold() == f"enter {self.send_word}"):
+            self.send_enter_word = edits.enter_word(self.send_word)
         self.workspace = take("workspace", _text)
         # Bounded on load, not only on save: the cap is a menu-stall budget, and a
         # hand-grown file must not buy a longer menu than the flag can.
@@ -864,6 +868,7 @@ class Profile:
         self.acp = take("acp", _flag, False)
         self.live_voice = take("live_voice", _flag, False)
         self.ask_live_voice = take("ask_live_voice", _text)
+        self.hands_free_excerpts = take("hands_free_excerpts", _flag, True)
         self.ask_live_enabled = take("ask_live_enabled", _flag, False)
         self.ask_live_auto_reflect = take("ask_live_auto_reflect", _flag, True)
         landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
@@ -1043,6 +1048,7 @@ class Profile:
             "acp": self.acp,
             "live_voice": self.live_voice,
             "ask_live_voice": self.ask_live_voice,
+            "hands_free_excerpts": self.hands_free_excerpts,
             "ask_live_enabled": self.ask_live_enabled,
             "ask_live_auto_reflect": self.ask_live_auto_reflect,
             "landing": dict(self.landing),

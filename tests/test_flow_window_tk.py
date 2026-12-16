@@ -57,6 +57,38 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.root.update_idletasks()
         self.root.update()
 
+    def test_hands_free_uses_same_compact_composer_without_live_models(self):
+        from flow.ask_live import AskLive
+        from test_ask_live import Capture
+        s = self.s
+        s.busy = s.agent_busy = s.free_talk = s._holding = s.talking = False
+        s.opening_mic = s.capturing = False
+        s.live = s.mic = s.asr = s.workspace = None
+        s.lend_mic = mock.Mock(return_value="")
+        s.return_mic = mock.Mock()
+        s.diag = mock.Mock()
+        capture = Capture()
+        s.ask_live = AskLive(s, self.w, capture_factory=lambda *a, **kw: capture)
+        self.w.open("conversation")
+        self.view.set_capture_input("Grill me")
+        self.view.widget("hands-free").invoke()
+        self.view._poll_window()
+        self.assertIn("go boom", self.view.widget("live-status").cget("text"))
+        self.assertIsNotNone(self.view.widget("live-meter"))
+        self.assertIsNone(self.view.widget("live-draft"))
+        s.ask_live.completed(None, "An answer.")
+        self.view._sync_live_status(s.ask_live)
+        self.assertEqual(self.view.widget("recover-answer").winfo_manager(), "pack")
+        s.ask_live.interrupt()
+        capture.events.append(("text", "about this workspace"))
+        self.view._poll_window()
+        self.assertEqual(self.view.capture_input(), "Grill me about this workspace")
+        capture.events.append(("text", "Stop listening."))
+        self.view._poll_window()
+        self.assertEqual(self.view.capture_input(), "Grill me about this workspace")
+        s.ask.assert_not_called()
+        s.return_mic.assert_called_once()
+
     def live_controller(self):
         live = self.s.ask_live = SimpleNamespace(
             enabled=False, status="", speaking=False, tick=mock.Mock(), interrupt=mock.Mock(),
@@ -197,7 +229,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.view._edit_entry(None)
         entry.insert(0, "Typed separately")
         draft = self.view.widget("live-draft")
-        self.assertIn("Ask Flow", draft.get("1.0", "end-1c"))
+        self.assertIn("go boom", draft.get("1.0", "end-1c"))
         self.view.widget("live-handoff").invoke()
         live.handoff.assert_not_called()
         live.draft = "What if I moved the panel?"
@@ -504,6 +536,20 @@ class RealTkFlowWindowTest(unittest.TestCase):
             y = last.winfo_rooty() - transcript.canvas.winfo_rooty()
             self.assertGreaterEqual(y, 0, turn)
             self.assertLessEqual(y + last.winfo_height(), transcript.canvas.winfo_height(), turn)
+
+        transcript.canvas.yview_moveto(0)
+        transcript._remember_position()
+        self.w.streaming = "New words " * 60
+        self.w._refresh()
+        self.update()
+        transcript = self.view.transcript
+        self.assertLess(transcript.canvas.yview()[0], .01)
+        self.assertTrue(transcript.jump.winfo_ismapped())
+        transcript.jump.invoke()
+        self.update()
+        transcript = self.view.transcript
+        self.assertGreater(transcript.canvas.yview()[1], .99)
+        self.assertFalse(transcript.jump.winfo_ismapped())
 
     def test_conversation_has_actions_more_suggestions_and_stable_streaming_stop(self):
         self.s.exchanges = [make_entry(ASKED, "Where should retry live?"),
