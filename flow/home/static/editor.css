@@ -113,5 +113,5 @@
 .flow-editor.chat .compose textarea {min-height:2lh}
 .flow-editor .chat-workspace:not([hidden]) {display:flex;align-items:center;gap:6px;padding:5px 20px;background:var(--sheet-sunken);color:var(--ink-2);font:var(--text-caption)}
 .flow-editor .chat-workspace select {min-width:0;max-width:75%;font-size:14px;color:var(--ask-text);padding:4px}
-.flow-editor .switch-workspace h2 {text-align:left;font-size:18px}
+.flow-editor .switch-workspace h2 {text-align:left;font-size:20px}
 .flow-editor .switch-workspace [value=switch] {background:var(--primary);color:var(--on-primary)}
