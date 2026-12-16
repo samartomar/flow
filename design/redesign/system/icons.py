@@ -24,7 +24,7 @@ ICONS = {
     "mic-off": ('<rect x="5.6" y="1.6" width="4.8" height="8.4" rx="2.4"/><path d="M3.2 7.6a4.8 4.8 0 0 0 9.6 0"/><path d="M8 12.4v2.2"/><path d="M2.4 2.2 13.6 14"/>', "mic blocked / unplugged"),
     "refine": ('<path d="M10.6 2.6 13.4 5.4 6 12.8 2.6 13.4 3.2 10Z"/><path d="M9.2 4 12 6.8"/>', "Refine, Styles"),
     "ask": ('<path d="M2.6 4.4a1.8 1.8 0 0 1 1.8-1.8h7.2a1.8 1.8 0 0 1 1.8 1.8v4.8a1.8 1.8 0 0 1-1.8 1.8H7.2L4.4 13.4V11h0a1.8 1.8 0 0 1-1.8-1.8Z"/>', "Ask, Conversations"),
-    "lens": ('<circle cx="7" cy="7" r="4.4"/><path d="M10.2 10.2 13.4 13.4"/><path d="M5 6.2a2.2 2.2 0 0 1 2-1.6"/>', "Lenses"),
+    "perspective": ('<circle cx="7" cy="7" r="4.4"/><path d="M10.2 10.2 13.4 13.4"/><path d="M5 6.2a2.2 2.2 0 0 1 2-1.6"/>', "Perspectives"),
     "note": ('<path d="M3.6 2.6h6.2l2.6 2.6v8.2H3.6Z"/><path d="M9.8 2.6v2.6h2.6"/><path d="M5.8 8.2h4.4M5.8 10.6h3"/>', "Scratchpad notes, Flow window"),
     # navigation
     "home": ('<path d="M2.6 7.2 8 2.8l5.4 4.4"/><path d="M4 6.2v7.2h8V6.2"/><path d="M6.6 13.4V10h2.8v3.4"/>', "Home"),
@@ -39,7 +39,7 @@ ICONS = {
     "check": ('<path d="M3.2 8.4 6.6 11.8 12.8 4.6"/>', "done, chosen, passed"),
     "chevron-down": ('<path d="M4.4 6.4 8 10l3.6-3.6"/>', "select, ▾ menus"),
     "chevron-right": ('<path d="M6.4 4.4 10 8l-3.6 3.6"/>', "submenu, row go"),
-    "chevron-up": ('<path d="M4.4 9.6 8 6l3.6 3.6"/>', "the split pill's style/lens menus (▲)"),
+    "chevron-up": ('<path d="M4.4 9.6 8 6l3.6 3.6"/>', "the split pill's style/perspective menus (▲)"),
     "search": ('<circle cx="7.2" cy="7.2" r="4.4"/><path d="M10.4 10.4 13.4 13.4"/>', "search"),
     "copy": ('<rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.6"/><path d="M10.4 5.6V4.2a1.6 1.6 0 0 0-1.6-1.6H4.2a1.6 1.6 0 0 0-1.6 1.6v4.6a1.6 1.6 0 0 0 1.6 1.6h1.4"/>', "Copy"),
     "paste": ('<rect x="3.4" y="3.4" width="9.2" height="10" rx="1.6"/><path d="M6 3.4V2.6h4v.8"/><path d="M6 8h4M6 10.4h2.6"/>', "Paste last, Paste it"),

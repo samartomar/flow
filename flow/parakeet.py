@@ -135,7 +135,7 @@ import numpy as np
 
 from . import SAMPLE_RATE
 from .asr import DROP_HISTORY, Drop
-from .clean import invented_reason, normalise
+from .clean import clean_speech, invented_reason, normalise
 from .lexicon import Lexicon
 
 #: Where Flow keeps what it did not install itself, beside the profile and the voices.
@@ -1338,13 +1338,16 @@ class ParakeetTranscriber:
                 # original whenever the louder replay still finds speech.
                 if self._quiet_replay_empty(block):
                     reason = "unconfirmed-quiet-word"
+        cleaned = clean_speech(raw) if reason is None else ""
+        if reason is None and not cleaned:
+            reason = "filler"
         if reason is not None:
             self._decode = {"heard": raw, "corrected": normalise(raw), "word_scores": scores}
             with self._drops_lock:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
-        corrected = self.lexicon.apply(normalise(raw))
+        corrected = self.lexicon.apply(cleaned)
         self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
         return corrected
 

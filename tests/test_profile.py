@@ -66,6 +66,35 @@ def room_and_voice(room_db, voice_db, room_blocks=40, voice_blocks=200, seed=3):
     return out
 
 
+class TestAskPreferences(unittest.TestCase):
+    def test_old_viewpoint_migrates_once_and_preserves_edits_and_usage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "profile.json"
+            p = Profile(path)
+            p.save()
+            old = json.loads(path.read_text())
+            for key in ("perspective", "perspectives", "perspective_edits", "perspective_used"):
+                old.pop(key)
+            old.update(lens="my:reviewer", lenses=[{"key": "my:reviewer", "name": "Reviewer",
+                                                   "instructions": "Check assumptions."}],
+                       lens_edits={"business": "Costs first."}, lens_used={"business": 123.0})
+            path.write_text(json.dumps(old))
+            p = Profile(path)
+            self.assertEqual(p.perspective, "my:reviewer")
+            self.assertEqual(p.answer_style, "default")
+            p.answer_style = "concise"
+            p.save()
+            saved = json.loads(path.read_text())
+            self.assertFalse(any(key.startswith("lens") for key in saved))
+            saved["lens"] = "architecture"
+            path.write_text(json.dumps(saved))
+            p = Profile(path)
+            self.assertEqual((p.answer_style, p.perspective), ("concise", "my:reviewer"))
+            self.assertEqual(p.perspective_instructions(p.perspective), "Check assumptions.")
+            self.assertEqual(p.perspective_edits, old["lens_edits"])
+            self.assertEqual(p.perspective_used, old["lens_used"])
+
+
 class TestPersistence(unittest.TestCase):
     def test_a_missing_profile_is_the_normal_first_run(self):
         p = tmp_profile()

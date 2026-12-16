@@ -206,7 +206,7 @@ assert.doesNotMatch(html, /Write like me/);
 assert.equal((html.match(/role="switch"/g) || []).length, 3);
 assert.match(html, /Original prompt\./);
 assert.match(html, /Back to the original/);
-assert.match(html, /Try it on what you said/);
+assert.match(html, /Preview example/);
 assert.match(html, />Save</);
 page.actions['tune-toggle']({dataset: {switch: 'shorter'}}, context);
 assert.equal(context.state.refine.tune.shorter, true);
@@ -250,6 +250,8 @@ listeners.keydown({target: {closest: () => keyInput}, key: 'Backspace', preventD
 assert.equal(keyInput.value, '');
 listeners.keydown({target: {closest: () => keyInput}, key: '9', altKey: true, shiftKey: true, preventDefault: () => {}});
 assert.equal(keyInput.value, 'alt+shift+9');
+listeners.keydown({target: {closest: () => keyInput}, code: 'Digit1', key: '⁄', altKey: true, shiftKey: true, preventDefault: () => {}});
+assert.equal(keyInput.value, 'alt+shift+1');
 page.actions['style-open']({dataset: {key: 'prompt'}}, context);
 await page.actions['style-try']({dataset: {key: 'prompt'}}, context);
 const attempt = calls.find(([path]) => path === 'refine/run');
@@ -281,6 +283,10 @@ class RefineApiTest(unittest.TestCase):
             "key": "message", "shortcut": "alt+shift+9"})
         self.assertEqual(status, 200)
         self.assertEqual(h.profile.style_shortcuts["message"], "alt+shift+9")
+        self.assertEqual(h.call("POST", "/api/refine/key", {
+            "key": "message", "shortcut": "alt+shift+9"})[0], 200)
+        self.assertEqual(h.call("POST", "/api/refine/key", {
+            "key": "tidy", "shortcut": "alt+shift+9"})[0], 400)
         self.assertEqual(next(s for s in page["styles"] if s["key"] == "tidy")["shortcut"], None)
         status, page = h.call("POST", "/api/refine/key", {"key": "message", "shortcut": ""})
         self.assertEqual(status, 200)
@@ -338,7 +344,7 @@ class RefineApiTest(unittest.TestCase):
         release = threading.Event()
 
         def answer(text, instruction, **kwargs):
-            self.assertEqual(text, "um invite the team to lunch on friday at noon")
+            self.assertEqual(text, "Tell the team the release moved to Thursday and ask who can help test on Wednesday.")
             self.assertTrue(kwargs["polish"])
             self.assertEqual(kwargs["kind"], "prompt")
             self.assertEqual(kwargs["instructions"], "Write a terse prompt.")

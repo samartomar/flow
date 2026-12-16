@@ -66,6 +66,36 @@ class FocusDelivery(TestCase):
         self.front.return_value = 999999
         self.assertTrue(self.p._holds_here())
 
+    def test_unpin_to_new_home_ask_appends_only_while_that_draft_has_focus(self):
+        from flow.home.editor import editor_action
+        from flow.flow_notes import NoteStore
+        self.p.session, history = session(self)
+        s = self.p.session
+        window = s.flow_window = FlowWindow(s, NoteStore(history.path.parent / "notes"))
+        window.in_home = True
+        view = window.view = mock.Mock()
+        view.capture_input.return_value = "Already typed"
+        view.set_capture_input.side_effect = lambda text: setattr(view.capture_input, "return_value", text)
+        window.open("conversations")
+        self.p.pinned = 88
+        self.p._unpin()
+        self.p._landing_run = object()
+        window.new_library_item()
+        focus = dict(action="read", id=window.current.id, mode="ask", capture="", focused=True)
+        editor_action(window, focus)
+        self.p._deliver("continue", typed=True)
+        self.p._deliver("here", typed=True)
+        self.assertEqual(view.capture_input(), "Already typed continue here")
+        editor_action(window, dict(focus, focused=False))
+        self.p._deliver("elsewhere", typed=True)
+        window.new_library_item()
+        editor_action(window, focus)
+        self.p._deliver("other chat", typed=True)
+        self.assertEqual(view.capture_input(), "Already typed continue here")
+        self.assertFalse(s.exchanges)
+        self.send.assert_not_called()
+        self.assertIn("other chat", history.entries()[0]["text"])
+
     def test_activated_note_gets_the_phrase_directly(self):
         self.front.return_value = wm.os.getpid()
         view = mock.Mock()
@@ -74,6 +104,89 @@ class FocusDelivery(TestCase):
         self.p._deliver("in the note", typed=True)
         self.send.assert_not_called()
         view.insert_dictation.assert_called_once_with("in the note")
+
+    def test_pin_closing_before_final_never_redirects_words_to_the_next_app(self):
+        self.front.return_value = 444
+        for state in ("_press_talking", "_handsfree", "_send_pending"):
+            with self.subTest(state=state):
+                p = self.p
+                p.session, history = session(self)
+                p.pinned = p.paste_target = 88
+                p.pinned_name = "ChatGPT"
+                setattr(p, state, True)
+                with mock.patch.object(uc, "window_alive", return_value=False), \
+                        mock.patch.object(uc, "foreground_hwnd", return_value=99), \
+                        mock.patch.object(uc, "owned_by_flow", return_value=False), \
+                        mock.patch.object(uc, "classify", return_value=mock.Mock(process="Mail")):
+                    p._track_target()
+                self.assertFalse(p.pinned)
+                self.assertEqual(p.paste_target, 99)
+                p._deliver("private sentence", typed=True)
+                self.send.assert_not_called()
+                self.copy.assert_not_called()
+                self.assertEqual(p.session.last_handed, "private sentence")
+                self.assertEqual(history.entries()[0]["how"], "kept")
+                if state == "_handsfree":
+                    self.assertEqual(p._notice_action, "stop_handsfree")
+                setattr(p, state, False)
+
+    def test_lost_pin_keeps_every_unlanded_phrase_until_recovered(self):
+        p = self.p
+        p.session, history = session(self, OFF)
+        p.pinned = p.paste_target = 88
+        p._handsfree = True
+        p._handsfree_run = object()
+        p._unpin(closed=True)
+
+        def phrase(text):
+            p.session.draft.set(text)
+            p._land_handsfree()
+
+        phrase("First part.")
+        phrase("After a pause.")
+        self.assertEqual(p.session.last_handed, "First part. After a pause.")
+        self.assertFalse(history.entries())
+        self.send.assert_not_called()
+        self.copy.assert_not_called()
+        p.paste_target = 99
+        with mock.patch.object(uc, "modifiers_held", return_value=False):
+            p._paste_last(restore=False)
+            p._pump_paste_last()
+        self.send.assert_called_once_with("First part. After a pause.", 99)
+        phrase("After recovery.")
+        self.assertEqual(p.session.last_handed, "After recovery.")
+        p._handsfree_run = object()
+        phrase("Next run.")
+        self.assertEqual(p.session.last_handed, "Next run.")
+
+    def test_kept_phrases_never_replay_already_delivered_words(self):
+        s, history = session(self, KEEP)
+        run = object()
+        s.delivered("Already there.", handsfree_run=run)
+        s.delivered("Kept one.", handsfree_run=run, local="kept")
+        s.delivered("Kept two.", handsfree_run=run, local="kept")
+        self.assertEqual(s.last_handed, "Kept one. Kept two.")
+        entry, = history.entries()
+        self.assertEqual(entry["text"], "Already there. Kept one. Kept two.")
+        s.delivered("Inserted.", handsfree_run=run, local="inserted")
+        self.assertEqual(s.last_handed, "Inserted.")
+        s.delivered("New unlanded.", handsfree_run=run, local="kept")
+        self.assertEqual(s.last_handed, "New unlanded.")
+
+    def test_pin_closing_at_handover_preserves_first_phrase_in_the_run(self):
+        p = self.p
+        p.session, history = session(self, KEEP)
+        p.pinned = p.paste_target = 88
+        p._handsfree = True
+        p._handsfree_run = object()
+        with mock.patch.object(uc, "window_alive", return_value=False):
+            for phrase in ("Before the pause.", "After it."):
+                p.session.draft.set(phrase)
+                p._land_handsfree()
+        self.send.assert_not_called()
+        self.assertEqual(p.session.last_handed, "Before the pause. After it.")
+        entry, = history.entries()
+        self.assertEqual(entry["text"], p.session.last_handed)
 
     def test_pin_checks_target_after_switch_and_hands_home_back(self):
         self.p.pinned = 88
@@ -134,6 +247,7 @@ class FocusDelivery(TestCase):
         view._editor.cget.return_value = "normal"
         view._editor.tag_ranges.return_value = ()
         view._editor.get.return_value = " "
+        view._editor.search.return_value = ""  # No task markers in the typed buffer.
         view._save_after = "pending edit"
         view.window = mock.Mock()
         view.note_markdown = mock.Mock(return_value="typed text")

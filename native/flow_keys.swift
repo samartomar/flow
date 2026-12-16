@@ -436,7 +436,9 @@ func installHotKeyHandler() {
 
 /// `hotkey s<n> <mods> <key>`: nil when it is taken, else the refusal's word.
 func takeHotKey(_ n: UInt32, mods: Int, key: String) -> String? {
-    guard (1...15).contains(mods) else { return "usage" }
+    // Only the short-lived transform cancellation binding can own bare Escape.
+    let cancelRewrite = n == 0 && mods == 0 && key == "esc"
+    guard cancelRewrite || (1...15).contains(mods) else { return "usage" }
     guard let code = shortcutKey(key) else { return "key" }
     if let old = hotKeys.removeValue(forKey: n) { UnregisterEventHotKey(old) }
     var ref: EventHotKeyRef?

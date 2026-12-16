@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from ... import clean
 from .. import api as _api
 from . import SERVICES
 
 
 @SERVICES.register
 class DictateService:
-    METHODS = ('dictate_page', 'dictate_correction', 'chain_test', '_lexicon_path',
+    METHODS = ('dictate_cleanup', 'dictate_cleanup_preview',
+               'dictate_page', 'dictate_snippet', 'dictate_correction', 'chain_test', '_lexicon_path',
                '_writable_lexicon', 'voice_page', 'add_word', 'remove_word',
                'add_correction', 'remove_correction', 'learned', 'tune', 'check')
 
@@ -17,6 +19,7 @@ class DictateService:
 
     def dictate_page(self, _body: dict) -> dict:
         from .voice import accuracy_measurements
+        from flow import snippets
 
         page = self.api.voice_page({})
         dictionary = page["dictionary"]
@@ -49,7 +52,15 @@ class DictateService:
             {"say": page["send"]["enter_word"], "does": "Sends and presses Enter"},
             {"say": "done", "does": "Ends one piece of writing"},
         ]
+        path = self.api._lexicon_path()
+        try:
+            saved = snippets.read(path) if path else {}
+        except (OSError, ValueError, RecursionError):
+            saved = None
         return {
+            "cleanup_level": getattr(self.api.profile, "cleanup_level", clean.DEFAULT_CLEANUP),
+            "terms": dictionary["terms"],
+            "snippets": [{"phrase": p, "text": t} for p, t in saved.items()] if saved is not None else None,
             "corrections": {
                 "enabled": dictionary["enabled"], "pairs": pairs,
                 "learned": dictionary["learned"], "used": dictionary["used"],
@@ -64,6 +75,41 @@ class DictateService:
                       "languages": self.api._languages()},
             "chain": chain_public,
         }
+
+    def dictate_cleanup_preview(self, body: dict) -> dict:
+        text = body.get("text")
+        if not isinstance(text, str) or len(text) > 1000:
+            raise ApiError("Enter up to 1,000 characters.")
+        return {"cleanup_examples": clean.cleanup_examples(text)}
+
+    def dictate_cleanup(self, body: dict) -> dict:
+        level = body.get("level")
+        if level not in clean.CLEANUP_LEVELS:
+            raise ApiError("Choose None, Light or Medium.")
+        profile = self.api.profile
+        if profile is None:
+            raise ApiError("A profile is needed to save this setting.")
+
+        def save():
+            previous = profile.cleanup_level
+            profile.cleanup_level = level
+            if not profile.save():
+                profile.cleanup_level = previous
+                raise ApiError("Could not save cleanup. Check storage and try again.")
+            return {"cleanup_level": level}
+
+        return self.api._call(save)
+
+    def dictate_snippet(self, body: dict) -> dict:
+        from flow import snippets
+
+        try:
+            snippets.change(self.api._writable_lexicon(), body)
+        except (OSError, UnicodeError, RecursionError) as exc:
+            raise ApiError("Could not update your local snippets file.") from exc
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return self.api.dictate_page({})
 
     def dictate_correction(self, body: dict) -> dict:
         from ..lexicon import append_pair

@@ -2,6 +2,7 @@
 
 (() => {
   let latestContext = null;
+  let entries = [];
 
   function view(context) {
     if (!context.state.dictate) context.state.dictate = {tab: "corrections", adding: false};
@@ -9,14 +10,16 @@
   }
 
   function header(context, state) {
-    const add = state.tab === "corrections"
+    const add = state.tab === "snippets" || state.tab === "terms"
+      ? `<button class="btn btn-primary" data-act="entry-add">${context.icon("plus", context.C.primary, 16)} Add ${state.tab === "terms" ? "word" : "snippet"}</button>`
+      : state.tab === "corrections"
       ? `<button type="button" class="btn btn-primary" data-act="correction-open">${context.icon("plus", context.C.primary, 16)} Add correction</button>` : "";
     return `<div class="page-head dictate-head"><h1>Dictionary</h1><div class="right">${add}</div></div>`;
   }
 
   function tabs(state) {
     return `<div class="tabsline dictate-tabs" role="tablist" aria-label="Dictionary">${[
-      ["corrections", "Corrections"], ["say", "Voice commands"], ["voice", "Voice & languages"],
+      ["corrections", "Corrections"], ["terms", "Vocabulary"], ["snippets", "Snippets"], ["say", "Voice commands"], ["voice", "Voice & languages"],
     ].map(([id, label]) => `<button type="button" role="tab" aria-selected="${state.tab === id}" class="tab ${state.tab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>`;
   }
 
@@ -41,6 +44,68 @@
         <caption>${c.pairs.length} of ${c.cap} corrections</caption>
         <thead><tr><th>Heard</th><th></th><th>Write instead</th><th>Used</th></tr></thead>
         <tbody>${rows}</tbody></table>` : ""}`;
+  }
+
+  function library(data, context, words) {
+    const {esc, icon} = context;
+    entries = words ? (data.terms || []).map(phrase => ({phrase})) : data.snippets || [];
+    if (data.corrections.enabled === false) return "<p>Dictionary is off for this launch.</p>";
+    if (!words && data.snippets === null) return "<p>Flow couldn’t read your saved snippets.</p>";
+    const help = words ? "Give Whisper names or terms you often dictate. For other speech models, use Corrections."
+      : "Say the phrase on its own in Dictate. Flow inserts the saved text, including line breaks.";
+    if (!entries.length) return `<section class="spell-example">
+      <div><h2>${words ? "Teach Whisper a word" : "Say a little, paste a lot"}</h2><p>${help}</p></div>
+      <button data-act="entry-example"><span>Try</span><strong>${words ? "Parakeet" : "my sign off"}</strong></button></section>`;
+    return `<p class="note">${help}</p>
+      <input class="input" type="search" id="entry-search" placeholder="Search ${words?"vocabulary":"snippets"}" aria-label="Search ${words?"vocabulary":"snippets"}">
+      <div class="dictate-pairs">${entries.map(({phrase,text}, i)=>`
+        <div class="offer dictionary-entry" data-row="${i}">
+          <div class="what"><b>${esc(phrase)}</b>${words?"":`<div class="entry-preview">${esc(text)}</div>`}</div>
+          ${words?"":`<button class="btn btn-secondary sm" data-act="entry-edit" data-index="${i}" aria-label="Edit ${esc(phrase)}">Edit</button>`}
+          <button class="icon-btn" data-act="entry-remove" data-index="${i}" aria-label="Delete ${esc(phrase)}">${icon("trash")}</button>
+        </div>`).join("")}</div>
+      <p id="no-entries" role="status" hidden>No matches</p>`;
+  }
+
+  function entryForm(element, context) {
+    const words = view(context).tab === "terms", previous = entries[element.dataset.index];
+    const title = words ? "Add word" : previous ? "Edit snippet" : "Add snippet";
+    const box = document.createElement("dialog");
+    box.className = "entry-form";
+    box.setAttribute("aria-label", title);
+    box.innerHTML = `<form><h2>${title}</h2>
+      <label>${words ? "Word" : "Spoken phrase"}<input class="input" required autofocus name="phrase"
+        placeholder="${words ? "Parakeet" : "my sign off"}" maxlength="${words ? 40 : 80}"></label>
+      ${words ? "" : '<label>Insert this text<textarea class="input" name="body" rows="6" maxlength="4000" required placeholder="Best wishes,"></textarea></label>'}
+      <p role="alert" hidden></p><footer><button type="button" class="btn btn-secondary">Cancel</button>
+      <button type="submit" class="btn btn-primary">${words ? title : "Save snippet"}</button></footer></form>`;
+    document.body.append(box);
+    const form = box.querySelector("form"), error = box.querySelector("[role=alert]");
+    const example = element.dataset.act === "entry-example";
+    form.elements.phrase.value = previous?.phrase || (example ? words ? "Parakeet" : "my sign off" : "");
+    if (!words) form.elements.body.value = previous?.text || (example ? "Best wishes,\nAlex" : "");
+    box.onclose = () => { box.remove(); element.focus(); };
+    box.querySelector('[type="button"]').onclick = () => box.close();
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const save = box.querySelector('[type="submit"]');
+      if (save.disabled) return;
+      save.disabled = true;
+      const phrase = form.elements.phrase.value.trim();
+      try {
+        if (words) await context.api("voice/word", {term:phrase});
+        else await context.api("dictate/snippet", {action:previous?"edit":"add", previous,
+          phrase, text:form.elements.body.value});
+        box.close();
+        if (context.current() === "dictate") await context.run(() => context.api("dictate"), words ? "Word added" : "Snippet saved");
+      } catch (err) {
+        save.disabled = false;
+        error.hidden = false;
+        error.textContent = err.message;
+      }
+    };
+    box.showModal();
+    form.elements.phrase.select();
   }
 
   function commands(data, context) {
@@ -80,12 +145,25 @@
     latestContext = context;
     context.shortcuts = data.shortcuts;
     const state = view(context);
-    const body = state.tab === "say" ? commands(data, context) :
+    const body = state.tab === "terms" || state.tab === "snippets" ? library(data, context, state.tab === "terms") :
+      state.tab === "say" ? commands(data, context) :
       state.tab === "voice" ? voice(data, context) : corrections(data, context);
     return `${header(context, state)}<div class="dictate-body">${tabs(state)}${body}</div>${state.adding ? modal(context) : ""}`;
   }
 
   const actions = {
+    "entry-add": entryForm,
+    "entry-edit": entryForm,
+    "entry-example": entryForm,
+    "entry-remove": (element, context) => {
+      const previous = entries[element.dataset.index];
+      const words = view(context).tab === "terms";
+      context.askConfirm(`Delete ${words?"word":"snippet"} “${previous.phrase}”?`, () => context.run(async () => {
+        if (!words) return context.api("dictate/snippet", {action:"delete",previous});
+        await context.api("voice/word/remove", {term:previous.phrase});
+        return context.api("dictate");
+      }, words ? "Word deleted" : "Snippet deleted"));
+    },
     "dictate-tab": (element, context) => {
       view(context).tab = element.dataset.value;
       view(context).adding = false;
@@ -168,6 +246,16 @@
 
   if (typeof document !== "undefined") document.addEventListener("input", event => {
     if (event.target?.id?.startsWith("dictate-fix-")) syncSave();
+    if (event.target?.id === "entry-search") {
+      const q = event.target.value.trim().toLocaleLowerCase();
+      let found = false;
+      document.querySelectorAll(".dictionary-entry").forEach(row => {
+        const entry = entries[row.dataset.row];
+        row.hidden = ![entry.phrase,entry.text].join(" ").toLocaleLowerCase().includes(q);
+        if (!row.hidden) found = true;
+      });
+      document.getElementById("no-entries").hidden = found;
+    }
   });
   if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
     const dialog = event.target?.closest?.(".dictate-dialog");

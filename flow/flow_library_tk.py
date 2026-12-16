@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import tkinter as tk
+from tkinter import messagebox
 from typing import NamedTuple
 
 from . import glyphs
@@ -34,12 +35,17 @@ def _matches(item, query):
     return query in item["title"].casefold() or query in (item["text"] or "").casefold()
 
 
-def _excerpt(title, text):
+def _excerpt(title, text, query=""):
     # A note's first line is already used for the title.
     lines = text.lstrip().split("\n", 1)
     if lines[0].lstrip("#").strip() == title:
         text = lines[1] if len(lines) > 1 else ""
-    return " ".join(text.split())
+    excerpt = " ".join(text.split())
+    if query:
+        match = excerpt.casefold().find(query.casefold())
+        if match > 18:
+            return "…" + excerpt[match-14:]
+    return excerpt
 
 
 class LibrarySidebar:
@@ -70,6 +76,7 @@ class LibrarySidebar:
             self._build(mode)
         for name, widget in self.controls.items():
             self.view._register("library-" + name, widget)
+        self.view._register("new-library-item", self.controls["new"])
         items = self.window.library_items()
         if rebuilt or self._items != items or self._selected != selected:
             reveal = rebuilt or selected != self._selected
@@ -99,7 +106,7 @@ class LibrarySidebar:
         tk.Frame(self.frame, bg=colors["line"], width=1).pack(side="right", fill="y")
         header = tk.Frame(self.frame, bg=bg)
         header.pack(fill="x", padx=18, pady=(17, 13))
-        new = view._button(header, "", self._new, quiet=True, icon=glyphs.edit)
+        new = view._button(header, "", self._new, quiet=True, icon=glyphs.plus)
         new.pack(side="right")
         self.controls = {"new": new}
         if self.window.compact:
@@ -162,6 +169,7 @@ class LibrarySidebar:
         self.canvas.bind("<Configure>", lambda _: self._draw(reveal=True))
         self.canvas.bind("<MouseWheel>", self._wheel)
         self.canvas.bind("<Button-1>", self._click)
+        self.canvas.bind("<Delete>", lambda _: self._delete(self._cursor))
         self.canvas.bind("<Motion>", self._hover)
         self.canvas.bind("<Leave>", self._hover)
         for widget in (self.search, self.canvas):
@@ -275,8 +283,11 @@ class LibrarySidebar:
                 fill = colors["ask-tint-line" if self.ask else "refine-tint-line"]
             _rounded(c, 2, y + 2, width - 2, row.bottom - 2, 11, fill=fill,
                      outline=colors["focus"] if index == self._cursor else "")
+            if not self.ask or item["text"] or row.stamp:
+                c.create_text(width - 15, y + 65 * scale, anchor="e", text="Delete",
+                              font=view._font(12), fill=colors["wrong-text"])
             title = " ".join(item["title"].split())
-            excerpt = _excerpt(title, item["text"] or "")
+            excerpt = _excerpt(title, item["text"] or "", self._query.get().strip())
             for line, size, offset, role in ((title, 14, 21, "ink"),
                                               (excerpt, 13, 43, "ink-2"),
                                               (row.stamp, 12, 65, "ink-3")):
@@ -284,7 +295,7 @@ class LibrarySidebar:
                     continue
                 font = view._font(size, offset == 21)
                 c.create_text(15, y + offset * scale, anchor="w",
-                              text=view._shorten(line, font, width - 30),
+                              text=view._shorten(line, font, width - (96 if offset == 65 else 30)),
                               font=font, fill=colors[role])
 
     def _reveal(self, row):
@@ -313,7 +324,28 @@ class LibrarySidebar:
     def _click(self, event):
         index = self._hit(event)
         if index >= 0:
-            self._open(index)
+            row = self._rows[index]
+            if ((not self.ask or row.item["text"] or row.stamp)
+                    and event.x >= self.canvas.winfo_width() - 66
+                    and abs(self.canvas.canvasy(event.y) - row.top - 65 * self.view.text_scale) <= 13):
+                self._delete(index)
+            else:
+                self._open(index)
+
+    def _delete(self, index):
+        if 0 <= index < len(self._rows):
+            item = self._rows[index].item
+            if self.ask and not item["text"] and not self._rows[index].stamp:
+                return "break"
+            kind = "conversation" if self.ask else "note"
+            self.confirm_delete(kind, item["id"], item["title"])
+        return "break"
+
+    def confirm_delete(self, kind, item_id, title):
+        detail = "all its messages" if kind == "conversation" else "all its versions"
+        if messagebox.askyesno(f"Delete {kind}?", f'Delete “{title}” and {detail}?',
+                               default="no", parent=self.canvas.winfo_toplevel()):
+            self._run(lambda: self.window.delete_library_item(kind, item_id))
 
     def _step(self, delta):
         if self._rows:
@@ -325,7 +357,10 @@ class LibrarySidebar:
     def _open(self, index=None):
         if self._rows:
             row = self._rows[max(0, self._cursor) if index is None else index]
-            self._run(lambda: self.window.select_library_item(row.item["id"]))
+            if self._run(lambda: self.window.select_library_item(row.item["id"])):
+                target = self.view._entry if self.ask else self.view._editor
+                if target is not None:
+                    target.focus_set()
         return "break"
 
     def _new(self):

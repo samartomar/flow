@@ -10,7 +10,7 @@
 
 (() => {
   // ------------------------------------------------------------------ token, routes
-  const PAGES = ["home", "history", "notes", "dictate", "refine", "voice", "styles", "ask", "lenses", "models", "settings", "start"];
+  const PAGES = ["home", "history", "notes", "dictate", "refine", "transforms", "voice", "styles", "ask", "answer-styles", "perspectives", "models", "settings", "start"];
   const start = new URLSearchParams(location.hash.slice(1));
   if (start.get("token")) {
     try { sessionStorage.setItem("flow-token", start.get("token")); } catch (_) { /* private */ }
@@ -34,7 +34,7 @@
   try { TOKEN = sessionStorage.getItem("flow-token") || start.get("token") || ""; } catch (_) { TOKEN = start.get("token") || ""; }
 
   const current = () => {
-    const m = location.hash.match(/^#\/([a-z]+)/);
+    const m = location.hash.match(/^#\/([a-z-]+)/);
     return m && PAGES.includes(m[1]) ? m[1] : "home";
   };
   const currentSettingsSection = () => location.hash.match(/^#\/settings\/([a-z]+)/)?.[1] || "";
@@ -84,7 +84,7 @@
     "mic-off": '<rect x="5.6" y="1.6" width="4.8" height="8.4" rx="2.4"/><path d="M3.2 7.6a4.8 4.8 0 0 0 9.6 0"/><path d="M8 12.4v2.2"/><path d="M2.4 2.2 13.6 14"/>',
     refine: '<path d="M10.6 2.6 13.4 5.4 6 12.8 2.6 13.4 3.2 10Z"/><path d="M9.2 4 12 6.8"/>',
     ask: '<path d="M2.6 4.4a1.8 1.8 0 0 1 1.8-1.8h7.2a1.8 1.8 0 0 1 1.8 1.8v4.8a1.8 1.8 0 0 1-1.8 1.8H7.2L4.4 13.4V11h0a1.8 1.8 0 0 1-1.8-1.8Z"/>',
-    lens: '<circle cx="7" cy="7" r="4.4"/><path d="M10.2 10.2 13.4 13.4"/><path d="M5 6.2a2.2 2.2 0 0 1 2-1.6"/>',
+    perspective: '<circle cx="7" cy="7" r="4.4"/><path d="M10.2 10.2 13.4 13.4"/><path d="M5 6.2a2.2 2.2 0 0 1 2-1.6"/>',
     note: '<path d="M3.6 2.6h6.2l2.6 2.6v8.2H3.6Z"/><path d="M9.8 2.6v2.6h2.6"/><path d="M5.8 8.2h4.4M5.8 10.6h3"/>',
     home: '<path d="M2.6 7.2 8 2.8l5.4 4.4"/><path d="M4 6.2v7.2h8V6.2"/><path d="M6.6 13.4V10h2.8v3.4"/>',
     history: '<path d="M2.8 8a5.2 5.2 0 1 0 1.5-3.7"/><path d="M2.6 2.6v2.2h2.2"/><path d="M8 5.2V8l1.9 1.4"/>',
@@ -171,9 +171,10 @@
   const NAV = [
     { id: "home", label: "Home", icon: "home" },
     { id: "history", label: "History", icon: "history" },
-    { id: "notes", label: "Notes", icon: "note", window: "notes" },
+    { id: "notes", label: "Notes", icon: "note" },
     { id: "dictate", label: "Dictionary", icon: "dictionary", tint: C.type },
     { id: "refine", label: "Writing styles", icon: "refine", tint: C.refine },
+    { id: "transforms", label: "Transforms", icon: "spark", tint: C.ask },
     { id: "ask", label: "Ask", icon: "ask", tint: C.ask },
     { id: "settings", label: "Settings", icon: "settings" },
   ];
@@ -185,10 +186,9 @@
     const drawLink = (n) => {
       const on = n.id === here;
       const tint = on ? (n.tint || C.text) : C.muted;
-      const open = n.window ? `data-act="flow-window-open" data-tab="${esc(n.window)}"` : "";
       const badge = Number(live?.badges?.[n.id] || 0);
       const count = badge > 0 ? `<span class="count" aria-label="${badge}">${badge}</span>` : "";
-      return `<a href="#/${n.id}" data-route="${n.id}" ${open} ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint, 19, 1.55)}<span class="nav-text">${esc(n.label)}</span>${count}</a>${n.id === "notes" ? '<div class="nav-gap" aria-hidden="true"></div>' : ""}`;
+      return `<a href="#/${n.id}" data-route="${n.id}" ${on ? 'aria-current="page"' : ""} title="${esc(n.label)}">${icon(n.icon, tint, 19, 1.55)}<span class="nav-text">${esc(n.label)}</span>${count}</a>${n.id === "notes" ? '<div class="nav-gap" aria-hidden="true"></div>' : ""}`;
     };
     document.getElementById("nav").innerHTML = NAV.filter((n) => n.id !== "settings").map(drawLink).join("");
     document.getElementById("settings-nav").innerHTML = drawLink(NAV.find((n) => n.id === "settings"));
@@ -833,7 +833,7 @@
         </div></section>`;
     }).join("");
     return `
-      <div class="page-head"><div class="grow"><h1>Styles</h1><p class="sub">How Refine writes. The style you select is used everywhere, unless a program has its own. Nothing is guessed from the window.</p></div></div>
+      <div class="page-head"><div class="grow"><h1>Writing styles</h1><p class="sub">How Refine writes. The style you select is used everywhere, unless a program has its own. Nothing is guessed from the window.</p></div></div>
       ${d.profile ? "" : '<section class="card tight"><p class="note warn">Flow was started with --no-profile: changes here last until it quits.</p></section>'}
       <div class="split">
         <div class="col">
@@ -863,60 +863,61 @@
       </div>`;
   }
 
-  // ------------------------------------------------------------------ Lenses
-  // decisions.md 2026-11-24: the viewpoint Ask answers from, selected and kept, each one
-  // readable and editable, and lenses of your own. Instructions only: a lens reads the
-  // question and the conversation, nothing else.
-  let lensOpen = null;
+  const choiceEndpoint = () => current() === "answer-styles" ? "settings/answer-style" : "settings/perspective";
+  let choiceOpen = null;
 
-  function renderLenses(d) {
-    const ln = d.lenses;
-    const options = ln.lenses.map((l) =>
+  function renderAskChoices(d) {
+    const style = current() === "answer-styles";
+    const title = style ? "Answer style" : "Perspective";
+    const name = title.toLowerCase();
+    const ln = style ? d.answer_styles : d.perspectives;
+    const items = style ? ln.answer_styles : ln.perspectives;
+    const options = items.map((l) =>
       `<option value="${esc(l.key)}" ${l.key === ln.selected ? "selected" : ""}>${esc(l.label)}</option>`).join("");
-    const cards = ln.lenses.map((l) => {
+    const cards = items.map((l) => {
       const selected = l.key === ln.selected;
       const tags = [selected ? "selected" : "", l.builtin ? (l.edited ? "built in, edited" : "built in") : "yours"]
         .filter(Boolean).join(" · ");
       const head = `<div class="row"><b class="grow">${esc(l.label)}</b><span class="fine">${esc(tags)}</span></div>
         ${l.plain ? "" : `<p class="fine">${esc(ago(l.used).charAt(0).toUpperCase() + ago(l.used).slice(1))}</p>`}`;
-      if (lensOpen === l.key) {
+      if (choiceOpen === current() + "/" + l.key) {
         return `<section class="card">${head}
-          ${l.builtin ? "" : `<input id="lens-name" class="input" value="${esc(l.label)}" aria-label="Name" maxlength="40">`}
-          <textarea id="lens-text" class="input" rows="8" aria-label="Instructions for ${esc(l.label)}">${esc(l.instructions)}</textarea>
-          <div class="row wrap"><button type="button" class="btn sm" data-act="lens-save" data-key="${esc(l.key)}">Save</button>
-            <button type="button" class="btn ghost sm" data-act="lens-close">Cancel</button></div>
+          ${l.builtin ? "" : `<input id="ask-choice-name" class="input" value="${esc(l.label)}" aria-label="Name" maxlength="40">`}
+          <textarea id="ask-choice-text" class="input" rows="8" aria-label="Instructions for ${esc(l.label)}">${esc(l.instructions)}</textarea>
+          <div class="row wrap"><button type="button" class="btn sm" data-act="ask-choice-save" data-key="${esc(l.key)}">Save</button>
+            <button type="button" class="btn ghost sm" data-act="ask-choice-close">Cancel</button></div>
         </section>`;
       }
-      const body = l.plain ? "The plain answer: nothing is added to your question."
+      const body = l.plain ? l.summary
         : (l.instructions.length > 220 ? l.instructions.slice(0, 220) + "…" : l.instructions);
       return `<section class="card">${head}
         <p class="note pre">${esc(body)}</p>
         <div class="row wrap">
-          ${selected ? "" : `<button type="button" class="btn sm" data-act="lens-select" data-key="${esc(l.key)}">Select</button>`}
-          ${l.plain ? "" : `<button type="button" class="btn ghost sm" data-act="lens-open" data-key="${esc(l.key)}">Edit</button>`}
-          ${l.builtin && l.edited ? `<button type="button" class="btn ghost sm" data-act="lens-reset" data-key="${esc(l.key)}">Back to the original</button>` : ""}
-          ${l.builtin ? "" : `<button type="button" class="btn ghost sm" data-act="lens-delete" data-key="${esc(l.key)}">Delete</button>`}
+          ${selected ? "" : `<button type="button" class="btn sm" data-act="ask-choice-select" data-key="${esc(l.key)}">Select</button>`}
+          ${l.plain ? "" : `<button type="button" class="btn ghost sm" data-act="ask-choice-open" data-key="${esc(l.key)}">Edit</button>`}
+          ${l.builtin && l.edited ? `<button type="button" class="btn ghost sm" data-act="ask-choice-reset" data-key="${esc(l.key)}">Back to the original</button>` : ""}
+          ${l.builtin ? "" : `<button type="button" class="btn ghost sm" data-act="ask-choice-delete" data-key="${esc(l.key)}">Delete</button>`}
         </div></section>`;
     }).join("");
     return `
-      <div class="page-head"><div class="grow"><h1>Lenses</h1><p class="sub">The viewpoint Ask answers from. The lens you select is used for every question until you change it. A lens works on your question and the conversation, and reads nothing else.</p></div></div>
+      <div class="page-head"><div class="grow"><a href="#/ask">Back to Ask</a><h1>${title}s</h1><p class="sub">${style ? "Choose how Ask presents the answer." : "Choose which viewpoint Ask takes."} Your selection applies to future questions until you change it.</p></div></div>
       ${d.profile ? "" : '<section class="card tight"><p class="note warn">Flow was started with --no-profile: changes here last until it quits.</p></section>'}
       <div class="split">
         <div class="col">
           <section class="card">
-            <div class="setting"><div class="text"><b>Selected lens</b><span class="note">Stays selected until you change it, here or from the pill's right-click menu.</span></div>
-              <select data-change="lens-pick" aria-label="Selected lens">${options}</select></div>
+            <div class="setting"><div class="text"><b>Selected ${name}</b><span class="note">Stays selected until you change it, here or from the pill's right-click menu.</span></div>
+              <select data-change="ask-choice-pick" aria-label="Selected ${name}">${options}</select></div>
             ${d.ask.speaks ? `<div class="setting"><div class="text"><b>Read answers aloud</b><span class="note">${d.ask.read_answers ? "On: each answer is read aloud as it lands, and stays on its card." : "Off: an answer stays on its card, and nothing speaks unasked."}</span></div>${sw(d.ask.read_answers, "read-answers", "Read answers aloud")}</div>` : `<p class="note">Answers stay on their card. Spoken answers are not available on ${HERE}.</p>`}
           </section>
           ${cards}
         </div>
         <div class="col">
           <section class="card">
-            <h2>A lens of your own</h2>
-            <p class="note">A name, and how to look at a question. For example: “Reviewer - point out what could break, what is missing a test, and what is unclear.”</p>
-            <input id="lens-new-name" class="input" placeholder="Reviewer" aria-label="Name of the new lens" maxlength="40">
-            <textarea id="lens-new-text" class="input" rows="6" placeholder="Answer as..." aria-label="Instructions for the new lens"></textarea>
-            <div class="row"><button type="button" class="btn sm" data-act="lens-new">Add lens</button></div>
+            <h2>New ${name}</h2>
+            <p class="note">${style ? "Describe the format, tone or level of detail." : "Describe what Ask should consider."}</p>
+            <input id="ask-choice-new-name" class="input" placeholder="Name" aria-label="Name of the new ${name}" maxlength="40">
+            <textarea id="ask-choice-new-text" class="input" rows="6" placeholder="Instructions" aria-label="Instructions for the new ${name}"></textarea>
+            <div class="row"><button type="button" class="btn sm" data-act="ask-choice-new">Add ${name}</button></div>
           </section>
         </div>
       </div>`;
@@ -1557,7 +1558,6 @@
   let reportPreview = null;
   let pendingConfirm = null;
   let styleComposer = false;
-  let lensComposer = false;
   let appComposer = false;
 
   function askConfirm(text, yes) {
@@ -1598,11 +1598,10 @@
   function renderAskHome(d) {
     const current = d.conversations.current;
     const past = d.conversations.past;
-    return `<div class="page-head"><div class="grow"><h1>Ask</h1><p class="sub">Conversations and lenses. Answers open in the Flow window.</p></div><button type="button" class="btn" data-act="ask-new">${icon("plus", C.text, 14)}New conversation</button></div>
-      ${lensComposer ? '<section class="card"><h2>A lens of your own</h2><input id="lens-new-name" class="input" placeholder="Name" aria-label="Name of the new lens"><textarea id="lens-new-text" class="input" rows="5" placeholder="Answer as…" aria-label="Instructions for the new lens"></textarea><button type="button" class="btn sm primary" data-act="lens-new">Add lens</button></section>' : ""}
+    return `<div class="page-head"><div class="grow"><h1>Ask</h1><p class="sub">Conversations, answer styles and perspectives. Answers open in the Flow window.</p></div><button type="button" class="btn" data-act="ask-new">${icon("plus", C.text, 14)}New conversation</button></div>
       <div class="rows"><div class="row"><span class="name">Ask is about</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.project.recent.map((p) => `<option value="${esc(p)}" ${d.project.current === p ? "selected" : ""}>${esc(p.split(/[\\/]/).pop())}</option>`).join("")}</select><button type="button" class="btn sm" data-act="project-change">Change</button></div></div>
       <section><div class="section-head"><h2>Conversations</h2><span class="note">Kept while History is on</span></div><div class="card flush conversation-list">${[current, ...past].map((c) => `<button type="button" class="conversation-row" data-act="flow-window-open" data-tab="conversations" data-conv="${esc(c.conv || "")}"><strong>${esc(c.title || "New conversation")}</strong><span class="note">${c.exchanges ? `${c.exchanges.length} turns` : `${c.asked || 0} turns`} · ${esc(c.ws_leaf || "No project")}</span></button>`).join("")}</div></section>
-      <section><div class="section-head"><h2>Lenses</h2><button type="button" class="btn sm" data-act="lens-new-focus">${icon("plus", C.text, 13)}New lens</button></div><div class="lens-grid">${d.lenses.lenses.map((l) => `<article class="style-card ${d.lenses.selected === l.key ? "on" : ""}"><div class="row"><h3 class="grow">${esc(l.label)}</h3><button type="button" class="btn ghost sm" data-act="lens-select" data-key="${esc(l.key)}">${d.lenses.selected === l.key ? "Default" : "Use"}</button></div><p class="note">${esc(l.instructions || "Short and direct.")}</p></article>`).join("")}</div></section>`;
+      <a class="btn" href="#/answer-styles">Answer styles</a> <a class="btn" href="#/perspectives">Perspectives</a>`;
   }
 
   const settingRow = (name, value, section) => `<div class="row setting-row"><span class="name">${esc(name)}</span><span class="value">${value || "None"}</span><button type="button" class="btn sm" data-act="settings-section" data-value="${section}">Change</button></div>`;
@@ -1653,17 +1652,32 @@
   }
 
   // ------------------------------------------------------------------ showing a page
-  const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", voice: "voice", styles: "settings", ask: "ask", lenses: "settings", models: "models", settings: "settings", start: "start" };
-  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, lenses: renderLenses, models: renderModels, settings: renderSettingsDialog, start: renderStart };
+  const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", transforms: "transforms", voice: "voice", styles: "settings", ask: "ask", "answer-styles": "settings", perspectives: "settings", models: "models", settings: "settings", start: "start" };
+  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, "answer-styles": renderAskChoices, perspectives: renderAskChoices, models: renderModels, settings: renderSettingsDialog, start: renderStart };
   let data = null;
   let shown = "";
 
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, icon, C, HERE, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
-      current, location, toast, fetchPage, openFlowWindow};
+    return {api, esc, icon, C, HERE, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
+      current, location, toast, fetchPage, openFlowWindow, askConfirm};
   }
+
+  let seenTransform = "";
+  async function openTransforms(options = {}) {
+    try {
+      await window.FlowPages.ensure("transforms");
+      await window.FlowTransforms.open(pageContext(), options);
+    } catch (error) { toast(error.message, true); }
+  }
+  document.addEventListener("keydown", event => {
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === "KeyK" &&
+        !event.repeat && !document.querySelector("dialog[open], [data-refine-key-recorder]")) {
+      event.preventDefault();
+      openTransforms();
+    }
+  });
 
   async function fetchPage(name) {
     const modular = window.FlowPages.load(name, pageContext());
@@ -1753,7 +1767,7 @@
   // taking the question away.
   const HELD = new Set(["ask-text", "history-q", "fix-was", "fix-said", "fr-try",
     "style-text", "style-name", "style-new-name", "style-new-text",
-    "lens-text", "lens-name", "lens-new-name", "lens-new-text"]);
+    "ask-choice-text", "ask-choice-name", "ask-choice-new-name", "ask-choice-new-text"]);
 
   // A poll never re-draws under somebody typing; an action they took always re-draws.
   function draw(name, fresh, force = false) {
@@ -1996,7 +2010,6 @@
     "correction-focus": () => { const box = document.getElementById("fix-wrong"); if (box) box.focus(); },
     "chain-start": () => run(() => api("dictate/chain", {action: "start"})),
     "style-new-focus": () => { styleComposer = !styleComposer; redraw(); },
-    "lens-new-focus": () => { lensComposer = !lensComposer; redraw(); },
     "app-add-focus": () => { appComposer = !appComposer; redraw(); },
     "style-key": (el) => {
       settingsSection = "shortcuts";
@@ -2241,24 +2254,23 @@
       const exe = (value("app-exe") || "").trim(), kind = value("app-kind");
       if (exe && kind) run(async () => { await api("settings/apps", { exe, kind }); appComposer = false; return fetchPage(current()); }, "Saved");
     },
-    "lens-select": (el) => run(async () => { await api("settings/lens", { key: el.dataset.key, select: true }); return fetchPage(current()); }, "Selected"),
-    "lens-open": (el) => { lensOpen = el.dataset.key; draw(current(), false, true); },
-    "lens-close": () => { lensOpen = null; draw(current(), false, true); },
-    "lens-save": (el) => {
-      const body = { key: el.dataset.key, instructions: value("lens-text") || "" };
-      const name = value("lens-name");
+    "ask-choice-select": (el) => run(async () => { await api(choiceEndpoint(), { key: el.dataset.key, select: true }); return fetchPage(current()); }, "Selected"),
+    "ask-choice-open": (el) => { choiceOpen = current() + "/" + el.dataset.key; draw(current(), false, true); },
+    "ask-choice-close": () => { choiceOpen = null; draw(current(), false, true); },
+    "ask-choice-save": (el) => {
+      const body = { key: el.dataset.key, instructions: value("ask-choice-text") || "" };
+      const name = value("ask-choice-name");
       if (name !== undefined) body.name = name;
-      run(async () => { const out = await api("settings/lens", body); lensOpen = null; return out; }, "Saved");
+      run(async () => { const out = await api(choiceEndpoint(), body); choiceOpen = null; return out; }, "Saved");
     },
-    "lens-reset": (el) => run(() => api("settings/lens", { key: el.dataset.key, reset: true }), "Back to the original"),
-    "lens-delete": (el) => askConfirm("Delete this lens? If it is selected, Ask goes back to the plain answer.",
-      () => run(async () => { await api("settings/lens", { key: el.dataset.key, delete: true }); return fetchPage(current()); }, "Deleted")),
-    "lens-new": () => run(async () => {
-      const out = await api("settings/lens/new", { name: value("lens-new-name") || "", instructions: value("lens-new-text") || "" });
-      const box = document.getElementById("lens-new-name"), text = document.getElementById("lens-new-text");
+    "ask-choice-reset": (el) => run(() => api(choiceEndpoint(), { key: el.dataset.key, reset: true }), "Back to the original"),
+    "ask-choice-delete": (el) => askConfirm(current() === "answer-styles" ? "Delete this answer style?" : "Delete this perspective?",
+      () => run(async () => { await api(choiceEndpoint(), { key: el.dataset.key, delete: true }); return fetchPage(current()); }, "Deleted")),
+    "ask-choice-new": () => run(async () => {
+      const out = await api(choiceEndpoint() + "/new", { name: value("ask-choice-new-name") || "", instructions: value("ask-choice-new-text") || "" });
+      const box = document.getElementById("ask-choice-new-name"), text = document.getElementById("ask-choice-new-text");
       if (box) box.value = "";
       if (text) text.value = "";
-      lensComposer = false;
       return fetchPage(current());
     }, "Added"),
     "style-select": (el) => run(async () => { await api("settings/writing", { default: el.dataset.key }); return fetchPage(current()); }, "Selected"),
@@ -2327,7 +2339,7 @@
     },
     "settings-agent": (el) => run(async () => { await api("agent", {cli: el.value}); return api("settings"); }, "Agent changed"),
     "refine-kind": (el) => run(() => api("settings/writing", { default: el.value }), "Saved"),
-    "lens-pick": (el) => run(() => api("settings/lens", { key: el.value, select: true }), "Saved"),
+    "ask-choice-pick": (el) => run(() => api(choiceEndpoint(), { key: el.value, select: true }), "Saved"),
     "app-kind": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: el.value }); return fetchPage(current()); }, "Saved"),
     "history-days": (el) => run(() => api("history/days", { days: Number(el.value), ...historyView }), `Kept for ${el.value} days`),
     "fr-language": (el) => {
@@ -2388,6 +2400,11 @@
   document.addEventListener("click", (ev) => {
     const el = ev.target.closest("[data-act]");
     if (!el || el.disabled) return;
+    if (el.dataset.act === "tx-launch") {
+      ev.preventDefault();
+      openTransforms({style: el.dataset.key});
+      return;
+    }
     if (window.FlowPages.action(current(), el.dataset.act, el, pageContext())) {
       ev.preventDefault();
       return;
@@ -2490,6 +2507,11 @@
         if (data) draw(current(), false);
         else pageEl.innerHTML = failureBanners();
       }
+      if (live.transform_request && live.transform_request !== seenTransform) {
+        seenTransform = live.transform_request;
+        openTransforms({id: seenTransform});
+      }
+      if (live.navigate === "transforms" && live.transform_request) live.navigate = "";
       if (live.navigate && location.hash !== "#/" + live.navigate) location.hash = "#/" + live.navigate;
       if (editorOpen()) { setTimeout(poll, 650); return; }
       const name = current();

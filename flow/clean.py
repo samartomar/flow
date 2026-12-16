@@ -272,6 +272,93 @@ def normalise(text: str) -> str:
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
+# Match complete hesitation sounds, never parts of words, units like mm,
+# acronyms, quoted examples or compounds such as "uh-oh".
+_HESITATION = re.compile(
+    r"(?<!\S)(?:[Uu]h+[m]*|[Uu]mm+|[Uu]m|[Ee]rm+|[Hh]mm+|[Mm]mm+)(?=$|[\s,.!?])"
+)
+# Bare "um" is also a normal German preposition and Portuguese article.
+_ENGLISH_CONTEXT = re.compile(
+    r"\b(?:I|we|they|you|the|this|that|is|it|and|please|can|could|would|should|just|to|my)\b", re.I
+)
+_RESTART = re.compile(
+    r"\b((?:I|we|you|they|he|she|it|the|a|to|and|but)(?: [a-z']+){0,2})"
+    r"(?:,? \1)+\b", re.I,
+)
+
+
+def clean_speech(text: str) -> str:
+    """Tidy decoded speech before applying personal spelling corrections."""
+    text = normalise(text)
+    english = _ENGLISH_CONTEXT.search(text)
+    sounds = list(_HESITATION.finditer(text))
+    if sounds and not _HESITATION.sub("", text).strip(" ,.!?"):
+        return ""
+    for i in reversed(range(len(sounds))):
+        match = sounds[i]
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"\b(?:word|type|spell|write|literal|say|called|named)$", before.strip(), re.I):
+            continue
+        if match[0].lower() == "um" and not english and not after.startswith((",", "...")):
+            continue
+        before = before.rstrip()
+        if after.startswith(","):
+            # In "We, um, uh, need" leave the middle comma for the
+            # preceding hesitation so it can consume the opening comma.
+            if not i or before[sounds[i-1].end():] != ",":
+                before = before.removesuffix(",")
+            after = after[1:]
+        after = after.lstrip()
+        if not before:
+            after = after.lstrip(".!? ")
+            if after and match[0][0].isupper():
+                after = after[0].upper() + after[1:]
+        gap = " " if before and after and after[0] not in ".!?,;" else ""
+        text = before + gap + after
+    # A stutter may hide a repeated lead-in ("I I think I think").
+    for _ in range(2):
+        text = _RESTART.sub(r"\1", text)
+    return text
+
+
+CLEANUP_LEVELS = ("none", "light", "medium")
+DEFAULT_CLEANUP = "light"
+_CLEANUP_SAMPLE = "Um, we need to leave early in order to catch the train."
+
+# Local phrase substitutions only. Keep qualifiers, uncertainty, negatives,
+# names, dates and quantities. Skip literal examples, code and quoted speech.
+_CONCISE = {
+    "in order to": "to",
+    "due to the fact that": "because",
+    "at this point in time": "now",
+    "at the present time": "currently",
+    "in the event that": "if",
+    "for the purpose of": "for",
+    "each and every": "each",
+}
+_SHORTEN = re.compile(r"(?<!\S)(?:" + "|".join(map(re.escape, _CONCISE)) + r")(?=\s+\w)", re.I)
+
+
+def concise_speech(text: str) -> str:
+    """Shorten a few redundant English expressions in already cleaned speech."""
+    if any(c in text for c in '"`“”«»‘<>') or re.search(r"(?<!\w)'|\b(?:literal|spell|quote|type|phrase)\b", text, re.I):
+        return text
+
+    def replace(match):
+        phrase = match[0]
+        if phrase != phrase.lower() and phrase != phrase.capitalize():
+            return phrase
+        short = _CONCISE[phrase.lower()]
+        return short.capitalize() if phrase[0].isupper() else short
+
+    return _SHORTEN.sub(replace, text)
+
+
+def cleanup_examples(text: str = _CLEANUP_SAMPLE) -> dict[str, str]:
+    light = clean_speech(text)
+    return {"none": normalise(text), "light": light, "medium": concise_speech(light)}
+
+
 def invented_reason(
     text: str,
     no_speech_prob: float | None = None,

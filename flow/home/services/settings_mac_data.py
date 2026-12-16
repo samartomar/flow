@@ -123,7 +123,10 @@ class MacDataService:
             lexicon = self.api._lexicon_path()
             if lexicon is not None:
                 try:
+                    from flow.snippets import path_for
+
                     lexicon.unlink(missing_ok=True)
+                    path_for(lexicon).unlink(missing_ok=True)
                 except OSError as exc:
                     raise ApiError(f"could not forget corrections: {exc}") from exc
 

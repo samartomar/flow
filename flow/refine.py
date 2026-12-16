@@ -1965,6 +1965,7 @@ def refine(
     timeout: float = TIMEOUT_SEC,
     cwd: str | None = None,
     polish: bool = False,
+    full_text: bool = False,
     context: list[str] | None = None,
     cancel: threading.Event | None = None,
     skipped: list[str] | None = None,
@@ -2008,7 +2009,7 @@ def refine(
     always be non-destructive: the caller keeps the pre-edit draft, so a CLI that is
     slow, missing or misbehaving degrades the feature instead of losing the user's words.
     """
-    head, tail = _split_tail(text)
+    head, tail = ("", text) if full_text else _split_tail(text)
     prompt = (
         brief(kind, tail, name, instructions)
         if polish

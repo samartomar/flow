@@ -35,7 +35,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Sequence
 
-from . import edits, kinds, lenses
+from .clean import CLEANUP_LEVELS, DEFAULT_CLEANUP
+from . import transforms, answer_styles, ask_choices, edits, kinds, perspectives
 from .history import CHOICES as HISTORY_CHOICES
 from .history import DAYS as HISTORY_DAYS
 from .history import DAYS_DEFAULT as HISTORY_DAYS_DEFAULT
@@ -565,6 +566,7 @@ class Profile:
         #: program's own entry above decides it. It stays selected until changed, in
         #: Flow Home or the pill's menu.
         self.refine_kind: str = REFINE_KIND_DEFAULT
+        self.cleanup_level = DEFAULT_CLEANUP
         self.refine_fallback = "notes"
         #: The user's own styles: [{"key": "my:...", "name": ..., "instructions": ...}].
         self.styles: list[dict] = []
@@ -574,15 +576,19 @@ class Profile:
         self.style_edits: dict[str, str] = {}
         #: When each style was last used, seconds since the epoch, for the Styles page.
         self.style_used: dict[str, float] = {}
+        self.transforms: dict[str, dict] = {}
         self.style_shortcuts: dict[str, str] = {}
-        #: The selected lens Ask answers through (`flow/lenses.py`, decisions.md
-        #: 2026-11-24). "none" - a plain answer - unless somebody chose another.
-        self.lens: str = lenses.NONE
-        #: The user's own lenses, a built-in's edited instructions, and when each was
+        #: Ask remembers presentation and viewpoint independently.
+        self.answer_style: str = answer_styles.NONE
+        self.answer_styles: list[dict] = []
+        self.answer_style_edits: dict[str, str] = {}
+        self.answer_style_used: dict[str, float] = {}
+        self.perspective: str = perspectives.NONE
+        #: The user's own perspectives, a built-in's edited instructions, and when each was
         #: last used: the same three shapes as the styles above.
-        self.lenses: list[dict] = []
-        self.lens_edits: dict[str, str] = {}
-        self.lens_used: dict[str, float] = {}
+        self.perspectives: list[dict] = []
+        self.perspective_edits: dict[str, str] = {}
+        self.perspective_used: dict[str, float] = {}
         #: What an email Refine writes is signed with, or "" for a sign-off line and no
         #: name. Asked for rather than read from the OS account or from git: a display
         #: name there is often not what somebody signs mail with, and a name Flow guessed
@@ -691,6 +697,7 @@ class Profile:
         self.mic_device: str | None = None
         self.languages: list[str] = list(LANGUAGE_CODES)
         self.mic_order: list[str] = []
+        self.pill_shown: bool = True
         self.sounds: bool = False
         self.pause_media: bool = False
         self.ignored_apps: list[str] = []
@@ -805,21 +812,36 @@ class Profile:
         self.styles = take("styles", lambda v, _d: _styles(v), [])
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
+        self.transforms = take("transforms", lambda v, _d: transforms.saved(v), {})
         self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
+        self.cleanup_level = take("cleanup_level", lambda value, fallback:
+                                  value if value in CLEANUP_LEVELS else fallback, DEFAULT_CLEANUP)
         route = take("refine_fallback", _text, "notes")
         self.refine_fallback = route if route in REFINE_FALLBACKS else "notes"
         self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
         if self.refine_kind not in self.style_keys():
             self.refine_kind = REFINE_KIND_DEFAULT
-        self.lenses = take("lenses", lambda v, _d: _own(v, lenses.CUSTOM_PREFIX,
-                                                         lenses.NAME_MAX), [])
-        # No lens has nothing to edit: it is the plain answer.
-        self.lens_edits = take("lens_edits", lambda v, _d: _edits(
-            v, tuple(k for k in lenses.ORDER if k != lenses.NONE)), {})
-        self.lens_used = take("lens_used", lambda v, _d: _style_used(v), {})
-        self.lens = take("lens", _text, lenses.NONE)
-        if self.lens not in self.lens_keys():
-            self.lens = lenses.NONE
+        # Read older profiles once. New fields win and only the new names are saved.
+        for old, new in (("lens", "perspective"), ("lenses", "perspectives"),
+                         ("lens_edits", "perspective_edits"), ("lens_used", "perspective_used")):
+            if old in raw and new not in raw:
+                raw[new] = raw[old]
+        self.answer_styles = take("answer_styles", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
+                                                         ask_choices.NAME_MAX), [])
+        self.answer_style_edits = take("answer_style_edits", lambda v, _d: _edits(
+            v, tuple(k for k in answer_styles.ORDER if k != answer_styles.NONE)), {})
+        self.answer_style_used = take("answer_style_used", lambda v, _d: _style_used(v), {})
+        self.answer_style = take("answer_style", _text, answer_styles.NONE)
+        if self.answer_style not in self.answer_style_keys():
+            self.answer_style = answer_styles.NONE
+        self.perspectives = take("perspectives", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
+                                                         ask_choices.NAME_MAX), [])
+        self.perspective_edits = take("perspective_edits", lambda v, _d: _edits(
+            v, tuple(k for k in perspectives.ORDER if k != perspectives.NONE)), {})
+        self.perspective_used = take("perspective_used", lambda v, _d: _style_used(v), {})
+        self.perspective = take("perspective", _text, perspectives.NONE)
+        if self.perspective not in self.perspective_keys():
+            self.perspective = perspectives.NONE
         self.name = take("name", _text, "")
         self.panel_flows = take("panel_flows", _flag, False)
         self.panel = take("panel", _text, PANEL_DEFAULT)
@@ -878,6 +900,7 @@ class Profile:
         self.languages = ([code for code in LANGUAGE_CODES if code in selected]
                           if selected else list(LANGUAGE_CODES))
         self.mic_order = take("mic_order", lambda v, _d: _text_list(v, 32), [])
+        self.pill_shown = take("pill_shown", _flag, True)
         self.sounds = take("sounds", _flag, False)
         self.pause_media = take("pause_media", _flag, False)
         self.ignored_apps = take("ignored_apps", lambda v, _d: _text_list(v, 64), [])
@@ -925,29 +948,31 @@ class Profile:
                 return entry["instructions"]
         return None
 
-    def lens_keys(self) -> tuple[str, ...]:
-        """Every lens this profile can select: the built-ins, then the user's own."""
-        return (*lenses.ORDER, *(e["key"] for e in self.lenses))
+    def answer_style_keys(self) -> tuple[str, ...]:
+        """Every answer style this profile can select: the built-ins, then the user's own."""
+        return (*answer_styles.ORDER, *(e["key"] for e in self.answer_styles))
 
-    def lens_label(self, key: str) -> str:
-        if key in lenses.BUILT_IN:
-            return lenses.BUILT_IN[key].label
-        for entry in self.lenses:
-            if entry["key"] == key:
-                return entry["name"]
-        return lenses.BUILT_IN[lenses.NONE].label
+    def _answer_style_choice(self, key):
+        return ask_choices.resolve(answer_styles, key, self.answer_styles, self.answer_style_edits)
 
-    def lens_instructions(self, key: str) -> str:
-        """What a question asked through `key` carries: an edit, the user's own text, a
-        built-in's as shipped, or "" for No lens and for anything unknown."""
-        if key == lenses.NONE:
-            return ""
-        if key in lenses.BUILT_IN:
-            return self.lens_edits.get(key) or lenses.BUILT_IN[key].instructions
-        for entry in self.lenses:
-            if entry["key"] == key:
-                return entry["instructions"]
-        return ""
+    def answer_style_label(self, key: str) -> str:
+        return self._answer_style_choice(key).label
+
+    def answer_style_instructions(self, key: str) -> str:
+        return self._answer_style_choice(key).instructions
+
+    def perspective_keys(self) -> tuple[str, ...]:
+        """Every perspective this profile can select: the built-ins, then the user's own."""
+        return (*perspectives.ORDER, *(e["key"] for e in self.perspectives))
+
+    def _perspective_choice(self, key):
+        return ask_choices.resolve(perspectives, key, self.perspectives, self.perspective_edits)
+
+    def perspective_label(self, key: str) -> str:
+        return self._perspective_choice(key).label
+
+    def perspective_instructions(self, key: str) -> str:
+        return self._perspective_choice(key).instructions
 
     def save(self) -> bool:
         payload = {
@@ -982,15 +1007,21 @@ class Profile:
             "apps": dict(self.apps),
             "kinds": dict(self.kinds),
             "refine_kind": self.refine_kind,
+            "cleanup_level": self.cleanup_level,
             "refine_fallback": self.refine_fallback,
             "styles": [dict(e) for e in self.styles],
             "style_edits": dict(self.style_edits),
             "style_used": dict(self.style_used),
+            "transforms": self.transforms,
             "style_shortcuts": dict(self.style_shortcuts),
-            "lens": self.lens,
-            "lenses": [dict(e) for e in self.lenses],
-            "lens_edits": dict(self.lens_edits),
-            "lens_used": dict(self.lens_used),
+            "answer_style": self.answer_style,
+            "answer_styles": [dict(e) for e in self.answer_styles],
+            "answer_style_edits": dict(self.answer_style_edits),
+            "answer_style_used": dict(self.answer_style_used),
+            "perspective": self.perspective,
+            "perspectives": [dict(e) for e in self.perspectives],
+            "perspective_edits": dict(self.perspective_edits),
+            "perspective_used": dict(self.perspective_used),
             "name": self.name,
             "panel_flows": self.panel_flows,
             "panel": self.panel,
@@ -1024,6 +1055,7 @@ class Profile:
             "mic_device": self.mic_device,
             "languages": list(self.languages),
             "mic_order": list(self.mic_order),
+            "pill_shown": self.pill_shown,
             "sounds": self.sounds,
             "pause_media": self.pause_media,
             "ignored_apps": list(self.ignored_apps),

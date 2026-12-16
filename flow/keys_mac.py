@@ -869,6 +869,7 @@ class MacHotkeys:
         self.recorder_events = helper.recorder_events
         self._hook = MacHook()
         self.presses: queue.Queue[str] = queue.Queue()
+        self.transform_cancelled = threading.Event()
         self.chord: MacChord | None = None
         #: Fn held alone: a second way to talk, beside `chord` (decisions.md 2026-12-08).
         self.fn_chord: MacChord | None = None
@@ -907,7 +908,19 @@ class MacHotkeys:
         """The paste run's hook, only while the helper's tap is running."""
         return self._hook if self.helper.keys == "ready" else None
 
+    def transform_escape(self, enabled: bool) -> None:
+        # Normal shortcut IDs start at 1. Reserve 0 only while a rewrite is running.
+        if enabled:
+            self.transform_cancelled.clear()
+            self.helper.ask("hotkey", "s0", 0, "esc")
+        else:
+            self.helper.ask("unhotkey", "s0")
+
     def _on_key(self, kind: str, name) -> None:
+        if kind == "h" and name == 0:
+            self.transform_cancelled.set()
+            self.presses.put("cancel_transform")
+            return
         if kind == "h":
             if self.shortcuts is not None:
                 self.shortcuts.pressed(name)

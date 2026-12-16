@@ -590,11 +590,11 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.w.streaming, "New answer")
         self.assertIsNotNone(self.view.widget("stop-streaming"))
 
-    def test_slash_lens_list_keeps_question_and_marks_current(self):
-        self.s.profile.lens = "architecture"
-        self.s.profile.lens_keys = lambda: ("none", "architecture", "business")
-        self.s.profile.lens_label = lambda key: {
-            "none": "Plain", "architecture": "Architect", "business": "Sceptic"
+    def test_slash_perspective_list_keeps_question_and_marks_current(self):
+        self.s.profile.perspective = "architecture"
+        self.s.profile.perspective_keys = lambda: ("none", "architecture", "business")
+        self.s.profile.perspective_label = lambda key: {
+            "none": "No perspective", "architecture": "Architecture", "business": "Business"
         }[key]
         self.w.open("conversation")
         self.update()
@@ -606,9 +606,9 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
 
         self.assertEqual(self.view.widget("composer-entry").get(), "/")
-        self.assertEqual(self.view.widget("lens-current").cget("text"), "✓")
-        self.view.widget("lens-business").invoke()
-        self.s.select_lens.assert_called_once_with("business")
+        self.assertEqual(self.view.widget("perspective-current").cget("text"), "✓")
+        self.view.widget("perspective-business").invoke()
+        self.s.select_perspective.assert_called_once_with("business")
 
     def test_ask_mic_click_stays_on_through_mode_events_and_releases_on_second_click(self):
         from flow.flow_window import PillLanding
@@ -1130,6 +1130,10 @@ class RealTkFlowWindowTest(unittest.TestCase):
             editor_action(self.w, dict(edit, value="Stale"))
         editor_action(self.w, dict(state, action="compact"))
         self.assertEqual(self.w.current_note.text, "Revised")
+        self.assertTrue(self.w.activated)
+        self.view.tk.after(80, self.view.tk.quit)
+        self.view.tk.mainloop()
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("note-editor"))
 
     @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
     def test_capture_banner_preserves_mic_until_hold_release(self):
@@ -1170,6 +1174,270 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.widget("composer-entry").get(), "Keep my draft")
 
     @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_notes_shortcut_resumes_and_hides_without_losing_editor_or_target(self):
+        note = self.w.new_note("Draft", target=41, target_app="Mail")
+        self.w.open_notes_shortcut()
+        self.assertTrue(self.w.compact)
+        self.update()
+        editor = self.view.widget("note-editor")
+        editor.focus_force()
+        self.update()
+        self.assertTrue(self.w.activated)
+        editor.insert("end", " continued")
+        editor.edit_separator()
+        self.view.flush_note()
+        self.update()
+        self.assertEqual(self.store.get(note.id).text, "Draft continued")
+        self.assertIs(self.view.widget("note-editor"), editor)
+        editor.edit_undo()
+        self.assertEqual(editor.get("1.0", "end-1c"), "Draft")
+        self.w.open_notes_shortcut()
+        self.assertFalse(self.w.visible)
+        self.w.open_notes_shortcut()
+        self.update()
+        self.assertTrue(self.w.visible)
+        self.assertEqual(self.w.current.id, note.id)
+        self.assertEqual(self.w.current.target, 41)
+        self.assertEqual(self.store.get(note.id).text, "Draft")
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_inline_formatting_survives_reopen(self):
+        self.w.compact = True
+        note = self.w.new_note("Tomorrow before lunch")
+        self.w.open_notes_shortcut()
+        self.update()
+        widget = self.view.widget
+        editor = widget("note-editor")
+        widget("note-format").invoke()
+        for start, end, tag in ((0, 8, "italic"), (16, 21, "underline")):
+            editor.tag_remove("sel", "1.0", "end")
+            editor.tag_add("sel", f"1.{start}", f"1.{end}")
+            widget("format-" + tag).invoke()
+        self.view.flush_note()
+        expected = "*Tomorrow* before <u>lunch</u>"
+        self.assertEqual(self.store.get(note.id).text, expected)
+        self.w.open_note(note.id)
+        self.update()
+        self.assertEqual(self.view.note_markdown(), expected)
+        self.assertIn("italic", widget("note-editor").tag_names("1.0"))
+        self.assertIn("underline", widget("note-editor").tag_names("1.16"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_checklist_roundtrip(self):
+        self.w.compact = True
+        note = self.w.new_note("Orbit\nConfirm room")
+        self.w.open_notes_shortcut()
+        self.update()
+        widget = self.view.widget
+        editor = widget("note-editor")
+        widget("note-format").invoke()
+        self.update()
+        self.assertTrue(widget("format-task").winfo_ismapped())
+        widget("format-task").invoke()
+        self.update()
+        self.view.flush_note()
+        self.assertEqual(self.store.get(note.id).text, "Orbit\n- [ ] Confirm room")
+        self.assertEqual(widget("note-words").cget("text"), "3 words")
+        x, y, width, height = editor.bbox("2.0")
+        editor.event_generate("<Motion>", x=x+1, y=y+1)
+        self.update()
+        editor.event_generate("<Button-1>", x=x+1, y=y+1)
+        self.update()
+        self.view.flush_note()
+        self.assertEqual(self.store.get(note.id).text, "Orbit\n- [x] Confirm room")
+        self.w.open_note(note.id)
+        self.update()
+        self.assertIn("completed", widget("note-editor").tag_names("2.3"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_transform_suggestions_follow_selection_and_result(self):
+        self.s.home = SimpleNamespace(api=mock.Mock())
+        api = self.s.home.api
+        api.preview_transform.return_value = {"text":"Hello team,"}
+        self.w.compact = True
+        note = self.w.new_note("Hi team, please check the plan.\n- Confirm room\n- Buy milk")
+        self.w.open_notes_shortcut()
+        self.update()
+        widget = self.view.widget
+        editor = widget("note-editor")
+        widget("note-transforms").invoke()
+        self.update()
+        self.assertTrue(widget("transform-professional").winfo_ismapped())
+        editor.tag_add("sel", "2.0", "3.end")
+        self.update()
+        self.assertTrue(widget("transform-checklist").winfo_ismapped())
+        editor.tag_remove("sel", "1.0", "end")
+        editor.tag_add("sel", "1.0", "1.8")
+        self.update()
+        api.preview_transform.assert_not_called()
+        widget("transform-professional").invoke()
+        self.view.tk.after(200, self.view.tk.quit)
+        self.view.tk.mainloop()
+        self.assertEqual(api.preview_transform.call_args.args[0]["text"], "Hi team,")
+        self.assertEqual(editor.get(*editor.tag_ranges("sel")), "Hello team,")
+        self.assertTrue(widget("transform-friendly").winfo_ismapped())
+        self.assertEqual(self.store.get(note.id).text, note.text.replace("Hi team,", "Hello team,"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_custom_instruction_keeps_selection(self):
+        self.s.home = SimpleNamespace(api=mock.Mock())
+        api = self.s.home.api
+        api.preview_transform.return_value = {"text":"Friday"}
+        self.w.compact = True
+        note = self.w.new_note("Confirm room by Thursday please")
+        self.w.open_notes_shortcut()
+        self.update()
+        widget = self.view.widget
+        editor = widget("note-editor")
+        editor.tag_add("sel", "1.16", "1.24")
+        widget("note-transforms").invoke()
+        self.update()
+        widget("transform-refresh").invoke()
+        self.update()
+        self.assertTrue(widget("transform-professional").winfo_ismapped())
+        prompt = widget("transform-instructions")
+        prompt.focus_set()
+        prompt.insert(0, "Move it one day later")
+        self.update()
+        widget("transform-submit").invoke()
+        prompt.delete(0, "end")
+        prompt.insert(0, "Next instruction")
+        self.view.tk.after(190, self.view.tk.quit)
+        self.view.tk.mainloop()
+        request = api.preview_transform.call_args.args[0]
+        self.assertEqual(request["instructions"], "Move it one day later")
+        self.assertEqual(prompt.get(), "Next instruction")
+        self.assertEqual(request["text"], "Thursday")
+        self.assertEqual(self.store.get(note.id).text, "Confirm room by Friday please")
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_transform_whole_or_selection_guard(self):
+        self.s.home = SimpleNamespace(api=mock.Mock())
+        api = self.s.home.api
+        api.preview_transform.return_value = {"text": "updated"}
+        self.w.compact = True
+        note = self.w.new_note("First original last")
+        self.w.open_notes_shortcut()
+        self.update()
+        widget = self.view.widget
+        editor = widget("note-editor")
+        editor.tag_add("sel", "1.6", "1.14")
+        widget("note-transforms").invoke()
+        self.update()
+        self.assertTrue(widget("transform-polish").winfo_ismapped())
+        widget("transform-polish").invoke()
+        self.view.tk.after(180, self.view.tk.quit)
+        self.view.tk.mainloop()
+        self.assertEqual(api.preview_transform.call_args.args[0]["text"], "original")
+        self.assertEqual(self.store.get(note.id).text, "First updated last")
+        editor.tag_remove("sel", "1.0", "end")
+        widget("transform-concise").invoke()
+        editor.insert("end", " newer")
+        self.view.tk.after(180, self.view.tk.quit)
+        self.view.tk.mainloop()
+        self.view.flush_note()
+        self.assertEqual(self.store.get(note.id).text, "First updated last newer")
+        widget("transform-list").invoke()
+        self.view.tk.after(180, self.view.tk.quit)
+        self.view.tk.mainloop()
+        self.assertEqual(self.store.get(note.id).text, "updated")
+        self.assertEqual(self.store.get(note.id).versions[-2].text, "First updated last newer")
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_workspace_switch_transfers_unsent_question(self):
+        self.w.compact = True
+        self.s.workspace = None
+        def switch(path):
+            self.s.workspace = path
+            self.s.conversation = "second"
+            self.s.exchanges = []
+            return True
+        self.s.set_workspace = switch
+        self.w.open("conversations")
+        self.update()
+        self.view.set_capture_input("Draft question")
+        self.assertIsNotNone(self.view.widget("workspace"))
+        with mock.patch("tkinter.messagebox.askokcancel", return_value=False):
+            self.view._change_workspace(self.w.current, "", self.tmp.name)
+        self.assertIsNone(self.s.workspace)
+        self.assertEqual(self.w.current.id, "conv-live")
+        self.assertEqual(self.view.capture_input(), "Draft question")
+        with mock.patch("tkinter.messagebox.askokcancel", return_value=True):
+            self.view._change_workspace(self.w.current, "", self.tmp.name)
+        self.update()
+        self.assertEqual(self.w.current.id, "second")
+        self.assertEqual(self.view.capture_input(), "Draft question")
+        self.assertNotIn(("conversation", "conv-live"), self.w.composer_drafts)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
+    def test_compact_close_tab_keeps_note_and_ask_draft(self):
+        self.w.compact = True
+        first = self.w.new_note("First")
+        self.w.open_notes_shortcut()
+        self.view.widget("new-library-item").invoke()
+        self.update()
+        second = self.w.current
+        self.view.widget("note-editor").insert("end", "Second")
+        self.view._edit_entry()
+        self.view.widget("composer-entry").insert(0, "Ask about second")
+        self.view.widget("close-note-tab").invoke()
+        self.update()
+        self.assertEqual(self.w.current.id, first.id)
+        self.assertIsNone(self.view.widget("note-tab-" + second.id))
+        self.assertEqual(self.store.get(second.id).text, "Second")
+        self.w.open_note(second.id)
+        self.update()
+        self.assertTrue(self.view.widget("note-tab-" + second.id).winfo_ismapped())
+        self.assertEqual(self.view.widget("composer-entry").get(), "Ask about second")
+
+    def test_compact_tools_keep_history_above_the_footer(self):
+        self.w.compact = True
+        self.w.new_note("One")
+        self.w.open_notes_shortcut()
+        self.w.type_note("Two")
+        self.update()
+        widget = self.view.widget
+        editor = widget("note-editor")
+        for name in ("note-search", "new-library-item", "note-refine", "note-insert"):
+            action = widget(name)
+            self.assertTrue(action.winfo_ismapped())
+            self.assertLess(action.winfo_rootx(), editor.winfo_rootx())
+        for name in ("note-copy", "note-delete", "note-versions"):
+            action = widget(name)
+            self.assertTrue(action.winfo_ismapped())
+            self.assertGreaterEqual(action.winfo_rooty(), editor.winfo_rooty() + editor.winfo_height())
+        widget("note-refine").invoke()
+        self.update()
+        choices = [button for key, button in self.view.widgets.items() if key.startswith("style-")]
+        self.assertTrue(choices)
+        for button in choices:
+            self.assertEqual(button.winfo_width(), button.winfo_reqwidth())
+        widget("note-versions").invoke()
+        self.update()
+        history = widget("versions-popover")
+        self.assertGreater(history.winfo_rooty(), self.view.tk.winfo_rooty())
+        self.assertLessEqual(history.winfo_rooty() + history.winfo_height(), widget("note-versions").winfo_rooty())
+
+    def test_note_tabs_find_and_return_from_compact_search(self):
+        self.w.compact = True
+        first = self.w.new_note("One")
+        self.w.open_notes_shortcut()
+        self.view.widget("new-library-item").invoke()
+        self.update()
+        self.view.widget("note-editor").insert("end", "Two")
+        self.view.widget("note-tab-" + first.id).invoke()
+        self.update()
+        self.assertEqual(self.w.current_note.text, "One")
+        self.view.widget("note-search").invoke()
+        self.update()
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("library-search"))
+        self.view.widget("library-search").insert(0, "Two")
+        self.update()
+        self.view.widget("library-search").event_generate("<Return>")
+        self.update()
+        self.assertEqual(self.w.current_note.text, "Two")
+        self.assertIs(self.view.tk.focus_get(), self.view.widget("note-editor"))
+
     def test_sidebar_search_keeps_focus_in_compact_and_expanded_library(self):
         self.w.compact = False
         self.w.open_refine_note("Draft")

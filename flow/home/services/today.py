@@ -1,5 +1,6 @@
 """Today service behind Home's public API router."""
 
+from ...history import answers_by_question
 from .. import api as _api
 from ..voice import accuracy_measurements
 from . import SERVICES
@@ -116,7 +117,11 @@ class TodayService:
             midnight = _midnight(now)
             today_entries = []
             # Home previews three previous active days. History keeps the full list.
-            for entry in h.entries(HISTORY_FILTERS["all"]):
+            snapshot = h.entries()
+            answers = answers_by_question(snapshot)
+            for entry in snapshot:
+                if entry["kind"] not in HISTORY_FILTERS["all"]:
+                    continue
                 if entry["at"] >= midnight:
                     today_entries.append(entry)
                     continue
@@ -127,16 +132,12 @@ class TodayService:
                 group["count"] += 1
                 if len(group["entries"]) < 5:
                     group["entries"].append({**_entry_view(entry, now), "playable": entry["id"] in playable})
-            answers = {}
-            for answer in reversed(h.entries((ANSWERED,))):
-                if answer["at"] >= _midnight(now) and answer.get("conv"):
-                    answers[answer["conv"]] = answer["text"]
             views = [_entry_view(e, now) for e in today_entries]
             for row in views:
                 row["playable"] = row["id"] in playable
                 row["side"] = "ask" if row["kind"] == ASKED else "dictate"
                 if row["kind"] == ASKED:
-                    row["answer"] = answers.get(row.get("conv"), "")
+                    row["answer"] = answers.get(row["id"], "")
                     row["workspace"] = str(row.get("ws", "")).replace("\\", "/").rstrip("/").split("/")[-1]
                     row["agent"] = AGENT_NAMES.get(row.get("cli"), row.get("cli", ""))
             recent = views[:7]

@@ -103,20 +103,20 @@ residue.
   If any hold does nothing and says nothing, the trace now knows why: send me the last
   `hold` and `stall` lines of `~/.flow/diag.jsonl`.
 
-- [ ] **Try the 2026-11-24 flow at the desk: styles, pieces, lenses, hands-free.** Built
+- [ ] **Try the 2026-11-24 flow at the desk: writing styles, pieces, answer styles and perspectives, hands-free.** Built
   and suite-tested the same day (decisions.md, "You choose, Flow does not guess"). Fifteen
   minutes, in this order:
-  1. Flow Home ▸ **Styles**: read the four built-ins, put your name in, and select
+  1. Flow Home ▸ **Writing styles**: read the four built-ins, put your name in, and select
      **Email**. Right-click the pill: the *Refine writes* rows should tick Email too.
   2. Put the pill on Refine. In Outlook or a Gmail tab, hold **ctrl+win**, say who and
      what, let go: an email lands. Hold again and say more ("and ask her to tell QA"):
      the **whole** email should be rewritten and replaced in place, not a second one
      added. Say **"done"**: the strip says the next Refine starts a new piece.
   3. Click into the email and type a letter, then Refine again: that is a new piece.
-  4. Flow Home ▸ Styles ▸ *A style of your own*: add one (say "Standup update - three
+  4. Flow Home ▸ Writing styles ▸ *A style of your own*: add one (say "Standup update - three
      bullets: done, next, blocked"), select it, and Refine in Slack.
-  5. Flow Home ▸ **Lenses**: select **Business**. Hold **ctrl+alt+win** and ask
-     something; the waiting line should say *through the Business lens*. On the card,
+  5. In Flow Home ▸ **Ask**, select **Concise** and **Business**. Hold **ctrl+alt+win** and ask
+     something; the waiting line should say *through the Business perspective*. On the card,
      press **Insert**: the answer should land where you were (or in the pinned window).
   6. Tap **ctrl+win** once: the strip says *hands-free - each pause pastes*. Talk,
      pause, talk: each pause pastes, and the words show while you speak. Tap again to
@@ -132,7 +132,7 @@ residue.
 
 - [ ] **Is the email one you would send as it stands?** Specifically the greeting and the
   sign-off, which nobody dictated (2026-11-22 decision part 2, and its reopen bar). If
-  not, the Email style is yours to edit now: Flow Home ▸ Styles ▸ Email ▸ Edit.
+  not, the Email style is yours to edit now: Flow Home ▸ Writing styles ▸ Email ▸ Edit.
 
 - [ ] **Does the mode line earn its place?** Choosing a mode puts one sentence under the
   pill for about three seconds, and so does a tap (which now says the keys instead of

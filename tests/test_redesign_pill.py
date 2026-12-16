@@ -21,6 +21,21 @@ from test_menu import FakeMenu, FakeVar  # noqa: E402
 
 @mock.patch("flow.ui_compact.sys.platform", "win32")
 class TestWindowsWorkspacePill(unittest.TestCase):
+    def test_pin_returns_to_bar_without_losing_target(self):
+        for platform in ("darwin", "win32"):
+            with mock.patch.object(uc.sys, "platform", platform):
+                p = panel_pill(mode=DICTATE, armed=False, pinned=123, pinned_name="Editor")
+                p.session.flow_window = mock.Mock()
+                p._say(p._pin_line())
+                self.assertTrue(p._idle_bar())
+                self.assertFalse(p._notice_visible())
+                p._hovering = True
+                self.assertFalse(p._idle_bar())
+                self.assertEqual(p.pinned, 123)
+                p._hovering = False
+                p._say("not pasted: editor closed")
+                self.assertFalse(p._idle_bar())
+
     def test_hover_expands_the_idle_bar_at_the_same_scaled_centre(self):
         for scale in (1, 1.25, 1.5, 2, 3):
             with self.subTest(scale=scale):
@@ -621,7 +636,7 @@ class TestCapsuleClickRecording(unittest.TestCase):
         self.assertEqual(p._capsule_menu_origin(REFINE, 252, 200),
                          (748, 388))
 
-    def test_ask_menu_has_lens_project_conversation_and_edit_actions(self):
+    def test_ask_menu_has_perspective_project_conversation_and_edit_actions(self):
         p = pill(State.IDLE, armed=False, _split=True, _shell_w=192)
         p.session.workspace = "~/work/billing"
         p.session.profile = Profile(Path(tempfile.mkdtemp()) / "profile.json")
@@ -633,11 +648,11 @@ class TestCapsuleClickRecording(unittest.TestCase):
             p._open_capsule_menu(CONVERSE)
         self.assertFalse(p._split_tooltip())
         menu = p._capsule_menu
-        self.assertIn("Ask answers as", menu.order)
+        self.assertIn("Perspectives", menu.order)
         self.assertIn("Project: billing", menu.commands)
         self.assertIn("New conversation", menu.commands)
-        self.assertIn("Edit lenses…", menu.commands)
-        self.assertEqual(menu.order[-1], "Edit lenses…")
+        self.assertIn("Edit perspectives…", menu.commands)
+        self.assertEqual(menu.order[-1], "Edit perspectives…")
         self.assertNotIn("Switch workspace", menu.commands)
         menu.commands["Project: billing"]()
         p._open_palette.assert_called_once_with()

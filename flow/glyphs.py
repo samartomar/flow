@@ -619,3 +619,8 @@ def terminal(c, x: float, y: float, colour: str, *, size: float = UNIT,
     _rrect(c, b, 1.6, 2.6, 14.4, 13.4, 2, colour, width, tags)
     _line(c, b, (4, 5.6, 6.8, 8, 4, 10.4), colour, width, tags)
     _line(c, b, (8.6, 10.8, 12, 10.8), colour, width, tags)
+
+
+def plus(canvas, x, y, colour, *, size):
+    canvas.create_line(x, y + 7, x + size, y + 7, fill=colour, width=1.5)
+    canvas.create_line(x + 7, y, x + 7, y + size, fill=colour, width=1.5)

@@ -25,8 +25,8 @@ from .server import HomeServer
 
 #: The pages the window has, by the name the URL and the rail use. "start" is the first
 #: run, which the rail does not list: it is opened once, by `__main__`, and left for good.
-PAGES = ("home", "history", "notes", "dictate", "refine", "voice", "styles", "ask",
-         "lenses", "models", "settings", "start")
+PAGES = ("home", "history", "notes", "dictate", "refine", "transforms", "voice", "styles", "ask",
+         "answer-styles", "perspectives", "models", "settings", "start")
 SETTINGS_SECTIONS = frozenset({"everyday", "microphone", "languages", "shortcuts", "speech",
                                "agent", "mac", "data", "updates"})
 

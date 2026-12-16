@@ -210,7 +210,7 @@ def ask(compact=False):
              ("Move retry into the scheduler", "A job in billing · done", "11 Dec · changed 3 files"), ("What is a mora-timed accent?", "No project · Plain", "9 Dec · 1 turn")]
     cl = "".join(f'<div class="c"><b>{t}</b><span class="m">{w}</span><span class="m">{m}</span></div>' for t, m, w in convs)
     lens = [("Architect", "How it fits together, and what it touches.", True), ("Sceptic", "What could go wrong, and what was assumed.", False), ("Plain", "Short and direct.", False)]
-    lc = "".join(f'<div class="stylecard {"on" if on else ""}"><div class="top">{I("lens")}<b>{n}</b>' + (f'<span class="tag">{I("check")} Default</span>' if on else "") + f'</div><div class="out">{d}</div></div>' for n, d, on in lens)
+    lc = "".join(f'<div class="stylecard {"on" if on else ""}"><div class="top">{I("perspective")}<b>{n}</b>' + (f'<span class="tag">{I("check")} Default</span>' if on else "") + f'</div><div class="out">{d}</div></div>' for n, d, on in lens)
     body = (f'<div class="rows"><div class="row"><span class="name">Ask is about</span><span class="value">billing</span><button class="btn btn-secondary sm">Change</button></div></div>'
             '<div><div class="section-head"><h2>Conversations</h2><span class="t-caption">11, kept while History is on</span></div>'
             f'<div class="today convlist">{cl}</div></div>'

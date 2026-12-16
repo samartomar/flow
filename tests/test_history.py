@@ -225,6 +225,14 @@ class TestTheFileIsBoundedAndForgiving(unittest.TestCase):
             texts = [e["text"] for e in h.entries()]
         self.assertEqual(texts, ["entry 4", "entry 3", "entry 2"])
 
+    def test_paste_last_fallback_cannot_resurrect_an_evicted_dictation(self):
+        h = kept(self)
+        with mock.patch.object(history, "MAX_ENTRIES", 1):
+            h.add(DICTATED, "past retention")
+            h.add(ASKED, "recent question")
+            self.assertEqual([row["kind"] for row in h.entries()], [ASKED])
+            self.assertIsNone(h.newest)
+
     def test_a_broken_line_costs_that_line_and_is_counted(self):
         where = folder(self)
         profile = Profile(where / "profile.json")
@@ -650,6 +658,17 @@ class TestTheSessionRecordsAsks(unittest.TestCase):
         self.assertEqual(s.reply, "first answer")
         self.assertEqual(len(s.exchanges), 4)
 
+    def test_resume_refuses_to_move_questions_between_workspaces(self):
+        project = str(folder(self))
+        s, _ = session(self, refine_cwd=project)
+        current = s.conversation
+        for other in (None, str(folder(self))):
+            entries = [make_entry(ASKED, "private question", conv="old", ws=other)]
+            self.assertIn("workspace", s.resume("old", entries))
+            self.assertEqual(s.conversation, current)
+            self.assertFalse(s.thread.turns)
+        self.assertEqual(s.resume("old", [make_entry(ASKED, "same", ws=project)]), "")
+
     def test_resume_refuses_while_an_answer_is_coming(self):
         s, _h = session(self)
         s._ask_op = 3
@@ -733,7 +752,8 @@ class TestTheHistoryPage(unittest.TestCase):
         store.add(DICTATED, "raw words", outcome="kept_as_said", style="Prompt", how="pasted")
         store.flush()
         _code, page = h.call("/api/history/list", {})
-        rows = {row["text"]: row for row in page["entries"]}
+        _code, unclear = h.call("/api/history/list", {"kind": "set_aside"})
+        rows = {row["text"]: row for row in page["entries"] + unclear["entries"]}
         expected = {
             "dictated words": ("dictated", False),
             "refined words": ("refined", False),
@@ -809,7 +829,8 @@ class TestTheHistoryPage(unittest.TestCase):
         self.assertTrue(page["paused"])
         target = page["entries"][0]["id"]
         _c, page = h.call("/api/history/delete", {"id": target})
-        self.assertEqual(page["counts"]["all"], 2)
+        self.assertEqual(page["counts"]["all"], 1)
+        self.assertEqual(page["counts"]["set_aside"], 1)
         self.assertEqual(h.call("/api/history/delete", {"id": target})[0], 400)
         _c, page = h.call("/api/history/clear", {})
         self.assertEqual(page["counts"]["all"], 0)
@@ -868,7 +889,7 @@ class TestTheHistoryPage(unittest.TestCase):
         h = Pumped(self, choice=KEEP)
         entry = h.session.history.add(SET_ASIDE, "check cube control")
         h.session.history.flush()
-        body = {"id": entry["id"], "wrong": "cube control", "right": "kubectl",
+        body = {"kind": "set_aside", "id": entry["id"], "wrong": "cube control", "right": "kubectl",
                 "always": True}
         code, answer = h.call("/api/history/fix", body)
         self.assertEqual(code, 200)
@@ -979,6 +1000,22 @@ class TestTheConversationsPage(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(page["current"]["conv"], "old")
         self.assertEqual(page["past"], [])
+
+    def test_confirmed_deletion_replaces_active_ask_and_forgets_its_history(self):
+        from flow.flow_notes import NoteStore
+        from flow.flow_window import FlowWindow
+        h = Pumped(self, choice=KEEP)
+        h.home.flow_window = window = FlowWindow(h.session, NoteStore(h.folder / "notes"))
+        conv = h.session.conversation
+        h.session.history.add(ASKED, "Delete me", conv=conv)
+        h.session.history.add(ASKED, "Keep me", conv="other")
+        window.open_conversation()
+        status, page = h.call("/api/ask/delete", {"conv": conv, "confirmed": True})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(page["current"]["conv"], conv)
+        self.assertEqual(window.current.id, h.session.conversation)
+        self.assertFalse(h.session.history.conversation(conv))
+        self.assertEqual(page["past"][0]["conv"], "other")
 
     def test_the_conversation_on_screen_cannot_be_deleted_from_under_it(self):
         h = Pumped(self, choice=KEEP)

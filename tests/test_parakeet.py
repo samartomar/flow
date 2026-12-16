@@ -313,6 +313,47 @@ class TestTheHallucinationGate(_TempCase):
         self.adapter.answer = _Result(text, logprobs)
         return self.t.text(np.full(1600, 0.1, dtype=np.float32), final=final)
 
+    def test_clean_speech_retains_original_and_literal_words(self):
+        raw = "Um, I I need uh, the mmm report. We should we should send it."
+        self.assertEqual(self.hear(raw, [-0.1]), "I need the report. We should send it.")
+        self.assertEqual(self.t.take_decode()["heard"], raw)
+        for text in ('Type "um" here.', "Use 10 mm tubing.", "Uh-oh, very very good!", "UM Health",
+                     "Ich komme um fünf.", "Eu quero um café.", "The word um is a filler."):
+            self.assertEqual(self.hear(text, [-0.1]), text)
+        self.assertEqual(self.hear("Mmm, uhh.", [-0.1]), "")
+        self.assertEqual(self.hear("Can you, um, help me?", [-0.1]), "Can you help me?")
+        self.assertEqual(self.hear("I I think I think it works.", [-0.1]), "I think it works.")
+
+    def test_parakeet_uses_the_selected_cleanup_only_after_command_routing(self):
+        from flow.profile import Profile
+        from flow.session import Session, Utterance
+        from test_session import FakeMic
+
+        session = Session(asr=self.t, mic=FakeMic())
+        self.addCleanup(session.close)
+        session.profile = Profile(self.tmp / "profile.json")
+        raw = "Um, we left in order to be on time."
+        for i, (level, expected) in enumerate((("none", raw), ("light", "We left in order to be on time."),
+                                              ("medium", "We left to be on time."))):
+            session.profile.cleanup_level = level
+            text = self.hear(raw, [-0.1])
+            record = Utterance(i, np.zeros(16), 0)
+            result = ("final", text, .1, None, record, self.t.take_decode())
+            with mock.patch.object(session.worker, "results", return_value=[result]):
+                session._pump_decodes()
+            self.assertEqual(session.draft.text, expected)
+            self.assertEqual(session._last_decode["heard"], raw)
+            session.draft.clear()
+
+    def test_consecutive_hesitations_leave_no_words_or_stray_comma(self):
+        for text in ("Mmm, um.", "um uh", "Uhh, um, hmm."):
+            with self.subTest(text=text):
+                self.assertEqual(self.hear(text, [-0.1]), "")
+                self.assertEqual(self.t.take_decode()["heard"], text)
+        self.assertEqual(self.hear("We, um, uh, need the agenda.", [-0.1]),
+                         "We need the agenda.")
+        self.assertEqual(self.hear("Eu quero um café.", [-0.1]), "Eu quero um café.")
+
     def test_speech_at_the_worst_measured_percentile_is_kept(self):
         # p1 of 300 EdAcc clips: -0.51 (fp32), -0.57 (int8).
         self.assertEqual(self.hear("I need to send the email", [-0.57, -0.57]),

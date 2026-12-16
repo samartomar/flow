@@ -8,7 +8,7 @@
 | `mic-off` | mic blocked / unplugged |
 | `refine` | Refine, Styles |
 | `ask` | Ask, Conversations |
-| `lens` | Lenses |
+| `perspective` | Perspectives |
 | `note` | Scratchpad notes, Flow window |
 | `home` | Home |
 | `history` | History |
@@ -21,7 +21,7 @@
 | `check` | done, chosen, passed |
 | `chevron-down` | select, ▾ menus |
 | `chevron-right` | submenu, row go |
-| `chevron-up` | the split pill's style/lens menus (▲) |
+| `chevron-up` | the split pill's style/perspective menus (▲) |
 | `search` | search |
 | `copy` | Copy |
 | `paste` | Paste last, Paste it |

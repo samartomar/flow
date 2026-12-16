@@ -69,7 +69,7 @@
         action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
         action: "data-report-preview", label: "Preview report"}) +
-      actionRow({name: "Start over", value: "Forget history, corrections, learned words and voice tuning",
+      actionRow({name: "Start over", value: "Forget history, corrections, snippets, learned words and voice tuning",
         action: "data-start-over", label: "Start over…", danger: true}) +
       "</div></div>";
   }
@@ -239,7 +239,7 @@
     "data-start-over": (_element, context) => {
       window.FlowSettings.confirm({
         title: "Start over?",
-        body: "This permanently forgets History, corrections, learned words, and voice tuning. Your other settings stay as they are.",
+        body: "This permanently forgets History, corrections, snippets, learned words, and voice tuning. Your other settings stay as they are.",
         confirmLabel: "Start over",
         onConfirm: () => saveMac(context,
           {start_over: true, confirmation: "START OVER"}, "Your data and voice learning were forgotten"),

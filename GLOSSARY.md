@@ -46,15 +46,21 @@ _Avoid_: Send, insert, deliver
 The one text a Refine builds over one or more holds, rewritten as a whole each time and replacing what it landed before, until you edit it yourself, change window or style, or say "done".
 _Avoid_: Draft (the words held before they land), session, thread
 
-**Style**:
+**Writing style**:
 A named way Refine writes, with instructions you can read and change, such as Prompt for a coding agent, Email to send, Chat message, Tidy up, or one you made.
 _Avoid_: Kind, refinement prompt, template, mode
 
+**Transform**:
+A one-time rewrite of existing text. Applying it leaves the default writing style, per-app assignments and Ask preferences unchanged.
+
 ## How Ask answers
 
-**Lens**:
-A named viewpoint Ask answers from, with instructions you can read and change, such as an architecture lens or a business lens.
-_Avoid_: Persona, role, perspective, mode
+**Answer style**:
+How Ask presents an answer, including its length, tone and format. Examples include Concise and Bullet points.
+
+**Perspective**:
+A named viewpoint Ask answers from, with instructions you can read and change, such as an architecture perspective or a business perspective.
+_Avoid_: Persona, role, lens, mode
 
 ## Surfaces
 

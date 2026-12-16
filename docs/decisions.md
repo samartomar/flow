@@ -6,6 +6,30 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-16 — Explicit transforms, saved snippets and workspace boundaries
+
+The request for in-place transforms and Wispr workflow parity reopens two R16
+exclusions. The user can explicitly transform selected text or a supported
+editable field on Mac. The normal Refine path keeps its existing scope.
+Dictionary snippets expand only when the user has saved a matching phrase and
+the whole dictation matches it. Expansion happens after command routing and
+never feeds Ask or Refine.
+
+Switching the Ask workspace starts a new conversation. Reopening a saved chat
+cannot move its questions into another workspace. Choose the original workspace
+before resuming it. This tightens the earlier carry-on behavior.
+
+### 2026-12-15 — Writing styles for Refine, Answer styles and Perspectives for Ask
+
+Refine rewrites the user's words with a **Writing style**. Ask answers a question.
+The user can request the same format across different viewpoints and vice versa.
+Ask therefore remembers an **Answer style** and a **Perspective** independently.
+Default adds no format preference. No perspective adds no viewpoint.
+
+This supersedes the single Lens control from 2026-11-24. Existing selections,
+custom instructions, edits and usage move to Perspectives. The old names are
+read only for migration. Writing styles and app assignments stay separate.
+
 ### 2026-12-14 — Windows follows the compact hover pill shipped in #59
 
 Samar requested Windows acceptance against the latest Mac implementation,

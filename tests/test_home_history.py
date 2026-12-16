@@ -20,6 +20,27 @@ class HistoryServiceCompositionTest(unittest.TestCase):
 
 
 class HistoryPageTest(unittest.TestCase):
+    def test_home_and_history_pair_each_ask_with_its_own_answer(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        store = h.session.history
+        for kind, text, conv in [
+            (ASKED, "First?", "chat"), (ASKED, "Other?", "other"),
+            (ANSWERED, "First answer", "chat"), (ANSWERED, "Other answer", "other"),
+            (ASKED, "Second?", "chat"), (ANSWERED, "Second answer", "chat"),
+            (ASKED, "Pending?", "chat")
+        ]:
+            store.add(kind, text, conv=conv)
+        for method, path, key in (("POST", "/api/history/list", "entries"),
+                                  ("GET", "/api/home", "recent")):
+            with self.subTest(path=path):
+                status, page = h.call(method, path, {})
+                self.assertEqual(status, 200)
+                self.assertEqual({r["text"]: r.get("answer", "") for r in page[key]}, {
+                    "First?": "First answer", "Second?": "Second answer",
+                    "Other?": "Other answer", "Pending?": "",
+                })
+
     def test_hand_overrides_content_kind_when_reporting_where_words_landed(self):
         from flow.home.api import _entry_view
 
@@ -82,6 +103,18 @@ class HistoryPageTest(unittest.TestCase):
         _status, all_rows = h.call("POST", "/api/history/list", {})
         self.assertEqual([group["day"] for group in all_rows["groups"]],
                          ["Today", "Yesterday"])
+
+    def test_recording_omits_rejected_fragments_but_keeps_recovery(self):
+        h = Pumped(self)
+        h.profile.history = "keep"
+        run = object()
+        for text in ("Start.", "End."):
+            h.session.history.add(DICTATED, text, handsfree_run=run, how="pasted")
+            h.session.history.add(SET_ASIDE, "Yeah.", reason="filler")
+        _, page = h.call("POST", "/api/history/list", {"kind": "all"})
+        self.assertEqual([e["text"] for e in page["entries"]], ["Start. End."])
+        _, recovery = h.call("POST", "/api/history/list", {"kind": "set_aside"})
+        self.assertEqual(recovery["entries"][0]["text"], "Yeah.")
 
     def test_no_matches_keeps_filter_counts_and_reports_zero_matches(self):
         h = Pumped(self)

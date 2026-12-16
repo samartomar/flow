@@ -1,0 +1,25 @@
+.flow-editor .compose {position:relative}
+.flow-editor .note-format:not([hidden]) {display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.flow-editor .note-format {margin:0 12px 6px;padding:5px;border-radius:12px;background:var(--sheet-sunken)}
+.flow-editor .note-format button {font-size:14px;padding:5px 8px;color:var(--ink-2);min-width:28px}
+.flow-editor .note-format button[aria-pressed=true] {background:var(--sheet);color:var(--ask-text);box-shadow:var(--elev-1)}
+.flow-editor .note-format [data-style=strong] {font-weight:700}
+.flow-editor .note-format [data-style=em] {font-style:italic}
+.flow-editor .note-format [data-style=u] {text-decoration:underline}
+.flow-editor .note-format small:empty {display:none}
+.flow-editor .note-link:not([hidden]) {display:flex;gap:4px;flex-wrap:wrap;width:100%}
+.flow-editor .note-link input {flex:1 1 115px;min-width:0}
+.flow-editor .note-link [type=submit] {background:var(--primary);color:var(--on-primary)}
+/* Keep all glyph advances aligned with the native selection and caret. */
+.flow-editor textarea.note-painted {color:transparent;caret-color:var(--ink)}
+.flow-editor textarea.note-painted::selection {color:transparent;background:var(--refine-tint-line)}
+.flow-editor .note-mirror {position:absolute;overflow:hidden;color:var(--ink);pointer-events:none;user-select:none}
+.flow-editor .note-mirror .task-marker {position:relative;color:transparent;white-space:pre}
+.flow-editor .note-mirror input[type=checkbox] {appearance:auto;position:absolute;pointer-events:auto;cursor:pointer;top:50%;left:0;transform:translateY(-50%);padding:0;margin:0;width:16px;height:16px;accent-color:var(--ask-text)}
+.flow-editor .note-mirror s {text-decoration:line-through var(--ink-3)}
+.flow-editor .note-mirror .note-line span {color:var(--ink-3);opacity:.6}
+.flow-editor .note-mirror .note-delimiter:not(.editing) {visibility:hidden}
+.flow-editor .note-mirror :is(strong,.note-heading) {font-weight:inherit;-webkit-text-stroke:.65px currentColor}
+.flow-editor .note-mirror em {font-style:oblique}
+.flow-editor .note-mirror code {font:inherit;background:var(--selected);border-radius:4px}
+.flow-editor .note-mirror a {color:var(--ask-text);text-decoration:underline}

@@ -6,6 +6,7 @@ from . import api as _api
 from .editor import editor_action
 from .services import SERVICES
 from .services import refine as _refine
+from .services import transforms as _transforms
 from .services.today import TodayService
 from .services.notes import NotesService  # noqa: F401 - self-registering compatibility import
 from .services.dictate import DictateService
@@ -48,6 +49,9 @@ class FlowWindowService:
         window = getattr(self.api.home, "flow_window", None)
         if window is None or not getattr(window, "view", None):
             raise ApiError("The Flow editor is unavailable")
+        if body.get("action") == "pick-workspace":
+            # Run the modal chooser off the UI thread. Choosing alone never switches.
+            return {"path": _api.pick_folder()}
         try:
             return self.api._call(lambda: editor_action(window, body))
         except (ValueError, KeyError, OSError) as exc:
