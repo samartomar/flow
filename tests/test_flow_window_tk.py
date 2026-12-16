@@ -463,6 +463,9 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.w.selected_version, self.w.version_rows()[1].id)
 
     def test_versions_popover_marks_current_and_has_only_one_restore(self):
+        # Exercise the header anchor even on Windows, where compact is the default.
+        # test_compact_tools_keep_history_above_the_footer covers the other anchor.
+        self.w.compact = False
         self.w.new_note("One")
         self.w.open("notes")
         self.w.type_note("Two")
