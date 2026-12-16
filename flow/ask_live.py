@@ -169,8 +169,7 @@ class AskLive:
     def handoff(self, *, spoken=False):
         """The sole Live path into Ask. Never queue a send for a future time."""
         if self.hands_free:
-            from .voice_turn import terminology
-            self.draft = terminology(self.window.view.capture_input().strip())
+            self.draft = self.window.view.capture_input().strip()
         if not self.can_handoff:
             if self.enabled:
                 self._notice = ("Nothing to send yet" if not self.draft else
@@ -481,7 +480,8 @@ class AskLive:
 
     def _append(self, words, decode=None):
         from .clean import draft_speech
-        words = draft_speech(words, decode, self.session.profile, self.session.asr)
+        from .voice_turn import terminology
+        words = terminology(draft_speech(words, decode, self.session.profile, self.session.asr))
         view = self.window.view
         before = view.capture_input()
         gap = " " if before and not before[-1].isspace() else ""
@@ -530,8 +530,7 @@ class AskLive:
             if not fragmented and key in ("repeat that", "say that again", "replay") and self.replay():
                 return
             if not fragmented and key == "retry" and self.recovery == "Retry":
-                self.send_now()
-                return
+                words, action = "", "send"
             if words:
                 if key == "go" and not fragmented and self._sending is None:
                     before = self.window.view.capture_input()

@@ -452,6 +452,20 @@ class AskLiveTest(unittest.TestCase):
             self.assertIn(phrase, speech)
         self.assertNotIn("Further background", speech)
 
+    def test_manual_send_preserves_typed_words_and_mid_turn_mute(self):
+        self.window.view = Mock()
+        self.window.view.capture_input.return_value = "Type agents dot md"
+        self.s.muted = False
+        self.s.speaker = Mock(speaking=False)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("A complete answer.", "local")) as agent:
+            self.live.send_now()
+            self.s.toggle_speech()
+            pump(self.s, lambda _: not self.s.asking)
+            self.live.tick()
+            self.assertEqual(agent.call_args.args[0].splitlines()[0], "Type agents dot md")
+            self.voice.speak.assert_not_called()
+
     def test_spoken_digest_and_first_sentence(self):
         self.window.toggle_hands_free()
         self.live._op = self.s._ask_op = 43

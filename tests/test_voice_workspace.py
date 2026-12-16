@@ -200,6 +200,21 @@ class VoiceWorkspace(unittest.TestCase):
         self.assertNotIn("never include", inspect_project(self.root, "Review this project"))
         self.assertEqual(inspect_project(self.root, "What is two plus two?"), "")
 
+    def test_opt_out_blocks_local_git_lookup(self):
+        with patch("flow.ask_access.git") as git:
+            refine.ask("Git status", cwd=str(self.root), conversation=Conversation(excerpts=False))
+            git.assert_not_called()
+
+    def test_patch_cannot_match_suffix_or_overlap(self):
+        from flow.voice_workspace import apply_answer
+        path = self.root / "test.py"
+        for source, deletion in (("disabled_enabled = False\n", "-enabled = False"),
+                                 ("a\na\na\n", "-a\n-a")):
+            path.write_text(source)
+            with self.assertRaises(ValueError):
+                apply_answer(self.root, "--- a/test.py\n+++ b/test.py\n@@ -1 +1 @@\n" + deletion + "\n+b")
+            self.assertEqual(path.read_text(), source)
+
     def test_document_creation_is_explicit_and_never_overwrites(self):
         name = save_answer(self.root, "First")
         self.assertEqual((self.root / name).read_text().strip(), "First")

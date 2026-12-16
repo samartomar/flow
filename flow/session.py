@@ -5567,6 +5567,9 @@ class Session:
         self.muted = not self.muted
         if self.muted and self.speaker is not None:
             self.speaker.stop()
+        live = getattr(self, "ask_live", None)
+        if self.muted and live and live.hands_free:
+            live.interrupt()
         if self.profile is not None:
             # Remembered, and saved now rather than at the next Send: a choice about how
             # someone wants to work, made just before closing the app, is still a choice.

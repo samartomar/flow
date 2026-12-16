@@ -2245,7 +2245,7 @@ def ask(
         from .ask_access import allowed, capabilities, local_answer
         conversation.progress = "Checking workspace" if cwd and conversation.excerpts else ""
         limitation = (external_review(request, conversation)
-                      or local_answer(cwd, request, conversation.access)
+                      or local_answer(cwd if conversation.excerpts else None, request, conversation.access)
                       or inventory(cwd, request, conversation))
         if limitation:
             return limitation, "Flow"

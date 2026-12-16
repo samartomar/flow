@@ -270,7 +270,9 @@ def _replacement(root, text):
     lines = body.split("\n")[:-1]
     before, after = (''.join(line[1:] + newline for line in lines if line[0] != skip)
                      for skip in ("+", "-"))
-    if not before.strip() or not after.strip() or before == after or original.count(before) != 1:
+    start = original.find(before)
+    if (not before.strip() or not after.strip() or before == after or start < 0
+            or (start and original[start - 1] != "\n") or original.find(before, start + 1) >= 0):
         raise ValueError("The proposed change does not match exactly once. Request a fresh diff.")
     return path, raw, original.replace(before, after, 1).encode("utf-8")
 

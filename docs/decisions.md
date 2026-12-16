@@ -4432,3 +4432,21 @@ in-place migration and the Windows fallback. The Windows physical check is defer
 This supersedes the typed-question silence rule. Sending a question from Home
 uses the same read-aloud setting as speaking it. The answer stays in the
 conversation without raising the pill panel. Muting still suppresses speech.
+
+## 2026-12-17 — Hands-free Ask and trusted project access
+
+Starting Hands-free explicitly requests spoken replies for the session.
+Muting during a reply also interrupts queued hands-free speech. The saved
+preference for ordinary Ask is unchanged by starting or ending Hands-free.
+
+For Ask in a selected trusted workspace, this supersedes the November 8 Kiro
+working-directory decision. All four CLIs read the current checkout in place.
+Kiro can start workspace programs before its tool policy applies. Flow refuses
+known local startup configuration in the project or its ancestors below the
+home directory, including MCP settings, hooks and agents. This guard is not
+a sandbox. Only select trusted folders. Refine and hands-free requests with
+project access disabled retain the isolated launch for Kiro.
+
+The real-workspace probe on macOS read an untracked source file and followed
+up across a permission change with each CLI. Regression tests cover launch
+directories, blocked startup configuration, project opt-out and file review.
