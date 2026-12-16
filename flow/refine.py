@@ -7,13 +7,13 @@ Reached only for genuine rewrite requests. Measured cost of one call is ~7 s and
 ~19.7 k tokens (PROGRESS.md, stage 2a), so `edits.py` keeps every literal correction
 away from here.
 
-Stream discipline matters: both CLIs write **only the answer to stdout** and put their
-banner, prompt echo and token accounting on **stderr**. Capturing them separately means
-no output parser is needed — merging them is what makes the output look polluted.
+Keep stdout separate from diagnostics. Antigravity also needs its final result
+extracted from the protocol stream before any text reaches the editor.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -576,6 +576,8 @@ class Cli:
     #: `--safe-mode` does not stop Read, the folder grant is what it needs. The folder
     #: is the picture's own and holds nothing else (`flow/screen.py`).
     image_dir_flag: str = ""
+    # Providers with their own retention policy can require an explicit selection.
+    manual_only: bool = False
 
 
 def sees_images(cli: Cli) -> bool:
@@ -755,6 +757,12 @@ def shown(cli: Cli, image: str) -> Cli:
 #: name says `Error: Unknown feature flag: <name>` and exits 1 - measured with a
 #: made-up name - which is the failure described above: it is named, and the next CLI
 #: is tried.
+# Per-call overrides only. Keep the prompt out of process listings and avoid
+# loading project configuration. The CLI may retain its own conversations.
+_AGY_SETTINGS = json.dumps({"permissions": {"deny": [
+    "command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)",
+]}}, separators=(",", ":"))
+
 CANDIDATES: tuple[Cli, ...] = (
     Cli("codex", ("codex", "exec", "--skip-git-repo-check", "--ephemeral",
                   "--disable", "hooks",
@@ -768,6 +776,10 @@ CANDIDATES: tuple[Cli, ...] = (
         probe=(r"%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe",),
         timeout_sec=60.0, marker="kiro", neutral_cwd=True,
         model_flag="--model", effort_flag="--effort", tune_at=2),
+    Cli("agy", ("agy", "--mode", "plan", "--disable-slash-commands",
+                "--settings", _AGY_SETTINGS, "--input-format", "stream-json",
+                "--output-format", "stream-json"),
+        stdin_ok=True, neutral_cwd=True, manual_only=True, model_flag="--model"),
     Cli("opencode", ("opencode",), verified=False),
     Cli("copilot", ("copilot",), verified=False),
     Cli("gemini", ("gemini",), verified=False),
@@ -1009,12 +1021,12 @@ def resolve(cli: Cli) -> str | None:
 
 
 def available() -> list[Cli]:
-    """The CLIs that may be *invoked*: found here, and with a shape somebody has run.
+    """Agents eligible for automatic selection and fallback."""
+    return [c for c in CANDIDATES if c.verified and not c.manual_only and resolve(c)]
 
-    Keeps its old meaning exactly, which is what lets every existing caller —
-    `_invoke_any`, `Session._provider`, the pill's marker, the menu's picker — stay
-    correct without knowing `verified` exists.
-    """
+
+def selectable() -> list[Cli]:
+    """Installed agents the user can explicitly pin, including manual-only choices."""
     return [c for c in CANDIDATES if c.verified and resolve(c)]
 
 
@@ -1103,6 +1115,7 @@ def _invoke_any(
     skipped: list[str] | None = None,
     model: str = "",
     effort: str = EFFORT_DEFAULT,
+    preferences: dict | None = None,
     health: Health | None = None,
     use_acp: bool = False,
     on_chunk=None,
@@ -1214,11 +1227,12 @@ def _invoke_any(
             # fallback was built to end.
             reasons.append(f"no time left to try {candidate.name}")
             break
-        # Tuned here rather than at the pin, so a fallback is asked for the same model
-        # and effort as the first choice. A walk that quietly reverted to a CLI's own
-        # defaults the moment the first candidate failed would be slowest exactly when
-        # the user is already waiting longest.
-        out, reason = _call(candidate, model, effort, prompt, timeout=timeout, cwd=cwd,
+        # A model ID belongs to one provider, including during fallback.
+        prefs = preferences or {}
+        chosen_model = prefs.get("models", {}).get(candidate.name, model)
+        default_kiro = candidate.name == "kiro-cli" and prefs.get("models", {}).get(candidate.name) == ""
+        level = prefs.get("efforts", {}).get(candidate.name, "default" if default_kiro else effort)
+        out, reason = _call(candidate, chosen_model, level, prompt, timeout=timeout, cwd=cwd,
                             cancel=cancel, cap=left, use_acp=use_acp, on_chunk=on_chunk,
                             image=image)
         if out is not None:
@@ -1608,6 +1622,63 @@ def _invoke(
             scratch.cleanup()
 
 
+_AGY_EMPTY = "Antigravity returned no usable answer"
+
+
+def _agy_result(out: str, err: str, code: int) -> tuple[str | None, str]:
+    """Only the single successful final response can become a paste or an answer."""
+    result = None
+    step_index = None
+    chunks = []
+    complete = False
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return None, "agy returned invalid JSON"
+        if not isinstance(event, dict) or result is not None:
+            return None, "agy returned an unexpected event"
+        if event.get("event") == "step_update":
+            # A completed answer can be delivered entirely as deltas. Only the
+            # last step can supply it. Never use tool, reasoning or partial text.
+            step = event.get("step_update")
+            if not isinstance(step, dict):
+                return None, "agy returned an invalid step"
+            index = step.get("step_index")
+            state = step.get("state")
+            delta = step.get("text_delta", "")
+            if (step.get("step_type") != "agent_response" or type(index) is not int
+                    or state not in ("ACTIVE", "DONE") or not isinstance(delta, str)):
+                step_index, chunks, complete = None, [], False
+                continue
+            if index != step_index:
+                step_index, chunks = index, []
+            complete = state == "DONE"
+            chunks.append(delta)
+        if event.get("event") == "result":
+            result = event.get("result")
+            if not isinstance(result, dict):
+                return None, "agy returned an invalid result"
+    if code or not result or result.get("status") != "SUCCESS":
+        detail = (err + str((result or {}).get("error", ""))).lower()
+        if any(word in detail for word in ("authentication", "not signed in", "log in", "login")):
+            return None, "Sign in to Antigravity with agy login in Terminal, then try again."
+        return None, "Antigravity failed. Check available models with agy models."
+    answer = result.get("response")
+    if complete and (answer is None or isinstance(answer, str) and not answer.strip()):
+        answer = "".join(chunks)
+    if answer is None or isinstance(answer, str) and not answer.strip():
+        if result.get("denied_actions"):
+            return None, ("Antigravity denied a requested action. Check the selected "
+                          "workspace or include the relevant text in your question.")
+        return None, _AGY_EMPTY
+    if not isinstance(answer, str) or "\x00" in answer:
+        return None, "Antigravity returned invalid answer text"
+    return answer.strip(), ""
+
+
 def _run(cli: Cli, executable: str, prompt: str, *, timeout: float, cwd: str | None,
          cancel: threading.Event | None, cap: float | None) -> tuple[str | None, str]:
     """The process half of `_invoke`: start it, feed it, wait for it within limits."""
@@ -1642,6 +1713,8 @@ def _run(cli: Cli, executable: str, prompt: str, *, timeout: float, cwd: str | N
         # has already spent.
         wait = min(wait, cap)
     deadline = time.monotonic() + wait
+    if cli.name == "agy":
+        prompt = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     streams = _Streams(proc, prompt if cli.stdin_ok else None)
     while True:
         if streams.over:
@@ -1664,6 +1737,8 @@ def _run(cli: Cli, executable: str, prompt: str, *, timeout: float, cwd: str | N
     except subprocess.TimeoutExpired:
         return _abandon(proc, f"{cli.name} timed out after {wait:.0f}s", streams)
     out, err = streams.text()
+    if cli.name == "agy":
+        return _agy_result(out, err, proc.returncode)
 
     if proc.returncode != 0:
         return None, f"{cli.name} exited {proc.returncode}: {_why(err, out, prompt)}"
@@ -1972,6 +2047,7 @@ def refine(
     app: str = "",
     model: str = "",
     effort: str = EFFORT_DEFAULT,
+    preferences: dict | None = None,
     kind: str = kinds.PROMPT,
     name: str = "",
     instructions: str | None = None,
@@ -2030,7 +2106,7 @@ def refine(
 
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
-        model=model, effort=effort, health=health, use_acp=use_acp,
+        model=model, effort=effort, preferences=preferences, health=health, use_acp=use_acp,
     )
     if out is None:
         return None, reason
@@ -2061,6 +2137,7 @@ def ask(
     skipped: list[str] | None = None,
     model: str = "",
     effort: str = EFFORT_DEFAULT,
+    preferences: dict | None = None,
     health: Health | None = None,
     use_acp: bool = False,
     on_chunk=None,
@@ -2116,11 +2193,33 @@ def ask(
     if image:
         prompt += _SCREEN_LINE.format(path=image, app=f" ({image_app})" if image_app else "")
 
-    out, reason, chosen = _invoke_any(
-        cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
-        model=model, effort=effort, health=health, use_acp=use_acp, on_chunk=on_chunk,
-        session_id=session_id, image=image,
-    )
+    agy = cli is not None and cli.name == "agy"
+    if agy:
+        prompt += ("\nAnswer directly in plain text. Shell commands are disabled. "
+                   "If a file is unavailable, explain that in your final answer.")
+        if cwd:
+            # Ask runs from a neutral directory. Naming a path in the prompt
+            # alone leaves read_file outside AGY's permitted workspace.
+            workspace = os.path.abspath(cwd)
+            if not os.path.isdir(workspace):
+                return None, "The selected workspace is unavailable. Choose another folder."
+            cli = replace(cli, argv=cli.argv + ("--add-dir", workspace))
+            readme = os.path.join(workspace, "README.md")
+            if os.path.isfile(readme) and not os.path.islink(readme):
+                prompt += (f" For a project overview use read_file on {readme} "
+                           "and stop once you have enough information.")
+    options = dict(cwd=cwd, cancel=cancel, skipped=skipped, model=model, effort=effort,
+                   preferences=preferences, health=health, use_acp=use_acp,
+                   on_chunk=on_chunk, session_id=session_id, image=image)
+    deadline = time.monotonic() + sane_timeout(timeout) if agy else 0
+    out, reason, chosen = _invoke_any(cli, prompt, timeout=timeout, **options)
+    # Only retry an empty successful Ask. Preserve provider, cancellation and total wait.
+    if agy and out is None and reason == _AGY_EMPTY and not (cancel and cancel.is_set()):
+        remaining = deadline - time.monotonic()
+        if remaining >= 1:
+            out, reason, chosen = _invoke_any(
+                cli, prompt + "\nReturn a nonempty final answer, even if you can only explain a limitation.",
+                timeout=remaining, **options)
     if out is None:
         return None, reason
 

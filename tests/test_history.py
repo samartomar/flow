@@ -8,7 +8,7 @@ Pinned here:
   by count, a hand-broken line costing that line and not the page;
 - **the session records what happened**, never what it guessed: a handover as dictated or
   refined, a final's rejection as set aside, both halves of an Ask — and a typed question
-  from Flow Home is answered on the page, not read aloud and not raised on the pill;
+  from Flow Home stays on the page and respects the read-aloud preference;
 - **Flow Home's two pages** read and change all of it through the API: the choice, the
   retention, a fix that can reach the dictionary, a kept conversation carried on;
 - **Paste last** waits for the keys that asked for it, hands the foreground back after the
@@ -603,14 +603,17 @@ class TestTheSessionRecordsAsks(unittest.TestCase):
         last = s.exchanges[-1]
         self.assertEqual((last["kind"], last["failed"]), (ANSWERED, "codex timed out"))
 
-    def test_a_typed_question_is_answered_on_the_page_and_not_read_aloud(self):
+    def test_composer_answers_follow_read_aloud_without_raising_the_pill(self):
         sp = FakeSpeaker()
         s, _h = session(self, speaker=sp)
         self.ask(s, typed=True)
         kinds = [ev.kind for ev in s.events()]
         self.assertIn("answer", kinds)
         self.assertNotIn("reply", kinds)
-        self.assertEqual(sp.said, [])
+        self.assertEqual(sp.said, ["ALTER TABLE."])
+        s.muted = True
+        self.ask(s, question="and now?", typed=True)
+        self.assertEqual(sp.said, ["ALTER TABLE."])
         self.assertEqual(s.exchanges[0]["via"], "typed")
         # The pill's mode is left alone: typing on the page is not a mode switch.
         self.assertEqual(s.mode, DICTATE)

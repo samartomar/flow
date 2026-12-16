@@ -4426,3 +4426,9 @@ during cached model repair. The Mac CLI leaves hardware and weight selection to 
 The default Mac Python environment includes the CPU runtime so that a subsequent
 `uv sync` preserves cached offline dictation. Whisper dependencies continue to serve
 in-place migration and the Windows fallback. The Windows physical check is deferred.
+
+## 2026-12-16 — Read answers aloud applies to typed Ask questions
+
+This supersedes the typed-question silence rule. Sending a question from Home
+uses the same read-aloud setting as speaking it. The answer stays in the
+conversation without raising the pill panel. Muting still suppresses speech.

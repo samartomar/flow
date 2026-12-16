@@ -51,7 +51,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, 
   assert.match(window.FlowSettings.valueRow({name: 'Microphone', value: 'Studio mic', action: 'mic'}), /Change/);
   assert.equal(window.FlowSettings.select('agent', null, false, false), true);
   const agentHtml = page.render({mic: {current: 'Studio mic'}, agent: {label: 'None'}, projects: {}}, context);
-  assert.match(agentHtml, /Agent and projects/);
+  assert.match(agentHtml, /Agents & Models/);
   assert.match(agentHtml, /data-settings-nav="agent" aria-current="page"/);
   assert.equal(window.FlowSettings.select('../secret', null, false, false), false);
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -236,8 +236,11 @@ class TestSettingsByCategory(FakeAgent):
     def test_a_refused_model_is_not_mistaken_for_a_refused_mode(self):
         self.env["FAKE_ACP_CONFIG"] = json.dumps(CLAUDE_OPTIONS)
         self.env["FAKE_ACP_REFUSE"] = "model"
-        out, _, _ = self.ask(model="sonnet")
-        self.assertTrue(out.startswith("ANSWER"))
+        out, reason, retry = self.ask(model="sonnet")
+        self.assertIsNone(out)
+        self.assertTrue(retry)
+        self.assertIn("selected model", reason)
+        self.assertNotIn("session/prompt", self.methods())
 
     def test_a_refused_effort_costs_nothing(self):
         self.env["FAKE_ACP_CONFIG"] = json.dumps(CLAUDE_OPTIONS)

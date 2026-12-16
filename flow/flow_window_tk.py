@@ -2224,8 +2224,11 @@ class TkFlowWindow:
         return home.open("settings", section="agent")
 
     def _provider(self):
-        name = str(getattr(self.session, "cli", "") or getattr(self.session, "provider", "") or "Flow")
-        return {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code"}.get(name, name)
+        from .agents import conversation_cli
+        cli = conversation_cli(self.session)
+        name = getattr(cli, "name", None) or getattr(self.session, "provider", "") or "Flow"
+        return {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity",
+                "kiro-cli": "Kiro CLI", "kimi": "Kimi Code"}.get(name, name)
 
     def _stamp(self, at):
         return time.strftime("%H:%M", time.localtime(at)) if at else ""

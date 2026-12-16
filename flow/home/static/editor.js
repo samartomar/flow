@@ -14,9 +14,10 @@ window.FlowEditor = (() => {
       <div class="note-actions"><button data-cmd="transforms" title="Transforms" aria-label="Transforms">${icon("spark","currentColor")}<span>Transforms</span></button>
       <button data-cmd="format" title="Formatting" aria-label="Formatting">Aa<span>Formatting</span></button></div></aside>
       <article><header><button data-cmd="sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">◫</button>
-      <b></b><div class="note-tabs"></div><div class="tools"></div><button data-cmd="compact">Compact</button></header>
-      <label class="chat-workspace" hidden>${icon("folder","currentColor",16)} Workspace
-        <select aria-label="Workspace"></select></label>
+      <b></b><div class="note-tabs"></div>
+      <label class="chat-workspace" hidden>${icon("folder","currentColor",16)}
+        <select aria-label="Workspace"></select><span class="chat-provider"></span></label>
+      <div class="tools"></div><button data-cmd="compact">Compact</button></header>
       <div class="recording" hidden></div><div class="messages"></div>
       <div class="compose"><textarea aria-label="Draft" rows="1"></textarea><div class="send"></div></div>
       <div class="note-format" hidden></div>
@@ -54,6 +55,7 @@ window.FlowEditor = (() => {
     function showWorkspace(ask, recording) {
       workspace.parentElement.hidden = !ask;
       if (!ask) return;
+      find(".chat-provider").textContent = ({codex:"Codex",claude:"Claude Code",agy:"Antigravity","kiro-cli":"Kiro CLI"})[state.agent] || "";
       const path = state.workspace || "";
       workspace.title = path || "No workspace";
       workspace.disabled = recording || !!state.busy || !!state.stream;
@@ -101,7 +103,9 @@ window.FlowEditor = (() => {
         return `<div class="reply" data-index="${i}"><div class="answer">${esc(m.text)}</div>
           ${state.capture ? "" : '<button data-cmd="rewrite-answer">Transform answer</button>'}${copy}</div>`;
       }).join("");
-      if (html(messages, content + (state.stream ? `<div class="answer">${esc(state.stream)}</div>` :
+      const recover = state.failed && !state.busy && !state.capture && !state.text && !dirty
+        ? '<div class="ask-recover">No answer received. '+button("edit-question","Edit question")+'</div>' : "";
+      if (html(messages, content + recover + (state.stream ? `<div class="answer">${esc(state.stream)}</div>` :
           !state.messages.length ? "<h2>What would you like to ask?</h2>" : ""))) {
         messages.scrollTop = follow ? messages.scrollHeight : top;
       }
@@ -260,12 +264,20 @@ window.FlowEditor = (() => {
       root.dataset.document = state.mode + "/" + (state.id || "");
       root.dataset.recording = String(recording);
       showWorkspace(ask,recording);
-      html(find(".tools"), recording ? "" : ask ?
+      const keepOpen = !changed && find(".chat-options")?.open;
+      const focusChoice = keepOpen && document.activeElement?.dataset.choice;
+      const toolsChanged = html(find(".tools"), recording ? "" : ask ?
+        `<details class="chat-options"><summary aria-label="Conversation options" title="Conversation options">${icon("more","currentColor",20)}</summary><div>` +
         `<label>Answer style${select("answer-style","Answer style",state.answer_styles || [])}</label>` +
         `<label>Perspective${select("perspective","Perspective",state.perspectives || [])}</label>` +
-        (state.messages.length ? button("copy","Copy") + button("to-note","To note") : "") +
-        (state.id && (state.messages.length || state.text) ? button("delete-chat","Delete conversation",state.busy) : "") :
+        (state.messages.at(-1)?.kind==="answered" ? button("copy","Copy answer") + button("to-note","To note") : "") +
+        (state.id && (state.messages.length || state.text) ? button("delete-chat","Delete conversation",state.busy) : "") +
+        "</div></details>" :
         state.id ? button("insert","Insert") + select("refine","Refine",state.styles) : "");
+      if (keepOpen && toolsChanged && ask && !recording) {
+        find(".chat-options").open=true;
+        if (focusChoice) find(`.chat-options [data-choice="${focusChoice}"]`)?.focus({preventScroll:true});
+      }
       messages.hidden = !ask;
       if (ask) renderMessages();
       field.placeholder = ask ? "Ask a question…" : "Start writing…";
@@ -370,8 +382,19 @@ window.FlowEditor = (() => {
     };
     root.onclick = e => {
       const b = e.target.closest("[data-cmd]");
+      const menu = find(".chat-options[open]");
+      if (menu && (!menu.contains(e.target) || b)) menu.open=false;
       if (!b || !state) return;
       const cmd = b.dataset.cmd;
+      if(cmd==="edit-question"){
+        const question=state.messages.at(-1);
+        if(question?.kind==="asked" && !field.value && !state.busy && !state.capture){
+          field.value=question.text;
+          field.dispatchEvent(new Event("input",{bubbles:true}));
+          field.focus();
+        }
+        return;
+      }
       const reply = b.closest(".reply");
       if(reply) {
         const index = Number(reply.dataset.index);
@@ -432,6 +455,14 @@ window.FlowEditor = (() => {
       }
     };
     root.onkeydown = e => {
+      const menu = find(".chat-options[open]");
+      if(e.key==="Escape" && menu){
+        menu.open=false;
+        menu.querySelector("summary").focus();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if(state?.mode==="ask" && e.key==="Escape" && !drawer.hidden) {
         drawer.hidden=true;
         updateSend();

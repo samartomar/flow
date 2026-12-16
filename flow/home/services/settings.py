@@ -50,6 +50,7 @@ class SettingsService:
                          and not getattr(mic, "want", None)),
                 "workspace": getattr(s, "workspace", None),
                 "agent": getattr(s, "provider", "") or "",
+                "preferences": _api.agents.preferences(s),
                 "read_answers": not bool(getattr(s, "muted", True)),
             }
 
@@ -167,7 +168,7 @@ class SettingsService:
                          "device_name": getattr(hotkeys, "recorder_device_name", "")},
             "speech_model": self.api._speech_card(),
             **live_settings(self.api),
-            "agent": {"current": live["agent"],
+            "agent": {"current": live["agent"], "preferences": live["preferences"],
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
                       "choices": ["auto"] + [c.name for c in _api.available()]},
             "projects": {"current": live["workspace"],

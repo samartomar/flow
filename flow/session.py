@@ -28,7 +28,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
+from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
 from .clean import DEFAULT_CLEANUP, concise_speech, normalise
 from .audio import BLOCK, Mic, SpeechGate, rms_db
@@ -1190,8 +1190,8 @@ class Session:
         #: Whether the rewrite in flight is a whole-text one (a kind) or an instruction.
         self._refine_polish = False
         #: Whether the ask in flight came from Flow Home's composer. A typed question is
-        #: answered on the page it was typed on: it is not read aloud, and it does not
-        #: raise the pill's panel over an exchange the panel was not showing.
+        #: answered on the page it was typed on without raising the pill's panel.
+        #: The same read-aloud preference applies to every Ask reply.
         self._ask_typed = False
         #: Where the last wrap-up was written, or "" when it stopped at the screen — so
         #: Flow Home can name the file it just made.
@@ -1309,6 +1309,12 @@ class Session:
         #: Reach agent CLIs over ACP, warm (`flow.acp`), for Refine and Ask. From the
         #: profile, off by default (decisions.md 2026-12-04 says why); off without one,
         #: so a session built in a test starts no agent.
+        prefs = agents.clean(getattr(profile, "agents", {}))
+        if prefs:
+            self._cli = cli or named(prefs.get("selected", "auto"))
+            agent = getattr(self._cli, "name", "auto")
+            self.cli_model = prefs.get("models", {}).get(agent, "")
+            self.cli_effort = prefs.get("efforts", {}).get(agent, EFFORT_DEFAULT)
         self.use_acp: bool = getattr(profile, "acp", False) is True
         #: "go do it": tasks handed to agents working in the background (`flow.jobs`).
         #: Always over ACP whatever `use_acp` says - a job is a session that plans,
@@ -2113,7 +2119,7 @@ class Session:
         walk would try."""
         if not self.use_acp:
             return
-        cli = self._cli
+        cli = agents.conversation_cli(self) if self.mode == CONVERSE else self._cli
         if cli is None:
             order = available()
             if self.cli_health is not None:
@@ -2122,7 +2128,7 @@ class Session:
         if cli is not None:
             acp.POOL.prewarm(cli.name, self._refine_cwd)
 
-    def _provider(self) -> str:
+    def _provider(self, *, chat=True) -> str:
         """Which agent CLI will answer, named *before* it is used.
 
         The notes already said which CLI answered, and the startup diagnostics say which
@@ -2130,7 +2136,8 @@ class Session:
         moment somebody is about to press Ask, that the question is leaving the machine.
         Naming it after the fact is a receipt, not a warning.
 
-        The pin comes first, because the pin is what `_start_refine` and `_start_ask`
+        Existing conversations keep their agent. Otherwise the pin comes first.
+        The pin is what `_start_refine` and `_start_ask`
         hand to `refine`/`ask` — reading the preference order here named codex while
         claude answered, and printed that one line under a marker that had it right.
         A pin that is no longer on PATH is still named: `_invoke_any` does not
@@ -2140,7 +2147,7 @@ class Session:
         switch and the start of a CLI call — each of which is already paying for a user
         action or a process start; a pin skips even that.
         """
-        cli = self._cli
+        cli = agents.conversation_cli(self) if chat else self._cli
         if cli is None:
             # In the order the walk will take them: a CLI that did not answer lately is
             # tried last (`refine.Health`), and naming it here anyway would be the old
@@ -2195,7 +2202,7 @@ class Session:
         seconds however often this is asked. Read-only for the same reason `capturing`
         is: the surface pulls facts, and the session is never told one.
         """
-        return self._provider()
+        return self._provider(chat=getattr(self, "mode", None) != REFINE)
 
     def _available(self) -> list:
         """`refine.available()`, remembered for `CLI_LOOKUP_SEC`.
@@ -3611,7 +3618,7 @@ class Session:
         if self._refine_op is not None:
             self._emit("note", "still rewriting - one moment")
             return
-        if not self._provider():
+        if not self._provider(chat=False):
             self._emit("note", "nothing to rewrite with - that needs claude or codex, "
                                "see Flow Home, Models")
             return
@@ -5406,7 +5413,8 @@ class Session:
             self.refine_kind = kind if kinds.valid(kind) else self.kind_here()
         style = kinds.get(self.refine_kind)
         self._settle_state()
-        who = self._provider() or "no CLI on PATH"
+        route = agents.config(self)
+        who = self._provider(chat=False) or "no CLI on PATH"
         self._emit(
             "note",
             f"{style.doing} via {who}" if polish
@@ -5452,8 +5460,7 @@ class Session:
             result = refine(
                 before, instruction, cwd=self._refine_cwd, polish=polish,
                 context=context, cancel=self._cancel,
-                cli=self._cli, timeout=self._cli_timeout,
-                model=self.cli_model, effort=self.cli_effort,
+                timeout=self._cli_timeout, **route,
                 skipped=passed_over, app=app, kind=wanted, name=signed,
                 instructions=styled,
                 health=self.cli_health, use_acp=self.use_acp,
@@ -5784,10 +5791,8 @@ class Session:
 
         The same path a spoken question takes from `send()` — the thread, the framing,
         the workspace, the context budget — so a conversation can move between the pill
-        and the page mid-sentence and the CLI cannot tell. Three things differ, all on
-        arrival (`_pump_ask`): the answer is not read aloud, it does not raise the pill's
-        panel, and the pill's mode is left alone. Typing into the page is not a request
-        to change what the pill does next.
+        and the page mid-sentence. Composer answers respect Read answers aloud
+        while leaving the pill's mode and panel alone.
         """
         question = (question or "").strip()
         if not question:
@@ -5909,7 +5914,7 @@ class Session:
                        if who else
                        "converse mode - no agent CLI on PATH, so Ask has nothing to send")
         elif self.mode == REFINE:
-            who = self._provider()
+            who = self._provider(chat=False)
             # The same work as converse's sentence: the provider, the fact that the
             # words leave the machine, and the workspace they leave *from* — which in
             # this mode is the point of the exercise, because the workspace is the
@@ -6204,11 +6209,13 @@ class Session:
         # kiro-cli would not be helped by one anyway: given a picture with Ask's prompt it
         # stopped reading the working folder (decisions.md, "The picture no longer
         # decides").
-        if (shot is not None and self._cli is not None
-                and not can_see(self._cli, self.use_acp)):
+        route = agents.config(self, chat=True)
+        cli = route["cli"]
+        if (shot is not None and cli is not None
+                and not can_see(cli, self.use_acp)):
             screen.discard(shot)
             shot = None
-            self._emit("note", f"{self._cli.name} takes no picture - asking without it")
+            self._emit("note", f"{cli.name} takes no picture - asking without it")
         seen = self._screen_name(shot) if shot is not None else ""
         self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
@@ -6288,8 +6295,10 @@ class Session:
                 if target is not None:
                     result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
                                  artifact=artifact, cli=named(target.agent),
-                                 timeout=self.ask_timeout, model=self.cli_model,
-                                 effort=self.cli_effort, skipped=passed_over,
+                                 timeout=self.ask_timeout,
+                                 model=route.get("preferences", {}).get("models", {}).get(target.agent, route["model"]),
+                                 effort=route.get("preferences", {}).get("efforts", {}).get(target.agent, route["effort"]),
+                                 skipped=passed_over,
                                  health=self.cli_health, use_acp=True, on_chunk=piece,
                                  session_id=target.session_id,
                                  image=image, image_app=image_app)
@@ -6300,8 +6309,7 @@ class Session:
                 if result is None:
                     result = ask(framed, cwd=self._refine_cwd, context=context,
                                  cancel=halt, artifact=artifact,
-                                 cli=self._cli, timeout=self.ask_timeout,
-                                 model=self.cli_model, effort=self.cli_effort,
+                                 timeout=self.ask_timeout, **route,
                                  skipped=passed_over, health=self.cli_health,
                                  use_acp=self.use_acp, on_chunk=piece,
                                  image=image, image_app=image_app)
@@ -6598,8 +6606,9 @@ class Session:
         """
         if not self.use_acp or not self._refine_cwd:
             return None
-        agents = [self._cli.name] if self._cli is not None else [c.name for c in available()]
-        target = sessions.find(self._refine_cwd, agents)
+        cli = agents.config(self, chat=True)["cli"]
+        names = [cli.name] if cli is not None else [c.name for c in available()]
+        target = sessions.find(self._refine_cwd, names)
         if target is None:
             return None
         where = "terminal" if target.kind == "interactive" else "background"
@@ -6630,7 +6639,7 @@ class Session:
                     # Woken at once by a choice on the card; otherwise looked at again.
                     self._busy_pick.wait(BUSY_POLL_SEC)
                     if not self._busy_pick.is_set():
-                        target = sessions.find(self._refine_cwd, agents)
+                        target = sessions.find(self._refine_cwd, names)
             finally:
                 self.post(lambda: self._set_waiting_on(None))
             if target is None:
@@ -6721,7 +6730,7 @@ class Session:
                                  f'{agent}: {said} Say it so every part of what they '
                                  f'asked is answered, each in its own words.')
                 self._live_retelling = True
-            elif not typed and self.speaker is not None and not self.muted:
+            elif self.speaker is not None and not self.muted:
                 spoken = answer
                 if self._ask_artifact:
                     lines = answer.count("\n") + 1

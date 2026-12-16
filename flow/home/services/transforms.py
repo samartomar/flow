@@ -94,6 +94,7 @@ class TransformService:
         return {}
 
     def preview_transform(self, body):
+        from ... import agents
         from ...refine import refine
         text = body.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_CHARS or len(text.split()) > 3000:
@@ -108,9 +109,8 @@ class TransformService:
 
             def snapshot():
                 s = self.api.session
-                return dict(cwd=getattr(s, "_refine_cwd", None), cli=getattr(s, "_cli", None),
+                return dict(cwd=getattr(s, "_refine_cwd", None), **agents.config(s),
                             timeout=getattr(s, "_cli_timeout", 30),
-                            model=getattr(s, "cli_model", ""), effort=getattr(s, "cli_effort", "low"),
                             health=getattr(s, "cli_health", None), use_acp=getattr(s, "use_acp", False))
 
             config = self.api._call(snapshot)

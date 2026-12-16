@@ -151,13 +151,10 @@ build. See [Parakeet](#parakeet-from-nvidia).
 ### The agent CLI is optional, and Flow says which it found
 
 Dictation, voice corrections, the lexicon, calibration and paste need nothing but Flow.
-An agent CLI — `codex` or `claude` on PATH, already signed in — adds the three things the
-local grammar cannot do: semantic rewrites, the "make it a proper prompt" polish, and
-converse mode's prompt workshop. With neither installed, startup prints `refine CLI: NONE
-- semantic rewrites disabled` and everything else works; you find out at the top rather
-than at the moment you first ask for a rewrite. No API key is read, stored or passed
-anywhere in this codebase — see [Requirements](#requirements) for exactly what a CLI call
-does and does not send.
+For semantic rewrites, prompt refinement and Ask, install Codex, Claude Code,
+Kiro CLI or Antigravity. Open **Settings → Agents & Models** to sign in and
+choose your default. Antigravity requires explicit selection. See
+[Requirements](#requirements) for what a CLI call sends.
 
 **Install the native build, not `npm -g`.** A `.cmd` launcher — what a global npm install
 writes on Windows — passes its arguments through `cmd.exe`, which stops at the first
@@ -192,7 +189,7 @@ Nothing is lost either way — `uv sync` rebuilds the full venv, and
 - Windows 10/11 for full Flow; macOS or Linux runs [Lite](#install)
 - [`uv`](https://docs.astral.sh/uv/) (it fetches Python 3.12 and the deps itself)
 - A microphone
-- Optional: `codex` or `claude` on PATH, already signed in. Needed for semantic rewrites,
+- Optional: `codex`, `claude`, `kiro-cli` or `agy` on PATH, already signed in. Needed for semantic rewrites,
   prompt polish and converse mode. Everything else works without them.
 
 **No API key is read, stored or passed anywhere in this codebase.** Semantic rewrites and
@@ -208,6 +205,32 @@ with the words**, and a project path can identify an employer, a client or a cod
 no workspace and nothing of the kind is sent. Send also puts the draft on the Windows
 clipboard, where any clipboard manager or cloud-clipboard sync you run will see it.
 
+### Antigravity
+
+Install [Antigravity CLI](https://antigravity.google/docs/cli/). Open
+**Settings → Agents & Models**, choose **Sign in with Google** and finish in
+the browser. If needed, run `agy login` in Terminal and refresh the card.
+Choose **Use Antigravity**. Leave **CLI default** selected or pick a specific model such as Gemini 4 Hydrogen (High).
+You can also launch Flow with `uv run flow --cli agy`.
+
+Automatic selection excludes Antigravity. Its model selection is independent
+of the other agents.
+
+Flow uses [headless text requests](https://antigravity.google/docs/cli/headless/)
+in a temporary folder with command execution, file writes and MCP tools denied.
+Screenshots and background coding jobs are outside this integration. Ask
+adds the selected workspace to Antigravity for that request with `--add-dir`.
+Antigravity can read project files, including the README. Google may receive
+this content. Choose **No workspace** to omit the folder. Refine and
+Transforms do not add the workspace.
+The CLI may keep its own conversation even with Flow History off.
+
+If Antigravity reports success with no answer, Ask retries once with the
+same model within the original time limit. If the turn still fails, use
+**Edit question** to put your question back in the composer. You can change
+it before pressing **Send**. The **…** menu beside the workspace contains
+Answer style, Perspective and conversation actions.
+
 ### When a CLI is slow or stuck
 
 `codex` is tried first and `claude` is the fallback — and the fallback is real: if the
@@ -222,13 +245,12 @@ if you already know which CLI is answering today, pin it:
 uv run flow --cli claude
 ```
 
-or pick it mid-session from **Agent CLI** in the right-click menu — the current choice is
-marked, and **Automatic** puts the fallback back. A pinned CLI is a decision and is never
-second-guessed, so it does not fall through.
+or choose a default in **Settings → Agents & Models**. **Use Automatic**
+restores fallback for new chats and rewrites. A pinned agent never falls through.
 
-Everything that names a provider reads the pin: the converse marker on the pill, the note
-when you switch modes, and the notes before a rewrite and before a question. What is on
-screen is the CLI that will be called, not the first one on PATH.
+Ask displays the conversation’s agent beside the workspace. If the agent
+is unavailable, sign back in or start a fresh conversation with another default.
+Your earlier conversation stays with its original agent.
 
 `--cli-timeout SEC` raises the 20 s budget. It was chosen when a call measured 5.7–7.3 s;
 `codex` now measures 6.6–8.5 s here for a one-word answer.
@@ -257,31 +279,26 @@ echoes it back and it happens to begin with the word "error".
 
 ### Which model, and how hard it thinks
 
-**Effort is `low` unless you say otherwise**, and that is the setting most worth knowing
-about. These calls are a *rewrite* — take what was dictated and make it read like a
-written prompt — not a reasoning problem, and the whole time one runs you are watching a
-spinner between finishing a sentence and having your words. **Effort** in the right-click
-menu offers every level the CLIs do: `low`, `medium`, `high`, `xhigh`, `max`.
+Open **Settings → Agents & Models**. Flow checks installed CLIs and reuses
+their sign-ins. Choose **Sign in** to let the CLI open its browser login.
+Kiro uses AWS Builder ID here. For other Kiro accounts, use `kiro-cli login`
+in Terminal and refresh the card. Flow stores model names and preferences only.
 
-It reaches the CLIs that offer the choice, which is `claude` and `kiro-cli`. `codex` has
-no effort flag — its only route is a config key that does not appear in its help, and
-Flow will not write down a flag nobody has seen it print.
+Choose a model and reasoning level on a card, then select **Use** to make
+that agent the default. **CLI default** leaves model selection to the installed CLI. Kiro’s **auto**
+explicitly requests automatic routing, even if its configured default is different.
+Codex, Antigravity and Kiro report their own choices. Claude
+offers common aliases subject to your plan. **Custom model** accepts an
+exact CLI model ID. Refresh after changing accounts. Automatic can send the
+same request to another installed agent if the first fails, using each
+agent’s own settings.
 
-Choosing a **model** takes one run of `--cli-model`:
+Turn on **Read answers aloud** in **Settings → Agents & Models** to hear
+replies to both spoken questions and drafts submitted with Send.
 
-```
-uv run python -m flow --cli-model gpt-5.6-luna
-```
-
-After that it is a click, under **Model** in the same menu, alongside every other name
-you have used and **The CLI's own default**. It has to arrive by flag once because no CLI
-will list its models — `codex exec --help` says `-m, --model <MODEL>` and stops — and
-Flow has no text field to type one into. Settings is a dialog, opened with Ctrl/Cmd+comma.
-
-Both apply to whichever CLI answers, including a fallback: a walk that reverted to the
-CLI's own defaults the moment the first candidate failed would be slowest exactly when
-you are already waiting longest. A model name means nothing to a CLI that takes no
-`--model`, and is dropped for that CLI rather than breaking the call.
+Changing the default leaves your current conversation and draft in place.
+A conversation stays with the agent that answered it. New conversations,
+Refine and Transforms use the new default. Local dictation cleanup is unchanged.
 
 ## Running it
 
@@ -1934,9 +1951,8 @@ is kept.
 **Type the next question** into the box under the conversation and press Enter
 (Shift+Enter for a new line) — or hold the talk keys and dictate into it, since the box is
 a window like any other. A typed question joins the same thread a spoken one does, so the
-pill and the page can take turns in one conversation; its answer stays on the page — it is
-not read aloud and does not raise the pill's panel — and the pill stays in whatever mode it
-was in.
+pill and the page can take turns in one conversation; the answer stays on the page without opening
+the pill’s panel or changing modes. Turn on **Read answers aloud** to hear it.
 
 With a [history kept](#history-and-paste-last), earlier conversations are listed by the
 workspace they were asked in. Opening one shows it as it was; **Carry on this

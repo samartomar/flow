@@ -832,6 +832,10 @@ def _run_app(args, desktop_launch=None) -> int:
             say(f"--cli {pinned.name}: its invocation shape has never been run, so Flow "
                 "will not guess it - see NEEDS_YOU for the one command that settles it")
             return 2
+        if pinned.manual_only:
+            from .refine import selectable
+
+            clis = [c.name for c in selectable()]
         if pinned.name not in clis:
             say(f"--cli {pinned.name}: not on PATH")
             return 2
@@ -1167,6 +1171,11 @@ def _run_app(args, desktop_launch=None) -> int:
         history=history,
         background_mic=sys.platform == "win32" and bool(getattr(sys, "frozen", False)),
     )
+    if args.cli_model is not None:
+        session.cli_model = args.cli_model.strip()
+    if args.cli_effort is not None:
+        session.cli_effort = args.cli_effort
+
     def make_engine(name: str, variant: str | None = None):
         """What `Session.set_engine` builds a transcriber from, for the engine it has not run.
 

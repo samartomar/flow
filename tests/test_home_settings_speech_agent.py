@@ -151,12 +151,12 @@ const context = {
   run: async (fn) => await fn(), show() {}, toast() {}, redraw() {},
 };
 const data = {
-  agent: {current: 'claude', label: 'Claude Code', choices: ['auto', 'claude', 'codex', 'kiro-cli']},
+  agent: {current: 'claude', label: 'Claude Code', choices: ['auto', 'claude', 'codex', 'kiro-cli', 'agy']},
   ask: {read_answers: false, speaks: true},
   projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site']},
 };
 let html = window.FlowSettings.render('agent', data, context);
-assert.match(html, /Your agent/);
+assert.match(html, /Default · Automatic/);
 assert.match(html, /Read answers aloud/);
 assert.match(html, /role="switch" aria-checked="false"/);
 assert.match(html, /Add a folder/);
@@ -169,12 +169,9 @@ assert.match(compactHtml, /…\/B10\/profile\/billing/);
 assert.match(compactHtml, /title="\/Users\/tester\/dev\/products\/flow-visual-fix-notes/);
 page.actions['settings-section']({dataset: {value: 'agent'}}, context);
 page.render(data, context);
-window.FlowSettings.action('agent', 'agent-choose', {}, context);
+window.FlowSettings.action('agent', 'agent-pin', {dataset:{name:'codex'}}, context);
 html = window.FlowSettings.render('agent', data, context);
-for (const label of ['Automatic', 'Claude Code', 'Codex', 'Kiro CLI']) assert.match(html, new RegExp(label));
-const select = {dataset: {settingsChange: 'agent'}, value: 'codex'};
-select.closest = () => select;
-listeners.change[0]({target: select, preventDefault() {}});
+for (const label of ['Automatic', 'Claude Code', 'Codex', 'Kiro CLI', 'Antigravity']) assert.match(html, new RegExp(label));
 window.FlowSettings.action('agent', 'read-answers', {getAttribute: () => 'false'}, context);
 window.FlowSettings.action('agent', 'project-select', {dataset: {path: '/work/export-service'}, getAttribute: () => 'false'}, context);
 window.FlowSettings.action('agent', 'project-add', {}, context);
@@ -188,10 +185,10 @@ assert.equal(empty.hidden, true);
 setTimeout(() => {
   try {
     assert.equal(JSON.stringify(calls), JSON.stringify([
-      ['agent', {cli: 'codex'}],
+      ['agents/preferences', {cli: 'codex'}],
       ['settings/read_answers', {on: true}],
       ['settings/workspace', {path: '/work/export-service'}],
-      ['settings/workspace/add', {}], ['settings'],
+      ['settings/workspace/add', {}], ['settings'], ['agents/catalog', {}],
     ]));
   } catch (error) { console.error(error); process.exit(1); }
 }, 20);

@@ -27,6 +27,7 @@ class AskService:
         h = self.api._history()
 
         def read() -> dict:
+            route = _api.agents.config(s, chat=True)
             notes = getattr(s, "notes", None)
             window = getattr(self.api.home, "flow_window", None) or getattr(s, "flow_window", None)
             return {
@@ -35,9 +36,9 @@ class AskService:
                 "exchanges": [dict(e) for e in getattr(s, "exchanges", [])],
                 "asking": bool(getattr(s, "asking", False)),
                 "workspace": getattr(s, "workspace", None),
-                "cli": getattr(s, "provider", "") or "",
-                "effort": getattr(s, "cli_effort", "") or "",
-                "model": getattr(s, "cli_model", "") or "",
+                "cli": getattr(route["cli"], "name", None) or getattr(s, "provider", "") or "",
+                "effort": route["effort"],
+                "model": route["model"],
                 "notes": len(notes) if notes is not None else 0,
                 "speaker": getattr(s, "speaker", None) is not None,
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),

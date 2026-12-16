@@ -127,33 +127,102 @@
     },
   };
 
-  const agentNames = {
+  const titles = {
     auto: "Automatic", claude: "Claude Code", codex: "Codex", kimi: "Kimi Code",
-    "kiro-cli": "Kiro CLI", opencode: "OpenCode", copilot: "Copilot", gemini: "Gemini",
+    "kiro-cli": "Kiro CLI", agy: "Antigravity", opencode: "OpenCode", copilot: "Copilot", gemini: "Gemini",
   };
   const leaf = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "No project";
   const compactPath = (path) => {
     const parts = String(path || "").split(/[\\/]/).filter(Boolean);
     return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
   };
-  let agentChoosing = false;
+  const providers = ["codex","claude","agy","kiro-cli"];
+  const login = {codex:"ChatGPT",claude:"Claude",agy:"Google","kiro-cli":"AWS Builder ID"};
+  const statuses = {checking:"Checking…", connected:"Connected", "signed-out":"Sign in needed",
+    "signing-in":"Finish in your browser…", missing:"Not installed", unknown:"Couldn’t verify"};
+  let catalog = {}, poll, generation=0;
+  function discover(context, body={}, signIn=false) {
+    clearTimeout(poll);
+    const id=++generation;
+    context.api(signIn?"agents/login":"agents/catalog",body).then(result=>{
+      if(id!==generation) return;
+      const changed=JSON.stringify(result)!==JSON.stringify(catalog);
+      catalog=result;
+      if(changed) {
+        const field=document.activeElement;
+        const editing=field?.closest?.(".agent-card details");
+        const provider=editing?.closest(".agent-card")?.dataset.provider;
+        const draft=field?.value;
+        context.redraw();
+        if(provider && field.tagName==="INPUT"){
+          const details=document.querySelector(`.agent-card[data-provider="${provider}"] details`);
+          if(details){
+            details.open=true;
+            const input=details.querySelector("input");
+            input.value=draft;
+            input.focus({preventScroll:true});
+          }
+        }
+      }
+      if(Object.values(result).some(row=>["signing-in","checking"].includes(row.status)))
+        poll=setTimeout(()=>discover(context),900);
+    }).catch(()=>{
+      if(id!==generation) return;
+      for(const name of providers){
+        if(!catalog[name] || ["checking","signing-in"].includes(catalog[name].status))
+          catalog[name]={status:"unknown"};
+      }
+      context.redraw();
+      context.toast?.("Couldn’t check agents. Try Refresh.",true);
+    });
+  }
+  const options=(values,current,names={})=>values.map(v=>
+    `<option value="${esc(v)}" ${v===current?"selected":""}>${esc(names[v]||v)}</option>`).join("");
+  const saveAgent=(context,body)=>context.run(async()=>{
+    await context.api("agents/preferences",body);
+    return context.api("settings");
+  },"Saved");
+  function cards(data,context){
+    const prefs=data.preferences||{selected:"auto"}, selected=prefs.selected;
+    if(!Object.keys(catalog).length && !poll) poll=setTimeout(()=>discover(context),0);
+    const card=name=>{
+      const row=catalog[name]||{status:"checking"}, active=name===selected;
+      const model=prefs.models?.[name]||"", effort=prefs.efforts?.[name]||"low";
+      const choices=[...new Set(["",...Object.keys(row.models||{}),model])];
+      const levels=row.models?.[model]||Object.values(row.models||{})[0]||[];
+      const ready=row.status==="connected", pending=["checking","signing-in"].includes(row.status);
+      const cmd=name==="claude"?"claude auth login":name+" login";
+      return `<section class="agent-card ${active?"chosen":""}" data-provider="${name}">
+        <div class="agent-heading"><strong>${titles[name]}</strong>
+          <button class="icon-btn" data-act="agent-refresh" data-name="${name}" aria-label="Refresh ${titles[name]}" title="Refresh models and sign-in" ${pending?"disabled":""}>${context.icon("refresh",context.C.soft,16)}</button></div>
+        <span class="agent-status ${ready?"ready":""}" role="status">${statuses[row.status]}</span>
+        ${ready||active?`<label>Model<select data-settings-change="agent-model" data-name="${name}" aria-label="${titles[name]} model">
+          ${options(choices,model,{...row.labels,"":"CLI default"})}</select></label>
+          ${levels.length?`<label>Reasoning<select data-name="${name}" data-settings-change="agent-effort" aria-label="${titles[name]} reasoning">${options([...new Set(["default",...levels,effort])],effort,{default:"CLI default"})}</select></label>`:""}
+          ${row.aliases?'<small>Claude aliases · Access depends on your plan.</small>':""}
+          ${ready&&!Object.keys(row.models||{}).length?'<small>No list available. Enter a model ID below.</small>':""}
+          <details><summary>Custom model</summary><div class="agent-heading"><input aria-label="Custom ${titles[name]} model" maxlength="120" placeholder="Model ID" value="${esc(model)}"><button class="btn sm" data-name="${name}" data-act="agent-custom">Save</button></div></details>`:""}
+        ${name==="agy"?'<small>Text only · Antigravity may save conversations.</small>':""}
+        ${row.status==="missing"?`<small>Install ${name} and refresh.</small>`:
+          ready?`<button class="btn sm ${active?"":"btn-secondary"}" data-name="${name}" data-act="agent-pin" aria-pressed="${active}" ${active?"disabled":""}>${active?"✓ Selected":"Use "+titles[name]}</button>`:
+          pending? "":`<button class="btn btn-secondary sm" data-name="${name}" data-act="agent-login">Sign in with ${login[name]}</button><small>Or run <code>${cmd}</code> and refresh.</small>`}
+      </section>`;
+    };
+    return `<div class="settings-group"><div class="agent-heading"><strong class="settings-agent-current">Default · ${titles[selected]||esc(selected)}</strong>
+      <button class="btn sm btn-secondary" data-name="auto" data-act="agent-pin" ${selected==="auto"?"hidden":""}>Use Automatic</button></div>
+      <p class="note">Automatic can retry with another installed agent. Antigravity is opt-in. Existing conversations keep their agent. New conversations use your default.</p>
+      <div class="agent-grid">${providers.map(card).join("")}</div>
+      </div>`;
+  }
   let projectPicker = false;
   let projectQuery = "";
 
   const agent = {
-    title: "Agent and projects",
-    leave() { agentChoosing = false; projectPicker = false; projectQuery = ""; },
+    title: "Agents & Models",
+    leave() { clearTimeout(poll); poll=0; generation++; catalog={}; projectPicker = false; projectQuery = ""; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
-      const currentAgent = data.agent?.current || "auto";
-      const agentValue = agentChoosing ?
-        `<select id="settings-agent-choice" aria-label="Agent" data-settings-change="agent">` +
-        (data.agent?.choices || []).map((name) => `<option value="${esc(name)}" ${currentAgent === name ? "selected" : ""}>${esc(agentNames[name] || name)}</option>`).join("") +
-        "</select>" :
-        `<span class="settings-agent-current"><strong>${esc(data.agent?.label || agentNames[currentAgent] || currentAgent)}</strong>` +
-        `${currentAgent === "auto" ? "" : context.icon("check", context.C.text, 14)}</span>` +
-        `<span class="settings-detail">${currentAgent === "auto" ? "Choose the agent Ask uses" : `Found on ${context.HERE}`}</span>`;
       const readAloud = data.ask?.speaks ? window.FlowSettings.switchRow({
         name: "Read answers aloud", value: "Speak Ask’s answers as they arrive",
         on: !!data.ask?.read_answers, action: "read-answers",
@@ -179,9 +248,7 @@
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
         `<input id="settings-project-search" type="search" data-project-search aria-label="Search projects" ` +
         `placeholder="Search projects" autocomplete="off" value="${esc(projectQuery)}"></label>` : "";
-      return `<div class="settings-group"><h4>Your agent</h4><div class="settings-rows">` +
-        `<div class="settings-value-row"><span class="settings-name">Agent</span><span class="settings-value">${agentValue}</span>` +
-        `${agentChoosing ? "" : '<button type="button" class="btn btn-secondary sm" data-act="agent-choose">Change</button>'}</div>` +
+      return cards(data.agent,context) + '<div class="settings-group"><div class="settings-rows">' +
         `${readAloud}</div></div><div class="settings-group"><h4>Project for Ask</h4>${search}` +
         `<div class="settings-rows settings-project-list">${projects.map(projectRow).join("")}${projectRow("")}</div>` +
         `<p class="note" data-project-empty hidden>No projects match.</p>` +
@@ -189,11 +256,10 @@
         `${context.icon("plus", context.C.text, 14)} Add a folder…</button></div>`;
     },
     actions: {
-      "agent-choose": (_element, context) => {
-        agentChoosing = true;
-        context.redraw();
-        Promise.resolve().then(() => document.querySelector("#settings-agent-choice")?.focus());
-      },
+      "agent-pin": (el,c)=>saveAgent(c,{cli:el.dataset.name}),
+      "agent-custom": (el,c)=>saveAgent(c,{provider:el.dataset.name, model:el.parentElement.querySelector("input").value.trim()}),
+      "agent-refresh": (el,c)=>discover(c,{refresh:el.dataset.name}),
+      "agent-login": (el,c)=>discover(c,{provider:el.dataset.name},true),
       "read-answers": (element, context) => {
         context.run(() => context.api("settings/read_answers", {
           on: element.getAttribute("aria-checked") !== "true",
@@ -219,13 +285,8 @@
       },
     },
     changes: {
-      agent: (element, context) => {
-        context.run(async () => {
-          await context.api("agent", {cli: element.value});
-          agentChoosing = false;
-          return context.api("settings");
-        });
-      },
+      "agent-model": (el,c)=>saveAgent(c,{provider:el.dataset.name,model:el.value}),
+      "agent-effort": (el,c)=>saveAgent(c,{provider:el.dataset.name,effort:el.value}),
     },
   };
 
