@@ -146,9 +146,10 @@ ONNX_ASR_NAME = "nemo-parakeet-tdt-0.6b-v3"
 
 #: Where the files come from, and **which commit of it**. A branch name would let a
 #: re-upload change what every user gets; a commit hash cannot. Sizes and checksums below
-#: were read from the hub's API at exactly this revision on 2026-10-05.
+#: match this revision. The old pin (8f23f0c) disappeared upstream on
+#: 2026-12-17. All eight files match the original sizes and SHA-256 digests.
 REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
-REVISION = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+REVISION = "96a516af41686ac16739edcdf3f3292d8cab5789"
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,7 @@ _SHARED = (
     File("nemo128.onnx", 139_764,
          "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
     # The hub publishes no SHA-256 for files small enough to skip LFS, so these two were
-    # downloaded at REVISION on 2026-11-08 and hashed here; each file's git blob id was
+    # downloaded at the original pin on 2026-11-08 and hashed here; each file's git blob id was
     # checked against the hub's tree listing for that commit first. They used to be
     # blank, which let a swapped vocabulary through - it is read as model input.
     File("vocab.txt", 93_939,

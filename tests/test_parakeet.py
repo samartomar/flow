@@ -442,7 +442,7 @@ class TestTheShippedTables(unittest.TestCase):
     """The real `VARIANTS`, read back against what the hub published at the pinned revision."""
 
     def test_the_sizes_add_up_to_what_the_hub_listed(self):
-        self.assertEqual(parakeet.REVISION, "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce")
+        self.assertEqual(parakeet.REVISION, "96a516af41686ac16739edcdf3f3292d8cab5789")
         self.assertEqual(parakeet.REPO, "istupakov/parakeet-tdt-0.6b-v3-onnx")
         self.assertEqual(parakeet.VARIANTS["fp32"].bytes, 41_770_866 + 2_435_420_160
                          + 72_520_893 + 139_764 + 93_939 + 97)
