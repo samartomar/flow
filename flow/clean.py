@@ -374,24 +374,23 @@ def continued_speech(previous, words):
 
 _DIGITS = {word: str(n) for n, word in enumerate(
     "zero one two three four five six seven eight nine".split())}
-_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|[0-9]+)\b"
+_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|(?<!\d\.)[0-9]+(?!\.\d))\b"
 _SCALE = r"(?:hundred|thousand|million|billion|trillion)"
 _TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_NEXT_DIGIT = rf"\s+(?:(?:dot|point)\s+)?{_DIGIT}"
+_RUN = rf"{_DIGIT}(?:{_NEXT_DIGIT})*"
+_SCALED = rf"{_RUN}[-\s]+{_SCALE}\b"
+_LIST_ITEM = rf",\s+(?!one\s+of\b|{_SCALED}){_DIGIT}"
 _NUMBERS = re.compile(
-    rf"(?P<compound>\b(?:{_TENS}|{_SCALE})[-\s]+)?"
-    rf"(?P<label>\bnumber\s+)?(?P<body>{_DIGIT}"
-    rf"(?P<more>(?:,?\s+|\s+(?:dot|point)\s+){_DIGIT})*)"
-    rf"(?P<scale>[-\s]+{_SCALE}\b)?", re.I)
+    # A compound ends at a comma, even if a new list starts immediately after.
+    rf"(?P<compound>\b(?:{_TENS}|{_SCALE})[-\s]+{_RUN}|(?:\bnumber\s+)?{_SCALED})|"
+    rf"(?P<label>\bnumber\s+)?(?P<body>{_DIGIT}(?P<more>(?:{_NEXT_DIGIT}|{_LIST_ITEM})*))", re.I)
 
 
 def _eligible(match: re.Match) -> bool:
-    if match["compound"] or match["scale"] or not (match["label"] or match["more"]):
+    if match["compound"] or not (match["label"] or match["more"]):
         return False
     return bool(re.search(r"[a-z]", match["body"], re.I))
-
-
-def has_numbers(text: str) -> bool:
-    return any(_eligible(m) for m in _NUMBERS.finditer(text))
 
 
 def format_numbers(text: str) -> str:
@@ -406,13 +405,19 @@ def format_numbers(text: str) -> str:
     return _NUMBERS.sub(render, text)
 
 
-def route_speech(text, decode):
-    """Keep Dictionary overrides of numeric phrases out of command routing."""
-    if decode and decode.get("corrected") == text and decode.get("heard"):
-        spoken = clean_speech(decode["heard"])
-        if spoken != text and has_numbers(spoken):
-            return spoken
-    return text
+def route_speech(text, decode, asr):
+    """Keep numeric corrections for the draft, preserving other command corrections."""
+    if not decode or decode.get("corrected") != text or not decode.get("heard"):
+        return text, decode
+    spoken = clean_speech(decode["heard"])
+    spans = [m.span() for m in _NUMBERS.finditer(spoken) if _eligible(m)]
+    spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", spoken))
+    if not spans:
+        return text, decode
+    lexicon = getattr(asr, "lexicon", None)
+    pairs = lexicon.pairs() if lexicon else ()
+    routed = substitute(spoken, pairs, protected=spans) if spoken != text else text
+    return routed, dict(decode, corrected=routed, numeric_speech=spoken)
 
 
 def draft_speech(text, decode, profile, asr):
@@ -420,13 +425,13 @@ def draft_speech(text, decode, profile, asr):
     if not decode or decode.get("corrected") != text:
         return text
     level = getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
-    if decode.get("heard"):
-        spoken = normalise(decode["heard"]) if level == "none" else clean_speech(decode["heard"])
+    if decode.get("numeric_speech") or (level == "none" and decode.get("heard")):
+        spoken = normalise(decode["heard"]) if level == "none" else decode["numeric_speech"]
         lexicon = getattr(asr, "lexicon", None)
-        if has_numbers(spoken):
+        if decode.get("numeric_speech"):
             pairs = lexicon.pairs() if lexicon else ()
             text = substitute(spoken, pairs, format_unmatched=format_numbers)
-        elif level == "none":
+        else:
             text = lexicon.apply(spoken) if lexicon else spoken
     return concise_speech(text) if level == "medium" else text
 

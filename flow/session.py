@@ -3047,10 +3047,7 @@ class Session:
             decode = result[5] if len(result) > 5 else None
             self.diag.write("decode", route=kind, ms=round(elapsed * 1000))
             if self.mode == DICTATE and kind in ("partial", "final") and text:
-                spoken = route_speech(text, decode)
-                if spoken != text:
-                    text = spoken
-                    decode = dict(decode, corrected=spoken)
+                text, decode = route_speech(text, decode, self.asr)
             if kind == "error":
                 self._emit("error", text)
             elif kind == "partial":

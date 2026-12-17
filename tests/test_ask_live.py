@@ -140,10 +140,10 @@ class AskLiveTest(unittest.TestCase):
         self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
         self.window.toggle_hands_free()
         self.s.profile.cleanup_level = "medium"
-        phrase = "We left in order to be on time."
+        phrase = "We left in order to be number one."
         self.capture.events = [("text", phrase, {"corrected": phrase, "heard": "Um, " + phrase})]
         self.live.tick()
-        self.assertEqual(draft[0], "Typed in order to test. We left to be on time.")
+        self.assertEqual(draft[0], "Typed in order to test. We left to be number one.")
 
     def test_spoken_development_request_is_a_normal_planning_turn(self):
         self.window.view = Mock()

@@ -71,10 +71,20 @@ class CleanupLevels(TestCase):
     def test_decimals_and_versions(self):
         self.check_dictation("three point five", "3.5")
         self.check_dictation("zero point zero five", "0.05")
+        self.check_dictation("three point five 1.2.0", "3.5 1.2.0")
         self.check_dictation("one dot two dot zero", "1.2.0")
         self.check_dictation("Number one, version one dot two dot zero, value three point five.",
                              "Number 1, version 1.2.0, value 3.5.")
         self.check_dictation("Use 2 dot zero, 3.5 and 1.2.0.", "Use 2.0, 3.5 and 1.2.0.")
+
+    def test_list_labels_do_not_consume_following_prose_or_compounds(self):
+        self.check_dictation("Number one, one of the reasons is cost.",
+                             "Number 1, one of the reasons is cost.")
+        self.check_dictation("Number one, two hundred people attended.",
+                             "Number 1, two hundred people attended.")
+        self.check_dictation("one, two, one of the reasons", "1, 2, one of the reasons")
+        self.check_dictation("one hundred, two, three", "one hundred, 2, 3")
+        self.check_dictation("twenty one, two, three", "twenty one, 2, 3")
 
     def test_ambiguous_numbers(self):
         for raw in ("the point is", "one dot", "dot zero", "twenty one", "one of the reasons",
@@ -106,6 +116,21 @@ class CleanupLevels(TestCase):
     def test_labels_do_not_trigger_commands(self):
         self.check_dictation("number one", "boom", "number one -> boom")
         self.check_dictation("number one", "boom", "number 1 -> boom")
+
+    def test_numeric_dictionary_entries_cannot_send_a_held_draft(self):
+        for raw in ("number 1", "3.5"):
+            self.s.asr.lexicon.path.write_text(f"{raw} -> boom")
+            self.s.draft.clear()
+            self.s.draft.append("Keep this.")
+            self.decode(raw)
+            self.assertNotIn("send", [event.kind for event in self.s.events()])
+            self.assertEqual(self.s.draft.text, "Keep this. boom")
+
+    def test_commands_keep_unrelated_dictionary_corrections(self):
+        self.s.asr.lexicon.path.write_text("open eye -> OpenAI\nnumber one -> boom")
+        self.s.draft.append("Use OpenAI here.")
+        self.decode("change open eye to number one")
+        self.assertEqual(self.s.draft.text, "Use number one here.")
 
     def test_only_single_digits_after_labels(self):
         raw = "Keep number 4, number twenty one, number one hundred and one of the reasons."

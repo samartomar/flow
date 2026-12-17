@@ -183,6 +183,7 @@ def pairs(text: str) -> list[tuple[str, str]]:
 
 
 def substitute(text: str, corrections: Sequence[tuple[str, str]], *,
+               protected: Sequence[tuple[int, int]] = (),
                format_unmatched: Callable[[str], str] | None = None) -> str:
     """Apply declared corrections to one line of decoded text.
 
@@ -216,6 +217,8 @@ def substitute(text: str, corrections: Sequence[tuple[str, str]], *,
     pattern = re.compile(r"(?<!\w)(?:" + "|".join(phrase(w) for w in ordered) + r")(?!\w)", re.I)
 
     def replacement(match: re.Match) -> str:
+        if any(start < match.end() and match.start() < end for start, end in protected):
+            return match[0]
         return lookup[" ".join(match[0].split()).lower()]
 
     if format_unmatched is None:
