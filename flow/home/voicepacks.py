@@ -43,7 +43,7 @@ from .models import human
 #: for the engine to be there, `size` what the install fetches, measured 2026-09-23 on
 #: PyPI for piper-tts 1.8.0, the version pinned below: its
 #: Windows wheel is 34.1 MB (onnxruntime, which it runs on,
-#: already came with faster-whisper); edge-tts and aiohttp with its eight small
+#: ships with Flow); edge-tts and aiohttp with its eight small
 #: dependencies are about 2 MB.
 #:
 #: The number after `>=` is also the oldest copy that works, and `outdated` reads it: an

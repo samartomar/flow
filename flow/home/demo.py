@@ -66,42 +66,13 @@ class FakeParakeet:
         """Where it runs: the GPU build reports its backend, the others the CPU."""
         return "cuda" if self.variant == "gpu" else "cpu"
 
-    def text(self, audio, *, final: bool = False, hotwords: str = "") -> str:
-        return ""
-
     def unload(self) -> None:
         self.loaded = False
 
 
-class FakeTranscriber:
-    engine = "whisper"
-
-    def __init__(self) -> None:
-        self._asked = (None, None)
-        self.device = "cuda"
-        self.loading = False
-        self.loaded = True
-        self.lexicon = None
-        self.swaps: list[tuple] = []
-
-    @property
-    def asked(self):
-        return self._asked
-
-    @property
-    def names(self):
-        from ..asr import default_models
-
-        auto = default_models(self.device)
-        return (self._asked[0] or auto[0], self._asked[1] or auto[1])
-
-    def swap(self, partial, final, device=None) -> bool:
-        before = self.names
-        self._asked = (partial, final)
-        if device and device != "auto":
-            self.device = device
-        self.swaps.append((partial, final, device))
-        return before != self.names
+class FakeTranscriber(FakeParakeet):
+    def __init__(self):
+        super().__init__("v2-int8")
 
     #: What the pretend decoder hears for each accuracy sentence: the kind of misses an
     #: accent produces, so the demo's check has something to show.
@@ -111,7 +82,7 @@ class FakeTranscriber:
         "Send the summary": "Send the summary to Semir and set up a meeting on Thursday afternoon.",
     }
 
-    def text(self, audio, *, final: bool = False, hotwords: str = "") -> str:
+    def text(self, audio, *, final: bool = False) -> str:
         """A take shorter than ten seconds is an accuracy sentence, heard in order; a
         longer one is the tuning passage. The pretend decoder cannot know which sentence
         was read, so it takes them in turn — the demo reads them in turn too."""
@@ -389,13 +360,6 @@ class FakeSession:
 
     def warm(self) -> None:
         self.warmed += 1
-
-    def set_models(self, partial, final, device=None, *, installed_only=False) -> bool:
-        self.asr.swap(partial, final, device)
-        if self.profile is not None:
-            self.profile.partial_model, self.profile.final_model = partial, final
-            self.profile.save()
-        return True
 
     @property
     def engine(self) -> str:
@@ -729,12 +693,11 @@ def main(argv=None) -> int:
     ap.add_argument("--first-run", action="store_true",
                     help="open at the first run's eight steps, as a new profile does")
     ap.add_argument("--parakeet", action="store_true",
-                    help="pretend the Parakeet add-on and its model are installed, so the "
+                    help="pretend the Parakeet runtime and its model are installed, so the "
                          "Models page shows the engine choice enabled")
     ap.add_argument("--gpu-first-run", action="store_true",
                     help="pretend a first run on a PC with a GPU: the Parakeet GPU build is "
-                         "not installed and its background download is part way through, so "
-                         "the first run's model step shows that instead of Whisper's pair")
+                         "not installed and its background download is part way through")
     ap.add_argument("--old-voices", action="store_true",
                     help="pretend the Microsoft voices were added before October 2026 and "
                          "one is chosen: the service refuses that copy, so Preview says why "
@@ -748,19 +711,19 @@ def main(argv=None) -> int:
         parakeet.runtime_installed = lambda: (True, "")
         parakeet.gpu_backend = lambda: ("cuda", "")
         parakeet.model_present = lambda key, model_dir=None: not (
-            args.gpu_first_run and key == "gpu")
+            args.gpu_first_run and key == "v2-gpu")
     home, _session = build(kept=args.history)
     if args.old_voices:
         old_voices(home, _session)
     if args.gpu_first_run:
         import threading as _threading
 
-        from .models import PARAKEET_GPU, Download
-
-        home.gpu_auto = "fetch"
-        home.models.downloads._jobs[PARAKEET_GPU.name] = Download(
-            PARAKEET_GPU.name, done=int(PARAKEET_GPU.size * 0.43), total=PARAKEET_GPU.size,
-            then_use="engine", cancel=_threading.Event())
+        from .models import PARAKEET_V2_GPU, Download
+        home.build_choices = ("v2-gpu", "gpu")
+        home.default_build = home.requested_build = "v2-gpu"
+        home.models.downloads._jobs[PARAKEET_V2_GPU.name] = Download(
+            PARAKEET_V2_GPU.name, done=int(PARAKEET_V2_GPU.size * 0.43), total=PARAKEET_V2_GPU.size,
+            then_use="build", cancel=_threading.Event())
     page = "start" if args.first_run else "home"
     url = home.url(page)
     print(url, flush=True)

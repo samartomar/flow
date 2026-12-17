@@ -159,14 +159,11 @@
     }).join("")}</div>`;
   const bars = (n = 12, cls = "") => `<span class="meter ${cls}" data-meter="${n}">${"<i></i>".repeat(n)}</span>`;
   const human = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
-  const ENGINE_WORD = {parakeet: "Parakeet", native: "Apple speech", whisper: "Whisper"};
+  const ENGINE_WORD = {parakeet: "Parakeet", native: "Apple speech"};
   const AGENT_WORD = {
     claude: "Claude Code", codex: "Codex", kimi: "Kimi Code",
     opencode: "OpenCode", copilot: "Copilot", "kiro-cli": "Kiro CLI", agy: "Antigravity",
   };
-  // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
-  // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
-  const wordsSteer = () => !live || live.engine === "whisper";
   // ------------------------------------------------------------------ the rail
   const NAV = [
     { id: "home", label: "Home", icon: "home" },
@@ -370,7 +367,7 @@
     recoveryMode = true;
     live = {
       health: "stopped", mode: "dictate", capturing: false, level_db: -90,
-      mic: {name: "", level: 0}, models: null, engine: "whisper", cli: "",
+      mic: {name: "", level: 0}, models: null, engine: "parakeet", cli: "",
       activity: "", lent: "", failures: [{
         code: "core_crashed", level: 4,
         sentence: "Dictation has stopped. Restart it before your next hold.",
@@ -539,9 +536,8 @@
 
   // ------------------------------------------------------------------ Models
   // What a switch is switching to, in the words the page uses for it.
-  const PK_LABEL = { fp32: "Accurate", int8: "Light", gpu: "GPU" };
-  const switchName = (s) => s.engine === "parakeet"
-    ? `Parakeet ${PK_LABEL[s.variant] || "Accurate"}` : "Whisper";
+  const PK_LABEL = { fp32: "Accurate", int8: "Light", gpu: "GPU", "v2-int8": "English v2", "v2-gpu": "English v2 GPU" };
+  const switchName = (s) => `Parakeet ${PK_LABEL[s.variant] || ""}`;
 
   function modelActions(m, busy, sw, manageOnly = false) {
     if (!m.catalog) return "";
@@ -554,7 +550,7 @@
     if (dl && dl.state === "running") {
       const total = dl.total || 0;
       const pct = total ? Math.min(100, Math.round((dl.done / total) * 100))
-        : dl.files_total ? Math.round((dl.files_done / dl.files_total) * 100) : 0;
+        : 0;
       const said = total ? `${human(dl.done)} of ${human(total)}` : "starting";
       return `<div class="col"><div class="progress ${pct ? "" : "busy"}"><div data-w="${pct}"></div></div>
         <div class="row"><span class="note">Downloading - ${esc(said)}</span><button type="button" class="btn ghost sm" data-act="cancel" data-name="${esc(m.name)}">Cancel</button></div></div>`;
@@ -658,55 +654,24 @@
     </section>`;
   }
 
-  let browsingEngine = "";
   function renderModels(d) {
     const sp = d.speech;
     const ag = d.agent;
     const vo = d.voice;
     const gpu = sp.gpu;
-    // Whisper reports "cuda"; the Parakeet GPU build reports the backend it runs on.
-    const onGpu = sp.device === "cuda" || sp.device === "vulkan";
-    // The tier dropdowns are Whisper's: Parakeet is an engine, chosen by the control above.
-    const catalog = sp.models.filter((m) => m.catalog && m.engine === "whisper");
-    const activeEngine = sp.engine || "whisper";
-    const engine = browsingEngine || activeEngine;
-    const engines = sp.engines || [];
-    const parakeet = engines.find((e) => e.id === "parakeet") || {};
-    const engineControl = sp.engine_switchable && engines.length > 1 ? `
-        <div class="row wrap"><span class="note">Browse models</span>
-          <div class="seg" role="group" aria-label="Speech engine">${engines.map((e) =>
-            `<button type="button" aria-pressed="${e.id === engine ? "true" : "false"}" data-act="engine" data-value="${esc(e.id)}" ${e.available ? "" : "disabled"} ${e.why ? `title="${esc(e.why)}"` : ""}>${esc(e.label)} &middot; ${esc(e.maker)}</button>`).join("")}</div></div>
-        ${engines.filter((e) => !e.available).map((e) => `<p class="note warn">${esc(e.why.charAt(0).toUpperCase() + e.why.slice(1))}</p>`).join("")}` : "";
-    // A model the profile or a flag names that is not in the list (one Flow stopped listing)
-    // is still the choice, so it is shown as chosen instead of the select claiming Automatic.
-    const outside = (chosen) => chosen && !catalog.some((m) => m.name === chosen)
-      ? [`<option value="${esc(chosen)}" selected>${esc(chosen)} - no longer listed</option>`] : [];
-    const option = (tier, chosen, auto) => [`<option value="" ${chosen ? "" : "selected"}>Automatic (${esc(auto)})</option>`]
-      .concat(catalog.map((m) => `<option value="${esc(m.name)}" ${m.name === chosen ? "selected" : ""}>${esc(m.name)}${m.installed ? "" : " - download required"}</option>`))
-      .concat(outside(chosen))
-      .join("");
+    const onGpu = sp.device === "cuda" || sp.device === "vulkan" || sp.device === "metal";
     const sstate = sp.switch || null;
-    // The engine control filters the table: Whisper shows Whisper's rows, Parakeet its two.
-    const shown = sp.models.filter((m) => (m.engine || "whisper") === (engine === "parakeet" ? "parakeet" : "whisper"));
-    const otherModels = sp.models.filter((m) => m.catalog && !shown.includes(m));
-    const now = sp.models.filter((m) => m.in_use.length);
-    const finalNow = (now.find((m) => m.in_use.includes("final")) || {}).name || sp.automatic.final;
-    const partialNow = (now.find((m) => m.in_use.includes("partial")) || {}).name || sp.automatic.partial;
-    // The figure worth pointing at is the lowest in the table on screen, so each tab marks
-    // its own best rather than Whisper's never being marked beside Parakeet's.
+    const shown = sp.models;
     const measured = shown.filter((m) => m.errors != null).map((m) => m.errors);
     const bestErrors = measured.length ? Math.min(...measured) : null;
     const rows = shown.map((m) => {
       const tags = [];
       if (m.in_use.includes("final")) tags.push('<span class="badge green"><span class="dot green"></span>in use: pasted words</span>');
       if (m.in_use.includes("partial")) tags.push('<span class="badge green"><span class="dot green"></span>in use: live preview</span>');
-      if (m.name === sp.automatic.final && !m.in_use.includes("final")) tags.push('<span class="badge">recommended here</span>');
-      // Where the speed was measured when it is not the GTX 1070 the Whisper rows were: the
-      // two ONNX builds on a CPU. The GPU build is on that same card, and says which backend.
       const basis = m.speed_basis ? `<span class="fine">on ${esc(m.speed_basis)}</span>`
         : m.backend ? `<span class="fine">via ${esc(m.backend)}</span>` : "";
       return `<div class="tr ${m.in_use.length ? "using" : ""}" role="row">
-        <div class="col" role="cell"><div class="name"><span class="mono">${esc(m.name)}</span>${tags.join("")}</div>${m.maker ? `<span class="fine">${esc(m.family || "Whisper")}, by ${esc(m.maker)}</span>` : ""}${m.note ? `<span class="fine">${esc(m.note)}</span>` : ""}</div>
+        <div class="col" role="cell"><div class="name"><span class="mono">${esc(m.name)}</span>${tags.join("")}</div>${m.maker ? `<span class="fine">${esc(m.family)}, by ${esc(m.maker)}</span>` : ""}${m.note ? `<span class="fine">${esc(m.note)}</span>` : ""}</div>
         <div role="cell" class="note">${esc(m.size_text)}</div>
         <div role="cell">${m.errors != null ? `<span class="${m.errors === bestErrors ? "good" : ""}">${m.errors.toFixed(1)}</span>` : '<span class="fine">&ndash;</span>'}</div>
         <div role="cell" class="note">${m.speed != null ? `<div class="col"><span>${m.speed}&times;</span>${basis}</div>` : "&ndash;"}</div>
@@ -779,46 +744,22 @@
         <div class="col grow">
           <div class="row wrap"><b>${esc(gpu ? gpu.name : (MAC ? "No GPU found" : "No NVIDIA GPU found"))}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
             <span class="badge ${onGpu ? "green" : ""}">${onGpu ? '<span class="dot green"></span>speech runs on the GPU' : "speech runs on the CPU"}</span>
-            ${engine !== "parakeet" && sp.compute_types.includes("int8") && onGpu && !sp.compute_types.includes("float16") ? '<span class="badge">int8</span>' : ""}</div>
-          <p class="note">${activeEngine === "parakeet" ? (parakeet.is_gpu ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
-            : esc(sp.why_cpu || "The CPU runs the smaller models in time; the large ones need a GPU.")}</p>
+          </div>
+          ${onGpu ? '<p class="note">Parakeet is running on this GPU through parakeet.cpp.</p>' : ""}
         </div>
       </div></section>
       <section class="card">
         <div class="row wrap"><h2 class="grow">Speech recognition</h2>${sp.loading ? '<span class="badge"><span class="dot blue"></span>loading a model</span>' : ""}
-          <span class="note">${esc(sp.cache.text)} on ${HERE}</span><button type="button" class="btn sm" data-act="open" data-what="${engine === "parakeet" ? "parakeet" : "models"}">${icon("folder", C.text, 14)}Open folder</button></div>
-        <p class="note">Parakeet from NVIDIA is the engine Flow uses on a PC with a GPU: the most accurate model measured here, and the fastest. Whisper from OpenAI is the engine for Hindi, for a PC without a GPU, and for the rest of what Parakeet does not hear. Both are downloaded from Hugging Face (the Parakeet GPU helper, parakeet.cpp, from GitHub) and run on ${HERE}; nothing you say is sent to either.</p>
-        ${engineControl}
-        <p class="note">Active engine: <b>${esc(activeEngine)}</b></p>
+          <span class="note">${esc(sp.cache.text)} on ${HERE}</span><button type="button" class="btn sm" data-act="open" data-what="parakeet">${icon("folder", C.text, 14)}Open folder</button></div>
+        <p class="note">Active engine: <b>${esc(ENGINE_WORD[sp.engine])}</b></p>
         ${switchStrip(sstate)}
-        ${engine !== activeEngine
-          ? (engine === "whisper"
-            ? `<p class="note">${sp.whisper_downloads_needed.length ? `Download ${esc(sp.whisper_downloads_needed.join(", "))}, then select Whisper · OpenAI to use it.` : "Select Whisper · OpenAI to use your models."}</p>`
-            : '<p class="note">Download a build below, then choose Use this.</p>')
-          : engine === "parakeet"
-          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${parakeet.is_gpu ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${parakeet.english_only ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : parakeet.is_gpu ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
-          : `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> for the words that get pasted, <span class="mono">${esc(partialNow)}</span> for the live preview.</p>`}
-        ${engine === "whisper" && activeEngine === engine && sp.swappable ? `<div class="choose">
-          <label>Words that get pasted<select id="final-model">${option("final", sp.chosen.final, sp.automatic.final)}</select></label>
-          <label>Live preview<select id="partial-model">${option("partial", sp.chosen.partial, sp.automatic.partial)}</select></label>
-          <label>Run speech on<select id="decode-device">${[["", "Automatic"], ["cuda", "The GPU"], ["cpu", "The CPU"]].map(([v, t]) =>
-            `<option value="${v}" ${(sp.device_asked === v || (!v && sp.device_asked === "auto")) ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-        </div>
-        <div class="row"><button type="button" class="btn primary" data-act="use-models">Use these</button><p class="note">Choose Download below for any missing model.</p></div>`
-        : engine !== activeEngine || engine === "parakeet" ? "" : '<p class="note">This speech engine has no models to choose between.</p>'}
-        ${engine === "parakeet" && sp.cache.legacy_bytes ? `<div class="row wrap"><p class="note grow">An earlier Flow left Parakeet files here that this version does not use (${esc(sp.cache.legacy_text)}).</p><button type="button" class="btn sm" data-act="legacy-delete">Remove them</button></div>` : ""}
-        <h3 class="table-head">${engine === "parakeet" ? "Parakeet versions" : "Whisper models"}</h3>
-        <div class="table" role="table" aria-label="${engine === "parakeet" ? "Parakeet versions" : "Whisper models"}">
+        ${sp.cache.legacy_bytes ? `<div class="row wrap"><p class="note grow">An earlier Flow left Parakeet files here that this version does not use (${esc(sp.cache.legacy_text)}).</p><button type="button" class="btn sm" data-act="legacy-delete">Remove them</button></div>` : ""}
+        <h3 class="table-head">Parakeet versions</h3>
+        <div class="table" role="table" aria-label="Parakeet versions">
           <div class="tr head" role="row"><span class="label" role="columnheader">Model</span><span class="label" role="columnheader">Size</span><span class="label" role="columnheader">Errors / 100 words</span><span class="label" role="columnheader">Speed</span><span role="columnheader"></span></div>
           ${rows}
         </div>
-        ${otherModels.length ? `<h3>${engine === "parakeet" ? "Whisper" : "Parakeet"} models</h3>
-          ${otherModels.map((m) => `<div class="row"><span class="mono grow">${esc(m.name)}</span>
-            <span class="note">${esc(m.size_text)}</span>${modelActions(m, sp.loading, sstate, true)}</div>`).join("")}` : ""}
-        ${engine !== "parakeet" && sp.unlisted && sp.unlisted.names.length ? `<div class="row wrap"><p class="note grow">Flow no longer lists ${sp.unlisted.names.length === 1 ? "this Whisper model" : `these ${sp.unlisted.names.length} Whisper models`}, still on ${HERE}: <span class="mono">${sp.unlisted.names.map(esc).join(", ")}</span> (${esc(sp.unlisted.text)}). They keep working if a flag names them; removing them frees the space.</p><button type="button" class="btn sm" data-act="unlisted-delete" data-names="${esc(sp.unlisted.names.join(", "))}" data-text="${esc(sp.unlisted.text)}">Remove ${sp.unlisted.names.length} model${sp.unlisted.names.length === 1 ? "" : "s"} (${esc(sp.unlisted.text)})</button></div>` : ""}
-        <p class="fine">${engine === "parakeet"
-          ? "Errors per 100 words were measured on 300 clips of accented English (EdAcc), the same clips as the Whisper models; speed is how many times faster than you talk. The Accurate and Light versions were measured on a CPU with 8 threads, so they are not comparable to the Whisper speeds; the GPU version was measured on the same GTX 1070 as the Whisper speeds, through CUDA or Vulkan as marked. They compare the models - your own voice is its own measurement. Parakeet is NVIDIA's model (CC-BY-4.0), run through onnx-asr and parakeet.cpp (MIT)."
-          : `Errors per 100 words and speed were measured on ${esc(sp.measured_on)}; speed is how many times faster than you talk. They compare the models - your own voice is its own measurement.`}</p>
+        <p class="fine">The Accurate and Light versions were measured on a CPU with 8 threads. GPU speeds were measured on a GTX 1070 for CUDA and Vulkan, and on an M5 Pro for Metal. Flow runs NVIDIA Parakeet (CC-BY-4.0) through onnx-asr and parakeet.cpp (MIT).</p>
       </section>
 `}
       <div class="split">
@@ -1083,15 +1024,15 @@
         <span class="note grow">you fixed this ${l.times} times</span>
         ${l.status === "offer" ? `<button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("check", C.text, 14)}Always fix</button>
           <button type="button" class="btn ghost sm" data-act="learned" data-action="never" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">Never</button>`
-          : l.status === "fixed" ? '<span class="badge green">fixed every time</span>' : `<span class="badge">${wordsSteer() ? "listened for, not fixed" : "not fixed"}</span>`}
-        <button type="button" class="icon-btn" aria-label="Forget ${esc(l.wrong)} to ${esc(l.right)}" title="Forget it: Flow stops fixing it${wordsSteer() ? " and listening for it" : ""}" data-act="learned" data-action="forget" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("x", C.soft, 14)}</button>
+          : l.status === "fixed" ? '<span class="badge green">fixed every time</span>' : `<span class="badge">not fixed</span>`}
+        <button type="button" class="icon-btn" aria-label="Forget ${esc(l.wrong)} to ${esc(l.right)}" title="Forget this learned correction" data-act="learned" data-action="forget" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("x", C.soft, 14)}</button>
       </div>`).join("");
     const corrections = d.corrections.map((c) => `
       <div class="pair"><span class="mono wrong">${esc(c.wrong)}</span>${icon("arrow", C.soft, 14)}<span class="mono right">${esc(c.right)}</span><span class="grow"></span>
         <button type="button" class="icon-btn" aria-label="Remove the correction for ${esc(c.wrong)}" data-act="correction-remove" data-wrong="${esc(c.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
     return `
       <section class="card">
-        <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} of ${d.cap} lines</span>
+        <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} lines</span>
           <button type="button" class="btn ghost sm" data-act="open" data-what="lexicon">${icon("folder", C.muted, 14)}The file</button></div>
         <div class="col">
           <div class="row"><span class="dot amber"></span><span class="label amber">Learned from your fixes</span></div>
@@ -1349,7 +1290,7 @@
     const c = d.corrections;
     const pairs = c.pairs.map((p) => `<div class="correction-pair"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">${esc(p.source)}</span><span class="note">${p.used ? `${p.used} times` : "Not yet"}</span><button type="button" class="icon-btn" aria-label="Remove ${esc(p.wrong)}" data-act="correction-remove" data-wrong="${esc(p.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
     const learned = c.learned.filter((p) => p.status === "offer").map((p) => `<div class="correction-pair offer"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">Fixed ${p.times} times</span><button type="button" class="btn sm" data-act="learned" data-action="never" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Not this one</button><button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Keep</button></div>`).join("");
-    const corrections = `<div class="toolbar"><span class="note grow">${c.used} of ${c.cap} lines${c.legacy_lines ? `, including ${c.legacy_lines} kept for Whisper` : ""}</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
+    const corrections = `<div class="toolbar"><span class="note grow">${c.used} lines${c.legacy_lines ? `, including ${c.legacy_lines} kept for Whisper` : ""}</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
       <section class="card correction-form"><div class="row wrap"><input id="fix-wrong" class="input grow" placeholder="When Flow writes this" aria-label="When Flow writes this" maxlength="40">${icon("arrow", C.soft, 15)}<input id="fix-right" class="input grow" placeholder="Write this instead" aria-label="Write this instead" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add by example</button></div></section>
       <section class="card flush">${pairs || '<p class="note pad">No corrections yet. Add one by example.</p>'}${learned}</section>`;
     const say = `<section class="card"><h2>Things you can say</h2><div class="commands-grid">${d.commands.map((row) => `<div class="command"><strong>&ldquo;${esc(row.say)}&rdquo;</strong><span class="note">${esc(row.does)}</span></div>`).join("")}</div></section>`;
@@ -1817,14 +1758,6 @@
     cancel: (el) => run(() => api("models/cancel", { name: el.dataset.name }), "Cancelled"),
     delete: (el) => askConfirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`,
       () => run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`)),
-    engine: (el) => {
-      browsingEngine = el.dataset.value;
-      const sp = data.speech;
-      if (browsingEngine === "whisper" && sp.engine !== "whisper" && !sp.whisper_downloads_needed.length) {
-        return run(() => api("models/engine", {engine: "whisper"}), "Choosing Whisper");
-      }
-      redraw();
-    },
     "build-use": () => {
       const chosen = selectedSpeechBuild(data.speech.builds);
       if (!chosen) return toast("Choose weights available for that language", true);
@@ -1835,15 +1768,8 @@
     "pk-use": (el) => run(() => api("models/engine", { engine: "parakeet", variant: el.dataset.value, installed_only: true }),
       "Choosing that Parakeet"),
     "engine-cancel": () => run(() => api("models/engine/cancel", {}), "Cancelled"),
-    "unlisted-delete": (el) => askConfirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? You can download any of them again.`,
-      () => run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed")),
     "legacy-delete": () => askConfirm("Remove the old Parakeet files? This version does not use them.",
       () => run(() => api("models/delete", { name: "sherpa-onnx-legacy" }), "Removed")),
-    "use-models": () => run(() => api("models/use", {
-      installed_only: true,
-      final: value("final-model") || null, partial: value("partial-model") || null,
-      device: value("decode-device") || "auto",
-    }), "Switching models - the pill shows the load"),
     "cli-model": () => run(() => api("agent", { model: value("cli-model") || "" }), "Saved"),
     "cli-timeout": () => run(() => api("agent", { timeout: Number(value("cli-timeout")) }), "Saved"),
     effort: (el) => run(() => api("agent", { effort: el.dataset.value }), `Effort: ${el.dataset.value}`),

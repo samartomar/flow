@@ -1,13 +1,4 @@
-"""Flow Home's engine control: choosing Whisper or Parakeet on the Models page.
-
-Driven through `FakeSession`, the same pretend session `python -m flow.home.demo` serves,
-so what is asserted is the page's contract with the API: the payload (engines, availability
-and the reason, the Parakeet row and the basis its speed was measured on), the switch
-and its refusals, and the row's download, cancel and delete through the same manager the
-Whisper rows use. `Session.set_engine` itself is `test_engine_switch.py`.
-
-Nothing here touches the network, a model, or the real `~/.flow`.
-"""
+"""Parakeet model availability, switching and downloads through Home."""
 
 import sys
 import tempfile
@@ -52,10 +43,7 @@ class _Case(unittest.TestCase):
                               self.state["model"] and self.state.get(key, False)),
             mock.patch.object(parakeet, "gpu_backend",
                               side_effect=lambda: self.state["backend"]),
-            mock.patch.object(models_mod, "on_disk", return_value={}),
-            mock.patch.object(models_mod, "complete", return_value=False),
             mock.patch.object(models_mod, "gpu", return_value=None),
-            mock.patch.object(models_mod, "compute_types", return_value=[]),
         )
         for patch in patches:
             patch.start()
@@ -75,33 +63,12 @@ class _Case(unittest.TestCase):
 
 
 class TestThePayload(_Case):
-    def test_switching_back_uses_local_and_retired_whisper_choices(self):
-        self.post("parakeet")
-        local_model = Path(self.tmp.name) / "my-whisper"
-        local_model.mkdir()
-        (local_model / "model.bin").touch()
-        retired = models_mod.RETIRED[0]
-        with mock.patch.object(self.h.session, "whisper_model_names", create=True,
-                               return_value=(str(local_model), retired.name)), \
-                mock.patch.object(models_mod, "complete", side_effect=lambda repo: repo == retired.repo):
-            self.assertEqual(self.page()["whisper_downloads_needed"], [])
-
-    def test_only_the_missing_catalog_tier_needs_a_download_before_switching(self):
-        self.post("parakeet")
-        with mock.patch.object(self.h.session, "whisper_model_names", create=True,
-                               return_value=("medium.en", "small.en")):
-            self.assertEqual(self.page()["whisper_downloads_needed"], ["small.en"])
-
     def test_it_lists_the_engines_and_which_one_is_running(self):
         sp = self.page()
-        self.assertEqual(sp["engine"], "whisper")
+        self.assertEqual(sp["engine"], "parakeet")
         self.assertTrue(sp["engine_switchable"])
         engines = {e["id"]: e for e in sp["engines"]}
-        # Parakeet first: it is the primary engine (decisions.md 2026-10-05), and the page
-        # draws the control in this order.
-        self.assertEqual(list(engines), ["parakeet", "whisper"])
-        self.assertEqual((engines["whisper"]["label"], engines["whisper"]["maker"]),
-                         ("Whisper", "OpenAI"))
+        self.assertEqual(list(engines), ["parakeet"])
         self.assertEqual((engines["parakeet"]["label"], engines["parakeet"]["maker"]),
                          ("Parakeet", "NVIDIA"))
         self.assertTrue(engines["parakeet"]["available"])
@@ -111,8 +78,7 @@ class TestThePayload(_Case):
         self.state["runtime"] = (False, "no")
         entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
         self.assertFalse(entry["available"])
-        self.assertIn("Parakeet add-on", entry["why"])
-        self.assertIn('uv pip install -e ".[parakeet]"', entry["why"])
+        self.assertIn("uv sync", entry["why"])
 
     def test_the_parakeet_row_is_measured_and_labelled_on_the_cpu(self):
         rows = {r["name"]: r for r in self.page()["models"]}
@@ -126,13 +92,12 @@ class TestThePayload(_Case):
         self.assertNotIn("blind", row)  # no catalog row is marked blind any more
         self.assertEqual(row["size"], parakeet.VARIANTS["fp32"].bytes)  # the download, until here
         self.assertEqual({n for n, r in rows.items() if r["speed_basis"]}, {PK, PK8, PKV2})  # the GPU row has none
-        self.assertEqual(rows["large-v3"]["family"], "Whisper")
 
     def test_a_row_whose_runtime_is_missing_is_not_offered_for_download(self):
         self.assertEqual({r["name"]: r for r in self.page()["models"]}[PK]["blocked"], "")
         self.state["runtime"] = (False, "no")
         rows = {r["name"]: r for r in self.page()["models"]}
-        self.assertIn("Parakeet add-on", rows[PK]["blocked"])
+        self.assertIn("uv sync", rows[PK]["blocked"])
         self.assertTrue(all(r["blocked"] == "" for n, r in rows.items() if n not in PARAKEET_ROWS))
 
     def test_an_installed_parakeet_reports_its_size_on_disk(self):
@@ -141,21 +106,12 @@ class TestThePayload(_Case):
         self.assertTrue(row["installed"])
         self.assertEqual(row["size"], 670_000_000)
 
-    def test_parakeet_is_never_a_whisper_tier_choice(self):
-        self.assertNotIn(PK, models_mod.BY_NAME)
-        status, _body = self.h.call("POST", "/api/models/use", {"final": PK})
-        self.assertEqual(status, 400)
-        self.assertEqual(self.h.session.asr.swaps, [])
-
-    def test_the_page_script_keeps_it_out_of_the_tier_dropdowns(self):
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn('m.catalog && m.engine === "whisper"', js)
-        self.assertIn('data-act="engine"', js)
-        # The speed is never shown without the basis it was measured on.
-        self.assertIn("m.speed_basis", js)
-
 
 class TestSwitching(_Case):
+    def setUp(self):
+        super().setUp()
+        self.h.session.asr.variant = "fp32"
+
     def test_choosing_parakeet_switches_and_remembers_it(self):
         status, body = self.post("parakeet")
         self.assertEqual(status, 200)
@@ -163,22 +119,13 @@ class TestSwitching(_Case):
         self.assertEqual(self.h.profile.engine, "parakeet")
         rows = {r["name"]: r for r in body["speech"]["models"]}
         self.assertEqual(rows[PKV2]["in_use"], ["partial", "final"])
-        self.assertEqual(rows["large-v3"]["in_use"], [])
-        self.assertFalse(body["speech"]["swappable"])  # one model: nothing to choose
-
-    def test_and_back_to_whisper(self):
-        self.post("parakeet")
-        _status, body = self.post("whisper")
-        self.assertEqual(body["speech"]["engine"], "whisper")
-        self.assertEqual(self.h.profile.engine, "whisper")
-        self.assertTrue(body["speech"]["swappable"])
 
     def test_a_missing_runtime_is_an_error_with_the_fix_and_nothing_changes(self):
         self.state["runtime"] = (False, "no")
         status, body = self.post("parakeet")
         self.assertEqual(status, 400)
-        self.assertIn("Parakeet add-on", body["error"])
-        self.assertEqual(self.h.session.engine, "whisper")
+        self.assertIn("uv sync", body["error"])
+        self.assertEqual(self.h.session.engine_variant, "fp32")
 
     def test_a_missing_model_downloads_first_and_switches_when_it_lands(self):
         self.state["model"] = False
@@ -188,32 +135,26 @@ class TestSwitching(_Case):
         start.assert_called_once()
         self.assertEqual(start.call_args.args[0].name, PKV2)
         self.assertEqual(start.call_args.kwargs.get("then_use"), "engine")
-        self.assertEqual(self.h.session.engine, "whisper")  # not silently switched
+        self.assertEqual(self.h.session.engine_variant, "fp32")
 
         self.state["model"] = True
         job = models_mod.Download(PKV2, state="done", then_use="engine")
         self.h.home._downloaded(job)
-        self.assertTrue(self.wait(lambda: self.h.session.engine == "parakeet"))
-
-    def test_choosing_whisper_ends_a_download_that_was_waiting_to_switch(self):
-        job = models_mod.Download(PK, then_use="engine")
-        with mock.patch.object(models_mod.Downloader, "jobs", return_value={PK: job}):
-            self.post("whisper")
-        self.assertEqual(job.then_use, "")
+        self.assertTrue(self.wait(lambda: self.h.session.engine_variant == "v2-int8"))
 
     def test_a_refusal_from_the_session_is_the_pages_error(self):
         self.h.session.engine_hard_refusal = lambda name, variant=None: "stop listening first"
         status, body = self.post("parakeet")
         self.assertEqual(status, 400)
         self.assertEqual(body["error"], "stop listening first")
-        self.assertEqual(self.h.session.engine, "whisper")
+        self.assertEqual(self.h.session.engine_variant, "fp32")
 
     def test_an_unknown_engine_is_refused(self):
         self.assertEqual(self.post("deepgram")[0], 400)
 
     def test_the_route_answers_a_page_and_not_an_acknowledgement(self):
         # test_home pins that only `open` and `replies/preview` answer `{"ok": True}`.
-        status, body = self.post("whisper")
+        status, body = self.post("parakeet")
         self.assertEqual(status, 200)
         self.assertIn("speech", body)
 
@@ -370,12 +311,6 @@ class TestTheTwoBuilds(_Case):
         self.assertEqual(accurate["size"], parakeet.VARIANTS["fp32"].bytes)
         self.assertEqual(light["size"], parakeet.VARIANTS["int8"].bytes)
         self.assertLess(light["size"], accurate["size"])
-        self.assertNotIn(PK8, models_mod.BY_NAME)  # still never a Whisper tier
-
-    def test_neither_build_is_in_the_whisper_dropdowns_or_chosen_as_a_tier(self):
-        for name in PARAKEET_ROWS:
-            status, _ = self.h.call("POST", "/api/models/use", {"final": name})
-            self.assertEqual(status, 400)
 
     def test_the_engine_lists_its_builds_and_which_is_chosen(self):
         entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
@@ -412,7 +347,7 @@ class TestTheTwoBuilds(_Case):
         self.assertEqual(status, 200)
         self.assertEqual(start.call_args.args[0].name, PK8)
         self.assertEqual(start.call_args.kwargs.get("then_use"), "engine")
-        self.assertEqual(self.h.session.engine, "whisper")
+        self.assertEqual(self.h.session.engine_variant, "v2-int8")
 
         self.state["int8"] = True
         self.h.home._downloaded(models_mod.Download(PK8, state="done", then_use="engine"))
@@ -450,7 +385,9 @@ class TestTheTwoBuilds(_Case):
 
 
 class TestTheStatusStrip(_Case):
-    """`speech.switch`: what the engine is doing, from the server, for the page to draw."""
+    def setUp(self):
+        super().setUp()
+        self.h.session.asr.variant = "fp32"
 
     def switch(self):
         return self.page()["switch"]
@@ -465,14 +402,14 @@ class TestTheStatusStrip(_Case):
         sw = body["speech"]["switch"]
         self.assertEqual((sw["state"], sw["engine"], sw["variant"]),
                          ("waiting", "parakeet", "v2-int8"))
-        self.assertEqual(body["speech"]["engine"], "whisper")  # the footer's source: not yet
+        self.assertEqual(self.h.session.engine_variant, "fp32")
         self.assertEqual(self.h.profile.engine, "")  # a queued choice is not remembered yet
 
     def test_it_applies_when_idle_and_then_says_done_briefly(self):
         self.h.session.busy = "waiting for you to finish talking"
         self.post("parakeet")
         self.h.session.busy = ""
-        self.assertTrue(self.wait(lambda: self.h.session.engine == "parakeet"))
+        self.assertTrue(self.wait(lambda: self.h.session.engine_variant == "v2-int8"))
         sw = self.switch()
         self.assertEqual(sw["state"], "done")
         self.assertEqual(self.page()["engine"], "parakeet")
@@ -485,12 +422,12 @@ class TestTheStatusStrip(_Case):
         self.assertIsNone(body["speech"]["switch"])
         self.h.session.busy = ""
         time.sleep(0.1)
-        self.assertEqual(self.h.session.engine, "whisper")
+        self.assertEqual(self.h.session.engine_variant, "fp32")
 
     def test_choosing_the_running_engine_cancels_it_too(self):
         self.h.session.busy = "waiting for you to finish talking"
         self.post("parakeet")
-        _s, body = self.post("whisper")
+        _s, body = self.h.call("POST", "/api/models/engine", {"engine": "parakeet", "variant": "fp32"})
         self.assertIsNone(body["speech"]["switch"])
 
     def test_a_newer_choice_replaces_the_waiting_one(self):
@@ -558,38 +495,12 @@ class TestTheStatusStrip(_Case):
 
 
 class TestTheTableFollowsTheEngine(_Case):
-    def test_the_page_filters_rows_by_the_engine_and_headed_them(self):
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn('(m.engine || "whisper") === (engine === "parakeet" ? "parakeet" : "whisper")',
-                      js)
-        self.assertIn('"Parakeet versions" : "Whisper models"', js)
-        self.assertNotIn("pk-variant", js)  # the separate Version control is gone
-        self.assertNotIn('"Which Parakeet build"', js)
-
     def test_model_download_and_activation_are_separate_actions(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn('data-act="pk-use"', js)
         self.assertIn("Use this", js)
         self.assertIn('data-act="download"', js)
         self.assertNotIn("Download &amp; use", js)
-
-    def test_the_footnote_parts_are_only_under_their_own_engine(self):
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        whisper_only = js.index("were measured on ${esc(sp.measured_on)}")
-        parakeet_only = js.index("measured on a CPU with 8 threads")
-        self.assertGreater(whisper_only, 0)
-        self.assertGreater(parakeet_only, 0)
-        # Each sentence sits inside its own branch of the engine conditional.
-        branch = js[js.index('<p class="fine">${engine === "parakeet"'):]
-        self.assertLess(branch.index("measured on a CPU with 8 threads"),
-                        branch.index("were measured on ${esc(sp.measured_on)}"))
-
-    def test_the_rows_say_which_engine_they_are_for_the_page_to_filter_on(self):
-        rows = {r["name"]: r for r in self.page()["models"]}
-        self.assertEqual({r["engine"] for n, r in rows.items() if n in PARAKEET_ROWS},
-                         {"parakeet"})
-        self.assertEqual({r["engine"] for n, r in rows.items() if n not in PARAKEET_ROWS},
-                         {"whisper"})
 
     def test_the_use_button_picks_that_row_and_the_in_use_one_has_no_button(self):
         self.h.call("POST", "/api/models/engine", {"engine": "parakeet", "variant": "int8"})
@@ -604,9 +515,6 @@ class TestTheTableFollowsTheEngine(_Case):
         self.assertEqual(rows[PK]["in_use"], ["partial", "final"])
 
     def test_the_best_errors_highlight_is_the_lowest_row_of_the_table_on_screen(self):
-        # Was "the lowest non-blind row of every model"; with no blind rows left to
-        # exclude it is each tab's own best, so Whisper's table is not left unmarked
-        # beside Parakeet's 14.5.
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn("bestErrors", js)
         self.assertIn("m.errors === bestErrors", js)
@@ -619,7 +527,6 @@ class TestTheTableFollowsTheEngine(_Case):
 
 
 class TestTheGpuRow(_Case):
-    """The third Parakeet row: the GPU build, measured on the same card as the Whisper rows."""
 
     def with_backend(self, backend="cuda"):
         self.state["backend"] = (backend, "")
@@ -628,19 +535,16 @@ class TestTheGpuRow(_Case):
     def rows(self):
         return {r["name"]: r for r in self.page()["models"]}
 
-    def test_it_is_a_catalog_row_beside_the_other_two_and_never_a_whisper_tier(self):
+    def test_gpu_is_a_catalog_row(self):
         self.assertIn(PKG, self.rows())
-        self.assertNotIn(PKG, models_mod.BY_NAME)
         self.assertEqual(models_mod.BY_VARIANT["gpu"].name, PKG)
-        status, _ = self.h.call("POST", "/api/models/use", {"final": PKG})
-        self.assertEqual(status, 400)
 
     def test_its_measurements_are_the_gtx_1070s_so_it_carries_no_cpu_marker(self):
         self.with_backend("cuda")
         row = self.rows()[PKG]
         self.assertEqual(row["errors"], 14.5)
         self.assertEqual(row["speed"], 62.5)  # 1 / 0.016, CUDA on the GTX 1070
-        self.assertEqual(row["speed_basis"], "")  # same basis as the Whisper rows
+        self.assertEqual(row["speed_basis"], "")
         self.assertEqual(row["backend"], "CUDA")
         self.assertNotIn("blind", row)
         self.assertEqual((row["maker"], row["family"]), ("NVIDIA", "Parakeet"))
@@ -672,7 +576,7 @@ class TestTheGpuRow(_Case):
         self.state["backend"] = ("", "no GPU with a CUDA or Vulkan driver was found")
         rows = self.rows()
         self.assertIn("no GPU", rows[PKG]["blocked"])
-        self.assertIn("Parakeet add-on", rows[PK]["blocked"])
+        self.assertIn("uv sync", rows[PK]["blocked"])
         self.state["backend"] = ("vulkan", "")
         rows = self.rows()
         self.assertEqual(rows[PKG]["blocked"], "")  # the GPU build runs without the add-on
@@ -683,10 +587,10 @@ class TestTheGpuRow(_Case):
         self.state["runtime"] = (False, "no")
         entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
         self.assertFalse(entry["available"])
-        self.assertIn("Parakeet add-on", entry["why"])
+        self.assertIn("uv sync", entry["why"])
         variants = {v["key"]: v for v in entry["variants"]}
         self.assertIn("no GPU", variants["gpu"]["why"])
-        self.assertIn("Parakeet add-on", variants["fp32"]["why"])
+        self.assertIn("uv sync", variants["fp32"]["why"])
 
     def test_choosing_it_downloads_the_model_and_the_helper_first_then_switches(self):
         self.with_backend("vulkan")
@@ -760,7 +664,7 @@ class TestTheGpuRow(_Case):
 
     def test_the_page_says_what_each_row_was_measured_on_and_credits_the_makers(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn("the GPU version was measured on the same GTX 1070", js)
+        self.assertIn("GTX 1070", js)
         self.assertIn("The Accurate and Light versions were measured on a CPU with 8 threads", js)
         self.assertIn('via ${esc(m.backend)}', js)
         self.assertIn("CC-BY-4.0", js)
@@ -768,10 +672,6 @@ class TestTheGpuRow(_Case):
         self.assertIn('sp.device === "cuda" || sp.device === "vulkan"', js)
         self.assertIn("Parakeet is running on this GPU through parakeet.cpp", js)
         self.assertIn('gpu: "GPU"', js)
-
-    def test_the_cuda_int8_badge_is_not_shown_under_parakeet(self):
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn('engine !== "parakeet" && sp.compute_types.includes("int8")', js)
 
 
 class TestTheOldSherpaFiles(_Case):
@@ -822,7 +722,7 @@ class TestOpenFolder(_Case):
 
     def test_the_page_asks_for_the_folder_of_the_engine_in_use(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn('data-what="${engine === "parakeet" ? "parakeet" : "models"}"', js)
+        self.assertIn('data-what="parakeet"', js)
 
 
 if __name__ == "__main__":  # pragma: no cover

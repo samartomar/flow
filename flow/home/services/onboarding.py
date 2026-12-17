@@ -14,13 +14,13 @@ from ..api import (
     _shortcut,
     access_all,
 )
-from ..models import BY_NAME, BY_VARIANT, human
+from ..models import BY_VARIANT
 from . import SERVICES
 
 
 @SERVICES.register
 class OnboardingService:
-    METHODS = ('start_page', '_mac_link', '_mac_access', 'start_access', '_send_word', 'start_listen', 'start_mic', '_gpu_first_run', '_gpu_model', 'start_models', 'start_step', 'start_done')
+    METHODS = ('start_page', '_mac_link', '_mac_access', 'start_access', '_send_word', 'start_listen', 'start_mic', 'start_models', 'start_step', 'start_done')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -36,16 +36,13 @@ class OnboardingService:
         def read() -> dict:
             mic = getattr(s, "mic", None)
             asr = getattr(s, "asr", None)
-            names = getattr(asr, "names", None) if asr is not None else None
             last = None
             if profile is not None and profile.calibrated:
                 last = {"floor_db": profile.floor_db, "speech_db": profile.speech_db,
                         "gap_db": round(profile.speech_db - profile.floor_db, 1)}
             return {
                 "mic": getattr(mic, "device_name", "") or "",
-                "names": names if isinstance(names, tuple) and len(names) == 2 else None,
                 "loaded": bool(getattr(asr, "loaded", False)),
-                "engine": getattr(asr, "engine", "whisper"),
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
                 "last": last,
                 "lent": getattr(s, "mic_on_loan", "") or "",
@@ -57,8 +54,6 @@ class OnboardingService:
             self.api.home.firstrun.refresh(s)
         speech = self.api.home.models.snapshot()
         rows = {m["name"]: m for m in speech["models"]}
-        partial, final = live["names"] or (speech["automatic"]["partial"],
-                                           speech["automatic"]["final"])
 
         def model(name: str) -> dict:
             row = rows.get(name) or {"name": name, "installed": True, "size_text": "",
@@ -67,23 +62,6 @@ class OnboardingService:
                     "size_text": row.get("size_text", ""), "speed": row.get("speed"),
                     "download": row.get("download")}
 
-        tiers = {"partial": model(partial), "final": model(final)}
-        # The smaller pair — the CPU's own defaults — offered where the recommendation
-        # is something bigger: "short on space or time" (the canvas's step 3).
-        from ...asr import default_models
-        from ..models import complete
-
-        small = default_models("cpu")
-        alternative = None
-        if final not in small and all(n in BY_NAME for n in small):
-            missing = sum(BY_NAME[n].size for n in small if not complete(BY_NAME[n].repo))
-            alternative = {"partial": small[0], "final": small[1],
-                           "size_text": human(missing) if missing else ""}
-        if alternative:
-            for tier in tiers.values():
-                download = tier.get("download") or {}
-                if download.get("slow"):
-                    download["actions"] = [*download.get("actions", []), "smaller"]
         page = {
             "profile": profile is not None,
             "display_name": getattr(profile, "display_name", ""),
@@ -96,18 +74,6 @@ class OnboardingService:
             "mic": {"current": live["mic"], "devices": input_devices(),
                     "chosen": getattr(profile, "mic_device", None) if profile else None,
                     "listen": self.api.home.voice.listen.public(), "lent": live["lent"]},
-            "model": {
-                **tiers,
-                "ready": tiers["partial"]["installed"] and tiers["final"]["installed"],
-                "downloading": any((t["download"] or {}).get("state") == "running"
-                                   for t in tiers.values()),
-                "loaded": live["loaded"],
-                "loading": speech["loading"],
-                "device": speech["device"],
-                "gpu": speech["gpu"],
-                "measured_on": speech["measured_on"],
-                "alternative": alternative,
-            },
             "tune": {**self.api.home.voice.tune.public(), "last": live["last"],
                      "profile": profile is not None},
             "history": {**self.api._history_state(), "path": str(self.api._history().path or "")},
@@ -136,13 +102,17 @@ class OnboardingService:
                 "ready": loaded,
                 "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
                 "downloading": status.get("state") == "downloading",
-                "alternative": None,
                 "device": row["backend"].lower() if parakeet.is_gpu(key) else "cpu",
                 "gpu": speech["gpu"], "measured_on": speech["measured_on"],
                 "switch": status,
             }
-        elif self.api._gpu_first_run():
-            page["model"] = self.api._gpu_model(live, speech)
+        else:
+            key = getattr(s.asr, "variant", "")
+            single = model(BY_VARIANT[key].name if key in BY_VARIANT else "Apple speech")
+            page["model"] = {"partial": single, "final": single, "single": True,
+                             "ready": live["loaded"], "loaded": live["loaded"],
+                             "loading": speech["loading"], "device": speech["device"],
+                             "gpu": speech["gpu"], "downloading": False}
         return page
 
     @staticmethod
@@ -229,56 +199,8 @@ class OnboardingService:
             task.start()
         return self.api.start_page({})
 
-    def _gpu_first_run(self) -> bool:
-        """Whether this launch's model step is Parakeet's GPU build and not Whisper's pair.
-
-        `Home.gpu_auto` is `--engine auto`'s own answer for the launch, and a person who has
-        since said no (`_cancel_download`, or choosing Whisper) has a saved "whisper" and
-        gets Whisper's step back. Nothing here re-derives the precedence.
-        """
-        saved = getattr(self.api.profile, "engine", "") if self.api.profile is not None else ""
-        return bool(self.api.home.gpu_auto) and saved in ("", "parakeet")
-
-    def _gpu_model(self, live: dict, speech: dict) -> dict:
-        """`start_page`'s model step on a PC where Parakeet's GPU build is the engine.
-
-        One model does the preview and the pasted words, so the page draws one line
-        (`single`). Its download is the job the background fetch started - read, never
-        started a second time - and "ready" is the build being installed. The smaller
-        alternative is the CPU Whisper pair, as everywhere else.
-        """
-        from ... import parakeet
-        from ...asr import default_models
-        from ..models import PARAKEET_GPU, complete
-
-        row = next(m for m in speech["models"] if m["name"] == PARAKEET_GPU.name)
-        job = self.api.home.models.downloads.jobs().get(PARAKEET_GPU.name)
-        shown = {"name": PARAKEET_GPU.name, "installed": bool(row["installed"]),
-                 "size_text": row["size_text"], "speed": row["speed"],
-                 "download": row["download"]}
-        small = default_models("cpu")
-        missing = sum(BY_NAME[n].size for n in small if not complete(BY_NAME[n].repo))
-        return {
-            "partial": shown, "final": shown, "single": True,
-            "ready": shown["installed"],
-            "downloading": job is not None and job.state == "running",
-            "loaded": bool(live["loaded"]) and live["engine"] == "parakeet",
-            "loading": speech["loading"],
-            "device": parakeet.gpu_backend()[0] or speech["device"],
-            "gpu": speech["gpu"],
-            "measured_on": speech["measured_on"],
-            "alternative": {"partial": small[0], "final": small[1],
-                            "size_text": human(missing) if missing else ""},
-        }
-
     def start_models(self, body: dict) -> dict:
-        """Get the speech models ready: the ones this PC will use, or the smaller pair.
-
-        "download" fetches whichever of the session's own models are missing — without
-        pinning them, so a later GPU still gets what suits it — and warms the session
-        once they are all here. "smaller" is a choice, and is saved as one, through the
-        Models page's own route. "cancel" stops what is downloading.
-        """
+        """Manage the selected build without changing language coverage."""
         action = body.get("action")
         if action in ("pause", "resume", "keep"):
             name = body.get("name")
@@ -298,54 +220,7 @@ class OnboardingService:
             else:
                 raise ApiError("the action is download or cancel")
             return self.api.start_page({})
-        names = self.api._call(lambda: getattr(getattr(self.api.session, "asr", None), "names", None))
-        names = names if isinstance(names, tuple) else ()
-        from ..models import PARAKEET_GPU, complete
-
-        if self.api._gpu_first_run() and action in ("download", "cancel"):
-            # Parakeet's GPU build is this launch's model: the same download the background
-            # fetch started (`start` returns the running job rather than a second one), with
-            # the same switch when it lands. Whisper's `warm` is not this engine's business.
-            if action == "download":
-                from ... import parakeet
-
-                if parakeet.model_present("gpu"):
-                    warm = getattr(self.api.session, "warm", None)
-                    if callable(warm):
-                        self.api._call(warm)
-                else:
-                    self.api.home.models.downloads.start(PARAKEET_GPU, then_use="engine")
-            else:
-                self.api._cancel_download(PARAKEET_GPU)
-            return self.api.start_page({})
-        if action == "download":
-            missing = [BY_NAME[n] for n in names if n in BY_NAME and not complete(BY_NAME[n].repo)]
-            if missing:
-                self.api.home.warm_when_ready = True
-                for spec in missing:
-                    self.api.home.models.downloads.start(spec)
-            else:
-                warm = getattr(self.api.session, "warm", None)
-                if callable(warm):
-                    self.api._call(warm)
-        elif action == "smaller":
-            from ...asr import default_models
-
-            partial, final = default_models("cpu")
-            if self.api._gpu_first_run():
-                # Asking for the smaller Whisper pair declines the Parakeet build, the way
-                # cancelling its download does.
-                self.api._cancel_download(PARAKEET_GPU)
-                self.api._remember_whisper()
-            self.api.model_use({"partial": partial, "final": final})
-        elif action == "cancel":
-            self.api.home.warm_when_ready = False
-            for name in names:
-                if name in BY_NAME:
-                    self.api.home.models.downloads.cancel(name)
-        else:
-            raise ApiError("the action is download, smaller or cancel")
-        return self.api.start_page({})
+        raise ApiError("No speech build selected")
 
     def start_step(self, body: dict) -> dict:
         records = self.api.home.firstrun
