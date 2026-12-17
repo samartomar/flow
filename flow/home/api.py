@@ -23,6 +23,7 @@ import threading
 import time
 import traceback
 import webbrowser
+from contextvars import ContextVar
 from datetime import date
 from pathlib import Path
 
@@ -49,9 +50,16 @@ from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, named, selectable as availabl
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
 from ..snapshot import build_snapshot
 from ..version import check_update, version
-from .bridge import Busy
+from .bridge import CALL_TIMEOUT_SEC, Busy
 from .models import BY_NAME, BY_RETIRED, BY_VARIANT, PARAKEET_SPECS, SPECS, human
 from .voice import accuracy_summary
+
+# Native ONNX startup on Windows can delay the session pump even though the
+# model loads on a worker. Give the build request and its response reads one
+# shared grace period. Other requests keep the normal menu timeout.
+_BUILD_DEADLINE = ContextVar("build_deadline", default=None)
+_BUILD_WAIT_SEC = 10.0
+
 
 #: Session mode -> the word the pages use. The product has two sides, Dictate and Ask;
 #: Refine is Dictate with a polish step, and says so.
@@ -548,6 +556,12 @@ class Api:
         if route is None:
             return 404, {"error": "no such page"}
         try:
+            if method == "POST" and path in ("/api/models/build", "/api/settings/build"):
+                token = _BUILD_DEADLINE.set(time.monotonic() + _BUILD_WAIT_SEC)
+                try:
+                    return 200, route(body)
+                finally:
+                    _BUILD_DEADLINE.reset(token)
             return 200, route(body)
         except ApiError as exc:
             return exc.status, {"error": str(exc)}
@@ -568,6 +582,9 @@ class Api:
         return self.home.profile
 
     def _call(self, fn):
+        deadline = _BUILD_DEADLINE.get()
+        if deadline is not None:
+            return self.home.bridge.call(fn, timeout=max(CALL_TIMEOUT_SEC, deadline - time.monotonic()))
         return self.home.bridge.call(fn)
 
     #: Whether this process has already asked Microsoft for its natural-voice catalogue.

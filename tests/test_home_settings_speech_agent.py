@@ -200,6 +200,23 @@ setTimeout(() => {
 
 
 class TestSpeechModelApi(unittest.TestCase):
+    def test_cached_switch_can_outlast_a_normal_frame_request(self):
+        import time
+        from flow import parakeet
+        from flow.home.bridge import CALL_TIMEOUT_SEC
+
+        h = Pumped(self)
+        h.home.build_choices = ("v2-int8", "int8")
+        # A native model load can keep the session from pumping for several
+        # seconds on Windows. One POST should suffice, even across this gap.
+        h.session.post(lambda: time.sleep(CALL_TIMEOUT_SEC + 0.25))
+        with mock.patch.object(parakeet, "model_present", return_value=True), \
+                mock.patch.object(parakeet, "missing_runtime", return_value=""), \
+                mock.patch.object(audio, "input_devices", return_value=[]):
+            status, page = h.call("POST", "/api/settings/build", {"build": "v2-int8"})
+        self.assertEqual(status, 200, page)
+        self.assertEqual(page["speech_model"]["active"], "v2-int8")
+
     def test_switch_waits_for_speech_and_restores_the_cached_model_offline(self):
         from concurrent.futures import ThreadPoolExecutor
         from test_engine_switch import FakeEngine, FakeMic, pump, reloaded
