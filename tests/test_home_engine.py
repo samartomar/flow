@@ -40,9 +40,10 @@ class _Case(unittest.TestCase):
         self.h = Pumped(self)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        # Which Parakeet builds are on disk: both, unless a test says otherwise.
+        # CPU builds are cached unless a test says otherwise.
         self.state = {"runtime": (True, ""), "model": True, "fp32": True, "int8": True,
-                      "gpu": False, "backend": ("", "no GPU with a CUDA or Vulkan driver")}
+                      "v2-int8": True, "gpu": False,
+                      "backend": ("", "no GPU with a CUDA or Vulkan driver")}
         patches = (
             mock.patch.object(parakeet, "runtime_installed",
                               side_effect=lambda: self.state["runtime"]),
@@ -161,7 +162,7 @@ class TestSwitching(_Case):
         self.assertEqual(body["speech"]["engine"], "parakeet")
         self.assertEqual(self.h.profile.engine, "parakeet")
         rows = {r["name"]: r for r in body["speech"]["models"]}
-        self.assertEqual(rows[PK]["in_use"], ["partial", "final"])
+        self.assertEqual(rows[PKV2]["in_use"], ["partial", "final"])
         self.assertEqual(rows["large-v3"]["in_use"], [])
         self.assertFalse(body["speech"]["swappable"])  # one model: nothing to choose
 
@@ -185,12 +186,12 @@ class TestSwitching(_Case):
             status, _body = self.post("parakeet")
         self.assertEqual(status, 200)
         start.assert_called_once()
-        self.assertEqual(start.call_args.args[0].name, PK)
+        self.assertEqual(start.call_args.args[0].name, PKV2)
         self.assertEqual(start.call_args.kwargs.get("then_use"), "engine")
         self.assertEqual(self.h.session.engine, "whisper")  # not silently switched
 
         self.state["model"] = True
-        job = models_mod.Download(PK, state="done", then_use="engine")
+        job = models_mod.Download(PKV2, state="done", then_use="engine")
         self.h.home._downloaded(job)
         self.assertTrue(self.wait(lambda: self.h.session.engine == "parakeet"))
 
@@ -349,7 +350,7 @@ class TestTheRowsDownloadCancelAndDelete(_Case):
 
     def test_the_one_in_use_cannot_be_deleted(self):
         self.post("parakeet")
-        status, body = self.h.call("POST", "/api/models/delete", {"name": PK})
+        status, body = self.h.call("POST", "/api/models/delete", {"name": PKV2})
         self.assertEqual(status, 400)
         self.assertIn("in use", body["error"])
 
@@ -378,10 +379,10 @@ class TestTheTwoBuilds(_Case):
 
     def test_the_engine_lists_its_builds_and_which_is_chosen(self):
         entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
-        self.assertEqual(entry["variant"], "fp32")
+        self.assertEqual(entry["variant"], "v2-int8")
         self.assertEqual([(v["key"], v["label"], v["installed"]) for v in entry["variants"]],
                          [("fp32", "Accurate", True), ("int8", "Light", True), ("gpu", "GPU", False),
-                          ("v2-int8", "English v2", False), ("v2-gpu", "English v2 GPU", False)])
+                          ("v2-int8", "English v2", True), ("v2-gpu", "English v2 GPU", False)])
 
     def test_a_downloaded_build_switches_and_is_remembered(self):
         status, body = self.h.call("POST", "/api/models/engine",
@@ -463,7 +464,7 @@ class TestTheStatusStrip(_Case):
         self.assertEqual(status, 200)  # not an error
         sw = body["speech"]["switch"]
         self.assertEqual((sw["state"], sw["engine"], sw["variant"]),
-                         ("waiting", "parakeet", "fp32"))
+                         ("waiting", "parakeet", "v2-int8"))
         self.assertEqual(body["speech"]["engine"], "whisper")  # the footer's source: not yet
         self.assertEqual(self.h.profile.engine, "")  # a queued choice is not remembered yet
 
@@ -513,7 +514,7 @@ class TestTheStatusStrip(_Case):
             progress(1_000_000, 4_000_000)
             gate.wait(2)
 
-        self.state["fp32"] = self.state["int8"] = False  # "auto" then means fp32, to fetch
+        self.state["v2-int8"] = False
         with mock.patch.object(parakeet, "fetch", side_effect=slow):
             self.post("parakeet")
             sw = {}
@@ -525,7 +526,7 @@ class TestTheStatusStrip(_Case):
 
             self.assertTrue(self.wait(moving))
             self.assertEqual(sw["state"], "downloading")
-            self.assertEqual((sw["variant"], sw["name"]), ("fp32", PK))
+            self.assertEqual((sw["variant"], sw["name"]), ("v2-int8", PKV2))
             self.assertEqual((sw["done_bytes"], sw["total_bytes"], sw["pct"]),
                              (1_000_000, 4_000_000, 25))
             gate.set()
