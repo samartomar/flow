@@ -378,16 +378,24 @@
       };
       picker.click();
     },
-    "data-name": (element, context) => {
+    "data-google-name": element => {
+      const field = document.querySelector("#data-name");
+      field.value = dialogDraft["data-name"] = element.dataset.value;
+      field.focus();
+    },
+    "data-name": (element, context) => context.run(async () => {
+      const {google_name: name} = await context.api("settings/sync", {action: "status"});
+      const suggestion = name && name.length <= 60 ?
+        `<p><button type="button" class="btn btn-secondary sm" data-act="data-google-name" data-value="${esc(name)}">Use Google name · ${esc(name)}</button></p>` : "";
       dialogDraft["data-name"] = element.dataset.value || "";
       window.FlowSettings.modal({
         title: "Your name",
-        body: `<p>What should Flow call you on Home?</p><input id="data-name" class="input" aria-label="Your name" maxlength="60" value="${esc(dialogDraft["data-name"])}" placeholder="First name (optional)">`,
+        body: `<p>What should Flow call you on Home?</p><input id="data-name" class="input" aria-label="Your name" maxlength="60" value="${esc(dialogDraft["data-name"])}" placeholder="First name (optional)">` + suggestion,
         confirmLabel: "Save",
         onConfirm: () => context.run(() => context.api("settings/name", {display_name: dialogDraft["data-name"]}), "Name saved"),
       });
       focusSoon("#data-name");
-    },
+    }, null, false),
     "data-playback": (element, context) => {
       const enabled = switchingOn(element);
       return context.run(async () => {

@@ -94,6 +94,7 @@ class Sync:
     def _status(self):
         preview = {"preview": self.review} if self.review else {}
         return dict(**preview, available=True, busy=self.busy, account=self.account.get("label"),
+                    google_name=self.account.get("name", ""),
                     error=self.error, daily=self.state.get("daily", False),
                     snapshot=bool(self.account and self.backup.exists()),
                     skipped=self.state.get("skipped", []),
@@ -152,10 +153,10 @@ class Sync:
         error = ""
         try:
             if body["action"] == "connect":
-                identity, label, refresh = self.google.connect(self.cancel)
+                identity, label, name, refresh = self.google.connect(self.cancel)
                 with self.lock:
                     self.check()
-                    self.account = dict(client=self.google.client_id, id=identity, label=label)
+                    self.account = dict(client=self.google.client_id, id=identity, label=label, name=name)
                     try:
                         self.state = _read(self.path)
                         self.state.update(categories=[], daily=False)

@@ -33,10 +33,10 @@ class BrowserGrant(unittest.TestCase):
                 self.assertEqual(params["redirect_uri"], authorization["redirect_uri"])
                 return {"refresh_token": "refresh", "access_token": "access"}
             self.assertEqual(req.get_header("Authorization"), "Bearer access")
-            return {"user": {"permissionId": "A", "emailAddress": "label"}}
+            return {"user": {"permissionId": "A", "emailAddress": "label", "displayName": "Ada Lovelace"}}
 
         google = GoogleDrive("id", "secret", browser=browser, request=request)
-        self.assertEqual(google.connect(threading.Event()), ("A", "label", "refresh"))
+        self.assertEqual(google.connect(threading.Event()), ("A", "label", "Ada Lovelace", "refresh"))
 
     def test_cancel_denial_and_changed_identity(self):
         def decline(url):
@@ -97,7 +97,7 @@ class Account:
         self.serial = 0
 
     def connect(self, cancel):
-        return self.identity, self.identity + "@example.org", "private-" + self.identity
+        return self.identity, self.identity + "@example.org", "Ada Lovelace", "private-" + self.identity
 
     def open(self, identity, refresh):
         if self.block:
@@ -160,6 +160,19 @@ class Settings(unittest.TestCase):
         preview = self.call(device, "sync", categories=categories)
         self.assertIn("preview", preview)
         return self.call(device, "approve", preview=preview["preview"]["id"], choices=list(choices))
+
+    def test_google_name_is_an_optional_local_greeting(self):
+        a = self.start()
+        a.profile.display_name = "Existing"
+        state = self.call(a, "connect")
+        self.assertEqual(state["google_name"], "Ada Lovelace")
+        self.assertEqual(a.profile.display_name, "Existing")
+        code, _ = a.call("POST", "/api/settings/name", {"display_name": state["google_name"]})
+        self.assertEqual(code, 200)
+        self.approve(a, ["preferences"])
+        self.assertNotIn("Ada Lovelace", str(self.google.files))
+        self.assertFalse(self.call(a, "disconnect").get("google_name"))
+        self.assertEqual(a.profile.display_name, "Ada Lovelace")
 
     def test_connect_expire_disconnect_and_switch(self):
         a = self.start()
@@ -333,7 +346,7 @@ class Settings(unittest.TestCase):
             entered.set()
             if cancel.wait(1):
                 cancelled.set()
-            return "A", "user", "private"
+            return "A", "user", "", "private"
 
         self.google.connect = browser
         self.call(a, "connect", wait=False)

@@ -6,6 +6,10 @@ Review the local and remote copies, then approve. Check a differing value
 to use Drive's version on both computers. Distinct dictionary entries combine.
 Changing categories requires another preview.
 
+After sign-in, open **Your data → Your name** and select **Use Google name**
+to fill the Home greeting from the connected account. Edit it or cancel
+before saving. The greeting stays on this device, even after disconnect.
+
 Daily sync starts off. Enable it after approval to attempt sync every 24 hours
 while Flow runs. One overdue attempt runs at launch or after wake. A successful
 manual sync restarts the interval. Open Manage for pending edits, last success

@@ -114,7 +114,9 @@ class GoogleDrive:
         tokens, _, user = self._grant(grant_type="authorization_code", **code)
         if not tokens.get("refresh_token"):
             raise SignInError("Offline access is required. Reconnect to Google.")
-        return user["permissionId"], user.get("emailAddress") or user.get("displayName") or user["permissionId"], tokens["refresh_token"]
+        name = " ".join((user.get("displayName") or "").split())
+        label = user.get("emailAddress") or name or user["permissionId"]
+        return user["permissionId"], label, name, tokens["refresh_token"]
 
     def open(self, identity, refresh):
         _, drive, user = self._grant(grant_type="refresh_token", refresh_token=refresh)
