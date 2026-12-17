@@ -449,7 +449,7 @@ def bench_identity(clis=(), device=None) -> dict:
     """Record runtime versions and optional CLI versions alongside a benchmark."""
     import importlib.metadata as md
 
-    block: dict = {"date": time.strftime("%Y-%m-%d")}
+    block: dict = {"date": time.strftime("%Y-%m-%d"), "models": {}}
     for name in ("onnx-asr", "onnxruntime"):
         try:
             block[name] = md.version(name)

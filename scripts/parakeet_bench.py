@@ -153,7 +153,7 @@ def parakeet_identity(label: str, variant_key: str, backend: str,
     result["cpu"] = platform.processor()
     result["models"][model_key] = f"{variant.repo}@{variant.revision}"
     result["weights-files"] = {file.name: file.sha256 for file in variant.files}
-    if variant_key == "gpu":
+    if parakeet.is_gpu(variant_key):
         result["runtime"] = f"{parakeet.CPP_REPO}@{parakeet.CPP_VERSION}"
         result["server-sha256"] = parakeet.RUNTIMES[backend].exe_sha256
     else:
@@ -230,17 +230,17 @@ def main() -> None:
 
     if args.models_dir:
         parakeet.MODELS_DIR = Path(args.models_dir)
-    gpu = args.variant == "gpu"
+    gpu = parakeet.is_gpu(args.variant)
     backend = (args.backend or parakeet.gpu_backend()[0]) if gpu else ""
     label = f"{args.variant}-{backend}" if gpu else args.variant
     threads = args.threads or parakeet.default_threads()
     model = None
     identity = {}
     if gpu and not args.official_server:
-        weights = (Path(args.model_dir) if args.model_dir else parakeet.variant_dir("gpu"))
-        weights /= parakeet.VARIANTS["gpu"].files[0].name
+        weights = (Path(args.model_dir) if args.model_dir else parakeet.variant_dir(args.variant))
+        weights /= parakeet.VARIANTS[args.variant].files[0].name
         digest = sha256(weights)
-        expected = args.weights_sha256 or parakeet.VARIANTS["gpu"].files[0].sha256
+        expected = args.weights_sha256 or parakeet.VARIANTS[args.variant].files[0].sha256
         if digest != expected or bool(args.weights_sha256) != bool(args.weights_revision):
             ap.error("weights must match the shipped pin or supply a revision and matching SHA-256")
         identity["weights-sha256"] = digest
@@ -290,7 +290,8 @@ def run(args, model, label, gpu, backend, threads, load_s, extra_identity) -> No
         print(f"[{'silence' if expected_empty else 'speech '}] {name:20} -> {text!r} "
               f"({'conf' if gpu else 'mean lp'} {shown})", flush=True)
 
-    rows = [json.loads(line) for line in (BENCH / args.manifest).open(encoding="utf-8")]
+    with (BENCH / args.manifest).open(encoding="utf-8") as manifest:
+        rows = [json.loads(line) for line in manifest]
     rows = rows[:args.limit]
     groups: dict[str, dict] = {}
     clips, latencies, logprobs, confs = [], [], [], []

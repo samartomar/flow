@@ -169,7 +169,7 @@ def stage_b(device: int | None) -> dict:
             "preroll_blocks": preroll, "floor_db": round(gate.floor_db, 1)}
 
 
-def stage_c(device: int | None) -> dict:
+def stage_c(asr, device: int | None) -> dict:
     """R4's 1.5 s partial budget, measured on live audio for the first time.
 
     The published number came from cutting prefixes out of a WAV and decoding them
@@ -179,7 +179,6 @@ def stage_c(device: int | None) -> dict:
 
     print("\nC — partial latency, live (R4 budget: < 1.5 s)")
     print("  loading the partial model...")
-    asr = default_transcriber()
     asr.load(final=False)
 
     ask("Talk continuously for about fifteen seconds. Enter, then speak.")
@@ -248,7 +247,7 @@ def stability(rows: list[dict]) -> dict:
     }
 
 
-def stage_d(device: int | None, takes: int = 1) -> dict:
+def stage_d(asr, device: int | None, takes: int = 1) -> dict:
     """The eleven prompted commands, spoken live, decoded and routed.
 
     Same items and same draft as the recording sheet, so this number and the phone
@@ -265,7 +264,6 @@ def stage_d(device: int | None, takes: int = 1) -> dict:
     print(f"\nD — the eleven commands, spoken live"
           + (f", {takes} takes each" if takes > 1 else ""))
     print("  loading the final model...")
-    asr = default_transcriber()
     asr.load(final=True)
 
     rows = []
@@ -371,15 +369,16 @@ def main() -> None:
     print("Ctrl-C at any point; whatever finished is still written out.")
 
     out: dict = {}
+    asr = default_transcriber() if "C" in stages or "D" in stages else None
     try:
         if "A" in stages:
             out["A_capture"] = stage_a(args.device)
         if "B" in stages:
             out["B_gate"] = stage_b(args.device)
         if "C" in stages:
-            out["C_partial_latency"] = stage_c(args.device)
+            out["C_partial_latency"] = stage_c(asr, args.device)
         if "D" in stages:
-            out["D_commands"] = stage_d(args.device, max(1, args.takes))
+            out["D_commands"] = stage_d(asr, args.device, max(1, args.takes))
         if "E" in stages:
             out["E_target"] = stage_e()
     except KeyboardInterrupt:
@@ -387,10 +386,11 @@ def main() -> None:
 
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "live-check.json"
-    probe = default_transcriber()
-    path.write_text(
-        json.dumps({"identity": bench_identity(device=probe.device),
-                    **out}, indent=1), encoding="utf-8")
+    out["identity"] = bench_identity()
+    if asr is not None:
+        out["identity"].update(device=asr.device, model=asr.identity())
+        asr.unload()
+    path.write_text(json.dumps(out, indent=1), encoding="utf-8")
     print(f"\nwritten -> {path}")
 
 

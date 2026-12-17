@@ -29,8 +29,7 @@ from flow.session import Session  # noqa: E402
 
 #: How long the process is allowed to settle before drift is measured against it.
 #:
-#: Both tiers load lazily and the finals model only arrives once a final is wanted, so
-#: a cold-start baseline books several hundred MB of one-off model loading as leakage.
+#: A cold-start baseline would count one-off model loading as leakage.
 #: Three minutes is comfortably past that on this machine and still leaves most of a
 #: ten-minute run inside the measurement.
 WARMUP_SEC = 180.0
@@ -130,8 +129,6 @@ def main() -> None:
     wav = Path(__file__).resolve().parent.parent / ".bench" / "long.wav"
 
     mic = LoopingMic(wav)
-    # The shipped two-tier default on purpose: the drift this script looks for is
-    # exactly what a second resident model could introduce.
     session = Session(asr=default_transcriber(), mic=mic)
     session.start()
 
@@ -181,12 +178,7 @@ def main() -> None:
 
     print("\n--- result ---")
     if len(samples) >= 4:
-        # Warm-up is reported separately from drift, because they are different
-        # questions and conflating them makes the answer meaningless. Loading the
-        # second tier is a one-off cost of a few hundred MB that arrives minutes in —
-        # measuring from the cold first sample books all of it as "drift" and reports
-        # a leak that is not there. R8 asks whether a *long* session grows, so drift is
-        # measured from a warm baseline.
+        # Measure drift from a warm baseline so initial model loading is excluded.
         head = sum(m for _t, m in samples[:2]) / 2
         tail = sum(m for _t, m in samples[-2:]) / 2
         span = (samples[-1][0] - samples[0][0]) / 60

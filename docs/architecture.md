@@ -1176,7 +1176,7 @@ because from where the user is standing they are the same fact.
 
 ### Copy draft
 
-Lite's `Pill._copy` — Tk's own clipboard, three declared dependencies on every OS — is a
+Lite's `Pill._copy` — Tk's own clipboard — is a
 top-level menu entry in the full body too, above Clear draft because one of them saves the
 words and the other destroys them. It is the exit that needs **no model, no decode and no
 target window**, which is what makes it the tap that would have ended the long-draft
@@ -1489,7 +1489,7 @@ say it was the whole one, and the owner said otherwise: "unless it is exposed to
 click … i will not be able to use it". Knowing where a file is does not make somebody open
 it, learn an arrow syntax and type into it. So the menu does both halves: **Open settings
 folder** writes `lexicon.txt` if it is missing and hands the folder to Explorer —
-`os.startfile`, so R16 keeps its three dependencies — and **the correction offers** put the
+`os.startfile` — and **the correction offers** put the
 pairs Flow has inferred twice straight into the menu, where one tap appends the arrow line
 and a **Never offer** submenu records a no that survives a restart. At most three are shown,
 most-seen first: the menu is a native modal loop that already costs a measured ~16 s stall
@@ -1701,10 +1701,12 @@ policy here; it is enforced by absence.
    window taller than the screen puts the chip row where no hand can reach it. Only the
    visible tail is laid out now (§8), so the cost and the height are flat past the point
    anybody can read anyway.
-8. **Three declared dependencies.** GUI, hotkeys, injection, DPI awareness and speech all come
-   from `tkinter` and `ctypes` precisely so that list does not grow.
-9. **`decode_options()` is the only place decode parameters live**, so the benchmarks measure
-   the build that ships.
+8. **A plain install includes CPU recognition and audio decoding.** The base dependencies
+   in `pyproject.toml` are `onnx-asr[cpu]`, PyAV, sounddevice and NumPy. CUDA libraries,
+   additional voices and Live transport are optional extras.
+9. **Benchmark the shipped recognizer.** The app and the Parakeet benchmark share
+   `parakeet.load_model()` and `decode_full()`. The benchmark records the build, backend
+   and weight revision with each measurement.
 10. **Flow pastes into the window it was aimed at, or into nothing.** Its own windows are
     out of the activation chain, the window a paste is aimed at is chosen before the click
     rather than after it, and both ways of that going wrong are refused with a reason: a

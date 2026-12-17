@@ -101,12 +101,10 @@ anywhere, and Send reporting success. After: 18 of 18.
 | `live_check.py` | a person, a real microphone, this loop — the guided session |
 | `selfdrive.py` | does the whole app work, driven by synthesised speech |
 | `soak.py` | does a long session drift in memory or latency (R8) |
-| `accent_bench.py` | per-accent WER and false-reject rate (P1/P2) |
-| `accent_report.py` | print those numbers from the results files, so a published table is regenerated rather than retyped |
+| `accent_report.py` | regenerate historical per-accent error and false-reject tables from saved results |
 | `cold_start.py` | time to first word in a fresh interpreter, split by stage; run it after a reboot, since a warm page cache understates it |
-| `asr_bench.py` | decode latency, and the R4 partial-latency gate |
 | `command_bench.py` | does the hardened grammar catch more commands without eating dictation (P3) |
-| `parakeet_bench.py` | measure Parakeet recognition |
+| `parakeet_bench.py` | measure per-group word error rate, decode latency and silence handling |
 | `windows_replay.py` | exercise the packaged Windows application with recorded inputs |
 | `polish_check.py` | does the polish verb keep the facts, and does it fit the budget (P5) |
 | `refine_check.py` | end-to-end check of the CLI refine path |
@@ -153,7 +151,7 @@ For Windows Setup and the portable bundle see [installation](guide.md#windows-se
 It was git-ignored for most of this project's life, on the reasoning that `scripts/`
 reproduces it. That is true of the audio and false of everything else:
 
-- **A result is a measurement taken at a moment.** Re-running `accent_bench.py` produces
+- **A result is a measurement taken at a moment.** Re-running `parakeet_bench.py` produces
   a new number, not the old one. The `-shipped` / `-proposed` pairs under
   `.bench/accent/` are the A/B comparisons the tuning decisions were made on, and this
   project decides almost nothing without a before and an after.
