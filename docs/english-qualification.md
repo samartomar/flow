@@ -125,3 +125,32 @@ build on CUDA. Vulkan has no verified English GPU run, so English selects v2
 INT8 CPU there. The Windows runner exercised CPU directly. CUDA editor replay
 and automatic CPU recovery from GPU initialization failure remain unverified
 by this run.
+
+## Integrated Windows startup and switching (#83)
+
+[Windows CPU replay at 370454e](https://github.com/samartomar/flow/actions/runs/49993550768)
+ran Flow's startup with a fresh profile and CPU device selection. The harness
+replaced the microphone and pill with scripted input and a session pump. It
+called the Settings model API directly and read the separate Win32 editor.
+Only English v2 downloaded at startup. Selecting Multilingual downloaded v3.
+A fresh process with Python network access blocked restored v3, then switched
+back to cached English. At each step the active build, saved profile and
+verified weights agreed. Both POSTs and all four GETs returned 200.
+
+An [earlier cached switch](https://github.com/samartomar/flow/actions/runs/49992895871)
+returned 503. The rerun used the longer build request deadline. About 3.6 s
+elapsed from the preceding command result to the successful offline switch
+response. That interval includes model loading.
+
+| Dictate stage | Short phrase | Priya sentence | Python and Docker |
+| --- | --- | --- | --- |
+| First launch, English | Exact, 390 ms | Exact, 443 ms | Exact, 320 ms |
+| Multilingual after download | Exact, 375 ms | “Ple” for “Please”, 454 ms | Exact, 399 ms |
+| Multilingual after offline restart | “Ple” for “Please”, 356 ms | “Ple” for “Please”, 424 ms | Exact, 350 ms |
+| Cached English offline | Exact, 375 ms | Exact, 444 ms | Exact, 399 ms |
+
+The expected sentences are in the Windows CPU table above. Every spoken
+sentence landed via Flow paste. Silence produced no draft or paste in any
+stage. Saying “Delete the last two words” changed the draft “One two three
+four” to “One two” in all four stages. The runner had only US English SAPI
+voices, so the Spanish check remains Mac-only.
