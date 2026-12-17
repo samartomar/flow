@@ -29,14 +29,15 @@ from .phonetic import double_metaphone, similarity
 
 VOCAB_PATH = Path(__file__).resolve().parent / "dev_vocab.json"
 
-#: Default thresholds swept against stock Parakeet v2-gpu Metal on the Phase 1
-#: developer-dictation + ambiguous-negative + 300-clip EDACC benchmark:
-#:   - Misrecognized technical words: p50=0.631, p25=0.494, min=0.312
-#:   - Ambiguous ordinary-English negatives: min=0.761, p50=0.9999
-#:   - At word_conf_max=0.62 (token_logprob_max=ln(0.62)≈-0.48) and phonetic_min_sim=0.75:
-#:     76.6% audio term error reduction, 100% precision, 0/300 EDACC clips changed.
+#: Default thresholds swept against stock Parakeet v2-gpu (Metal) and v2-int8 (ONNX CPU)
+#: on the developer-dictation + ambiguous-negative + 300-clip EDACC benchmark:
+#:   - v2-gpu word conf (min over subwords): misses p50=0.631, negatives min=0.761
+#:     -> word_conf_max=0.62: 76.6% audio term error reduction, 100% prec, 0/300 EDACC changed.
+#:   - v2-int8 token logprob (mean over subwords): misses p50=-0.166 / p25=-0.332,
+#:     negatives p10=-0.015 / p50=-0.0001
+#:     -> token_logprob_max=-0.25: 63.5% audio term error reduction, 100% prec, 0/300 EDACC changed.
 DEFAULT_WORD_CONF_MAX = 0.62
-DEFAULT_TOKEN_LOGPROB_MAX = -0.48
+DEFAULT_TOKEN_LOGPROB_MAX = -0.25
 DEFAULT_PHONETIC_MIN_SIM = 0.75
 
 #: Token pattern keeping dotted/hyphenated tech identifiers (`pyproject.toml`, `next.js`,

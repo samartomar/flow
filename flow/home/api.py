@@ -502,6 +502,7 @@ class Api:
             ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
             ("POST", "/api/settings/read_answers"): self.set_read_answers,
+            ("POST", "/api/settings/dev_vocab"): self.set_dev_vocab,
             ("POST", "/api/settings/hotkey"): self.set_hotkey,
             ("POST", "/api/settings/chord"): self.set_chord,
             ("POST", "/api/settings/ask_chord"): self.set_ask_chord,

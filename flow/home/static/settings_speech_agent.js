@@ -92,6 +92,12 @@
         `<div class="settings-value-row"><span class="settings-name">Recognition</span>` +
         `<span class="settings-value">On ${context.HERE}. Your voice never leaves it.</span></div>` +
         recognition(model) +
+        window.FlowSettings.switchRow({
+          name: "Developer vocabulary",
+          value: "Fix technical terms in context (your Dictionary always takes precedence)",
+          on: data.dev_vocab !== false,
+          action: "dev-vocab-toggle",
+        }) +
         `<div class="settings-value-row"><span class="settings-name">Accuracy</span>` +
         `<span class="settings-value">Check how well Flow hears you</span>` +
         `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Voice &amp; languages</button></div></div>` +
@@ -110,6 +116,11 @@
         context.state.dictate = {tab: "voice", adding: false};
         window.FlowSettings.close(context);
         context.location.hash = "#/dictate";
+      },
+      "dev-vocab-toggle": (element, context) => {
+        context.run(() => context.api("settings/dev_vocab", {
+          on: element.getAttribute("aria-checked") !== "true",
+        }));
       },
       "ask-live-toggle": (element, context) => {
         const enabled = element.getAttribute("aria-checked") !== "true";

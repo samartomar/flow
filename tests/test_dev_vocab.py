@@ -254,6 +254,43 @@ class ProfileDevVocabTests(unittest.TestCase):
             self.assertTrue(reloaded.load())
             self.assertFalse(reloaded.dev_vocab)
 
+    def test_home_settings_dev_vocab_endpoint_updates_profile_and_live_asr(self) -> None:
+        from flow.home.services.settings import SettingsService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Profile(Path(tmp) / "profile.json")
+            asr = SimpleNamespace(dev_vocab=True)
+            session = SimpleNamespace(profile=profile, asr=asr)
+            fake_api = SimpleNamespace(
+                session=session,
+                _need_profile=lambda: profile,
+                _call=lambda fn: fn(),
+                _save=lambda: profile.save(),
+                settings=lambda _body: {"dev_vocab": profile.dev_vocab},
+            )
+            svc = SettingsService(fake_api)
+
+            res = svc.set_dev_vocab({"on": False})
+            self.assertFalse(res["dev_vocab"])
+            self.assertFalse(profile.dev_vocab)
+            self.assertFalse(asr.dev_vocab)
+
+            reloaded = Profile(profile.path)
+            self.assertTrue(reloaded.load())
+            self.assertFalse(reloaded.dev_vocab)
+
+            res_on = svc.set_dev_vocab({"on": True})
+            self.assertTrue(res_on["dev_vocab"])
+            self.assertTrue(asr.dev_vocab)
+
+    def test_cli_flag_and_home_speech_ui_present(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        main_src = (root / "flow" / "__main__.py").read_text(encoding="utf-8")
+        self.assertIn("--no-dev-vocab", main_src)
+        js_src = (root / "flow" / "home" / "static" / "settings_speech_agent.js").read_text(encoding="utf-8")
+        self.assertIn("dev-vocab-toggle", js_src)
+        self.assertIn("settings/dev_vocab", js_src)
+
 
 if __name__ == "__main__":
     unittest.main()

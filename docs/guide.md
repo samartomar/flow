@@ -317,6 +317,7 @@ hold the pill or ctrl+win to talk | hold ctrl+alt+win to ask | tap ctrl+win for 
 | `--home` | open [Flow Home](#flow-home) as soon as the pill is up |
 | `--lexicon PATH` | corrections file (default `~/.flow/lexicon.txt`) |
 | `--no-lexicon` | ignore that file without deleting it |
+| `--no-dev-vocab` | disable contextual developer vocabulary corrections for this launch |
 | `--device N` | input device index; list them with `scripts/devices.py`. **Pinned**: if it goes away mid-session Flow retries *this* index and never substitutes another — see [When the microphone goes away](#if-the-microphone-goes-away-mid-session). Flow Home's Settings chooses a microphone by name instead, which is what most people want |
 | `--arm` | start listening immediately, no click needed |
 | `--no-paste` | print the draft to stdout instead of pasting it |
