@@ -730,8 +730,36 @@ class Profile:
 
     # -- persistence -------------------------------------------------------
 
+    def begin_transfer(self, staged_dictionary: Path) -> None:
+        """The dictionary rename commits a two-file transfer."""
+        from tempfile import NamedTemporaryFile
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        previous = self.path.read_text(encoding="utf8") if self.path.exists() else None
+        with NamedTemporaryFile(dir=self.path.parent, delete=False) as file:
+            file.write(json.dumps([str(staged_dictionary.absolute()), previous]).encode())
+        Path(file.name).replace(self.path.with_suffix(".transfer"))
+
+    def finish_transfer(self) -> None:
+        journal = self.path.with_suffix(".transfer")
+        try:
+            staged, previous = json.loads(journal.read_text(encoding="utf8"))
+        except FileNotFoundError:
+            return
+        # Before the dictionary rename, restore only the known profile path.
+        # Never write to a path from the journal.
+        if Path(staged).exists():
+            if previous is None:
+                self.path.unlink(missing_ok=True)
+            else:
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(previous, encoding="utf8")
+                tmp.replace(self.path)
+        journal.unlink()
+
     def load(self) -> bool:
         try:
+            self.finish_transfer()
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False

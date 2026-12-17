@@ -138,8 +138,11 @@ boundary is this:
   Keychain or Windows Credential Manager. The core serializes manual and
   opt-in daily runs, posting local comparisons and applies to the session.
   Drive files are immutable publications with server-issued IDs. The client
-  verifies a successor before retiring its predecessor and pauses when it
-  encounters multiple copies. Offline transfer and Google sync share the
+  uses per-entry vector clocks to combine concurrent publications and
+  keeps tombstones for shared resets. It checks the portable payload and
+  checksum, then verifies a successor before retiring observed predecessors.
+  A local journal rolls back the profile on restart if the matching
+  dictionary rename never happened. Offline transfer and Google sync share the
   same allowlist and Settings preview.
 - **A local port, and only while Flow Home has been opened.** `flow/home/server.py`
   binds `127.0.0.1` — never another interface — the first time the window is opened, and

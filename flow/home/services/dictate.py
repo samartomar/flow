@@ -236,6 +236,9 @@ class DictateService:
         why = remove_entry(self.api._writable_lexicon(), term=term)
         if why:
             raise ApiError(why)
+        sync = getattr(self.api.home, "sync", None)
+        if sync:
+            sync.removed("term:" + term.strip().lower())
         return self.api.voice_page({})
 
     def add_correction(self, body: dict) -> dict:
@@ -264,6 +267,9 @@ class DictateService:
         why = remove_entry(self.api._writable_lexicon(), wrong=wrong, expected_right=expected_right)
         if why:
             raise ApiError(why)
+        sync = getattr(self.api.home, "sync", None)
+        if sync:
+            sync.removed("pair:" + wrong.strip().lower())
         return self.api.voice_page({})
 
     def learned(self, body: dict) -> dict:

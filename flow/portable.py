@@ -1,10 +1,15 @@
 """The allowlist shared by offline transfer and account sync."""
 
+import hashlib
 import json
 from pathlib import Path
 
 from . import answer_styles, clean, kinds, languages, lexicon
-from .profile import THEMES
+from .profile import REFINE_KIND_DEFAULT, THEME_DEFAULT, THEMES
+
+DEFAULTS = dict(theme=THEME_DEFAULT, cleanup_level=clean.DEFAULT_CLEANUP,
+                languages=list(languages.CODES), refine_kind=REFINE_KIND_DEFAULT,
+                answer_style=answer_styles.NONE)
 
 
 OPTIONS = {"theme": THEMES, "cleanup_level": clean.CLEANUP_LEVELS,
@@ -118,13 +123,17 @@ def preview(profile, path, document):
 
 def _merge(text, selected):
     # Keep local comments, line endings, ordering, and unrelated lines intact.
+    removed = {key for key, value in selected.items() if value is None}
     lines = text.splitlines(keepends=True)
     for index, line in enumerate(lines):
         for key in _entries(*lexicon.entries(line)):
             if key in selected:
                 comment = line.partition("#")[2].rstrip("\r\n")
                 ending = line[len(line.rstrip("\r\n")):]
-                lines[index] = _line(selected.pop(key)) + (" # " + comment.strip() if "#" in line else "") + ending
+                replacement = "" if key in removed else _line(selected.pop(key))
+                lines[index] = replacement + (" # " + comment.strip() if "#" in line else "") + ending
+    for key in removed:
+        selected.pop(key, None)
     merged = "".join(lines)
     if selected:
         if merged and not merged.endswith("\n"):
@@ -133,7 +142,7 @@ def _merge(text, selected):
     return merged
 
 
-def apply(profile, path, document, choices):
+def apply(profile, path, document, choices, *, remove=()):
     """Revalidate on the session thread before saving any chosen changes."""
     from tempfile import NamedTemporaryFile
 
@@ -143,12 +152,15 @@ def apply(profile, path, document, choices):
         raise ValueError("Check the preview again.")
     settings = {k: incoming[k] for k in choices if k in FIELDS}
     entries = {k: incoming[k] for k in choices if k not in FIELDS}
+    entries.update(dict.fromkeys(remove))
     old = {k: getattr(profile, k) for k in settings}
     staged = None
     if entries:
         path = Path(path)
         text = _dictionary(path)
         expected = _entries(*lexicon.entries(text)) | entries
+        for key in remove:
+            expected.pop(key, None)
         merged = _merge(text, entries)
         if _entries(*lexicon.entries(merged)) != expected:
             raise ValueError("Dictionary full. Select fewer entries.")
@@ -156,6 +168,8 @@ def apply(profile, path, document, choices):
         with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             staged = Path(handle.name)
             handle.write(merged.encode())
+    if staged and settings:
+        profile.begin_transfer(staged)
     try:
         for key, value in settings.items():
             setattr(profile, key, value)
@@ -166,9 +180,85 @@ def apply(profile, path, document, choices):
     except OSError:
         for key, value in old.items():
             setattr(profile, key, value)
-        if settings:
-            profile.save()
         raise
     finally:
+        if staged and settings:
+            profile.finish_transfer()
         if staged:
             staged.unlink(missing_ok=True)
+
+
+def flatten(document):
+    return document.get("preferences", {}) | _entries(document.get("terms", []), document.get("pairs", []))
+
+
+def category(key):
+    if key in FIELDS:
+        return "preferences"
+    for prefix, group in (("term:", "terms"), ("pair:", "pairs")):
+        if key.startswith(prefix) and key != prefix and key == key.lower():
+            return group
+    raise ValueError("Unknown entry")
+
+
+def document(values, categories=CATEGORIES):
+    result = {"preferences": {}, "terms": [], "pairs": []}
+    for key, value in values.items():
+        group = category(key)
+        if value is not None and group in categories:
+            if group == "preferences":
+                result[group][key] = value
+            else:
+                result[group].append(value)
+    return {"version": 1, **{group: result[group] for group in categories}}
+
+
+def import_file(profile, path, document, choices, backup):
+    """Stage a recovery copy beside the profile for this account's last import."""
+    from tempfile import NamedTemporaryFile
+
+    if not isinstance(choices, list) or not all(isinstance(key, str) for key in choices):
+        raise ValueError("Invalid choices")
+    if not choices:
+        return
+    categories = sorted({category(key) for key in choices})
+    saved = export(profile, path, categories)
+    if any(key in FIELDS and key not in saved["preferences"] for key in choices):
+        raise ValueError("A custom style must stay local.")
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=backup.parent, delete=False) as file:
+        data = json.dumps(dict(settings=saved, keys=choices))
+        file.write(json.dumps([data, hashlib.sha256(data.encode()).hexdigest()]).encode())
+    staged = Path(file.name)
+    try:
+        apply(profile, path, document, choices)
+        staged.replace(backup)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def recover_import(profile, path, backup, body):
+    if not backup.exists():
+        return {"available": False}
+    content, checksum = loads(backup.read_text(encoding="utf8"))
+    if not isinstance(content, str) or hashlib.sha256(content.encode()).hexdigest() != checksum:
+        raise ValueError("Damaged recovery copy")
+    data = loads(content)
+    saved = data["settings"]
+    review = preview(profile, path, saved)
+    if review["skipped"]:
+        raise ValueError("Unsupported backup")
+    old = flatten(saved)
+    current = flatten(export(profile, path, [group for group in CATEGORIES if group in saved]))
+    changes = [row for row in review["changes"] if row["key"] in data["keys"]]
+    remove = [key for key in data["keys"] if key not in old and key in current and key not in FIELDS]
+    result = dict(available=True, changes=changes + [
+        dict(key=key, local=current[key], incoming=None) for key in remove])
+    if body["action"] == "recover":
+        return result
+    if result != body.get("reviewed"):
+        raise ValueError("Preview recovery again.")
+    if body["action"] == "restore":
+        apply(profile, path, saved, [row["key"] for row in changes], remove=remove)
+    backup.unlink()
+    return {"available": False}

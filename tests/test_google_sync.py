@@ -354,3 +354,203 @@ class Settings(unittest.TestCase):
         self.assertFalse(state["daily"])
         self.assertIn("disconnect", state["error"])
         self.assertFalse(self.call(self.start(a))["account"])
+
+
+    def test_disjoint_edits_and_equal_edits_merge_despite_clock_skew(self):
+        a, b = self.start(), self.start()
+        for device in (a, b):
+            self.call(device, "connect")
+            self.approve(device, ["preferences", "terms"])
+        a.profile.theme = "dark"
+        b.profile.cleanup_level = "none"
+        a.profile.languages = b.profile.languages = ["fr"]
+        a.home.lexicon_path.write_text("Alpha\n")
+        b.home.lexicon_path.write_text("Beta\n")
+        self.call(a, "sync")
+        self.now -= 86400
+        self.assertFalse(self.call(b, "sync")["error"])
+        self.call(a, "sync")
+        for device in (a, b):
+            self.assertEqual(device.profile.theme, "dark")
+            self.assertEqual(device.profile.cleanup_level, "none")
+            self.assertEqual(set(device.home.lexicon_path.read_text().split()), {"Alpha", "Beta"})
+    def linked(self):
+        a, b = self.start(), self.start()
+        for device in (a, b):
+            device.home.lexicon_path.write_text("semir -> Samir\n")
+            self.call(device, "connect")
+            self.approve(device, ["preferences", "pairs"])
+        return a, b
+
+    def test_local_opt_out_shared_delete_and_conflict(self):
+        a, b = self.linked()
+        a.profile.theme = "dark"
+        self.call(a, "sync")
+        self.call(b, "sync")
+        self.call(b, "reset", keys=["theme"], scope="local")
+        self.call(self.start(b), "sync")
+        self.assertEqual(b.profile.theme, "light")
+        self.call(b, "resume", keys=["theme"])
+        self.call(b, "sync")
+        self.assertEqual(b.profile.theme, "dark")
+        self.call(a, "reset", keys=["theme", "pair:semir"], scope="everywhere")
+        self.call(a, "sync")
+        b.home.lexicon_path.write_text("semir -> Samar\n")
+        preview = self.call(b, "sync")["preview"]
+        self.assertIsNone(preview["changes"][0]["incoming"])
+        self.assertIn("Samar", b.home.lexicon_path.read_text())
+        self.call(b, "approve", preview=preview["id"], choices=["pair:semir"])
+        self.assertEqual(b.profile.theme, "light")
+        self.assertFalse(b.home.lexicon_path.read_text().strip())
+        self.call(a, "sync")
+        self.assertFalse(a.home.lexicon_path.read_text().strip())
+
+    def test_race_then_lost_response_and_corruption(self):
+        from copy import deepcopy
+        a, b = self.linked()
+        a.profile.theme = "dark"
+        b.profile.theme = "system"
+        create = self.google.create
+
+        def race(key, document):
+            self.google.create = create
+            self.call(b, "sync")
+            create(key, document)
+
+        self.google.create = race
+        preview = self.call(a, "sync")["preview"]
+        self.assertEqual(len(self.google.files), 2)
+        self.assertEqual(preview["changes"][0]["incoming"], "system")
+        self.call(a, "approve", preview=preview["id"], choices=["theme"])
+        self.assertEqual(a.profile.theme, "system")
+        self.assertEqual(len(self.google.files), 1)
+
+        def lost(key, document):
+            create(key, document)
+            raise OSError()
+
+        self.google.create = lost
+        a.home.lexicon_path.write_text("semir -> Samar\n")
+        self.assertTrue(self.call(a, "sync")["error"])
+        self.assertFalse(self.call(self.start(a), "sync")["error"])
+        self.assertEqual(len(self.google.files), 1)
+        files = deepcopy(self.google.files)
+        for bad in ({"version": 2}, {}, {"version": 1, "settings": {}}):
+            self.google.files["bad"] = bad
+            self.assertTrue(self.call(b, "sync")["error"])
+            self.assertIn("Samir", b.home.lexicon_path.read_text())
+            self.google.files.pop("bad")
+            self.assertEqual(files, self.google.files)
+
+    def test_crash_between_file_replacements_recovers_on_profile_load(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from flow.profile import Profile
+        from flow.lexicon import Lexicon
+        with tempfile.TemporaryDirectory() as folder:
+            child = subprocess.run([sys.executable, "-c", """
+import os, sys
+from pathlib import Path
+from test_home import Pumped
+from unittest import TestCase
+device = Pumped(TestCase())
+device.profile.path = Path(sys.argv[1]) / 'profile.json'
+device.profile.save()
+device.home.lexicon_path = Path(sys.argv[1]) / 'lexicon.txt'
+device.home.lexicon_path.write_text("semir -> Samir")
+replace = Path.replace
+def interrupt(path, dest):
+    if dest == device.home.lexicon_path:
+        os._exit(23)
+    return replace(path, dest)
+Path.replace = interrupt
+data = dict(file='{"version":1,"preferences":{"theme":"dark"},"pairs":[["semir","Samar"]]}')
+url = "/api/settings/transfer"
+_, preview = device.call("POST", url, dict(action="preview", **data))
+device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
+            reviewed=preview["changes"], **data))
+""", folder], env={**__import__("os").environ, "PYTHONPATH": "tests"})
+            self.assertEqual(child.returncode, 23)
+            profile = Profile(Path(folder) / "profile.json")
+            self.assertEqual(profile.theme, "light")
+            self.assertEqual(Lexicon(Path(folder) / "lexicon.txt").apply("semir"), "Samir")
+
+    def test_previous_copy_is_account_bound_previewed_and_removable(self):
+        from unittest.mock import patch
+        from flow.profile import Profile
+        from flow.lexicon import Lexicon
+        for source, target in (("darwin", "win32"), ("win32", "darwin")):
+            self.google = Account()
+            a, b = self.linked()
+            with patch("sys.platform", source):
+                a.profile.theme = "dark"
+                a.home.lexicon_path.write_text("semir -> Samar\n")
+                self.call(a, "sync")
+            with patch("sys.platform", target):
+                self.call(b, "sync")
+                self.assertEqual(Profile(b.profile.path).theme, "dark")
+                self.assertEqual(Lexicon(b.home.lexicon_path).apply("semir"), "Samar")
+                review = self.call(self.start(b), "recover")["preview"]
+                self.assertEqual(review["remote"]["preferences"]["theme"], "light")
+                self.assertEqual(b.profile.theme, "dark")
+                self.call(b, "disconnect")
+                self.google.identity = "B"
+                self.assertFalse(self.call(b, "connect")["snapshot"])
+                self.call(b, "disconnect")
+                self.google.identity = "A"
+                self.assertTrue(self.call(b, "connect")["snapshot"])
+                self.google.offline = True
+                review = self.call(b, "recover")["preview"]
+                self.call(b, "restore", preview=review["id"])
+                self.assertEqual(Profile(b.profile.path).theme, "light")
+                self.assertEqual(Lexicon(b.home.lexicon_path).apply("semir"), "Samir")
+                self.call(b, "forget")
+                self.assertFalse(self.call(self.start(b))["snapshot"])
+
+    def test_dictionary_ui_delete_travels_to_stale_client(self):
+        a, b = self.linked()
+        code, result = a.call("POST", "/api/voice/correction/remove", {"wrong": "semir"})
+        self.assertEqual(code, 200, result)
+        self.call(a, "sync")
+        self.call(self.start(b), "sync")
+        self.assertNotIn("Samir", b.home.lexicon_path.read_text())
+
+    def test_import_can_be_undone_while_offline(self):
+        device = Pumped(self)
+        url = "/api/settings/transfer"
+        file = '{"version":1,"preferences":{"theme":"dark"},"terms":["Flow"]}'
+        _, preview = device.call("POST", url, dict(action="preview", file=file))
+        device.call("POST", url, dict(action="apply", file=file, reviewed=preview["changes"],
+                                      choices=["theme", "term:flow"]))
+        code, review = device.call("POST", url, dict(action="recover"))
+        self.assertEqual(code, 200, review)
+        self.assertEqual(device.profile.theme, "dark")
+        code, result = device.call("POST", url, dict(action="restore", reviewed=review))
+        self.assertEqual(code, 200, result)
+        self.assertEqual(device.profile.theme, "light")
+        self.assertNotIn("Flow", device.home.lexicon_path.read_text())
+
+    def test_reset_and_recovery_controls(self):
+        from test_home_settings_mac_data import run_script
+        result = run_script(r"""
+(async () => {
+  context.run = fn => fn();
+  let state = {available:true, account:"user", categories:["terms"], snapshot:true};
+  context.api = async (path, body) => {
+    if (path === "settings/transfer") return {preferences:{}, terms:["<word>"], pairs:[]};
+    if (body.action === "recover") state.preview = {id:"id", local:{terms:["<word>"]},
+      recovery:true, remote:{terms:[]}, changes:[]};
+    return state;
+  };
+  const actions = sections.data.actions;
+  await actions["data-sync"]({}, context);
+  assert.match(modalCalls.at(-1).body, /Reset everywhere/);
+  await actions["data-sync-local"]({}, context);
+  assert.match(modalCalls.at(-1).body, /&lt;word&gt;/);
+  await actions["data-sync-recover"]({}, context);
+  assert.match(modalCalls.at(-1).confirmLabel, /Restore/);
+})().catch(error => { console.error(error); process.exit(1); });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)

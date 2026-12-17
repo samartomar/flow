@@ -179,6 +179,13 @@ exclude = [
     "NEEDS_YOU.md",
     "docs/decisions.md",
     "docs/history/",
+    # Repository planning and implementation notes. Keep the user guide.
+    "docs/proposals/",
+    "docs/roadmap.md",
+    "docs/one-surface.md",
+    "docs/mac-*-plan.md",
+    "docs/mac-plan.md",
+    "docs/analysis.md",
     # Historical audit reports and architecture notes are repository references.
     "docs/audit-*/",
     "docs/architecture.md",

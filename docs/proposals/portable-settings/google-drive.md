@@ -46,3 +46,26 @@ For an isolated native vault check, set `FLOW_TEST_NATIVE_VAULT=yes` and run
 `python -m unittest discover -s tests -p test_google_sync.py`. This creates,
 updates and removes a temporary credential. The default suite uses simulated
 accounts and credential storage.
+
+## Conflicts, resets and recovery
+
+Independent edits merge on the next sync. When two devices change the same
+value differently, review the alternatives in Manage. Leave a row unchecked
+to keep the first value shown, or check one alternative per entry, then
+approve. A reset can conflict with an edit. Device clocks never break ties.
+
+Choose **Reset on this device** for preferences or entries that should stay
+local until you select **Resume syncing values**. **Reset everywhere** uses
+each device's defaults and removes the selected dictionary entries on the
+next sync. Removing an entry in Dictate also removes it from the synced
+dictionary. Drive retains deletion markers including the normalized entry
+name so an offline computer cannot bring back a deleted entry. Omitting
+an entry from a file does not request a shared deletion.
+
+**Review copy** previews the selected categories from before the previous
+local apply for this Google account. Confirm to restore them here and turn
+off daily sync. Check the result before syncing again. **Remove copy**
+deletes that local recovery copy. Disconnect keeps it for this account.
+File imports have a separate **Undo file import** under Your data. Review
+the previous values there to restore them or remove the saved copy. Offline
+imports made while signed out are available again after signing out.

@@ -46,6 +46,11 @@ class SettingsService:
         def run():
             action = body.get("action")
             categories = body.get("categories")
+            sync = getattr(self.api.home, "sync", None)
+            account = sync.key if sync and sync.account else "offline"
+            backup = profile.path.parent / "sync" / (account + ".import.json")
+            if action in ("recover", "restore", "forget"):
+                return portable.recover_import(profile, path, backup, body)
             if action == "review":
                 return portable.export(profile, path, portable.CATEGORIES)
             if action in ("export", "download") and isinstance(categories, list):
@@ -66,7 +71,7 @@ class SettingsService:
                 current = portable.preview(profile, path, data)
                 if current["changes"] != body.get("reviewed"):
                     raise _api.ApiError("Your settings changed. Review the file again.")
-                portable.apply(profile, path, data, body.get("choices"))
+                portable.import_file(profile, path, data, body.get("choices"), backup)
                 return {"applied": True}
             raise ValueError("Choose a transfer action.")
 
@@ -74,7 +79,7 @@ class SettingsService:
             return self.api._call(run)
         except OSError as exc:
             raise _api.ApiError("Check access to your settings and Downloads folders.") from exc
-        except (ValueError, RecursionError) as exc:
+        except (ValueError, RecursionError, TypeError, KeyError) as exc:
             raise _api.ApiError("Check the settings file and selected categories.") from exc
 
     def settings(self, _body: dict) -> dict:
