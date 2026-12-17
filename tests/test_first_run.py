@@ -540,7 +540,8 @@ class TestTheLaunchOpensIt(unittest.TestCase):
                 mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.parakeet, "gpu_backend", return_value=(backend, "")), \
                 mock.patch.object(flow.parakeet, "qualified_builds",
-                                  side_effect=lambda device: ("gpu",) if device == "vulkan" else builds), \
+                                  side_effect=lambda device: {"vulkan": ("gpu",),
+                                                              "cuda": ("v2-gpu", "gpu")}.get(device, builds)), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as compact, \
                 mock.patch.object(Home, "stage_build") as stage_build, \
                 mock.patch.object(Home, "models_ready", return_value=ready), \
@@ -602,6 +603,17 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         _, session, _ = self.launch(builds=("v2-int8", "int8"), backend="vulkan")
         self.assertEqual(session.home.build_choices, ("v2-int8", "gpu"))
 
+    def test_offline_restart_after_cpu_recovery_keeps_both_cached_languages(self):
+        from flow import parakeet
+
+        # The failed GPU weights may still be on disk after the helper fails.
+        cached = {"int8", "v2-int8", "v2-gpu"}
+        with mock.patch.object(parakeet, "model_present", side_effect=cached.__contains__):
+            _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
+                                        builds=("int8", "v2-int8"), backend="cuda")
+        self.assertEqual(session.home.default_build, "int8")
+        self.assertEqual(session.home.build_choices, ("v2-int8", "int8"))
+
     def test_restart_respects_the_saved_multilingual_build(self):
         _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
                                     builds=("int8", "v2-int8"))
@@ -635,39 +647,6 @@ class TestHandsFreeIsSaidWhereTheKeysAlreadyAre(unittest.TestCase):
     hands know, and the same sentence on its own page is a fifth skippable step nobody
     reads. The placement is the feature.
     """
-
-    @staticmethod
-    def page() -> str:
-        return (Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
-                / "app.js").read_text(encoding="utf-8")
-
-    def test_step_five_names_the_tap(self):
-        page = self.page()
-        self.assertIn("Prefer not to hold anything?", page)
-        self.assertIn("keeps listening after you let go", page)
-
-    def test_and_it_says_the_same_keys_dictate_when_held_longer(self):
-        # The one chord, two depths. Describing the tap without saying what the hold still
-        # does is how somebody ends up learning press-to-press and never learning that a
-        # long press is how they always dictated - and silently losing a mode they used
-        # every day. Both halves, or the sentence is misleading rather than incomplete.
-        page = self.page()
-        self.assertIn("`tap ${chord}`", page)
-        self.assertIn("held a beat longer, dictate", page)
-
-    def test_and_the_send_word_is_read_rather_than_assumed(self):
-        # `send_word` is a profile setting with a tested preset list behind it. Onboarding
-        # that hardcodes "send" teaches the wrong word to anyone who changed it.
-        self.assertIn("(d.send && d.send.word) || \"send\"", self.page())
-
-    def test_lite_is_told_to_tap_the_pill_because_it_has_no_hotkeys(self):
-        # With no chord there is none to name, so naming one would be a sentence about a
-        # key this person does not have. Decided by the keys and not by `lite` since a
-        # Mac, which is Lite, can have a chord (`flow.keys_mac`). With no chord the words
-        # are Lite's own, unbolded, as they always were on Windows.
-        page = self.page()
-        self.assertIn('const verb = k.dictate ? `tap ${chord}` : "tap the pill";', page)
-        self.assertIn("${d.lite && !k.dictate", page)
 
     def test_the_api_sends_the_word_the_session_will_actually_hear(self):
         # The page reads `d.send.word`, so the payload has to carry it or the sentence

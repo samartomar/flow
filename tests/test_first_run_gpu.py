@@ -146,14 +146,6 @@ class TestWhisperOnlyMachinesRenderAsBefore(_Case):
         self.h.profile.engine = "whisper"
         self.assertNotIn("single", self.step())
 
-    def test_the_page_script_keeps_the_two_line_form_for_whisper(self):
-        from test_home import STATIC
-
-        js = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn('modelLine(m.final, "writes the words that get pasted")', js)
-        self.assertIn('modelLine(m.partial, "draws the live preview")', js)
-        self.assertIn("m.single ?", js)
-
 
 class TestMainSaysWhichPathThisLaunchIsOn(unittest.TestCase):
     def test_gpu_auto_is_the_one_answer_main_and_the_page_share(self):

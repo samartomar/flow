@@ -207,7 +207,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const data = {speech_model: {
   active: 'v2-int8', label: 'English only', backend: 'CPU', state: 'ready', engine: 'parakeet',
   active_build: {language: 'English v2', size_text: '610 MB', precision: 'int8'},
-  options: [{key: 'v2-int8', label: 'English only', installed: true},
+  options: [{key: 'v2-int8', label: 'English only', english_only: true, installed: true},
             {key: 'int8', label: 'Multilingual', size_text: '640 MB'}],
 }};
 const calls = [];

@@ -20,7 +20,13 @@ utterances commits the choice for local Dictate, Refine and Ask. Cached builds
 work offline. A failed first setup offers retry. Live stays independent.
 
 This greenfield decision supersedes the v3 default and migration provisions
-of #42 and #43. There is no migration from the old checklist or fallback to
+of #42 and #43. It also supersedes C6’s mandatory language question and
+build selector, R13’s measurement prerequisite and interim picker, and the
+December 12 record-only picker decision. First run asks no language question.
+Settings offers one choice per language mode regardless of the number of
+qualified hardware builds. Multilingual detects all 25 supported languages.
+
+There is no migration from the old checklist or fallback to
 a legacy recognizer. Reopen the model choice when another English recognizer
 passes device qualification and improves the dictation replays.
 

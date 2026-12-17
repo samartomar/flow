@@ -204,6 +204,7 @@ const liveView = (current, fields) => {
   vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
   return page.render({...data, first_run: {current}, ...fields}, context);
 };
+output['keys-lite'] = liveView('keys', {keys: {}, lite: true, send: {word: 'goose'}});
 output['mic-off'] = liveView('permissions', {mac_access: {mic: 'off', listen: 'on', ax: 'on'}});
 output['practice-offline'] = liveView('practice', {model: {single: true, ready: false,
   final: {name: 'English'}, switch: {state: 'failed', reason: 'offline'}}});
@@ -228,7 +229,7 @@ console.log(JSON.stringify(output));
             check=False, capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
-        self.assertEqual(set(views), {*states, "model-failed", "model-pending", "history-explicit", "mic-off", "practice-live", "practice-offline"})
+        self.assertEqual(set(views), {*states, "keys-lite", "model-failed", "model-pending", "history-explicit", "mic-off", "practice-live", "practice-offline"})
         self.assertIn("Talk, and Flow writes it", views["1-welcome"])
         self.assertIn(">Notes</b>", views["1-welcome"])
         self.assertIn("Type or dictate a draft. Click Send", views["1-welcome"])
@@ -244,6 +245,11 @@ console.log(JSON.stringify(output));
         self.assertNotIn("fr-access-help", views["4-permissions-done"])
         self.assertNotIn('data-act="fr-next"', views["5-keys-waiting"])
         self.assertIn('data-act="fr-next"', views["6-keys-lit"])
+        self.assertIn("Hold both keys", views["5-keys-waiting"])
+        self.assertIn("Tap the same keys for hands-free", views["5-keys-waiting"])
+        self.assertIn("Say “boom” to paste", views["5-keys-waiting"])
+        self.assertIn("Tap the pill for hands-free", views["keys-lite"])
+        self.assertIn("Say “goose” to paste", views["keys-lite"])
         self.assertIn("Flow can hear you.", views["7-mic-heard"])
         self.assertIn("AirPods are busy.", views["8-mic-busy"])
         self.assertIn("Nothing heard from this mic.", views["9-mic-silent"])
@@ -266,6 +272,8 @@ console.log(JSON.stringify(output));
         self.assertIn("Start using Flow", views["15-done"])
         self.assertNotIn("Your speech model", views["15-done"])
         self.assertIn("Your speech model", views["model-pending"])
+        self.assertIn("draws the live preview", views["model-pending"])
+        self.assertIn("writes the words that get pasted", views["model-pending"])
         self.assertIn("Retry", views["practice-offline"])
         self.assertIn("offline", views["model-failed"])
         self.assertIn("Retry", views["model-failed"])

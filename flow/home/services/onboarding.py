@@ -27,6 +27,7 @@ class OnboardingService:
 
     def start_page(self, _body: dict) -> dict:
         """The seven proofs, their live state, local records and the model send-off."""
+        from ... import parakeet
         from ...audio import input_devices
 
         s = self.api.session
@@ -136,7 +137,7 @@ class OnboardingService:
                 "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
                 "downloading": status.get("state") == "downloading",
                 "alternative": None,
-                "device": row["backend"].lower() if key in ("gpu", "v2-gpu") else "cpu",
+                "device": row["backend"].lower() if parakeet.is_gpu(key) else "cpu",
                 "gpu": speech["gpu"], "measured_on": speech["measured_on"],
                 "switch": status,
             }

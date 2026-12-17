@@ -109,24 +109,20 @@ a call goes out.
   question that went through codex. Measured on codex-cli 0.171.0: eight `hook:` lines
   on stderr and an answer in 9.9 s without the switch, none and 5.5 s with it. It is a
   flag on one invocation; nothing in the user's codex settings is written.
-- **Network, but never user content.** The first decode of each tier downloads its
-  model from Hugging Face, and so does a Download on Flow Home's Models page — the same
-  files, from the same place, and only when asked. Parakeet — the primary engine on a PC with a GPU
-  (`auto` picks its GPU build there since decisions.md 2026-10-05; the CPU builds are chosen
-  by `--engine parakeet` or the Models page) — downloads its model once. **The one download
-  nobody clicked is the GPU build's**: a first run on a PC with a GPU backend, no saved engine
-  and no Whisper model flag starts it in the background while Whisper runs — the same
-  unasked-for fetch policy as Whisper's own first decode, said on the startup line and shown
-  in the Models page's strip. The CPU builds are 640 MB (`int8`) or 2.4 GB (`fp32`), fetched
-  from `huggingface.co/istupakov/
-  parakeet-tdt-0.6b-v3-onnx` at one pinned commit, into `~/.flow/models`, verifying every
-  file's size and SHA-256. It does not go through `huggingface_hub`, and it does **not**
-  avoid huggingface.co: an earlier build of this engine fetched from GitHub releases and
-  did, and the native engine is now the only answer for a network that blocks the hub.
-  The **GPU build** adds a second source: the pinned `v0.6.1` release of
-  `github.com/mudler/parakeet.cpp` (a 36 MB Vulkan or 313 MB CUDA zip, each checked against
-  its SHA-256, of which only `parakeet-server.exe` and `LICENSE` are extracted) and a 940 MB
-  GGUF from `huggingface.co/mudler/parakeet-cpp-gguf` at one commit. The executable's own
+- **Network, but never user content.** On a new Mac or Windows profile, automatic
+  setup downloads English-only Parakeet TDT v2. Settings can download
+  multilingual TDT v3 on request. Flow chooses hardware separately for each
+  language mode. CUDA and Metal support both models. Vulkan supports v3,
+  so English uses the CPU there. Recovery keeps the same language on CPU.
+  Restart restores the last successful choice and reuses cached builds.
+  Setup shows progress and offers retry if the download fails.
+  [Qualification](english-qualification.md) records the tested paths.
+  Explicit Whisper tiers still download their weights on first decode.
+
+  Parakeet weights come from pinned Hugging Face revisions. Flow checks
+  file sizes and SHA-256 digests under `~/.flow/models`. GPU builds also
+  use a pinned parakeet.cpp helper. On Windows the helper comes from a
+  checked GitHub release archive. The executable's own
   SHA-256 is pinned too and **checked before every launch**; it is started bound to
   `127.0.0.1` and tied to Flow with a Windows Job Object, so it listens on nothing else and
   cannot outlive a hard kill. Still no user content: what is sent to it is audio, over

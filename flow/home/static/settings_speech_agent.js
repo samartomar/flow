@@ -46,7 +46,7 @@
       `<span class="settings-detail" role="status">${status}</span></div>${controls}</div>` +
       options.map(row => {
         const retry = model.state === "failed" && row.key === model.requested;
-        const hint = row.label === "English only" ? "Recommended" : "25 languages including English";
+        const hint = row.english_only ? "Recommended" : "25 languages including English";
         const verb = retry ? "Retry" : row.installed ? "Use" : "Download";
         const button = row.key === model.active ? "<span>Active</span>" :
           `<button type="button" class="btn btn-secondary sm" data-act="speech-choose" aria-label="${verb} ${esc(row.label)}" data-build="${esc(row.key)}"${busy ? " disabled" : ""}>${verb}</button>`;

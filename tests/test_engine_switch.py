@@ -315,11 +315,12 @@ class TestManagedBuild(_Case):
         self.session.asr = gpu
         self.session.home.build_choices = ("gpu",)
         self.session.home.default_build = "gpu"
-        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
+        with mock.patch.object(parakeet, "qualified_builds", return_value=("int8", "fp32", "v2-int8")), \
+                mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
                 mock.patch.object(parakeet, "model_present", return_value=True):
             self.session.home.stage_build("gpu")
             self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
-        self.assertEqual(self.session.home.build_choices, parakeet.qualified_builds("cpu"))
+        self.assertEqual(self.session.home.build_choices, ("v2-int8", "int8"))
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
     def test_interrupted_english_setup_retries_offline_then_loads_and_restarts_cached(self):

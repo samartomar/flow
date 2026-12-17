@@ -963,7 +963,8 @@ class Api:
             variant = parakeet.VARIANTS[key]
             size = parakeet.download_size(key)
             return {"key": key, "language": variant.language,
-                    "label": "English only" if variant.language == "English v2" else "Multilingual",
+                    "label": "English only" if variant.english_only else "Multilingual",
+                    "english_only": variant.english_only,
                     "precision": variant.precision, "size_text": human(size),
                     "installed": parakeet.model_present(key)}
 

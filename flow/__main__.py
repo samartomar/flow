@@ -867,20 +867,8 @@ def _run_app(args, desktop_launch=None) -> int:
     saved_build = getattr(profile, "speech_build", "")
     if args.engine == "auto" and not whisper_asked:
         backend = "" if args.decode_device == "cpu" else parakeet.gpu_backend()[0]
-        accelerated = parakeet.qualified_builds(backend) if backend else ()
-        cpu = parakeet.qualified_builds("cpu")
-        # Hardware qualification differs by language (Vulkan runs only v3).
-        english = "v2-gpu" if "v2-gpu" in accelerated else "v2-int8"
-        multilingual = "gpu" if "gpu" in accelerated else "int8"
-        # Preserve a working CPU cache on restart even if a GPU is now available.
-        if saved_build in cpu and not args.decode_device:
-            if saved_build == "v2-int8":
-                english = saved_build
-            else:
-                multilingual = saved_build
-        build_choices = tuple(key for key in (english, multilingual)
-                              if key in accelerated or key in cpu)
-        selected_build = multilingual if saved_build in ("int8", "fp32", "gpu") else english
+        selected_build, build_choices = parakeet.language_choices(
+            backend, saved_build, use_cache=not args.decode_device)
         if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
             # Surface the missing runtime in setup instead of switching engines.
             build_choices = (selected_build, *build_choices)

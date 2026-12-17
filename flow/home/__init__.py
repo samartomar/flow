@@ -224,8 +224,7 @@ class Home:
         if (not parakeet.is_gpu(key) or self.default_build != key
                 or self.session.engine_variant != key or self.session.asr.loaded):
             return
-        choices = parakeet.qualified_builds("cpu")
-        fallback = parakeet.preferred_build(english=key == "v2-gpu", cpu=True)
+        fallback, choices = parakeet.language_choices("", key, use_cache=False)
         if fallback in choices:
             self.build_choices = choices
             self.default_build = fallback

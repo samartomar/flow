@@ -854,6 +854,8 @@ def engines(variant: str = "fp32") -> list[dict]:
          "installed": bool(parakeet.installed_variants()),
          "threads": parakeet.default_threads(),
          "variant": variant,
+         "is_gpu": parakeet.is_gpu(variant),
+         "english_only": parakeet.VARIANTS[variant].english_only,
          "backend": parakeet.BACKEND_LABEL.get(parakeet.gpu_backend()[0], ""),
          "variants": variants},
         {"id": "whisper", "label": "Whisper", "maker": "OpenAI",

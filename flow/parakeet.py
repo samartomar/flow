@@ -193,8 +193,12 @@ class Variant:
     #: What runs it: "onnx" (onnx-asr, in this process) or "gpu" (parakeet.cpp's server,
     #: a helper process on the GPU).
     runtime: str = "onnx"
-    language: str = "Multilingual v3"
+    english_only: bool = False
     precision: str = "int8"
+
+    @property
+    def language(self) -> str:
+        return "English v2" if self.english_only else "Multilingual v3"
 
     @property
     def bytes(self) -> int:
@@ -240,14 +244,14 @@ VARIANTS: dict[str, Variant] = {
         ),
         repo="istupakov/parakeet-tdt-0.6b-v2-onnx",
         revision="0bbb45a3365852604aef28b538a8f066f4ccaa85",
-        language="English v2",
+        english_only=True,
     ),
     "v2-gpu": Variant("v2-gpu", "parakeet-tdt-0.6b-v2-gpu", None, (
         File("tdt-0.6b-v2-q8_0.gguf", 903_835_936,
              "2027e2e1a4dc60ccdd8558f93b15e7c0db4ef8895b4e82e889f3a6275d8119c6"),),
         repo="mudler/parakeet-cpp-gguf",
         revision="07a08a3a405d20c5434b9a1442f6e6cf571f57ad", runtime="gpu",
-        language="English v2", precision="Q8_0"),
+        english_only=True, precision="Q8_0"),
 }
 
 #: About how long `load()` takes, in seconds, for the page to say "(about 3 s)". Measured
@@ -686,12 +690,35 @@ QUALIFIED_BUILDS = {
 }
 
 
+def language_choices(backend: str, saved: str = "", *, use_cache: bool = True) -> tuple[str, tuple[str, ...]]:
+    """Resolve one qualified build per language for startup and GPU recovery."""
+    accelerated = qualified_builds(backend) if backend else ()
+    cpu = qualified_builds("cpu")
+    saved_variant = VARIANTS.get(saved)
+
+    def choose(english: bool) -> str:
+        candidates = [key for key in (*accelerated, *cpu)
+                      if VARIANTS[key].english_only == english]
+        if use_cache and saved_variant:
+            if saved in candidates:
+                return saved
+            # A failed helper can leave GPU weights on disk. Prefer cached
+            # builds on the hardware that last worked, then any other cache.
+            for key in sorted(candidates, key=lambda k: is_gpu(k) != is_gpu(saved)):
+                if model_present(key):
+                    return key
+        return candidates[0] if candidates else preferred_build(english, cpu=True)
+
+    english, multilingual = choose(True), choose(False)
+    selected = multilingual if saved_variant and not saved_variant.english_only else english
+    return selected, tuple(key for key in (english, multilingual) if key in accelerated or key in cpu)
+
+
 def preferred_build(english: bool, *, cpu: bool = False) -> str:
     """Select hardware within one language choice, even before its weights are cached."""
-    gpu, fallback = ("v2-gpu", "v2-int8") if english else ("gpu", "int8")
-    if not cpu and gpu in QUALIFIED_BUILDS.get(gpu_backend()[0], ()):
-        return gpu
-    return fallback
+    accelerated = () if cpu else QUALIFIED_BUILDS.get(gpu_backend()[0], ())
+    return next(key for key in (*accelerated, *QUALIFIED_BUILDS["cpu"])
+                if VARIANTS[key].english_only == english)
 
 
 def qualified_builds(backend: str) -> tuple[str, ...]:
@@ -700,12 +727,12 @@ def qualified_builds(backend: str) -> tuple[str, ...]:
     if backend == "cpu" and sys.platform == "win32":
         choices += ("fp32",)
     keys = sorted(choices,
-                  key=lambda key: (VARIANTS[key].language != "Multilingual v3", VARIANTS[key].bytes))
+                  key=lambda key: (VARIANTS[key].english_only, VARIANTS[key].bytes))
     seen = set()
     result = []
     for key in keys:
         variant = VARIANTS[key]
-        choice = (variant.language, variant.precision)
+        choice = (variant.english_only, variant.precision)
         if choice not in seen and not missing_runtime(key):
             seen.add(choice)
             result.append(key)

@@ -780,7 +780,7 @@
           <div class="row wrap"><b>${esc(gpu ? gpu.name : (MAC ? "No GPU found" : "No NVIDIA GPU found"))}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
             <span class="badge ${onGpu ? "green" : ""}">${onGpu ? '<span class="dot green"></span>speech runs on the GPU' : "speech runs on the CPU"}</span>
             ${engine !== "parakeet" && sp.compute_types.includes("int8") && onGpu && !sp.compute_types.includes("float16") ? '<span class="badge">int8</span>' : ""}</div>
-          <p class="note">${activeEngine === "parakeet" ? (["gpu", "v2-gpu"].includes(parakeet.variant) ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
+          <p class="note">${activeEngine === "parakeet" ? (parakeet.is_gpu ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
             : esc(sp.why_cpu || "The CPU runs the smaller models in time; the large ones need a GPU.")}</p>
         </div>
       </div></section>
@@ -796,7 +796,7 @@
             ? `<p class="note">${sp.whisper_downloads_needed.length ? `Download ${esc(sp.whisper_downloads_needed.join(", "))}, then select Whisper · OpenAI to use it.` : "Select Whisper · OpenAI to use your models."}</p>`
             : '<p class="note">Download a build below, then choose Use this.</p>')
           : engine === "parakeet"
-          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${["gpu", "v2-gpu"].includes(parakeet.variant) ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${["v2-int8", "v2-gpu"].includes(parakeet.variant) ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : ["gpu", "v2-gpu"].includes(parakeet.variant) ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
+          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${parakeet.is_gpu ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${parakeet.english_only ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : parakeet.is_gpu ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
           : `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> for the words that get pasted, <span class="mono">${esc(partialNow)}</span> for the live preview.</p>`}
         ${engine === "whisper" && activeEngine === engine && sp.swappable ? `<div class="choose">
           <label>Words that get pasted<select id="final-model">${option("final", sp.chosen.final, sp.automatic.final)}</select></label>
@@ -1331,282 +1331,6 @@
       </div>`;
   }
 
-  // ------------------------------------------------------------------ the first run
-  const START_LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Style", "Practice", "History"];
-  let startStep = 0;
-  let startStyle = "prompt";
-  let startKeysLit = false;
-  let startKeyPresses = new Set();
-  let startAccess = null;
-  let startAccessHelp = false;
-  let startCapture = null;
-  let startMicState = "";
-  let startPracticeState = "";
-  const accessAllOn = (a) => !!a && a.mic === "on" && a.listen === "on" && a.ax === "on";
-  const ACCESS_ROWS = [
-    ["mic", "Microphone", "To hear you"],
-    ["listen", "Input Monitoring", "To notice when you hold the keys"],
-    ["ax", "Accessibility", "To paste where you were typing"],
-  ];
-  const holdKeys = (k) => (k.dictate ? keys(k.dictate) : "<b>the pill</b>");
-
-  function startFailure(d, step) {
-    const last = d.first_run && d.first_run.last;
-    if (!last || last.step !== step || last.outcome !== "failed") return "";
-    const messages = {
-      permission_off: "A permission is still off. Open it above, then check again.",
-      key_mismatch: "Those are not your talk keys. Hold the keys shown above.",
-      mic_gone: "No microphone was found. Connect one, then try again.",
-      mic_busy: "This microphone is busy in another app. Close that call or pick another mic.",
-      mic_open_failed: "This microphone did not open. Pick another one or reconnect it.",
-      mic_silent: "Nothing heard from this mic. Is it muted? Speak closer, or pick another one.",
-      practice_not_landed: "The practice words did not land. Check the target and try again.",
-    };
-    return `<p class="note warn" role="status">${esc(messages[last.failure] || last.failure)}</p>`;
-  }
-
-  function stepWelcome(d) {
-    return `<h1 class="fr-title">Talk, and Flow writes it</h1>
-      <div class="fr-modes">
-        ${[["type", "mic", "Dictate", "Talk, and your words land where you were typing."],
-           ["note", "note", "Notes", "Type or dictate. Notes save automatically."],
-           ["ask", "ask", "Ask", "Type or dictate a draft. Click Send to ask."]].map(([mode, glyph, name, copy]) =>
-          `<div class="fr-mode">${icon(glyph, C[mode], 22)}<b>${name}</b><p class="note">${copy}</p></div>`).join("")}
-      </div><label class="fr-name">What should Flow call you?
-      <input id="fr-name" class="input" maxlength="60" autocomplete="given-name" placeholder="First name (optional)" value="${esc(d.display_name || "")}"></label>
-      <p class="fine">${icon("shield", C.soft, 14)} Your voice is turned into text on ${HERE}. No account.</p>`;
-  }
-
-  function stepAccess(d) {
-    if (!MAC && !startAccess) return `<h1 class="fr-title">Permissions</h1><p class="sub">In Windows Settings, open Microphone privacy settings and allow desktop apps to access your microphone. You’ll test it after the talk keys.</p>`;
-    const a = startAccess || d.mac_access || {};
-    const rows = ACCESS_ROWS.map(([key, name, why]) => {
-      const on = a[key] === "on";
-      return `<div class="fr-permission ${on ? "done" : ""}"><span class="fr-tick">${on ? icon("check", C.primary, 14) : icon("working", C.soft, 14)}</span>
-        <span class="grow"><b>${name}</b><span class="note">${why}</span></span>${on ? '<span class="good">On</span>'
-          : `<button type="button" class="btn sm" data-act="fr-access" data-value="${key}">${a[key] === "ask" ? "Allow" : "Open settings"}</button>`}</div>`;
-    }).join("");
-    return `<h1 class="fr-title">Three switches on this Mac</h1><p class="sub">Each one ticks as you turn it on.</p>
-      <div class="fr-list">${rows}</div>
-      <button type="button" class="btn sm fr-help" data-act="fr-access-help">Flow isn’t in the list?</button>
-      ${startAccessHelp ? `<div class="banner info">${icon("info", C.soft, 17)}<div><b>Flow isn’t in the list?</b><p>Click + under the list and choose Flow in Applications. Then quit and reopen Flow.</p>
-        <button type="button" class="btn sm" data-act="fr-access" data-value="relaunch">Reopen Flow</button></div></div>` : ""}
-      ${startFailure(d, "permissions")}`;
-  }
-
-  function stepKeys(d) {
-    const expected = (d.keys && d.keys.dictate) || "";
-    return `<h1 class="fr-title">Your talk keys</h1><div class="fr-bigkeys">${expected
-      ? expected.split("+").map((part) => `<span class="${startKeysLit || startKeyPresses.has(part) ? "lit" : ""}">${keys(part)}</span>`).join("")
-      : "<b>the pill</b>"}</div>
-      ${startKeysLit ? `<p class="good fr-centre">${icon("circlecheck", C.green, 16)} That’s your talk hold. It works in any app.</p>`
-        : `<p class="sub fr-centre">${expected ? "Hold the keys now. Each one lights as you press it." : "Hold the pill now."}</p>`}
-      ${startFailure(d, "keys")}<div class="fr-centre"><button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
-  }
-
-  function stepMic(d) {
-    const m = d.mic, l = m.listen;
-    const options = [["", `${OS} default${!m.chosen && m.current ? ": " + m.current : ""}`]]
-      .concat(m.devices.map((dev) => [dev.name, dev.name]));
-    const chosen = m.chosen || "";
-    const fixture = startMicState;
-    const heard = fixture === "heard" || (!fixture && l.heard);
-    const busy = fixture === "busy" || (!fixture && /busy|in use|another app/i.test(l.error || ""));
-    const silent = fixture === "silent" || (!fixture && d.first_run.last?.step === "mic" && d.first_run.last?.failure === "mic_silent");
-    const none = (!m.devices.length && !m.current) || (!fixture && d.first_run.last?.failure === "mic_gone");
-    return `<h1 class="fr-title">Say something</h1><p class="sub">Speak as you normally would. The bars show what Flow hears.</p>
-      <div class="fr-list" role="radiogroup" aria-label="Microphone">${options.map(([value, label]) => `
-        <label class="fr-option ${value === chosen ? "on" : ""}"><input type="radio" name="fr-mic" value="${esc(value)}" data-change="fr-mic" ${value === chosen ? "checked" : ""}>
-          <span class="grow ellipsis">${esc(label)}</span>${value === chosen ? bars(14, l.state === "listening" || fixture === "heard" ? "live" : "") : ""}</label>`).join("")}</div>
-      ${heard ? `<div class="fr-bigmeter" aria-label="Live microphone level">${bars(22, "live")}</div><p class="good fr-centre">${icon("circlecheck", C.green, 16)} Flow can hear you.</p>` : ""}
-      ${busy ? '<p class="note warn">This mic is busy in another app. Close the call, or keep the built-in mic.</p>' : ""}
-      ${silent ? '<p class="note warn">Nothing heard from this mic. Is it muted? Try speaking closer, or pick another one.</p>' : ""}
-      ${none ? '<p class="note warn">No microphone found. Connect one and try again.</p>' : startFailure(d, "mic")}
-      ${l.state !== "listening" && !heard ? '<button type="button" class="btn sm" data-act="fr-listen">Listen again</button>' : ""}`;
-  }
-
-  function stepStyle(d) {
-    const w = d.writing;
-    return `<h1 class="fr-title">How should Refine write?</h1><div class="said"><span class="label">You said, once</span>${esc(w.sample)}</div>
-      <p class="note">Choose by seeing the same sentence written each way.</p>
-      <div class="fr-style-grid">${w.styles.map((s) => `<button type="button" class="fr-style ${startStyle === s.key ? "on" : ""}" data-act="fr-style" data-key="${esc(s.key)}"><b>${esc(s.label)}</b><span>${esc(s.result)}</span></button>`).join("")}</div>
-      <p class="fine">${icon("refine", C.soft, 14)} Other apps can get their own style in Writing styles.</p>`;
-  }
-
-  function practiceText(d) {
-    if (startPracticeState === "landed") return "can you add a test for the hold that breaks when a third key comes in";
-    if (startPracticeState === "refined") return "Add a test for the hold that breaks when a third key is pressed.";
-    return d.practice.fixed || "";
-  }
-
-  function practiceIsRefined(d) {
-    return startPracticeState === "refined" || d.first_run.last?.step === "practice" && d.first_run.last?.outcome === "passed";
-  }
-
-  function stepPractice(d) {
-    const k = d.keys || {};
-    const p = d.practice, text = practiceText(d);
-    const landed = startPracticeState === "landed" || startPracticeState === "refined" || p.state === "done";
-    const refined = practiceIsRefined(d);
-    return `<h1 class="fr-title">Try it on an agent</h1><div class="fr-practice"><span class="prompt">~/practice</span> $ claude<br><br>&gt; <textarea id="fr-practice" aria-label="Agent prompt practice" placeholder="Your dictated prompt lands here">${esc(text)}</textarea><span class="caret"></span></div>
-      ${refined ? `<p class="good">${icon("circlecheck", C.green, 16)} Rewritten as a prompt, where it landed.</p>`
-        : landed ? `<p class="good">${icon("circlecheck", C.green, 16)} It landed.</p><p class="note">Now Refine it in your chosen style.</p>`
-        : `<p class="note">${icon("mic", C.soft, 14)} Click the box, hold ${holdKeys(d.keys || {})}, say what you’d ask your agent, and let go.</p>`}
-      ${d.lite && !k.dictate ? `<p class="note">Lite copies your practice words; press ${MOD}V in the box to land them.</p>` : ""}
-      ${p.error ? `<p class="note warn">${esc(p.error)}</p>` : startFailure(d, "practice")}${handsFreeLine(k, d)}`;
-  }
-
-  function stepHistory(d) {
-    const h = d.history;
-    const choice = (value, title, note) => `<button type="button" class="choice ${h.choice === value ? "picked" : ""}" data-act="fr-history" data-value="${value}">
-      <b>${title}</b><span class="note">${note}</span></button>`;
-    return `<h1 class="fr-title">Keep what you say?</h1><div class="choice-grid">
-      ${choice("keep", `Keep ${h.days || 30} days`, "Find and paste text again. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.")}
-      ${choice("off", "Don’t keep", "Nothing is written down. Paste last still works until you quit.")}</div>
-      <p class="fine">${icon("shield", C.soft, 14)} Either way, your voice never leaves ${HERE}.</p>`;
-  }
-
-  function modelLine(t, role) {
-    const dl = t.download;
-    if (t.installed) return `<p class="good">${icon("circlecheck", C.green, 16)} ${esc(t.name)} is on ${HERE}${role ? `, ${role}` : ""}.</p>`;
-    if (!dl) return `<button type="button" class="btn sm" data-act="fr-models" data-value="download">${icon("download", C.text, 15)}Download ${esc(t.name)}</button>`;
-    const pct = dl.total ? Math.min(100, Math.round(dl.done / dl.total * 100)) : 0;
-    const actions = (dl.actions || []).map((action) => {
-      const labels = {keep_going: "Keep going", pause: "Pause", resume: "Resume", smaller: "Use a smaller validated build"};
-      const values = {keep_going: "keep", pause: "pause", resume: "resume", smaller: "smaller"};
-      return `<button type="button" class="btn sm" data-act="fr-models" data-value="${values[action]}" data-name="${esc(t.name)}">${labels[action]}</button>`;
-    }).join("");
-    return `<div class="fr-download"><div class="row"><span class="grow">${esc(t.name)}</span><span class="note">${dl.total ? `${human(dl.done)} of ${human(dl.total)}` : "starting"}</span></div>
-      <div class="progress ${pct ? "" : "busy"}"><div data-w="${pct}"></div></div>
-      ${dl.slow ? `<p class="note warn">This download is slow${dl.projected_seconds ? ` — about ${Math.ceil(dl.projected_seconds / 60)} more minutes at this rate` : " — no bytes have arrived yet"}. You have a way on.</p>` : ""}
-      ${dl.state === "paused" ? '<p class="note">Paused. Resume continues where it stopped.</p>' : ""}<div class="row wrap">${actions}</div></div>`;
-  }
-
-  function stepDone(d) {
-    const m = d.model;
-    return `<h1 class="fr-title">You’re set</h1><div class="fr-sendoff">
-      <p>${icon("terminal", C.soft, 17)} Open your terminal or editor and click where you’d type.</p>
-      <p>${icon("mic", C.soft, 17)} Hold ${holdKeys(d.keys || {})} and talk. Let go, and the words land.</p>
-      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, Notes or Ask.</p>
-      <p>${icon("warning", C.soft, 17)} If something stops working, the health light names the fix.</p></div>
-      <section class="fr-model-card"><h2>Your speech model</h2>${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview")
-        : `${modelLine(m.partial, "draws the live preview")}${modelLine(m.final, "writes the words that get pasted")}`}
-        ${m.alternative && !m.ready && !m.final.download ? `<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>` : ""}</section>`;
-  }
-
-  function handsFreeLine(k, d) {
-    const chord = holdKeys(k);
-    if (!chord) return "";
-    const verb = k.dictate ? `tap ${chord}` : "tap the pill";
-    const word = (d.send && d.send.word) || "send";
-    return `<p class="note"><b>Prefer not to hold anything?</b> ${verb} quickly instead, and Flow
-      keeps listening after you let go - talk for as long as you like, then say
-      <b>${esc(word)}</b> to paste. The same keys, held a beat longer, dictate as they
-      always have.</p>`;
-  }
-
-  const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, stepStyle, stepPractice, stepHistory, stepDone];
-  function renderStart(d) {
-    const body = START_VIEWS[startStep](d);
-    const progress = START_LABELS.map((label, i) => `<span class="fr-step ${i < startStep ? "done" : i === startStep ? "on" : ""}">${i < startStep ? icon("check", C.green, 12) : ""}${label}</span>`).join("");
-    const primary = [
-      "Set it up · 2 minutes", !MAC || accessAllOn(startAccess || d.mac_access) ? "Continue" : "Check permissions",
-      "Continue", d.mic.listen.heard || startMicState === "heard" ? "Continue" : "I spoke — check the mic",
-      `Use ${d.writing.styles.find((s) => s.key === startStyle)?.label || "Prompt"}`,
-      practiceIsRefined(d) ? "Continue" : d.practice.state === "done" || startPracticeState === "landed" ? "Refine it" : d.practice.state === "refining" ? "Refining…" : "Start practice", "Continue", "Start using Flow",
-    ][startStep];
-    return `<div class="fr"><div class="fr-head"><span class="fr-brand"><span class="brand-mark" aria-hidden="true"></span>Flow</span>
-      <div class="fr-steps" aria-label="First-run progress">${progress}</div>
-      ${startStep < 7 ? '<button type="button" class="btn sm" data-act="fr-skip">Skip setup</button>' : ""}</div>
-      <section class="fr-body">${body}</section>
-      <div class="fr-foot">${startStep > 0 && startStep < 7 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
-        <div class="row">${startStep === 5 && !(d.practice.state === "done" || ["landed", "refined"].includes(startPracticeState)) ? '<button type="button" class="btn" data-act="fr-skip-practice">Skip practice</button>' : ""}
-        ${startStep === 6 ? "" : `<button type="button" class="btn primary" data-act="fr-next" ${startStep === 2 && !startKeysLit ? "disabled" : ""}>${primary}</button>`}</div></div></div>`;
-  }
-
-  async function sendStart(body) {
-    try {
-      data = await api("start/step", body);
-      redraw();
-      return data.first_run.last;
-    } catch (e) {
-      if (e instanceof Gone) { gone(e.message); return null; }
-      toast(e.message, true);
-      return null;
-    }
-  }
-
-  async function goStep(n) {
-    const from = startStep;
-    startStep = Math.max(0, Math.min(7, n));
-    startCapture = null;
-    if (startStep !== 2) startKeyPresses.clear();
-    startMicState = "";
-    startPracticeState = "";
-    if (from === 3 && startStep !== 3) { try { await api("start/listen", {action: "stop"}); } catch (_) { /* gone */ } }
-    if (startStep === 3) { try { data = await api("start/listen", {action: "start"}); } catch (e) { toast(e.message, true); } }
-    show(true);
-  }
-
-  async function advanceStart() {
-    if (startStep === 7) { await finishStart(false); return; }
-    if (startStep === 0) {
-      const last = await sendStart({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""});
-      if (last?.outcome === "passed") await goStep(1);
-    } else if (startStep === 1) {
-      const last = await sendStart({step: "permissions", action: "verify"});
-      if (last?.outcome === "passed") await goStep(2);
-    } else if (startStep === 3) {
-      const last = await sendStart({step: "mic", action: "verify"});
-      if (last?.outcome === "passed") await goStep(4);
-    } else if (startStep === 4) {
-      const body = {step: "style", action: "choose", key: startStyle};
-      if (data.target_app) body.app = data.target_app;
-      const last = await sendStart(body);
-      if (last?.outcome === "passed") await goStep(5);
-    } else if (startStep === 5) {
-      if (practiceIsRefined(data) && data.practice.state === "done") { await goStep(6); return; }
-      if (data.practice.state === "refining") return;
-      if (!(data.practice.state === "done" || startPracticeState === "landed")) {
-        await run(() => here(api("dictate/chain", {action: "start", practice: true})));
-        return;
-      }
-      const landed = await sendStart({step: "practice", action: "land"});
-      if (landed?.outcome !== "landed") return;
-      const refined = await sendStart({step: "practice", action: "refine", key: startStyle});
-      if (refined?.outcome === "passed") await goStep(6);
-    }
-  }
-
-  async function finishStart(skipped) {
-    try { await api("start/done", {skipped}); }
-    catch (e) {
-      if (e instanceof Gone) { gone(e.message); return; }
-      toast(e.message, true); return;
-    }
-    location.hash = "#/home";
-  }
-
-  window.flowFirstRunCapture = (state) => {
-    startCapture = state;
-    startAccess = ["2-permissions-asking", "3-permissions-not-in-list"].includes(state)
-      ? {mic: "on", listen: state === "3-permissions-not-in-list" ? "on" : "off", ax: "off"} : null;
-    startAccessHelp = state === "3-permissions-not-in-list";
-    startKeysLit = state === "6-keys-lit";
-    startMicState = {"7-mic-heard": "heard", "8-mic-busy": "busy", "9-mic-silent": "silent"}[state] || "";
-    startPracticeState = {"12-practice-landed": "landed", "13-practice-refined": "refined"}[state] || "";
-    data.mic.listen.state = startMicState === "heard" ? "listening" : "idle";
-    data.mic.listen.level_db = startMicState === "heard" ? -25 : -90;
-    if (state === "4-permissions-done") startAccess = {mic: "on", listen: "on", ax: "on"};
-    const indexes = {"1-welcome": 0, "2-permissions-asking": 1, "3-permissions-not-in-list": 1,
-      "4-permissions-done": 1, "5-keys-waiting": 2, "6-keys-lit": 2, "7-mic-heard": 3,
-      "8-mic-busy": 3, "9-mic-silent": 3, "10b-style": 4,
-      "11-practice-empty": 5, "12-practice-landed": 5, "13-practice-refined": 5,
-      "14-history": 6, "15-done": 7};
-    startStep = indexes[state];
-    redraw();
-  };
-
   // ------------------------------------------------------- redesigned pages and Settings
   let dictateTab = "corrections";
   let settingsSection = "everyday";
@@ -1705,7 +1429,7 @@
 
   // ------------------------------------------------------------------ showing a page
   const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", transforms: "transforms", voice: "voice", styles: "settings", ask: "ask", "answer-styles": "settings", perspectives: "settings", models: "models", settings: "settings", start: "start" };
-  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, "answer-styles": renderAskChoices, perspectives: renderAskChoices, models: renderModels, settings: renderSettingsDialog, start: renderStart };
+  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, "answer-styles": renderAskChoices, perspectives: renderAskChoices, models: renderModels, settings: renderSettingsDialog, start: () => '<p role="alert">Setup could not load. Reopen Flow Home to try again.</p>' };
   let data = null;
   let shown = "";
 
@@ -2134,20 +1858,6 @@
     "tune-start": () => run(() => here(api("voice/tune", { action: "start" }))),
     "tune-finish": () => run(() => here(api("voice/tune", { action: "finish" }))),
     "tune-cancel": () => run(() => here(api("voice/tune", { action: "cancel" })), "Cancelled - nothing was saved"),
-    "fr-next": () => advanceStart(),
-    "fr-back": () => goStep(startStep - 1),
-    "fr-skip": () => finishStart(true),
-    "fr-skip-practice": async () => {
-      const last = await sendStart({step: "practice", action: "skip"});
-      if (last?.outcome === "skipped") await goStep(6);
-    },
-    "fr-other-keys": () => {
-      recorderState = {action: "dictate", result: null};
-      settingsSection = "shortcuts";
-      location.hash = "#/settings";
-    },
-    "fr-access-help": () => { startAccessHelp = !startAccessHelp; redraw(); },
-    "fr-style": (el) => { startStyle = el.dataset.key; redraw(); },
     "mic-check": (el) => run(async () => {
       const start = !settingsMicTest;
       el.disabled = true;
@@ -2161,18 +1871,6 @@
         }
       } finally { el.disabled = false; }
     }, "", false),
-    "fr-listen": () => run(() => api("start/listen", { action: "start" })),
-    "fr-access": (el) => run(() => api("start/access", { which: el.dataset.value }),
-      el.dataset.value === "relaunch" ? "Relaunching Flow" : "Follow macOS's window, then come back here"),
-    "fr-models": (el) => run(() => api("start/models", {
-      action: el.dataset.value, name: el.dataset.name || data.model.final.name,
-    }), el.dataset.value === "download" ? "Downloading - you can keep going"
-      : el.dataset.value === "smaller" ? "Switching to the smaller models"
-        : el.dataset.value === "pause" ? "Paused" : el.dataset.value === "resume" ? "Resuming" : ""),
-    "fr-history": async (el) => {
-      const last = await sendStart({step: "history", action: "choose", choice: el.dataset.value});
-      if (last?.outcome === "passed") await goStep(7);
-    },
     "check-start": () => run(() => here(api("voice/check", { action: "start" }))),
     "check-record": () => run(() => here(api("voice/check", { action: "record" }))),
     "check-stop": () => run(() => here(api("voice/check", { action: "stop" }))),
@@ -2386,7 +2084,7 @@
     "ask-choice-pick": (el) => run(() => api(choiceEndpoint(), { key: el.value, select: true }), "Saved"),
     "app-kind": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: el.value }); return fetchPage(current()); }, "Saved"),
     "history-days": (el) => run(() => api("history/days", { days: Number(el.value), ...historyView }), `Kept for ${el.value} days`),
-    "fr-mic": (el) => run(() => api("start/mic", { name: el.value || null }), "Microphone changed"),
+
   };
 
   async function recordShortcut(shortcut) {
@@ -2457,24 +2155,6 @@
     if (fn) fn(el);
   });
   document.addEventListener("keydown", (ev) => {
-    if (current() === "start" && startStep === 2 && !startKeysLit && data?.keys?.dictate) {
-      const captured = recorderKey(ev);
-      const mods = captured.mods.map((name) => name === "win" && MAC ? "cmd" : name);
-      if (!captured.modifier) mods.push(captured.key);
-      startKeyPresses = new Set(mods);
-      redraw();
-      const shortcut = mods.join("+");
-      if (shortcut === data.keys.dictate) {
-        ev.preventDefault();
-        startKeysLit = true;
-        redraw();
-        sendStart({step: "keys", action: "pressed", shortcut}).then((last) => {
-          if (last?.outcome === "passed") setTimeout(() => goStep(3), 250);
-          else startKeysLit = false;
-        });
-      }
-      return;
-    }
     if (ev.key === "Escape") {
       if (recorderState) { recorderState = null; redraw(); }
       else if (pendingConfirm) { pendingConfirm = null; redraw(); }

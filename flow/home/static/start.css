@@ -72,6 +72,7 @@ body.first:has(.failure-banners) .fr { min-height: calc(100vh - var(--toolbar-he
 .bad b { font-weight: 500; }
 .bigkeys { display: flex; gap: 10px; justify-content: center; padding: 18px 0 6px; }
 .bigkeys .kbd { height: 56px; min-width: 96px; font-size: var(--size-lead); border-radius: 12px; border-bottom-width: 3px; gap: 4px; }
+.fr .fr-tap { align-self: center; }
 .fr .answer { display: flex; flex-direction: row; gap: 8px; justify-content: center; padding: 0; border: 0; background: transparent; }
 .mics .opt { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 10px; box-shadow: 0 0 0 1px var(--line); margin-bottom: 8px; cursor: pointer; }
 .mics .opt.on { box-shadow: 0 0 0 2px var(--ink); }

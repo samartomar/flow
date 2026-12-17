@@ -153,4 +153,26 @@ The expected sentences are in the Windows CPU table above. Every spoken
 sentence landed via Flow paste. Silence produced no draft or paste in any
 stage. Saying “Delete the last two words” changed the draft “One two three
 four” to “One two” in all four stages. The runner had only US English SAPI
-voices, so the Spanish check remains Mac-only.
+voices. This Windows run skipped human Indian-accented English, Spanish on
+v3, Refine, Ask and hands-free replay. The draft edit above tested a spoken
+command in Dictate. The Mac table records separate coverage for those checks.
+
+### Windows cross-feature follow-up
+
+[Windows CPU replay at 0e7844b](https://github.com/samartomar/flow/actions/runs/49994377214)
+repeated those four stages with scripted microphone input. Refine and Ask
+returned fixed responses so the check could inspect the recognized text sent
+to each agent. Spanish came from eSpeak NG, resampled from 22,050 to 16,000 Hz.
+Human Indian-accented English remains untested on Windows.
+
+- Both English v2 stages pasted all three English sentences exactly into
+  the Win32 editor. Hands-free Dictate, Refine and Ask heard “Please send
+  **a** report tomorrow.” for “Please send **the** report tomorrow.”
+  Deleting the last word left “Please send a report”.
+- Both v3 stages reproduced the English results in the integrated table.
+  For “Buenos días, ¿cómo estás?” the editor read “Buenos días,¿cómo estás?”
+  after 555 ms and 534 ms respectively. Hands-free Dictate, Refine and Ask
+  also omitted the space after the comma. Deleting the last word left
+  “Buenos días,¿cómo”.
+- At every stage the two-word deletion left “One two”. Silence left no
+  draft, triggered no paste and called neither agent.

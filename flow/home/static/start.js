@@ -88,7 +88,9 @@
     return `${heading("Your talk keys")}<div class="bigkeys">${chord ? keycaps(chord, state.keysLit, true) : "<b>the pill</b>"}</div>
       ${state.keysLit ? `<div class="ok fr-centre">${icon("check")} That’s your talk hold. It works in any app.</div>`
         : `<p class="lede fr-centre">${chord ? `Hold ${chord.split("+").length === 2 ? "both" : "these"} keys now.` : "Hold the pill now."}</p>`}
-      ${lastFailure("keys")}<div class="answer"><button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
+      ${lastFailure("keys")}<div class="answer">
+        <span class="t-caption fr-tap">Tap ${chord ? "the same keys" : "the pill"} for hands-free. Say “${esc(state.data.send?.word)}” to paste.</span>
+        <button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
   }
 
   function mic() {
