@@ -244,7 +244,7 @@ VARIANTS: dict[str, Variant] = {
                           "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
         ),
         repo="istupakov/parakeet-tdt-0.6b-v2-onnx",
-        revision="0bbb45a3365852604aef28b538a8f066f4ccaa85",
+        revision="adf8a747f5575a5305f17542fba5c695b2adea18",
         english_only=True,
     ),
     "v2-gpu": Variant("v2-gpu", "parakeet-tdt-0.6b-v2-gpu", None, (
