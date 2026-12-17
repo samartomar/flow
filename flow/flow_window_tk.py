@@ -1700,6 +1700,8 @@ class TkFlowWindow:
             columns = 2 if self.text_scale > 1 else 4
             for i, button in enumerate(actions.winfo_children()):
                 button.grid(row=i // columns, column=i % columns, padx=2, pady=2, sticky="w")
+            if self.window.more_open:
+                self._answer_menu(self.transcript.inner)
         self.transcript.bind_scrolling(self.transcript.canvas)
         self._make_composer("Ask anything" if self.widget("ask-welcome") else "Ask a follow-up")
 
@@ -1905,6 +1907,28 @@ class TkFlowWindow:
             box, "Live", self.window.toggle_live, chip=True, icon=switch,
         )).pack(side="left", padx=4)
 
+    def _answer_menu(self, parent):
+        overflow = tk.Frame(parent, bg=self.palette["raised"], padx=5, pady=5,
+                            highlightthickness=1, highlightbackground=self.palette["line"])
+        overflow.pack(fill="x", pady=(0, 6))
+        actions = self.window.answer_actions(self.window.current_answer)[3:]
+        for name, action, _primary in actions:
+            key = "read-aloud" if name == "Read aloud" else "again-as"
+            self._register(key, self._button(overflow, name, action)).pack(fill="x", pady=1)
+        if self.window.current_exchanges and not self.session.asking:
+            self._register("export-session", self._button(
+                overflow, "Export session (.md)", self._export_session)).pack(fill="x", pady=1)
+        if self.window.native_session_id and not self.session.asking:
+            def copy_session():
+                self.window.copy_session_id()
+                copy_button.itemconfigure(copy_button.caption, text="Session ID copied")
+
+            copy_button = self._button(overflow, "Copy session ID", copy_session)
+            self._register("copy-session", copy_button).pack(fill="x", pady=1)
+        if self.window.plan_answer:
+            self._button(overflow, "Make code change…",
+                         lambda: self._confirm_plan(self.window.plan_answer)).pack(fill="x")
+
     def _export_session(self):
         from tkinter import messagebox
 
@@ -1927,27 +1951,6 @@ class TkFlowWindow:
 
     def _make_composer(self, placeholder, enabled=True, parent=None, drawer=False):
         parent = parent or self.composer
-        if self.window.more_open and not drawer:
-            overflow = tk.Frame(parent, bg=self.palette["raised"], padx=5, pady=5,
-                                highlightthickness=1, highlightbackground=self.palette["line"])
-            overflow.pack(fill="x", pady=(0, 6))
-            actions = self.window.answer_actions(self.window.current_answer)[3:]
-            for name, action, _primary in actions:
-                key = "read-aloud" if name == "Read aloud" else "again-as"
-                self._register(key, self._button(overflow, name, action)).pack(fill="x", pady=1)
-            if self.window.current_exchanges and not self.session.asking:
-                self._register("export-session", self._button(
-                    overflow, "Export session (.md)", self._export_session)).pack(fill="x", pady=1)
-            if self.window.native_session_id and not self.session.asking:
-                def copy_session():
-                    self.window.copy_session_id()
-                    copy_button.itemconfigure(copy_button.caption, text="Session ID copied")
-
-                copy_button = self._button(overflow, "Copy session ID", copy_session)
-                self._register("copy-session", copy_button).pack(fill="x", pady=1)
-            if self.window.plan_answer:
-                self._button(overflow, "Make code change…",
-                             lambda: self._confirm_plan(self.window.plan_answer)).pack(fill="x")
         plan = self.window.plan_answer if not drawer else ""
         if (plan and self.window.current_exchanges[-1].get("plan_ready")
                 and plan != getattr(self, "_reviewed_plan", "")):
