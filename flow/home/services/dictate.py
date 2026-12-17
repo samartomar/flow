@@ -11,7 +11,7 @@ from . import SERVICES
 class DictateService:
     METHODS = ('dictate_cleanup', 'dictate_cleanup_preview',
                'dictate_page', 'dictate_snippet', 'dictate_correction', 'chain_test', '_lexicon_path',
-               '_writable_lexicon', 'voice_page', 'add_word', 'remove_word',
+               '_writable_lexicon', 'voice_page',
                'add_correction', 'remove_correction', 'learned', 'tune', 'check')
 
     def __init__(self, api) -> None:
@@ -59,12 +59,10 @@ class DictateService:
             saved = None
         return {
             "cleanup_level": getattr(self.api.profile, "cleanup_level", clean.DEFAULT_CLEANUP),
-            "terms": dictionary["terms"],
             "snippets": [{"phrase": p, "text": t} for p, t in saved.items()] if saved is not None else None,
             "corrections": {
                 "enabled": dictionary["enabled"], "pairs": pairs,
                 "learned": dictionary["learned"], "used": dictionary["used"],
-                "legacy_lines": len(dictionary["terms"]), "cap": dictionary["cap"],
                 "project": project,
             },
             "commands": commands, "send": page["send"],
@@ -155,10 +153,9 @@ class DictateService:
 
     def voice_page(self, _body: dict) -> dict:
         from ..help import COMMANDS
-        from ..lexicon import MAX_TERMS, entries
+        from ..lexicon import entries
 
         path = self.api._lexicon_path()
-        terms: list[str] = []
         corrections: list[tuple[str, str]] = []
         exists = False
         if path is not None:
@@ -167,7 +164,7 @@ class DictateService:
                 exists = True
             except OSError:
                 text = ""
-            terms, corrections = entries(text)
+            _, corrections = entries(text)
         profile = self.api.profile
         declared = {w.lower() for w, _r in corrections}
 
@@ -193,7 +190,7 @@ class DictateService:
         live = self.api._call(read)
         s = self.api.session
         check = self.api.home.voice.check.public()
-        known = {t.lower() for t in terms}
+        known = {right.lower() for _, right in corrections}
         check["offers"] = [w for w in check["offers"] if w.lower() not in known]
         for score in check["scores"]:
             score["offer"] = [w for w in score["offer"] if w.lower() not in known]
@@ -202,10 +199,8 @@ class DictateService:
                 "enabled": path is not None,
                 "exists": exists,
                 "path": str(path) if path is not None else "",
-                "terms": terms,
                 "corrections": [{"wrong": w, "right": r} for w, r in corrections],
-                "used": len(terms) + len(corrections),
-                "cap": MAX_TERMS,
+                "used": len(corrections),
                 "learned": live["learned"],
             },
             "tune": {**self.api.home.voice.tune.public(), "last": live["last"],
@@ -215,31 +210,6 @@ class DictateService:
             "send": {"word": s.send_words[0], "enter_word": s.send_words[1],
                      "pastes": bool(getattr(s, "pastes", True))},
         }
-
-    def add_word(self, body: dict) -> dict:
-        from ..lexicon import append_term
-
-        term = body.get("term")
-        if not isinstance(term, str):
-            raise ApiError("type a word first")
-        why = append_term(self.api._writable_lexicon(), term)
-        if why:
-            raise ApiError(why)
-        return self.api.voice_page({})
-
-    def remove_word(self, body: dict) -> dict:
-        from ..lexicon import remove_entry
-
-        term = body.get("term")
-        if not isinstance(term, str) or not term.strip():
-            raise ApiError("name the word to remove")
-        why = remove_entry(self.api._writable_lexicon(), term=term)
-        if why:
-            raise ApiError(why)
-        sync = getattr(self.api.home, "sync", None)
-        if sync:
-            sync.removed(portable.term_key(term))
-        return self.api.voice_page({})
 
     def add_correction(self, body: dict) -> dict:
         from ..lexicon import append_pair

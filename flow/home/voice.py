@@ -121,8 +121,6 @@ def worth_offering(sentence: str, missed: list[str]) -> list[str]:
     these sentences are the words capitalised mid-sentence.
 
     Never the opening word and never a lower-case one, however badly it was heard.
-    Biasing common words is the measured harm in `flow/lexicon.py`; a name or a product
-    the decoder missed is the measured help.
     """
     firsts = {sentence.split()[0].strip(".,!?;:").lower()} if sentence.split() else set()
     out = []

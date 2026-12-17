@@ -1032,7 +1032,7 @@
         <button type="button" class="icon-btn" aria-label="Remove the correction for ${esc(c.wrong)}" data-act="correction-remove" data-wrong="${esc(c.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
     return `
       <section class="card">
-        <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} lines</span>
+        <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} corrections</span>
           <button type="button" class="btn ghost sm" data-act="open" data-what="lexicon">${icon("folder", C.muted, 14)}The file</button></div>
         <div class="col">
           <div class="row"><span class="dot amber"></span><span class="label amber">Learned from your fixes</span></div>
@@ -1290,7 +1290,7 @@
     const c = d.corrections;
     const pairs = c.pairs.map((p) => `<div class="correction-pair"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">${esc(p.source)}</span><span class="note">${p.used ? `${p.used} times` : "Not yet"}</span><button type="button" class="icon-btn" aria-label="Remove ${esc(p.wrong)}" data-act="correction-remove" data-wrong="${esc(p.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
     const learned = c.learned.filter((p) => p.status === "offer").map((p) => `<div class="correction-pair offer"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">Fixed ${p.times} times</span><button type="button" class="btn sm" data-act="learned" data-action="never" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Not this one</button><button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Keep</button></div>`).join("");
-    const corrections = `<div class="toolbar"><span class="note grow">${c.used} lines${c.legacy_lines ? `, including ${c.legacy_lines} kept for Whisper` : ""}</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
+    const corrections = `<div class="toolbar"><span class="note grow">${c.used} corrections</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
       <section class="card correction-form"><div class="row wrap"><input id="fix-wrong" class="input grow" placeholder="When Flow writes this" aria-label="When Flow writes this" maxlength="40">${icon("arrow", C.soft, 15)}<input id="fix-right" class="input grow" placeholder="Write this instead" aria-label="Write this instead" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add by example</button></div></section>
       <section class="card flush">${pairs || '<p class="note pad">No corrections yet. Add one by example.</p>'}${learned}</section>`;
     const say = `<section class="card"><h2>Things you can say</h2><div class="commands-grid">${d.commands.map((row) => `<div class="command"><strong>&ldquo;${esc(row.say)}&rdquo;</strong><span class="note">${esc(row.does)}</span></div>`).join("")}</div></section>`;

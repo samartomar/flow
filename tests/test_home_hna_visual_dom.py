@@ -35,7 +35,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
             "health": "ready", "capturing": False, "level_db": -42,
             "mic": {"name": "MacBook Pro Microphone", "level": 0.36},
             "agent": {"name": "claude", "state": "ready"},
-            "model": {"build": "large-v3", "state": "ready"}, "engine": "parakeet",
+            "model": {"build": "v2-int8", "state": "ready"}, "engine": "parakeet",
             "badges": {"notes": 4, "ask": 11}, "failures": [], "version": "test",
         }
         history = {
@@ -111,14 +111,14 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.keyboard.type("export")
         self.assertEqual(self.page.locator("#history-q").input_value(), "export")
 
-    def test_dictionary_word_and_snippet(self):
+    def test_dictionary_correction_and_snippet(self):
         page = self.page
         page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
-        page.get_by_role("tab", name="Vocabulary").click()
-        page.get_by_role("button", name="Add word").click()
-        page.get_by_label("Word", exact=True).fill("Parakeet")
-        page.get_by_role("dialog").get_by_role("button", name="Add word").click()
-        page.get_by_role("button", name="Delete Parakeet").wait_for()
+        page.get_by_role("button", name="Add correction").click()
+        page.get_by_label("When Flow writes").fill("pair a keet")
+        page.get_by_label("Write instead").fill("Parakeet")
+        page.get_by_role("button", name="Save correction").click()
+        page.get_by_text("Parakeet", exact=True).first.wait_for()
         page.get_by_role("tab", name="Snippets").click()
         page.get_by_role("button", name="Add snippet").click()
         page.get_by_label("Spoken phrase").fill("my closing")

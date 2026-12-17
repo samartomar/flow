@@ -106,17 +106,17 @@ class TestDictateIsPairsCommandsAndVoice(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("terms", page["corrections"])
         self.assertNotIn("Words to listen for", str(page))
-        self.assertEqual(page["corrections"]["cap"], 64)
+        self.assertNotIn("cap", page["corrections"])
         self.assertEqual(page["corrections"]["pairs"], [
             {"wrong": "cube control", "right": "kubectl", "used": 4, "source": "From your fixes"},
         ])
-        self.assertEqual(page["corrections"]["used"], 2)
-        self.assertEqual(page["corrections"]["legacy_lines"], 1)
+        self.assertEqual(page["corrections"]["used"], 1)
+        self.assertNotIn("terms", page)
         status, page = h.call("POST", "/api/dictate/correction",
                               {"wrong": "session dot pie", "right": "session.py"})
         self.assertEqual(status, 200)
         self.assertEqual(page["corrections"]["pairs"][-1]["right"], "session.py")
-        self.assertEqual(page["corrections"]["used"], 3)
+        self.assertEqual(page["corrections"]["used"], 2)
         self.assertIn("scratch that", [row["say"] for row in page["commands"]])
         self.assertEqual([row["errors_per_hundred"] for row in page["voice"]["history"]], [8, 5])
         self.assertEqual(page["voice"]["accuracy"]["percent"], 95)

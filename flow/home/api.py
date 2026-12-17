@@ -444,8 +444,6 @@ class Api:
             ("POST", "/api/dictate/correction"): self.dictate_correction,
             ("POST", "/api/dictate/chain"): self.chain_test,
             ("GET", "/api/voice"): self.voice_page,
-            ("POST", "/api/voice/word"): self.add_word,
-            ("POST", "/api/voice/word/remove"): self.remove_word,
             ("POST", "/api/voice/correction"): self.add_correction,
             ("POST", "/api/voice/correction/remove"): self.remove_correction,
             ("POST", "/api/voice/learned"): self.learned,
