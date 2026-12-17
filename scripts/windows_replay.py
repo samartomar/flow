@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 
 from flow import __main__ as app, parakeet, profile, sync, tray, ui_compact
+from flow.audio import PREROLL_BLOCKS
+from flow.session import Session
 from flow.home import Home
 from flow.home.models import BY_VARIANT
 
@@ -96,6 +98,27 @@ def wait_for_build(pill, key):
     pump(pill, active, 30)
 
 
+def spanish_control(asr, audio):
+    """Reproduce #83's always-armed silence -> Spanish sequence."""
+    control = Session(asr=asr, mic=selfdrive.ScriptedMic(), profile=None)
+    try:
+        control.start()
+        for blocks in (np.zeros((32000 // selfdrive.BLOCK, selfdrive.BLOCK), np.float32), audio):
+            assert control.talk_start()
+            control.mic._queue.extend(blocks)
+            while not control.mic.empty:
+                control.tick()
+            control.talk_end()
+            assert control.wait_idle(10)
+        pcm = control._last_audio
+        print("Armed Spanish", len(pcm), hashlib.sha256(pcm).hexdigest(), control.draft.text)
+        print("Direct decoder without pre-roll", audio.size, hashlib.sha256(audio).hexdigest(),
+              asr.text(audio.ravel(), final=True))
+        return pcm
+    finally:
+        control.close()
+
+
 def replay(pill, key, hwnd):
     session = pill.session
     print(session.asr.identity(), session.asr.device)
@@ -109,7 +132,7 @@ def replay(pill, key, hwnd):
     if key == "v2-int8":
         cases["short"] = SHORT
     else:
-        cases["spanish"] = SPANISH
+        cases.update(silence="", spanish=SPANISH)
     cases.update(silence="", quiet="")
     for name, expected in cases.items():
         assert send_check.bring_to_front(hwnd, pill)
@@ -122,6 +145,11 @@ def replay(pill, key, hwnd):
             noise = np.random.default_rng(76).normal(0, .0003 if name == "quiet" else 0,
                                                     (32000 // selfdrive.BLOCK, selfdrive.BLOCK))
             audio = noise.astype(np.float32)
+        if name == "spanish":
+            reference = spanish_control(session.asr, audio)
+            # A released hold clears the gate. Supply the same available pre-roll
+            # as the always-armed control, entirely within this new hold.
+            audio = np.pad(audio, ((PREROLL_BLOCKS, 0), (0, 0)))
         pill._talk_start()
         assert pill.armed
         session.mic._queue.extend(audio)
@@ -140,6 +168,10 @@ def replay(pill, key, hwnd):
             time.sleep(.005)
         print(f"{key} {name} expected={expected!r} actual={actual!r} "
               f"release_to_landing_ms={elapsed} draft={session.draft.text!r}", flush=True)
+        if name == "spanish":
+            pcm = session._last_audio
+            print("Chord Spanish", len(pcm), hashlib.sha256(pcm).hexdigest())
+            assert np.array_equal(pcm, reference)
         assert re.findall(r"\w+", actual.casefold()) == re.findall(r"\w+", expected.casefold())
         assert bool(expected) == (elapsed is not None)
         assert not session.worker.busy and not session.draft.text
