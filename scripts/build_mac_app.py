@@ -267,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     env_dir = REPO / ".venv"
     python = env_dir / "bin" / "python"
     if not python.is_file() or subprocess.run(
-        [str(python), "-c", "from flow.parakeet import runtime_installed; "
+        [str(python), "-c", "from av import AudioFrame; from flow.parakeet import runtime_installed; "
          "raise SystemExit(not runtime_installed()[0])"], cwd=REPO,
     ).returncode:
         subprocess.run(

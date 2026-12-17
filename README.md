@@ -86,7 +86,8 @@ flow
 ```
 
 After a tool install, run `flow` from any directory. Use `uv run flow` inside a
-Flow source checkout. The Windows zip and Scoop build include Piper for offline
+Flow source checkout. Both include ONNX Runtime for CPU dictation and PyAV for audio decoding.
+The Windows zip and Scoop build include Piper for offline
 voices and edge-tts for Natural voices. With the Python install, add those engines
 with the `voice` and `edge` extras. See [the guide](docs/guide.md#with-uv--nothing-to-clone)
 for the install command and CUDA setup.
@@ -308,18 +309,13 @@ doc.
   **Settings → Speech** to download Parakeet TDT v3. It detects 25 languages,
   including English, and writes the language you spoke. Spoken commands (*"scratch that"*,
   *"change X to Y"*, *"boom"*) are English.
-- Hindi isn't one of the 25. Today the Whisper GPU models (`large-v3` and `small`) hear
-  Hindi and Hinglish and write them as English. That path goes when Whisper is retired,
-  and after that Hindi speech isn't supported. English with an Indian accent is, and it's
+- Hindi and Hinglish dictation are unsupported. English with an Indian accent is, and it's
   measured on the accent benchmark.
 - Corrections have to be phrased as commands. *"delete the bit about the standup"* works;
   *"I feel it should not contain the summary"* gets typed as words.
 - With Parakeet, a word added on its own doesn't change what Flow hears. Corrections do:
   "when Flow writes this, write that", and Flow offers one when you fix the same word
-  twice. On a Whisper model the word list still steers recognition, and cuts both ways: it
-  recovers 27–34% of the rare words the model missed, but raises the error rate by 14–38%
-  on speech that doesn't contain them (measured on EdAcc with `small.en`), so add the
-  words you say often, not every word you know.
+  twice.
 - The live preview refreshes about once a second and is shown dimmed. The final text
   always replaces it.
 - How accurate it is depends on your voice. Flow Home ▸ Voice ▸ **How well Flow hears you**

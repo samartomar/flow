@@ -24,7 +24,7 @@ class FakeSurface:
             activity=None, draft=mock.Mock(text=""),
             mic=mock.Mock(device_name="MacBook Pro Microphone"),
             asr=mock.Mock(loaded=True, loading=False, progress=1.0,
-                          names=("small", "small"), engine="whisper"),
+                          variant="v2-int8", engine="parakeet"),
         )
         self.menu_bar = False
         self.pill_wanted = False

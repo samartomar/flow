@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import SAMPLE_RATE  # noqa: E402
 from flow.audio import BLOCK, Mic, SpeechGate, rms_db  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import default_transcriber  # noqa: E402
 from flow.diag import bench_identity  # noqa: E402
 from flow.edits import plan  # noqa: E402
 
@@ -176,11 +176,10 @@ def stage_c(device: int | None) -> dict:
     back to back. That measures the model. This measures the loop: capture, gate,
     queue, decode, all competing for the same CPU.
     """
-    from flow.asr import WhisperTranscriber
 
     print("\nC — partial latency, live (R4 budget: < 1.5 s)")
     print("  loading the partial model...")
-    asr = WhisperTranscriber()
+    asr = default_transcriber()
     asr.load(final=False)
 
     ask("Talk continuously for about fifteen seconds. Enter, then speak.")
@@ -262,12 +261,11 @@ def stage_d(device: int | None, takes: int = 1) -> dict:
     variance is not visible from one sample. Consecutive takes of the *same* item, so
     the repetition costs the speaker nothing but breath.
     """
-    from flow.asr import WhisperTranscriber
 
     print(f"\nD — the eleven commands, spoken live"
           + (f", {takes} takes each" if takes > 1 else ""))
     print("  loading the final model...")
-    asr = WhisperTranscriber()
+    asr = default_transcriber()
     asr.load(final=True)
 
     rows = []
@@ -389,14 +387,9 @@ def main() -> None:
 
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "live-check.json"
-    # Both tiers, asked of a transcriber rather than read off the CPU constants. Those
-    # constants stopped being the answer when the defaults became device-dependent —
-    # a GPU run is `large-v3-turbo` twice — and a result naming models that did not
-    # decode it is worse than one naming none.
-    probe = WhisperTranscriber()
+    probe = default_transcriber()
     path.write_text(
-        json.dumps({"identity": bench_identity(models=probe.names,
-                                               device=probe.device),
+        json.dumps({"identity": bench_identity(device=probe.device),
                     **out}, indent=1), encoding="utf-8")
     print(f"\nwritten -> {path}")
 

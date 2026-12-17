@@ -5,13 +5,13 @@ A spec file is a measurement of a dependency tree, not a scratch artifact — ev
 below is something the bundle was observed to need, so it is committed and it explains
 itself. Built with:
 
-    uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/flow.spec
+    uv run --locked --extra voice --extra edge --group build pyinstaller --noconfirm packaging/flow.spec
 
 A dependency group rather than a dependency: PyInstaller is a build tool and never enters
 the venv Flow runs in unless `--group build` asks for it, which is the same argument
 `pyproject.toml` makes for hatchling. A group rather than `--with`, because `--with`
 resolved PyInstaller outside uv.lock on every run; the group is lock-pinned and
-hash-verified. R16's three runtime dependencies are unchanged by anything in this file.
+hash-verified.
 
 **onedir, never onefile.** A onefile exe unpacks itself into a temp directory on every
 launch — a cost paid at every start for a download that is the same size — and it is the
@@ -19,10 +19,7 @@ shape antivirus heuristics are most suspicious of, which matters for an unsigned
 that already asks the user past SmartScreen once. A zip of a onedir tree is the same
 download with neither cost.
 
-**The models are not in here.** `base.en` (141 MiB) and `small.en` (464 MiB) download to
-the Hugging Face cache on first decode, exactly as they do for a dev install, and the
-startup line names the path. Bundling them would quadruple the download and freeze two
-files that are meant to be swappable with `--model`.
+Flow downloads its Parakeet weights separately on first use.
 """
 
 import os
@@ -34,13 +31,6 @@ from PyInstaller.utils.hooks import (
     collect_submodules,
     copy_metadata,
 )
-
-# Measured, not assumed: `collect_all("ctranslate2")` put a second copy of the 57 MB
-# `ctranslate2.dll` under `_internal/ctranslate2/` beside the one PyInstaller's own
-# dependency scan of `_ext.pyd` already places at `_internal/`. 114 MB for one engine.
-# So faster_whisper gets `collect_all` (it has data files to carry) and ctranslate2 is
-# left to the scan, which is what actually resolves the DLL at runtime — the launch
-# check below the build is what says that is true rather than plausible.
 
 ROOT = os.path.dirname(SPECPATH)  # noqa: F821 — PyInstaller injects SPECPATH
 sys.path.insert(0, ROOT)
@@ -54,14 +44,6 @@ if client:
     datas.append((client, "flow"))
 binaries = []
 hiddenimports = collect_submodules("flow")
-
-# `faster_whisper` carries data files nothing imports — its tokenizer config, and the
-# VAD asset it ships whether or not anything uses it — so an import scan alone leaves
-# the package half-built.
-fw_datas, fw_binaries, fw_hidden = collect_all("faster_whisper")
-datas += fw_datas
-binaries += fw_binaries
-hiddenimports += fw_hidden
 
 # `sounddevice` is a CFFI wrapper around a PortAudio DLL that ships in a *separate*
 # top-level package, `_sounddevice_data`, which nothing imports by name — so it is
@@ -135,6 +117,10 @@ a = Analysis(  # noqa: F821
     excludes=[],
     noarchive=False,
 )
+# Check the actual module archive inputs, including transitive imports.
+for name, source, kind in (*a.pure, *a.binaries, *a.datas):
+    if name.lower().replace("-", "_").startswith(("faster_whisper", "ctranslate2")):
+        raise RuntimeError(f"Retired recognizer in Windows package: {name}")
 pyz = PYZ(a.pure)  # noqa: F821
 
 exe = EXE(  # noqa: F821

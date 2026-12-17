@@ -1,6 +1,6 @@
 """Long-session soak test (R8, proof criterion 5).
 
-Drives a real Session with a real Whisper model for N minutes, feeding looped speech in
+Drives a real Session with a real Parakeet model for N minutes, feeding looped speech in
 real time, and samples resident memory and decode latency throughout. The question it
 answers is narrow but the important one: does a long session grow, or drift slower?
 
@@ -23,7 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import SAMPLE_RATE  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import default_transcriber  # noqa: E402
 from flow.audio import BLOCK  # noqa: E402
 from flow.session import Session  # noqa: E402
 
@@ -132,7 +132,7 @@ def main() -> None:
     mic = LoopingMic(wav)
     # The shipped two-tier default on purpose: the drift this script looks for is
     # exactly what a second resident model could introduce.
-    session = Session(asr=WhisperTranscriber(), mic=mic)
+    session = Session(asr=default_transcriber(), mic=mic)
     session.start()
 
     t0 = time.perf_counter()

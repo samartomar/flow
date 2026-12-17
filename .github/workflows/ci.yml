@@ -94,6 +94,9 @@ jobs:
       - name: the entry point starts
         run: uv run flow --help
 
+      - name: Check Live and Edge audio with the optional engines installed
+        run: uv run --locked --extra live --extra edge python packaging/check_audio.py
+
   windows-package:
     runs-on: windows-latest
     permissions:
@@ -109,7 +112,7 @@ jobs:
 
       - name: Build Windows Setup
         run: |
-          uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/windows_replay.spec
+          uv run --locked --extra voice --extra edge --group build pyinstaller --noconfirm packaging/windows_replay.spec
           if ($LASTEXITCODE -ne 0) { throw "Could not build Flow" }
           uv run --locked --no-sync python packaging/bundle_notices.py dist/flow
           if ($LASTEXITCODE -ne 0) { throw "Could not bundle license notices" }
@@ -133,7 +136,7 @@ jobs:
           .\.venv\Scripts\python.exe -m scripts.windows_clips
           if ($LASTEXITCODE) { throw "Cannot record test clips" }
           New-Item -ItemType Directory "$env:RUNNER_TEMP/helpers"
-          Copy-Item scripts/selfdrive.py, scripts/send_check.py, scripts/windows_prompts.py "$env:RUNNER_TEMP/helpers"
+          Copy-Item packaging/check_audio.py, scripts/selfdrive.py, scripts/send_check.py, scripts/windows_prompts.py "$env:RUNNER_TEMP/helpers"
           Copy-Item build/windows_replay/replay.exe dist/flow
           $env:USERPROFILE = "$env:RUNNER_TEMP/replay-home"
           New-Item -ItemType Directory $env:USERPROFILE
@@ -146,8 +149,8 @@ jobs:
   # The one part of Flow that is not Python, on the only runner that can compile it.
   #
   # `native/flow_stt.swift` is the macOS on-device decoder — the answer for machines that
-  # cannot reach huggingface.co, where faster-whisper's weights are the only official
-  # copy. It is written on Windows, where there is no Swift toolchain, so without this
+  # cannot reach huggingface.co, where Flow retrieves Parakeet weights. It
+  # is written on Windows, where there is no Swift toolchain, so without this
   # leg the compiler is a person on a laptop pasting errors back. The first version was
   # exactly that and shipped with a hard one in it: Swift allows top-level statements
   # only in a file called `main.swift`, and this is not one.
