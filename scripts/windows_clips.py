@@ -7,6 +7,7 @@ import wave
 import numpy as np
 
 from scripts import selfdrive
+from scripts.windows_prompts import SHORT, SPANISH, TECHNICAL
 
 selfdrive.CACHE = Path(os.environ["RUNNER_TEMP"]) / "clips"
 
@@ -31,7 +32,7 @@ def spanish():
         return 0
 
     lib.espeak_SetSynthCallback(collect)
-    text = "Buenos días, ¿cómo estás?".encode()
+    text = SPANISH.encode()
     assert lib.espeak_Synth(text, ctypes.c_size_t(len(text) + 1), 0, 1, 0, 1, None, None) == 0
     lib.espeak_Terminate()
     raw = np.frombuffer(b"".join(chunks), dtype="<i2")
@@ -41,6 +42,6 @@ def spanish():
 
 
 if __name__ == "__main__":
-    selfdrive.synth("Please send the report tomorrow.", "short")
-    selfdrive.synth("Run the Python script in Docker.", "technical")
+    selfdrive.synth(SHORT, "short")
+    selfdrive.synth(TECHNICAL, "technical")
     spanish()

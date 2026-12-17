@@ -19,11 +19,12 @@ from flow import __main__ as app, parakeet, profile, sync, tray, ui_compact
 from flow.home import Home
 from flow.home.models import BY_VARIANT
 
-# Only the two test helpers are copied here. Never add the checkout to sys.path.
+# Only the test helpers are copied here. Never add the checkout to sys.path.
 ROOT = Path(os.environ["RUNNER_TEMP"])
 sys.path.append(str(ROOT / "helpers"))
 import selfdrive
 import send_check
+from windows_prompts import SHORT, SPANISH, TECHNICAL
 
 FRESH = sys.argv[1] == "fresh"
 
@@ -58,6 +59,7 @@ def settings(pill, key=None):
 
 def interrupt(pill, key):
     session = pill.session
+    # Settings clears the request before cancellation finishes. Wait for the worker too.
     job = session.home.models.downloads.jobs()[BY_VARIANT[key].name]
     pump(pill, lambda: job.done > 0 or job.finished.is_set())
     print("Interrupt at", job.done, "of", job.total, job.error)
@@ -79,11 +81,11 @@ def replay(pill, key, hwnd):
             digest = hashlib.file_digest(src, "sha256").hexdigest()
         print(key, file.name, digest)
         assert digest == file.sha256
-    cases = {"technical": "Run the Python script in Docker."}
+    cases = {"technical": TECHNICAL}
     if key == "v2-int8":
-        cases["short"] = "Please send the report tomorrow."
+        cases["short"] = SHORT
     else:
-        cases["spanish"] = "Buenos días, ¿cómo estás?"
+        cases["spanish"] = SPANISH
     cases.update(silence="", quiet="")
     for name, expected in cases.items():
         assert send_check.bring_to_front(hwnd, pill)
