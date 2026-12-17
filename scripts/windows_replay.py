@@ -120,9 +120,20 @@ def replay(pill, key, hwnd):
         assert not session.worker.busy and not session.draft.text
 
 
+class WindowsMic(selfdrive.ScriptedMic):
+    """Frozen Windows opens capture asynchronously. The WAV is already available."""
+    opening = False
+
+    def start_in_background(self):
+        self.start()
+
+    def finish_start(self):
+        return True
+
+
 class ReplayPill(ui_compact.CompactPill):
     def __init__(self, session, **kwargs):
-        session.mic = selfdrive.ScriptedMic()
+        session.mic = WindowsMic()
         super().__init__(session, **kwargs)
 
     def mainloop(self):
