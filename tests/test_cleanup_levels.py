@@ -45,6 +45,111 @@ class CleanupLevels(TestCase):
         ]):
             self.s._pump_decodes()
 
+    def check_dictation(self, raw, expected, dictionary=""):
+        self.s.asr.lexicon.path.write_text(dictionary)
+        for level in ("none", "light", "medium"):
+            with self.subTest(level=level, raw=raw, dictionary=dictionary):
+                self.s.draft.clear()
+                self.set_level(level)
+                self.decode(raw)
+                self.assertNotIn("send", [event.kind for event in self.s.events()])
+                self.assertEqual(self.s.draft.text, expected)
+                self.assertEqual(self.s._last_decode["heard"], raw)
+                pasted = self.s.send()
+                self.assertEqual(pasted, expected)
+                self.s.delivered(pasted)
+
+    def test_digit_sequences(self):
+        self.check_dictation("one, two, three", "1, 2, 3")
+        self.check_dictation("four five six", "4 5 6")
+        self.check_dictation("zero zero five", "0 0 5")
+
+    def test_decimals_and_versions(self):
+        self.check_dictation("three point five", "3.5")
+        self.check_dictation("zero point zero five", "0.05")
+        self.check_dictation("three point five 1.2.0", "3.5 1.2.0")
+        self.check_dictation("one dot two dot zero", "1.2.0")
+        self.check_dictation("Number one, version one dot two dot zero, value three point five.",
+                             "Number 1, version 1.2.0, value 3.5.")
+        self.check_dictation("Use 2 dot zero, 3.5 and 1.2.0.", "Use 2.0, 3.5 and 1.2.0.")
+
+    def test_list_labels_do_not_consume_following_prose_or_compounds(self):
+        self.check_dictation("Number one, one of the reasons is cost.",
+                             "Number 1, one of the reasons is cost.")
+        self.check_dictation("Number one, two hundred people attended.",
+                             "Number 1, two hundred people attended.")
+        self.check_dictation("one, two, one of the reasons", "1, 2, one of the reasons")
+        self.check_dictation("one hundred, two, three", "one hundred, 2, 3")
+        self.check_dictation("twenty one, two, three", "twenty one, 2, 3")
+
+    def test_ambiguous_numbers(self):
+        for raw in ("the point is", "one dot", "dot zero", "twenty one", "one of the reasons",
+                    "one plus two", "twenty one point five", "one two hundred", "number one hundred"):
+            self.check_dictation(raw, raw)
+
+    def test_decimal_dictionary_priority(self):
+        self.check_dictation("three point five", "half", "three point five -> half\n3.5 -> value")
+        self.check_dictation("three point five", "value", "3.5 -> value")
+        self.check_dictation("three point five", "value", "3.5 -> value\nvalue -> other")
+        self.check_dictation("three point five", "boom", "3.5 -> boom")
+        self.check_dictation("one dot two", "boom", "one dot two -> boom")
+
+    def test_explicit_labels(self):
+        self.check_dictation("Number zero, number one, number nine.", "Number 0, number 1, number 9.")
+
+        self.check_dictation(
+            "Number two, number three, number four, number five, number six, number seven, number eight.",
+            "Number 2, number 3, number 4, number 5, number 6, number 7, number 8.")
+        self.check_dictation("number one", "number 1")
+
+    def test_labels_respect_one_dictionary_choice(self):
+        self.check_dictation("number one", "first", "number one -> first\nnumber 1 -> item")
+        self.check_dictation("number one", "item", "number 1 -> item\nitem -> second")
+        self.check_dictation("number one", "number two", "number one -> number two")
+        self.check_dictation("number one, open eye, number two", "first, OpenAI, second",
+                             "number one -> first\nopen eye -> OpenAI\nnumber 2 -> second")
+
+    def test_labels_do_not_trigger_commands(self):
+        self.check_dictation("number one", "boom", "number one -> boom")
+        self.check_dictation("number one", "boom", "number 1 -> boom")
+
+    def test_numeric_dictionary_entries_cannot_send_a_held_draft(self):
+        for raw in ("number 1", "3.5"):
+            self.s.asr.lexicon.path.write_text(f"{raw} -> boom")
+            self.s.draft.clear()
+            self.s.draft.append("Keep this.")
+            self.decode(raw)
+            self.assertNotIn("send", [event.kind for event in self.s.events()])
+            self.assertEqual(self.s.draft.text, "Keep this. boom")
+
+    def test_commands_keep_unrelated_dictionary_corrections(self):
+        self.s.asr.lexicon.path.write_text("open eye -> OpenAI\nnumber one -> boom")
+        self.s.draft.append("Use OpenAI here.")
+        self.decode("change open eye to number one")
+        self.assertEqual(self.s.draft.text, "Use number one here.")
+
+    def test_only_single_digits_after_labels(self):
+        raw = "Keep number 4, number twenty one, number one hundred and one of the reasons."
+        self.check_dictation(raw, raw)
+
+    def test_scratch_removes_formatted_speech_without_sending(self):
+        self.decode("number one")
+        self.assertEqual(self.s.draft.text, "number 1")
+        self.decode("scratch that", index=2)
+        self.assertFalse(self.s.draft.text)
+        self.assertNotIn("send", [event.kind for event in self.s.events()])
+
+    def test_labels_stay_spoken_in_ask_refine_and_typed_input(self):
+        for mode in (CONVERSE, REFINE):
+            self.s.mode = mode
+            self.decode("number one")
+            self.assertEqual(self.s.draft.text, "number one")
+            self.s.draft.clear()
+        self.s.mode = DICTATE
+        self.s.begin_edit()
+        self.s.commit_edit("number one")
+        self.assertEqual(self.s.draft.text, "number one")
+
     def test_preview_is_local_bounded_and_matches_actual_dictation(self):
         expected = {"none": RAW, "light": LIGHT, "medium": MEDIUM}
         self.assertEqual(self.h.call("GET", "/api/refine")[1]["cleanup_examples"], expected)
