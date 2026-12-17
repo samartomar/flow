@@ -60,13 +60,38 @@ run were 671 ms for CPU v2, 264 ms for Metal v2 and 269 ms for Metal v3.
 The CPU run selected the fallback build explicitly. It demonstrates real CPU
 recognition, leaving automatic failure recovery for the startup integration check.
 
-## Windows status
+## Windows CPU results
 
-Windows replay is **blocked on a Windows host**. The existing CPU catalog records
-the v2 INT8 build on Windows. The [November CUDA comparison](audit-2026-11-23/README.md)
-ran v2 Q8_0 on a GTX 1070 with the same helper version and reported 15.54 errors
-per 100 words, median 86 ms and no inventions on eight silent clips. This is prior
-evidence only. English prefers that build on CUDA. Vulkan has no verified English
-GPU run, so English selects v2 INT8 CPU there. Repeat the editor clips on Windows
-CPU and CUDA and verify CPU recovery after GPU initialization failure before
-closing #80. Vulkan v2 acceleration remains unqualified.
+[Windows Server 2025 replay](https://github.com/samartomar/flow/actions/runs/49991899071)
+passed at [5151d3f](https://github.com/samartomar/flow/commit/5151d3f19de29b30e7f1c9f46737bca2f7b5bc70).
+The runner generated three local SAPI clips, verified both caches and launched
+a fresh process with HF_HUB_OFFLINE=1 and a Python audit hook blocking socket
+connections and DNS lookup. Both models ran on CPU with onnx-asr 0.12.0 and
+ONNX Runtime 1.28.0. English used the same 661,331,545-byte INT8 build as the
+Mac. The [multilingual INT8 control](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce)
+weighed 670,619,803 bytes. Load times were 2.92 s and 2.74 s respectively.
+
+The harness replayed identical clips into each Dictate session, bypassing the
+physical chord, microphone and pill. Flow pasted every spoken draft into a
+separate foreground Win32 edit control. Editor readback matched every draft.
+Times include release through readback.
+
+| Expected | English v2 CPU | Multilingual v3 CPU |
+| --- | --- | --- |
+| Please send the report tomorrow. | Exact, 341 ms | Ple send the report tomorrow. (356 ms) |
+| Please schedule a meeting with Priya on Friday. | Exact, 472 ms | Exact, 476 ms |
+| Run the Python script in Docker. | Exact, 382 ms | Exact, 427 ms |
+| Silence | Empty, no paste | Empty, no paste |
+
+Neither model switched language or added words. Windows used synthetic speech
+only. The human Indian-accented recording was checked on Mac.
+
+## Windows acceleration
+
+The [November CUDA comparison](audit-2026-11-23/README.md) ran v2 Q8_0 on a
+GTX 1070 with the same helper version and reported 15.54 errors per 100 words,
+median 86 ms and no inventions on eight silent clips. English prefers that
+build on CUDA. Vulkan has no verified English GPU run, so English selects v2
+INT8 CPU there. The Windows runner exercised CPU directly. CUDA editor replay
+and automatic CPU recovery from GPU initialization failure remain unverified
+by this run.
