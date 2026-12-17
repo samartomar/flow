@@ -1173,7 +1173,9 @@
         return `<pre class="code">${lang && lang.length < 20 ? `<span class="lang">${esc(lang)}</span>` : ""}<code>${esc(code)}</code></pre>`;
       }
       const prose = part.replace(/^\n+|\n+$/g, "");
-      return prose ? `<div class="prose">${inline(prose)}</div>` : "";
+      return prose ? `<div class="prose">${inline(prose)
+        .replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>")
+        .replace(/^( *)(?:[-+*]) +/gm, "$1• ")}</div>` : "";
     }).join("");
   }
 
@@ -1655,7 +1657,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, icon, C, HERE, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
+    return {api, esc, rich, icon, C, HERE, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
       current, location, toast, fetchPage, openFlowWindow, askConfirm};
   }
 

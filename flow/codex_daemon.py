@@ -59,7 +59,7 @@ class Daemon:
     on stdio): the live voice runs there, so it needs no terminal open and its thread
     is never one of the person's sessions."""
 
-    def __init__(self, exe: str | None = None, *, own: bool = False):
+    def __init__(self, exe: str | None = None, *, own: bool = False, cwd=None, env=None):
         exe = exe or _codex()
         if not exe:
             raise DaemonError("codex is not installed")
@@ -67,7 +67,7 @@ class Daemon:
         try:
             self.proc = subprocess.Popen(
                 [exe, "app-server"] + ([] if own else ["proxy"]), stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, env=env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
             raise DaemonError(f"codex would not start: {exc}") from exc
@@ -92,13 +92,13 @@ class Daemon:
 
     def close(self) -> None:
         proc = self.proc
+        if proc.poll() is None:
+            proc.kill()
         for pipe in (proc.stdin, proc.stdout):
             try:
                 pipe.close()
             except OSError:
                 pass
-        if proc.poll() is None:
-            proc.kill()
         try:
             proc.wait(timeout=CALL_SEC)
         except subprocess.TimeoutExpired:
@@ -271,38 +271,7 @@ def ask_copy(thread_id: str, prompt: str, *, timeout: float,
             if not fid:
                 return None, "codex would not copy that session"
             try:
-                given: list[dict] = [{"type": "text", "text": prompt}]
-                if image:
-                    given.append({"type": "localImage", "path": image})
-                turn = d.call("turn/start", {"threadId": fid, "input": given}, timeout=30)
-                tid = (turn.get("turn") or {}).get("id", "")
-                text, end = "", time.monotonic() + timeout
-                while True:
-                    if cancel is not None and cancel.is_set():
-                        _interrupt(d, fid, tid)
-                        return None, "codex was cancelled"
-                    if time.monotonic() >= end:
-                        _interrupt(d, fid, tid)
-                        return None, f"codex timed out after {timeout:.0f}s"
-                    note = d.next_note(0.1)
-                    if note is None:
-                        continue
-                    params = note.get("params") or {}
-                    if params.get("threadId") not in (fid, None):
-                        continue
-                    method = note.get("method")
-                    if method == "item/agentMessage/delta":
-                        text += str(params.get("delta", ""))
-                        if on_chunk is not None:
-                            try:
-                                on_chunk(text.strip())
-                            except Exception:
-                                pass
-                    elif method == "turn/completed":
-                        status = (params.get("turn") or {}).get("status")
-                        if text.strip():
-                            return text.strip(), ""
-                        return None, f"codex answered nothing ({status})"
+                return _turn(d, fid, prompt, image, timeout, cancel, on_chunk)
             finally:
                 try:
                     d.call("thread/unsubscribe", {"threadId": fid})
@@ -317,3 +286,81 @@ def _interrupt(d: Daemon, fid: str, tid: str) -> None:
         d.call("turn/interrupt", {"threadId": fid, "turnId": tid})
     except DaemonError:
         pass
+
+def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversation=None):
+    given: list[dict] = [{"type": "text", "text": prompt}]
+    if image:
+        given.append({"type": "localImage", "path": image})
+    params = {"threadId": fid, "input": given}
+    if mode:
+        params["collaborationMode"] = mode
+    turn = d.call("turn/start", params, timeout=30)
+    tid = (turn.get("turn") or {}).get("id", "")
+    text, end = "", time.monotonic() + timeout
+    while True:
+        if cancel is not None and cancel.is_set():
+            _interrupt(d, fid, tid)
+            return None, "codex was cancelled"
+        if time.monotonic() >= end:
+            _interrupt(d, fid, tid)
+            return None, f"codex timed out after {timeout:.0f}s"
+        note = d.next_note(0.1)
+        if note is None:
+            continue
+        params = note.get("params") or {}
+        if params.get("threadId") not in (fid, None):
+            continue
+        method = note.get("method")
+        if conversation and method == "item/started":
+            kind = params.get("item", {}).get("type")
+            conversation.progress = {
+                "commandExecution": "Checking project", "mcpToolCall": "Using tools",
+                "webSearch": "Searching", "reasoning": "Thinking", "plan": "Planning",
+            }.get(kind, "")
+        if conversation and method == "item/completed":
+            conversation.progress = ""
+            item = params.get("item", {})
+            if item.get("type") == "plan":
+                conversation.plan_ready = True
+                text = item.get("text") or text
+        if method in ("item/agentMessage/delta", "item/plan/delta"):
+            text += str(params.get("delta", ""))
+            if on_chunk is not None:
+                try:
+                    on_chunk(text.strip())
+                except Exception:
+                    pass
+        elif method == "turn/completed":
+            status = (params.get("turn") or {}).get("status")
+            if conversation and status != "completed":
+                return None, f"codex turn {status}"
+            if text.strip():
+                return text.strip(), ""
+            return None, f"codex answered nothing ({status})"
+
+
+def ask_workspace(conversation, prompt, *, cwd, exe, env, model, effort, timeout, cancel, on_chunk, image):
+    """Use Codex's own Plan Mode and saved thread, including workspace configuration."""
+    if cancel and cancel.is_set():
+        return None, "codex was cancelled"
+    try:
+        with Daemon(exe, own=True, cwd=cwd, env=env) as d:
+            params = {"cwd": cwd} if cwd else {}
+            if model:
+                params["model"] = model
+            if conversation.native_id:
+                params["threadId"] = conversation.native_id
+                session = d.call("thread/resume", params, timeout=30)
+            else:
+                session = d.call("thread/start", params, timeout=30)
+            fid = session["thread"]["id"]
+            settings = {"model": session["model"]}
+            if effort and effort != "default":
+                settings["reasoning_effort"] = effort
+            mode = {"mode": "default" if conversation.implementing else "plan", "settings": settings}
+            answer, reason = _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode, conversation)
+            if answer:
+                conversation.native_id = fid
+            return answer, reason
+    except (DaemonError, KeyError) as exc:
+        return None, f"Codex session unavailable: {exc}"

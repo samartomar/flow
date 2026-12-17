@@ -41,23 +41,23 @@ class ConversationVoice:
         except (OSError, RuntimeError, ValueError):
             self.owned = False
 
-    def check(self, diag, sent):
+    def check(self, diag, sent, op=None):
         """Track each chunk independently, including replay and the system retry."""
         if self.attempt is None:
             return
         when, text, retry = self.attempt
         started = getattr(self.active, "playback_started", None)
         if isinstance(started, (float, int)) and started >= when:
-            diag.write("ask_mic", effect="playback_start",
+            diag.write("ask_mic", effect="playback_start", op=op,
                        ms=round((started - (sent or when)) * 1000))
             self.attempt = None
         elif not self.playing or monotonic() - when >= 5:
             self.stop()
             if retry:
                 self.failed = True
-                diag.write("ask_mic", effect="playback_failed")
+                diag.write("ask_mic", effect="playback_failed", op=op)
             else:
-                diag.write("ask_mic", effect="playback_retry")
+                diag.write("ask_mic", effect="playback_retry", op=op)
                 self.speak(text, retry=True)
 
     def stop(self):
@@ -84,10 +84,11 @@ class AskLive:
         self.enabled = False
         self.hands_free = False
         self._sent_at = None
-        self._playback_wait = None
+        self._playback_wait = self._reply_op = None
         self._sending = None
         self._go = None
         self._submitted = ""
+        self._speech_end = self._last_words = ""
         self._custom_voice = speech_factory is not None
         self.status = ""
         self.draft = self.reflection = ""
@@ -175,14 +176,6 @@ class AskLive:
                 self._notice = ("Nothing to send yet" if not self.draft else
                                 "Wait for Flow, then ask again")
             return False
-        if self.hands_free:
-            from .voice_turn import access_request
-            draft = self.window.view.capture_input()
-            request = access_request(draft.strip())
-            if request:
-                self._access_request = (request, self._access_origin())
-                self._notice = ""
-                return True  # Handled locally. No agent call or implicit approval.
         why = self.window.ask(self.draft, spoken=True) if spoken else self.window.ask(self.draft)
         if why or not self.session.asking:
             self._notice = why or "Couldn't send · try again"
@@ -190,7 +183,8 @@ class AskLive:
         if self.hands_free:
             self.window.view.set_capture_input("")
         if self.hands_free:
-            self.session.diag.write("ask_mic", effect="submitted", source="voice" if spoken else "manual")
+            self.session.diag.write("ask_mic", effect="submitted", op=self.session._ask_op,
+                                    source="voice" if spoken else "manual")
         self._playback_wait = None
         self._first_chunk = False
         self._confirm_send = False
@@ -199,7 +193,8 @@ class AskLive:
         self._retry = self._last_audio = ""
         self._uncertain = None
         self._submitted = self.draft
-        self._op = self.session._ask_op
+        self._speech_end = self._last_words = ""
+        self._op = self._reply_op = self.session._ask_op
         self._answer = ""
         self.clear_draft()
         self.interrupt()
@@ -288,10 +283,10 @@ class AskLive:
             return
         self.hands_free = hands_free
         self._sent_at = None
-        self._requested_at = None
+        self._requested_at = self._reply_op = None
         self._first_chunk = False
         self._recoveries = self._blanks = 0
-        self._access_request = self._uncertain = None
+        self._uncertain = None
         self._confirm_send = self._fragmented = False
         self._workspace = s.workspace
         self._home_seen = monotonic()
@@ -327,9 +322,10 @@ class AskLive:
         if not self.enabled:
             return
         self.enabled = self.hands_free = False
-        self._access_request = self._uncertain = None
+        self._uncertain = None
         self._go = None
         self._submitted = ""
+        self._speech_end = self._last_words = ""
         self._sending = None
         self.window.live_stopped()
         self._op = None
@@ -385,10 +381,6 @@ class AskLive:
             return True
         return False
 
-    def _access_origin(self):
-        return (self.session.conversation, self.session.workspace, self.window.access_level,
-                self.window.view.capture_input())
-
     @property
     def recovery(self):
         if not self.hands_free or self.session.agent_busy or self.speaking:
@@ -397,11 +389,6 @@ class AskLive:
             if self.window.view.capture_input() == self._uncertain[0]:
                 return "Keep words"
             self._uncertain = None
-        if self._access_request:
-            (level, _), origin = self._access_request
-            if origin == self._access_origin():
-                return "Confirm " + level
-            self._access_request = None
         if self._retry and self.window.view.capture_input().strip() == self._retry:
             return "Retry"
         return "Replay" if self._answer or self._last_audio else ""
@@ -411,14 +398,6 @@ class AskLive:
             _, words = self._uncertain
             self._uncertain = None
             self._append(words)
-            return True
-        if action and self.recovery.startswith("Confirm ") and action in (self.recovery, "Cancel"):
-            (level, remaining), _ = self._access_request
-            if action != "Cancel":
-                self.window.choose_access(level)
-            self._access_request = None
-            self.window.view.set_capture_input(remaining)
-            self._notice = self.window.access_level + " · Listening"
             return True
         if not action or action != self.recovery:
             return False
@@ -435,7 +414,7 @@ class AskLive:
         if self.hands_free and self._sent_at is not None and getattr(self._voice, "failed", False) is not True:
             if isinstance(self._voice, ConversationVoice):
                 self._playback_wait = self._sent_at
-            self.session.diag.write("ask_mic", effect="voice_dispatch",
+            self.session.diag.write("ask_mic", effect="voice_dispatch", op=self._reply_op,
                                     ms=round((monotonic() - self._sent_at) * 1000))
             self._sent_at = None
 
@@ -449,7 +428,7 @@ class AskLive:
                 or getattr(self._capture, "receiving", False) is True
                 or self._spoken_prefix or self._hearing or self.speaking or self._pending):
             return
-        match = re.match(r"[^\n`]{7,260}?[.!?](?=\s|$)", answer.strip())
+        match = re.match(r"[^\n`]{2,260}?[.!?](?=\s|$)", answer.strip())
         if (match and not answer.lstrip().startswith("--- a/") and not self.session.talking
                 and not re.search(r"(?i)https?://|\b(?:mr|dr|vs|etc|e\.g|i\.e)\.$", match[0])):
             self._spoken_prefix = match[0]
@@ -479,13 +458,20 @@ class AskLive:
                 self.read_aloud(remaining or "I couldn't get an answer. Your question is in Ask.")
 
     def _append(self, words, decode=None):
-        from .clean import draft_speech
+        from .clean import continued_speech, draft_speech
         from .voice_turn import terminology
         words = terminology(draft_speech(words, decode, self.session.profile, self.session.asr))
         view = self.window.view
         before = view.capture_input()
+        if (decode and self._speech_end == before and self._last_words
+                and getattr(self.session.profile, "cleanup_level", None) != "none"):
+            words = continued_speech(self._last_words, words)
+        if not words:
+            return
         gap = " " if before and not before[-1].isspace() else ""
-        view.set_capture_input(before + gap + words)
+        self._last_words = words if decode else ""
+        self._speech_end = before + gap + words
+        view.set_capture_input(self._speech_end)
         self._notice = ""
 
     def _enter_command(self, text):
@@ -497,6 +483,10 @@ class AskLive:
         if self.hands_free:
             from .voice_turn import blocks_send, split_turn, spoken_turn, trigger_words
             triggers = trigger_words(self.session)
+            if not self._fragmented and key in ("stop speaking", "stop talking", "stop voice"):
+                self._go = None
+                self.interrupt()
+                return
             words, action = spoken_turn(text, triggers)
             # The recognizer describes the entire utterance. Keep only the draft
             # portion in both versions so cleanup cannot put a command back.
@@ -605,7 +595,7 @@ class AskLive:
     def _pump(self):
         s = self.session
         if isinstance(self._voice, ConversationVoice):
-            self._voice.check(s.diag, self._playback_wait)
+            self._voice.check(s.diag, self._playback_wait, self._reply_op)
             if self._voice.attempt is None:
                 self._playback_wait = None
         if self._op is not None and self._op != s._ask_op:
@@ -641,8 +631,17 @@ class AskLive:
                 self.stop()
                 self.status = value
                 return
+            if kind == "stop_session" and self.hands_free:
+                self.stop()
+                return
             if kind == "interrupt" and self.hands_free:
                 self.interrupt()
+                if value:
+                    self._sending = self._go = None
+                    # A partial may include speaker echo. Never execute or send it.
+                    self._append(value)
+                    self._confirm_send = True
+                    self._notice = "Check the interrupted phrase before sending"
                 continue
             if kind == "ready":
                 self._ready = True
@@ -715,8 +714,6 @@ class AskLive:
             self.status = "Resuming microphone…"
         elif self.hands_free and getattr(self._voice, "failed", False) is True:
             self.status = "Playback failed · check output and Replay"
-        elif self.hands_free and getattr(self.window, "_checking", False) is True:
-            self.status = self.window.current.check_status
         elif self.hands_free and s.asking and self._op is not None and self._requested_at is not None:
             elapsed = max(0, int(monotonic() - self._requested_at))
             stage = getattr(getattr(s, "_voice_conversation", None), "progress", "") or (
@@ -728,8 +725,6 @@ class AskLive:
             self.status = "Hearing you…"
         elif not self._ready:
             self.status = "Starting microphone…"
-        elif self.hands_free and self.recovery.startswith("Confirm "):
-            self.status = "Switch access?"
         elif self._notice:
             self.status = self._notice
         else:

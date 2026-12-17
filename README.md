@@ -222,7 +222,9 @@ Undo and retry require an unchanged, readable field. For editors that expose
 only a selection, use the app’s own Undo. Transforms accept up to 3,000 words
 and 48,000 characters within the request size limit.
 
-**Choose how Ask answers.** In **Flow Home → Ask**, select an **Answer style**
+**Choose how Ask answers.** Workspace and hands-free sessions use the CLI’s own
+instructions and skip Flow’s Answer style and Perspective. For other Ask sessions,
+select an **Answer style** in **Flow Home → Ask**
 for the format and a **Perspective** for the viewpoint. Try **Bullet points**
 with **Business** for a list focused on value, cost and risk. Choose **Default**
 and **No perspective** to leave both open. Each selection stays in effect until
@@ -284,9 +286,10 @@ voice profile all stay local, and no API key is read, stored or passed anywhere 
 A few things do go out, and only when you use them:
 
 - A draft you refine or a question you ask goes to that agent CLI's cloud, along with your
-  workspace path if you set one. On your PC, `codex` and `claude` are told to keep no
-  record of the call and to leave your hooks out of it; `kiro-cli` has no switch for
-  keeping no record. Flow uses the foreground program locally to apply any style you
+  workspace path if you set one. Workspace and hands-free Ask use native CLI
+  sessions. Agents may retain conversations independently of Flow History.
+  Use trusted workspaces because configured hooks, tools and startup programs
+  can run during planning. Flow uses the foreground program locally to apply any style you
   assigned to it. Window titles are never stored or sent.
 - Dictation that uses the clipboard is marked to be excluded from OS clipboard history on Windows and macOS.
 - If you choose one of Microsoft's natural voices to read answers, the text of each answer

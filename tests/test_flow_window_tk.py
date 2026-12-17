@@ -517,6 +517,30 @@ class RealTkFlowWindowTest(unittest.TestCase):
                     if getattr(child, "text", None) == self.w.restore_label]
         self.assertEqual(len(restores), 1)
 
+    def test_ask_scrolls_to_the_first_of_118_messages(self):
+        self.s.exchanges = [make_entry(ASKED if i % 2 == 0 else ANSWERED,
+                                       f"Message {i} " + "words " * 30) for i in range(118)]
+        self.w.open("conversation")
+        self.update()
+        t = self.view.transcript
+        self.assertEqual(len(t.plain), 24)
+        for count in (48, 72, 96, 118):
+            first = t.inner.pack_slaves()[0]
+            t.canvas.yview_moveto(0)
+            before = first.winfo_y() - t.canvas.canvasy(0)
+            t._remember_position()
+            self.update()
+            self.assertEqual(len(t.plain), count)
+            self.assertAlmostEqual(first.winfo_y() - t.canvas.canvasy(0), before, delta=2)
+        t.canvas.yview_moveto(0)
+        t._remember_position()
+        self.update()
+        self.assertTrue(t.plain[0].startswith("Message 0 "))
+        self.assertEqual(len(set(t.plain)), 118)
+        t.jump.invoke()
+        self.update()
+        self.assertGreater(self.view.transcript.canvas.yview()[1], .99)
+
     def test_follow_up_answer_is_visible_after_the_transcript_reflows(self):
         self.w.open("conversation")
         for turn in range(5):
@@ -551,6 +575,45 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertGreater(transcript.canvas.yview()[1], .99)
         self.assertFalse(transcript.jump.winfo_ismapped())
 
+    def test_waiting_progress_and_batched_answer_updates(self):
+        self.s.asking = True
+        self.s.waited = 4.5
+        self.s.exchanges = [make_entry(ASKED, "Check defaults")]
+        self.w.open("conversation")
+        self.update()
+        self.assertIn("waiting for reply · 4 s", self.view.widget("answer-elapsed").cget("text"))
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="word " * i)
+                                      for i in range(1, 51)]
+        with mock.patch.object(self.w, "_refresh") as refresh:
+            self.w.pump_events()
+        refresh.assert_called_once()
+        self.assertEqual(self.w.streaming, "word " * 50)
+
+    def test_export_session_without_native_id(self):
+        self.s.exchanges = [make_entry(ASKED, "Why?"), make_entry(ANSWERED, "**Because**.")]
+        self.w.open("conversation")
+        self.update()
+        self.view.widget("answer-more").invoke()
+        self.update()
+        with mock.patch("flow.flow_window.save_download", return_value="chat.md") as save, \
+                mock.patch("tkinter.messagebox.showinfo") as notice:
+            self.view.widget("export-session").invoke()
+            notice.assert_called_once()
+        self.assertEqual(save.call_args.args[1:], (".md", b"# Flow Ask\n\n## You\n\nWhy?\n\n## Assistant\n\n**Because**.\n"))
+
+    def test_copy_native_session_id(self):
+        self.s.exchanges = [make_entry(ASKED, "Where?"),
+                            make_entry(ANSWERED, "Here.", native_id="cli-session")]
+        self.w.open("conversation")
+        self.update()
+        self.view.widget("answer-more").invoke()
+        self.update()
+        with mock.patch.object(self.view, "_copy") as copy:
+            button = self.view.widget("copy-session")
+            button.invoke()
+            copy.assert_called_once_with("cli-session")
+            self.assertEqual(button.itemcget(button.caption, "text"), "Session ID copied")
+
     def test_conversation_has_actions_more_suggestions_and_stable_streaming_stop(self):
         self.s.exchanges = [make_entry(ASKED, "Where should retry live?"),
                             make_entry(ANSWERED, "In the **scheduler**.")]
@@ -564,6 +627,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.update()
         self.assertIsNotNone(self.view.widget("read-aloud"))
         self.assertIsNotNone(self.view.widget("again-as"))
+        self.assertNotIn("copy-session", self.view.widgets)
 
         self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="In the")]
         self.w.pump_events()

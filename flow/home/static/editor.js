@@ -3,7 +3,7 @@
 window.FlowEditor = (() => {
   let close;
   function unmount() { if (close) close(); close = null; }
-  function mount(page, {api, esc, toast, icon, openTransforms}) {
+  function mount(page, {api, esc, rich, toast, icon, openTransforms}) {
     unmount();
     let state, timer, saveTimer, left = false, dirty = false, queue = Promise.resolve();
     const root = document.createElement("div");
@@ -37,7 +37,7 @@ window.FlowEditor = (() => {
       </form></dialog>
       <dialog class="review-work" aria-label="Review workspace change"><form method="dialog">
         <h2></h2><p></p><pre></pre>
-        <button value="cancel" autofocus>Cancel</button><button value="approve"></button>
+        <button value="cancel" autofocus>No</button><button value="approve"></button>
       </form></dialog>
       <dialog class="switch-workspace" aria-label="Switch workspace"><form method="dialog">
         <h2>Start a new conversation?</h2><p></p>
@@ -65,10 +65,7 @@ window.FlowEditor = (() => {
       workspace.parentElement.hidden = !ask;
       if (!ask) return;
       find(".chat-provider").textContent = ({codex:"Codex",claude:"Claude Code",agy:"Antigravity","kiro-cli":"Kiro CLI"})[state.agent] || "";
-      if (state.handsFree) find(".chat-provider").textContent += " · " + state.access;
-      find(".chat-provider").title = state.handsFree ?
-        [state.access + " · No web browsing · GitHub status only", state.voiceSession ? "Agent session" : "Recent conversation context",
-         ...(state.voiceSkills?.length ? ["Skills found · " + state.voiceSkills.join(", ")] : [])].join("\n") : "";
+      find(".chat-provider").title = state.workspace ? "Workspace session · Plan Mode" : "";
       const path = state.workspace || "";
       workspace.title = path || "No workspace";
       workspace.disabled = recording || !!state.busy || !!state.stream;
@@ -111,37 +108,63 @@ window.FlowEditor = (() => {
       latest.hidden = true;
       messages.scrollTop = messages.scrollHeight;
     }
+    let loadingOlder = false;
+    async function olderMessages() {
+      if (loadingOlder || !state?.start || state.mode !== "ask") return;
+      const {id, start:before, capture} = state;
+      loadingOlder = true;
+      try {
+        const page = await api("flow-window/editor", {action:"older", mode:"ask", id, before, capture});
+        if (left || page.closed || state.id !== id || state.mode !== "ask" ||
+            state.start !== before || (following && messages.scrollHeight > messages.clientHeight)) return;
+        state.start = page.start;
+        state.messages = page.messages.concat(state.messages);
+        renderMessages(page.messages.length);
+      } catch (err) {
+        if (!left && state.id === id) toast(err.message,true);
+      } finally { loadingOlder = false; }
+    }
     messages.onscroll = () => {
       if (messages.hidden) return;
-      following = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 24;
+      const overflow = messages.scrollHeight - messages.clientHeight;
+      following = overflow <= 0 || (messages.scrollTop > 0 && overflow - messages.scrollTop < 24);
       latest.hidden = following;
+      if (!following && messages.scrollTop < 100) olderMessages();
     };
     const resizeMessages = new ResizeObserver(() => {
-      if (following && !messages.hidden) jumpToLatest();
+      if (following && !messages.hidden) {
+        jumpToLatest();
+        if (messages.scrollHeight <= messages.clientHeight) olderMessages();
+      }
     });
     resizeMessages.observe(messages);
-    function renderMessages() {
+    function renderMessages(prepended = 0) {
       const top = messages.scrollTop;
-      const content = state.messages.map((m,i)=>{
+      const anchor = messages.firstElementChild?.offsetTop;
+      const content = state.messages.map((m,n)=>{
+        const i = m.index ?? n;
         if(m.kind==="asked") return `<div class="question">${esc(m.text)}</div>`;
         const edit = rewrites.get(i);
         const copy = edit?.source===m.text ? `<div class="answer-edit"><strong>Transformed copy</strong>
-          <div class="answer">${esc(edit.text)}</div>
+          <div class="answer">${rich(edit.text)}</div>
           <button data-cmd="copy-edit">Copy rewrite</button><button data-cmd="dismiss-edit">Dismiss</button></div>` : "";
-        return `<div class="reply" data-index="${i}"><div class="answer">${esc(m.text)}</div>
+        return `<div class="reply" data-index="${i}"><div class="answer">${rich(m.text)}</div>
           ${state.capture ? "" : '<button data-cmd="rewrite-answer">Transform answer</button>'}${copy}</div>`;
       }).join("");
       const recover = state.failed && !state.busy && !state.capture && !state.text && !dirty
         ? '<div class="ask-recover">No answer received. '+button("edit-question","Edit question")+'</div>' : "";
-      if (html(messages, content + recover + (state.stream ? `<div class="answer">${esc(state.stream)}</div>` :
+      if (html(messages, content + recover + (state.stream ? `<div class="answer">${rich(state.stream)}</div>` :
           !state.messages.length ? "<h2>What would you like to ask?</h2>" : ""))) {
         if (following) jumpToLatest();
+        else if (prepended && anchor != null && messages.children[prepended])
+          messages.scrollTop = top + messages.children[prepended].offsetTop - anchor;
         else messages.scrollTop = top;
       }
     }
     function transformAnswer(index) {
-      const source = state.messages[index].text, doc = root.dataset.document;
-      const sameDocument = () => !left && root.dataset.document===doc && state.messages[index]?.text===source;
+      const message = () => state.messages.find((m,n) => (m.index ?? n) === index);
+      const source = message().text, doc = root.dataset.document;
+      const sameDocument = () => !left && root.dataset.document===doc && message()?.text===source;
       let expected = rewrites.get(index);
       const current = () => sameDocument() && !state.capture && rewrites.get(index)===expected;
       openTransforms({answerTarget:{text:source,label:"Answer",current,sameDocument,apply(text){
@@ -254,6 +277,21 @@ window.FlowEditor = (() => {
       const words = text.replace(/^[ \t]*(?:#{1,6}|[-*+](?: \[[ xX]\])?|\d+\.)[ \t]+/gm,"");
       return (words.match(/\S+/g)||[]).length;
     }
+    let reviewedPlan = "";
+    function confirmPlan(){
+      const {id,plan,workspace}=state, dialog=find(".review-work");
+      if(!plan || dialog.open || state.busy) return;
+      reviewedPlan=plan;
+      dialog.querySelector("h2").textContent="Should I make the code change?";
+      dialog.querySelector("p").textContent=workspace;
+      dialog.querySelector("pre").textContent=state.messages.at(-1).text;
+      dialog.querySelector('[value="approve"]').textContent="Yes";
+      dialog.returnValue="";
+      dialog.onclose=()=>{
+        if(dialog.returnValue==="approve" && !left) run("implement",plan,{id});
+      };
+      dialog.showModal();
+    }
     function paint(next) {
       if (left) return;
       if (next.closed) { location.hash = "#/" + (state?.mode || location.hash.split("/")[1]); return; }
@@ -261,6 +299,17 @@ window.FlowEditor = (() => {
       const changed = !state || state.mode !== next.mode || state.id !== next.id;
       if (changed && state?.mode==="notes" && tabs.includes(state.id) && !state.capture)
         positions.set(state.id,[field.selectionStart,field.selectionEnd,field.scrollTop]);
+      // Poll only the latest page. Keep pages already read in this view.
+      if (!changed && next.mode === "ask" && next.start > state.start) {
+        next.messages = state.messages.filter(m => m.index < next.start).concat(next.messages);
+        next.start = state.start;
+      }
+      // Skip Markdown rendering when a poll only updates microphone status.
+      const sameTranscript = !changed && next.mode === "ask" && !next.failed && !state.failed &&
+        next.stream === state.stream && next.capture === state.capture &&
+        next.messages.length === state.messages.length &&
+        next.messages.every((m,i) => m.index === state.messages[i].index &&
+          m.kind === state.messages[i].kind && m.text === state.messages[i].text);
       state = next;
       const ask = state.mode === "ask", recording = !!state.capture;
       if (changed) filter.value = "";
@@ -308,16 +357,12 @@ window.FlowEditor = (() => {
       const focusChoice = keepOpen && document.activeElement?.dataset.choice;
       const toolsChanged = html(find(".tools"), recording ? "" : ask ?
         `<details class="chat-options"><summary aria-label="Conversation options" title="Conversation options">${icon("more","currentColor",20)}</summary><div>` +
-        `<label>Workspace access${select("access","Workspace access",["Explore","Develop","Execute"].map(key=>({key,label:key,current:key===state.access})))}</label>` +
-        `<small>${state.access==="Execute" ? "Review each file change before applying." : state.access==="Develop" ? "Review patches and approve project checks." : "Inspect files and check Git or GitHub."}</small>` +
-        (state.checks?.test ? button("test","Run tests…",state.checking || state.busy) + button("build","Build wheel…",state.checking || state.busy) : "") +
-        (state.checkStatus ? `<small>${esc(state.checkStatus)}</small>` : "") +
         `<label>Answer style${select("answer-style","Answer style",state.answer_styles || [])}</label>` +
         `<label>Perspective${select("perspective","Perspective",state.perspectives || [])}</label>` +
         (state.messages.at(-1)?.kind==="answered" ? button("copy","Copy answer") + button("to-note","To note") : "") +
-        (["Develop","Execute"].includes(state.access) && state.workspace && !state.busy && state.messages.at(-1)?.kind==="answered" ?
-          (state.access==="Execute" ? button("document","Save as Markdown…") : "") +
-          (state.messages.at(-1).text.startsWith("--- a/") ? button("patch","Review code change…") : "") : "") +
+        (state.messages.length ? button("export-session","Export session (.md)",state.busy) : "") +
+        (state.canCopySession ? button("copy-session","Copy session ID") : "") +
+        (state.plan ? button("change","Make code change…") : "") +
         (state.id && (state.messages.length || state.text) ? button("delete-chat","Delete conversation",state.busy) : "") +
         "</div></details>" :
         state.id ? button("insert","Insert") + select("refine","Refine",state.styles) : "");
@@ -327,7 +372,6 @@ window.FlowEditor = (() => {
       }
       if (changed) { following = true; latest.hidden = true; }
       messages.hidden = !ask;
-      if (ask) renderMessages();
       field.placeholder = ask ? "Ask a question…" : "Start writing…";
       field.disabled = !ask && !state.id && !recording;
       const updated = !dirty && field.value !== state.text;
@@ -355,13 +399,13 @@ window.FlowEditor = (() => {
       html(find(".send"), !ask || recording ? "" : state.handsFree ?
         button("stop-hands-free","End hands-free") +
         (state.recovery ? button(state.recovery,state.recovery) : "") +
-        (state.recovery?.startsWith("Confirm ") ? button("Cancel","Cancel") : "") +
         (state.speaking ? button("stop-voice","Stop voice") : "") +
         (state.busy ? button("stop-answer","Stop answer") : button("ask","Send",!state.canAsk)) :
         state.busy ? button("stop-answer","Stop") :
         `<button data-cmd="transforms" title="Transform draft or selection">${icon("spark","currentColor",15)} Transform</button>` +
         handsFree + button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       updateSend();
+      if (state.planReady && state.plan !== reviewedPlan && !state.busy) confirmPlan();
       const preview = find(".preview");
       preview.hidden = state.preview == null;
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
@@ -370,6 +414,11 @@ window.FlowEditor = (() => {
       find("footer").textContent = dirty ? "Saving…" : state.handsFree ? state.notice || state.checkStatus || "" : state.voiceStatus || state.notice ||
         (recording ? "Words appear as you speak and may change as you continue" : ask ? "Return adds a new line · Click Send to ask" :
         state.id ? "Saved · " + wordCount(field.value) + " words" : "");
+      // Measure after the composer, actions and footer have taken their space.
+      // Otherwise the first scroll event can look like the user scrolled up.
+      if (ask && !sameTranscript) renderMessages();
+      if (ask && state.start && messages.clientHeight && messages.scrollHeight <= messages.clientHeight)
+        olderMessages();
     }
     const request = (action, value, base) => api("flow-window/editor", {
       action, value, base, id:state?.id, mode:state?.mode, capture:state?.capture,
@@ -388,6 +437,13 @@ window.FlowEditor = (() => {
       queue = queue.then(async () => {
         if (action !== "read") await save();
         if (left || action === "save") return;
+        if (action === "export-session") {
+          if (state.mode !== "ask" || state.id !== value) throw Error("The conversation changed. Try again.");
+          const file = await request(action);
+          if (!file.name) throw Error("Reopen the conversation to export it.");
+          toast("Saved " + file.name + " in Downloads");
+          return;
+        }
         if (action === "exit") { if(!dirty) location.hash="#/notes"; return; }
         if (action === "delete-note" || action === "delete-chat") {
           const chat = action === "delete-chat";
@@ -405,7 +461,7 @@ window.FlowEditor = (() => {
           }
           return;
         }
-        if(["approve-answer","approve-check"].includes(action) && (state.id!==origin.id || state.mode!=="ask"))
+        if(action==="implement" && (state.id!==origin.id || state.mode!=="ask"))
           throw Error("The conversation changed. Review the answer again.");
         if(action==="workspace" && (state.id!==origin.id || state.mode!=="ask" || state.capture))
           throw Error("The conversation changed. Choose again.");
@@ -418,7 +474,7 @@ window.FlowEditor = (() => {
         if (action !== "read" || !dirty) paint(result);
         if (["restore","select","workspace"].includes(action)) field.focus({preventScroll:true});
         if (action === "copy") toast("Copied");
-        if (action === "approve-answer") toast(result.notice);
+        if (action === "copy-session") toast("Session ID copied");
       }).catch(err => { if (!left) toast(err.message,true); }).finally(() => {
         clearTimeout(timer);
         const typingAsk = state?.mode === "ask" && document.activeElement === field;
@@ -449,34 +505,8 @@ window.FlowEditor = (() => {
       if (!b || !state) return;
       const cmd = b.dataset.cmd;
       if (cmd==="latest") { jumpToLatest(); return; }
-      if(cmd==="test" || cmd==="build"){
-        const {id,workspace}=state, command=state.checks[cmd], dialog=find(".review-work");
-        dialog.querySelector("h2").textContent=cmd==="test" ? "Run project tests?" : "Build a Python wheel?";
-        dialog.querySelector("p").textContent="This runs project code with your user permissions in " + workspace + ". Only run trusted projects.";
-        dialog.querySelector("pre").textContent=command.map(arg=>JSON.stringify(arg)).join(" ");
-        dialog.querySelector('[value="approve"]').textContent="Run once";
-        dialog.returnValue="";
-        dialog.onclose=()=>{
-          if(dialog.returnValue==="approve" && !left)
-            run("approve-check",cmd,{id,base:{workspace,command,confirmed:true}});
-        };
-        dialog.showModal();
-        return;
-      }
-      if(cmd==="document" || cmd==="patch"){
-        const id=state.id, workspace=state.workspace, text=state.messages.at(-1)?.text;
-        if(!workspace || !text || state.busy) return;
-        const dialog=find(".review-work"), patch=cmd==="patch";
-        dialog.querySelector("h2").textContent=patch ? "Apply this change?" : "Create a Markdown document?";
-        dialog.querySelector("p").textContent=(patch ? "Edit one existing file in " : "Create a new Ask document in ") + workspace;
-        dialog.querySelector("pre").textContent=text;
-        dialog.querySelector('[value="approve"]').textContent=patch ? "Apply change" : "Create document";
-        dialog.returnValue="";
-        dialog.onclose=()=>{
-          if(dialog.returnValue==="approve" && !left)
-            run("approve-answer",cmd,{id,base:{workspace,text,confirmed:true}});
-        };
-        dialog.showModal();
+      if(cmd==="change"){
+        confirmPlan();
         return;
       }
       if(cmd==="edit-question"){
@@ -539,12 +569,12 @@ window.FlowEditor = (() => {
       }
       if (b.dataset.cmd==="sidebar") { root.classList.toggle("fold"); fit(); return; }
       if (["select", "new"].includes(b.dataset.cmd) && root.clientWidth <= 680) root.classList.add("fold");
-      run(b.dataset.cmd,b.dataset.id);
+      run(b.dataset.cmd,b.dataset.cmd === "export-session" ? state.id : b.dataset.id);
     };
     root.onchange = e => {
       if (e.target.dataset.choice && e.target.value) {
         run(e.target.dataset.choice,e.target.value);
-        if (!["answer-style","perspective","access"].includes(e.target.dataset.choice)) e.target.selectedIndex = 0;
+        if (!["answer-style","perspective"].includes(e.target.dataset.choice)) e.target.selectedIndex = 0;
       }
     };
     root.onkeydown = e => {
@@ -572,7 +602,13 @@ window.FlowEditor = (() => {
       if(e.code==="KeyT" || e.code==="KeyN") { e.preventDefault(); if(!e.repeat) run("new"); }
       if(e.code==="KeyF") { e.preventDefault(); root.classList.remove("fold"); filter.focus(); }
     };
-    const observer = new ResizeObserver(fit);
+    let narrow = false;
+    const observer = new ResizeObserver(() => {
+      const next = root.clientWidth <= 680;
+      if (next && !narrow && state?.mode === "ask") root.classList.add("fold");
+      narrow = next;
+      fit();
+    });
     observer.observe(root);
     close = () => {
       left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); resizeMessages.disconnect(); formatter.destroy();

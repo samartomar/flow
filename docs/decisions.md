@@ -4450,3 +4450,18 @@ project access disabled retain the isolated launch for Kiro.
 The real-workspace probe on macOS read an untracked source file and followed
 up across a permission change with each CLI. Regression tests cover launch
 directories, blocked startup configuration, project opt-out and file review.
+
+## 2026-12-17 — Native sessions for workspace and hands-free Ask
+
+Use the selected CLI’s planning mode and resume its session in the same
+workspace. Users want the project’s own setup and continuity with their IDE.
+This supersedes the Kiro startup filter above and earlier guarantees about
+disabling hooks and session storage for these Ask calls. Choosing a workspace
+trusts its startup configuration. Plan Mode requests planning and Flow asks
+before requesting implementation. The CLI governs actual tool access.
+
+These sessions skip Flow’s Answer style and Perspective prompts. Supply a
+Grill Me fallback only when requested and absent from the workspace.
+Flow History retention remains independent of native CLI session storage.
+The active conversation retains its turns until closed so scrollback and
+explicit Markdown export include the full retained discussion.

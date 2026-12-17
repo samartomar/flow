@@ -66,32 +66,16 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
                 self.assertEqual(call('preserve "A"\nB', cli=cli, use_acp=True),
                                  ("Final text.", "agy"))
 
-    def test_workspace_ask_recovers_empty_success_once_with_same_model(self):
+    def test_workspace_ask_does_not_inject_a_retry_or_force_a_readme(self):
         from pathlib import Path
         cwd = str(Path(__file__).resolve().parents[1])
-        empty = refine._agy_result('{"event":"result","result":{"status":"SUCCESS","response":""}}', "", 0)
-        # Model three seconds spent in the first call, even on coarse system clocks.
-        with patch.object(refine, "time") as clock, patch.object(refine, "_invoke") as invoke:
-            clock.monotonic.return_value = 100.0
-
-            def respond(*args, **kwargs):
-                if invoke.call_count == 1:
-                    clock.monotonic.return_value += 3.0
-                    return empty
-                return "A speech app.", ""
-
-            invoke.side_effect = respond
-            self.assertEqual(refine.ask("Describe this project in one line.", cli=self.cli,
-                                        model="gemini-4-hydrogen-high", cwd=cwd),
-                             ("A speech app.", "agy"))
-        self.assertEqual(invoke.call_count, 2)
-        for call in invoke.call_args_list:
-            self.assertIn("gemini-4-hydrogen-high", call.args[0].argv)
-            self.assertIn("read_file", call.args[1])
-            self.assertIn(str(Path(cwd) / "README.md"), call.args[1])
-            self.assertFalse(call.args[0].neutral_cwd)
-        first, retry = invoke.call_args_list
-        self.assertEqual(retry.kwargs["timeout"], first.kwargs["timeout"] - 3.0)
+        question = "Describe this project in one line."
+        with patch.object(refine, "_invoke", return_value=(None, refine._AGY_EMPTY)) as invoke:
+            self.assertIsNone(refine.ask(question, cli=self.cli,
+                                         model="gemini-4-hydrogen-high", cwd=cwd)[0])
+        invoke.assert_called_once()
+        self.assertEqual(invoke.call_args.args[1], question)
+        self.assertIn("gemini-4-hydrogen-high", invoke.call_args.args[0].argv)
 
     def test_ask_grants_only_the_selected_workspace_even_outside_temp(self):
         from pathlib import Path
@@ -103,7 +87,7 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
             self.assertEqual(invoke.call_args.kwargs["cwd"], cwd)
             self.assertFalse(cli.neutral_cwd)
             self.assertEqual(cli.argv[cli.argv.index("--mode")+1], "plan")
-            self.assertIn("write_file(*)", cli.argv[cli.argv.index("--settings")+1])
+            self.assertNotIn("--settings", cli.argv)
             refine.ask("No project", cli=self.cli)
             self.assertNotIn("--add-dir", invoke.call_args.args[0].argv)
             refine.refine("draft", "polish", cli=self.cli, cwd=cwd)

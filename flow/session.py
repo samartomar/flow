@@ -308,11 +308,6 @@ NEAR_MISS_SIMILARITY = 0.84
 #: somebody the next shape is an opt-in on-disk history, never a default one.
 RECENT_MAX = 20
 
-#: How many exchanges of the conversation on screen are held for Flow Home, whether or not
-#: history is kept. Bounded for R8's reason, and far past what `ASK_CONTEXT_CHARS` lets
-#: the CLI see: the page shows what was said, the thread is what the CLI is told.
-EXCHANGES_MAX = 100
-
 #: What a Recent entry is, in one word: dictated, asked, or answered. Roles rather than a
 #: bare list, because "what I said" and "what came back" are the two things somebody is
 #: looking for and a flat list makes them look the same.
@@ -1069,6 +1064,7 @@ class _AnyOf:
 class Session:
     _background_mic = False
     _mic_open_until = 0.0
+    _answer_playback = None
 
     def __init__(
         self,
@@ -1152,7 +1148,7 @@ class Session:
         #: The conversation on screen, as entries (`history.make_entry`), in memory
         #: whether or not history is kept: Flow Home draws it from here, and a person
         #: who chose "off" can still read what they asked a minute ago.
-        self.exchanges: deque[dict] = deque(maxlen=EXCHANGES_MAX)
+        self.exchanges: list[dict] = []
         #: The last thing a Send handed over, and when — what Paste last pastes. In
         #: memory, like Recent; `history.newest` stands in for it after a restart.
         self._handed: tuple[str, float] | None = None
@@ -2110,7 +2106,7 @@ class Session:
         process took six (measured 2026-12-04); switching to Refine or Ask is the moment
         somebody has said they are about to need it. The CLI is the pin, or the first the
         walk would try."""
-        if not self.use_acp:
+        if not self.use_acp or (self.mode == CONVERSE and self._refine_cwd):
             return
         cli = agents.conversation_cli(self) if self.mode == CONVERSE else self._cli
         if cli is None:
@@ -2379,6 +2375,16 @@ class Session:
         self._pump_drops()
         self._pump_refine()
         self._pump_ask()
+        if self._answer_playback:
+            op, sent, requested = self._answer_playback
+            started = getattr(self.speaker, "playback_started", None)
+            if isinstance(started, (float, int)) and started >= requested:
+                self.diag.write("ask_stage", effect="playback_start", op=op,
+                                ms=round((started - sent) * 1000))
+                self._answer_playback = None
+            elif not self.talking:
+                self.diag.write("ask_stage", effect="playback_unconfirmed", op=op)
+                self._answer_playback = None
         self._pump_linger()
         self._pump_live()
         self._pump_engine()
@@ -5772,7 +5778,7 @@ class Session:
         self._settle_state()
         return True
 
-    def ask(self, question: str, *, spoken=False) -> str:
+    def ask(self, question: str, *, spoken=False, implement=False) -> str:
         """Flow Home's composer: a typed question, into the conversation on screen.
 
         Returns "" when it is on its way, or the reason it is not — which the page shows,
@@ -5790,8 +5796,18 @@ class Session:
             return "still waiting on the last answer"
         if not self._provider():
             return "no agent CLI found - install claude or codex and sign in to it"
+        if implement:
+            last = self.exchanges[-1] if self.exchanges else {}
+            if (self._screen_taking or not last.get("native_id") or last.get("kind") != ANSWERED
+                    or not self.workspace or path_key(last.get("ws")) != path_key(self.workspace)
+                    or last.get("cli") != getattr(agents.conversation_cli(self), "name", None)
+                    or (getattr(vars(self).get("ask_live"), "hands_free", False) is True
+                        and getattr(self.profile, "hands_free_excerpts", True) is False)):
+                return "Reopen the plan in its original workspace."
         self.thread.add(question)
-        if spoken:
+        if implement:
+            self._start_ask(question, typed=True, implement=True)
+        elif spoken:
             self._start_ask(question, typed=True, spoken=True)
         else:
             self._start_ask(question, typed=True)
@@ -5825,7 +5841,7 @@ class Session:
         self.conversation = conv
         self._voice_conversation = None
         self.exchanges.clear()
-        self.exchanges.extend(entries[-EXCHANGES_MAX:])
+        self.exchanges.extend(entries)
         answers = [e for e in turns if e["kind"] == ANSWERED]
         questions = [e for e in turns if e["kind"] == ASKED]
         self.reply = answers[-1]["text"] if answers else ""
@@ -6127,7 +6143,8 @@ class Session:
         self._set_state(State.IDLE)
         return text
 
-    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False, spoken: bool = False) -> None:
+    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False,
+                   spoken: bool = False, implement: bool = False) -> None:
         """P9: put the draft to the CLI off the hot path (R11) and wait for the reply.
 
         `typed` is a question from Flow Home's composer rather than from the pill; see
@@ -6153,43 +6170,31 @@ class Session:
         # Decided from the request, before the answer exists to bias the guess. The
         # flag outlives the call because the *speaker* needs it when the answer lands.
         artifact = self._ask_artifact = is_artifact_request(question)
-        # Framed here rather than in `refine.ask`, so the notes and the trace stay
-        # measurements of what the *user* said: `question` is their words.
-        #
-        # Cut to fit *before* handing it over, and that is a defect fix rather than
-        # tidiness. `ask()` keeps the tail of an over-long input and walks the cut
-        # forward to a sentence boundary — so with a long question containing no
-        # punctuation, the first boundary it finds is inside the framing, and the cut
-        # takes the whole question and half the preamble with it. Measured exactly that
-        # way: a 5 000-character question arrived at the CLI as two sentences of
-        # instructions and none of the prompt. Keeping the framed string inside
-        # `MAX_CHARS` makes that split a no-op, so the framing is intact by construction
-        # rather than by luck.
         hands_free = getattr(vars(self).get("ask_live"), "hands_free", False) is True
         excerpts = not hands_free or getattr(self.profile, "hands_free_excerpts", True) is not False
-        framing = ask_framing(self._refine_cwd if excerpts else None)
-        if hands_free:
-            framing += ("\nThis is a spoken conversation. Keep the reply easy to hear. "
-                        "If the user asks for Grill Me, use the workspace grilling skill if available. "
-                        "During an interview ask only one question at a time, recommend an answer, "
-                        "and wait for their reply before proceeding.")
-        # The selected perspective (decisions.md 2026-11-24): a viewpoint the answer is given
-        # from, carried after the grounding and counted in the same budget.
-        perspective_name, perspective_text = self._ask_preference(perspectives)
-        style_name, style_text = self._ask_preference(answer_styles)
-        preferences = sorted(filter(None, (
-            perspectives.clause(perspective_name, perspective_text),
-            answer_styles.clause(style_name, style_text),
-        )), key=len)
-        # Share the remaining space fairly, reserving at least half for the question.
-        space = max(0, REFINE_MAX_CHARS - len(framing) - min(len(question), REFINE_MAX_CHARS // 2))
-        for index, preference in enumerate(preferences):
-            part = preference[:space // (len(preferences) - index)]
-            framing += part
-            space -= len(part)
-        budget = max(0, REFINE_MAX_CHARS - len(framing))
-        kept = question if len(question) <= budget else question[-budget:]
-        framed = kept + framing
+        native = bool(self._refine_cwd or hands_free) and not live_task
+        if native:
+            framed = kept = question
+            style_text = perspective_text = ""
+        else:
+            framing = ask_framing(self._refine_cwd)
+            # The selected perspective (decisions.md 2026-11-24): a viewpoint the answer is given
+            # from, carried after the grounding and counted in the same budget.
+            perspective_name, perspective_text = self._ask_preference(perspectives)
+            style_name, style_text = self._ask_preference(answer_styles)
+            preferences = sorted(filter(None, (
+                perspectives.clause(perspective_name, perspective_text),
+                answer_styles.clause(style_name, style_text),
+            )), key=len)
+            # Share the remaining space fairly, reserving at least half for the question.
+            space = max(0, REFINE_MAX_CHARS - len(framing) - min(len(question), REFINE_MAX_CHARS // 2))
+            for index, preference in enumerate(preferences):
+                part = preference[:space // (len(preferences) - index)]
+                framing += part
+                space -= len(part)
+            budget = max(0, REFINE_MAX_CHARS - len(framing))
+            kept = question if len(question) <= budget else question[-budget:]
+            framed = kept + framing
 
         self._remember_recent(RECENT_ASKED, question)
         # Recorded from the *user's* words, like the note and the trace above it, and
@@ -6226,7 +6231,9 @@ class Session:
         self.exchanges.append(entry)
         self.egress.append(entry)
         self.history.keep(entry)
-        self.diag.write("ask", op=op, chars=len(question),
+        self.diag.write("ask", op=op, chars=len(question), source=entry["via"],
+                        project=bool(excerpts and self._refine_cwd),
+                        access="code" if implement else "plan" if native else "chat",
                         sent=len(kept), mode=self.mode, artifact=artifact,
                         screen=shot is not None)
         self._cli_started = time.perf_counter()
@@ -6261,31 +6268,28 @@ class Session:
         # The thread already holds this question (send() added it), so the context is
         # every *earlier* turn — passing the current one would ask the CLI not to
         # answer the thing it was just asked.
-        context = self.thread.tail(ASK_CONTEXT_CHARS)[:-1]
         workspace = self._refine_cwd
         voice_options = {}
-        if hands_free:
+        context = []
+        if native:
             from .voice_workspace import Conversation
-            access = getattr(vars(self).get("flow_window"), "access_level", "Explore")
-            identity = (self.conversation, workspace, getattr(cli, "name", None),
-                        route["model"], route["effort"], excerpts)
-            previous = getattr(self, "_voice_conversation", None)
-            if previous is None or previous.key != identity:
-                previous = Conversation(identity, opening=question[:700], excerpts=excerpts, access=access)
-            previous.access = access
-            previous.progress = ""
-            self._voice_conversation = previous
-            voice_options["conversation"] = previous
+            prior = Conversation(workspace=workspace if excerpts else None,
+                                 excerpts=excerpts, implementing=implement)
+            last = next((e for e in reversed(self.exchanges)
+                         if e.get("kind") == ANSWERED and not e.get("failed")), {})
+            if (last.get("native_id") and last.get("cli") == getattr(cli, "name", None)
+                    and path_key(last.get("ws")) == path_key(prior.workspace)):
+                prior.provider = last["cli"]
+                prior.native_id = last["native_id"]
+            self._voice_conversation = prior
+            voice_options["conversation"] = prior
         else:
             self._voice_conversation = None
-        # The card is showing all of them; only some of them go. That gap used to be
-        # invisible, and an invisible gap is what makes a CLI look like it has forgotten
-        # a conversation the user can still see — the note is the difference between
-        # amnesia and a bound. Said only when it bites, so the ordinary case stays quiet.
-        behind = len(self.thread.turns) - 1
-        if behind > len(context):
-            self._emit("note", f"the CLI saw the last {len(context)} of {behind} "
-                               f"earlier turns - the older ones did not fit")
+            context = self.thread.tail(ASK_CONTEXT_CHARS)[:-1]
+            behind = len(self.thread.turns) - 1
+            if behind > len(context):
+                self._emit("note", f"the CLI saw the last {len(context)} of {behind} "
+                                   f"earlier turns - the older ones did not fit")
 
         # This question's own stop, raised when it is dropped (a new conversation) as
         # well as when Flow quits: over ACP the agent then stops within a frame instead
@@ -6293,7 +6297,15 @@ class Session:
         stop = self._ask_stop = threading.Event()
         halt = _AnyOf(self._cancel, stop)
 
+        started = self._cli_started
+        first = True
+
         def piece(text: str) -> None:
+            nonlocal first
+            if first and text.strip():
+                first = False
+                self.diag.write("ask_stage", op=op, effect="public_text",
+                                ms=round((time.perf_counter() - started) * 1000))
             # The agent's reader thread: hop to this one, and show the piece only if
             # the question it belongs to is still the one being asked.
             self.post(lambda: self._partial_reply(op, typed, text))
@@ -6306,7 +6318,7 @@ class Session:
             image = shot.path if shot is not None else None
             image_app = getattr(shot, "app", "") if shot is not None else ""
             try:
-                target = None if hands_free else self._open_session(halt, say)
+                target = None if voice_options else self._open_session(halt, say)
                 result = None
                 if target is not None:
                     result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
@@ -6729,8 +6741,12 @@ class Session:
             # Recorded as a turn so the next question inherits it — this is what makes
             # "and what about the other one?" mean anything.
             self.thread.add(f"(reply) {answer}")
-            entry = make_entry(ANSWERED, answer, conv=self.conversation, cli=note,
-                               secs=secs)
+            native = getattr(self, "_voice_conversation", None)
+            entry = make_entry(ANSWERED, answer, conv=self.conversation, cli=note, secs=secs,
+                               ws=native.workspace if native else None,
+                               native_id=native.native_id if native else None,
+                               implemented=True if native and native.implementing else None,
+                               plan_ready=True if native and native.plan_ready else None)
             self.exchanges.append(entry)
             self.history.keep(entry)
             # Spoken questions share the conversation transcript with typed
@@ -6759,7 +6775,13 @@ class Session:
                             or len(answer) > ARTIFACT_SAY_MAX_CHARS):
                         # The work is on screen in full; the voice only points at it.
                         spoken = f"a {lines}-line answer is on screen"
-                self.speaker.say(spoken)
+                requested = time.monotonic()
+                if self.speaker.say(spoken) is False:
+                    self.diag.write("ask_stage", effect="playback_failed", op=op)
+                    self._emit("error", "Playback failed · check your audio output and try Read aloud")
+                else:
+                    self.diag.write("ask_stage", effect="voice_dispatch", op=op)
+                    self._answer_playback = (op, requested - secs, requested)
             # One sentence, both facts. A fallback that rescues a call is good news and
             # still has to be legible: without the tail, a 40 s wait answered by the
             # third CLI looked exactly like a fast first-choice answer, and the provider
