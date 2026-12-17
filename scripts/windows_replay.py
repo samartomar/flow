@@ -5,7 +5,6 @@ editor are real. No replay code or recorded audio goes into Setup.
 """
 import ctypes
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -113,8 +112,8 @@ def replay(pill, key, hwnd):
                 elapsed = round((time.perf_counter() - released) * 1000)
                 deadline = time.perf_counter() + 1  # catch duplicate sends
             time.sleep(.005)
-        print(json.dumps(dict(build=key, clip=name, expected=expected, actual=actual,
-                              release_to_landing_ms=elapsed, draft=session.draft.text)))
+        print(f"{key} {name} expected={expected!r} actual={actual!r} "
+              f"release_to_landing_ms={elapsed} draft={session.draft.text!r}", flush=True)
         assert re.findall(r"\w+", actual.casefold()) == re.findall(r"\w+", expected.casefold())
         assert bool(expected) == (elapsed is not None)
         assert not session.worker.busy and not session.draft.text
