@@ -438,6 +438,11 @@ class Profile:
         #: `auto_ask`, which went the same day - it only ever ran while hands-free, and
         #: hands-free no longer asks. An old profile's `auto_ask` is ignored.
         self.read_answers: bool = False
+        #: Whether the contextual developer vocabulary post-processor runs after
+        #: decoding (`flow/dev_vocab.py`). Purely text- and confidence-driven (no
+        #: window-title guessing), and `~/.flow/lexicon.txt` always takes precedence.
+        #: Additive, schema stays 1.
+        self.dev_vocab: bool = True
         #: Whether a launch asks GitHub whether there is a newer Flow. **Off unless
         #: somebody turns it on**, and that default is the point rather than a shrug:
         #: `flow/version.py` holds the only URL opener in the package so that
@@ -923,6 +928,7 @@ class Profile:
             history = None
         self.history = history
         self.keep_audio_session = take("playback", _flag, True)
+        self.dev_vocab = take("dev_vocab", _flag, True)
         self.display_name = take("display_name", _text, "")[:60]
         days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
         if days not in HISTORY_DAYS:
@@ -987,6 +993,7 @@ class Profile:
             "calibrated_device": self.calibrated_device,
             "voice": self.voice,
             "read_answers": self.read_answers,
+            "dev_vocab": self.dev_vocab,
             "check_update": self.check_update,
             "converse_seen": self.converse_seen,
             "split_hint_seen": self.split_hint_seen,

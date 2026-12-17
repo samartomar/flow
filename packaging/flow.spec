@@ -103,6 +103,8 @@ datas += [
     # Flow's icon, read at runtime by the tray, the pill's windows and Flow Home.
     (os.path.join(ROOT, "flow", "assets", "flow.ico"), os.path.join("flow", "assets")),
     (os.path.join(ROOT, "flow", "assets", "flow.svg"), os.path.join("flow", "assets")),
+    # Bundled contextual developer vocabulary read at runtime by `flow/dev_vocab.py`.
+    (os.path.join(ROOT, "flow", "dev_vocab.json"), "flow"),
 ]
 
 a = Analysis(  # noqa: F821

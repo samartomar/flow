@@ -1,0 +1,408 @@
+{
+  "version": 1,
+  "domains": {
+    "k8s_infra": {
+      "anchors": [
+        "kubernetes", "kubectl", "kubeconfig", "helm", "helm chart", "pod", "pods",
+        "ingress", "namespace", "statefulset", "daemonset", "replicaset", "configmap",
+        "deployment", "cluster", "container", "containerd", "docker", "dockerfile",
+        "buildkit", "terraform", "prometheus", "grafana", "istio", "argocd", "fluxcd",
+        "sidecar", "yaml", "nginx", "envoy", "cilium", "ansible", "systemd", "systemctl",
+        "staging", "redeploy", "manifest", "registry", "k8s", "etcd", "kustomize",
+        "linkerd", "traefik", "haproxy", "podman", "iptables", "wireguard", "tailscale",
+        "load balancer", "autoscaling", "node", "nodes", "rollback", "rollout", "helmfile",
+        "kubectx", "kubens", "minikube", "kind", "k3s", "rancher", "openshift", "nomad",
+        "consul", "packer", "vagrant", "alertmanager", "loki", "jaeger", "opentelemetry",
+        "otel", "datadog", "sentry", "fluentd", "fluentbit", "vector", "coredns", "calico",
+        "flannel", "cert-manager", "external-dns", "velero", "crossplane", "pulumi"
+      ],
+      "aliases": {
+        "cube cuttle": {"to": "kubectl", "min_anchors": 0},
+        "cube control": {"to": "kubectl", "min_anchors": 1},
+        "kube control": {"to": "kubectl", "min_anchors": 0},
+        "kube ctl": {"to": "kubectl", "min_anchors": 0},
+        "kube cuttle": {"to": "kubectl", "min_anchors": 0},
+        "kube config": {"to": "kubeconfig", "min_anchors": 1},
+        "stateful set": {"to": "StatefulSet", "min_anchors": 1},
+        "daemon set": {"to": "DaemonSet", "min_anchors": 1},
+        "replica set": {"to": "ReplicaSet", "min_anchors": 1},
+        "config map": {"to": "ConfigMap", "min_anchors": 1},
+        "argo cd": {"to": "ArgoCD", "min_anchors": 1},
+        "flux cd": {"to": "FluxCD", "min_anchors": 1},
+        "build kit": {"to": "BuildKit", "min_anchors": 1},
+        "docker file": {"to": "Dockerfile", "min_anchors": 1},
+        "deker file": {"to": "Dockerfile", "min_anchors": 1},
+        "terra form": {"to": "Terraform", "min_anchors": 1},
+        "engine x": {"to": "Nginx", "min_anchors": 1},
+        "minks": {"to": "Nginx", "min_anchors": 2},
+        "system ctl": {"to": "systemctl", "min_anchors": 1},
+        "system till": {"to": "systemctl", "min_anchors": 1},
+        "yammel": {"to": "YAML", "min_anchors": 1},
+        "yml": {"to": "YAML", "min_anchors": 1},
+        "communities": {"to": "Kubernetes", "min_anchors": 2},
+        "ice cheo": {"to": "Istio", "min_anchors": 1},
+        "open telemetry": {"to": "OpenTelemetry", "min_anchors": 1},
+        "cert manager": {"to": "cert-manager", "min_anchors": 1},
+        "core dns": {"to": "CoreDNS", "min_anchors": 1},
+        "fluent bit": {"to": "FluentBit", "min_anchors": 1},
+        "docker compose": {"to": "Docker Compose", "min_anchors": 1},
+        "helm chart": {"to": "Helm chart", "min_anchors": 1}
+      },
+      "terms": [
+        "Kubernetes", "kubectl", "kubeconfig", "kubectx", "kubens", "kubeadm", "kubelet",
+        "Helm", "Helmfile", "Kustomize", "Nginx", "Envoy", "Traefik", "HAProxy", "Caddy",
+        "Prometheus", "Grafana", "Alertmanager", "Loki", "Jaeger", "OpenTelemetry",
+        "Datadog", "Fluentd", "FluentBit", "Istio", "Linkerd", "Cilium", "Calico",
+        "Flannel", "CoreDNS", "ArgoCD", "FluxCD", "Terraform", "Pulumi", "Crossplane",
+        "Ansible", "Packer", "Vagrant", "Docker", "Dockerfile", "BuildKit", "Podman",
+        "containerd", "CRI-O", "StatefulSet", "DaemonSet", "ReplicaSet", "ConfigMap",
+        "CronJob", "Ingress", "ServiceMesh", "Minikube", "Rancher", "OpenShift",
+        "Consul", "Nomad", "Velero", "systemctl", "systemd", "journalctl", "iptables",
+        "nftables", "WireGuard", "Tailscale", "YAML", "etcd", "cgroups"
+      ],
+      "no_phonetic": [
+        "Helm", "YAML", "etcd", "Caddy", "Nomad", "Loki", "Envoy", "Docker", "Ingress"
+      ]
+    },
+    "cloud": {
+      "anchors": [
+        "aws", "azure", "gcp", "cloud", "lambda", "s3", "ec2", "eks", "ecs", "fargate",
+        "rds", "dynamodb", "cloudfront", "cloudwatch", "cloudformation", "route53",
+        "iam", "vpc", "subnet", "kms", "sqs", "sns", "eventbridge", "kinesis", "athena",
+        "redshift", "sagemaker", "bedrock", "cognito", "amplify", "api gateway",
+        "aks", "key vault", "blob storage", "cosmosdb", "app service", "entra",
+        "bigquery", "pubsub", "cloud run", "gke", "firestore", "spanner", "vertex",
+        "cloudflare", "vercel", "netlify", "fly.io", "supabase", "neon", "upstash",
+        "terraform", "provision", "snapshot", "bucket", "cdn", "serverless", "region",
+        "availability zone", "instance", "cluster", "backups", "secrets"
+      ],
+      "aliases": {
+        "cloud watch": {"to": "CloudWatch", "min_anchors": 1},
+        "cloud front": {"to": "CloudFront", "min_anchors": 1},
+        "cloud formation": {"to": "CloudFormation", "min_anchors": 1},
+        "cloud flare": {"to": "Cloudflare", "min_anchors": 1},
+        "dynamo db": {"to": "DynamoDB", "min_anchors": 1},
+        "cosmos db": {"to": "CosmosDB", "min_anchors": 1},
+        "big query": {"to": "BigQuery", "min_anchors": 1},
+        "pub sub": {"to": "PubSub", "min_anchors": 1},
+        "key vault": {"to": "Key Vault", "min_anchors": 1},
+        "api gateway": {"to": "API Gateway", "min_anchors": 1},
+        "event bridge": {"to": "EventBridge", "min_anchors": 1},
+        "sage maker": {"to": "SageMaker", "min_anchors": 1},
+        "route 53": {"to": "Route53", "min_anchors": 1},
+        "i am role": {"to": "IAM role", "min_anchors": 1},
+        "i am policy": {"to": "IAM policy", "min_anchors": 1},
+        "azure axe": {"to": "Azure AKS", "min_anchors": 1},
+        "an x cluster": {"to": "an EKS cluster", "min_anchors": 1}
+      },
+      "terms": [
+        "AWS", "Azure", "GCP", "Lambda", "EC2", "EKS", "ECS", "Fargate", "RDS", "Aurora",
+        "DynamoDB", "ElastiCache", "CloudFront", "CloudWatch", "CloudFormation", "CloudTrail",
+        "Route53", "EventBridge", "Kinesis", "Athena", "Redshift", "SageMaker", "Bedrock",
+        "Cognito", "Amplify", "AppSync", "StepFunctions", "IAM", "VPC", "KMS", "SQS", "SNS",
+        "AKS", "CosmosDB", "Entra", "BigQuery", "PubSub", "Firestore", "Spanner", "GKE",
+        "Cloudflare", "Vercel", "Netlify", "Supabase", "Upstash", "Terraform", "LocalStack",
+        "OpenTofu", "Boto3", "Serverless"
+      ],
+      "no_phonetic": [
+        "AWS", "GCP", "EC2", "EKS", "ECS", "RDS", "IAM", "VPC", "KMS", "SQS", "SNS",
+        "AKS", "GKE", "Aurora", "Bedrock", "Athena", "Lambda", "Azure", "Spanner"
+      ]
+    },
+    "python": {
+      "anchors": [
+        "python", "pytest", "fastapi", "pydantic", "pyproject", "pyproject.toml", "ruff",
+        "mypy", "pyright", "sqlalchemy", "alembic", "pytorch", "numpy", "pandas", "polars",
+        "scipy", "scikit", "virtualenv", "venv", "pip", "uv", "poetry", "pdm", "conda",
+        "asyncio", "uvicorn", "gunicorn", "celery", "django", "flask", "starlette", "httpx",
+        "aiohttp", "pytest-asyncio", "pytest-cov", "cython", "numba", "jax", "triton",
+        "onnx", "onnxruntime", "huggingface", "transformers", "diffusers", "langchain",
+        "langgraph", "llamaindex", "streamlit", "gradio", "typer", "click", "rich",
+        "dataclasses", "decorator", "coroutine", "semaphore", "dataloader", "wheel", "sdist",
+        "setuptools", "hatchling", "flit", "pipx", "pyenv", "ipython", "jupyter",
+        "endpoints", "migrations", "schemas", "module", "workers", "coverage", "type errors"
+      ],
+      "aliases": {
+        "pie test": {"to": "pytest", "min_anchors": 1},
+        "py test": {"to": "pytest", "min_anchors": 1},
+        "fast api": {"to": "FastAPI", "min_anchors": 1},
+        "pie dantic": {"to": "Pydantic", "min_anchors": 0},
+        "py dantic": {"to": "Pydantic", "min_anchors": 0},
+        "my pie": {"to": "mypy", "min_anchors": 1},
+        "mip type": {"to": "mypy type", "min_anchors": 1},
+        "pie right": {"to": "Pyright", "min_anchors": 1},
+        "pie torch": {"to": "PyTorch", "min_anchors": 0},
+        "num pie": {"to": "NumPy", "min_anchors": 0},
+        "sci pie": {"to": "SciPy", "min_anchors": 0},
+        "virtual env": {"to": "virtualenv", "min_anchors": 0},
+        "pie project dot toml": {"to": "pyproject.toml", "min_anchors": 0},
+        "pyproject toml": {"to": "pyproject.toml", "min_anchors": 0},
+        "sql alchemy": {"to": "SQLAlchemy", "min_anchors": 0},
+        "async i o": {"to": "asyncio", "min_anchors": 0},
+        "essentio": {"to": "asyncio", "min_anchors": 1},
+        "yucorn": {"to": "uvicorn", "min_anchors": 1},
+        "rough format": {"to": "ruff format", "min_anchors": 1},
+        "roof format": {"to": "ruff format", "min_anchors": 1},
+        "rough check": {"to": "ruff check", "min_anchors": 1},
+        "roof check": {"to": "ruff check", "min_anchors": 1},
+        "hugging face": {"to": "Hugging Face", "min_anchors": 1},
+        "lang chain": {"to": "LangChain", "min_anchors": 1},
+        "lang graph": {"to": "LangGraph", "min_anchors": 1},
+        "llama index": {"to": "LlamaIndex", "min_anchors": 1},
+        "onnx runtime": {"to": "ONNX Runtime", "min_anchors": 1}
+      },
+      "terms": [
+        "Python", "pytest", "FastAPI", "Pydantic", "pyproject.toml", "ruff", "mypy",
+        "Pyright", "SQLAlchemy", "Alembic", "PyTorch", "NumPy", "Pandas", "Polars",
+        "SciPy", "virtualenv", "Poetry", "Conda", "asyncio", "uvicorn", "Gunicorn",
+        "Celery", "Django", "Flask", "Starlette", "httpx", "aiohttp", "Cython", "Numba",
+        "Triton", "ONNX", "Transformers", "Diffusers", "LangChain", "LangGraph",
+        "LlamaIndex", "Streamlit", "Gradio", "Typer", "Hatchling", "Setuptools",
+        "Jupyter", "IPython", "Matplotlib", "Seaborn", "Pydub", "Pillow", "Requests",
+        "BeautifulSoup", "Scrapy", "Airflow", "Prefect", "Dagster", "Ray", "Dask", "vLLM"
+      ],
+      "no_phonetic": [
+        "ruff", "mypy", "Flask", "Celery", "Pandas", "Poetry", "Ray", "Dask", "Click",
+        "Rich", "Typer", "Pillow", "Requests", "Polars", "Conda", "ONNX"
+      ]
+    },
+    "rust": {
+      "anchors": [
+        "rust", "cargo", "cargo.toml", "clippy", "nextest", "tokio", "serde", "axum",
+        "actix", "rocket", "warp", "tonic", "hyper", "tower", "reqwest", "sqlx", "diesel",
+        "seaorm", "rayon", "crossbeam", "parking_lot", "anyhow", "thiserror", "tracing",
+        "clap", "rustup", "rustfmt", "rustc", "rust-analyzer", "crate", "crates",
+        "borrow checker", "lifetime", "trait", "traits", "impl", "struct", "enum",
+        "async", "runtime", "toolchain", "derive", "serialize", "deserialize", "wasm",
+        "bindgen", "maturin", "pyo3", "tauri", "bevy", "leptos", "yew", "dioxus", "egui"
+      ],
+      "aliases": {
+        "cargo dot toml": {"to": "Cargo.toml", "min_anchors": 1},
+        "cargo toml": {"to": "Cargo.toml", "min_anchors": 1},
+        "cargo next test": {"to": "cargo nextest", "min_anchors": 1},
+        "next test": {"to": "nextest", "min_anchors": 1},
+        "tokyo": {"to": "Tokio", "min_anchors": 1},
+        "sir day": {"to": "Serde", "min_anchors": 1},
+        "sergei": {"to": "Serde", "min_anchors": 1},
+        "rust up": {"to": "rustup", "min_anchors": 1},
+        "rust format": {"to": "rustfmt", "min_anchors": 1},
+        "rust analyzer": {"to": "rust-analyzer", "min_anchors": 1},
+        "cargo clip": {"to": "cargo clippy", "min_anchors": 1},
+        "pie o 3": {"to": "PyO3", "min_anchors": 1},
+        "sql x": {"to": "SQLx", "min_anchors": 1},
+        "sea orm": {"to": "SeaORM", "min_anchors": 1},
+        "this error": {"to": "thiserror", "min_anchors": 1}
+      },
+      "terms": [
+        "Rust", "Cargo", "Cargo.toml", "clippy", "nextest", "Tokio", "Serde", "Axum",
+        "Actix", "Tonic", "Hyper", "Tower", "Reqwest", "SQLx", "Diesel", "SeaORM",
+        "Rayon", "Crossbeam", "Anyhow", "thiserror", "Tracing", "Clap", "rustup",
+        "rustfmt", "rustc", "rust-analyzer", "Maturin", "PyO3", "Tauri", "Bevy",
+        "Leptos", "Dioxus", "egui", "Wasmtime", "wasm-bindgen", "Miri", "Proptest",
+        "Criterion", "DashMap", "Bytes", "Futures", "Pin", "Arc", "Mutex", "RwLock"
+      ],
+      "no_phonetic": [
+        "Rust", "Cargo", "Tower", "Hyper", "Tonic", "Clap", "Pin", "Arc", "Bytes",
+        "Futures", "Diesel", "Rocket", "Warp", "Tracing", "Anyhow", "Criterion", "Bevy"
+      ]
+    },
+    "js_ts_web": {
+      "anchors": [
+        "javascript", "typescript", "react", "next.js", "nextjs", "angular", "vue", "nuxt",
+        "svelte", "sveltekit", "solidjs", "astro", "remix", "gatsby", "webpack", "vite",
+        "vitest", "esbuild", "rollup", "turbopack", "parcel", "babel", "swc", "biome",
+        "eslint", "prettier", "jest", "playwright", "cypress", "storybook", "pnpm", "npm",
+        "yarn", "bun", "deno", "node", "nodejs", "express", "fastify", "nestjs", "hono",
+        "trpc", "graphql", "apollo", "urql", "redux", "zustand", "jotai", "recoil", "ngrx",
+        "rxjs", "tanstack", "tailwind", "shadcn", "radix", "chakra", "emotion", "tsconfig",
+        "package.json", "frontend", "component", "hook", "hooks", "useeffect", "usestate",
+        "usememo", "usecallback", "useref", "observables", "resolver", "dom", "jsx", "tsx",
+        "ssr", "csr", "hydration", "bundling", "css", "html", "repo"
+      ],
+      "aliases": {
+        "type script": {"to": "TypeScript", "min_anchors": 1},
+        "java script": {"to": "JavaScript", "min_anchors": 1},
+        "web pack": {"to": "Webpack", "min_anchors": 1},
+        "e s lint": {"to": "ESLint", "min_anchors": 1},
+        "es lint": {"to": "ESLint", "min_anchors": 1},
+        "vs lint": {"to": "ESLint", "min_anchors": 1},
+        "graph q l": {"to": "GraphQL", "min_anchors": 1},
+        "graph ql": {"to": "GraphQL", "min_anchors": 1},
+        "next j s": {"to": "Next.js", "min_anchors": 1},
+        "next js": {"to": "Next.js", "min_anchors": 1},
+        "nest j s": {"to": "NestJS", "min_anchors": 1},
+        "nest js": {"to": "NestJS", "min_anchors": 1},
+        "node j s": {"to": "Node.js", "min_anchors": 1},
+        "node js": {"to": "Node.js", "min_anchors": 1},
+        "tail wind": {"to": "Tailwind", "min_anchors": 1},
+        "v test": {"to": "Vitest", "min_anchors": 1},
+        "play right": {"to": "Playwright", "min_anchors": 1},
+        "use effect": {"to": "useEffect", "min_anchors": 1},
+        "use state": {"to": "useState", "min_anchors": 1},
+        "use memo": {"to": "useMemo", "min_anchors": 1},
+        "use callback": {"to": "useCallback", "min_anchors": 1},
+        "use ref": {"to": "useRef", "min_anchors": 1},
+        "ts config": {"to": "tsconfig.json", "min_anchors": 1},
+        "tsconfig json": {"to": "tsconfig.json", "min_anchors": 1},
+        "package json": {"to": "package.json", "min_anchors": 1},
+        "package dot json": {"to": "package.json", "min_anchors": 1},
+        "rx js": {"to": "RxJS", "min_anchors": 1},
+        "ng rx": {"to": "NgRx", "min_anchors": 1},
+        "tan stack": {"to": "TanStack", "min_anchors": 1},
+        "svelte kit": {"to": "SvelteKit", "min_anchors": 1},
+        "turbo pack": {"to": "Turbopack", "min_anchors": 1},
+        "es build": {"to": "esbuild", "min_anchors": 1},
+        "t rpc": {"to": "tRPC", "min_anchors": 1}
+      },
+      "terms": [
+        "JavaScript", "TypeScript", "React", "Next.js", "Angular", "Vue", "Nuxt", "Svelte",
+        "SvelteKit", "SolidJS", "Astro", "Remix", "Webpack", "Vite", "Vitest", "esbuild",
+        "Rollup", "Turbopack", "Babel", "Biome", "ESLint", "Prettier", "Jest", "Playwright",
+        "Cypress", "Storybook", "pnpm", "Yarn", "Deno", "Node.js", "Express", "Fastify",
+        "NestJS", "Hono", "tRPC", "GraphQL", "Apollo", "Redux", "Zustand", "Jotai",
+        "NgRx", "RxJS", "TanStack", "Tailwind", "Shadcn", "Radix", "tsconfig.json",
+        "package.json", "useEffect", "useState", "useMemo", "useCallback", "useRef",
+        "Zod", "Axios", "Lodash", "Moment", "Day.js", "Three.js", "D3.js", "Electron"
+      ],
+      "no_phonetic": [
+        "React", "Vue", "Vite", "Next.js", "Astro", "Remix", "Jest", "Yarn", "Deno",
+        "Express", "Babel", "Biome", "Rollup", "Parcel", "Prettier", "Zod", "Moment",
+        "Apollo", "Electron", "Tailwind"
+      ]
+    },
+    "auth_security": {
+      "anchors": [
+        "oauth", "oauth2", "pkce", "oidc", "jwt", "jwks", "saml", "sso", "okta", "auth0",
+        "keycloak", "cognito", "mtls", "tls", "ssl", "cors", "csrf", "xss", "rbac", "abac",
+        "acl", "mfa", "totp", "webauthn", "passkey", "fido2", "bcrypt", "argon2", "scrypt",
+        "hmac", "sha256", "rsa", "ecdsa", "ed25519", "x509", "pem", "jwk", "jws", "jwe",
+        "middleware", "token", "tokens", "claims", "callback", "authorization", "authentication",
+        "certificate", "signature", "refresh token", "access token", "bearer", "implicit",
+        "openid", "entraid", "scim", "ldap", "kerberos", "spiffe", "spire", "opa", "rego"
+      ],
+      "aliases": {
+        "devoat": {"to": "the OAuth", "min_anchors": 0},
+        "o auth": {"to": "OAuth", "min_anchors": 1},
+        "implicit bread": {"to": "implicit grant", "min_anchors": 1},
+        "implicit thread": {"to": "implicit grant", "min_anchors": 1},
+        "key cloak": {"to": "Keycloak", "min_anchors": 1},
+        "j w t": {"to": "JWT", "min_anchors": 1},
+        "j w k s": {"to": "JWKS", "min_anchors": 1},
+        "o i d c": {"to": "OIDC", "min_anchors": 1},
+        "p k c e": {"to": "PKCE", "min_anchors": 1},
+        "m tls": {"to": "mTLS", "min_anchors": 1},
+        "s s o": {"to": "SSO", "min_anchors": 1},
+        "c s r f": {"to": "CSRF", "min_anchors": 1},
+        "auth zero": {"to": "Auth0", "min_anchors": 1},
+        "web auth n": {"to": "WebAuthn", "min_anchors": 1},
+        "open id": {"to": "OpenID", "min_anchors": 1},
+        "b crypt": {"to": "bcrypt", "min_anchors": 1},
+        "argon 2": {"to": "Argon2", "min_anchors": 1}
+      },
+      "terms": [
+        "OAuth", "OAuth2", "PKCE", "OIDC", "JWT", "JWKS", "SAML", "SSO", "Okta", "Auth0",
+        "Keycloak", "mTLS", "CORS", "CSRF", "RBAC", "ABAC", "WebAuthn", "Passkey", "FIDO2",
+        "bcrypt", "Argon2", "scrypt", "HMAC", "SHA256", "ECDSA", "Ed25519", "OpenID",
+        "Kerberos", "LDAP", "SCIM", "SPIFFE", "SPIRE", "OAuth2.0", "TOTP", "MFA"
+      ],
+      "no_phonetic": [
+        "JWT", "SSO", "SAML", "CORS", "CSRF", "RBAC", "ABAC", "OIDC", "JWKS", "mTLS",
+        "Okta", "MFA", "TOTP", "LDAP", "SCIM", "HMAC", "RSA", "Passkey", "SPIRE"
+      ]
+    },
+    "databases": {
+      "anchors": [
+        "postgres", "postgresql", "mysql", "mariadb", "sqlite", "redis", "valkey",
+        "memcached", "mongodb", "cassandra", "scylladb", "clickhouse", "duckdb",
+        "snowflake", "databricks", "bigquery", "dynamodb", "cockroachdb", "tidb",
+        "yugabytedb", "timescaledb", "influxdb", "neo4j", "qdrant", "milvus", "pinecone",
+        "weaviate", "pgvector", "elasticsearch", "opensearch", "meilisearch", "typesense",
+        "kafka", "redpanda", "rabbitmq", "nats", "pulsar", "prisma", "drizzle", "typeorm",
+        "sequelize", "knex", "liquibase", "flyway", "parquet", "avro", "iceberg", "delta",
+        "database", "schema", "tables", "index", "indexes", "query", "queries", "cache",
+        "replication", "pooling", "migration", "migrate", "ingestion", "consumer lag",
+        "sql", "nosql", "olap", "oltp", "sharding", "partitioning", "transaction", "wal"
+      ],
+      "aliases": {
+        "post gress": {"to": "Postgres", "min_anchors": 1},
+        "post gray sequel": {"to": "PostgreSQL", "min_anchors": 1},
+        "postgres ql": {"to": "PostgreSQL", "min_anchors": 1},
+        "my sequel": {"to": "MySQL", "min_anchors": 1},
+        "sequel light": {"to": "SQLite", "min_anchors": 1},
+        "sql lite": {"to": "SQLite", "min_anchors": 1},
+        "red is": {"to": "Redis", "min_anchors": 1},
+        "mongo db": {"to": "MongoDB", "min_anchors": 1},
+        "click house": {"to": "ClickHouse", "min_anchors": 1},
+        "duck db": {"to": "DuckDB", "min_anchors": 1},
+        "cockroach db": {"to": "CockroachDB", "min_anchors": 1},
+        "timescale db": {"to": "TimescaleDB", "min_anchors": 1},
+        "influx db": {"to": "InfluxDB", "min_anchors": 1},
+        "elastic search": {"to": "Elasticsearch", "min_anchors": 1},
+        "open search": {"to": "OpenSearch", "min_anchors": 1},
+        "rabbit mq": {"to": "RabbitMQ", "min_anchors": 1},
+        "pg vector": {"to": "pgvector", "min_anchors": 1},
+        "type orm": {"to": "TypeORM", "min_anchors": 1},
+        "park a": {"to": "Parquet", "min_anchors": 2},
+        "maria db": {"to": "MariaDB", "min_anchors": 1}
+      },
+      "terms": [
+        "Postgres", "PostgreSQL", "MySQL", "MariaDB", "SQLite", "Redis", "Valkey",
+        "Memcached", "MongoDB", "Cassandra", "ScyllaDB", "ClickHouse", "DuckDB",
+        "Snowflake", "Databricks", "CockroachDB", "TiDB", "YugabyteDB", "TimescaleDB",
+        "InfluxDB", "Neo4j", "Qdrant", "Milvus", "Pinecone", "Weaviate", "pgvector",
+        "Elasticsearch", "OpenSearch", "Meilisearch", "Typesense", "Kafka", "Redpanda",
+        "RabbitMQ", "NATS", "Pulsar", "Prisma", "Drizzle", "TypeORM", "Sequelize",
+        "Liquibase", "Flyway", "Parquet", "Iceberg", "Debezium", "PgBouncer", "PostGIS"
+      ],
+      "no_phonetic": [
+        "Prisma", "Drizzle", "Snowflake", "Iceberg", "Pulsar", "NATS", "Pinecone",
+        "Parquet", "TiDB", "Neo4j", "Kafka"
+      ]
+    },
+    "git_cicd": {
+      "anchors": [
+        "git", "github", "gitlab", "bitbucket", "rebase", "cherry-pick", "cherry pick",
+        "commit", "branch", "pull request", "merge", "stash", "bisect", "worktree",
+        "submodule", "reflog", "hotfix", "workflow", "github actions", "gitlab ci",
+        "circleci", "jenkins", "buildkite", "travis", "bazel", "buck2", "nix", "cmake",
+        "ninja", "makefile", "grpc", "protobuf", "openapi", "swagger", "json", "toml",
+        "websocket", "webhooks", "webhook", "postman", "insomnia", "curl", "http", "rest",
+        "endpoint", "payload", "handshake", "ci", "cd", "pipeline", "artifact", "release",
+        "semver", "changelog", "monorepo", "turborepo", "nx", "lerna", "pre-commit",
+        "husky", "renovate", "dependabot", "codecov", "sonarqube", "trivy", "snyk"
+      ],
+      "aliases": {
+        "git hub": {"to": "GitHub", "min_anchors": 1},
+        "git hub actions": {"to": "GitHub Actions", "min_anchors": 1},
+        "git lab": {"to": "GitLab", "min_anchors": 1},
+        "bit bucket": {"to": "Bitbucket", "min_anchors": 1},
+        "circle ci": {"to": "CircleCI", "min_anchors": 1},
+        "build kite": {"to": "Buildkite", "min_anchors": 1},
+        "g rpc": {"to": "gRPC", "min_anchors": 1},
+        "proto buff": {"to": "protobuf", "min_anchors": 1},
+        "proto buf": {"to": "protobuf", "min_anchors": 1},
+        "open api": {"to": "OpenAPI", "min_anchors": 1},
+        "web socket": {"to": "WebSocket", "min_anchors": 1},
+        "web hook": {"to": "webhook", "min_anchors": 1},
+        "jason": {"to": "JSON", "min_anchors": 1},
+        "turbo repo": {"to": "Turborepo", "min_anchors": 1},
+        "sonar qube": {"to": "SonarQube", "min_anchors": 1},
+        "code cov": {"to": "Codecov", "min_anchors": 1},
+        "c make": {"to": "CMake", "min_anchors": 1},
+        "pre commit": {"to": "pre-commit", "min_anchors": 1}
+      },
+      "terms": [
+        "GitHub", "GitLab", "Bitbucket", "CircleCI", "Jenkins", "Buildkite", "Bazel",
+        "CMake", "Makefile", "gRPC", "protobuf", "OpenAPI", "Swagger", "JSON", "TOML",
+        "WebSocket", "Postman", "Insomnia", "SemVer", "Turborepo", "Dependabot",
+        "Renovate", "Codecov", "SonarQube", "Trivy", "Snyk", "Husky", "Worktree",
+        "Reflog", "Bisect", "Submodule", "Monorepo", "GraphiQL", "AsyncAPI", "FlatBuffers",
+        "CapnProto", "MessagePack", "Brotli", "Zstandard"
+      ],
+      "no_phonetic": [
+        "JSON", "TOML", "gRPC", "Swagger", "Postman", "Insomnia", "Husky", "Jenkins",
+        "Travis", "Ninja", "Bazel", "Snyk", "Trivy", "Bisect", "Reflog", "Worktree"
+      ]
+    }
+  }
+}

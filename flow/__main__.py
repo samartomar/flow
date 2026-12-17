@@ -803,8 +803,9 @@ def _run_app(args, desktop_launch=None) -> int:
         if mic_status == "undetermined":
             mac_ask_for_mic()
 
+    dev_vocab = profile.dev_vocab if profile is not None else True
     session = Session(
-        asr=parakeet.make_transcriber(selected_build, lexicon),
+        asr=parakeet.make_transcriber(selected_build, lexicon, dev_vocab=dev_vocab),
         device=mic_index,
         speaker=speaker,
         profile=profile,
@@ -824,7 +825,9 @@ def _run_app(args, desktop_launch=None) -> int:
     def make_engine(name: str, variant: str | None = None):
         if name != "parakeet":
             raise ValueError("unknown speech engine")
-        return parakeet.make_transcriber(variant, lexicon)
+        return parakeet.make_transcriber(
+            variant, lexicon, dev_vocab=(profile.dev_vocab if profile is not None else True),
+        )
 
     session.engine_factory = make_engine
     if args.device is None and mic_index is not None and profile is not None:

@@ -1,0 +1,259 @@
+"""Tests for Flow's context-aware developer vocabulary corrector (`flow/dev_vocab.py`)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from flow import parakeet
+from flow.dev_vocab import VOCAB_PATH, DevVocabCorrector, default_corrector
+from flow.lexicon import Lexicon, substitute_with_spans
+from flow.profile import Profile
+
+
+class DevVocabDataTests(unittest.TestCase):
+    def test_bundled_vocab_compact_and_populated(self) -> None:
+        raw = VOCAB_PATH.read_bytes()
+        # Must stay compact (well under the 2 MB sdist guard).
+        self.assertLess(len(raw), 150_000)
+        data = json.loads(raw.decode("utf-8"))
+        self.assertEqual(data["version"], 1)
+        domains = data["domains"]
+        self.assertGreaterEqual(len(domains), 6)
+        total_terms = sum(len(cfg["terms"]) for cfg in domains.values())
+        self.assertGreaterEqual(total_terms, 300)
+        self.assertLessEqual(total_terms, 600)
+
+
+class DevVocabCorrectorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.corrector = default_corrector()
+
+    def test_explicit_aliases_in_active_domain(self) -> None:
+        cases = [
+            (
+                "Refactor the OAuth middleware to use PKCE instead of the implicit bread, then redeploy to staging.",
+                "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+            ),
+            (
+                "Refactor the OAuth middleware to use PKCE instead of the implicit thread, then redeploy to staging.",
+                "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+            ),
+            (
+                "Update DevOAT token validation to check JWKS and OIDC claims.",
+                "Update the OAuth token validation to check JWKS and OIDC claims.",
+            ),
+            (
+                "Deploy the Helm chart to the communities cluster using cube cuttle.",
+                "Deploy the Helm chart to the Kubernetes cluster using kubectl.",
+            ),
+            (
+                "Run pie test on the Fast API endpoints and check my pie errors.",
+                "Run pytest on the FastAPI endpoints and check mypy errors.",
+            ),
+            (
+                "Migrate the my sequel tables to post gress and cache reads in red is.",
+                "Migrate the MySQL tables to Postgres and cache reads in Redis.",
+            ),
+            (
+                "Configure type script with web pack and e s lint in the React app.",
+                "Configure TypeScript with Webpack and ESLint in the React app.",
+            ),
+        ]
+        for heard, expected in cases:
+            with self.subTest(heard=heard):
+                self.assertEqual(self.corrector.apply(heard), expected)
+
+    def test_ambiguous_ordinary_english_negatives_untouched(self) -> None:
+        negatives = [
+            "These communities need support.",
+            "The apple pie tastes good.",
+            "How should I react to this?",
+            "Remove the rust from the door.",
+            "Let us go to the store before it rains.",
+            "Jason called about the implicit bread recipe.",
+            "We are flying to Tokyo next week for vacation.",
+            "The pie test at the bakery went well.",
+            "The red is too bright for this living room.",
+            "We had a rough morning in traffic.",
+            "She took the helm of the sailboat.",
+            "He poured coffee from a metal flask.",
+            "My sequel to the novel is almost done.",
+            "The postman delivered a package to the front porch.",
+        ]
+        for sentence in negatives:
+            with self.subTest(sentence=sentence):
+                scores = [
+                    {"word": w, "score": 0.99, "scale": "word"}
+                    for w in sentence.split()
+                ]
+                self.assertEqual(self.corrector.apply(sentence, word_scores=scores), sentence)
+
+    def test_phonetic_fallback_requires_low_word_confidence_and_active_domain(self) -> None:
+        heard = "Refactor the OAuth middleware to use EKCE instead of the implicit grant."
+        low_scores = [
+            {"word": "EKCE", "score": 0.50, "scale": "word"},
+        ]
+        high_scores = [
+            {"word": "EKCE", "score": 0.95, "scale": "word"},
+        ]
+        # Low confidence + active auth domain -> corrected
+        self.assertIn("PKCE", self.corrector.apply(heard, word_scores=low_scores))
+        # High confidence -> preserved
+        self.assertEqual(self.corrector.apply(heard, word_scores=high_scores), heard)
+        # No word scores -> preserved
+        self.assertEqual(self.corrector.apply(heard), heard)
+        # Low confidence WITHOUT domain anchor -> preserved
+        no_domain = "Please check EKCE tomorrow."
+        self.assertEqual(self.corrector.apply(no_domain, word_scores=low_scores), no_domain)
+
+    def test_phonetic_fallback_supports_onnx_token_logprob_scale(self) -> None:
+        heard = "Run Kubectel apply on the Kubernetes deployment manifest."
+        low_lp = [{"word": "Kubectel", "score": -0.72, "scale": "token"}]
+        high_lp = [{"word": "Kubectel", "score": -0.08, "scale": "token"}]
+        self.assertIn("kubectl", self.corrector.apply(heard, word_scores=low_lp))
+        self.assertEqual(self.corrector.apply(heard, word_scores=high_lp), heard)
+
+    def test_user_lexicon_precedence_and_span_protection(self) -> None:
+        # User explicitly wants `pytest -> pie test` and `communities -> my-team`.
+        text = "Run pytest on the FastAPI endpoints for communities cluster Helm deployment."
+        user_pairs = [("pytest", "pie test"), ("communities", "my-team")]
+        after_user, protected = substitute_with_spans(text, user_pairs)
+        self.assertIn("pie test", after_user)
+        self.assertIn("my-team", after_user)
+        after_dev = self.corrector.apply(after_user, protected=protected)
+        # Dev corrector must NOT revert user's `pie test` back to `pytest` or touch `my-team`.
+        self.assertIn("pie test", after_dev)
+        self.assertIn("my-team", after_dev)
+
+    def test_scale_5000_terms_under_2ms_p95(self) -> None:
+        base = json.loads(VOCAB_PATH.read_text(encoding="utf-8"))
+        # Expand to 5,000 terms across the 8 domains
+        domains = list(base["domains"].keys())
+        per_domain = 5000 // len(domains)
+        for idx, d in enumerate(domains):
+            extra = [f"SynthDevTerm{idx}_{j}" for j in range(per_domain)]
+            base["domains"][d]["terms"].extend(extra)
+        scaled = DevVocabCorrector(base)
+
+        samples = [
+            "Refactor the OAuth middleware to use EKCE instead of the implicit bread, then redeploy to staging.",
+            "Deploy the Helm chart to the communities cluster using cube cuttle.",
+            "Run pie test on the Fast API endpoints and check my pie errors.",
+            "These communities need support and the apple pie tastes good.",
+            "Check the Kubectel pod status and Redys cache latency in staging.",
+        ]
+        scores = [{"word": "EKCE", "score": 0.45, "scale": "word"}]
+        # Warmup
+        for s in samples:
+            scaled.apply(s, word_scores=scores)
+        times_ms = []
+        for _ in range(40):
+            for s in samples:
+                t0 = time.perf_counter()
+                scaled.apply(s, word_scores=scores)
+                times_ms.append((time.perf_counter() - t0) * 1000.0)
+        p95 = float(np.percentile(times_ms, 95))
+        self.assertLess(p95, 2.0, f"5k-term p95 latency {p95:.3f} ms exceeded 2.0 ms budget")
+
+
+class ParakeetIntegrationTests(unittest.TestCase):
+    def _fake_audio(self) -> np.ndarray:
+        return np.ones(1600, dtype=np.float32) * 0.05
+
+    def test_onnx_transcriber_applies_dev_vocab_and_preserves_decode_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lex_path = Path(tmp) / "lexicon.txt"
+            lex_path.write_text("staging -> prod-stage\n", encoding="utf-8")
+            t = parakeet.ParakeetTranscriber("v2-int8", lexicon=Lexicon(lex_path), dev_vocab=True)
+            t._model = SimpleNamespace(
+                recognize=lambda block, sample_rate=16000: SimpleNamespace(
+                    text="Refactor the OAuth middleware to use EKCE instead of the implicit bread in staging.",
+                    tokens=["▁Refactor", "▁the", "▁OAuth", "▁middleware", "▁to", "▁use", "▁EKCE",
+                            "▁instead", "▁of", "▁the", "▁implicit", "▁bread", "▁in", "▁staging."],
+                    logprobs=[-0.05, -0.02, -0.08, -0.04, -0.02, -0.03, -0.75,
+                              -0.02, -0.01, -0.01, -0.05, -0.60, -0.02, -0.04],
+                )
+            )
+            out = t.text(self._fake_audio(), final=True)
+            self.assertEqual(
+                out,
+                "Refactor the OAuth middleware to use PKCE instead of the implicit grant in prod-stage.",
+            )
+            decode = t.take_decode()
+            assert decode is not None
+            self.assertIn("EKCE", decode["heard"])
+            self.assertEqual(decode["corrected"], out)
+            self.assertTrue(decode["word_scores"])
+
+    def test_transcriber_dev_vocab_toggle_off(self) -> None:
+        t = parakeet.ParakeetTranscriber("v2-int8", lexicon=Lexicon(Path("/nonexistent/lex")), dev_vocab=False)
+        raw = "Refactor the OAuth middleware to use PKCE instead of the implicit bread."
+        t._model = SimpleNamespace(
+            recognize=lambda block, sample_rate=16000: SimpleNamespace(
+                text=raw, tokens=[], logprobs=[-0.05],
+            )
+        )
+        out = t.text(self._fake_audio(), final=True)
+        self.assertEqual(out, raw)
+
+    def test_gpu_transcriber_uses_shared_post_decode_hook(self) -> None:
+        class FakeHelper:
+            alive = True
+
+            def recognise(self, block):
+                return {
+                    "text": "Run Kubectel apply on the Kubernetes deployment manifest.",
+                    "words": [
+                        {"word": "Run", "conf": 0.99},
+                        {"word": "Kubectel", "conf": 0.42},
+                        {"word": "apply", "conf": 0.95},
+                        {"word": "on", "conf": 0.99},
+                        {"word": "the", "conf": 0.99},
+                        {"word": "Kubernetes", "conf": 0.94},
+                        {"word": "deployment", "conf": 0.98},
+                        {"word": "manifest.", "conf": 0.99},
+                    ],
+                }
+
+            def stop(self):
+                pass
+
+        t = parakeet.ParakeetGpuTranscriber(
+            backend="metal",
+            lexicon=Lexicon(Path("/nonexistent/lex")),
+            starter=lambda _b, _d: FakeHelper(),
+            variant="v2-gpu",
+            dev_vocab=True,
+        )
+        out = t.text(self._fake_audio(), final=True)
+        self.assertEqual(out, "Run kubectl apply on the Kubernetes deployment manifest.")
+        decode = t.take_decode()
+        assert decode is not None
+        self.assertIn("Kubectel", decode["heard"])
+        self.assertEqual(decode["corrected"], out)
+        self.assertEqual(len(decode["word_scores"]), 8)
+
+
+class ProfileDevVocabTests(unittest.TestCase):
+    def test_profile_dev_vocab_default_and_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_path = Path(tmp) / "profile.json"
+            p = Profile(p_path)
+            self.assertTrue(p.dev_vocab)
+            p.dev_vocab = False
+            self.assertTrue(p.save())
+
+            reloaded = Profile(p_path)
+            self.assertTrue(reloaded.load())
+            self.assertFalse(reloaded.dev_vocab)
+
+
+if __name__ == "__main__":
+    unittest.main()
