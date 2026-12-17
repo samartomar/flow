@@ -72,6 +72,30 @@ def interrupt(pill, key):
     settings(pill, key)
 
 
+def wait_for_build(pill, key):
+    session = pill.session
+    if FRESH:
+        for attempt in range(3):
+            job = session.home.models.downloads.jobs()[BY_VARIANT[key].name]
+            pump(pill, job.finished.is_set)
+            print(key, job.state, job.done, job.total, job.error, flush=True)
+            if job.state == "done":
+                break
+            if attempt == 2 or "download failed" not in job.error.lower():
+                raise RuntimeError(f"{key} download {job.state}: {job.error}")
+            time.sleep(2 ** attempt)
+            settings(pill, key)
+
+    def active():
+        state = session.engine_switch() or {}
+        if state.get("state") == "failed":
+            raise RuntimeError(f"{key} activation failed: {state}")
+        return (session.engine_variant == key and session.asr.loaded
+                and session.profile.speech_build == key and not session._switching_engine)
+
+    pump(pill, active, 30)
+
+
 def replay(pill, key, hwnd):
     session = pill.session
     print(session.asr.identity(), session.asr.device)
@@ -148,8 +172,7 @@ class ReplayPill(ui_compact.CompactPill):
         for key in (initial, other):
             if key != initial:
                 print("Settings request", key, settings(self, key)["requested"])
-            pump(self, lambda: session.engine_variant == key and session.asr.loaded
-                 and session.profile.speech_build == key and not session._switching_engine)
+            wait_for_build(self, key)
             builds = settings(self)
             print("Settings", builds)
             assert builds["active"] == key and builds["backend"] == "cpu"
