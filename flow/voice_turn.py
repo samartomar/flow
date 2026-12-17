@@ -30,7 +30,7 @@ def blocks_send(text):
     """Check the draft too, since a pause can split a veto from the command."""
     return bool(re.search(
         r"\b(?:(?:do not|don['’]?t|never|not to|dont)\s+(?:\w+\s+){0,2}(?:send|submit)\b"
-        r"|(?:not now|cancel|never mind|wait|the phrase|the command|hold on)\s*[.!?,]*\s*$)",
+        r"|(?:not now|cancel|never mind|wait|the phrase|the command|hold on|i said|say|called|quote|type|write|literal)\s*[.!?,]*\s*$)",
         text, re.I))
 
 
@@ -57,18 +57,32 @@ def spoken_turn(text, words):
             return prefix, "send"
         if split_turn(end[1], words)[1] == "retry":
             return prefix, "retry"
-    return split_turn(text, words)
+    # Without an ASR sentence boundary the command could be prose.
+    phrase = words[1].strip()
+    parsed = split_turn(body, words)
+    if parsed[1]:
+        return parsed
+    if phrase and not blocks_send(body):
+        candidate = re.search(r"(?i)[ ,]+(" + re.escape(phrase) + r")[.!?]*$", body)
+        if (candidate and not blocks_send(body[:candidate.start()])
+                and not re.search(r"(?i)\b(?:mention|about|phrase|command|word|means?|saying|repeat)\b",
+                                  body[:candidate.start()])):
+            return body[:candidate.start()].strip(), "retry"
+    return parsed
 
 
-def access_request(text):
-    match = re.search(
-        r"(?:^|(?<=[.!?])\s+)(?:please\s+)?(?:switch|change|move)(?: me)? to "
-        r"(?:the )?(explore|develop(?:ment)?|execute|execution)(?: mode)?(?:[.,!?]+|$)\s*",
-        text, re.I)
-    if match:
-        name = match[1].lower()
-        level = {"development": "Develop", "execution": "Execute"}.get(name, name.title())
-        return level, (text[:match.start()] + " " + text[match.end():]).strip()
+def playback_control(text):
+    """Only an explicit interruption can leave playback monitoring."""
+    words = text.strip().rstrip("!?.")
+    if _STOP.fullmatch(words):
+        return "stop_session", ""
+    if re.fullmatch(r"(?i)(?:please )?(?:stop(?: speaking| talking| voice)?|wait|hold on)", words):
+        return "interrupt", ""
+    correction = re.fullmatch(r"(?is)(?:wait|hold on|stop speaking|stop talking)[ ,.!]+"
+                              r"((?:actually|i meant|i mean|sorry|no)\b.*)", words)
+    if correction:
+        return "interrupt", correction[1]
+    return None
 
 
 def terminology(text):

@@ -172,11 +172,9 @@ class LiveCapture:
                 events.append(("monitor_error", ""))
                 continue
             if kind == "partial":
-                # Playback samples are never dictation. Even a perfect echo of a send
-                # command can only be discarded here.
-                words = text.casefold().strip().rstrip("!?.")
-                if self._playing and words.endswith(("stop speaking", "stop talking", "stop voice")):
-                    events.append(("interrupt", ""))
+                from .voice_turn import playback_control
+                if self._playing and (control := playback_control(text)):
+                    events.append(control)
                 continue
             if kind == "error":
                 if self.interruptible:

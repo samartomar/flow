@@ -49,7 +49,7 @@ from flow.home import Home  # noqa: E402
 from flow.home import api as home_api  # noqa: E402
 from flow.home.demo import FakeSession  # noqa: E402
 from flow.profile import Profile  # noqa: E402
-from flow.session import CONVERSE, DICTATE, Event, Session  # noqa: E402
+from flow.session import CONVERSE, DICTATE, Session  # noqa: E402
 
 from test_artifact import FakeAsr, FakeMic, FakeSpeaker  # noqa: E402
 
@@ -647,6 +647,58 @@ class TestTheSessionRecordsAsks(unittest.TestCase):
         s.set_workspace(str(folder(self)))
         self.assertNotEqual(s.conversation, second)
         self.assertEqual(list(s.exchanges), [])
+
+    def test_typed_ask_reports_voice_dispatch_and_actual_playback(self):
+        speaker = FakeSpeaker()
+        s, _ = session(self, speaker=speaker)
+        s.diag = mock.Mock()
+        def start(text):
+            import time
+            speaker.playback_started = time.monotonic()
+            return True
+        speaker.say = start
+        self.ask(s, typed=True)
+        stages = [call.kwargs["effect"] for call in s.diag.write.call_args_list
+                  if call.args[0] == "ask_stage"]
+        self.assertEqual(stages, ["voice_dispatch", "playback_start"])
+        speaker.say = lambda text: False
+        self.ask(s, typed=True)
+        self.assertTrue(any(e.kind == "error" and "Playback failed" in e.text for e in s.events()))
+
+    def test_workspace_reopen_resumes_saved_provider_after_a_failed_turn(self):
+        root = str(folder(self))
+        s, h = session(self, refine_cwd=root)
+        for name in ("claude", "codex", "kiro-cli", "agy"):
+            for kind, text, fields in (
+                (ASKED, "Grill me about Google settings sync", {}),
+                (ANSWERED, "What about deletion?", {"cli": name, "native_id": "saved-session"}),
+                (ASKED, "Keep deletions local", {}),
+                (ANSWERED, "", {"failed": "timeout"}),
+            ):
+                h.keep(make_entry(kind, text, conv=name, ws=root, **fields))
+            h.flush()
+            saved = History(h.path, h.profile).conversation(name)
+            self.assertEqual(s.resume(name, saved), "")
+            with mock.patch("flow.session.ask", return_value=("OK", name)) as ask, \
+                    mock.patch.object(Session, "_provider", return_value=name):
+                self.assertEqual(s.ask("What about conflicts?"), "")
+                s.wait_idle(timeout=5)
+            self.assertEqual(ask.call_args.args[0], "What about conflicts?")
+            self.assertEqual(ask.call_args.kwargs["context"], [])
+            turn = ask.call_args.kwargs["conversation"]
+            self.assertEqual((turn.provider, turn.native_id), (name, "saved-session"))
+
+    def test_active_and_reopened_ask_keep_all_messages(self):
+        s, h = session(self)
+        for i in range(59):
+            self.ask(s, question=f"Question {i}", typed=True)
+        conv = s.conversation
+        saved = h.conversation(conv)
+        self.assertEqual(len(saved), 118)
+        self.assertEqual(list(s.exchanges), saved)
+        s.new_conversation()
+        self.assertEqual(s.resume(conv, saved), "")
+        self.assertEqual(list(s.exchanges), saved)
 
     def test_resume_rebuilds_the_thread_the_cli_is_told(self):
         s, _h = session(self)

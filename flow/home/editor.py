@@ -4,6 +4,15 @@ from dataclasses import asdict
 from .. import agents, kinds
 
 
+def _messages(w, before=None):
+    start, entries = w.message_page(before)
+    return {"start": start, "messages": [
+        {"kind": e["kind"], "text": e["text"], "index": i}
+        for i, e in enumerate(entries, start)
+        if e.get("kind") in ("asked", "answered") and e.get("text")
+    ]}
+
+
 def snapshot(w):
     mode = w.library_mode
     tab = w.current
@@ -13,28 +22,19 @@ def snapshot(w):
     workspace, folders = w.ask_workspaces() if mode == "ask" else ("", [])
     live = w.ask_live if mode == "ask" else None
     hands_free = bool(live and live.enabled and live.hands_free)
-    voice = getattr(w.session, "_voice_conversation", None) if hands_free else None
-    if voice and voice.key[:2] != (w.session.conversation, workspace or None):
-        voice = None
-    checks = {}
-    if mode == "ask" and workspace and w.access_level in ("Develop", "Execute"):
-        from ..ask_access import check_command
-        try:
-            checks = {name: check_command(workspace, name) for name in ("test", "build")}
-        except ValueError:
-            pass
+    plan = w.plan_answer if mode == "ask" else ""
     return {
-        "access": w.access_level if mode == "ask" else "",
-        "checks": checks, "checking": bool(getattr(w, "_checking", False)),
-        "checkStatus": tab.check_status if tab else "",
+        "plan": plan,
+        "canCopySession": bool(mode == "ask" and w.native_session_id and not w.session.asking),
+        "planReady": bool(plan and w.current_exchanges[-1].get("plan_ready")),
         "handsFreeAvailable": bool(live and (not live.enabled or hands_free)),
         "handsFree": hands_free,
         "micLevel": max(0, min(8, round((live.level_db + 84) / 8))) if hands_free else 0,
         "sendPhrase": live.enter_phrase if hands_free else "",
         "recovery": live.recovery if hands_free else "",
-        "voiceSkills": list(voice.skills) if voice else [],
-        "voiceSession": bool(voice and (voice.agy_id or voice.kiro_id or voice.acp_session)),
-        "voiceStatus": live.status if live and (hands_free or not live.enabled) else "",
+        "voiceStatus": (live.status if hands_free else
+                        w.ask_progress or (live.status if live and not live.enabled else "")
+                        if mode == "ask" else ""),
         "speaking": bool(hands_free and live.speaking),
         "agent": getattr(agents.conversation_cli(w.session), "name", "") if mode == "ask" else "",
         "workspace": workspace, "workspaces": folders,
@@ -44,8 +44,7 @@ def snapshot(w):
         "busy": bool(getattr(w.session, "agent_busy", False)),
         "canAsk": w.can_ask, "stream": w.streaming if mode == "ask" else "",
         "failed": bool(mode == "ask" and w.current_exchanges and w.current_exchanges[-1].get("failed")),
-        "messages": [{"kind": e["kind"], "text": e["text"]} for e in w.current_exchanges
-                     if e.get("kind") in ("asked", "answered") and e.get("text")] if mode == "ask" else [],
+        **(_messages(w) if mode == "ask" else {"messages": []}),
         "versions": [asdict(row) for row in w.version_rows()] if note else [],
         "styles": [{"key": key, "label": kinds.get(key).label} for key in kinds.keys()] if note else [],
         "preview": preview.result if preview else None,
@@ -70,6 +69,8 @@ def editor_action(w, body):
     item = w.current.id if w.current else ""
     if (body.get("id"), body.get("mode"), body.get("capture")) != (item, w.library_mode, w.capture_mode):
         raise ValueError("The active document changed. Reopen it to continue.")
+    if action == "older" and w.library_mode == "ask":
+        return _messages(w, body.get("before"))
     value = body.get("value", "")
     if not isinstance(value, str):
         raise ValueError("Expected text")
@@ -78,7 +79,7 @@ def editor_action(w, body):
             w.stop_live()
             if action == "stop-hands-free":
                 return snapshot(w)
-        elif action in ("Replay", "Retry", "Keep words", "Confirm Develop", "Confirm Explore", "Confirm Execute", "Cancel"):
+        elif action in ("Replay", "Retry", "Keep words"):
             if not w.ask_live.recover_answer(action):
                 raise ValueError("The response changed. Check the conversation.")
             return snapshot(w)
@@ -125,18 +126,12 @@ def editor_action(w, body):
     elif action == "copy":
         w.view._copy(w.current_note.text if w.library_mode == "notes" else w.current_answer)
     elif w.library_mode == "ask":
-        if action == "access":
-            w.choose_access(value)
-        elif action == "approve-check":
-            review = body.get("base")
-            if not isinstance(review, dict) or review.get("confirmed") is not True:
-                raise ValueError("Review the command before running it.")
-            w.approve_check(w.current, review.get("workspace"), value, review.get("command"))
-        elif action == "approve-answer":
-            review = body.get("base")
-            if not isinstance(review, dict) or review.get("confirmed") is not True:
-                raise ValueError("Review the answer before saving.")
-            w.approve_answer(w.current, review.get("workspace"), review.get("text"), value)
+        if action == "export-session":
+            return {"name": w.export_session()}
+        if action == "copy-session":
+            w.copy_session_id()
+        elif action == "implement":
+            w.implement_plan(value)
         elif action == "workspace":
             if body.get("base") != (w.session.workspace or ""):
                 raise ValueError("The workspace changed. Choose again.")

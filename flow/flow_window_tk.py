@@ -472,10 +472,29 @@ class ConversationTranscript:
 
     def _remember_position(self):
         if self.owner and self.owner.window.current:
-            self.owner._reading_position = (
-                self.owner.window.current, self.canvas.canvasy(0) if self.canvas.yview()[1] < .995 else None)
-            self._position = self.owner._reading_position[1]
+            self._anchor = None
+            self._position = self.canvas.canvasy(0) if self.canvas.yview()[1] < .995 else None
+            if self._position is not None and self._position < 100 and self._start:
+                self._prepend()
+            self._save_position()
             self._show_jump()
+
+    def _save_position(self):
+        self.owner._reading_position = (self.owner.window.current, self._position, self._start)
+
+    def _prepend(self):
+        window = self.owner.window
+        self._start, entries = window.message_page(self._start)
+        existing = self.inner.winfo_children()
+        first = self.inner.pack_slaves()[0]
+        self._anchor = first, self._position - first.winfo_y()
+        previous = self.plain
+        self.plain = []
+        self._draw_entries(window, entries, older=True)
+        self.plain.extend(previous)
+        for child in self.inner.winfo_children()[len(existing):]:
+            child.pack_configure(before=first)
+            self.bind_scrolling(child)
 
     def _show_jump(self):
         if self._position is None:
@@ -511,13 +530,7 @@ class ConversationTranscript:
                 text.configure(height=height)
         text.bind("<Configure>", fit)
 
-    def render(self, window):
-        for child in self.inner.winfo_children():
-            child.destroy()
-        self.plain = []
-        entries = list(window.current_exchanges)
-        if window.streaming:
-            entries.append({"kind": ANSWERED, "text": window.streaming, "streaming": True})
+    def _draw_entries(self, window, entries, *, older=False):
         for entry in entries:
             kind = entry.get("kind")
             if kind == ASKED:
@@ -546,13 +559,28 @@ class ConversationTranscript:
                     self.owner.widgets["stop-streaming"].pack(side="right")
                     self.owner._update_elapsed()
                 caption.pack(side="left", fill="x", expand=True)
-                self.owner._register("answer-meta", meta)
+                if not older:
+                    self.owner._register("answer-meta", meta)
                 if entry.get("text"):
                     self._answer_text(entry["text"], streaming)
+
+    def render(self, window):
+        for child in self.inner.winfo_children():
+            child.destroy()
+        self.plain = []
+        self._anchor = None
+        tab, position, start = getattr(self.owner, "_reading_position", (None, None, 0))
+        self._position = position if tab is window.current else None
+        if self._position is None:
+            self._start, entries = window.message_page()
+        else:
+            self._start = min(start, len(window.current_exchanges))
+            entries = window.current_exchanges[self._start:]
+        if window.streaming or window.session.asking:
+            entries.append({"kind": ANSWERED, "text": window.streaming, "streaming": True})
+        self._draw_entries(window, entries)
         self._region()
         if self.owner:
-            tab, position = getattr(self.owner, "_reading_position", (None, None))
-            self._position = position if tab is window.current else None
             if not hasattr(self, "jump"):
                 self.jump = self.owner._button(self.frame, "↓ Jump to latest", lambda: self.owner.transcript._latest())
             self._show_jump()
@@ -560,6 +588,10 @@ class ConversationTranscript:
             def follow_tail(_event):
                 self._region()
                 height = max(1, self.inner.winfo_height())
+                if self._anchor:
+                    child, offset = self._anchor
+                    self._position = child.winfo_y() + offset
+                    self._save_position()
                 self.canvas.yview_moveto(1.0 if self._position is None else self._position / height)
             self.inner.bind("<Configure>", follow_tail)
             self.canvas.bind("<Configure>", lambda event: (self._width(event), follow_tail(event)))
@@ -694,11 +726,11 @@ class TkFlowWindow:
 
     def _update_elapsed(self):
         label = self.widget("answer-elapsed")
-        if not self.window.streaming or label is None or not label.winfo_exists():
+        if label is None or not label.winfo_exists() or not self.window.ask_progress:
             return
         waited = getattr(self.session, "waited", 0)
         if isinstance(waited, (float, int)):
-            suffix = f" · answering · {int(waited)} s"
+            suffix = " · " + self.window.ask_progress.lower()
             font = self._font(12)
             room = WINDOW_W - 64 - self.widgets["stop-streaming"].winfo_reqwidth()
             provider = self._shorten(self._provider(), font, room - self.tk.tk.call("font", "measure", font, suffix))
@@ -1565,44 +1597,10 @@ class TkFlowWindow:
             pop, self.window.restore_label, self.window.restore_selected_version, enabled=bool(self.window.selected_version),
         )).pack(anchor="e", pady=(6, 0))
 
-    def _access_menu(self, menu):
-        from .ask_access import LEVELS
-        from tkinter import messagebox
-        w = self.window
-        def choose(level):
-            try:
-                w.choose_access(level)
-            except ValueError as exc:
-                messagebox.showerror("Workspace access", str(exc), parent=self.tk)
-        for level in LEVELS:
-            menu.add_command(label=("✓ " if level == w.access_level else "") + level,
-                             command=lambda value=level: choose(value))
-        if w.access_level != "Explore" and w.ask_workspaces()[0]:
-            menu.add_command(label="Run tests…", command=lambda: self._review_check("test"))
-            menu.add_command(label="Build wheel…", command=lambda: self._review_check("build"))
-            if w.current.check_status:
-                menu.add_command(label=w.current.check_status, state="disabled")
-        menu.add_separator()
-
-    def _review_check(self, action):
-        from tkinter import messagebox
-        from .ask_access import check_command
-        w = self.window
-        tab, folder = w.current, w.ask_workspaces()[0]
-        try:
-            command = check_command(folder, action)
-            warning = ("Run project code once with your user permissions? Only run trusted projects."
-                       + "\n\n" + folder + "\n" + " ".join(command))
-            if messagebox.askokcancel("Review workspace command", warning, parent=self.tk):
-                w.approve_check(tab, folder, action, command)
-        except ValueError as exc:
-            messagebox.showerror("Workspace check", str(exc), parent=self.tk)
-
     def _workspace_menu(self, button):
         current, paths = self.window.ask_workspaces()
         tab = self.window.current
         menu = tk.Menu(button, tearoff=False)
-        self._access_menu(menu)
         for path in ["", *paths]:
             menu.add_command(label=("✓ " if path == current else "") + (path or "No workspace"),
                              command=lambda p=path: self._change_workspace(tab, current, p))
@@ -1643,7 +1641,7 @@ class TkFlowWindow:
             path = self.window.ask_workspaces()[0]
             name = os.path.basename(os.path.normpath(path)) or path if path else "No workspace"
             switch = self._register("workspace", self._button(
-                self.head, "Workspace  " + self._shorten(name, self._font(14), 168) + " · " + self.window.access_level + " ▾",
+                self.head, "Workspace  " + self._shorten(name, self._font(14), 168) + " ▾",
                 lambda: self._workspace_menu(switch), quiet=True,
                 enabled=not (self.window.capture_mode or self.window.streaming or
                              getattr(self.session, "agent_busy", False) or self.session.asking),
@@ -1868,17 +1866,9 @@ class TkFlowWindow:
                 active = level > -84 + 8 * i
                 meter.itemconfigure(str(i + 1), fill=self.palette["ask-mark" if active else "control-edge"])
         text = live.status or "Listening…"
-        if getattr(live, "hands_free", False) and text.startswith("Listening"):
-            text += " · " + self.window.access_level
         recover = self.widget("recover-answer")
         if recover is not None:
             action = live.recovery
-            cancel = self.widget("cancel-access")
-            if action.startswith("Confirm "):
-                if not cancel.winfo_manager():
-                    cancel.pack(side="right", before=label)
-            elif cancel.winfo_manager():
-                cancel.pack_forget()
             if action:
                 recover.text = action
                 recover.itemconfigure(recover.caption, text=action)
@@ -1915,31 +1905,25 @@ class TkFlowWindow:
             box, "Live", self.window.toggle_live, chip=True, icon=switch,
         )).pack(side="left", padx=4)
 
-    def _review_answer(self, action):
+    def _export_session(self):
         from tkinter import messagebox
-        w = self.window
-        tab, folder, text = w.current, w.ask_workspaces()[0], w.current_answer
-        prompt = "Apply one change" if action == "patch" else "Create a Markdown document"
-        dialog = tk.Toplevel(self.tk)
-        dialog.title(prompt)
-        dialog.transient(self.tk)
-        tk.Label(dialog, text=f"{prompt} in {folder}?", wraplength=540).pack(padx=12, pady=10)
-        preview = tk.Text(dialog, width=70, height=18, wrap="word")
-        preview.insert("1.0", text)
-        preview.configure(state="disabled")
-        preview.pack(fill="both", expand=True, padx=12)
-        def approve():
-            dialog.destroy()
+
+        try:
+            name = self.window.export_session()
+        except ValueError as exc:
+            messagebox.showerror("Export session", str(exc), parent=self.tk)
+        else:
+            messagebox.showinfo("Export session", f"Saved {name} in Downloads.", parent=self.tk)
+
+    def _confirm_plan(self, answer_id):
+        from tkinter import messagebox
+        if answer_id != self.window.plan_answer:
+            return
+        if messagebox.askyesno("Plan Mode", "Should I make the code change?", parent=self.tk):
             try:
-                result = w.approve_answer(tab, folder, text, action)
-            except (ValueError, OSError) as exc:
-                messagebox.showerror("Change not applied", str(exc), parent=self.tk)
-            else:
-                messagebox.showinfo("Workspace", result, parent=self.tk)
-        tk.Button(dialog, text="Cancel", command=dialog.destroy).pack(side="left", padx=12, pady=10)
-        tk.Button(dialog, text=prompt, command=approve).pack(side="right", padx=12)
-        dialog.bind("<Escape>", lambda e: dialog.destroy())
-        dialog.grab_set()
+                self.window.implement_plan(answer_id)
+            except ValueError as exc:
+                messagebox.showerror("Plan Mode", str(exc), parent=self.tk)
 
     def _make_composer(self, placeholder, enabled=True, parent=None, drawer=False):
         parent = parent or self.composer
@@ -1951,11 +1935,24 @@ class TkFlowWindow:
             for name, action, _primary in actions:
                 key = "read-aloud" if name == "Read aloud" else "again-as"
                 self._register(key, self._button(overflow, name, action)).pack(fill="x", pady=1)
-            if self.window.access_level in ("Develop", "Execute") and self.window.ask_workspaces()[0] and self.window.current_answer:
-                if self.window.access_level == "Execute":
-                    self._button(overflow, "Save as Markdown…", lambda: self._review_answer("document")).pack(fill="x")
-                if self.window.current_answer.startswith("--- a/"):
-                    self._button(overflow, "Review code change…", lambda: self._review_answer("patch")).pack(fill="x")
+            if self.window.current_exchanges and not self.session.asking:
+                self._register("export-session", self._button(
+                    overflow, "Export session (.md)", self._export_session)).pack(fill="x", pady=1)
+            if self.window.native_session_id and not self.session.asking:
+                def copy_session():
+                    self.window.copy_session_id()
+                    copy_button.itemconfigure(copy_button.caption, text="Session ID copied")
+
+                copy_button = self._button(overflow, "Copy session ID", copy_session)
+                self._register("copy-session", copy_button).pack(fill="x", pady=1)
+            if self.window.plan_answer:
+                self._button(overflow, "Make code change…",
+                             lambda: self._confirm_plan(self.window.plan_answer)).pack(fill="x")
+        plan = self.window.plan_answer if not drawer else ""
+        if (plan and self.window.current_exchanges[-1].get("plan_ready")
+                and plan != getattr(self, "_reviewed_plan", "")):
+            self._reviewed_plan = plan
+            self.tk.after_idle(lambda: self._confirm_plan(plan))
         if self.window.perspectives_open and not drawer:
             self._show_perspectives(parent)
         suggestions = self.window.suggestions() if not drawer and self.window.current is not None \
@@ -1983,10 +1980,8 @@ class TkFlowWindow:
                     meter.create_rectangle(i * 4, 2, i * 4 + 2, 12, outline="")
             if hands_free:
                 self._register("recover-answer", self._button(
-                    row, "Confirm Develop", lambda: live.recover_answer(self.widget("recover-answer").text),
+                    row, "Replay", lambda: live.recover_answer(self.widget("recover-answer").text),
                     quiet=True))
-                self._register("cancel-access", self._button(
-                    row, "Cancel", lambda: live.recover_answer("Cancel"), quiet=True))
             self._register("stop-voice", self._button(row, "Stop voice", live.interrupt))
             self._register("live-status", self._label(
                 row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=WINDOW_W - 44,

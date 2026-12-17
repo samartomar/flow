@@ -102,6 +102,7 @@
 .flow-editor.chat .send [aria-expanded=true] {background:var(--ask-tint);color:var(--ask-text)}
 .flow-editor.chat .reply {margin-bottom:20px}
 .flow-editor.chat .reply .answer {margin-bottom:4px}
+.flow-editor.chat .answer .prose {font:inherit;color:inherit}
 .flow-editor.chat .reply button {font:var(--text-caption);color:var(--ask-text)}
 .flow-editor.chat .answer-edit {background:var(--sheet-sunken);padding:12px;border-radius:12px;margin-top:6px}
 .flow-editor.chat .answer-edit strong {display:block;margin-bottom:8px;font:var(--text-caption)}

@@ -360,6 +360,16 @@ def concise_speech(text: str) -> str:
     return _SHORTEN.sub(replace, text)
 
 
+def continued_speech(previous, words):
+    """Apply the shared restart grammar only across an unchanged ASR boundary."""
+    tail = previous[-120:]
+    combined = tail + " " + words
+    for match in _RESTART.finditer(combined):
+        if match.end(1) == len(tail) and len(match[1].split()) >= 2:
+            return combined[match.end():].lstrip()
+    return words
+
+
 def draft_speech(text, decode, profile, asr):
     """Apply the selected level to accepted speech only, after routing commands."""
     if not decode or decode.get("corrected") != text:

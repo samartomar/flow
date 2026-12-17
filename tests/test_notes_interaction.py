@@ -240,11 +240,7 @@ class NotesInteraction(unittest.TestCase):
         expect(self.p.locator(".voice-activity")).to_be_visible()
         s.ask_live.status = "Waiting for reply · 7s"
         expect(self.p.locator(".voice-activity")).to_contain_text("Waiting for reply · 7s")
-        self.w.view.set_capture_input("Switch to development mode. Help me explore")
-        s.ask_live._hearing = False
-        self.assertTrue(s.ask_live.handoff())
-        self.p.get_by_role("button", name="Confirm Develop").click()
-        expect(self.p.locator(".chat-provider")).to_contain_text("Develop")
+        expect(self.p.get_by_label("Workspace access", exact=True)).to_have_count(0)
         expect(field).to_have_value("Help me explore")
         self.p.get_by_role("button", name="End hands-free").click()
         expect(self.p.locator(".voice-activity")).to_be_hidden()
@@ -266,6 +262,60 @@ class NotesInteraction(unittest.TestCase):
             expected = send.evaluate("b => getComputedStyle(b).getPropertyValue('--primary-hover').trim()")
             expect(send).to_have_css("background-color", "rgb(%d, %d, %d)" % tuple(bytes.fromhex(expected[1:])))
 
+    def test_expanded_ask_formats_answers_but_never_executes_html(self):
+        self.h.session.exchanges = [
+            {"kind": "asked", "text": "**Keep literal**", "at": 1},
+            {"kind": "answered", "text": "# Defaults\n* **Sync** with `Drive`\n<img src=x>\n```py\n1 < 2\n```", "at": 2},
+        ]
+        self.w.view.capture_input.return_value = ""
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        answer = self.p.locator(".reply > .answer")
+        expect(self.p.locator(".messages .question")).to_have_text("**Keep literal**")
+        expect(answer.locator("b")).to_have_text(["Defaults", "Sync"])
+        expect(answer.locator(".prose code")).to_have_text("Drive")
+        expect(answer.locator("pre code")).to_have_text("1 < 2")
+        expect(answer.locator("img")).to_have_count(0)
+        expect(answer).to_contain_text("<img src=x>")
+
+    def test_first_reply_stays_at_bottom_after_composer_layout(self):
+        self.h.session.exchanges = [
+            {"kind": "asked", "text": "Can I restore my settings on Windows and Mac?", "at": 1},
+            {"kind": "answered", "text": "# Defaults\n" + "* Review this preference.\n" * 17, "at": 2},
+        ]
+        self.w.view.capture_input.return_value = ""
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        expect(self.p.locator(".messages .prose")).to_be_visible()
+        expect(self.p.get_by_role("button", name="Jump to latest")).to_be_hidden()
+        gap = self.p.locator(".messages").evaluate("e => e.scrollHeight - e.clientHeight - e.scrollTop")
+        self.assertLess(gap, 2)
+
+    def test_long_ask_loads_older_messages_without_moving_the_reader(self):
+        self.h.session.exchanges = [
+            {"kind": "asked" if i % 2 == 0 else "answered", "text": f"Message {i}", "at": i}
+            for i in range(118)]
+        self.w.view.capture_input.return_value = ""
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        messages = self.p.locator(".flow-editor .messages")
+        rows = messages.locator(".question, .reply")
+        expect(rows).to_have_count(24)
+        for count in (48, 72, 96, 118):
+            old = rows.count()
+            top = messages.evaluate("el => {el.scrollTop=0; return el.firstElementChild.getBoundingClientRect().top}")
+            expect(rows).to_have_count(count)
+            self.assertAlmostEqual(rows.nth(count-old).bounding_box()["y"], top, delta=2)
+        messages.evaluate("el => el.scrollTop=0")
+        expect(rows.first).to_have_text("Message 0")
+        expect(rows.first).to_be_in_viewport()
+        self.h.session.exchanges.append({"kind":"asked", "text":"Latest", "at":119})
+        self.w._keep_current_conversation()
+        expect(rows).to_have_count(119)
+        expect(rows.first).to_be_in_viewport()
+        self.p.get_by_role("button", name="Jump to latest").click()
+        expect(rows.last).to_be_in_viewport()
+
     def test_ask_follows_new_turns_unless_reading_back(self):
         self.h.session.exchanges = [{"kind": "asked", "text": "Question " + str(i), "at": i}
                                     for i in range(45)]
@@ -286,35 +336,66 @@ class NotesInteraction(unittest.TestCase):
         expect(reply).to_be_in_viewport()
         expect(jump).to_be_hidden()
 
-    def test_workspace_document_is_created_only_after_review(self):
+    def test_export_session_includes_unloaded_messages(self):
+        from unittest.mock import patch
+        self.h.session.exchanges = [
+            {"kind": "asked" if i % 2 == 0 else "answered", "text": f"Turn {i} 🎙", "at": i}
+            for i in range(120)]
+        self.h.session.exchanges[-1].update(cli="codex", native_id="native-session")
+        self.w.view.capture_input.return_value = "Unsent draft"
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        expect(self.p.locator(".messages .question, .messages .reply")).to_have_count(24)
+        downloads = self.h.folder / "Downloads"
+        downloads.mkdir()
+        self.p.get_by_label("Conversation options", exact=True).click()
+        with patch("flow.exports.Path.home", return_value=self.h.folder), \
+                self.p.expect_response(lambda res: "flow-window/editor" in res.url
+                                       and (res.request.post_data_json or {}).get("action") == "export-session"):
+            self.p.get_by_role("button", name="Export session (.md)").click()
+        path, = downloads.glob("*.md")
+        content = path.read_text(encoding="utf-8")
+        self.assertEqual([line for line in content.splitlines() if line.startswith("Turn ")],
+                         [f"Turn {i} 🎙" for i in range(120)])
+        self.assertIn("native-session", content)
+        self.assertNotIn("Unsent draft", content)
+
+    def test_copy_native_session_id(self):
+        self.h.session.exchanges = [{"kind": "asked", "text": "Where?", "at": 1},
+                                    {"kind": "answered", "text": "Here.", "at": 2,
+                                     "id": "answer", "native_id": "cli-session"}]
+        self.w.view.capture_input.return_value = ""
+        self.w.open("conversations")
+        self.visit("ask&section=editor")
+        self.p.get_by_label("Conversation options", exact=True).click()
+        with self.p.expect_response(lambda res: "flow-window/editor" in res.url
+                                    and (res.request.post_data_json or {}).get("action") == "copy-session"):
+            self.p.get_by_role("button", name="Copy session ID").click()
+        self.w.view._copy.assert_called_once_with("cli-session")
+
+    def test_workspace_plan_needs_one_explicit_yes(self):
         self.h.session.workspace = str(self.h.folder)
         self.h.session.exchanges = [{"kind": "asked", "text": "What next?", "at": 1},
-                                    {"kind": "answered", "text": "Pilot on Friday.", "at": 2}]
+                                    {"kind": "answered", "text": "Pilot on Friday.", "at": 2,
+                                     "id": "answer", "ws": str(self.h.folder) + "/",
+                                     "native_id": "native", "plan_ready": True}]
+        self.h.session.ask = Mock(return_value="")
         self.w.view.capture_input.return_value = ""
         self.w.open("conversations")
         self.visit("ask&section=editor")
         p = self.p
+        preview = p.get_by_role("dialog", name="Review workspace change")
+        expect(preview).to_contain_text("Should I make the code change?")
+        preview.get_by_role("button", name="No").click()
+        expect(preview).to_be_hidden()
+        self.h.session.ask.assert_not_called()
         p.get_by_label("Conversation options", exact=True).click()
-        access = p.get_by_label("Workspace access", exact=True)
-        expect(access).to_have_value("Explore")
-        expect(p.get_by_role("button", name="Save as Markdown…")).to_have_count(0)
-        access.select_option("Develop")
-        p.get_by_role("button", name="Run tests…").click()
-        p.get_by_role("dialog", name="Review workspace change").get_by_role("button", name="Cancel").click()
-        p.get_by_label("Conversation options", exact=True).click()
-        access.select_option("Execute")
-        expect(p.get_by_role("button", name="Save as Markdown…")).to_be_visible()
-        p.get_by_label("Conversation options", exact=True).click()
-        for decision in ("Cancel", "Create document"):
-            p.get_by_label("Conversation options", exact=True).click()
-            p.get_by_role("button", name="Save as Markdown…").click()
-            preview = p.get_by_role("dialog", name="Review workspace change")
-            expect(preview).to_contain_text("Pilot on Friday.")
-            self.assertEqual(list(self.h.folder.glob("Ask-*.md")), [])
-            preview.get_by_role("button", name=decision).click()
-            expect(preview).to_be_hidden()
-        expect(p.locator(".flow-editor footer")).to_contain_text("Saved Ask-")
-        self.assertEqual(next(self.h.folder.glob("Ask-*.md")).read_text().strip(), "Pilot on Friday.")
+        p.get_by_role("button", name="Make code change…").click()
+        with p.expect_response(lambda res: "flow-window/editor" in res.url
+                               and (res.request.post_data_json or {}).get("action") == "implement"):
+            preview.get_by_role("button", name="Yes").click()
+        expect(preview).to_be_hidden()
+        self.h.session.ask.assert_called_once_with("Yes, implement this plan.", implement=True)
 
     def test_ask_transforms_draft_and_answer_independently(self):
         from unittest.mock import patch

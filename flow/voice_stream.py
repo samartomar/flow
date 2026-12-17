@@ -3,24 +3,22 @@ import json
 import re
 
 
-def flags(name, conversation, *, workspace=False):
-    # A confirmation needs conversation context only. Keep cwd and restrict
-    # optional search tools so the agent cannot reread the whole project.
-    workspace = workspace and not conversation.brief
-    if name == "agy" and conversation.agy_id:
-        return ("--conversation", conversation.agy_id)
+def planner_args(name, conversation):
+    sid = conversation.native_id
+    plan = not conversation.implementing
+    if name == "agy":
+        return ("--input-format", "stream-json", "--output-format", "stream-json",
+                *(("--mode", "plan") if plan else ()),
+                *(("--conversation", sid) if sid else ()))
     if name == "kiro-cli":
-        args = ("--output-format", "stream-json")
-        if conversation.kiro_id:
-            args += ("--resume-id", conversation.kiro_id)
-        return args
-    if name == "codex":
-        tools = () if workspace else ("--disable", "shell_tool")
-        return ("--json", *tools, "-c", "mcp_servers={}")
+        return ("chat", "--no-interactive", "--output-format", "stream-json",
+                "--agent", "kiro_planner" if plan else "kiro_default",
+                *(("--resume-id", sid) if sid else ()))
     if name == "claude":
-        tools = "Read,Glob,Grep" if workspace else ""
-        return ("--tools", tools, "--permission-mode", "dontAsk", "--verbose", "--output-format", "stream-json", "--include-partial-messages")
-    return ()
+        return ("-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages",
+                "--permission-mode", "plan" if plan else "default",
+                *(("--resume", sid) if sid else ()))
+    raise ValueError(f"{name} has no Ask planner")
 
 
 class AnswerStream:
@@ -97,13 +95,19 @@ class AnswerStream:
                 delta = event["event"].get("delta", {})
                 if delta.get("type") == "text_delta":
                     text = delta["text"]
+            if kind == "assistant" and self.conversation:
+                for block in event.get("message", {}).get("content", []):
+                    if block.get("type") == "tool_use" and block.get("name") == "ExitPlanMode":
+                        self.conversation.plan_ready = True
+                        self.result = block.get("input", {}).get("plan")
             if kind == "result" and not event.get("is_error"):
-                self.result = event.get("result")
+                self.session = event.get("session_id", "")
+                self.result = event.get("result") or self.result
         if text and self.conversation is not None:
             self.conversation.progress = ""
         if text and self.report and len(self.text) < 12000:
             self.text += text[:12000 - len(self.text)]
-            if (len(self.text) - self.sent >= 64 or self.text.endswith("\n")
+            if (not self.sent or len(self.text) - self.sent >= 64 or self.text.endswith("\n")
                     or re.search(r"[.!?](?:\s|$)", self.text[self.sent:])):
                 self.sent = len(self.text)
                 try:

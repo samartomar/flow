@@ -1215,26 +1215,13 @@ and its answer. It keeps 7, 30 or 90 days, and **Pause** stops keeping until you
 Flow restarts — for the minute you are about to say something you would rather not have
 in a file. **Stop keeping** deletes the file: "don't keep it" means the disk too.
 
-**The CLI that answers keeps nothing either, where it can be told.** An agent CLI keeps
-its own history of what it is asked, in its own folder, and Flow's History setting has
-no say over that. So Flow says it on every call: `codex` is run with `--ephemeral` and
-`claude` with `--no-session-persistence`, and neither writes a session file or a
-database row for a rewrite or a question.
-
-**Nor are your hooks run on it.** If you have set up hooks for `codex` or `claude` — a
-memory plugin, a logger — they are for your coding sessions, and a hook is handed the
-prompt: on a call from Flow, the sentence you dictated. So `claude` is run with
-`--safe-mode` and `codex` with `--disable hooks`, each CLI's own switch for one call.
-Flow changes nothing in either CLI's settings, and your hooks run as before in your own
-sessions. On the PC this was measured on it also took four seconds off every rewrite
-and question through `codex`. If your `codex` hooks are something you are required to
-run on every call, know that Flow's calls skip them; there is no setting for it.
-
-Two limits, so this is not read as more than it is:
-
-- `kiro-cli` has no switch for keeping no record and keeps what it keeps. If that
-  matters, pin `codex` or `claude` in Flow Home ▸ Models.
-- None of this reaches what the provider keeps on its side.
+**Native Ask sessions have their own history.** Workspace and hands-free Ask
+use the agent’s session and configuration. The agent may save your questions,
+answers and workspace context even when Flow History is off. Clearing History
+does not remove the provider’s records or exported files. Workspace hooks,
+tools and startup programs can run with your account’s permissions, including
+during planning. Choose only trusted workspaces. Flow’s plan confirmation
+controls when it requests implementation.
 
 Up to and including Flow 0.8.2 both CLIs did keep every call, whatever History was set
 to: a `claude` session file each under `~/.claude/projects/`, a `codex` session each
@@ -1669,28 +1656,12 @@ draft goes to your agent CLI instead of into the focused window, the answer rend
 bubble in its own colour, and it is read aloud only if you turned that on
 ([Hearing the reply](#hearing-the-reply)).
 
-**It is a prompt workshop, not a general chat.** Every question carries a preamble saying
-so — the CLI is helping you refine the prompt you just dictated, which you are about to
-hand to an agentic coding CLI, and it is asked to discuss what the prompt leaves
-ambiguous, what context it is missing and what it should say instead, rather than to carry
-the task out. That framing is the feature. Without it the CLI answers as a general
-assistant, and a general assistant with no internet access is a worse one than the browser
-you already have open.
+With a workspace selected, Flow sends your question directly to the CLI
+in that folder. [Plan Mode](#workspace-sessions-and-plan-mode) keeps the
+conversation in one native session. Ask for as many questions or as much
+detail as you want. Without a workspace, ordinary Ask uses recent turns
+and requests a short answer unless you ask for a longer deliverable.
 
-Everything before Send is deliberately identical in both modes — the same gate, the same
-decode, the same correction grammar shaping the outgoing words. The thing being corrected
-is a prompt either way.
-
-- **The answer is added to the thread**, so the next question inherits it. That is what
-  makes "and what about the other one?" mean anything.
-- **There is no persistent CLI process.** Continuity is re-sent from the thread, not held
-  open, so a crashed or upgraded CLI cannot take the conversation with it.
-- **Answers are asked to be short** — at most three sentences of plain prose — because the
-  reply is read on a floating card, or heard aloud, and neither survives an essay. The
-  exception is asking for a piece of *work*: "give me a prompt for…", a plan, a list. Then
-  the ceiling comes off, because truncating the thing the conversation was for is the one
-  failure worse than a tall bubble. Which brief applies is decided from your request,
-  never from the answer.
 - **Flow goes deaf while it talks, and says so.** The microphone is ignored for as long as
   a reply is playing, because it is hearing the speakers and there is no echo cancellation
   to tell that from your voice. The pill's bars go flat and the bubble says
@@ -1709,8 +1680,7 @@ uv run flow --cwd D:\dev\yourproject
 ```
 
 The flag wins, then the `workspace` field in `~/.flow/profile.json`, then nothing — the
-same order `--voice` follows. The CLI is run there, and the preamble names the path, so
-the answer can assume the prompt will be run in that project.
+same order `--voice` follows. Flow sets the CLI’s working directory to that folder.
 
 The cost is stated rather than hidden: a workspace set today goes stale silently when the
 project moves, and Flow cannot tell. The mitigation is visibility, so it is said out loud
@@ -1839,8 +1809,9 @@ your disk exactly as it found it. Flow's own settings folder is never where note
 
 ### Which sessions Ask can reach
 
-With agents over ACP on, Ask looks for a session of its agent already open in the project
-folder and asks a copy of it, so the answer knows what you were working on. The copy
+Workspace Ask resumes its own saved session. A separate live voice handoff
+can use a copy of a terminal session. With ACP on, that handoff looks in the project
+folder for an open session. The copy
 changes nothing in your session: nothing is added to its history, and its mode and
 permissions are left alone.
 
@@ -1855,7 +1826,7 @@ profile, so that opencode never mistakes one of Flow's side chats for yours.
 
 ### When your agent session is busy
 
-If Ask finds your session for the project working in the terminal, it does not interrupt
+If the live voice handoff finds a busy terminal session, it does not interrupt
 it: the question waits until the session is idle, and goes to a side chat if it is still
 working when the wait runs out. The card says which session it is waiting for and offers
 the other two answers:
@@ -1941,6 +1912,18 @@ moving between dictating and asking does not wait each time.
   the card as it does without the live voice, and the next hold of the Ask keys connects
   again.
 
+### Discuss an idea in Ask
+
+Select a trusted workspace. Type or say “I have an idea I want to discuss.
+How should settings move between computers?” You can also ask “Grill me
+about syncing settings.” In hands-free mode, leave **Project excerpts** on
+for workspace guidance and use your usual send command.
+
+If the workspace has a `grill-me` or `grilling` skill, the agent uses its
+own skill discovery. Otherwise Flow includes a short Grill Me fallback
+when you ask to be grilled or discuss an idea. Follow-ups stay with the
+agent. You can ask for grouped questions or revisit earlier decisions.
+
 ### Hands-free Ask on Mac and Windows
 
 Open Ask, check the workspace and choose **Hands-free** beside **Mic**.
@@ -1959,7 +1942,9 @@ measures the wait and does not predict how long the agent will take.
    your words in the draft. Only the explicit command or Send submits it.
 3. Wait for **Listening** after the reply. The microphone pauses during
    playback except for local interruption detection. Say **“Stop speaking”**
-   or use **Stop voice** to cut a reply short.
+   or use **Stop voice** to cut a reply short. A short correction such as
+   “Wait, actually I meant Windows” can appear as a draft. Check it before
+   sending. For a longer correction, wait for **Listening** first.
 4. Answer the question, pause, and say **“Go boom”**. Continue in
    the same conversation. Say **“Repeat that”** to hear a reply again.
 5. Say **“Stop listening”** or select **End hands-free** to finish.
@@ -1977,9 +1962,7 @@ A spoken “Don't send it” blocks voice submission. Review the draft and click
 close the microphone locally and leave the rest of the draft in place.
 
 Hands-free Ask uses the Dictate cleanup level for recognized speech. Typed
-text stays as entered. In a workspace interview, Flow can supply relevant
-source lines from tracked files alongside the changed files and project docs.
-Short replies such as “Yes” use the previous exchange without a new source scan.
+text stays as entered.
 If you click **Send** during speech, Flow finishes decoding the audio captured
 before your click. Audio after that belongs to your next draft. If the agent is
 busy, wait for the reply and send again.
@@ -1992,57 +1975,41 @@ If playback fails to start, Flow retries with the system voice. Select or say
 while the restored question is unchanged. Long answers are
 shortened for speech while the full text stays in Ask.
 
-Hands-free Ask does not fetch links. Paste the relevant text or select
-a local checkout for a review. Turn off **Speech → Project excerpts** to
-keep future hands-free requests outside the checkout and omit project excerpts
-and skills. Previously shared conversation history remains in context.
+### Workspace sessions and Plan Mode
 
-### Workspace access in Ask
+In a selected workspace, typed and hands-free Ask start with the agent's
+planner. Codex uses Plan Mode, Claude uses plan permissions, Antigravity
+uses plan mode and Kiro uses its built-in planner. Your CLI loads its
+workspace instructions, tools and configuration. Choose a trusted folder.
 
-Choose **Conversation options → Workspace access** in expanded Ask, or
-open the **Workspace** menu in compact Ask. Each new conversation starts
-in **Explore**. Ask uses the selected folder and its current branch, including
-uncommitted files on disk. It does not create a branch or worktree.
-Only select trusted projects. Kiro refuses local startup configuration that
-could run programs before permission checks.
+Flow keeps the agent's session ID with the answer. You can reopen a saved
+conversation in its original workspace while that session remains available.
+The CLI manages its own session history separately from Flow's history.
 
-In hands-free Ask, say “Switch to development mode. Go Tango.” using your
-configured send word. Select **Confirm Develop** or **Cancel**. The conversation
-continues and any other dictated text stays in the draft for a separate send.
-Scroll up to read earlier messages and use **Jump to latest** to resume following.
+Choose **Copy session ID** in the compact answer menu or expanded conversation
+options to copy the agent’s ID. Use it in the same provider’s CLI or an IDE
+that supports resuming that provider’s sessions in the same workspace.
 
-- **Explore** supports read-only project questions. Ask for Git status,
-  branches or a diff summary. Request remote status to check the matching
-  branch on GitHub and list open pull requests using your signed-in GitHub
-  CLI. Flow does not fetch, stage, commit or push.
-- **Develop** adds reviewed one-file patches and individually approved Python
-  project checks. Choose **Run tests** for unittest discovery or **Build
-  wheel** for a temporary wheel. Both run project code under your account,
-  so only approve projects you trust. The checks can have side effects.
-- **Execute** also lets you review a specific Markdown save. A voice command cannot approve a check or write.
+Choose **Export session (.md)** from the same menu to save all retained
+questions and replies in Downloads, including messages above the visible
+page. The Markdown file includes the latest session ID when available.
+Review it before sharing. Unsent drafts, screenshots and audio are excluded.
 
-Asking about an interview skill does not start an interview. Say “Grill me
-about this design” to start one. Say “End the interview” to leave it.
+When the CLI signals a finished plan, Flow asks **Should I make the code
+change?** If it only returns text, open **Make code change…** in the answer
+options. **Yes** sends the implementation request to the same session.
+**No** closes the question without contacting the agent. Further questions
+start in planning mode. The CLI's own permissions still apply.
 
-For project questions, Flow can send excerpts from the selected workspace’s
-AGENTS.md, linked docs, README and relevant changed source files to your
-selected provider. Interview questions can include local skill instructions
-from the workspace or your user skills. Use a workspace you trust. Git status
-runs locally without a shell. Agent read tools vary by provider. Codex can use its read-only shell.
-Hover over the agent in expanded Ask to see session and skill information.
-
-In conversation options, **Save as Markdown** creates a new document after
-review. A proposed single-file unified diff also offers **Review code change**.
-Review the exact path and hunk before applying. Only one matching change in
-an existing supported source file can be applied. No staging, commit or push
-occurs. Spoken answers never approve a write.
-
-Flow asks for one interview question at a time. The agent needs access to
-the selected workspace and its skill to follow a project-specific interview.
-Recent conversation context is bounded. Keep the Ask window open while
-speaking. Switching conversations ends listening.
+Turn off **Speech → Project excerpts** to leave the selected workspace out
+of hands-free requests. Switching conversations ends listening.
 
 ### Conversations in Flow Home
+
+In compact and expanded Ask, scroll up to load earlier messages. Flow starts
+with the latest 24 and keeps your reading position as it loads more. Choose
+**Jump to latest** to return to the newest reply. Reopening a conversation
+shows all messages still in History as you scroll.
 
 The same conversation, in a window: Flow Home ▸ **Conversations**, or **Continue in Flow**
 in the Ask panel's footer. Every turn is there, answers keep their code blocks, and under

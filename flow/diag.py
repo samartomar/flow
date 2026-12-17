@@ -55,6 +55,9 @@ MAX_BYTES = 1_000_000
 FIELDS = frozenset({
     "t",          # seconds since the epoch, rounded to milliseconds
     "kind",       # what this record is
+    "source",     # manual | typed | live | voice
+    "access",     # plan | code | chat
+    "project",    # selected workspace available to this turn (boolean)
     "op",         # operation id, for matching a CLI result to its request
     "state",      # a State value
     "was",        # the State it replaced
@@ -492,6 +495,13 @@ def record_identity(diag, models=(), extra=()) -> None:
     try:
         for component, version in [*identity(models), *extra]:
             diag.write("identity", component=component, version=version)
+        # A checkout can change without a package version bump.
+        import hashlib
+        digest = hashlib.sha256()
+        for module in sorted(Path(__file__).parent.glob("*.py")):
+            digest.update(module.name.encode())
+            digest.update(module.read_bytes())
+        diag.write("identity", component="flow-core", version=digest.hexdigest()[:16])
     except Exception:
         pass
 

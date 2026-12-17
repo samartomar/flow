@@ -52,6 +52,34 @@ class AskLiveTest(unittest.TestCase):
         self.capture.events.append(("text", text))
         self.live.tick()
 
+    def test_settings_fragments_and_interrupted_correction_require_review(self):
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        for part in ("Check if there", "if there are more settings."):
+            self.capture.events.append(("text", part, {"corrected": part}))
+            self.live.tick()
+        self.assertEqual(draft[0], "Check if there are more settings.")
+        with patch("flow.session.ask") as agent:
+            self.capture.events.append(("interrupt", "Actually I meant Windows. Go Tango."))
+            self.live.tick()
+            self.assertIn("Actually I meant Windows", draft[0])
+            self.say(self.live.enter_phrase)
+            agent.assert_not_called()
+
+    def test_settings_voice_controls(self):
+        from flow.voice_turn import playback_control, spoken_turn
+        words = ("tango", "go tango")
+        self.assertEqual(spoken_turn("Yes go tango", words), ("Yes", "retry"))
+        self.assertEqual(spoken_turn("I said. Go Tango.", words)[1], "")
+        self.assertEqual(playback_control("Wait, actually I meant Windows."),
+                         ("interrupt", "actually I meant Windows"))
+        self.assertEqual(playback_control("Stop listening."), ("stop_session", ""))
+        self.assertIsNone(playback_control("You can say stop speaking."))
+        self.assertIsNone(playback_control("Go Tango."))
+
     def test_hands_free_interview_uses_composer_and_explicit_sends(self):
         self.s.profile.ask_live_enabled = False
         self.s.speaker = Mock(speaking=False)
@@ -71,17 +99,14 @@ class AskLiveTest(unittest.TestCase):
             pump(self.s, lambda events: not self.s.asking)
             self.live.tick()
             self.assertEqual(draft[0], "")
-            self.assertIn("one question", agent.call_args.args[0])
-            original = agent.call_args.kwargs["conversation"]
-            self.window.choose_access("Develop")
+            self.assertEqual(agent.call_args.args[0], "Grill me about the project. Don't ask Flow.")
             self.say("Yes")
             self.say("Go boom.")
             pump(self.s, lambda events: not self.s.asking)
             self.live.tick()
             self.assertEqual(agent.call_count, 2)
-            self.assertIn("Who uses it?", str(agent.call_args.kwargs["context"]))
-            self.assertIs(original, agent.call_args.kwargs["conversation"])
-            self.assertEqual(original.access, "Develop")
+            self.assertEqual(agent.call_args.kwargs["context"], [])
+            self.assertFalse(agent.call_args.kwargs["conversation"].implementing)
             self.assertEqual(self.voice.speak.call_count, 2)
             self.s.speaker.say.assert_not_called()
             self.say("Unsaved thought")
@@ -120,24 +145,16 @@ class AskLiveTest(unittest.TestCase):
         self.live.tick()
         self.assertEqual(draft[0], "Typed in order to test. We left to be on time.")
 
-    def test_spoken_access_requires_click_and_keeps_task(self):
+    def test_spoken_development_request_is_a_normal_planning_turn(self):
         self.window.view = Mock()
-        draft = [""]
-        self.window.view.capture_input.side_effect = lambda: draft[0]
-        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.view.capture_input.return_value = "Switch to development mode. Fix the scroll."
         self.window.toggle_hands_free()
-        with patch("flow.session.ask") as agent:
-            self.say("Switch to development mode. Fix the scroll. Go boom.")
-            self.assertEqual(self.window.access_level, "Explore")
-            self.assertEqual(self.live.recovery, "Confirm Develop")
-            self.assertTrue(self.live.recover_answer("Confirm Develop"))
-            self.assertEqual(self.window.access_level, "Develop")
-            self.assertEqual(draft[0], "Fix the scroll.")
-            self.say("Switch to Execute. Go boom.")
-            draft[0] = "Changed"
-            self.assertFalse(self.live.recover_answer("Confirm Execute"))
-            self.assertEqual(self.window.access_level, "Develop")
-            agent.assert_not_called()
+        with patch("flow.session.ask", return_value=("Plan", "claude")) as agent:
+            self.live.tick()
+            self.live.send_now()
+            pump(self.s, lambda events: not self.s.asking)
+            self.assertEqual(agent.call_args.args[0], "Switch to development mode. Fix the scroll.")
+            self.assertFalse(agent.call_args.kwargs["conversation"].implementing)
 
     def test_standalone_enter_command_in_interview(self):
         self.window.view = Mock()
@@ -228,26 +245,27 @@ class AskLiveTest(unittest.TestCase):
                 self.live.stop()
                 self.s._ask_op = None
 
-    def test_workspace_approval_checks_access_and_origin(self):
-        from flow.ask_access import check_command
+    def test_implementation_resumes_only_the_current_answer(self):
         from pathlib import Path
-        self.s.profile.workspaces = []
-        root = str(Path.cwd())
-        self.window.ask_workspaces = Mock(return_value=(root, [root]))
-        tab = self.window.current
-        self.assertEqual(self.window.access_level, "Explore")
-        for level in ("Explore", "Develop", "Execute"):
-            self.window.choose_access(level)
+        self.s._refine_cwd = str(Path.cwd())
+        def answer(question, conversation, **kwargs):
+            conversation.native_id = "saved-session"
+            return "Plan", "claude"
+        with patch("flow.session.ask", side_effect=answer) as agent:
+            self.s.ask("Plan a change")
+            pump(self.s, lambda events: not self.s.asking)
+            self.window.current.exchanges = list(self.s.exchanges)
             with self.assertRaises(ValueError):
-                self.window.approve_check(tab, root, "test", ["other"])
-            with self.assertRaises(ValueError):
-                self.window.approve_check(tab, "elsewhere", "test", check_command(root,"test"))
-            if level == "Explore":
-                with self.assertRaises(ValueError):
-                    self.window.approve_check(tab, root, "test", check_command(root,"test"))
-            if level != "Execute":
-                with self.assertRaisesRegex(ValueError, "Execute"):
-                    self.window.approve_answer(tab, root, "text", "document")
+                self.window.implement_plan("stale")
+            self.assertEqual(agent.call_count, 1)
+            self.window.implement_plan(self.s.exchanges[-1]["id"])
+            pump(self.s, lambda events: not self.s.asking)
+            turn = agent.call_args.kwargs["conversation"]
+            self.assertTrue(turn.implementing)
+            self.assertEqual(turn.native_id, "saved-session")
+            self.s.ask("What changed?")
+            pump(self.s, lambda events: not self.s.asking)
+            self.assertFalse(agent.call_args.kwargs["conversation"].implementing)
 
     def test_silent_engine_retries_default_then_reports_failure_and_replays(self):
         self.s.speaker = Mock(speaking=False, playback_started=None)

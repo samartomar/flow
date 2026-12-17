@@ -119,6 +119,16 @@ class Temp(unittest.TestCase):
 
 
 class TestTheWordsCannotGetIn(Temp):
+    def test_submission_source_and_access_survive_disk_recording(self):
+        diag = Diag(self.path)
+        diag.write("ask_mic", effect="submitted", source="voice", op=5)
+        diag.write("ask", op=5, project=True, access="plan")
+        submitted, ask = self.lines()
+        self.assertEqual(submitted["source"], "voice")
+        self.assertEqual(submitted["op"], ask["op"])
+        self.assertTrue(ask["project"])
+        self.assertEqual(ask["access"], "plan")
+
     def drive(self) -> str:
         """Run one sentinel through every path a session has, and return the file."""
         diag = Diag(self.path)

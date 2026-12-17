@@ -101,6 +101,9 @@ _FIELDS: dict[str, type | tuple[type, ...]] = {
                        # whole is "taken back" (decisions.md 2026-09-23)
     "note": str,       # what went wrong, when something did
     "heard": str,      # a refined entry: the words before the CLI shaped them
+    "native_id": str,
+    "implemented": bool,
+    "plan_ready": bool,
     "cli": str,        # which agent CLI answered or refined, as it reported itself
     "secs": (int, float),
     "reason": str,     # a set-aside entry: why the filter took it

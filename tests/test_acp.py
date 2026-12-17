@@ -319,8 +319,7 @@ class TestRefineUsesItWhenAsked(unittest.TestCase):
         seen = []
         with mock.patch.object(refine_mod, "available", return_value=[Cli("claude", ("claude",))]):
             answer, who = refine_mod.ask("what is up", cli=Cli("claude", ("claude", "-p")),
-                                         timeout=10, cwd=tempfile.gettempdir(), use_acp=True,
-                                         on_chunk=seen.append)
+                                         timeout=10, use_acp=True, on_chunk=seen.append)
         self.assertTrue(seen)
         self.assertIn("WHAT IS UP", seen[-1])
         self.assertIn("WHAT IS UP", answer)

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import kinds, theme
+from .exports import save_download
 from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
 from .flow_window_model import JobView, answer_style_rows, job_view, perspective_rows, version_rows
 
@@ -220,9 +221,6 @@ class FlowTab:
     choose_style: bool = False
     refinement: Refinement | None = None
     refine_notice: str = ""
-    access: str = "Explore"
-    access_workspace: str = ""
-    check_status: str = ""
 
 
 class FlowWindow:
@@ -989,6 +987,23 @@ class FlowWindow:
         return []
 
     @property
+    def ask_progress(self):
+        if not self.session.asking and not self.streaming:
+            return ""
+        stage = getattr(getattr(self.session, "_voice_conversation", None), "progress", "")
+        stage = stage or ("Answering" if self.streaming else "Waiting for reply")
+        return f"{stage} · {int(getattr(self.session, 'waited', 0))} s"
+
+    def message_page(self, before=None):
+        """Page backwards by absolute entry position, stable while new replies arrive."""
+        entries = self.current_exchanges
+        end = len(entries) if before is None else before
+        if type(end) is not int or not 0 <= end <= len(entries):
+            raise ValueError("The conversation changed. Reopen it to continue.")
+        start = max(0, end - 24)
+        return start, entries[start:end]
+
+    @property
     def current_answer(self) -> str:
         if self.current is None or self.current.kind != "conversation":
             return ""
@@ -1047,69 +1062,70 @@ class FlowWindow:
         self._refresh()
 
     @property
-    def access_level(self):
-        tab = self.current
-        if tab and tab.kind == "conversation" and tab.access_workspace == (getattr(self.session, "workspace", "") or ""):
-            return tab.access
-        return "Explore"
+    def native_session_id(self):
+        last = next((e for e in reversed(self.current_exchanges)
+                     if e.get("kind") == "answered" and not e.get("failed")), {})
+        return last.get("native_id", "")
 
-    def choose_access(self, level):
-        from .ask_access import LEVELS
-        if (level not in LEVELS or not self.current or self.current.kind != "conversation"
-                or getattr(self.session, 'agent_busy', False) or self.capture_mode or self.streaming
-                or getattr(self, "_checking", False)):
-            raise ValueError("Finish the current action before changing access.")
-        self.current.access = level
-        self.current.access_workspace = getattr(self.session, "workspace", "") or ""
+    def export_session(self):
+        """Export the full conversation independently of either view's scroll position."""
+        if self.session.asking:
+            raise ValueError("Wait for the reply to finish before exporting.")
+        messages = []
+        for entry in self.current_exchanges:
+            if entry.get("kind") == "asked":
+                speaker = "You"
+            elif entry.get("kind") == "answered":
+                speaker = entry.get("cli") or "Assistant"
+            else:
+                continue
+            text = entry.get("text") or entry.get("failed")
+            if text:
+                messages.append(f"## {speaker}\n\n{text}")
+        if not messages:
+            raise ValueError("No messages to export.")
+        header = "# Flow Ask"
+        if self.native_session_id:
+            header += f"\n\nSession ID `{self.native_session_id}`"
+        markdown = "\n\n".join([header, *messages]) + "\n"
+        try:
+            return save_download(time.strftime("Flow-Ask-%Y%m%d-%H%M%S"), ".md",
+                                 markdown.encode("utf-8"))
+        except OSError as exc:
+            raise ValueError("Could not save the conversation in Downloads.") from exc
+
+    def copy_session_id(self):
+        session_id = self.native_session_id
+        if not session_id or self.session.asking:
+            raise ValueError("Wait for the agent to return a session ID.")
+        self.view._copy(session_id)
+        self.notice = "Session ID copied"
+
+    @property
+    def plan_answer(self):
+        """Bind the switch to the visible answer and its native workspace session."""
+        from .profile import path_key
+
+        entries = self.current_exchanges
+        if not entries or self.capture_mode or self.session.asking:
+            return ""
+        last = entries[-1]
+        if (last.get("kind") == "answered" and last.get("native_id")
+                and last.get("ws") and path_key(last["ws"]) == path_key(self.session.workspace)
+                and not last.get("implemented")):
+            return last["id"]
+        return ""
+
+    def implement_plan(self, answer_id):
+        active = self.session.exchanges
+        if (not answer_id or self.plan_answer != answer_id
+                or not active or active[-1].get("id") != answer_id):
+            raise ValueError("The plan changed. Check the latest answer.")
+        why = self.session.ask("Yes, implement this plan.", implement=True)
+        if why:
+            raise ValueError(why)
+        self._streaming_stopped = False
         self._refresh()
-
-    def approve_check(self, tab, workspace, action, command):
-        from .ask_access import allowed, check_command, run_check
-        import threading
-        if (not tab or self.current is not tab or action not in ("test", "build")
-                or not allowed(self.access_level, action) or workspace != self.ask_workspaces()[0]
-                or not workspace or getattr(self.session, 'agent_busy', False) or self.capture_mode
-                or getattr(self, "_checking", False) or command != check_command(workspace, action)):
-            raise ValueError("Check access and review this command again.")
-        self._checking = True
-        tab.check_status = action.title() + " running…"
-        self._refresh()
-
-        def done(result):
-            self._checking = False
-            tab.check_status = action.title() + " " + result
-            if self.current is tab:
-                self.notice = tab.check_status
-                self._refresh()
-
-        def work():
-            try:
-                result = run_check(workspace, command)
-            except (OSError, ValueError, RuntimeError):
-                result = "could not start"
-            self.session.post(lambda: done(result))
-
-        threading.Thread(target=work, daemon=True, name="approved-check").start()
-
-    def approve_answer(self, tab, workspace, text, action):
-        """Bind the approval to what the user actually reviewed."""
-        from .voice_workspace import apply_answer, save_answer
-        from .ask_access import allowed
-        if not allowed(self.access_level, action) or getattr(self, "_checking", False):
-            raise ValueError("Choose Execute and review the change before saving.")
-        if (self.current is not tab or tab is None or tab.kind != "conversation"
-                or not workspace or self.ask_workspaces()[0] != workspace
-                or not text or self.current_answer != text or self.streaming
-                or getattr(self.session, "agent_busy", False) or self.capture_mode):
-            raise ValueError("The conversation changed. Review the answer again.")
-        if action == "document":
-            name = save_answer(workspace, text)
-        elif action == "patch":
-            name = apply_answer(workspace, text)
-        else:
-            raise ValueError("Choose an available workspace action.")
-        self.notice = f"Saved {name}"
-        return self.notice
 
     def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
         return [
@@ -1387,6 +1403,8 @@ class FlowWindow:
             events = getattr(self.session, "events", None)
             if callable(events):
                 pending = events()
+        # Deltas are cumulative. Draw only the newest one per UI frame.
+        partial = False
         for event in pending:
             kind, text = event.kind, event.text
             if kind == "draft" and self._dictating_note and text.strip():
@@ -1418,12 +1436,18 @@ class FlowWindow:
                     self.answer = text
                     if self.current is not None:
                         self.current.drawer_answer = text
+                partial = True
+                continue
             elif kind in ("reply", "answer"):
+                partial = False
                 self.streaming = ""
                 self.answer = text
                 if self.ask_drawer and self.current is not None:
                     self.current.drawer_answer = text
             elif kind == "error":
+                if not self.session.asking:
+                    self.streaming = ""
+                    partial = False
                 self.notice = text
             elif kind == "conversation":
                 self.answer = ""
@@ -1435,6 +1459,8 @@ class FlowWindow:
                 # The pill owns these updates. Rebuilding Notes on every
                 # dictation frame destroys the focused editor before delivery.
                 continue
+            self._refresh()
+        if partial:
             self._refresh()
         if self._dictation_stopping and not getattr(self.session, "busy", False):
             clear = getattr(getattr(self.session, "draft", None), "clear", None)

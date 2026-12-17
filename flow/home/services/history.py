@@ -5,6 +5,7 @@ import io
 import wave
 
 from ... import SAMPLE_RATE
+from ...exports import save_download
 from ...history import answers_by_question
 from .. import api as _api
 from . import SERVICES
@@ -162,19 +163,11 @@ class HistoryService:
 
     def history_export_audio(self, body: dict) -> dict:
         at, wav = self._recording(body)
-        folder = Path.home() / "Downloads"
         stem = time.strftime("Flow-%Y%m%d-%H%M%S", time.localtime(at))
-        for index in range(1000):
-            path = folder / (stem + (f"-{index}" if index else "") + ".wav")
-            try:
-                with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
-                    out.write(wav)
-                return {"name": path.name}
-            except FileExistsError:
-                continue
-            except OSError:
-                break
-        raise ApiError("Could not save the recording in Downloads.")
+        try:
+            return {"name": save_download(stem, ".wav", wav)}
+        except OSError as exc:
+            raise ApiError("Could not save the recording in Downloads.") from exc
 
     def history_heard(self, body: dict) -> dict:
         entry_id = body.get("id")
