@@ -38,6 +38,32 @@ class BrowserGrant(unittest.TestCase):
         google = GoogleDrive("id", "secret", browser=browser, request=request)
         self.assertEqual(google.connect(threading.Event()), ("A", "label", "Ada Lovelace", "refresh"))
 
+    def test_photo_uses_only_google_image_hosts_without_bearer_credentials(self):
+        from unittest.mock import patch
+        from email.message import Message
+
+        def request(req):
+            if req.full_url.endswith("/token"):
+                return {"access_token": "test"}
+            self.assertIn("photoLink", req.full_url)
+            return {"user": {"permissionId": "A", "photoLink": link}}
+
+        google = GoogleDrive("id", "secret", request=request)
+        with patch("flow.google_drive.build_opener") as opener:
+            for link in ("", "https://other.example/avatar", "http://lh3.googleusercontent.com/a"):
+                self.assertFalse(google.photo("A", "test"))
+            opener.assert_not_called()
+            link = "https://lh3.googleusercontent.com/a"
+            fetch = opener.return_value.open
+            response = fetch.return_value.__enter__.return_value
+            response.headers = Message()
+            response.headers["Content-Type"] = "image/png"
+            response.read.return_value = b"\x89PNG\r\n\x1a\n"
+            self.assertTrue(google.photo("A", "test").startswith("data:image/png;base64,"))
+            self.assertEqual(fetch.call_args.args[0], link)
+            response.read.return_value = b"x" * 300000
+            self.assertFalse(google.photo("A", "test"))
+
     def test_cancel_denial_and_changed_identity(self):
         def decline(url):
             params = parse_qs(urlsplit(url).query)
@@ -160,6 +186,23 @@ class Settings(unittest.TestCase):
         preview = self.call(device, "sync", categories=categories)
         self.assertIn("preview", preview)
         return self.call(device, "approve", preview=preview["preview"]["id"], choices=list(choices))
+
+    def test_optional_google_photo_stays_local_and_clears_on_disconnect(self):
+        import base64
+        from unittest.mock import patch
+        device = self.start()
+        photo = "data:image/png;base64," + base64.b64encode(b"avatar").decode()
+        self.google.photo = lambda identity, refresh: photo
+        self.call(device, "connect")
+        self.assertEqual(self.call(device, "photo")["photo"], photo)
+        with patch.object(self.google, "photo", side_effect=AssertionError):
+            self.assertEqual(self.call(device, "profile")["photo"], photo)
+        self.assertNotIn("photo", self.call(device))
+        self.approve(device, ["preferences"])
+        self.assertNotIn(photo, str(self.google.files))
+        self.call(device, "disconnect")
+        self.assertFalse(self.call(device, "profile").get("photo"))
+        self.assertFalse(self.call(device, "photo").get("photo"))
 
     def test_google_name_is_an_optional_local_greeting(self):
         a = self.start()

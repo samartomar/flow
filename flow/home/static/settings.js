@@ -8,7 +8,7 @@
   const roots = (context) => [
     ["everyday", "Every day", "settings"], ["shortcuts", "Shortcuts", "keyboard"],
     ["speech", "Speech", "models"], ["agent", "Agents & Models", "terminal"],
-    ["mac", context.HERE === "this PC" ? "This PC" : "This Mac", "app"], ["data", "Your data", "shield"],
+    ["mac", context.HERE === "this PC" ? "This PC" : "This Mac", "app"], ["data", "Account & data", "account"],
   ];
   const titles = {microphone: "Microphone", languages: "Languages", updates: "Updates"};
   const sections = {}, loads = {};
@@ -192,6 +192,7 @@
     load: async (context) => {
       remember(context);
       await ensure(selected);
+      if (selected === "data") await context.profile?.refresh();
       return context.api("settings");
     },
     render: draw,

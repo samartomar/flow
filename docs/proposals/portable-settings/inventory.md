@@ -1,6 +1,6 @@
 # Offline settings inventory
 
-Open **Settings → Your data**. Review the categories under **Export settings**.
+Open **Settings → Account & data**. Review the categories under **Export settings**.
 Terms and corrections start unchecked. Save the readable JSON in Downloads.
 On the other device choose **Import settings**, select the file and check the
 changes to apply. Cancel leaves both files untouched. An unchecked change or

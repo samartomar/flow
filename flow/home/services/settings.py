@@ -31,6 +31,9 @@ class SettingsService:
 
     def google_sync(self, body):
         sync = getattr(self.api.home, "sync", None)
+        if body.get("action") in ("profile", "photo"):
+            summary = sync.profile(load_photo=body["action"] == "photo") if sync else {"available": False, "busy": False}
+            return dict(summary, greeting=getattr(self.api.profile, "display_name", ""))
         if sync is None:
             return {"available": False, "busy": False}
         return sync.command(body)

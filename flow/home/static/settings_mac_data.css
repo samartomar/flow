@@ -117,3 +117,19 @@ body.flow-text-size-200 { zoom: 200%; }
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+
+.settings-account, .settings-drive {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  gap:12px;
+  padding:16px 12px;
+  border-bottom:1px solid var(--line);
+}
+.settings-drive { padding-block:12px; color:var(--ink-2); font:var(--text-body); }
+.settings-drive strong { color:var(--ink); font-weight:500; }
+.settings-account.sync-account { padding:0 0 14px; }
+.sync-choices { border:1px solid var(--line); border-radius:10px; }
+.sync-choices .transfer-choice { padding:10px 12px; }
+.sync-choices .transfer-choice + .transfer-choice { border-top:1px solid var(--line); }

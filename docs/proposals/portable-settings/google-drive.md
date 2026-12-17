@@ -1,12 +1,12 @@
 # Google Drive in Flow
 
-Open **Settings → Your data → Google Drive**. Sign in in the system browser.
+Open **Settings → Account & data → Sign in with Google**. Sign in in the system browser.
 Select categories, check the dictionary samples and choose **Sync Now**.
 Review the local and remote copies, then approve. Check a differing value
 to use Drive's version on both computers. Distinct dictionary entries combine.
 Changing categories requires another preview.
 
-After sign-in, open **Your data → Your name** and select **Use Google name**
+After sign-in, open **Account & data → Your name** and select **Use Google name**
 to fill the Home greeting from the connected account. Edit it or cancel
 before saving. The greeting stays on this device, even after disconnect.
 

@@ -104,7 +104,7 @@ class GoogleDrive:
         if tokens.get("scope", SCOPE).split() != [SCOPE]:
             raise SignInError("Drive app data access is required. Reconnect to Google.")
         drive = Drive(self.request, tokens["access_token"])
-        user = drive.get("about", fields="user(permissionId,emailAddress,displayName)")["user"]
+        user = drive.get("about", fields="user(permissionId,emailAddress,displayName,photoLink)")["user"]
         if not user.get("permissionId"):
             raise SignInError("Cannot verify this Google account. Reconnect.")
         return tokens, drive, user
@@ -118,11 +118,32 @@ class GoogleDrive:
         label = user.get("emailAddress") or name or user["permissionId"]
         return user["permissionId"], label, name, tokens["refresh_token"]
 
-    def open(self, identity, refresh):
+    def _refresh(self, identity, refresh):
         _, drive, user = self._grant(grant_type="refresh_token", refresh_token=refresh)
         if user["permissionId"] != identity:
             raise SignInError("Account changed. Disconnect and sign in again.")
+        return drive, user
+
+    def open(self, identity, refresh):
+        drive, _ = self._refresh(identity, refresh)
         return drive
+
+    def photo(self, identity, refresh):
+        _, user = self._refresh(identity, refresh)
+        link = user.get("photoLink") or ""
+        url = urlsplit(link)
+        if url.scheme != "https" or not url.netloc.endswith(".googleusercontent.com"):
+            return ""
+        # The public thumbnail must never receive the Drive Authorization header.
+        limit = 256 * 1024
+        with build_opener(_NoRedirect).open(link, timeout=5) as response:
+            mime = response.headers.get_content_type()
+            if mime not in ("image/jpeg", "image/png", "image/webp"):
+                return ""
+            raw = response.read(limit + 1)
+        if not raw or len(raw) > limit:
+            return ""
+        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
 # Bound pagination, retained JSON and per-key revision comparisons independently.

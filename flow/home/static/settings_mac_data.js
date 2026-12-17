@@ -58,23 +58,30 @@
   function renderData(data, context) {
     const history = data.history || {};
     const agent = data.agent?.label || "your agent";
-    return `<div class="settings-group"><div class="settings-rows settings-mac-data">` +
+    const profile = context.profile;
+    const connected = profile.state.account;
+    const group = title => `<div class="settings-group"><h4>${esc(title)}</h4><div class="settings-rows settings-mac-data">`;
+    return `<div class="settings-rows settings-mac-data"><div class="settings-account">` +
+      profile.identity() +
+      `<button class="btn btn-secondary sm" data-act="data-sync">${connected ? "Manage sync" :
+        profile.state.available ? "Sign in with Google" : "Set up Google Drive"}</button></div>` +
+      (connected ? `<div class="settings-drive"><strong>Google Drive</strong><span>${esc(profile.syncLabel())}</span></div>` : "") +
       row({name: "Your name", value: data.display_name || "Not set", detail: "Shown in your Home greeting", action: "data-name", actionValue: data.display_name || ""}) +
-      actionRow({name: "History", value: history.keeping ? `Kept ${history.days} days` : "Not kept",
-        action: "data-history", label: "Change", actionValue: `${history.choice || "off"}:${history.days || 30}`}) +
-      toggle({name: "Playback", disabled: !history.keeping, on: !!history.keeping && data.playback !== false, action: "data-playback",
-        value: history.keeping ? "Keep up to 10 minutes of new dictations in memory until you quit. Turning this off clears recordings." :
-          history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
-      actionRow({name: `What leaves ${context.HERE}`, value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
-        action: "data-egress", label: "View details"}) +
+      "</div>" + group("File transfer and recovery") +
       actionRow({name: "Export settings", value: "Choose preferences and dictionary entries to save in Downloads",
         action: "data-export", label: "Review"}) +
       actionRow({name: "Import settings", value: "Compare a Flow file with your current choices",
         action: "data-import", label: "Choose file"}) +
       actionRow({name: "Previous settings", value: "Review or remove the copy saved before your last change",
         action: "data-recover", label: "Review"}) +
-      actionRow({name: "Google Drive", value: "Optional sync for preferences and dictionary",
-        action: "data-sync", label: "Manage"}) +
+      "</div></div>" + group("Privacy and storage") +
+      actionRow({name: "History", value: history.keeping ? `Kept ${history.days} days` : "Not kept",
+        action: "data-history", label: "Change", actionValue: `${history.choice || "off"}:${history.days || 30}`}) +
+      toggle({name: "Playback", disabled: !history.keeping, on: !!history.keeping && data.playback !== false, action: "data-playback",
+        value: history.keeping ? "Keep up to 10 minutes of new dictations in memory until you quit. Turning this off clears recordings." :
+          history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
+      actionRow({name: `What leaves ${context.HERE}`, value: `Text for Refine and Ask goes to ${agent}. Your voice stays here.`,
+        action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
         action: "data-report-preview", label: "Preview report"}) +
       actionRow({name: "Start over", value: "Forget history, corrections, snippets, learned words and voice tuning",
@@ -246,12 +253,13 @@
       let state = await command(action, data);
       if (view !== syncView) return;
       if (!state.available) {
-        show({body: "<p>Google sync needs a configured desktop client and a working profile. You can still export and import settings.</p>", confirmLabel: "Done"});
+        show({body: "<p>Google sign-in isn’t set up on this device. You can still transfer preferences and dictionary entries using a file.</p>", confirmLabel: "Done"});
         return;
       }
+      let background = false;
       if (state.busy) {
         show({body: state.account ? "<p>Checking Drive…</p>" : "<p>Continue in your browser…</p>",
-          confirmLabel: "Run in background", onConfirm: () => { ++syncView; },
+          confirmLabel: "Run in background", onConfirm: () => { background = true; },
           onCancel: () => { ++syncView; return context.run(() => command("cancel"), null, false); }});
         while (state.busy && view === syncView) {
           await new Promise(resolve => setTimeout(resolve, 500));
@@ -259,16 +267,30 @@
         }
         if (view !== syncView) return;
       }
+      await context.profile.refresh();
+      if (view !== syncView) return;
+      if (background) {
+        if (document.querySelector("[data-settings-body] .settings-account") &&
+            !document.querySelector("[data-settings-modal]")) context.redraw();
+        return;
+      }
       const error = state.error ? `<p role="alert">${esc(state.error)}</p>` : "";
+      if (action === "disconnect" && !state.account && !state.error) {
+        context.redraw();
+        window.FlowSettings.toast("Google disconnected. Your settings are still on this device.");
+        return;
+      }
       if (!state.account) {
         show({body: error + "<p>Flow uses private app data in Google Drive for your selected settings. Google stores this data. Review both copies before the first sync.</p>" +
           "<p>Disconnect removes the saved sign-in and stops sync. Your local settings and Drive copy remain.</p>" + exclusions,
           confirmLabel: "Sign in with Google", onConfirm: () => manage(context, "connect")});
         return;
       }
-      const last = state.last ? new Date(state.last * 1000).toLocaleString() : "Never";
+
       const review = state.preview;
-      const status = error + `<p>${esc(state.account)} · Last sync · ${esc(last)}</p>` +
+      const status = error + `<div class="settings-account sync-account">${context.profile.identity()}` +
+        (review ? "" : syncButton("disconnect", "Disconnect")) + "</div>" +
+        (review ? "" : `<p>${esc(context.profile.syncLabel())}</p>`) +
         (review?.skipped || state.skipped || []).map(reason => `<p>${esc(reason)}</p>`).join("");
       if (review) {
         if (review.recovery) {
@@ -287,25 +309,31 @@
           "<h3>Google Drive</h3>" + syncSummary(review.remote) +
           "<p>Sync combines distinct entries. For each conflict, check one alternative or leave unchecked to keep the first value shown. Your choice applies everywhere.</p>" + rows,
           confirmLabel: "Approve sync",
-          onCancel: () => context.run(() => command("cancel"), null, false),
+          onCancel: () => context.run(async () => {
+            await command("cancel");
+            await context.profile.refresh();
+            context.redraw();
+          }, null, false),
           onConfirm: choices => manage(context, "approve", {preview: review.id, choices})});
         return;
       }
       const {terms, pairs} = await transfer(context, "review");
       if (view !== syncView) return;
       const enabled = name => state.categories.includes(name);
-      show({body: status + (state.pending ? "<p>Local changes pending</p>" : "") +
-        choice("preferences", "Preferences", !state.categories.length || enabled("preferences")) +
+      show({body: status + (state.categories.length ? "" :
+        "<p>Choose what to sync. Review both copies before uploading.</p>") +
+        (state.pending ? "<p>Local changes pending</p>" : "") +
+        '<div class="sync-choices">' + choice("preferences", "Preferences", !state.categories.length || enabled("preferences")) +
         choice("terms", `Terms (${terms.length}) ${sample(terms)}`, enabled("terms")) +
-        choice("pairs", `Corrections (${pairs.length}) ${sample(pairs)}`, enabled("pairs")) +
-        "<p>Changing categories requires a new preview. Unchecked categories stay in Drive if previously synced.</p>" +
+        choice("pairs", `Corrections (${pairs.length}) ${sample(pairs)}`, enabled("pairs")) + "</div>" +
+        (state.categories.length ? "<p>Changing categories opens a preview. Unchecked categories already in Drive stay there.</p>" : "") +
         (state.categories.length ? syncButton(state.daily ? "disable" : "enable", state.daily ? "Turn off daily sync" : "Turn on daily sync") : "") +
         (state.categories.length ? "<h3>Reset synced values</h3>" +
           syncButton("local", "Reset on this device") + syncButton("everywhere", "Reset everywhere") : "") +
         (state.excluded?.length ? syncButton("resume", "Resume syncing values") : "") +
         (state.snapshot ? "<h3>Previous local copy</h3>" + syncButton("recover", "Review copy") +
           syncButton("forget", "Remove copy") : "") +
-        "<p>" + syncButton("disconnect", "Disconnect") + "</p>" + exclusions,
+        exclusions,
         confirmLabel: "Sync Now", onConfirm: categories => manage(context, "sync", {categories})});
     }, null, false);
   }
@@ -383,8 +411,8 @@
       field.value = dialogDraft["data-name"] = element.dataset.value;
       field.focus();
     },
-    "data-name": (element, context) => context.run(async () => {
-      const {google_name: name} = await context.api("settings/sync", {action: "status"});
+    "data-name": (element, context) => {
+      const name = context.profile.state.google_name;
       const suggestion = name && name.length <= 60 ?
         `<p><button type="button" class="btn btn-secondary sm" data-act="data-google-name" data-value="${esc(name)}">Use Google name · ${esc(name)}</button></p>` : "";
       dialogDraft["data-name"] = element.dataset.value || "";
@@ -395,7 +423,7 @@
         onConfirm: () => context.run(() => context.api("settings/name", {display_name: dialogDraft["data-name"]}), "Name saved"),
       });
       focusSoon("#data-name");
-    }, null, false),
+    },
     "data-playback": (element, context) => {
       const enabled = switchingOn(element);
       return context.run(async () => {
@@ -476,5 +504,5 @@
     },
   };
 
-  window.FlowSettings.registerSection("data", {title: "Your data", render: renderData, actions: dataActions});
+  window.FlowSettings.registerSection("data", {title: "Account & data", render: renderData, actions: dataActions});
 })();

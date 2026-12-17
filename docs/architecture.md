@@ -135,7 +135,10 @@ a call goes out.
 - **Optional Google Drive sync.** The [desktop client](proposals/portable-settings/google-drive.md)
   uses a separate temporary loopback callback for browser authorization with
   PKCE. Only the Drive app-data scope is requested. Refresh grants live in
-  Keychain or Windows Credential Manager. The core serializes manual and
+  Keychain or Windows Credential Manager. For a connected account, Flow
+  caches the optional Google profile thumbnail with its local account record.
+  The image request goes to Google’s image host without the Drive token.
+  Disconnect clears the record. The core serializes manual and
   opt-in daily runs, posting local comparisons and applies to the session.
   Drive files are immutable publications with server-issued IDs. The client
   uses per-entry vector clocks to combine concurrent publications and

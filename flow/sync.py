@@ -101,6 +101,37 @@ class Sync:
                     excluded=self.state.get("excluded", []),
                     last=self.state.get("last"), categories=self.state.get("categories", []))
 
+    def _load_photo(self):
+        with self.lock:
+            account = self.account
+            if not account or "photo" in account or self.disconnecting or self.stop.is_set():
+                return
+            key = self.key
+        # Optional enrichment runs on the requesting Home worker, never the session thread.
+        try:
+            refresh = self.vault.get(key)
+            if not refresh:
+                return
+            photo = self.google.photo(account["id"], refresh)
+            with self.lock:
+                if self.account is account and not self.disconnecting and not self.stop.is_set():
+                    updated = account | {"photo": photo}
+                    _write(self.active, updated)
+                    self.account = updated
+        except Exception:
+            # The account controls must work even offline or with a locked vault.
+            return
+
+    def profile(self, *, load_photo=False):
+        """Header identity and sync status, without any dictionary or review data."""
+        if load_photo:
+            self._load_photo()
+        with self.lock:
+            return dict(available=True, account=self.account.get("label"), photo=self.account.get("photo"),
+                        google_name=self.account.get("name"), busy=self.busy,
+                        error=bool(self.error), review=bool(self.review),
+                        last=self.state.get("last"), daily=self.state.get("daily", False))
+
     def command(self, body):
         action = body.get("action")
         with self.lock:
