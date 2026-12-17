@@ -891,8 +891,8 @@ class TestTheGpuVariantIsAProfileChoice(_Case):
         with mock.patch.object(parakeet, "runtime_installed",
                                return_value=(False, parakeet.INSTALL_HINT)):
             self.assertEqual(parakeet.missing_runtime("gpu"), "")
-            self.assertEqual(parakeet.missing_runtime("fp32"), parakeet.ADDON_HINT)
-            self.assertEqual(parakeet.missing_runtime("int8"), parakeet.ADDON_HINT)
+            self.assertEqual(parakeet.missing_runtime("fp32"), parakeet.INSTALL_HINT)
+            self.assertEqual(parakeet.missing_runtime("int8"), parakeet.INSTALL_HINT)
         with mock.patch.object(parakeet, "gpu_backend", return_value=("", "no GPU here")):
             self.assertEqual(parakeet.missing_runtime("gpu"), "no GPU here")
 
@@ -924,61 +924,9 @@ class TestTheGpuVariantIsAProfileChoice(_Case):
 
 
 class TestTheMainPathKnowsTheGpuBuild(unittest.TestCase):
-    def pick(self, engine, saved, variant, missing="", model=True):
-        from flow.__main__ import _engine
-
-        said = []
-        with mock.patch.object(parakeet, "missing_runtime", return_value=missing), \
-                mock.patch.object(parakeet, "model_present", return_value=model), \
-                mock.patch.object(parakeet, "fetch") as fetching, \
-                mock.patch.object(parakeet, "download_size", return_value=976_492_004), \
-                mock.patch("flow.__main__.say", said.append):
-            got = _engine(mock.Mock(engine=engine), saved=saved,
-                          variant=variant)
-        return got, said, fetching
-
-    def test_a_saved_gpu_choice_with_no_backend_falls_back_with_the_backends_reason(self):
-        (engine, _w), said, fetching = self.pick("auto", "parakeet", "gpu",
-                                                 missing="no GPU with a CUDA or Vulkan driver")
-        self.assertEqual(engine, "whisper")
-        self.assertIn("no GPU with a CUDA or Vulkan driver", " ".join(said))
-        fetching.assert_not_called()
-
-    def test_a_saved_gpu_choice_that_is_ready_is_parakeet(self):
-        (engine, why), _s, fetching = self.pick("auto", "parakeet", "gpu")
-        self.assertEqual(engine, "parakeet")
-        fetching.assert_not_called()
-
-    def test_saved_gpu_weights_with_the_wrong_helper_name_the_missing_backend(self):
-        from flow.__main__ import _saved_parakeet_engine
-
-        with mock.patch.object(parakeet, "gpu_backend", return_value=("vulkan", "")), \
-                mock.patch.object(parakeet, "runtime_present",
-                                  side_effect=lambda backend: backend == "cuda"), \
-                mock.patch.object(parakeet, "model_present",
-                                  side_effect=lambda key, model_dir=None: model_dir is not None), \
-                mock.patch.object(parakeet, "fetch") as fetching, \
-                mock.patch("flow.__main__.say") as say:
-            self.assertEqual(_saved_parakeet_engine("gpu")[0], "whisper")
-        self.assertIn("Vulkan helper", say.call_args.args[0])
-        here = "this Mac" if sys.platform == "darwin" else "this PC"
-        self.assertIn(f"model files are already on {here}", say.call_args.args[0])
-        fetching.assert_not_called()
-
-    def test_the_flag_downloads_the_gpu_build_saying_both_sources_and_the_total(self):
-        (engine, _w), said, fetching = self.pick("parakeet", "whisper", "gpu", model=False)
-        self.assertEqual(engine, "parakeet")
-        fetching.assert_called_once()
-        self.assertEqual(fetching.call_args.args[0], "gpu")
-        self.assertIn("huggingface.co and github.com", said[0])
-        self.assertIn("931 MB", said[0])
-        self.assertTrue(all(s.isascii() for s in said))
-
     def test_the_factory_builds_the_gpu_transcriber_for_a_gpu_choice(self):
-        from flow.__main__ import _parakeet_transcriber
-
         with mock.patch.object(parakeet, "model_present", return_value=True):
-            t = _parakeet_transcriber(None, "gpu")
+            t = parakeet.make_transcriber("gpu")
         self.assertIsInstance(t, parakeet.ParakeetGpuTranscriber)
 
 

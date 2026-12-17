@@ -472,7 +472,6 @@ class TestTheStartupBlockSaysWhatItRefusedAndWhatItRegistered(unittest.TestCase)
     """
 
     def launch(self, hotkeys) -> str:
-        import flow.asr
         import flow.ui_compact
 
         import flow.__main__ as mod
@@ -482,7 +481,6 @@ class TestTheStartupBlockSaysWhatItRefusedAndWhatItRegistered(unittest.TestCase)
         with profile_carrying(hotkeys), \
                 mock.patch.object(hotkey, "user32", fake), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as pill, \
                 contextlib.redirect_stdout(out):
             self.assertEqual(mod.main(["--no-speak", "--no-lexicon"]), 0)
@@ -710,7 +708,6 @@ class TestAltGrKeepsItsCharacters(unittest.TestCase):
                 self.assertLessEqual(len(line), 105)
 
     def test_the_startup_block_says_it_before_the_combos(self):
-        import flow.asr
         import flow.ui_compact
 
         import flow.__main__ as mod
@@ -719,7 +716,6 @@ class TestAltGrKeepsItsCharacters(unittest.TestCase):
         with profile_carrying({}), \
                 mock.patch.object(hotkey, "user32", AltGrUser32(GERMAN)), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as pill, \
                 contextlib.redirect_stdout(out):
             self.assertEqual(mod.main(["--no-speak", "--no-lexicon"]), 0)

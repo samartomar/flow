@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow.lexicon import MAX_TERMS, append_pair, pairs  # noqa: E402
+from flow.lexicon import append_pair, pairs  # noqa: E402
 from flow.profile import PROMOTE_AFTER, Profile  # noqa: E402
 
 
@@ -147,17 +147,13 @@ class TestTheTapWritesOneLine(Temp):
         self.assertIn(("semir", "Samir"),
                       pairs(self.path.read_text(encoding="utf-8")))
 
-    def test_the_shared_cap_refuses_the_sixty_fifth_entry_and_says_why(self):
-        # `MAX_TERMS` is one budget over terms and corrections together (section 8), and
-        # a silent drop past it is the library-truncation failure the cap exists to
-        # prevent — the same failure this project already found once.
-        self.path.write_text("".join(f"term{i}\n" for i in range(MAX_TERMS)),
+    def test_plain_words_survive_the_sixty_fifth_entry(self):
+        self.path.write_text("".join(f"term{i}\n" for i in range(64)),
                              encoding="utf-8")
         before = self.path.read_text(encoding="utf-8")
         reason = append_pair(self.path, "semir", "Samir")
-        self.assertIn(str(MAX_TERMS), reason)
-        self.assertEqual(self.path.read_text(encoding="utf-8"), before,
-                         "a refused write still changed the file")
+        self.assertEqual(reason, "")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before + "semir -> Samir\n")
 
     def test_a_missing_directory_is_created_rather_than_refused(self):
         # `ensure` makes the parent, which is what puts `~/.flow/lexicon.txt` there on a
@@ -312,20 +308,15 @@ class TestTheMenuCarriesTheOffers(Temp):
         self.assertEqual(p.offered_pairs(), [])
         self.assertEqual(Profile(p.path).offered_pairs(), [], "not written to disk")
 
-    def test_a_full_lexicon_refuses_the_tap_and_says_so(self):
-        # The cap is shared, and a tap that silently did nothing would be the worst of
-        # both: the user consented and nothing happened.
-        self.path.write_text("".join(f"term{i}\n" for i in range(MAX_TERMS)),
+    def test_tapping_an_offer_after_sixty_four_entries_adds_it(self):
+        self.path.write_text("".join(f"term{i}\n" for i in range(64)),
                              encoding="utf-8")
         p = tmp_profile()
         for _ in range(PROMOTE_AFTER):
             p.learn_pair("semir", "Samir")
         top = self._menu(p)[0]
-        pill_note = None
         self._command(top, "semir")()
-        for call in self._notes:
-            pill_note = call
-        self.assertIn(str(MAX_TERMS), pill_note or "")
+        self.assertEqual(pairs(self.path.read_text(encoding="utf-8")), [("semir", "Samir")])
 
 
 if __name__ == "__main__":

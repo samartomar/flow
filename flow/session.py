@@ -29,7 +29,7 @@ import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
 from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
-from .asr import Transcriber, WhisperTranscriber
+from .asr import Transcriber
 from .clean import draft_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
@@ -1082,9 +1082,11 @@ class Session:
         background_mic: bool = False,
         linger_mic: bool = sys.platform != "darwin",
     ) -> None:
-        # `mic` and `asr` are injectable so the state machine can be tested without a
-        # microphone or a 141 MB model — the routing logic is where the subtle bugs live.
-        self.asr = asr or WhisperTranscriber()
+        if asr is None:
+            from .parakeet import default_transcriber
+
+            asr = default_transcriber()
+        self.asr = asr
         #: Lite (product.md): the draft is copied rather than pasted. Nothing in the
         #: state machine changes — routing, the draft, the thread and every refusal are
         #: the same brain — so this is read in exactly one place, the note that would
@@ -1101,16 +1103,9 @@ class Session:
         self._mic_open_until = 0.0
         self.gate = SpeechGate()
         self.worker = DecodeWorker(self.asr)
-        #: How `set_engine` makes a transcriber it has not built yet: `factory(name)`.
-        #: Set by `__main__`, which knows what each engine is built from (the asked-for
-        #: models, the lexicon, the speaker's baseline, the device). None means this
-        #: session cannot change engine live — a test's fake, or `--calibrate`.
+        # Home switches between qualified builds using the same lexicon.
         self.engine_factory = None
-        #: Every transcriber this session has run, by engine name, so switching back
-        #: reuses the one that already holds the user's tier choice and baseline.
         self._engines: dict[str, Transcriber] = {}
-        self._model_request: object | None = None
-        self._ready_whisper: WhisperTranscriber | None = None
         self._switching_engine = False
         #: A switch waiting for idle, as (engine, variant) - see `set_engine`.
         self._pending_engine: tuple[str, str | None] | None = None
@@ -2442,7 +2437,7 @@ class Session:
 
         **`announce()`, not `describe()` — this is the fix for the spoken sign-off.**
         The event used to carry `describe()`, which quotes the rejected text and its
-        evidence, and the compact surface *speaks* its events. So a Whisper
+        evidence, and the compact surface *speaks* its events. So a
         hallucination on silence came back out of the speaker as a sentence nobody in
         the room had said: "dropped 'Thank you for watching.' (empty, ns=0.85 lp=-1.10,
         final)". A burst of near-empty captures from the flaky tap gesture produced a
@@ -2467,7 +2462,7 @@ class Session:
             # History page can hand the words back — the recovery P2 promised and a
             # bubble note that scrolls away never delivered.
             if getattr(drop, "final", False) and drop.text.strip():
-                # Whisper can reject a segment and accept another from the
+                # A decoder can reject a segment and accept another from the
                 # same recording. Never give the rejection the kept words.
                 decode = self._rejected_decode
                 if decode and decode.get("heard", "").strip() == drop.text.strip():
@@ -2670,7 +2665,7 @@ class Session:
 
         **The utterance in flight is decoded, not discarded.** Those are seconds of
         speech somebody actually said, and invariant 4's one forbidden outcome is losing
-        words quietly. Whisper decodes a truncated utterance perfectly well — that is
+        words quietly. A decoder can transcribe a truncated utterance perfectly well — that is
         already the bargain `MAX_UTTERANCE_SEC` strikes at 24 s, where the cut lands on
         an audio block rather than on a word — and the same call is already made one
         pump along, where speech in flight when a spoken reply begins is committed
@@ -2968,8 +2963,7 @@ class Session:
                 # anything, which is precisely when they most want to see it.
                 if self.state not in (State.REFINING, State.ASKING):
                     self._set_state(State.LISTENING)
-                # Risk 7: never let one utterance cross Whisper's 30 s mel window,
-                # past which decode cost stops being flat.
+                # Bound the size and latency of each decode during continuous speech.
                 if self._utter_sec() >= MAX_UTTERANCE_SEC:
                     self._finalise()
             elif stopped:
@@ -4760,70 +4754,10 @@ class Session:
             self.profile.save()
         self._emit("note", f"the agent CLI gets {self._cli_timeout:.0f} s per call")
 
-    def set_models(self, partial: str | None, final: str | None,
-                   device: str | None = None, *, installed_only: bool = False) -> bool:
-        """Choose the speech models, mid-session. None means what this device should run.
-
-        An installed-only choice loads in parallel with the live decoder. Once the tiers
-        are ready and the session is idle, the worker takes them and the profile is saved.
-        Other callers retain the lazy swap followed by a background preload.
-        """
-        swap = getattr(self.asr, "swap", None)
-        if not callable(swap):
-            self._emit("note", "this speech engine has no models to choose between")
-            return False
-        partial = (partial or "").strip() or None
-        final = (final or "").strip() or None
-        self._model_request = None
-        self._ready_whisper = None
-        if installed_only:
-            current = self.asr
-            request = self._model_request = object()
-            self._engine_result = None
-
-            def ready(candidate: WhisperTranscriber | None, error: str = "") -> None:
-                if self._model_request is not request or self.asr is not current or self._closed:
-                    return
-                self._model_request = None
-                self._ready_whisper = candidate
-                if error:
-                    self._engine_failed("whisper", "", f"could not switch speech models: {error}")
-
-            def prepare() -> None:
-                try:
-                    candidate = current.installed_replacement(partial, final, device)
-                except Exception as exc:
-                    self.post(lambda error=str(exc): ready(None, error))
-                    return
-                self.post(lambda: ready(candidate))
-
-            threading.Thread(target=prepare, daemon=True, name="swap-models").start()
-            self._emit("note", "loading the installed speech models")
-            return True
-        if self.profile is not None:
-            self.profile.partial_model = partial
-            self.profile.final_model = final
-            if device is not None:
-                self.profile.decode_device = device
-            self.profile.save()
-
-        def run() -> None:
-            try:
-                changed = swap(partial, final, device)
-            except Exception as exc:
-                self._emit("error", f"could not switch speech models: {exc}")
-                return
-            if changed:
-                self._warm()
-
-        threading.Thread(target=run, daemon=True, name="swap-models").start()
-        self._emit("note", "switching speech models - the next words may wait on the load")
-        return True
-
     @property
     def engine(self) -> str:
-        """Which speech engine decodes now: "whisper", "parakeet" or "native"."""
-        return getattr(self.asr, "engine", "whisper")
+        """Which speech engine decodes now: "parakeet" or "native"."""
+        return getattr(self.asr, "engine", "")
 
     @property
     def engine_variant(self) -> str:
@@ -4841,15 +4775,6 @@ class Session:
     def _engine_key(name: str, variant: str) -> str:
         return f"{name}:{variant}" if variant else name
 
-    def whisper_model_names(self):
-        """The tiers a switch back to Whisper would load, including launch overrides."""
-        if sys.platform == "darwin" and getattr(getattr(self, "home", None), "build_choices", ()):
-            return None
-        whisper = self._engines.get("whisper")
-        if whisper is None and self.engine_factory is not None:
-            whisper = self.engine_factory("whisper", "")
-        return getattr(whisper, "names", None)
-
     def engine_hard_refusal(self, name: str, variant: str | None = None) -> str:
         """Why the engine can never change to `name` *as things stand*, or "".
 
@@ -4860,9 +4785,6 @@ class Session:
         """
         from .profile import ENGINES
 
-        if (name != "parakeet" and sys.platform == "darwin"
-                and getattr(getattr(self, "home", None), "build_choices", ())):
-            return "Mac recognition uses Parakeet"
         if name not in ENGINES:
             return "Flow does not know that speech engine"
         if getattr(self, "_closed", False):
@@ -4914,7 +4836,7 @@ class Session:
         return ""
 
     def set_engine(self, name: str, variant: str | None = None) -> bool:
-        """Change the speech engine live, to "whisper" or "parakeet". True when it is
+        """Switch Parakeet builds between utterances. True when it is
         happening or has been queued; False when refused.
 
         `variant` ("fp32" or "int8") picks Parakeet's build, and is how the same swap that
@@ -4931,8 +4853,7 @@ class Session:
         waiting for. `engine_switch()` is what the page shows.
 
         When nothing is in the way, the new transcriber is built and **loaded on a thread
-        of its own** - Parakeet's 3 to 5 s, or Whisper's models if this is the first time
-        back - and only then swapped in on this thread: `DecodeWorker.swap` re-checks that
+        of its own** and only then swapped in on this thread. DecodeWorker.swap checks
         nothing is decoding, the new one replaces `self.asr`, and the old one is unloaded
         last, so no decode is ever handed a transcriber that is being torn down. If the
         person started talking while it loaded, the loaded engine is kept (not reloaded) and
@@ -4948,7 +4869,6 @@ class Session:
                 return False
             self._emit("note", f"speech engine: {why}")
             return False
-        self._model_request = self._ready_whisper = None
         want = self._parakeet_variant(variant) if name == "parakeet" else ""
         label = f"{name} ({want})" if want else name
         if self._switching_engine:
@@ -5004,9 +4924,8 @@ class Session:
             self._engine_result = {"state": "done", "engine": name, "variant": want,
                                    "reason": "", "at": time.monotonic()}
             self.asr = new
-            self._model_request = self._ready_whisper = None
-            old_engine = getattr(old, "engine", "whisper")
-            if not (managed and sys.platform == "darwin" and old_engine != "parakeet"):
+            old_engine = getattr(old, "engine", "")
+            if old_engine == "parakeet":
                 self._engines[self._engine_key(old_engine, getattr(old, "variant", ""))] = old
             self._engines[key] = new
             if old is not new:
@@ -5033,16 +4952,7 @@ class Session:
             from .parakeet import GpuStartFailed
 
             try:
-                if isinstance(new, WhisperTranscriber):
-                    from .home.models import BY_NAME, BY_RETIRED, complete
-
-                    for model_name in dict.fromkeys(new.names):
-                        spec = BY_NAME.get(model_name) or BY_RETIRED.get(model_name)
-                        if spec and not complete(spec.repo):
-                            raise ValueError(f"Download {model_name} on the Models page first")
-                    new.load(local_files_only=True)
-                else:
-                    new.load()
+                new.load()
                 warm = getattr(new, "warmup", None)
                 if callable(warm):
                     warm()
@@ -5089,12 +4999,11 @@ class Session:
         A switch whose engine is already loading cannot be taken back - the load is on a
         thread that cannot be interrupted - so this is only for the wait.
         """
-        if self._pending_engine is None and self._ready_whisper is None:
+        if self._pending_engine is None:
             if self._engine_result and self._engine_result["state"] == "failed":
                 self._engine_result = None
             return False
         self._pending_engine = None
-        self._ready_whisper = None
         self._engine_result = None
         self._emit("note", "speech engine: switch cancelled")
         return True
@@ -5117,10 +5026,6 @@ class Session:
 
         if self._switching_engine and self._switching_to is not None:
             return shape("loading", *self._switching_to)
-        if self._model_request is not None:
-            return shape("loading", "whisper", "")
-        if self._ready_whisper is not None:
-            return shape("waiting", "whisper", "", "waiting for the decoder")
         if self._pending_engine is not None:
             name, variant = self._pending_engine
             want = self._parakeet_variant(variant) if name == "parakeet" else ""
@@ -5145,15 +5050,6 @@ class Session:
         noticed on the frame it happens, with no timer and no polling of its own. Cheap
         when nothing is queued: one attribute test.
         """
-        candidate = getattr(self, "_ready_whisper", None)
-        if candidate is not None and not self._engine_busy() and self.worker.swap(candidate):
-            self._ready_whisper = None
-            self.asr = self._engines["whisper"] = candidate
-            if self.profile is not None:
-                self.profile.partial_model, self.profile.final_model = candidate.asked
-                self.profile.decode_device = candidate._device
-                self.profile.save()
-            self._emit("note", "speech models switched")
         pending = getattr(self, "_pending_engine", None)
         if pending is None or self._switching_engine or self._engine_busy():
             return

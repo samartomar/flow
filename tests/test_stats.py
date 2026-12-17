@@ -695,14 +695,14 @@ class TestTheStatsFlagPrintsExactlyThis(Planted):
         # loaded a 141 MB model to print three lines would not be run twice.
         # The window watched is the one a launch builds: the compact pill, Flow's only
         # one since 2026-11-23 (decisions.md, "One surface").
-        import flow.asr
+        import flow.parakeet
         import flow.ui_compact
 
         import flow.__main__ as mod
 
         self.an_ordinary_day()
         with mock.patch.object(mod, "Session") as session, \
-                mock.patch.object(flow.asr, "WhisperTranscriber") as asr, \
+                mock.patch.object(flow.parakeet, "make_transcriber") as asr, \
                 mock.patch.object(flow.ui_compact, "CompactPill") as pill:
             code, _lines = self.run_flag()
         self.assertEqual(code, 0)

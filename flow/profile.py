@@ -349,14 +349,7 @@ REFINE_KINDS = kinds.ORDER
 #: How many styles of their own somebody may keep. A picker, not a library.
 STYLES_MAX = 24
 
-#: Where decoding may run, as `--decode-device` spells it. Spelled here rather than
-#: imported from `flow/asr.py`, which pulls in numpy and the decoder: this module is read
-#: on every launch and by `flow --stats`, which loads no model.
-DECODE_DEVICES = ("auto", "cuda", "cpu")
-#: The speech engines a person can choose and have remembered. `native` (macOS on-device
-#: speech) is deliberately not here: it is reached by `--engine native` or by `auto` when
-#: Whisper has nothing to run, and nothing on the Models page can choose it yet.
-ENGINES = ("whisper", "parakeet")
+ENGINES = ("parakeet",)
 #: Which build of Parakeet: "auto" is the most accurate one that is on this PC (fp32, else
 #: int8), and fp32 to be downloaded when neither is. Kept as a literal here so the profile
 #: never imports the engine; `flow.parakeet.VARIANT_CHOICES` is the same list.
@@ -673,20 +666,6 @@ class Profile:
         #: additive, schema stays 1, and every one reads absent as "what Flow did before
         #: this field existed", so an older profile launches exactly as it always did.
         #:
-        #: The speech models, by name, or None for whatever the device should run
-        #: (`asr.default_models`). A flag still wins over these, as `--voice` wins over
-        #: `voice`: a flag is a decision for one launch, this is the standing preference.
-        self.partial_model: str | None = None
-        self.final_model: str | None = None
-        #: "auto", "cuda" or "cpu" — `--decode-device`, remembered.
-        self.decode_device: str = "auto"
-        #: "whisper" or "parakeet" — the engine the Models page chose, remembered.
-        #: `--engine` on the command line wins for one launch. **"" means nobody has
-        #: chosen**, and is what lets `--engine auto` decide (Parakeet on the GPU when this
-        #: PC has one, decisions.md 2026-10-05): a "whisper" here is a choice and `auto`
-        #: leaves it alone. It used to default to "whisper", which made "never chosen" and
-        #: "chose Whisper" the same string - and so a profile written before this change
-        #: that says "whisper" is read as a choice, because that is the safe way to be wrong.
         self.engine: str = ""
         #: Auto resolves to English. Only a successful load sets speech_build.
         self.parakeet_model: str = "auto"
@@ -910,12 +889,6 @@ class Profile:
         self.cli_models = tuple(
             take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
         )
-        self.partial_model = take("partial_model", _text)
-        self.final_model = take("final_model", _text)
-        self.decode_device = take("decode_device", _text, "auto")
-        if self.decode_device not in DECODE_DEVICES:
-            self.faults.append("decode_device")
-            self.decode_device = "auto"
         self.engine = take("engine", _text, "")
         if self.engine and self.engine not in ENGINES:
             self.faults.append("engine")
@@ -1078,9 +1051,6 @@ class Profile:
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),
-            "partial_model": self.partial_model,
-            "final_model": self.final_model,
-            "decode_device": self.decode_device,
             "engine": self.engine,
             "parakeet_model": self.parakeet_model,
             "speech_build": self.speech_build,

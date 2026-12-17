@@ -24,7 +24,6 @@ import math
 import os
 import sys
 
-from .asr import CUDA_MODEL, DEVICE, FINAL_MODEL, PARTIAL_MODEL
 from .lexicon import DEFAULT_PATH, NUL_PATH, Lexicon
 from .profile import DESIGN_DEFAULT, DESIGNS
 from .refine import MAX_TIMEOUT_SEC
@@ -288,7 +287,7 @@ def _mac_hands(profile, keys: bool, paste: bool, diag):
     did before the helper existed. Every line about it is `keys_mac.start`'s, in the
     `chord` block where a Windows launch prints its own.
 
-    Imported late for `_native_transcriber`'s reason: a Windows launch never touches it.
+    Import late so Windows never imports the Mac helper.
     """
     from . import keys_mac
     from .profile import ASK_CHORD_DEFAULT, CHORD_DEFAULT
@@ -309,197 +308,6 @@ def _mac_hands(profile, keys: bool, paste: bool, diag):
     return hotkeys, helper
 
 
-def _native_transcriber():
-    """Import late, so a Windows launch never touches the macOS-only module."""
-    from .native import NativeTranscriber
-
-    return NativeTranscriber()
-
-
-def _parakeet_transcriber(lexicon, variant: str | None = None):
-    """Import late, so a launch without the `[parakeet]` extra never touches onnx-asr.
-
-    `variant` is the profile's `parakeet_model` ("auto", "fp32", "int8" or None), resolved
-    here to the build this launch will actually run.
-    """
-    from .parakeet import make_transcriber
-
-    return make_transcriber(variant, lexicon)
-
-
-def _parakeet_engine(variant: str | None = None) -> tuple[str, str]:
-    """`--engine parakeet`: check the runtime, fetch the model if needed, or say why not.
-
-    Fetching happens here, before the window, because the alternative to a download that
-    fails is Whisper and only this point can still choose it. It says what it is doing and
-    how big it is first: gigabytes arriving behind a silent console would be indistinguishable
-    from a hang. The build is the profile's choice (`variant`), or fp32 when nothing is here.
-    Every refusal says why and names the fallback, like `--engine native`.
-    """
-    from . import parakeet
-
-    key = parakeet.resolve_variant(variant)
-    why = parakeet.missing_runtime(key)
-    if why:
-        say(f"--engine parakeet unavailable: {why}; using whisper")
-        return "whisper", ""
-    if not parakeet.model_present(key):
-        say(f"engine: the Parakeet {key} model is not on this PC - downloading "
-            f"{parakeet.download_size(key) / 1024 ** 2:.0f} MB from {parakeet.sources(key)} "
-            f"into {parakeet.variant_dir(key)} (once)")
-        shown = [-1]
-
-        def progress(done: int, total: int) -> None:
-            # A line per tenth, not a line per megabyte: this is a console, not a bar.
-            tenth = int(10 * done / total) if total else 0
-            if tenth != shown[0] and tenth < 10:
-                shown[0] = tenth
-                say(f"  parakeet download {10 * tenth}%")
-
-        try:
-            parakeet.fetch(key, progress=progress)
-        except parakeet.NotAvailable as exc:
-            say(f"--engine parakeet unavailable: {exc}; using whisper")
-            return "whisper", ""
-    return "parakeet", " (--engine parakeet)"
-
-
-def _saved_parakeet_engine(variant: str | None = None) -> tuple[str, str]:
-    """The Parakeet the Models page chose last time, if this launch can run it.
-
-    Unlike `--engine parakeet` this **never downloads**: a flag is somebody asking right
-    now and is told what is happening; a remembered choice is a launch that must not sit
-    behind gigabytes before the pill appears. So a runtime or a model that has gone missing
-    is a line saying so and Whisper for this launch — the saved choice is left alone, so
-    it takes effect again the moment the add-on or the model is back, and the Models page
-    is where the download is offered.
-    """
-    from . import parakeet
-
-    key = parakeet.resolve_variant(variant)
-    why = parakeet.missing_runtime(key)
-    if why:
-        say(f"Parakeet was chosen on the Models page but {why}; using whisper this time")
-        return "whisper", ""
-    if not parakeet.model_present(key):
-        if key == "gpu" and parakeet.model_present(key, parakeet.variant_dir(key)):
-            backend, _ = parakeet.gpu_backend()
-            label = parakeet.BACKEND_LABEL.get(backend, "GPU")
-            here = "this Mac" if sys.platform == "darwin" else "this PC"
-            say(f"Parakeet's model files are already on {here}. The {label} helper "
-                f"is missing - Flow Home > Models downloads it; using whisper this time")
-            return "whisper", ""
-        say(f"Parakeet was chosen on the Models page but its {key} model is not on this PC "
-            f"({parakeet.download_size(key) / 1024 ** 2:.0f} MB) - Flow Home > Models "
-            f"downloads it; using whisper this time")
-        return "whisper", ""
-    return "parakeet", " (chosen on the Models page)"
-
-
-def _gpu_auto(args, saved: str, variant: str | None, whisper_asked: bool) -> str:
-    """What `--engine auto` does about the Parakeet GPU build: "use", "fetch" or "".
-
-    "" when auto is not allowed to decide at all: a saved engine is a choice somebody made,
-    a Whisper model named by a flag (`--model`, `--final-model`, `--partial-model`) is
-    somebody asking for Whisper by its tier, and a saved Parakeet build that is not the GPU
-    one is a choice of build. Otherwise it needs a GPU backend on this PC (`gpu_backend`,
-    which is the CUDA or Vulkan question), and then "use" when the build and its helper are
-    installed, or "fetch" when they are not - which `_engine` answers with Whisper for this
-    launch and `_background_gpu_fetch` with the download that takes over when it lands.
-    """
-    if args.engine != "auto" or saved or whisper_asked or variant not in (None, "auto", "gpu"):
-        return ""
-    from . import parakeet
-
-    if not parakeet.gpu_backend()[0]:
-        return ""
-    return "use" if parakeet.model_present("gpu") else "fetch"
-
-
-def _engine(args, *, saved: str = "", variant: str | None = None,
-            whisper_asked: bool = False) -> tuple[str, str]:
-    """Compatibility selection for platforms still supporting the legacy CLI."""
-    if args.engine == "whisper":
-        return "whisper", ""
-    if args.engine == "parakeet":
-        return _parakeet_engine(variant)
-    if args.engine == "auto" and saved == "parakeet":
-        return _saved_parakeet_engine(variant)
-    gpu = _gpu_auto(args, saved, variant, whisper_asked)
-    if gpu == "use":
-        return "parakeet", " (auto: a GPU is here and the Parakeet GPU build is installed)"
-    if gpu == "fetch":
-        from . import parakeet
-
-        return "whisper", (f" (the Parakeet GPU build, "
-                           f"{parakeet.download_size('gpu') / 1024 ** 2:.0f} MB, is downloading "
-                           "in the background; Flow switches to it when it lands - Flow Home > "
-                           "Models shows it)")
-    if args.engine == "native":
-        say("Apple speech is available only during an existing Mac migration; using whisper")
-    return "whisper", ""
-
-
-def _background_gpu_fetch(home, args, saved: str, variant: str | None,
-                          whisper_asked: bool) -> bool:
-    """Start the Parakeet GPU download that `_engine` promised, if it promised one.
-
-    **It lives on `Home`, not here and not on the window.** `Home.models` is the
-    `ModelManager` the Models page downloads through, and it is built with the session, not
-    with the window: its downloads run on threads of their own and `Home._downloaded`
-    posts the switch to the session when one lands, which is the "download first, then take
-    over" path a click on "Download & use" takes - with the status strip, the queue while
-    you are talking, and a failure reported in the strip. So a Flow whose window was never
-    opened still downloads and switches, and nothing here re-implements any of it. Only the
-    request is new: the same `start(..., then_use="engine")` the page's button makes.
-
-    Run after `Home` exists and the session is up; returns whether a download was started.
-    """
-    if _gpu_auto(args, saved, variant, whisper_asked) != "fetch":
-        return False
-    from .home.models import PARAKEET_GPU
-
-    home.models.downloads.start(PARAKEET_GPU, then_use="engine")
-    return True
-
-
-def _recognition_options(ap: argparse.ArgumentParser) -> None:
-    """Mac chooses the qualified build for its hardware. Other platforms keep their CLI."""
-    if sys.platform == "darwin":
-        ap.set_defaults(engine="auto", partial_model=None, final_model=None, model=None,
-                        decode_device=None)
-        return
-    ap.add_argument(
-        "--partial-model", default=None,
-        help=f"fast model for live partials (latency-bound, R4; default "
-             f"{PARTIAL_MODEL} on CPU, {CUDA_MODEL} on GPU)",
-    )
-    ap.add_argument(
-        "--final-model", default=None,
-        help=f"stronger model for the text that gets pasted (accuracy-bound; default "
-             f"{FINAL_MODEL} on CPU, {CUDA_MODEL} on GPU)",
-    )
-    ap.add_argument(
-        "--model", default=None,
-        help="pin BOTH tiers to one model (benchmarking, or a low-memory machine)",
-    )
-    ap.add_argument(
-        # None rather than DEVICE, so a launch that did not ask can be told apart from
-        # one that asked for "auto": the first follows the profile, the second wins.
-        "--decode-device", default=None, choices=("auto", "cuda", "cpu"),
-        help="where decoding runs (default auto: the GPU when there is a working one; "
-             "Flow Home remembers a choice)",
-    )
-    ap.add_argument(
-        "--engine", default="auto", choices=("auto", "whisper", "native", "parakeet"),
-        help="which decoder: whisper (faster-whisper) or parakeet (NVIDIA Parakeet: "
-             "the GPU build through parakeet.cpp, or onnx-asr on the CPU with the "
-             "[parakeet] extra). Default auto: Parakeet's GPU build on a PC with a GPU "
-             "backend (downloaded in the background on the first run, Whisper until it "
-             "lands), else whisper. A saved choice in Models or a --model flag wins",
-    )
-
-
 def main(argv: list[str] | None = None) -> int:
     # First, before anything resolves anything. Windows searches the current directory
     # ahead of PATH for a bare executable name, and Flow is launched *inside* project
@@ -517,7 +325,6 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
     ap = argparse.ArgumentParser(prog="flow", description=__doc__)
-    _recognition_options(ap)
     ap.add_argument(
         "--lexicon", default=None,
         help=f"personal terms to bias decoding toward (default {DEFAULT_PATH})",
@@ -772,8 +579,6 @@ def _run_app(args, desktop_launch=None) -> int:
         from .inject_mac import paste, take_warnings
     from .ui import Pill, apply_panel_width, apply_place, panel_width
 
-    from .asr import WhisperTranscriber
-
     clis = [c.name for c in available()]
     pinned = None
     if args.cli:
@@ -818,98 +623,23 @@ def _run_app(args, desktop_launch=None) -> int:
                        else REFINE_TIMEOUT_SEC)
     say(f"CLI timeout: {cli_timeout:.0f}s per call")
 
-    # The device first, because which model each tier should be depends on it: a GPU
-    # runs one strong model for both paths and a CPU cannot. Named out loud for the same
-    # reason the models are — the two answers are a 3.7 s final decode and a 0.3 s one,
-    # and somebody whose GPU quietly did not engage has no other way to tell.
-    from .asr import cuda_reason, default_models, resolve_device
-
-    asked_partial = (args.model or args.partial_model
-                     or (profile.partial_model if profile is not None else None))
-    asked_final = (args.model or args.final_model
-                   or (profile.final_model if profile is not None else None))
-    decode_device = (args.decode_device
-                     or (profile.decode_device if profile is not None else None)
-                     or DEVICE)
-
-    def decode_plan() -> tuple[str, str, list[str]]:
-        """Both tier names, and the startup lines that name the device and them.
-
-        **Resolving the device is what loads CUDA** — ctranslate2's import and the
-        runtime probe, 310 ms measured on this machine — and it used to run here, in
-        front of the window. The transcriber resolves the same answer on its own the
-        first time it needs one, so nothing below depends on asking now; the lines are
-        said from a thread once the pill is up. Asked before the window in exactly one
-        case: a Mac deciding `--engine auto`, which needs the names to ask whether the
-        models are on disk.
-
-        `cuda_reason()` rather than one sentence for every way this can be CPU: "no
-        NVIDIA device" and "the runtime is not installed" are the same line to write
-        and a completely different line to read, and only the second is something the
-        reader can act on.
-        """
-        resolved = resolve_device(decode_device)
-        lines = [f"decoding on: {resolved}"
-                 + ("" if resolved != "cpu" or decode_device == "cpu"
-                    else f" ({cuda_reason()})")]
-        default_partial, default_final = default_models(resolved)
-        return asked_partial or default_partial, asked_final or default_final, lines
-
     from . import parakeet
 
-    saved_engine = profile.engine if profile is not None else ""
-    saved_variant = profile.parakeet_model if profile is not None else None
-    # A flag that names a Whisper model is asking for Whisper, whatever `auto` would pick.
-    whisper_asked = bool(args.model or args.partial_model or args.final_model)
-    build_choices = ()
-    selected_build = ""
-    active_variant = saved_variant
     saved_build = getattr(profile, "speech_build", "")
-    if args.engine == "auto" and not whisper_asked:
-        backend = "" if args.decode_device == "cpu" else parakeet.gpu_backend()[0]
-        selected_build, build_choices = parakeet.language_choices(
-            backend, saved_build, use_cache=not args.decode_device)
-        if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
-            # Surface the missing runtime in setup instead of switching engines.
-            build_choices = (selected_build, *build_choices)
-    if build_choices:
-        engine, engine_why = "parakeet", ""
-        active_variant = selected_build
-    else:
-        engine, engine_why = _engine(
-            args, saved=saved_engine, variant=saved_variant,
-            whisper_asked=whisper_asked)
+    backend = parakeet.gpu_backend()[0]
+    selected_build, build_choices = parakeet.language_choices(backend, saved_build)
+    if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
+        # Keep the requested language visible when its runtime needs repair.
+        build_choices = (selected_build, *build_choices)
 
     def say_models() -> None:
-        """The device and model lines, from a thread, after the pill is on screen."""
-        if engine == "parakeet":
-            # No `decoding on:` line: that one resolves CUDA, and this engine does not
-            # use it, so naming a GPU here would be a false statement.
-            from .parakeet import (BACKEND_LABEL, VARIANTS, default_threads, gpu_backend,
-                                   resolve_variant)
-
-            variant = VARIANTS[resolve_variant(active_variant)]
-            if parakeet.is_gpu(variant.key):
-                backend = BACKEND_LABEL.get(gpu_backend()[0], "GPU")
-                say(f"engine: Parakeet ({variant.name}, parakeet.cpp) on the GPU via {backend}, "
-                    f"for partials and finals both{engine_why}")
-                return
-            say(f"engine: Parakeet ({variant.name}, onnx-asr) on the CPU, "
-                f"{default_threads()} threads, for partials and finals both{engine_why}")
-            return
-        try:
-            partial, final, lines = decode_plan()
-        except Exception as exc:
-            say(f"decoding on: could not be resolved ({exc})")
-            return
-        for line in lines:
-            say(line)
-        if engine == "native":
-            say(f"engine: macOS on-device speech{engine_why}")
-        elif partial == final:
-            say(f"model: {final}, for partials and finals both{engine_why}")
+        variant = parakeet.VARIANTS[selected_build]
+        if parakeet.is_gpu(selected_build):
+            device = parakeet.BACKEND_LABEL.get(backend, "GPU")
+            say(f"engine: Parakeet ({variant.name}, parakeet.cpp) on the GPU via {device}")
         else:
-            say(f"models: {partial} for partials, {final} for finals{engine_why}")
+            say(f"engine: Parakeet ({variant.name}, onnx-asr) on the CPU, "
+                f"{parakeet.default_threads()} threads")
 
     from .diag import Diag
 
@@ -949,7 +679,6 @@ def _run_app(args, desktop_launch=None) -> int:
     # partial, route and state change from the UI thread, and each write was a file
     # open on the frame budget — see `Diag.__init__`.
     diag = None if args.no_profile else Diag(background=True)
-    learned = profile.learned_terms if profile is not None else None
     if profile is not None and profile.calibrated:
         say(f"profile: room {profile.floor_db:.1f} dB, "
             f"margin {profile.margin_db():.1f} dB, {len(profile.pairs)} learned pairs")
@@ -977,9 +706,7 @@ def _run_app(args, desktop_launch=None) -> int:
         else:
             say("history: not kept - Flow Home > History asks whether to keep it")
 
-    lexicon = Lexicon(
-        NUL_PATH if args.no_lexicon else args.lexicon, learned=learned
-    )
+    lexicon = Lexicon(NUL_PATH if args.no_lexicon else args.lexicon)
     n_terms = len(lexicon.terms())
     if args.no_lexicon:
         say("lexicon: disabled")
@@ -1084,16 +811,7 @@ def _run_app(args, desktop_launch=None) -> int:
             mac_ask_for_mic()
 
     session = Session(
-        # The asked-for names, or None: the transcriber resolves a None to the tier
-        # its device wants, the same answer `decode_plan` reaches for the startup line.
-        asr=(_native_transcriber() if engine == "native"
-             else _parakeet_transcriber(lexicon, active_variant)
-             if engine == "parakeet"
-             else WhisperTranscriber(
-                 asked_partial, asked_final, lexicon=lexicon,
-                 baseline=profile.confidence if profile is not None else None,
-                 device=decode_device,
-             )),
+        asr=parakeet.make_transcriber(selected_build, lexicon),
         device=mic_index,
         speaker=speaker,
         profile=profile,
@@ -1111,22 +829,9 @@ def _run_app(args, desktop_launch=None) -> int:
         session.cli_effort = args.cli_effort
 
     def make_engine(name: str, variant: str | None = None):
-        """What `Session.set_engine` builds a transcriber from, for the engine it has not run.
-
-        Whisper's names are read **now**: a flag still wins, then whatever the Models page
-        has since written to the profile — the same order the launch used.
-        """
-        if name == "parakeet":
-            return _parakeet_transcriber(lexicon, variant)
-        return WhisperTranscriber(
-            args.model or args.partial_model
-            or (profile.partial_model if profile is not None else None),
-            args.model or args.final_model
-            or (profile.final_model if profile is not None else None),
-            lexicon=lexicon,
-            baseline=profile.confidence if profile is not None else None,
-            device=decode_device,
-        )
+        if name != "parakeet":
+            raise ValueError("unknown speech engine")
+        return parakeet.make_transcriber(variant, lexicon)
 
     session.engine_factory = make_engine
     if args.device is None and mic_index is not None and profile is not None:
@@ -1312,21 +1017,12 @@ def _run_app(args, desktop_launch=None) -> int:
     import threading as _threading
 
     def record_identity_later() -> None:
-        """Two CLI process starts and a handful of file reads, ten seconds from now.
-
-        Off the startup path was never enough: this used to start beside the model
-        load, and two `node` boots contending with `WhisperModel` on the same cores
-        is a slower first decode for a record nobody reads until later. The names are
-        read then rather than now, because the device — and so the tiers — is resolved
-        on its own thread after the window is up.
-        """
+        """Defer CLI version probes until after the initial model load."""
         from .diag import record_identity
 
         def go() -> None:
-            asr_names = getattr(session.asr, "names", None)
-            names = tuple(asr_names) if isinstance(asr_names, tuple) else ()
             describe = getattr(session.asr, "identity", None)
-            record_identity(diag, names, describe() if callable(describe) else ())
+            record_identity(diag, describe() if callable(describe) else ())
 
         _threading.Thread(target=go, daemon=True, name="identity").start()
 
@@ -1393,9 +1089,6 @@ def _run_app(args, desktop_launch=None) -> int:
     if profile is not None and sys.platform in ("darwin", "win32"):
         from . import sync
         sync.start(home)
-    # The first run on a PC with a GPU backend and no Parakeet GPU build: `_engine` kept
-    # Whisper for this launch and said so on the startup line; this is the download that
-    # takes over. Through `home` for the reason `_background_gpu_fetch` gives.
     if build_choices:
         home.build_choices = build_choices
         home.default_build = selected_build
@@ -1403,9 +1096,6 @@ def _run_app(args, desktop_launch=None) -> int:
                 or not parakeet.model_present(selected_build)
                 or not args.no_warm and (profile is None or profile.warm)):
             home.stage_build(selected_build)
-    else:
-        _background_gpu_fetch(home, args, saved_engine, saved_variant, whisper_asked)
-        home.gpu_auto = _gpu_auto(args, saved_engine, saved_variant, whisper_asked)
 
     # Started by Flow.app on a Mac (docs/mac-app-plan.md): its menu-bar icon sends the
     # pill's own menu commands down stdin and shows what this core reports back. None
@@ -1510,8 +1200,7 @@ def _run_app(args, desktop_launch=None) -> int:
     # `--no-profile` has nowhere to remember that it ran, so it never does.
     first_run = profile is not None and not profile.welcomed
     if not args.no_warm and (profile is None or profile.warm):
-        staging_current = (build_choices and home.requested_build == active_variant
-                           and engine == "parakeet")
+        staging_current = build_choices and home.requested_build == selected_build
         if staging_current:
             pass  # The verified download will load and activate the build.
         elif first_run:

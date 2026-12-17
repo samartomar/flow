@@ -1,20 +1,13 @@
-"""Apple's on-device recogniser, as a `Transcriber` Flow can use instead of Whisper.
+"""Apple's on-device recogniser using speech assets managed by macOS.
 
-**Why this exists.** faster-whisper's CT2 weights are published on HuggingFace and
-nowhere else official — SYSTRAN's GitHub ships the library, not the models. On a network
-that blocks `huggingface.co` that leaves copying 138 MB by hand onto every machine.
-macOS has a speech engine already installed, with models the OS downloads through
-System Settings, and using it ends the transport problem rather than routing around it.
-
-**Why a subprocess.** The dependency budget is three (R16) and PyObjC is not one of them.
+The helper runs in a subprocess to isolate Objective-C failures from the interpreter.
 Flow already shells out to `codex` and `claude`, so a process that reads audio and writes
 text is a shape this app has. It also puts every Objective-C API behind a pipe, where a
 crash is an exit code instead of a dead interpreter.
 
 **What it costs, stated rather than discovered.** Apple's recogniser reports no
 `no_speech_prob`, so `clean.py` falls to the narrow whole-utterance filler check it
-documents for exactly this case — hallucination filtering is weaker here than with
-Whisper. `hotwords` has no equivalent on this path and is accepted and ignored, which
+documents for exactly this case. `hotwords` is accepted and ignored, which
 makes the constrained re-decode of a suspected mis-heard command a no-op rather than an
 error. And the permission prompt is attributed to whatever launched Flow, usually a
 terminal, because this is not a signed bundle.
@@ -59,7 +52,7 @@ class NotAvailable(RuntimeError):
 
     One exception for every way of not having it — wrong platform, no toolchain, a build
     that failed, a permission the user declined — because every one of them means the
-    same thing to the caller: use Whisper, and say this sentence to explain why.
+    same thing to the caller: report the reason the helper cannot start.
     """
 
 
@@ -218,8 +211,7 @@ class NativeTranscriber:
     Long-lived rather than one process per utterance, because starting a process and
     authorising a recogniser costs more than the decode does. The process is started
     lazily on the first decode — `load()` is what a caller uses to pay that cost at a
-    moment of its choosing, which is exactly what `Session._warm` already does for
-    Whisper's tiers.
+    moment of its choosing, as `Session._warm` does.
     """
 
     #: Set so `Session._pump_health`'s idle-unload check reads something true. There is
@@ -243,7 +235,7 @@ class NativeTranscriber:
         return self._proc is not None and self._proc.poll() is None
 
     def load(self, final=None) -> None:
-        """Start the helper. Idempotent, and the signature matches Whisper's tier load."""
+        """Start the helper. Repeated calls reuse the running helper."""
         with self._lock:
             self._ensure()
 
@@ -284,10 +276,7 @@ class NativeTranscriber:
              hotwords: str = "") -> str:
         """Transcribe mono float32 at 16 kHz.
 
-        `final` is accepted and ignored: Apple's recogniser has one quality, where
-        Whisper has a fast tier and a strong one. That is a real difference and not a
-        stub — there is no second model to reach for, so a partial and a final of the
-        same audio return the same words.
+        Apple uses the same recogniser for partials and finals.
 
         `hotwords` is accepted and ignored too. Biasing has no equivalent here, so the
         constrained re-decode that `Session.submit_rescue` performs comes back
