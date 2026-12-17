@@ -691,7 +691,8 @@ body.first .frtop { padding-right:126px; }
 .profile-identity .connected { display:flex; align-items:center; gap:6px; color:var(--hearing-text); }
 .profile-identity .connected::before { content:""; width:7px; height:7px; background:var(--hearing-mark); border-radius:50%; }
 .profile-sync { margin-top:12px; }
-.profile-pop a { gap:10px; padding:9px 10px; font:var(--text-body); }
+.profile-pop :is(a,button) { gap:10px; padding:9px 10px; font:var(--text-body); }
+.profile-pop button { justify-content:flex-start; color:var(--ink-2); }
 .profile-pop a svg:last-child { margin-left:auto; }
 
 .profile-avatar { display:flex; }

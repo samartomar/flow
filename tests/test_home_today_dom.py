@@ -126,12 +126,67 @@ class TestTodayRealDom(unittest.TestCase):
         expect(body).to_contain_text("A@example.org")
         expect(body).to_contain_text("Not synced yet")
         self.page.locator('[data-act="data-sync"]').click()
-        self.page.locator('[data-act="data-sync-disconnect"]').click()
+        self.page.locator('[data-settings-modal] [data-act="data-sync-disconnect"]').click()
         expect(body).not_to_contain_text("A@example.org")
         self.page.keyboard.press("Escape")
         self.page.locator("#profile-button").click()
         expect(menu).not_to_contain_text("Ada Lovelace")
         expect(menu).to_contain_text("Not signed in")
+
+    def open_sync_preview(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        self.google, self.vault = Account(), Vault()
+        self.h.home.sync = sync = Sync(self.h.home, self.google, self.vault)
+        self.addCleanup(sync.close)
+        sync.command({"action": "connect"})
+        self.load()
+        self.page.locator("#profile-button").click()
+        self.page.get_by_role("link", name="Account and sync").click()
+        self.page.get_by_role("button", name="Manage sync").click()
+        self.page.get_by_role("button", name="Sync Now").click()
+        expect(self.page.get_by_role("button", name="Approve sync")).to_be_visible()
+        self.disconnect = self.page.get_by_role("button", name="Disconnect", exact=True)
+
+    def assert_disconnected(self, surface):
+        expect(self.page.locator(surface).get_by_text("Not signed in", exact=True)).to_be_visible()
+        expect(self.page.get_by_role("button", name="Approve sync")).to_have_count(0)
+        expect(self.disconnect).to_have_count(0)
+        self.assertFalse(self.h.home.sync.profile()["review"])
+        self.assertFalse(self.vault)
+        self.assertFalse(self.google.files)
+
+    def test_profile_disconnect_with_pending_preview(self):
+        self.open_sync_preview()
+        self.page.goto("about:blank")
+        self.load()
+        self.page.locator("#profile-button").click()
+        expect(self.page.locator(".profile-pop")).to_contain_text("Review changes")
+        self.disconnect.click()
+        self.page.locator("#profile-button").click()
+        self.assert_disconnected(".profile-pop")
+
+    def test_settings_disconnect_with_pending_preview(self):
+        self.open_sync_preview()
+        self.page.reload()
+        expect(self.page.locator("[data-settings-body]")).to_contain_text("Review changes")
+        self.disconnect.click()
+        self.assert_disconnected("[data-settings-body]")
+
+    def test_disconnect_in_preview(self):
+        self.open_sync_preview()
+        self.disconnect.click()
+        self.assert_disconnected("[data-settings-body]")
+
+    def test_failed_disconnect_dismisses_discarded_preview_and_allows_retry(self):
+        from unittest.mock import patch
+        self.open_sync_preview()
+        with patch.object(self.vault, "delete", side_effect=OSError):
+            self.disconnect.click()
+            expect(self.page.locator("#toast")).to_contain_text("Cannot clear credentials")
+            expect(self.page.get_by_role("button", name="Approve sync")).to_have_count(0)
+        self.disconnect.click()
+        self.assert_disconnected("[data-settings-body]")
 
     def test_background_sign_in_updates_account_without_reopening_dialog(self):
         from flow.sync import Sync
