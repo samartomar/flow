@@ -65,11 +65,10 @@ const data = {speech_model: {
     done_text: '400 MB', total_text: '640 MB'},
 }};
 const html = window.FlowSettings.render('speech', data, context);
-assert.match(html, /Downloading, 400 of 640 MB\. You can dictate meanwhile\./);
+assert.match(html, /Downloading, 400 MB of 640 MB\. You can dictate meanwhile\./);
 assert.match(html, /<progress[^>]*value="419430400"[^>]*max="671088640"/);
 assert.match(html, />Pause</);
-assert.match(html, /<select[^>]*aria-label="Speech build"/);
-assert.match(html, /<option value="int8" selected/);
+assert.match(html, />Cancel</);
 assert.equal((html.match(/settings-speech-build/g) || []).length, 1);
 (async () => {
   window.FlowSettings.action('speech', 'speech-download',
@@ -201,6 +200,83 @@ setTimeout(() => {
 
 
 class TestSpeechModelApi(unittest.TestCase):
+    def test_switch_waits_for_speech_and_restores_the_cached_model_offline(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from test_engine_switch import FakeEngine, FakeMic, pump, reloaded
+        from flow import parakeet
+        from flow.home import Home
+        from flow.session import Session
+
+        h = Pumped(self)
+        h.profile.speech_build = "v2-int8"
+        h.profile.save()
+        english = FakeEngine("parakeet", variant="v2-int8")
+        english.load()
+        session = Session(asr=english, mic=FakeMic(), profile=h.profile)
+        self.addCleanup(session.close)
+        session.engine_factory = lambda engine, variant: FakeEngine(engine, variant=variant)
+        home = session.home = Home(session, profile=h.profile)
+        self.addCleanup(home.close)
+        home.build_choices = ("v2-int8", "int8")
+
+        def settings(**body):
+            method, path = ("POST", "/api/settings/build") if body else ("GET", "/api/settings")
+            result = pool.submit(home.api.handle, method, path, body)
+            self.assertTrue(pump(session, result.done))
+            status, page = result.result()
+            self.assertEqual(status, 200, page)
+            return page["speech_model"]
+
+        with ThreadPoolExecutor() as pool, \
+                mock.patch.object(parakeet, "model_present", return_value=True), \
+                mock.patch.object(parakeet, "missing_runtime", return_value=""), \
+                mock.patch.object(parakeet, "fetch", side_effect=AssertionError("offline")), \
+                mock.patch.object(audio, "input_devices", return_value=[]):
+            with mock.patch.object(session, "engine_factory", None):
+                card = settings(build="int8")
+                self.assertEqual((card["active"], card["state"]), ("v2-int8", "failed"))
+                self.assertIn("cannot switch", card["reason"])
+                self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+                settings(action="cancel")
+            with mock.patch.object(FakeEngine, "load", side_effect=RuntimeError("invalid weights")):
+                settings(build="int8")
+                card = settings()
+                self.assertEqual((card["active"], card["state"]), ("v2-int8", "failed"))
+                self.assertIn("invalid weights", card["reason"])
+                self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+                settings(action="cancel")
+            session._holding = True
+            card = settings(build="int8")
+            self.assertEqual((card["active"], card["state"]), ("v2-int8", "waiting"))
+            self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+            self.assertEqual(settings(action="cancel")["state"], "ready")
+            session._holding = False
+            self.assertEqual(settings()["active"], "v2-int8")
+            cached = {"v2-int8"}
+
+            def download(key, **kwargs):
+                if not online:
+                    raise parakeet.NotAvailable("offline")
+                cached.add(key)
+
+            with mock.patch.object(parakeet, "model_present", side_effect=lambda key: key in cached), \
+                    mock.patch.object(parakeet, "fetch", side_effect=download):
+                online = False
+                settings(build="int8")
+                card = settings()
+                self.assertEqual((card["active"], card["state"]), ("v2-int8", "failed"))
+                self.assertIn("offline", card["reason"])
+                self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+                online = True
+                settings(build="int8")
+                self.assertTrue(pump(session, lambda: session.engine_variant == "int8"))
+
+            for key in ("v2-int8", "int8", "v2-int8"):
+                settings(build=key)
+                self.assertTrue(pump(session, lambda: session.engine_variant == key))
+                self.assertEqual(settings()["active"], key)
+                self.assertEqual(reloaded(h.profile.path).speech_build, key)
+
     def test_download_bytes_pause_and_resume_cross_the_public_settings_api(self):
         h = Pumped(self)
         h.home.build_choices = ("int8", "fp32")

@@ -26,7 +26,7 @@ import webbrowser
 from datetime import date
 from pathlib import Path
 
-from .. import answer_styles, kinds, languages, perspectives, stats
+from .. import answer_styles, kinds, perspectives, stats
 from ..clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ..edits import SEND_WORD_PRESETS, enter_word
 from ..history import (
@@ -487,7 +487,6 @@ class Api:
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
-            ("POST", "/api/settings/languages"): self.set_languages,
             ("POST", "/api/settings/mic-order"): self.set_mic_order,
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
             ("POST", "/api/settings/report-preview"): self.report_preview,
@@ -940,41 +939,35 @@ class Api:
         from .. import parakeet
 
         profile = self.profile
-        active = self.session.engine_variant
+        active = self.session.engine_variant if self.session.asr.loaded else ""
         requested = self.home.requested_build
-        builds = []
-        for key in self.home.build_choices:
+
+        def describe(key):
             variant = parakeet.VARIANTS[key]
-            size = variant.bytes
-            if key == "gpu":
-                size += parakeet.RUNTIMES[parakeet.gpu_backend()[0]].zip.size
-            builds.append({"key": key, "language": variant.language,
-                           "precision": variant.precision, "size_text": human(size),
-                           "installed": parakeet.model_present(key)})
+            size = parakeet.download_size(key)
+            return {"key": key, "language": variant.language,
+                    "label": "English only" if variant.language == "English v2" else "Multilingual",
+                    "precision": variant.precision, "size_text": human(size),
+                    "installed": parakeet.model_present(key)}
+
+        builds = [describe(key) for key in dict.fromkeys(self.home.build_choices)
+                  if key in BY_VARIANT]
         status = self.session.engine_switch()
         if requested:
             job = self.home.models.downloads.jobs().get(BY_VARIANT[requested].name)
-            if job is not None and job.state in ("running", "failed"):
+            if job is not None and job.state in ("running", "paused", "failed"):
                 status = {**job.public(),
-                          "state": "downloading" if job.state == "running" else "failed",
+                          "state": "downloading" if job.state == "running" else job.state,
                           "engine": "parakeet", "variant": requested, "reason": job.error,
                           "downloaded": human(job.done), "download_size": human(job.total)}
-        usable = active and parakeet.model_present(active)
-        failed = status and status["state"] == "failed" and status["variant"] == active
-        if active not in self.home.build_choices or (
-                requested == active and (failed or getattr(profile, "speech_build", "") != active)):
-            usable = usable and self.session.asr.loaded
-        cleanup = (parakeet.legacy_bytes() if profile is not None and usable
+        cleanup = (parakeet.legacy_bytes() if profile is not None and active in BY_VARIANT
                    and profile.speech_build == active and not profile.speech_cleanup_decided else 0)
         active_build = next((build for build in builds if build["key"] == active), None)
-        if usable and active_build is None:
-            variant = parakeet.VARIANTS[active]
-            active_build = {"language": variant.language, "precision": variant.precision,
-                            "size_text": human(variant.bytes)}
-        return {"options": builds, "active": active if usable else "",
-                "active_build": active_build if usable else None,
+        if active_build is None and active in BY_VARIANT:
+            active_build = describe(active)
+        return {"options": builds, "active": active, "active_build": active_build,
                 "engine": self.session.engine, "default": self.home.default_build,
-                "backend": self.session.asr.device if self.session.engine == "parakeet" else "",
+                "backend": getattr(self.session.asr, "device", "") if active else "",
                 "requested": requested, "switch": status, "cleanup": human(cleanup) if cleanup else ""}
 
     def model_build(self, body: dict) -> dict:
