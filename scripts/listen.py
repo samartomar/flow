@@ -23,7 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import MAX_UTTERANCE_SEC, SAMPLE_RATE  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import default_transcriber  # noqa: E402
 from flow.audio import BLOCK, Mic, SpeechGate  # noqa: E402
 
 PARTIAL_EVERY = 0.9  # s — matched to the measured ~0.8 s decode floor; asking for
@@ -68,10 +68,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--wav", type=Path)
     ap.add_argument("--device", type=int, default=None)
-    ap.add_argument("--model", default="base.en")
     args = ap.parse_args()
 
-    asr = WhisperTranscriber(args.model)
+    asr = default_transcriber()
     t0 = time.perf_counter()
     asr.load()
     print(f"[model ready in {time.perf_counter() - t0:.2f}s]", file=sys.stderr)
@@ -120,7 +119,7 @@ def main() -> None:
                 utter.append(block)
                 secs = len(utter) * BLOCK / SAMPLE_RATE
 
-                # R8 / risk 7: never let one utterance cross Whisper's 30 s window.
+                # R8 / risk 7: never let one utterance cross the duration limit.
                 if secs >= MAX_UTTERANCE_SEC:
                     flush("cut")
                     continue

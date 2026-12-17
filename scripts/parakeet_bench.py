@@ -16,16 +16,16 @@ Answers, for one variant at a time (`fp32` or `int8`, see `flow/parakeet.py`):
      in them for contrast — and the mean log-probability of anything it invents.
 
 The model is built by `flow.parakeet.load_model` and decoded by `flow.parakeet.decode`, so
-this measures what Flow runs, thread count included. It needs the `[parakeet]` extra:
+this measures what Flow runs, thread count included.
 
-    uv run --extra parakeet python scripts/parakeet_bench.py fp32 [--model-dir DIR]
-    uv run --extra parakeet python scripts/parakeet_bench.py int8 --threads 8 --limit 50
-    uv run --extra parakeet python scripts/parakeet_bench.py v2-int8 --model-dir DIR
+    uv run python scripts/parakeet_bench.py fp32 [--model-dir DIR]
+    uv run python scripts/parakeet_bench.py int8 --threads 8 --limit 50
+    uv run python scripts/parakeet_bench.py v2-int8 --model-dir DIR
     uv run python scripts/parakeet_bench.py gpu --backend vulkan --models-dir DIR
 
 The `gpu` variant starts parakeet.cpp's server (`--backend cuda` or `vulkan`) from the
 helper that `fetch("gpu")` installed under `--models-dir` (default `~/.flow/models`), and
-needs neither the extra nor onnx-asr; `cuda` needs the `[cuda]` wheels.
+runs independently of ONNX Runtime; `cuda` needs the `[cuda]` wheels.
 
 Writes `.bench/accent/results-parakeet-<variant><tag>.json` (a few KB: per-clip numbers,
 no audio). `--model-dir` points at a directory of the variant's files when they are not

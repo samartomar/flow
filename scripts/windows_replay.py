@@ -5,6 +5,7 @@ editor are real. No replay code or recorded audio goes into Setup.
 """
 import ctypes
 import hashlib
+import importlib.util
 import os
 import re
 import subprocess
@@ -24,6 +25,7 @@ from flow.home.models import BY_VARIANT
 # Only the test helpers are copied here. Never add the checkout to sys.path.
 ROOT = Path(os.environ["RUNNER_TEMP"])
 sys.path.append(str(ROOT / "helpers"))
+from check_audio import check_edge
 import selfdrive
 import send_check
 from windows_prompts import SHORT, SPANISH, TECHNICAL
@@ -214,9 +216,28 @@ class ReplayPill(ui_compact.CompactPill):
             replay(self, key, hwnd)
 
 
+def check_assistant():
+    """Drive both prompt paths through an offline, deterministic child process."""
+    from flow.refine import Cli, ask, refine
+
+    agent = Cli("fixture", (sys.executable, "agent"), stdin_ok=True)
+    assert refine("Please revise this sentence.", "shorten this", cli=agent) == ("Revised.", "fixture")
+    assert ask("Is this a test?", cli=agent) == ("Yes.", "fixture")
+    print("Refine and Ask passed with local CLI fixture")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
+    if sys.argv[1] == "agent":
+        prompt = sys.stdin.read()
+        if "shorten this" in prompt and "Please revise this sentence." in prompt:
+            print("Revised.")
+        elif "Is this a test?" in prompt:
+            print("Yes.")
+        else:
+            raise ValueError("Expected test prompt")
+        return
     if sys.argv[1] == "editor":
         send_check.run_target_window()
         return
@@ -225,12 +246,16 @@ def main():
     else:
         assert profile.Profile().speech_build == "int8"
         sys.addaudithook(offline)
+    for module in ("faster_whisper", "ctranslate2"):
+        assert importlib.util.find_spec(module) is None, module
+    check_edge()
+    check_assistant()
     ui_compact.CompactPill = ReplayPill
     Home.open = tray.bind = sync.start = app._ask_about_updates = lambda *args, **kwargs: None
     editor = subprocess.Popen([sys.executable, "editor"], creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         status = app.main(["--no-hotkeys", "--no-lexicon", "--no-speak",
-                           "--decode-device", "cpu", "--design", "compact"])
+                           "--design", "compact"])
         assert status == 0
     finally:
         editor.kill()
