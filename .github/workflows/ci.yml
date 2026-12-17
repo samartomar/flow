@@ -97,7 +97,7 @@ jobs:
       - name: Build Windows Setup
         if: runner.os == 'Windows' && matrix.python == '3.12'
         run: |
-          uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/flow.spec
+          uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/windows_replay.spec
           if ($LASTEXITCODE -ne 0) { throw "Could not build Flow" }
           uv run --locked --no-sync python packaging/bundle_notices.py dist/flow
           if ($LASTEXITCODE -ne 0) { throw "Could not bundle license notices" }
@@ -106,6 +106,32 @@ jobs:
       - name: Test Windows Setup
         if: runner.os == 'Windows' && matrix.python == '3.12'
         run: ./packaging/test_windows_installer.ps1 -CheckRollback
+
+      - name: Replay frozen Dictate into a separate Windows editor
+        if: runner.os == 'Windows' && matrix.python == '3.12'
+        timeout-minutes: 12
+        env:
+          PYTHONHASHSEED: '0'
+          PYTHONUTF8: '1'
+        run: |
+          git rev-parse HEAD
+          Get-FileHash dist/flow/flow.exe, build/windows_replay/replay.exe
+          .\dist\flow\flow.exe --version
+          if ($LASTEXITCODE) { throw "Cannot identify Flow" }
+          uv pip install --no-deps "espeakng-loader @ https://files.pythonhosted.org/packages/9d/ed/a3d872fbad4f3a3f3db0e8c31768ab14e77cd77306de16b8b20b1e1df7ea/espeakng_loader-0.2.4-py3-none-win_amd64.whl#sha256=41f1e08ac9deda2efd1ea9de0b81dab9f5ae3c4b24284f76533d0a7b1dd7abd7"
+          if ($LASTEXITCODE) { throw "Cannot install Spanish test voice" }
+          .\.venv\Scripts\python.exe -m scripts.windows_clips
+          if ($LASTEXITCODE) { throw "Cannot record test clips" }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/helpers"
+          Copy-Item scripts/selfdrive.py, scripts/send_check.py "$env:RUNNER_TEMP/helpers"
+          Copy-Item build/windows_replay/replay.exe dist/flow
+          $env:USERPROFILE = "$env:RUNNER_TEMP/replay-home"
+          New-Item -ItemType Directory $env:USERPROFILE
+          .\dist\flow\replay.exe fresh
+          if ($LASTEXITCODE) { throw "Fresh CPU replay failed" }
+          $env:HF_HUB_OFFLINE = "1"
+          .\dist\flow\replay.exe restart
+          if ($LASTEXITCODE) { throw "Offline cached replay failed" }
 
   # The one part of Flow that is not Python, on the only runner that can compile it.
   #

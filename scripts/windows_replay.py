@@ -1,0 +1,173 @@
+"""Windows CI only. Drive the frozen app through the chord handlers.
+
+The keyboard and mic are simulated. The gate, model, paste and separate Win32
+editor are real. No replay code or recorded audio goes into Setup.
+"""
+import ctypes
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from flow import __main__ as app, parakeet, profile, sync, tray, ui_compact
+from flow.home import Home
+from flow.home.models import BY_VARIANT
+
+# Only the two test helpers are copied here. Never add the checkout to sys.path.
+ROOT = Path(os.environ["RUNNER_TEMP"])
+sys.path.append(str(ROOT / "helpers"))
+import selfdrive
+import send_check
+
+FRESH = sys.argv[1] == "fresh"
+
+
+def offline(event, args):
+    if event in ("socket.connect", "socket.getaddrinfo"):
+        raise RuntimeError("Network attempted during offline replay")
+
+
+def pump(pill, ready, timeout=180):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pill.update()
+        if ready():
+            return
+        time.sleep(.005)
+    raise RuntimeError(f"Timed out: {pill.session.engine_switch()}")
+
+
+def settings(pill, key=None):
+    path = "/api/models"
+    if key:
+        path += "/build/cancel" if key == "cancel" else "/build"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(pill.session.home.api.handle, "POST" if key else "GET",
+                           path, {"build": key} if key else {})
+        pump(pill, task.done, 30)
+        status, data = task.result()
+    assert status == 200, data.get("error")
+    return data["speech"]["builds"]
+
+
+def interrupt(pill, key):
+    session = pill.session
+    job = session.home.models.downloads.jobs()[BY_VARIANT[key].name]
+    pump(pill, lambda: job.done > 0 or job.finished.is_set())
+    print("Interrupt at", job.done, "of", job.total, job.error)
+    assert 0 < job.done < job.total
+    settings(pill, "cancel")
+    pump(pill, job.finished.is_set)
+    assert job.state == "cancelled" and not parakeet.model_present(key)
+    assert profile.Profile().speech_build != key
+    print("Cancelled without activation. Retrying", key)
+    settings(pill, key)
+
+
+def replay(pill, key, hwnd):
+    session = pill.session
+    print(session.asr.identity(), session.asr.device)
+    assert isinstance(session.asr, parakeet.ParakeetTranscriber)
+    for file in parakeet.VARIANTS[key].files:
+        with (parakeet.variant_dir(key) / file.name).open("rb") as src:
+            digest = hashlib.file_digest(src, "sha256").hexdigest()
+        print(key, file.name, digest)
+        assert digest == file.sha256
+    cases = {"technical": "Run the Python script in Docker."}
+    if key == "v2-int8":
+        cases["short"] = "Please send the report tomorrow."
+    else:
+        cases["spanish"] = "Buenos días, ¿cómo estás?"
+    cases.update(silence="", quiet="")
+    for name, expected in cases.items():
+        assert send_check.bring_to_front(hwnd, pill)
+        empty = ctypes.create_unicode_buffer("")
+        send_check._u.SendMessageW(hwnd, 0x000C, 0, ctypes.cast(empty, ctypes.c_void_p))
+        assert not send_check.edit_text(hwnd)
+        if expected:
+            audio = selfdrive.blocks(ROOT / "clips" / f"{name}.wav", 120, 120)
+        else:
+            noise = np.random.default_rng(76).normal(0, .0003 if name == "quiet" else 0,
+                                                    (32000 // selfdrive.BLOCK, selfdrive.BLOCK))
+            audio = noise.astype(np.float32)
+        pill._talk_start()
+        assert pill.armed
+        session.mic._queue.extend(audio)
+        while not session.mic.empty:
+            session.tick()
+        released = time.perf_counter()
+        pill._talk_end(send=True)
+        elapsed = None
+        deadline = released + (10 if expected else 2)
+        while time.perf_counter() < deadline:
+            pill.update()
+            actual = send_check.edit_text(hwnd)
+            if actual and elapsed is None:
+                elapsed = round((time.perf_counter() - released) * 1000)
+                deadline = time.perf_counter() + 1  # catch duplicate sends
+            time.sleep(.005)
+        print(json.dumps(dict(build=key, clip=name, expected=expected, actual=actual,
+                              release_to_landing_ms=elapsed, draft=session.draft.text)))
+        assert re.findall(r"\w+", actual.casefold()) == re.findall(r"\w+", expected.casefold())
+        assert bool(expected) == (elapsed is not None)
+        assert not session.worker.busy and not session.draft.text
+
+
+class ReplayPill(ui_compact.CompactPill):
+    def __init__(self, session, **kwargs):
+        session.mic = selfdrive.ScriptedMic()
+        super().__init__(session, **kwargs)
+
+    def mainloop(self):
+        session = self.session
+        initial, other = ("v2-int8", "int8") if FRESH else ("int8", "v2-int8")
+        assert session.home.default_build == initial
+        hwnd = send_check.window_titled(send_check.EDIT_TITLE)
+        assert hwnd and send_check.bring_to_front(hwnd, self)
+        if FRESH:
+            interrupt(self, initial)
+        for key in (initial, other):
+            if key != initial:
+                print("Settings request", key, settings(self, key)["requested"])
+            pump(self, lambda: session.engine_variant == key and session.asr.loaded
+                 and session.profile.speech_build == key and not session._switching_engine)
+            builds = settings(self)
+            print("Settings", builds)
+            assert builds["active"] == key and builds["backend"] == "cpu"
+            assert profile.Profile().speech_build == key
+            if key == initial and FRESH:
+                assert not parakeet.model_present(other)
+            replay(self, key, hwnd)
+
+
+def main():
+    assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
+    if sys.argv[1] == "editor":
+        send_check.run_target_window()
+        return
+    if FRESH:
+        assert not profile.DEFAULT_PATH.exists() and not parakeet.model_present("v2-int8")
+    else:
+        assert profile.Profile().speech_build == "int8"
+        sys.addaudithook(offline)
+    ui_compact.CompactPill = ReplayPill
+    Home.open = tray.bind = sync.start = app._ask_about_updates = lambda *args, **kwargs: None
+    editor = subprocess.Popen([sys.executable, "editor"], creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        status = app.main(["--no-hotkeys", "--no-lexicon", "--no-speak",
+                           "--decode-device", "cpu", "--design", "compact"])
+        assert status == 0
+    finally:
+        editor.kill()
+        editor.wait()
+
+
+if __name__ == "__main__":
+    main()
