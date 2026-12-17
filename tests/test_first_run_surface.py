@@ -224,9 +224,10 @@ page.actions['fr-history']({dataset: {value: 'off'}}, context);
 output['history-explicit'] = page.render(data, context);
 console.log(JSON.stringify(output));
 """
+        # The suite’s first Node process can take over ten seconds on Windows CI.
         result = subprocess.run(
             ["node", "-e", script, str(STATIC / "start.js"), json.dumps(states)],
-            check=False, capture_output=True, encoding="utf-8", timeout=10)
+            check=False, capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
         self.assertEqual(set(views), {*states, "keys-lite", "model-failed", "model-pending", "history-explicit", "mic-off", "practice-live", "practice-offline"})

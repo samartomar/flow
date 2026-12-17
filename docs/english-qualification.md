@@ -98,8 +98,8 @@ The runner generated three local SAPI clips, verified both caches and launched
 a fresh process with HF_HUB_OFFLINE=1 and a Python audit hook blocking socket
 connections and DNS lookup. Both models ran on CPU with onnx-asr 0.12.0 and
 ONNX Runtime 1.28.0. English used the same 661,331,545-byte INT8 build as the
-Mac. The [multilingual INT8 control](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce)
-weighed 670,619,803 bytes. Load times were 2.92 s and 2.74 s respectively.
+Mac. The [multilingual INT8 control](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/96a516af41686ac16739edcdf3f3292d8cab5789)
+weighed 670,619,803 bytes. The link points to an identical copy after the original upstream revision `8f23f0c` became unavailable. Load times were 2.92 s and 2.74 s respectively.
 
 The harness replayed identical clips into each Dictate session, bypassing the
 physical chord, microphone and pill. Flow pasted every spoken draft into a
