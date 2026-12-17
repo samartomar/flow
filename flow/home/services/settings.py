@@ -24,7 +24,7 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -228,6 +228,11 @@ class SettingsService:
             "profile": profile is not None,
             "display_name": getattr(profile, "display_name", ""),
             "playback": getattr(profile, "keep_audio_session", True),
+            "dev_vocab": (
+                bool(getattr(profile, "dev_vocab", True))
+                if profile is not None
+                else bool(getattr(getattr(s, "asr", None), "dev_vocab", True))
+            ),
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self.api._history_state(),
@@ -692,6 +697,22 @@ class SettingsService:
         if getattr(s, "speaker", None) is None:
             raise ApiError(f"spoken replies are not available on {HERE}")
         self.api._call(lambda: s.toggle_speech() if (not bool(s.muted)) != want else None)
+        return self.api.settings({})
+
+    def set_dev_vocab(self, body: dict) -> dict:
+        """Toggle Flow's contextual developer vocabulary post-processor and save it."""
+        profile = self.api._need_profile()
+        want = bool(body.get("on"))
+        s = self.api.session
+
+        def apply() -> None:
+            profile.dev_vocab = want
+            asr = getattr(s, "asr", None)
+            if hasattr(asr, "dev_vocab"):
+                asr.dev_vocab = want
+
+        self.api._call(apply)
+        self.api._save()
         return self.api.settings({})
 
     def set_warm(self, body: dict) -> dict:

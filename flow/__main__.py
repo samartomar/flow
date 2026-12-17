@@ -333,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
         "--no-lexicon", action="store_true",
         help="ignore the lexicon file without deleting it",
     )
+    ap.add_argument(
+        "--no-dev-vocab", action="store_true",
+        help="disable contextual developer vocabulary corrections for this launch",
+    )
     # The pin is worth a sentence because it changes what happens on the worst day. With
     # no flag, a microphone that goes away mid-session is reopened against whatever is
     # default by then, which is what somebody plugging in a headset wants. Pinned, the
@@ -803,7 +807,7 @@ def _run_app(args, desktop_launch=None) -> int:
         if mic_status == "undetermined":
             mac_ask_for_mic()
 
-    dev_vocab = profile.dev_vocab if profile is not None else True
+    dev_vocab = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
     session = Session(
         asr=parakeet.make_transcriber(selected_build, lexicon, dev_vocab=dev_vocab),
         device=mic_index,
@@ -825,9 +829,8 @@ def _run_app(args, desktop_launch=None) -> int:
     def make_engine(name: str, variant: str | None = None):
         if name != "parakeet":
             raise ValueError("unknown speech engine")
-        return parakeet.make_transcriber(
-            variant, lexicon, dev_vocab=(profile.dev_vocab if profile is not None else True),
-        )
+        enabled = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
+        return parakeet.make_transcriber(variant, lexicon, dev_vocab=enabled)
 
     session.engine_factory = make_engine
     if args.device is None and mic_index is not None and profile is not None:

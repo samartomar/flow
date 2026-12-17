@@ -402,12 +402,26 @@ def generate_dataset() -> None:
     print(f"Wrote {len(TEXT_BENCH_CASES)} text cases -> {MANIFEST_TEXT}")
 
 
-def _decode_with_word_scores(helper, audio: np.ndarray) -> tuple[str, list[dict], float]:
+def _baseline_path(variant: str) -> Path:
+    return DEV_DIR / f"baseline-{variant}.json"
+
+
+def _edacc_scores_path(variant: str) -> Path:
+    return DEV_DIR / f"edacc-{variant}-word-scores.json"
+
+
+def _decode_with_word_scores(model, audio: np.ndarray) -> tuple[str, list[dict], float]:
     t0 = time.perf_counter()
-    answer = helper.recognise(audio)
+    if isinstance(model, parakeet._Helper):
+        answer = model.recognise(audio)
+        took = time.perf_counter() - t0
+        raw = (answer.get("text") or "").strip()
+        scores = parakeet.helper_word_scores(answer.get("words"))
+        return raw, scores, took
+    result = model.recognize(audio, sample_rate=SR)
     took = time.perf_counter() - t0
-    raw = (answer.get("text") or "").strip()
-    scores = parakeet.helper_word_scores(answer.get("words"))
+    raw = (getattr(result, "text", "") or "").strip()
+    scores = parakeet.token_word_scores(result)
     return raw, scores, took
 
 
@@ -419,12 +433,13 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
     if not MANIFEST_AUDIO.exists():
         generate_dataset()
 
-    backend = parakeet.gpu_backend()[0]
-    helper = parakeet.load_model(variant, backend=backend)
+    is_gpu = parakeet.is_gpu(variant)
+    backend = parakeet.gpu_backend()[0] if is_gpu else "cpu"
+    model = parakeet.load_model(variant, backend=backend if is_gpu else None)
     try:
         # Warm-up
         for _ in range(2):
-            helper.recognise(np.zeros(SR, np.float32))
+            _decode_with_word_scores(model, np.zeros(SR, np.float32))
 
         audio_rows = [json.loads(line) for line in MANIFEST_AUDIO.read_text(encoding="utf-8").splitlines() if line.strip()]
         results = []
@@ -434,7 +449,7 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
 
         for row in audio_rows:
             audio = load_resampled(Path(row["wav"]))
-            raw, scores, took = _decode_with_word_scores(helper, audio)
+            raw, scores, took = _decode_with_word_scores(model, audio)
             cleaned = clean_speech(raw)
             errs, words = wer_counts(row["ref"], cleaned)
 
@@ -505,20 +520,21 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
             "conf_negative_ordinary_words": _pcts(neg_word_confs),
         }
 
-        BASELINE_OUT.write_text(
+        _baseline_path(variant).write_text(
             json.dumps({"identity": bench_identity(device=backend), "summary": summary, "clips": results}, indent=2),
             encoding="utf-8",
         )
-        print("\n=== Stock v2-gpu Dev-Vocab Audio Baseline ===")
+        print(f"\n=== Stock {variant} Dev-Vocab Audio Baseline ===")
         print(json.dumps(summary, indent=2))
         print("\n--- Clips with missed technical terms ---")
+        low_bar = 0.90 if is_gpu else -0.15
         for r in pos:
             if r["missed_terms"]:
-                low = [(w["word"], round(w["score"], 3)) for w in r["word_scores"] if w["score"] < 0.90]
+                low = [(w["word"], round(w["score"], 3)) for w in r["word_scores"] if w["score"] < low_bar]
                 print(f"  [{r['id']} ({r['voice']})] missed={r['missed_terms']}")
                 print(f"    ref  : {r['ref']}")
                 print(f"    heard: {r['cleaned']}")
-                print(f"    low<0.90: {low}")
+                print(f"    low<{low_bar}: {low}")
 
         if include_edacc:
             print("\nCapturing per-word scores on 300-clip EDACC control...", flush=True)
@@ -527,7 +543,7 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
             edacc_confs = []
             for row in edacc_rows:
                 audio = load_wav(BENCH / row["wav"])
-                raw, scores, took = _decode_with_word_scores(helper, audio)
+                raw, scores, took = _decode_with_word_scores(model, audio)
                 cleaned = clean_speech(raw)
                 errs, words = wer_counts(row["ref"], cleaned)
                 edacc_confs.extend(float(w["score"]) for w in scores)
@@ -546,36 +562,45 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
                 "errors_per_100": 100.0 * sum(c["wer_errors"] for c in edacc_clips) / max(1, sum(c["wer_words"] for c in edacc_clips)),
                 "word_conf_dist": _pcts(edacc_confs),
             }
-            EDACC_SCORES_OUT.write_text(
+            _edacc_scores_path(variant).write_text(
                 json.dumps({"identity": bench_identity(device=backend), "summary": edacc_summary, "clips": edacc_clips}, indent=1),
                 encoding="utf-8",
             )
             print("EDACC control summary:", json.dumps(edacc_summary, indent=2))
     finally:
-        helper.stop()
+        if isinstance(model, parakeet._Helper):
+            model.stop()
 
 
 def evaluate(
     word_conf_max: float | None = None,
     phonetic_min_sim: float | None = None,
     *,
+    variant: str = "v2-gpu",
+    token_logprob_max: float | None = None,
     verbose: bool = True,
 ) -> dict:
     from flow.dev_vocab import (
         DEFAULT_PHONETIC_MIN_SIM,
+        DEFAULT_TOKEN_LOGPROB_MAX,
         DEFAULT_WORD_CONF_MAX,
         VOCAB_PATH,
         DevVocabCorrector,
     )
 
-    if not BASELINE_OUT.exists():
-        raise SystemExit(f"Run --baseline first to create {BASELINE_OUT}")
+    baseline_path = _baseline_path(variant)
+    edacc_path = _edacc_scores_path(variant)
+    if not baseline_path.exists():
+        raise SystemExit(f"Run --baseline --variant {variant} first to create {baseline_path}")
 
     wc = DEFAULT_WORD_CONF_MAX if word_conf_max is None else word_conf_max
+    tlp = DEFAULT_TOKEN_LOGPROB_MAX if token_logprob_max is None else token_logprob_max
     ps = DEFAULT_PHONETIC_MIN_SIM if phonetic_min_sim is None else phonetic_min_sim
-    corrector = DevVocabCorrector.from_file(VOCAB_PATH, word_conf_max=wc, phonetic_min_sim=ps)
+    corrector = DevVocabCorrector.from_file(
+        VOCAB_PATH, word_conf_max=wc, token_logprob_max=tlp, phonetic_min_sim=ps,
+    )
 
-    baseline = json.loads(BASELINE_OUT.read_text(encoding="utf-8"))
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     clips = baseline["clips"]
     pos_clips = [c for c in clips if c["kind"] == "positive"]
     neg_clips = [c for c in clips if c["kind"] == "negative"]
@@ -680,8 +705,8 @@ def evaluate(
     edacc_after_wer = 0.0
     edacc_changed = 0
     edacc_fp = 0
-    if EDACC_SCORES_OUT.exists():
-        edacc = json.loads(EDACC_SCORES_OUT.read_text(encoding="utf-8"))
+    if edacc_path.exists():
+        edacc = json.loads(edacc_path.read_text(encoding="utf-8"))
         eb_sum = ea_sum = w_sum = 0
         for c in edacc["clips"]:
             t0 = time.perf_counter()
@@ -710,7 +735,9 @@ def evaluate(
     )
 
     metrics = {
+        "variant": variant,
         "word_conf_max": wc,
+        "token_logprob_max": tlp,
         "phonetic_min_sim": ps,
         "audio_missed_before": audio_missed_before,
         "audio_missed_after": audio_missed_after,
@@ -734,23 +761,35 @@ def evaluate(
     return metrics
 
 
-def sweep() -> None:
-    print(f"{'wc_max':>6} {'sim':>5} {'aud_red%':>8} {'txt_ok':>7} {'neg_fp':>6} {'edacc_d':>8} {'prec%':>7} {'p95ms':>7}")
-    for wc in (0.52, 0.58, 0.62, 0.68, 0.75):
-        for ps in (0.74, 0.78, 0.82, 0.86):
-            m = evaluate(wc, ps, verbose=False)
-            neg_fp = m["audio_neg_changed"] + m["text_neg_changed"] + m["edacc_clips_changed"]
-            print(
-                f"{wc:6.2f} {ps:5.2f} {m['audio_term_error_reduction_pct']:8.2f} "
-                f"{m['text_pos_exact']:>7} {neg_fp:6d} {m['edacc_wer_delta_pp']:+8.4f} "
-                f"{m['precision_pct']:7.2f} {m['latency_p95_ms']:7.4f}"
-            )
+def sweep(variant: str = "v2-gpu") -> None:
+    if parakeet.is_gpu(variant):
+        print(f"{'wc_max':>6} {'sim':>5} {'aud_red%':>8} {'txt_ok':>7} {'neg_fp':>6} {'edacc_d':>8} {'prec%':>7} {'p95ms':>7}")
+        for wc in (0.52, 0.58, 0.62, 0.68, 0.75):
+            for ps in (0.74, 0.78, 0.82, 0.86):
+                m = evaluate(wc, ps, variant=variant, verbose=False)
+                neg_fp = m["audio_neg_changed"] + m["text_neg_changed"] + m["edacc_clips_changed"]
+                print(
+                    f"{wc:6.2f} {ps:5.2f} {m['audio_term_error_reduction_pct']:8.2f} "
+                    f"{m['text_pos_exact']:>7} {neg_fp:6d} {m['edacc_wer_delta_pp']:+8.4f} "
+                    f"{m['precision_pct']:7.2f} {m['latency_p95_ms']:7.4f}"
+                )
+    else:
+        print(f"{'tlp':>6} {'sim':>5} {'aud_red%':>8} {'txt_ok':>7} {'neg_fp':>6} {'edacc_d':>8} {'prec%':>7} {'p95ms':>7}")
+        for tlp in (-0.70, -0.55, -0.48, -0.35, -0.25):
+            for ps in (0.74, 0.75, 0.78, 0.82):
+                m = evaluate(phonetic_min_sim=ps, variant=variant, token_logprob_max=tlp, verbose=False)
+                neg_fp = m["audio_neg_changed"] + m["text_neg_changed"] + m["edacc_clips_changed"]
+                print(
+                    f"{tlp:6.2f} {ps:5.2f} {m['audio_term_error_reduction_pct']:8.2f} "
+                    f"{m['text_pos_exact']:>7} {neg_fp:6d} {m['edacc_wer_delta_pp']:+8.4f} "
+                    f"{m['precision_pct']:7.2f} {m['latency_p95_ms']:7.4f}"
+                )
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--generate", action="store_true", help="Generate/refresh dev_vocab audio & text manifests")
-    ap.add_argument("--baseline", action="store_true", help="Run stock v2-gpu baseline and save per-word scores")
+    ap.add_argument("--baseline", action="store_true", help="Run stock Parakeet baseline and save per-word scores")
     ap.add_argument("--evaluate", action="store_true", help="Evaluate DevVocabCorrector against saved baseline")
     ap.add_argument("--sweep", action="store_true", help="Sweep confidence and phonetic similarity thresholds")
     ap.add_argument("--skip-edacc", action="store_true", help="Skip 300-clip EDACC capture during --baseline")
@@ -762,9 +801,9 @@ def main() -> None:
     if args.baseline:
         run_baseline(args.variant, include_edacc=not args.skip_edacc)
     if args.sweep:
-        sweep()
+        sweep(args.variant)
     if args.evaluate:
-        evaluate(verbose=True)
+        evaluate(variant=args.variant, verbose=True)
     if not (args.generate or args.baseline or args.evaluate or args.sweep):
         ap.print_help()
 
