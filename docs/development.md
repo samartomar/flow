@@ -13,12 +13,13 @@ flow/
   edits.py     edit-vs-append routing, verb snapping, and the local string operations
   phonetic.py  vendored Double Metaphone + the span search the router and edits share
   refine.py    agent-CLI adapter: semantic rewrite, prompt polish (P5), converse ask (P9)
-  asr.py       faster-whisper in two tiers, behind a two-method interface
+  asr.py       transcriber contract, drop diagnostics and GPU library discovery
+  parakeet.py  build selection, downloads, ONNX CPU recognition and GPU helper
   clean.py     rejecting text the model invented rather than heard, with the evidence
   audio.py     mic capture and the speech gate (RMS, adaptive floor, pre-roll)
   calibrate.py first-run measurement of this room and this voice (P8)
   profile.py   what Flow learned about one person, stored locally (P8/P4)
-  lexicon.py   the user's own terms and declared corrections, re-read on change
+  lexicon.py   saved corrections, re-read on change
   thread.py    what has already been sent, bounded (P6)
   speak.py     spoken replies through one long-lived System.Speech host (P9)
   ui.py        the pill, the draft bubble and the hand editor (tkinter), DPI-aware
@@ -71,7 +72,7 @@ uv run python scripts/selfdrive.py
 ```
 
 A Windows SAPI voice speaks each utterance to a WAV; the WAV is fed to a real `Session` as
-microphone blocks, through the real gate, the real two-tier decoder, the real router and
+microphone blocks, through the real gate, Parakeet, the real router and
 the real apply. 64 checks covering dictation, five correction shapes, undo, rescue, send,
 converse against the live CLI, a spoken follow-up, the asking-state UI, calibration, the
 learning loop, window placement and the chips. It found two real defects on its first
@@ -100,16 +101,11 @@ anywhere, and Send reporting success. After: 18 of 18.
 | `live_check.py` | a person, a real microphone, this loop — the guided session |
 | `selfdrive.py` | does the whole app work, driven by synthesised speech |
 | `soak.py` | does a long session drift in memory or latency (R8) |
-| `accent_bench.py` | per-accent WER and false-reject rate (P1/P2) |
-| `accent_report.py` | print those numbers from the results files, so a published table is regenerated rather than retyped |
+| `accent_report.py` | regenerate historical per-accent error and false-reject tables from saved results |
 | `cold_start.py` | time to first word in a fresh interpreter, split by stage; run it after a reboot, since a warm page cache understates it |
-| `asr_bench.py` | decode latency, and the R4 partial-latency gate |
 | `command_bench.py` | does the hardened grammar catch more commands without eating dictation (P3) |
-| `rescue_bench.py` | does a biased second decode recover a mis-heard command |
-| `lexicon_bench.py` | does biasing actually recover words, and what does it cost (P4) |
-| `gate_bench.py` | how much speech does the gate eat, and does pre-roll get it back |
-| `guardrail_bench.py` | where a confidence bar on destructive edits would land |
-| `hallucination_probe.py` | what the model emits when there is nothing to transcribe |
+| `parakeet_bench.py` | measure per-group word error rate, decode latency and silence handling |
+| `windows_replay.py` | exercise the packaged Windows application with recorded inputs |
 | `polish_check.py` | does the polish verb keep the facts, and does it fit the budget (P5) |
 | `refine_check.py` | end-to-end check of the CLI refine path |
 | `inject_check.py` | clipboard and paste-target classification, without side effects |
@@ -119,18 +115,16 @@ anywhere, and Send reporting success. After: 18 of 18.
 | `voices.py` | which voices this machine has, and what each one sounds like — `--speak` says a line in each, `--wav` writes them |
 | `tk_probe.py` | the window attributes the pill depends on |
 | `ui_probe.py` | render the pill and bubble against a fake session that walks every state — `--hold STATE` pins one, `--bare` drops the draft, `--sent` presses Send so the card it leaves behind can be looked at |
-| `slim.py` | trim the unreachable dependencies |
 | `build_mac_app.py` | build, sign with Flow's own certificate (`~/.flow/signing`) and install Flow.app on a Mac; rebuilds only when the launcher changed |
 | `mac_capture.py` | the visual checks (`compact_shots`, `shots`, `surface_probe`, Home pages) on macOS |
 
-Every benchmark writes an `identity` block into its result file — the date, the
-`faster-whisper` and `ctranslate2` versions, and the cache revision of each model tier
-that run loaded. A number is a measurement *of a build*, and comparing an old result to a
-fresh one used to mean hoping nothing underneath had moved. Comparisons that were
-byte-for-byte before still are: they drop `identity` and diff the rest.
-
-Benchmark scripts download additional models (`small`, `medium`, `distil-large-v3`) into
-the HuggingFace cache — several GB. Only `base.en` and `small.en` are needed to run Flow.
+A clean `uv sync --frozen` includes `onnx-asr[cpu]` and PyAV. Start
+`uv run flow --home` online to prepare English only. Windows CUDA users
+can add `--extra cuda` to `uv run`. Optional extras include `edge` for
+Microsoft Natural replies, `voice` for Piper and `live` for WebRTC.
+Use Settings → Speech to select Multilingual. Record the build,
+backend and platform with each result. See [qualification](english-qualification.md)
+and [historical experiments](history/recognition.md).
 
 ### Building a distributable
 
@@ -138,34 +132,26 @@ the HuggingFace cache — several GB. Only `base.en` and `small.en` are needed t
 uv build
 ```
 
-Produces `dist/flow-0.5.0-py3-none-any.whl` and `dist/flow-0.5.0.tar.gz` via `hatchling`.
-The wheel carries the 17 `flow/*.py` modules and declares the `flow` console script, so it
-installs and runs anywhere with Python 3.12 and a microphone:
+Hatchling writes a wheel and source archive under `dist/`. Check
+the wheel in a fresh environment using the version in `pyproject.toml`.
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv dist/flow-0.5.0-py3-none-any.whl
-./.venv/Scripts/flow --help
+uv pip install --python .venv dist/flow-0.8.4-py3-none-any.whl
+uv run --no-sync flow --help
 ```
-
-**`hatchling` is a build dependency, not a runtime one** — it is fetched into an isolated
-build environment and never enters the venv Flow runs in, so R16's three declared
-dependencies are intact. Verified: the runtime venv holds the same 28 distributions it
-held before packaging existed, plus `flow` itself.
 
 `scripts/` and `tests/` are deliberately outside the wheel. They are development tools that
 want the repo — the benchmarks read `.bench/`, and the self-drive harness shells out.
 
-**There is still no installer.** No MSI, no frozen `.exe`, no code signing, no auto-update.
-A user needs `uv` and Python. That is a real gap for non-developer users and it is not
-started; the wheel is the unit of distribution today.
+For Windows Setup and the portable bundle see [installation](guide.md#windows-setup).
 
 ## Why `.bench/` is in the repository
 
 It was git-ignored for most of this project's life, on the reasoning that `scripts/`
 reproduces it. That is true of the audio and false of everything else:
 
-- **A result is a measurement taken at a moment.** Re-running `accent_bench.py` produces
+- **A result is a measurement taken at a moment.** Re-running `parakeet_bench.py` produces
   a new number, not the old one. The `-shipped` / `-proposed` pairs under
   `.bench/accent/` are the A/B comparisons the tuning decisions were made on, and this
   project decides almost nothing without a before and an after.

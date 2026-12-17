@@ -110,20 +110,20 @@ def main():
             return server
 
         asr = parakeet.ParakeetGpuTranscriber(args.backend, starter=starter)
-    elif args.variant == "gpu" and args.weights_sha256:
-        file = parakeet.VARIANTS["gpu"].files[0].name
+    elif parakeet.is_gpu(args.variant) and args.weights_sha256:
+        file = parakeet.VARIANTS[args.variant].files[0].name
         if (not args.model_dir or not args.backend or not args.weights_revision
                 or sha256(args.model_dir / file) != args.weights_sha256):
             parser.error("comparison weights require a directory, backend, revision and matching hash")
         identity.update({"weights-sha256": args.weights_sha256,
                          "weights-revision": args.weights_revision})
         asr = parakeet.ParakeetGpuTranscriber(
-            args.backend, args.model_dir,
+            args.backend, args.model_dir, variant=args.variant,
             starter=lambda backend, root: start_custom_weights(backend, root / file),
         )
-    elif args.variant == "gpu":
+    elif parakeet.is_gpu(args.variant):
         verify_shipped_weights(args.variant, args.model_dir)
-        asr = parakeet.ParakeetGpuTranscriber(args.backend, args.model_dir)
+        asr = parakeet.ParakeetGpuTranscriber(args.backend, args.model_dir, variant=args.variant)
     else:
         verify_shipped_weights(args.variant, args.model_dir)
         asr = parakeet.ParakeetTranscriber(args.variant, args.model_dir)

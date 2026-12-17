@@ -361,12 +361,12 @@ class TestWhatProducedAMeasurement(Temp):
         from flow.diag import record_identity
 
         diag = Diag(self.path)
-        record_identity(diag, models=("base.en",))
+        record_identity(diag)
         return {r["component"]: r["version"] for r in self.lines()}
 
     def test_the_packages_that_decide_the_numbers_are_named(self):
         got = self.record()
-        for component in ("faster-whisper", "ctranslate2", "numpy", "python", "os"):
+        for component in ("onnx-asr", "onnxruntime", "av", "numpy", "python", "os"):
             self.assertIn(component, got)
             self.assertTrue(got[component], f"{component} recorded empty")
 
@@ -390,23 +390,12 @@ class TestWhatProducedAMeasurement(Temp):
         with mock.patch.object(sys, "platform", "win32"):
             self.assertEqual(chip(), "")
 
-    def test_the_model_is_recorded_as_a_revision_not_a_name(self):
-        # "base.en" names a model, not a build of one. Two runs of that name months
-        # apart are not necessarily the same weights.
-        got = self.record()
-        self.assertIn("model:base.en", got)
-
     def test_an_absent_package_is_recorded_as_absent_rather_than_omitted(self):
         # A missing line reads as "nobody looked". This has to read as "it was not here".
         from flow.diag import _packages
 
         with mock.patch("importlib.metadata.version", side_effect=Exception("nope")):
             self.assertTrue(all(v == "absent" for _n, v in _packages()))
-
-    def test_an_uncached_model_says_so(self):
-        from flow.diag import model_revision
-
-        self.assertEqual(model_revision("no-such-model-flow-test"), "")
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-only: the PowerShell speech host")
     def test_every_value_survives_the_redaction_guard(self):
@@ -415,14 +404,12 @@ class TestWhatProducedAMeasurement(Temp):
         for version in self.record().values():
             self.assertNotEqual(version, REFUSED)
 
-    def test_a_speech_engine_that_is_not_whisper_adds_its_own_build(self):
-        # Parakeet has three builds; `models` only knows Whisper names. Without the
-        # engine's own account a Parakeet decode in the trace says nothing about which.
+    def test_parakeet_adds_its_own_build(self):
         from flow.diag import record_identity
 
         diag = Diag(self.path)
-        record_identity(diag, models=(), extra=[("engine", "parakeet-gpu"),
-                                                ("parakeet.cpp", "v0.5.0-cuda")])
+        record_identity(diag, extra=[("engine", "parakeet-gpu"),
+                                     ("parakeet.cpp", "v0.5.0-cuda")])
         got = {r["component"]: r["version"] for r in self.lines()}
         self.assertEqual(got["engine"], "parakeet-gpu")
         self.assertEqual(got["parakeet.cpp"], "v0.5.0-cuda")
@@ -432,7 +419,7 @@ class TestWhatProducedAMeasurement(Temp):
         from flow.diag import record_identity
 
         with mock.patch("flow.diag.identity", side_effect=OSError("no")):
-            record_identity(Diag(self.path), models=())
+            record_identity(Diag(self.path))
         self.assertEqual(self.lines(), [])
 
 

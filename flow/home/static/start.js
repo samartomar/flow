@@ -158,8 +158,8 @@
     if (tier.installed) return `<p class="ok">${icon("check")} ${esc(tier.name)} is on ${state.context.HERE}${role ? `, ${role}` : ""}.</p>`;
     if (!download) return `<button type="button" class="btn sm" data-act="fr-models" data-value="download">${icon("download")}Download ${esc(tier.name)}</button>`;
     const percent = download.total ? Math.min(100, Math.round(download.done / download.total * 100)) : 0;
-    const labels = {keep_going: "Keep going", pause: "Pause", resume: "Resume", smaller: "Use a smaller validated build"};
-    const values = {keep_going: "keep", pause: "pause", resume: "resume", smaller: "smaller"};
+    const labels = {keep_going: "Keep going", pause: "Pause", resume: "Resume"};
+    const values = {keep_going: "keep", pause: "pause", resume: "resume"};
     return `<div class="fr-download"><div class="fr-download-line"><span class="grow">${esc(tier.name)}</span><span class="t-caption">${download.total ? `${human(download.done)} of ${human(download.total)}` : "starting"}</span></div>
       <div class="progress ${percent ? "" : "busy"}"><div data-w="${percent}"></div></div>
       ${download.slow ? `<p class="fr-warning">This download is slow${download.projected_seconds ? ` — about ${Math.ceil(download.projected_seconds / 60)} more minutes at this rate` : " — no bytes have arrived yet"}. You have a way on.</p>` : ""}
@@ -183,8 +183,7 @@
       <div class="hint">${icon("mic")}<span>Hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span> and talk. Let go, and the words land.</span></div>
       <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, Notes or Ask.</span></div>
       <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div>
-      ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelProgress(model) : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
-      ${model.alternative && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`}`;
+      ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${modelProgress(model)}</section>`}`;
   }
 
   function primary() {

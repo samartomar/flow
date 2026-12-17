@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import audio  # noqa: E402
 from flow import session as session_mod  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import ParakeetTranscriber  # noqa: E402
 from flow.audio import BLOCK, STALL_SEC  # noqa: E402
 from flow.session import MIC_RETRIES, DICTATE, Event, Session, State  # noqa: E402
 
@@ -213,36 +213,6 @@ class TestPumpNeverDies(unittest.TestCase):
         self.assertEqual(session.paused, 1)
 
 
-class TestSlimInstallContract(unittest.TestCase):
-    """Guards the assumptions scripts/slim.py relies on to drop ~100 MB.
-
-    Both removals are safe only because of a specific choice in `asr.py`. If that choice
-    ever changes, a slimmed install breaks at runtime with an ImportError that would be
-    baffling to debug — so the coupling is asserted here rather than left as a comment.
-    """
-
-    def test_vad_filter_is_never_enabled(self):
-        # onnxruntime exists purely for Silero VAD and slim.py removes it.
-        fake_model = mock.Mock()
-        fake_model.transcribe.return_value = ([], None)
-        with mock.patch("faster_whisper.WhisperModel", return_value=fake_model):
-            asr = WhisperTranscriber("base.en")
-            asr.text(np.zeros(1600, dtype=np.float32), final=True)
-        self.assertIs(fake_model.transcribe.call_args.kwargs["vad_filter"], False)
-
-    def test_audio_is_passed_as_an_array_never_a_path(self):
-        # `av` exists purely to decode audio files, and slim.py stubs it out. Passing a
-        # path here would route into decode_audio() and hit the stub.
-        fake_model = mock.Mock()
-        fake_model.transcribe.return_value = ([], None)
-        audio = np.zeros(1600, dtype=np.float32)
-        with mock.patch("faster_whisper.WhisperModel", return_value=fake_model):
-            asr = WhisperTranscriber("base.en")
-            asr.text(audio, final=True)
-        passed = fake_model.transcribe.call_args.args[0]
-        self.assertIsInstance(passed, np.ndarray)
-
-
 class TestModelLoad(unittest.TestCase):
     def test_start_does_not_block_on_the_model(self):
         """First run includes a ~141 MB download; awaiting it froze the UI."""
@@ -297,47 +267,27 @@ class TestModelLoad(unittest.TestCase):
         self.assertTrue(errors, "load failure produced no error event")
         self.assertIn("could not reach", errors[0].text)
 
-    def test_concurrent_loads_build_exactly_one_model_per_tier(self):
-        """The preload thread and the decode worker can both call load().
-
-        Two tiers now, so two builds — and not one more, however many threads race.
-        """
+    def test_concurrent_loads_build_exactly_one_model(self):
         def slow_ctor(*_a, **_kw):
             time.sleep(0.05)
             return object()
 
-        with mock.patch("faster_whisper.WhisperModel", side_effect=slow_ctor) as ctor:
-            asr = WhisperTranscriber("base.en", "small.en")
+        with mock.patch("flow.parakeet.model_present", return_value=True), \
+                mock.patch("flow.parakeet.load_model", side_effect=slow_ctor) as ctor:
+            asr = ParakeetTranscriber("v2-int8")
             threads = [threading.Thread(target=asr.load) for _ in range(8)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join(5.0)
 
-        self.assertEqual(ctor.call_count, 2, "a model was built more than once")
-        self.assertEqual(
-            sorted(c.args[0] for c in ctor.call_args_list), ["base.en", "small.en"]
-        )
+        self.assertEqual(ctor.call_count, 1)
         self.assertTrue(asr.loaded)
 
-    def test_a_partial_never_loads_the_finals_model(self):
-        """The whole point of the split: partials must not wait on the big model."""
-        with mock.patch("faster_whisper.WhisperModel") as ctor:
-            asr = WhisperTranscriber("base.en", "small.en")
-            ctor.return_value.transcribe.return_value = ([], None)
-            asr.text(np.zeros(1600, dtype=np.float32), final=False)
-        self.assertEqual([c.args[0] for c in ctor.call_args_list], ["base.en"])
-
-    def test_a_final_loads_the_finals_model(self):
-        with mock.patch("faster_whisper.WhisperModel") as ctor:
-            asr = WhisperTranscriber("base.en", "small.en")
-            ctor.return_value.transcribe.return_value = ([], None)
-            asr.text(np.zeros(1600, dtype=np.float32), final=True)
-        self.assertEqual([c.args[0] for c in ctor.call_args_list], ["small.en"])
-
-    def test_unload_releases_both_tiers(self):
-        with mock.patch("faster_whisper.WhisperModel"):
-            asr = WhisperTranscriber("base.en", "small.en")
+    def test_unload_releases_the_model(self):
+        with mock.patch("flow.parakeet.model_present", return_value=True), \
+                mock.patch("flow.parakeet.load_model"):
+            asr = ParakeetTranscriber("v2-int8")
             asr.load()
             self.assertTrue(asr.loaded)
             asr.unload()

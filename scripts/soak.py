@@ -1,6 +1,6 @@
 """Long-session soak test (R8, proof criterion 5).
 
-Drives a real Session with a real Whisper model for N minutes, feeding looped speech in
+Drives a real Session with a real Parakeet model for N minutes, feeding looped speech in
 real time, and samples resident memory and decode latency throughout. The question it
 answers is narrow but the important one: does a long session grow, or drift slower?
 
@@ -23,14 +23,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import SAMPLE_RATE  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import default_transcriber  # noqa: E402
 from flow.audio import BLOCK  # noqa: E402
 from flow.session import Session  # noqa: E402
 
 #: How long the process is allowed to settle before drift is measured against it.
 #:
-#: Both tiers load lazily and the finals model only arrives once a final is wanted, so
-#: a cold-start baseline books several hundred MB of one-off model loading as leakage.
+#: A cold-start baseline would count one-off model loading as leakage.
 #: Three minutes is comfortably past that on this machine and still leaves most of a
 #: ten-minute run inside the measurement.
 WARMUP_SEC = 180.0
@@ -130,9 +129,7 @@ def main() -> None:
     wav = Path(__file__).resolve().parent.parent / ".bench" / "long.wav"
 
     mic = LoopingMic(wav)
-    # The shipped two-tier default on purpose: the drift this script looks for is
-    # exactly what a second resident model could introduce.
-    session = Session(asr=WhisperTranscriber(), mic=mic)
+    session = Session(asr=default_transcriber(), mic=mic)
     session.start()
 
     t0 = time.perf_counter()
@@ -181,12 +178,7 @@ def main() -> None:
 
     print("\n--- result ---")
     if len(samples) >= 4:
-        # Warm-up is reported separately from drift, because they are different
-        # questions and conflating them makes the answer meaningless. Loading the
-        # second tier is a one-off cost of a few hundred MB that arrives minutes in —
-        # measuring from the cold first sample books all of it as "drift" and reports
-        # a leak that is not there. R8 asks whether a *long* session grows, so drift is
-        # measured from a warm baseline.
+        # Measure drift from a warm baseline so initial model loading is excluded.
         head = sum(m for _t, m in samples[:2]) / 2
         tail = sum(m for _t, m in samples[-2:]) / 2
         span = (samples[-1][0] - samples[0][0]) / 60

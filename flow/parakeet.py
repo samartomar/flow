@@ -1,5 +1,4 @@
-"""NVIDIA Parakeet TDT 0.6B English v2 and multilingual v3, through onnx-asr or parakeet.cpp, as a `Transcriber` Flow can use
-instead of Whisper.
+"""NVIDIA Parakeet TDT English v2 and multilingual v3 through onnx-asr or parakeet.cpp.
 
 **Why this exists.** It is the most accurate speech model Flow has measured, and it runs on
 a CPU. 300 EdAcc clips of accented English, errors per 100 words, 2026-10-05, same scorer
@@ -70,22 +69,15 @@ it takes is the Mac's unified memory rather than a card's.
 
 **What it costs, stated rather than discovered.**
 
-- *The runtime is ~7 MB* (`onnx-asr`) plus `onnxruntime` — no torch. That is why this is an
-  extra (`[parakeet]`, R16) and an explicit choice, and why `--engine auto` never picks it.
+- The CPU build uses onnx-asr and onnxruntime from the base installation.
 - *The model comes from Hugging Face*, `istupakov/parakeet-tdt-0.6b-v3-onnx` (the GPU build's,
   `mudler/parakeet-cpp-gguf`), pinned to one commit (`REVISION`) so a re-upload cannot change
   what a user gets, and every large file is checked against its published SHA-256. The GPU
-  build's helper comes from a pinned `github.com` release, zip and executable both hashed. **This build therefore does not avoid
-  huggingface.co** — the first Parakeet shipped from GitHub releases and did; the native
-  engine (`native.py`) remains the answer for a network that blocks it.
-- *One tier.* Whisper has a fast model for partials and a strong one for finals; here the same
-  model does both, because at 14x real time there is no speed to buy by splitting. `final`
-  is accepted and ignored.
-- *No hotword biasing.* `hotwords` is accepted and ignored — as `native.py` does — so the
-  constrained re-decode of a suspected mis-heard command comes back unbiased. The user's
-  declared corrections (`lexicon`) are still applied after the decode.
-- *The silence guard is different, not absent.* Whisper's `no_speech_prob` does not exist
-  here, and `small.en` invented text on all 8 silence and noise clips. Measured on onnx-asr,
+  build's helper comes from a pinned GitHub release, with hashes for both archive and executable.
+- Partials and finals use the same model.
+- Parakeet ignores `hotwords`. Flow applies declared corrections after decoding
+  and skips the second command pass.
+- The model has no silence probability. In measurements on onnx-asr,
   fp32 returned nothing on every one of the 8. int8 invented twice: "Okay." (mean token
   log-probability -0.60, which the filler list catches) and "Ha ha" (-0.90, which
   `clean.TOKEN_LOGPROB_MIN` does); the sherpa int8 build invented "It is." at -1.10. Real
@@ -102,8 +94,7 @@ into place), cancellably, and with the size and checksum of every file verified.
 `default_threads()` — 8 or every core on a smaller machine — rather than left to onnxruntime's
 own default.
 
-`import onnx_asr` happens inside `load()` and nowhere else, so importing this module costs
-nothing and a default install — which has no `[parakeet]` extra — never breaks on it.
+The CPU runtime is imported lazily on load.
 """
 
 from __future__ import annotations
@@ -302,8 +293,7 @@ def default_threads() -> int:
 class NotAvailable(RuntimeError):
     """This machine cannot run the Parakeet engine, with the reason in the message.
 
-    One exception for every way of not having it — no runtime, no model, a download that
-    failed — because each means the same to the caller: use Whisper, and say this sentence.
+    Report the reason in setup so the user can repair or retry the requested build.
     """
 
 
@@ -318,15 +308,14 @@ class Cancelled(Exception):
 # -- is it here? ---------------------------------------------------------------
 
 #: What to say when the runtime is missing, in one place so the probe and the import agree.
-INSTALL_HINT = ("the Parakeet runtime is not installed - run: "
-                'uv pip install "onnx-asr[cpu]>=0.12"  (or the [parakeet] extra)')
+INSTALL_HINT = ("the Parakeet runtime is missing - reinstall Flow or run uv sync "
+                "from the source checkout to restore onnx-asr")
 
 
 def runtime_installed() -> tuple[bool, str]:
     """`(usable, why not)` for `onnx-asr` and `onnxruntime`, without importing either.
 
-    `find_spec` rather than an import: the import loads a native library, and `--engine
-    auto` must not pay for an engine it will not choose.
+    The probe avoids loading native libraries before the selected model needs them.
     """
     for module in ("onnx_asr", "onnxruntime"):
         if sys.modules.get(module) is not None:
@@ -623,22 +612,14 @@ def variant_runtime(key: str | None) -> tuple[bool, str]:
     return runtime_installed()
 
 
-#: What to say when the ONNX builds' add-on is missing, in the words every surface uses.
-ADDON_HINT = "needs the Parakeet add-on: " + 'uv pip install -e ".[parakeet]"'
-
-
 def missing_runtime(key: str | None) -> str:
-    """The sentence for why variant `key` cannot run here, or "" when its runtime is there.
-
-    The add-on hint for the ONNX builds, and the backend's own reason for the GPU build -
-    which needs no add-on at all, only a GPU with a Vulkan or CUDA driver.
-    """
+    """Explain why the selected build cannot run here, or return an empty string."""
     ok, why = variant_runtime(key)
     if ok:
         return ""
     if is_gpu(key):
         return why
-    return ADDON_HINT
+    return INSTALL_HINT
 
 
 def download_size(key: str) -> int:
@@ -1248,8 +1229,8 @@ class ParakeetTranscriber:
 
     Lazy: constructing it costs nothing, and `load()` — which `Session._warm` calls at a
     moment of its choosing — pays the 2 s (int8) or 5 s (fp32). `take_drops()` is what makes
-    the hallucination gate attributable the way Whisper's is. There is deliberately no
-    `take_confidence`: the session reads that on Whisper's `avg_logprob` scale and this
+    the hallucination gate attributable. There is deliberately no
+    `take_confidence`: the session reads that on a segment `avg_logprob` scale and this
     engine's numbers are not on it, so absent is the honest answer, as for `native.py`.
     """
 
@@ -1266,7 +1247,7 @@ class ParakeetTranscriber:
         self.variant = variant
         self._dir = Path(model_dir) if model_dir else None
         self._threads = threads if threads else default_threads()
-        #: The user's declared corrections, applied after the decode as for Whisper (P4).
+        #: The user's declared corrections, applied after the decode (P4).
         #: Its terms cannot bias this engine, so only the `wrong -> right` half is used.
         self.lexicon = lexicon if lexicon is not None else Lexicon()
         self._model = None
@@ -1290,7 +1271,7 @@ class ParakeetTranscriber:
         return self._loading
 
     def load(self, final=None) -> None:
-        """Build the model. Idempotent; the signature matches Whisper's tier load."""
+        """Load the model once for both partials and finals."""
         with self._lock:
             if self._model is not None:
                 return
@@ -1309,7 +1290,7 @@ class ParakeetTranscriber:
             self._model = None
 
     def take_drops(self) -> list[Drop]:
-        """Return and clear the recorded rejections, as `WhisperTranscriber` does."""
+        """Return and clear the recorded rejections."""
         with self._drops_lock:
             out, self._drops = self._drops, []
             return out
@@ -1322,8 +1303,6 @@ class ParakeetTranscriber:
         """What decides this build's numbers, as (component, version) for the trace.
 
         The engine and build, the model at its pinned commit, and the runtime that ran it.
-        `diag.identity` records Whisper's model revisions; without this a Parakeet decode
-        in the trace would not say which of three builds produced it.
         """
         import importlib.metadata as md
 
@@ -1874,6 +1853,12 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
             raise NotAvailable("the GPU helper returned invalid word metadata")
         self._recognised_scores = helper_word_scores(words)
         return answer["text"].strip(), None, mean_word_conf(words)
+
+
+def default_transcriber() -> ParakeetTranscriber:
+    """The qualified English recognizer for a session without a saved preference."""
+    build, _ = language_choices(gpu_backend()[0])
+    return make_transcriber(build)
 
 
 def make_transcriber(variant: str | None, lexicon: Lexicon | None = None) -> ParakeetTranscriber:

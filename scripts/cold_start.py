@@ -9,7 +9,7 @@ weights after the first load and run 2 onwards would measure a RAM copy. Repeate
 reported as **warm** and never labelled cold: publishing a warm number as a cold one is
 how a 4 s first run becomes a 1.4 s claim.
 
-Reads its device and tiers from the same `flow.asr` the app resolves from, and records
+Reads its device and model from the same `flow.parakeet` the app resolves from, and records
 them in the result, because a CPU number and a CUDA number are not comparable and the
 guide's table has no device column.
 
@@ -29,35 +29,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import coldstart  # noqa: E402
-from flow.asr import default_models, resolve_device  # noqa: E402
+from flow.parakeet import default_transcriber  # noqa: E402
 from flow.diag import bench_identity  # noqa: E402
 
 BENCH = Path(__file__).resolve().parent.parent / ".bench" / "cold-start"
 
 
 def one_run() -> dict:
-    """Build both tiers in this process and return the three marks.
-
-    `WhisperTranscriber` rather than a bare `faster_whisper.WhisperModel` on purpose: the
-    number has to be the one a launch actually pays, with this class, this device
-    resolution and this compute type. Building the raw model directly would be a faster
-    measurement of a slower product.
-    """
-    from flow.asr import WhisperTranscriber
-
+    """Measure the default Parakeet build, including backend selection."""
     marks = coldstart.stage_times()
-    #: `resolve_device` is timed as its own stage because it is not free: probing for a
-    #: CUDA device costs seconds on a machine that has one, which is more than the model
-    #: load itself. Folded into `model-load` it would have been indistinguishable from
-    #: decoding weights, and it is the one stage here that a launch could plausibly do
-    #: lazily or in the background.
     t0 = time.monotonic()
-    device = resolve_device("auto")
-    t1 = time.monotonic()
-    marks[coldstart.STAGE_RESOLVE] = t1 - t0
-
-    partial, final = default_models("cpu")
-    asr = WhisperTranscriber(partial_model=partial, final_model=final, device=device)
+    asr = default_transcriber()
+    marks[coldstart.STAGE_RESOLVE] = time.monotonic() - t0
 
     before = time.monotonic()
     asr.load()
@@ -71,6 +54,9 @@ def one_run() -> dict:
     #: double-counted it and made `ready` exceed the sum of its own stages by ~2.5 s - the
     #: same gap that first looked like a missing CUDA probe. It was this line.
     marks[coldstart.STAGE_READY] = coldstart.origin()
+    marks["identity"] = bench_identity(device=asr.device)
+    marks["identity"]["model"] = asr.identity()
+    asr.unload()
     return marks
 
 
@@ -100,7 +86,7 @@ def median_of(n: int) -> dict:
             raise SystemExit("a cold-start run failed; nothing measured")
         rows.append(json.loads(done.stdout))
 
-    out = {}
+    out = {"identity": rows[0]["identity"]}
     for stage in coldstart.STAGES:
         got = [r[stage] for r in rows if r.get(stage) is not None]
         out[stage] = statistics.median(got) if got else None
@@ -129,9 +115,7 @@ def main(argv=None) -> int:
         return 0
 
     marks = one_run() if args.repeat <= 1 else median_of(args.repeat)
-    device = resolve_device("auto")
-    partial, final = default_models("cpu")
-    marks["identity"] = bench_identity(models=(partial, final), device=device)
+    device = marks["identity"]["device"]
     marks["warm"] = args.repeat > 1
 
     BENCH.mkdir(parents=True, exist_ok=True)

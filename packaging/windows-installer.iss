@@ -115,7 +115,7 @@ end;
 procedure InitializeWizard;
 begin
   DownloadPage := CreateDownloadPage('Downloading NVIDIA CUDA support',
-    'Flow will keep using the same Parakeet v3 GPU model.', nil);
+    'CUDA accelerates Parakeet without changing your language selection.', nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
 end;
 

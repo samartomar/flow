@@ -222,15 +222,20 @@ labels say where each came from (screen `flowwin/8-versions`).
   build if one exists. It resumes where it stopped.
 
 **R12 · Corrections.**
-- The cap stays at 64 lines (`flow/lexicon.py`) while Whisper ships. Lifting it
-  belongs to Whisper's removal (#46).
+- Applied in #46 and #77. Dictionary saves correction pairs without the
+  former 64-entry prompt limit. Plain lines remain intact and inactive.
+  [`test_correction_65_survives_restart_and_applies_in_dictate`](../tests/test_home_dictate.py#L81)
+  saves pair 65 through Home, reloads the file and checks that Dictate
+  applies both an earlier pair and the new pair.
+- [Retired decoder measurements](history/recognition.md) preserve the send-word
+  experiment, lexicon cost and translation task.
 - A fix made by hand is offered back on the pill as "Always write X as Y?" (ask
   first, 2026-08-01).
 - Teaching Refine by voice (area 16) is not in this redesign.
 
-**R13 · Languages.** The measurement of whether Parakeet v3 can be held to the chosen
-languages comes before the picker slice. Until then the picker records the answer and
-says it doesn't narrow detection yet (2026-12-11).
+**R13 · Languages.** #79 supersedes the proposed checklist. English only
+downloads automatically. Multilingual detects all 25 supported languages
+including English. See [build qualification](english-qualification.md).
 
 **R14 · Records.** `firstrun.json` (R11) holds:
 - step outcomes and times;
@@ -337,7 +342,9 @@ drawing on Tk/GDI+ or on a Mac (the limits are listed in
 
 ### 2026-12-11 — Corrections only, languages you speak, and Hindi said plainly
 
-Decided by Samar in the same design review as the two entries below. Not yet built.
+Decided by Samar in the same design review as the two entries below.
+This records the proposal at the time. See R12 and R13 above for the
+implemented scope and [retired behavior](history/recognition.md) for context.
 
 **Corrections only.** Parakeet ignores hotwords (`flow/parakeet.py`: "`hotwords` is
 accepted and ignored"), so on Parakeet a word added on its own changes nothing Flow

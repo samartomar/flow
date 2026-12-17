@@ -206,7 +206,7 @@ def stage_times() -> dict:
 
 
 def load_stages(load=None) -> dict:
-    """Time both tiers and return the marks, or reuse a measurement passed in.
+    """Time the recognizer load and return the marks, or reuse a measurement passed in.
 
     The measurement is the point of item 5 and the reason this is not a benchmark file:
     the number that matters is the one a *user* waits through on a machine that has not
@@ -214,17 +214,14 @@ def load_stages(load=None) -> dict:
     warm process measures the second load, which is the one nobody waits for and which
     looks much better.
 
-    `load` exists so a test can pass a callable and assert the arithmetic without
-    building two Whisper models. It is called with no arguments - the real
-    `WhisperTranscriber.load` takes an optional `final` and `None` means both.
+    A caller may supply a loader for timing tests.
     """
     import time
 
     if load is None:
-        from .asr import WhisperTranscriber
+        from .parakeet import default_transcriber
 
-        def load():
-            WhisperTranscriber.load(None)
+        load = default_transcriber().load
 
     before = time.monotonic()
     load()

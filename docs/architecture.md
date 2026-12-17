@@ -5,35 +5,29 @@ records the design decisions and the options rejected, [roadmap.md](roadmap.md) 
 between the two. This file is the thing you read before changing code: what runs where,
 what talks to what, and which constants have a measurement behind them.
 
-Every constant quoted here was read from the source, and every runtime claim was checked
-against a run — see [Verification](#verification) at the end.
+For current recognition measurements see [qualification](english-qualification.md).
 
 ---
 
 ## 1. The parts
 
-The main runtime bands are shown below. The bands are drawn by *cost*, not by feature: the top
-two are pure Python and stdlib, which is why the pill is on screen in 0.40 s and why a
-literal correction is microseconds. The three declared dependencies only matter in one
-box, and only two boxes are another process.
-
-The Surface band is also where the OS line falls, and it is not drawn evenly across it.
-`hotkey.py` and `inject.py` bind `user32` at import and are the hands; `help.py` is
-portable; and `ui.py` binds Win32 behind a `sys.platform` check, because Lite still draws
-a pill (§7, and product.md's Lite definition). Everything below the top band was always
-portable, which is why the second body costs a branch rather than a port.
+Windows uses `hotkey.py` and `inject.py` for keys and landing. On macOS
+`keys_mac.py` and `inject_mac.py` bridge to native helpers. The session
+owns routing on both platforms. Parakeet runs locally, in process on CPU
+or in a helper on GPU.
 
 ```mermaid
 flowchart TB
     surface["<b>Surface</b> — tkinter and ctypes, stdlib only<br/>ui.py · hotkey.py · inject.py · help.py"]
     core["<b>Core</b> — pure python, no model, microseconds<br/>session.py · edits.py · phonetic.py · thread.py"]
-    speech["<b>Speech in</b> — lazy, and where the memory is<br/>audio.py · asr.py · clean.py"]
+    speech["<b>Speech in</b> — Parakeet TDT v2 or v3<br/>audio.py · parakeet.py · clean.py"]
     personal["<b>Personal</b> — local files under ~/.flow<br/>calibrate.py · profile.py · lexicon.py"]
     external["<b>Out of process</b> — agent CLI and speech engines<br/>refine.py · speak.py"]
     surface --> core --> speech
     personal -->|approved fields only| sync["Optional in-process worker<br/>portable.py · sync.py · google_drive.py"]
     sync <-->|HTTPS| drive["Google Drive private app data"]
-    personal -. "learned terms bias Whisper, corrections apply to every engine" .-> speech
+    speech --> fixes["Lexicon.apply after decoding"] --> core
+    personal -. "saved corrections" .-> fixes
     external -. "half-duplex: mic is not evidence while talking" .-> speech
     core -. "semantic rewrites and questions only" .-> external
     classDef heavy fill:#d6e4ff,stroke:#3b6ea5,color:#12314f
@@ -42,12 +36,10 @@ flowchart TB
     class external proc
 ```
 
-The three dotted edges are the couplings that are not obvious from the data flow below:
-the agent CLI is reached only for a rewrite or a question, Flow goes deaf while it talks,
-and what the profile learns is merged into the lexicon at read time — never written into
-the user's own file — so on Whisper the merged result biases both decoder tiers. Parakeet
-and Apple speech accept the bias and ignore it (`parakeet.py`, `native.py`); for them
-only the lexicon's `wrong -> right` corrections apply, after decoding.
+The CLI handles rewrites and questions. The microphone gate ignores Flow's
+own replies. Only approved `wrong -> right` pairs change decoded text.
+A fix inferred from editing can become an offer in Dictionary. Saving
+that offer makes it a correction.
 
 ### What leaves the machine
 
@@ -117,7 +109,6 @@ a call goes out.
   Restart restores the last successful choice and reuses cached builds.
   Setup shows progress and offers retry if the download fails.
   [Qualification](english-qualification.md) records the tested paths.
-  Explicit Whisper tiers still download their weights on first decode.
 
   Parakeet weights come from pinned Hugging Face revisions. Flow checks
   file sizes and SHA-256 digests under `~/.flow/models`. GPU builds also
@@ -196,11 +187,13 @@ which is 34% of the 30 ms the UI thread has to draw in.
 | `thread.py` | core | what has already been sent (P6) |
 | `history.py` | personal | what was handed over, set aside and asked, kept on disk **only** when a person chose to keep it — one JSON-lines file, a writer thread of its own, pruned by age and count |
 | `audio.py` | speech | mic capture and the speech gate |
-| `asr.py` | speech | faster-whisper in two tiers — **the only module that holds a model** |
+| `asr.py` | speech | transcriber contract, drop diagnostics and GPU library discovery |
+| `parakeet.py` | speech | build catalog, verification, CPU model and GPU helper |
+| `native.py` | speech | separate on-device Apple speech adapter for the Mac helper |
 | `clean.py` | speech | rejects text the model invented, with the evidence |
 | `calibrate.py` | personal | measures this room and this voice (P8) |
 | `profile.py` | personal | what was measured and learned, as JSON |
-| `lexicon.py` | personal | the user's own terms to bias toward (Whisper only), and the corrections to apply after decoding (every engine); re-read on change |
+| `lexicon.py` | personal | re-read changed corrections and substitute after decoding |
 | `refine.py` | external | rewrite, polish (P5) and the converse ask (P9) — which carries the workshop preamble and the workspace it is grounded in |
 | `speak.py` | external | one long-lived SAPI host; owns `speaking`, which gates the mic, and which voice reads the reply |
 
@@ -227,8 +220,8 @@ which is 34% of the 30 ms the UI thread has to draw in.
   DecodeWorker ────── one thread. Partials latest-wins, finals FIFO,
       │               rescues FIFO. A decode failure never kills it.
       ▼
-  clean.invented_reason ── two signals must agree before anything is dropped;
-      │                    every rejection is kept with its evidence
+  clean.invented_reason + clean_speech ── check confidence and clean the text
+      │                                    record rejected speech
       ▼
   Lexicon.apply ───── declared "wrong -> right" corrections, whole words, one pass.
       │               Here because everything downstream — the router, the undo
@@ -282,26 +275,22 @@ is written down.
 |---|---|---|---|
 | main / UI | `Pill.mainloop()` | `Pill._tick()` every 30 ms → poll the foreground → `Session.tick()` → repaint; `Pill._fast_tick()` every 5 ms while a hold or a paste wait is in flight → drain the hotkeys, finish the paste | **The only thread that may touch Tk.** `_tick` re-schedules itself in a `finally`, so an exception cannot break the chain and leave a dead pill on screen. The foreground poll is two user-mode calls and is where `paste_target` comes from — asking at paste time asks after the click. The one thing that stops this thread is the right-click menu, which is a native `TrackPopupMenu` running its own modal loop |
 | PortAudio callback | `Mic.start()` | copies each block into the queue, updates the level, stamps the arrival time, counts driver-side overflows | No allocation-heavy or blocking work. Never touches the session — which is exactly why `Mic.level_db` is not what the meter draws: it reports the room whether or not anything is reading the blocks. `Session.level_db` is the honest one. The arrival stamp is a bare float store and deliberately takes no lock: the callback must never queue behind a reader, and a float store is atomic under the GIL. A second PortAudio callback, `finished_callback`, fires on the same thread when a stream ends without `Mic.stop()` having asked — the one *pushed* death signal there is |
-| `decode` | `DecodeWorker.__init__` | runs the model | Owns the only model calls. Catches every exception and turns it into an `error` result. `close()` signals **and joins**, bounded by `JOIN_SEC` — signalling alone let it run on past the quit, holding a model and a tier lock |
-| `preload` | `Session.start()` | warms both tiers | Not awaited — a first run includes a model download, and doing it inline froze the UI on the first click. **One at a time**: `start()` runs on every arm, and a thread per arm meant 100 arm/pause cycles during a blocked load left 100 live threads (measured). The gate is "is one running", so a load that failed is retried on the next arm |
+| `decode` | `DecodeWorker.__init__` | runs the model | Owns the only model calls. Catches every exception and turns it into an `error` result. `close()` signals **and joins**, bounded by `JOIN_SEC` — signalling alone let it run on past the quit, holding a model and the model lock |
+| `preload` | `Session.start()` | warms the active build | Not awaited — a first run includes a model download, and doing it inline froze the UI on the first click. **One at a time**: `start()` runs on every arm, and a thread per arm meant 100 arm/pause cycles during a blocked load left 100 live threads (measured). The gate is "is one running", so a load that failed is retried on the next arm |
 | `hotkeys` | `Hotkeys.start()` | `RegisterHotKey` + `GetMessageW` message loop | `RegisterHotKey` requires the message loop to be on the registering thread. Presses go back through a `queue`, drained on the UI thread. Each action walks an ordered candidate list, and a `hotkeys` entry from `profile.json` is inserted at the **front** of its action's list rather than replacing it — a chosen combo another program already owns must fall back exactly as a shipped one does, or a rebind could leave an action with nothing bound. `hotkey.parse` reads the combo strings and `hotkey.overridden` does the merge; both live here rather than in `flow/profile.py` because this module binds `user32` at import and cannot be reached from a Lite launch, and a second key table on that side of the line is the drift the profile's validators exist to prevent. What it refuses arrives as `Hotkeys.ignored`, printed with the registration report — one ASCII line per entry, naming the entry and what was wrong with it |
 | `refine` | per semantic rewrite | one `refine._invoke` | Result handed back under `_refine_lock`, tagged with its operation id and the draft revision it was computed from. Watches `Session._cancel` while it waits, so `close()` does not have to |
 | `ask` | per converse question | one `refine._invoke` | Result handed back under `_ask_lock`, tagged with its operation id. Same cancellation |
 | `clipboard-restore` | one, re-armed | sleeps until `_BORROWED.due`, puts the old clipboard back | Lets the target app read the clipboard first, then checks `GetClipboardSequenceNumber` against the reading taken when Flow's own text landed — a changed counter means the user copied something in that pause and the old text is not written back. **One worker, not one per paste**: a second send pushes the deadline out and this thread re-reads it on waking, where before every send parked its own sleeper (100 alive at once, measured). The one thread that appends to `take_warnings()` from off the UI thread, which is why that queue is locked |
 | `history` writer | the first write, or at launch when history is kept | owns `History._items` and `history.jsonl`: appends, rewrites, prunes, and answers Flow Home's reads | The session only enqueues — a Send ends in a paste on the UI thread, and a rewrite is the whole file — and Flow Home's reads and changes go through the same queue, so the page cannot see an order the file does not have. Each write asks the profile again whether history is kept, so "off" chosen between a Send and its write is honoured. `main()` flushes it, bounded, on the way out |
 | `diag` writer | `Diag(background=True)`, in `main()` | takes trace lines off a bounded queue and appends them | The trace is written from the UI thread for every partial, route and state change, and each write was a `stat`, an open and a close on the 30 ms frame — 0.4 ms on a quiet disk, tens under a virus scanner. Bounded at `QUEUE_MAX`; past it a record is counted in `dropped` rather than blocking the frame. `Session.close()` flushes it, bounded, before the process goes. The synchronous default is what the tests use, so a record is on disk when `write()` returns there |
-| `voices`, `startup-lines` | `main()`, after the pill is built | one-shot: list the voices and build the speaker; resolve the decode device and say the model lines | Both used to run *before* the window. Listing the Windows voices is a PowerShell start-up (439 ms), and resolving the device is ctranslate2's import plus the CUDA probe (310 ms). Neither has anything on screen waiting on it — a reply cannot be spoken before a question is asked, and the transcriber resolves the same device on its own — so they run beside the window and `session.speaker` goes from None to a speaker when it is ready. `identity` (the two `--version` process starts) waits ten seconds further, off the model load it used to contend with |
+| `voices`, `startup-lines` | `main()` | prepare the speaker and report the selected build | Keep voice enumeration off the UI thread |
 | `speech` watcher | each `Speaker.say()` | polls the host until it reports `Ready`, then clears `speaking` | Best-effort only. The ceiling that actually bounds `speaking` is enforced by the reader, so a wedged host cannot leave Flow deaf |
 | `flow-app` reader | `mac_app.Link.start()`, only under Flow.app on a Mac | reads Flow.app's commands from stdin into a queue | Never touches Tk: `Link.poll` drains the queue on the UI thread every 100 ms, reports state back on stdout, and re-schedules itself in a `finally`. Ends with stdin, which is when Flow.app goes. On a Mac the foreground poll is `windows_mac`: an Accessibility question with a 0.25 s ceiling and a window-list copy, well under a millisecond each measured from a shell (2026-12-09); not yet timed inside Flow.app |
 | speech host | first spoken reply | a long-lived PowerShell `System.Speech` process | Not a thread but a subprocess, and deliberately long-lived: a subprocess already launched cannot be told to stop talking, and the state protocol needs it responsive. Long-lived until the quit — `Session.close()` calls `speak.close()`, which existed from the beginning with nothing in the app calling it |
 
-Locks: `WhisperTranscriber._lock` (model dict + drop log + confidence), one
-`WhisperTranscriber._locks[tier]` per tier held across a model build, `DecodeWorker._cv`,
+`ParakeetTranscriber._lock` serializes loading, recognition and unloading.
+`_drops_lock` guards the rejection log. Other locks include `DecodeWorker._cv`,
 `Session._refine_lock`, `Session._ask_lock`, `Mic._lock`, `Lexicon._lock`, `Speaker._lock`.
-
-The per-tier lock is not decoration: without it the preload thread and the decode worker
-each build a model and one is thrown away. Held *per tier* so preloading `small.en` cannot
-block a partial that only needs `base.en`.
 
 **`Session.close()` gives back everything `start()` and the constructor took, in that
 order**, and is idempotent because the quit paths overlap — `__exit__` on the way out of
@@ -351,7 +340,7 @@ That is the whole of it, and the reason is that a lookup at delivery time reads 
 *next* utterance may already have overwritten. `_last_audio` was one such slot shared by
 every utterance ever spoken: A submitted, B captured and finalised, A's text arrives, and
 the rescue record left behind was (A's words, **B's sound**). "Was a command" then asked
-the decoder to re-listen to a different sentence, with `command_bias` built from A's draft,
+the decoder to re-listen to a different sentence
 and applied whatever came back. The audio is what makes it sharp — every other stale-result
 defect here ends in text the user can see is wrong, while this one ends in a *plausible*
 command derived from sound they are not thinking about. `_remember_append`, `_escalate` and
@@ -553,124 +542,46 @@ could not close without blocks to close it — and green means "capturing speech
 
 ## 5. Decoding
 
-Two tiers, because one model cannot serve both paths on this CPU.
+### Selecting a build
 
-| | partials | finals |
-|---|---|---|
-| model | `base.en` | `small.en` |
-| beam | 1 | 5 |
-| temperature ladder | `(0.0,)` — no retries at all | `(0.0, 0.2, 0.4)` — capped |
-| bound by | latency (R4, 1.5 s budget) | accuracy — the draft is held on screen while it runs |
+`__main__.py` asks `parakeet.language_choices` for one qualified build
+per mode. A fresh setup downloads **English only**. **Multilingual**
+detects any of 25 languages including English and writes the spoken language.
+There is no language subset filter. Commands remain English.
 
-On a GPU the tiers are `small` for partials and `large-v3` for finals
-(`asr.CUDA_PARTIAL_MODEL`, `asr.CUDA_MODEL`); see "The decode runs on the GPU" in §7 for
-why that is no longer one model twice.
+| Mode | CPU via onnx-asr and ONNX Runtime | GPU via parakeet.cpp (GGUF Q8_0) |
+| --- | --- | --- |
+| English only · TDT 0.6B v2 | `v2-int8` | `v2-gpu` on Metal or CUDA |
+| Multilingual · TDT 0.6B v3 | `int8` | `gpu` on Metal, CUDA or Vulkan |
 
-`decode_options()` in [`flow/asr.py`](../flow/asr.py) is the single source both the app and
-the benchmarks decode with; a bench that drifts from the app measures a build nobody runs.
+The [catalog](../flow/parakeet.py) distinguishes available files from
+`QUALIFIED_BUILDS`. A Vulkan-only PC uses CPU for English. If a helper
+cannot start, CPU recovery retains the same language mode. A missing or
+damaged English download needs a retry. Setup never substitutes v3.
 
-**A final makes the running partial stale.** `DecodeWorker` has one thread, and a final
-submitted while a partial is being decoded used to wait for it — the release paid for the
-partial and then for the final. `submit_final` now marks the partial stale; a transcriber
-that says it is `cancellable` is asked between segments and stops, and a result that
-finishes anyway is discarded rather than drawn after the final it previewed.
+Flow Home → Settings → Speech → Model details shows version, size and
+acceleration. A candidate loads while the previous model remains active.
+The session changes models between utterances and persists a successful
+selection. On restart it prefers that build when supported. Verified cached
+builds can be selected offline. Apple speech (`native.NativeTranscriber`)
+uses the on-device `flow_stt` helper separately. Neither startup nor
+the language selector requests it or manages Apple's assets.
 
-Four settings are deliberately non-default:
+### From audio to text
 
-- `task="translate"` — English output for any spoken language, on Whisper only: Parakeet v3
-  writes the language that was spoken (decisions.md 2026-12-10). On the multilingual GPU tier
-  this is Whisper's trained X→English task, so Hindi (or Hinglish) dictation lands as English
-  text on purpose rather than as an emergent side effect of the pinned `language="en"` token —
-  which already translated in practice but could flip to Latin-script transliteration on longer
-  monolingual stretches. The English-only CPU tiers ignore the task token inside
-  faster-whisper, so nothing changes there.
-- `vad_filter=False` — `SpeechGate` already decided this is speech. This is also why
-  `onnxruntime` is unreachable and `scripts/slim.py` can remove it.
-- `condition_on_previous_text=False` — with context carry-over a long session can fall into
-  repetition loops where the model echoes earlier text forever (R8).
-- `no_speech_threshold=None` and `log_prob_threshold=None` — these turn off faster-whisper's
-  *own* internal segment filter, so Flow has exactly one filter: its own, which records what
-  it drops and why. Retrying a decode merely because the model was unsure was measured to buy
-  nothing across five accent groups and to cost a lot on near-silence (one 5 s noise clip went
-  0.84 s → 3.66 s). Degenerate output still retries, through `compression_ratio_threshold` —
-  that is the case where a hotter sample genuinely helps.
+The same model handles previews and final text. `DecodeWorker` sends
+mono 16 kHz float32 audio to `text`. The CPU path reads token scores and
+the GPU helper reports word confidence when available. `invented_reason`
+checks those signals. On Metal an otherwise accepted one-word final below
+0.5 confidence gets a louder replay. An empty replay sets it aside.
+`clean_speech` removes filler. Rejections keep a reason in the bounded
+drop log, which the session drains.
 
-Capping the ladder removes Whisper's own escape from repetition loops, so
-`clean.collapse_repeats()` and `clean.collapse_phrase_repeats()` break them deterministically
-instead.
-
-### Loading, and what it costs
-
-```mermaid
-flowchart LR
-    s1["Start<br/>0.37 s import<br/>38 MB"]
-    s2["Armed<br/>base.en ready, 1.9 s<br/>174 MB"]
-    s3["Preload done<br/>small.en too, 3.3 s<br/>432 MB"]
-    s4["Idle unload<br/>both released<br/>83 MB"]
-    s1 -->|"click the pill"| s2
-    s2 -->|"the preload thread keeps going"| s3
-    s3 -->|"no speech, no draft"| s4
-    s4 -. "the mic was never closed, so speech wakes it;<br/>now each tier reloads only when its path runs" .-> s2
-    classDef heavy fill:#d6e4ff,stroke:#3b6ea5,color:#12314f
-    class s2,s3 heavy
-```
-
-Measured 2026-08-01 with `scripts/soak.py`'s own PSAPI reader, two runs agreeing to
-0.5 MB, models already in the HF cache: 38.3 MB after import, 174.2 MB at 1.89 s when
-`base.en` becomes resident, 431.7 MB at 3.25 s when `small.en` joins it, 82.8 MB after
-the idle unload. The unload was reached by winding `IDLE_UNLOAD_SEC` to zero and
-ticking — the real path in `_pump_health`, not a direct call to `unload()`. Every
-figure is a little under what this section said before, and the shape is unchanged:
-the finals tier is the expensive half, and releasing both gives back more than
-arming cost because the import itself is not what is large.
-
-Arming pays for both tiers, deliberately. `Session.start()` spawns the preload thread and
-does **not** await it — a first run includes the download, and doing that inline froze the
-whole UI on the first click with nothing on screen to explain why — and that thread warms
-`base.en` first, then `small.en`, so the fast tier is ready soonest and the first final is
-a decode rather than a model build. An earlier version of this section claimed a session
-that never finalises an utterance never pays for `small.en`. That is a property of
-`WhisperTranscriber` on its own, not of the app — the preload row in the thread table had
-said "warms both tiers" all along, and the code agrees. Where the lazy per-tier load is
-real is **after** an idle unload: nothing preloads a second time, so a wake-up reloads
-only the tier the next decode actually needs.
-
-The idle unload at `IDLE_UNLOAD_SEC` releases both models and **keeps the microphone open**.
-That is a deliberate narrowing of the original design, which released the mic too: releasing
-it would leave the app unable to hear its own wake-up, and a mic is cheap where a model is
-hundreds of megabytes.
-
-Memory figures are recorded from earlier soak runs, not re-measured for this document.
-
-### The drop filter
-
-`clean.invented_reason()` returns which rule rejected a segment, or `None` to keep it.
-**Two independent signals must agree before anything is discarded**, because dropping a real
-word is worse than admitting a rare invented one — the user can delete a stray word but
-cannot recover one they were never shown.
-
-```
-no_speech_prob ≤ 0.6                         → keep
-no_speech_prob > 0.6  and  whole utterance is a known filler   → "filler"
-no_speech_prob > 0.6  and  avg_logprob < confidence_floor      → "unconfident"
-otherwise                                     → keep
-```
-
-`confidence_floor(baseline)` is `min(-0.8, baseline - 0.5)` — `min`, so calibration can only
-ever *relax* the bar. Shortness is deliberately **not** a signal: a spoken correction *is*
-short, so dropping on length preferentially deletes commands from the people whose speech
-scores worst on `no_speech_prob`, which is exactly the user Flow is for.
-
-The same `avg_logprob` this filter reads — the worst among the segments a decode kept,
-drained by `take_confidence()` — is now also written onto every **route** record in the
-trace. Nothing reads it to decide anything. It is there because the router picks between
-a local edit and a ~7 s CLI call without ever having seen how well the sentence was
-heard, and the live sheet turned 2 of 33 spoken commands into garbled semantic
-instructions; a gate on this number was declined for want of a real distribution, and
-this is where that distribution comes from. `null` means the decoder reported nothing and
-must never be read as a good score — it is written rather than omitted so the gaps can be
-counted too.
-
+`Lexicon.apply` then replaces whole words in one pass. The left side
+matches without regard to case and the right side is literal. A replacement
+cannot trigger a second rule. Plain lines survive edits and have no effect.
+The router receives corrected text. History can show the original and
+corrected readings. See [earlier experiments](history/recognition.md).
 ## 6. Routing
 
 `edits.plan(utterance, draft)` decides what a spoken utterance means. The draft is a required
@@ -752,9 +663,8 @@ pass where a generic rewrite was wanted, and the mis-heard word never reaches th
 frame and is unaffected, which is what keeps a table keyed on a common noun honest.
 
 **The table stops at five, and a test says so.** Five nouns heard for one word would be a
-measurement that the family is open rather than a list of accidents, and the fix at that point
-is decode-time command bias (Phase 3) whose acceptance fixtures already sit in
-`tests/test_live_replay.py`. `tests/test_edits.py` asserts `len(_MISHEARD_PROMPT) < 5`, so the
+measurement that the family is open. Review `tests/test_live_replay.py`
+before extending it. `tests/test_edits.py` asserts `len(_MISHEARD_PROMPT) < 5`, so the
 edit that would reach five fails the gate and writes a NEEDS_YOU entry instead of a sixth row.
 
 Spelling variants belong to the patterns rather than to either table: `lower case` is the
@@ -859,10 +769,9 @@ file: every other matching mistake here costs seven seconds and no text, and thi
 text, silently, leaving an orphan letter no undo history explains.
 
 `_at_word_boundary` checks the characters either side of a candidate — alphanumerics *and
-the apostrophe*, so "art" cannot be cut out of "art's" and leave the user `'s`. Whisper
-emits possessives constantly and quoted single words almost never, so that trades a rare
-refusal for a common corruption; the refused quote is not even lost, since the exact pass
-failing falls through to the sound-scored windows, which take `'art'` whole.
+the apostrophe*, so "art" cannot be cut out of "art's" and leave the user `'s`.
+This may skip a quoted word, but a failed exact pass
+falls through to the sound-scored windows, which take `'art'` whole.
 
 It filters rather than vetoes. The backwards walk in `find_span` keeps looking past a
 mid-word hit instead of giving up on one, so "the art is in the cart" still finds the real
@@ -871,8 +780,7 @@ occurrence and tie-to-later are unchanged; the fuzzy fallback is untouched.
 
 `plan()` also marks `escalated=True` when the shape was a correction but the target was
 nowhere in the draft. That is likelier a mis-hearing than a request for judgement, so it
-earns one biased re-decode (`edits.command_bias()`: every trigger verb plus the draft's own
-long words, capped at 48 terms) before any CLI call.
+earns one re-decode of the recorded utterance before any CLI call.
 
 ## 7. Send
 
@@ -1033,188 +941,9 @@ the platform convention rather than a translation of the user's text — but fee
 that is *already* CRLF yields `\r\r\n`, which is worth knowing before anything else in
 this app starts copying arbitrary strings.
 
-### The trigger word reaches the decoder, and a near miss says so
+### Send word recognition
 
-*Whisper only.* This section and the next one measured `hotwords`, which Parakeet and
-Apple speech accept and ignore (`parakeet.py`, `native.py`). They stay as the record of
-what was measured on Whisper. The near-miss notice and the whole-utterance rule apply on
-every engine.
-
-Root 5 of the first-contact verdict, and the widest of the five: **the trigger word fails
-every voice but the owner's, silently.** Three mechanisms stacked. The `hotwords`
-parameter has been wired since the lexicon shipped and nothing ever put the send word in
-it, so the one word whose recognition decides whether a spoken command works at all was
-the only word Flow never biased toward. The match is exact whole-utterance equality. And
-a miss lands in the draft as text with no note, so the user's evidence that the feature
-exists is that nothing happened. Recognition had been measured at exactly one
-microphone; the 2026-07 accent audit predicted this by name.
-
-> **Withdrawn 2026-08-05, on measurement. The first mechanism was a safety defect and is
-> gone; the other two stand.** The paragraph below describes what shipped between b7bc6aa
-> and its removal, and is kept because the reasoning was reasonable and the numbers are
-> the only thing that refuted it. See "The send word is never biased toward" below.
-
-`Transcriber._standing_bias` merges the configured send words into the **final** decode's
-bias — merged rather than either/or, which is the difference from the rescue path, where
-a caller-supplied bias replaces everything because a rescue is aimed at one utterance.
-The triggers go in **front** of the lexicon, because the list is capped and a trigger
-that fell off the end of a full lexicon would be the same silent failure one layer down.
-Final only: a partial is never routed and never matched against a trigger. The session
-republishes them before every final decode, from the live profile, so a word renamed
-through the menu biases the very next utterance rather than the next launch.
-
-**`hotwords` is not free, and this is where that was measured** (2026-08-04). The
-selfdrive opening decodes as two sentences with an empty prompt and as one with *any*
-word in it — a lexicon term or a trigger word, it makes no difference which — 3/3
-deterministic each way. Two sentence-final periods are the price of biasing at all. That
-cost is not this feature's: any user who has ever taught Flow a word was already paying
-it, and the harness was the only place still running without one. What it did do is make
-two selfdrive scenarios fragile, because a sentence-level delete emptied the whole draft;
-both use a word-level delete now, and the reason is written where they are.
-
-`Session._note_near_miss` is the other half, and the point where Flow is better than its
-reference — Wispr Flow types an unrecognised spoken command as text, quietly, exactly as
-Flow did. An utterance of at most two words whose `phonetic.similarity` to a configured
-trigger clears `NEAR_MISS_SIMILARITY` draws a note naming the word. **Notify, never
-execute**: letting edit distance fire a send is a standing refusal, because a send is
-irreversible in dictate mode and the whole grammar rests on a wrong edit costing one undo
-while a wrong send costs a paragraph in a stranger's terminal. Routing is untouched and
-the exact-match rule stands.
-
-### The send word is never biased toward
-
-2026-08-05, and it reverses the first of the three mechanisms above. `hotwords` is not a
-scoring hint. faster-whisper encodes it into the `<|startofprev|>` prompt slot
-(`transcribe.py:get_prompt`) — the same context `condition_on_previous_text=False` exists
-to keep empty, and the one Whisper parrots out of when the audio is short or unsure. The
-bias does not teach the decoder a word. It gives it a word to guess with.
-
-Measured by `scripts/trigger_bias_bench.py`, two arms over the same clips, both through
-`WhisperTranscriber.text(final=True)`:
-
-| slice | model | WER none → bias | send word invented | **whole-utterance false SEND** |
-|---|---|---|---|---|
-| 300 conversational | `small.en` | 0.195 → 0.188 | 0 → 4 | 0 → 0 |
-| 300 conversational | `large-v3-turbo` | 0.179 → **0.157** | 0 → 1 | 0 → 0 |
-| 280 **short** | `small.en` | 0.534 → 0.624 | 0 → 26 | **0 → 6** |
-| 280 **short** | `large-v3-turbo` | 0.458 → 0.501 | 0 → 14 | **0 → 6** |
-
-The six are `UM`, `TOODLES`, `OF AZKABAN`, `I DON'T KNOW`, `TWO MONTHS`, `NO NO NO NO` —
-each decoding to exactly `boom`, which is a whole-utterance match, which is a Send. A
-filler sound while a draft is held pasted it into a terminal and pressed Enter. That is
-not a word-error rate; it is the irreversible action the grammar is built to make rare,
-and the whole-utterance rule was doing its job — the bias was manufacturing whole
-utterances for it to match. **The stronger model is no safer**: `large-v3-turbo` produces
-the same six. Model quality is not the variable; a prompt on a low-information utterance
-is.
-
-**The accuracy column does not point one way, and the row that helps is the honest
-problem with this entry.** On `small.en` the conversational slice moves −0.007 toward the
-bias, inside the sampling noise. On `large-v3-turbo` it moves −0.021, same sign on all
-five groups — a real 12% relative gain, not noise. That is worth knowing and it is not a
-case for biasing toward the *send word*: it says some `<|startofprev|>` content suits long
-conversational audio, and any neutral string would test that without arming a Send. The
-two effects also do not trade against each other — the utterances that gain are long ones,
-which could never have fired a Send however they decoded, and the utterances that lose are
-short ones, which are the only ones that can. A neutral-prompt experiment is the follow-up
-this leaves open.
-
-**A gate on utterance length was tried first and was exactly backwards.** `edits._trigger`
-matches the whole utterance, so an utterance long enough to hold more than "enter <word>"
-can never fire a Send — from which it follows that the bias is only *useful* on short
-ones, and only *harmful* on long ones. The second half is false. Short is where the prompt
-dominates, so gating to short kept the bias precisely where all six false sends were.
-Recorded because the reasoning is tempting and only the numbers catch it.
-
-What stays: the lexicon, which is words the user actually says and whose cost is priced in
-the file's own comments, and `_note_near_miss`, which reads phonetic similarity off text
-the decoder produced unprompted and only ever speaks. `Session._finalise` no longer
-publishes the send words onto the transcriber, and `Transcriber` no longer has a
-`trigger_words` attribute at all.
-
-### The decode runs on the GPU when there is one
-
-2026-08-05. Every tier argument above is a **CPU** argument, and "CPU-only" appears
-throughout this document as an assumption that was never a decision — nothing in
-`docs/decisions.md` ever weighed it. This machine has a GTX 1070 that had never been
-asked.
-
-`asr.cuda_ready()` decides, once, whether a decode can actually run there. Three things
-have to line up and only the first shows in `nvidia-smi`: a device has to exist,
-CTranslate2 has to see it, and the CUDA runtime has to be loadable. The third is the one
-that fails on Windows, and it fails **late** — the model builds happily on `cuda` and the
-first *encode* raises `Library cublas64_12.dll is not found`. The runtime ships as pip
-wheels (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`) that drop DLLs under
-`site-packages/nvidia/*/bin`, which nothing puts on the loader path; and
-`os.add_dll_directory` alone is not enough either, because CTranslate2 asks for cuBLAS
-with a plain runtime `LoadLibrary` long after import. So the directories go on `PATH` and
-the libraries are loaded by absolute path up front. Checking this rather than trusting the
-device count is what makes a missing runtime a fallback instead of a broken session.
-
-Measured on the 300-clip EdAcc slice, int8, with the app's own decode options:
-
-| model | WER | RTF | `no_speech_prob` on silence |
-|---|---|---|---|
-| `small.en` (CPU, what shipped) | 0.195 | 0.74 | 0.878 |
-| `small.en` (GPU) | 0.194 | 0.070 | 0.878 |
-| `medium.en` (GPU) | 0.183 | 0.131 | — |
-| `distil-large-v3` (GPU) | 0.181 | 0.111 | — |
-| `large-v3-turbo` (GPU) | 0.178 | 0.116 | **0.000** |
-| `large-v2` (GPU) | 0.170 | 0.211 | — |
-| **`large-v3` (GPU)** | **0.168** | 0.190 | 0.849 |
-| `distil-large-v3.5` (GPU) | **0.160** | 0.104 | **0.130** |
-
-**The lowest word error is not the tier, and the last column is why.** `invented_reason`
-gates on `no_speech_prob` *before* it consults the filler list, so a model that cannot
-report the signal does not get a softer hallucination filter — it gets none. Measured on
-three seconds of digital silence, room noise and fan noise: `large-v3-turbo` and
-`distil-large-v3.5` return `you` / `Thank you.` and **all six were kept**, where
-`small.en` and `large-v3` had all six dropped as `filler`. P2 calls an invented word in
-the user's document a defect; 1.6 fewer word errors per hundred does not buy one.
-
-So the tier is `large-v3`: the best of the models whose signals still work, 13.4%
-relatively better than the `small.en` the CPU ran, and 3.9× faster than it despite being
-the largest thing on the list. `asr.reports_no_speech()` keeps the rest of the list
-usable — a model without the signal now has its `no_speech_prob` passed as `None`, which
-is the path `invented_reason` already documents for a non-Whisper engine, and the narrow
-whole-utterance filler check still fires. Verified: with that in place all three models
-drop all six hallucinations and none of them touches real speech.
-
-On the app's own latency fixtures a final decode goes 2.58 s → 0.63 s (short), 2.92 →
-0.68 (medium), 3.75 → 0.77 (long) — those are turbo's numbers and `large-v3` is roughly
-half again as slow, still far inside anything the draft-held path needs.
-
-**Which collapsed the two-tier split, for a month.** `small.en` could not drive partials
-because it cost 2.66–3.78 s per prefix against a 1.5 s budget — a CPU fact. On the GPU
-`large-v3` costs 0.75 s at a 1 s prefix rising to 1.30 s at 13 s (median of three), so
-`default_models("cuda")` returned the same model twice, retiring the visible
-partial→final rewrite. That paragraph called 1.30 s against 1.5 s "the line to revisit
-first if partials start arriving late", and the trace revisited it (2026-09-01): over
-5 169 partials on this machine the median was **795 ms and the p90 1 357 ms** — inside
-the budget and still a delayed caption rather than a live one, because Whisper pads
-every input to 30 s and `large-v3`'s encoder costs the same for one word as for twenty.
-The partial tier is `small` again (`CUDA_PARTIAL_MODEL`, multilingual so `translate`
-still holds), an eighth of the encoder; the final is unchanged and is still what gets
-pasted. The rewrite is back on a line that says it is provisional, and that is the trade.
-
-Beam width is not where the final's time goes, measured the same day on the three
-`.bench` reference clips: `large-v3` on this GPU decodes 2.0 s of audio in 764 ms at
-beam 5 and 722 ms at beam 1, 9.9 s in 1 314 ms and 1 128 ms — the padded encoder is
-the floor, and the ladder never fired on clean speech. `FINAL_BEAM` stays at 5.
-
-**A note on which corpus decided this.** The 22 volunteer command recordings were run
-too, and they rank the models differently — `large-v3` best at 0.093, `distil-large-v3.5`
-fifth of six at 0.119. That is not a second opinion, it is too small to be one: the set
-holds ~420 reference words, so the whole spread between best and worst is about six word
-errors. EdAcc's 5 155 words put 93 errors between `distil-large-v3.5` and
-`large-v3-turbo`. Route accuracy on the recorded set was **7/22 for all six models**,
-identical — which says the misses there are the router's coverage of free-form phrasing,
-not the decoder, and that no model change will move it.
-
-CPU is unchanged and stays a working configuration: `default_models("cpu")` is still
-`base.en`/`small.en`, the fallback demotes to it if a GPU build fails, and
-`--decode-device cpu` forces it. The startup line names which one was chosen, because the
-two answers are 3.7 s and 0.3 s and there is otherwise no way to tell.
+A near miss can prompt a notice. Only a whole-utterance match triggers Send.
 
 **The recording kit teaches the six words** (item 70). `docs/recording-kit.md`,
 `docs/record.html` and `ingest_recordings.EXPECTED` gained items 12–17 — one per shipped
@@ -1227,7 +956,7 @@ alongside what they said, kept in a table rather than derived from `SEND_WORD_PR
 read time — a preset swapped later must not silently relabel a clip recorded against the
 old list. Older recordings ingest unchanged, since items 1–11 did not move.
 
-The threshold is swept, not chosen. Over every distinct one- and two-word sequence in the
+The near-miss notification threshold comes from a sweep. Over every distinct one- and two-word sequence in the
 580 real EdAcc utterances — 4 866 of them — against all six shipped presets and their
 enter-variants: 0.70 fires 13 times, 0.75 fires 7 (`ZOOM`/boom, `MAN`/mango, `BOOK`/boom,
 `DOING`/tango, `POEM`/boom, `TONIC`/tango), and **0.78 and above fires zero**. Against 25
@@ -1447,7 +1176,7 @@ because from where the user is standing they are the same fact.
 
 ### Copy draft
 
-Lite's `Pill._copy` — Tk's own clipboard, three declared dependencies on every OS — is a
+Lite's `Pill._copy` — Tk's own clipboard — is a
 top-level menu entry in the full body too, above Clear draft because one of them saves the
 words and the other destroys them. It is the exit that needs **no model, no decode and no
 target window**, which is what makes it the tap that would have ended the long-draft
@@ -1682,14 +1411,14 @@ so it is shown every entry rather than never.
 
 ## 8. Constants, and what is behind them
 
-Only the ones with a measurement or a failure behind them. Everything else is in the source.
+See [the build catalog](../flow/parakeet.py) for model hashes and sizes.
 
 | Constant | Value | Why |
 |---|---|---|
-| `MAX_UTTERANCE_SEC` | 24.0 s | Whisper pads to one 30 s mel window, so cost is flat below it and climbs past it. Cut before the boundary keeps latency constant in a long session |
+| `MAX_UTTERANCE_SEC` | 24.0 s | Bound continuous audio in the buffer and commit a final even if the speaker never pauses |
 | `PARTIAL_MIN_GROWTH_SEC` | 0.7 s | Paired with the worker-idle check, this is what bounds partial latency |
-| `IDLE_UNLOAD_SEC` / `WARM_GRACE_SEC` | 1800 s / 60 s | Release the models (~605 MB: `base.en` 141 + `small.en` 464), keep the mic. Releasing the mic would leave the app unable to hear its own wake-up. 1800 rather than the original 300 because five minutes is inside the gaps of a working session, so the unload's common case was a reload in the middle of somebody's first sentence back rather than memory reclaimed from somebody gone. The grace is what the chord's press-down buys: `Session.warm` starts the load during the hold, and holds off the idle unload for a minute so the health pump cannot drop the models between the press and the release that arms. A window rather than a touch of `_last_activity`, because `ctrl+win` is also Windows' `ctrl+win+arrow` prefix and letting a desktop switch reset the idle clock would retire the unload for anyone who uses virtual desktops |
-| `STALL_SEC` | 2.0 s | The liveness *backstop*: how long PortAudio may go without handing over a block before the stream counts as dead whatever it says about itself. Not a silence heuristic — what is timed is delivery, and a quiet room delivers blocks at exactly the rate a loud one does. Measured here: the gap between callbacks is a median **63.0 ms** (p99 79 ms, max 79 ms) idle, and a worst case of **453 ms** over ~109 s under four CPU-bound threads standing in for a decode. 2.0 s is 4.4x that worst case and 31 block periods; a false positive tears down a working stream mid-sentence, so the bias is toward late. The actual detector is `Pa_IsStreamActive`, polled every frame at **0.43 us** a call |
+| `IDLE_UNLOAD_SEC` / `WARM_GRACE_SEC` | 1800 s / 60 s | Release the idle model while keeping the mic. Chord press-down warms the build and protects that load for a minute |
+| `STALL_SEC` | 2.0 s | The liveness *backstop*: how long PortAudio may go without handing over a block before the stream counts as dead whatever it says about itself. Not a silence heuristic — what is timed is delivery, and a quiet room delivers blocks at exactly the rate a loud one does. Measured here: the gap between callbacks is a median **63.0 ms** (p99 79 ms, max 79 ms) idle, and a worst case of **453 ms** over ~109 s under four CPU-bound threads standing in for a decode. 2.0 s is 4.4x that worst case and 31 block periods; a false positive tears down a working stream mid-sentence, so late detection is safer. The actual detector is `Pa_IsStreamActive`, polled every frame at **0.43 us** a call |
 | `MIC_RETRY_SEC` | 1.0 s | Spacing between reopen attempts. Measured: `sd._terminate()` + `sd._initialize()` costs **12.2 ms** (11.5-13.8 over six rounds), the open behind it **20.6 ms** (20.1-23.0), and the first block arrives **111-266 ms** after the open begins — a full `Mic.restart()` on real hardware measured **103 ms**. So a second is roughly 4x the worst end-to-end cost of an attempt: long enough that a retry is a fresh chance at a device still settling rather than the same failure re-timed, short enough that the whole ordeal fits inside `AUTO_ASK_SEC`. Spent as a deadline the pump checks, never as a sleep |
 | `MIC_RETRIES` | 3 | Attempts, counting the immediate one. The first covers the commonest failure, which is not a device dying but the *default moving* — a headset plugged in, the old stream orphaned, the replacement already there. The other two cover a device that is coming back but is not back yet (USB re-enumeration, a Bluetooth re-pair). Past ~2 s a device is not settling, and the honest end is the disarmed state a failed startup produces: pill off, reason on screen, clicking it opens fresh against whatever is plugged in by then. This replaced a 5 s heartbeat that reopened *forever*, one note and one error every five seconds, over a pill still claiming to be armed |
 | `FORCE_NEXT_TTL_SEC` | 30 s | A Refine/Continue chip means "the next thing I say"; after this long the next thing someone says is a different thought. The chips also toggle, because a one-way door that lasts 30 s reads as the app being stuck |
@@ -1705,9 +1434,8 @@ Only the ones with a measurement or a failure behind them. Everything else is in
 | `PREROLL_BLOCKS` | 4 (256 ms) | A gate can only open after hearing something loud, so the quiet head of that word is already gone — the unaspirated stop, the soft fricative. Without it "delete" becomes "leet". Measured: gating without pre-roll deletes 2.6% of the audio; any pre-roll from 128 ms up returns WER to the ungated level |
 | `FLOOR_MIN_DB` | −100.0 | It was −70, and a quiet room with a good USB mic measures **−96.7 dB** — the floor could never descend to meet it, so the gate never opened at all |
 | `FLOOR_MAX_DB` | −25.0 | So no input can make the gate deaf |
-| `NO_SPEECH_MAX` | 0.6 | Sits clear of a genuine short fragment (0.099 measured) and below an outright hallucination (0.691) |
-| `LOW_CONFIDENCE` | −0.8 | The shipped absolute bar, and the reason `CONFIDENCE_MARGIN` exists |
-| `CONFIDENCE_MARGIN` | −0.5 | The distance between the US control's −0.29 median and the shipped −0.8, so a calibrated typical speaker keeps exactly the behaviour they had |
+| `clean.TOKEN_LOGPROB_MIN` | −0.8 | Reject a low mean token log probability on CPU |
+| `clean.WORD_CONF_MIN` | 0.45 | GPU helper threshold for mean word confidence, approximately exp(−0.8) |
 | `MATCH_THRESHOLD` | 0.82 | Swept, not chosen: 10/10 real mis-transcription pairs recovered at 4 false spans in 354; stricter costs three recoveries and buys nothing until 0.90 |
 | `SNAP_MAX_WORDS` | 6 | Without it, suffix-stripping turned sentence-opening gerunds into commands — "Deleting a branch does not delete the history" became a delete |
 | `refine.MAX_CHARS` | 2000 | Never hand the CLI an unbounded draft (R11). Past this only the tail is sent, cut on a sentence boundary. A Refine keeps the head verbatim and reattaches it to the result — the CLI rewrites only what it saw, and the rest of the draft is untouched rather than lost. An Ask sends only the tail; the head of an over-long question is simply never seen. Both now say so, in notes worded differently because the two behaviours differ, and the figure is `refine.tail_sent()` rather than the constant — the cut walks to a sentence boundary, so a 6300-character draft sends 1995, not 2000 |
@@ -1721,9 +1449,9 @@ Only the ones with a measurement or a failure behind them. Everything else is in
 | `CONTEXT_CHARS` | 1500 | What a CLI **rewrite** may see — smaller than the store, because context disambiguates a follow-up rather than re-sending the conversation |
 | `ASK_CONTEXT_CHARS` | 8000 | What a CLI **question** may see (item 74). Converse inherited the rewrite's number and it was sized for a different job: a conversation *is* its context, and the card renders every turn of it. Measured — five turns on screen, three of the four prior ones sent, and the CLI reporting it had only "this conversation, which started with a question about a step-by-step plan". Still under half the store, so R8's bound holds; when it does cut, `_start_ask` now says how many turns went |
 | `refine.ABANDON_SEC` | 5.0 | What `_abandon` spends reaping a killed call, counted into the walk's budget rather than assumed free — a candidate that times out costs its wait *and* this |
-| `Lexicon.MAX_TERMS` | 64 | The library truncates its prompt at 223 tokens *silently, mid-term*, which would bias toward a fragment. Terms and corrections share it: one file, one person filling it, and counting them apart would let 64 corrections buy 64 hotwords past the budget |
-| `Profile.PROMOTE_AFTER` | 2 | One "change X to Y" is as likely to be the user changing their mind as the model mishearing; twice is a pattern. Two consumers now: it promotes a term to a hotword (which only Whisper uses), and it decides when a pair is worth *offering* in the menu — the same bar for suggesting a substitution as for biasing toward a spelling, though only one of them rewrites what somebody said |
-| `session.REWRITE_SHARE` / `MIN_LEARNABLE_CHARS` | 0.25 / 3 | The bar a *typed* repair has to clear before it teaches anything. Past a quarter of the draft changed, the whole edit yields nothing rather than its plausible-looking half: in a rewrite the surviving alignment is an artefact of `difflib`, and a wrong hotword does not merely fail to help — it spends the measured 14-38% relative WER cost of biasing and buys nothing. The floor under it is two words, not one, because the largest pair the extractor emits is a two-token span and a bare percentage would make that shape unreachable in any draft under eight words. Three characters is where a token stops being vocabulary and starts being *a*, *an*, *to* — the words a typed repair shuffles most and a decoder needs biased toward least |
+| `lexicon.MAX_TERM_CHARS` | 40 | Bound each side of a correction independently of the number of saved pairs |
+| `profile.PROMOTE_AFTER` | 2 | Offer a recurring repair for approval |
+| `session.REWRITE_SHARE` / `MIN_LEARNABLE_CHARS` | 0.25 / 3 | Ignore broad rewrites and short tokens when inferring repairs. Allow up to two changed tokens even in a short draft |
 | `Profile.MAX_WORKSPACES` | 5 | The workspace recents the menu offers (item 36). The same modal-stall budget that caps the offers at three and the presets at six: nothing offered in the menu may grow with usage. Bounded on load as well as save, deduped by `normcase+normpath` so a respelt `--cwd` moves an entry to the front instead of growing the list |
 | `session.WORKSPACE_LEAF_MAX` | 24 | The workspace's own name in the egress notes (`asking codex · acme…`), cut with `help._fit`'s idiom — it is the one word in that note the user's filesystem wrote, and the note is glanced at as the question leaves |
 | `Draft.MAX_HISTORY` / `MAX_HISTORY_CHARS` | 30 / 200 000 | 30 snapshots of a very long draft is where undo quietly becomes megabytes |
@@ -1732,12 +1460,12 @@ Only the ones with a measurement or a failure behind them. Everything else is in
 
 | Path | When | What |
 |---|---|---|
-| `~/.flow/lexicon.txt` | once, if it does not exist, when the menu's **Open settings folder** is used | the user's own words, in two kinds of line. A plain term biases a Whisper decoder toward that spelling, and is ignored by Parakeet and Apple speech; `wrong -> right` is a correction applied to the decoder's *output* — whole words, left side case-insensitive, right side verbatim, one pass so corrections cannot chain. Corrections exist because bias has already failed on a word the speaker keeps having to repeat: live run 1 spent a ~7 s CLI call on "Change Semir to Samir" because the name never survived decoding, and a substitution costs microseconds and no accuracy. What Flow writes is a file of comments — creating it must not switch biasing on for someone who only wanted to find the folder — and it never overwrites one that exists. Dictate can add or remove entries. Settings can update selected entries through import, recovery, reset or approved sync. Re-read by mtime on every decode, which is how a pair added from the menu reaches the very next utterance |
+| `~/.flow/lexicon.txt` | Dictionary, user edits or approved settings changes | Saved corrections. Flow checks for changes before applying them. Adding a pair preserves comments and plain lines |
 | `~/.flow/profile.json` | `--calibrate`, every Send, choosing a voice or a trigger word, toggling auto-ask, switching the workspace, and a resolved `--cwd` (it joins the recents) | schema 1. Room, this speaker's confidence, **the microphone the room was measured through**, learned confusion pairs, misroute signatures, which installed voice reads the replies, whether auto-ask is on, whether the welcome card has been shown (`welcomed`), whether converse mode has been entered before (`converse_seen`, which gates the one-line first-entry notice — absent means **not seen**, the opposite way round from `auto_ask`, because an upgrade is the first time that notice has existed at all), the two spoken send triggers (`send_word`, `send_enter_word`), the `workspace` a converse question is asked from, the `workspaces` recents the menu offers (most recent first, bounded at `MAX_WORKSPACES` on save *and* load), an optional `hotkeys` table rebinding the six global combos, the History choice (`history`: absent until a person chooses "keep" or "off", and absent keeps nothing; `history_days`: 7, 30 or 90), and two running totals — `words_dictated` and `dictated_ms`, the lifetime half of `flow --stats`. Those two are here rather than derived from the trace because the trace is bounded and rotates, so it can say *when* but not *ever*; and they are two integers rather than a table by day because this file is a summary and R8 forbids it growing with use — a row per day is a log wearing a summary's name. They are validated as whole non-negative numbers (`_count`), written on every dictated utterance rather than at the next Send (a second process reads them, so a total that only lands at a Send reads wrong for every session that ended without one — measured 1.2 ms a save against the 0.4 ms `Diag.write` already spends on that path; since 2026-09-01 the save is *owed* by the frame that routes the utterance and paid by the next one, `Session._pump_saves`, because that frame is the one that pastes and the write was sitting between the decode and the keystroke), and absent from every profile written before the feature existed, which `--stats` says out loud instead of showing a lifetime of zero. The device is stored by name, never by index — indexes shift when anything is plugged in, so a stored one would come to mean a different microphone. Everything from the voice down is additive and read through a fallback — an older profile loads with no voice, an empty recents list and auto-ask **on**, which is the shipped default, so nobody acquires a preference they never expressed and the schema does not have to move. Written whole to a `.tmp` and moved, so a crash cannot leave a profile that loads as garbage. **Every field is validated on load, and degradation is per field** — the schema number was checked and the fields were not, so valid JSON with wrong types crashed `Profile()` before the pill existed (`send_word: 42` → `AttributeError`) or, worse, loaded clean and detonated later in gate arithmetic (`floor_db: "-60"`). Each field now answers *is this usable as what it claims to be*, never *can I coerce it* — coercion is how `"false"` became `True` and how `workspaces: "C:/one"` became five one-character entries by iterating the string, both silent and both worse than the crash they avoided. An invalid field takes its default and the rest of the file still loads, because a calibration is the expensive thing in here and nobody can re-create it by typing; `faults` names what degraded, since a setting that silently reverts is indistinguishable from one that never saved. Numbers are returned as stored rather than coerced, so a hand-written integer round-trips unchanged — a validator that rewrites the file it protects has not protected it. `hotkeys` is the one field checked for its shape and not its contents: a value that is not a table degrades to none and is named like any other wrong type, and the entries inside travel through untouched to `hotkey.overridden`, which knows the action names and the key set and can say what is wrong with each one it refuses. Dropping a bad entry here instead would be the only silent failure in that path — it would vanish between the file and the report, and nothing left would be able to say why the shortcut had not changed |
-| `~/.cache/huggingface/hub/` | first decode of each tier | the models |
+| `~/.flow/models/` | setup and Speech downloads | pinned Parakeet files, separate from shared caches |
 | `~/.flow/history.jsonl` | only when a person chose to keep history on Flow Home (`profile.history == "keep"`): every handover `Session.delivered` reports, a final's rejection, each Ask and its answer | one JSON object per line — `id`, `at`, `kind` (`dictated`, `refined`, `set_aside`, `asked`, `answered`), `text`, and the fields that kind carries (`app`, `words`, `how`, `heard`, `cli`, `secs`, `reason`, `conv`, `ws`, `via`, `failed`, `fixed`). **The words themselves** — the one file here that holds them, which is why it exists only by choice and is deleted when the choice becomes "off". Pruned to 7, 30 or 90 days and 20 000 entries; a line that does not validate is left out and counted |
 | `~/.flow/diag.jsonl` (+ `.1`) | every state change, route, CLI call, overflow and device event, when the app runs without `--no-profile` | A content-free shadow of the event stream: timestamps, state transitions, route kinds, operation ids, durations, provider names, lengths, counters, error *categories*, on each route how well the decoder heard the utterance being routed (`confidence`, the worst `avg_logprob` of the kept segments, `null` for unknown), and on each utterance that reached the draft a `dictated` record carrying `words` (a count) and `ms` (how long it took to say). Field names are an allow-list and the words are a named deny-list that fails at import if the two ever intersect, so a draft cannot get in by being short — and `words` is a count of them, which is a number and not a text: it is on the allow-list precisely because no integer can be read back into the sentence it counted. Bounded at `diag.MAX_BYTES` with one rotation — two files, a known ceiling, not a log directory. Off unless the app turns it on: a `Session` traces nothing by default, which is why the unit suite does not write here |
-| `.bench/` | `scripts/` only | generated audio, benchmark results and manifests. **Tracked**, because a result is a measurement taken at a moment and cannot be re-taken. The volunteer recordings are the deliberate exception, decided 2026-08-01: a recording is a person, so the clips are untracked, rewritten out of history, and live outside the repo — [`.bench/README.md`](../.bench/README.md) says where, and how a fresh clone gets them back. The downloadable accent corpora are excluded and their manifests are not. Every result file carries an `identity` block naming the date, the `faster-whisper`/`ctranslate2` versions and the cache revision of each model tier that run loaded -- a number is a measurement *of a build*, and until 2026-08-01 none of these said which |
+| `.bench/` | developer scripts | Results and manifests. See [recording policy](../.bench/README.md) |
 
 Send is the commit point for the profile: rare, user-initiated, and the moment a session's
 corrections have proved themselves by surviving to a handoff.
@@ -1761,7 +1489,7 @@ say it was the whole one, and the owner said otherwise: "unless it is exposed to
 click … i will not be able to use it". Knowing where a file is does not make somebody open
 it, learn an arrow syntax and type into it. So the menu does both halves: **Open settings
 folder** writes `lexicon.txt` if it is missing and hands the folder to Explorer —
-`os.startfile`, so R16 keeps its three dependencies — and **the correction offers** put the
+`os.startfile` — and **the correction offers** put the
 pairs Flow has inferred twice straight into the menu, where one tap appends the arrow line
 and a **Never offer** submenu records a no that survives a restart. At most three are shown,
 most-seen first: the menu is a native modal loop that already costs a measured ~16 s stall
@@ -1796,11 +1524,7 @@ capital that a newly typed full stop forced, while spoken `capitalize priya` nam
 word out loud. Looser is the wrong word for the second — `dismissed` is honoured on the
 typed route and not the spoken one, on the grounds that "Never offer" answers a *guess*,
 a typed diff is another guess of the same kind, and a spoken instruction is not a guess
-at all. Nothing announces any of this when the count reaches two, which matches the
-spoken route rather than adding a surface: the 2026-08-01 decision's "never silent"
-scopes to the substitution, and the hotword half rewrites no text. The template's
-comments are the documentation for both files, including the measured cost of biasing, on
-the grounds that the person about to add forty terms is the one who needs that number.
+at all. An offer takes effect only after approval.
 
 **Help ▸** answers the question underneath both of those, and the app had never answered
 it: nothing on screen named a single command, or the key that arms the mic. **Commands &
@@ -1916,8 +1640,7 @@ policy here; it is enforced by absence.
 
    **The involuntary deafness is the device going away mid-session**, and it is where
    both halves of this invariant land at once. The utterance in flight is *decoded*, not
-   discarded: those are seconds somebody actually said, Whisper handles a truncated
-   utterance, and the same call is already made at the 24 s cut and when a spoken reply
+   discarded. The same call is already made at the 24 s cut and when a spoken reply
    begins. The note says the utterance was cut, so a decode that ends mid-word is
    explained rather than mysterious. What is *not* promised is the audio spoken during
    the outage — nothing recorded it, and the note cannot report words that reached no
@@ -1969,8 +1692,8 @@ policy here; it is enforced by absence.
    so. The second half of that sentence is the newer half — the guard was discarding audio
    correctly while the level meter animated to the discarded blocks, so the app told the
    truth about what it did and lied about what it heard.
-7. **Everything is bounded.** Mic queue, undo history, drop log, decode timings, thread turns,
-   lexicon terms, profile pairs, CLI input — **and rendering**. A long session must cost what
+7. **Session history is bounded.** Mic queue, undo history, drop log, decode timings, thread turns,
+   profile pairs, CLI input — **and rendering**. A long session must cost what
    a short one costs. Rendering is the newest member and the one that had never held: the
    bubble laid out the whole draft on every partial, so a 50 000-character dictation cost
    476.7 ms a frame and sized itself 15 153 px tall, and both halves of that are the same
@@ -1978,10 +1701,12 @@ policy here; it is enforced by absence.
    window taller than the screen puts the chip row where no hand can reach it. Only the
    visible tail is laid out now (§8), so the cost and the height are flat past the point
    anybody can read anyway.
-8. **Three declared dependencies.** GUI, hotkeys, injection, DPI awareness and speech all come
-   from `tkinter` and `ctypes` precisely so that list does not grow.
-9. **`decode_options()` is the only place decode parameters live**, so the benchmarks measure
-   the build that ships.
+8. **A plain install includes CPU recognition and audio decoding.** The base dependencies
+   in `pyproject.toml` are `onnx-asr[cpu]`, PyAV, sounddevice and NumPy. CUDA libraries,
+   additional voices and Live transport are optional extras.
+9. **Benchmark the shipped recognizer.** The app and the Parakeet benchmark share
+   `parakeet.load_model()` and `decode_full()`. The benchmark records the build, backend
+   and weight revision with each measurement.
 10. **Flow pastes into the window it was aimed at, or into nothing.** Its own windows are
     out of the activation chain, the window a paste is aimed at is chosen before the click
     rather than after it, and both ways of that going wrong are refused with a reason: a
@@ -2066,9 +1791,9 @@ what was true.
 
 | Layer | Harness | What it can and cannot see |
 |---|---|---|
-| units | `tests/` (1393 tests, ~39 s; 1310 of them run off Windows, see Verification) | routing, filters, phonetics, state machine, resilience — with a fake transcriber, so no mic or model needed. Cannot see wiring. `test_races.py` is the one layer that can see a CLI call and the router running at the same time: it holds a fake refine open on an event while it edits the draft underneath it. `test_lifecycle.py` is the only module that starts a real process, because a fake process cannot outlive anything — it is also ~5 s of the runtime, since proving a child did *not* survive means waiting long enough for it to have reported that it did |
+| units | `tests/` | routing, filters, phonetics, state machine, resilience — with a fake transcriber, so no mic or model needed. Cannot see wiring. `test_races.py` is the one layer that can see a CLI call and the router running at the same time: it holds a fake refine open on an event while it edits the draft underneath it. `test_lifecycle.py` is the only module that starts a real process, because a fake process cannot outlive anything — it is also ~5 s of the runtime, since proving a child did *not* survive means waiting long enough for it to have reported that it did |
 | one layer, real audio | `scripts/*_bench.py` | WER, latency, gate behaviour, command recall — real models on real recordings. Cannot see the app |
-| whole app | `scripts/selfdrive.py` | SAPI speaks → real `Session` → real gate → real two-tier decode → real router → assertions on the draft. 64 checks, including converse against the live CLI, and `scenario_chips` clicking real chips and reading the indicator and the level meter off the canvas. Cannot see accent — SAPI is a US-English synthesiser. **Cannot see focus**: `event_generate` hands Tk an event without Windows ever being involved, so the click it makes cannot move the foreground and cannot reproduce the defect that made Send useless |
+| whole app | `scripts/selfdrive.py` | SAPI speaks → real `Session` → real gate → Parakeet → real router → assertions on the draft. 64 checks, including converse against the live CLI, and `scenario_chips` clicking real chips and reading the indicator and the level meter off the canvas. Cannot see accent — SAPI is a US-English synthesiser. **Cannot see focus**: `event_generate` hands Tk an event without Windows ever being involved, so the click it makes cannot move the foreground and cannot reproduce the defect that made Send useless |
 | the real mouse | `scripts/send_check.py --live` | the only layer that can answer *did the words arrive*. Opens a window and a console, clicks Send at the coordinates the chip is drawn at with a real `SendInput` mouse click, and reads back what landed in each. Also reads `WS_EX_NOACTIVATE` off both toplevels, and exercises the right-click menu and a drag, because those are what a non-activating window can lose |
 | looking at it | `scripts/ui_probe.py` | renders the pill and bubble against a fake session that walks every state, so there is something to screenshot without a microphone, a model or a person. `--hold STATE` pins one; `--bare` drops the draft, which is the case the indicator exists for; `--sent` presses Send, which is the only way to see the card that stays behind |
 | a person | `scripts/live_check.py` | the only layer that can answer P1 and P3 *live*: a real room, a real microphone, this speaker, this loop. Needs someone at the desk, so it can never run unattended. The recorded layer beside it — `.bench/recorded/`, two speaker groups so far — covers decoding and routing on real voices, but not this live capture path, and two groups is a smoke check, not accent coverage. **Stage D takes `--takes N`**, and it should be used: three single runs of the eleven-item sheet scored 7/11, 8/11 and 6/11, no two missing the same set, and only items 3 and 11 held across all three. A total from one take is not a measurement — the per-item column is, which is why the harness now reports what held every take and what never worked once |
@@ -2094,9 +1819,7 @@ utterance ends. For a marginal decode a different slice is a different answer. T
 uses `Driver.speak_decoded`, which submits the cached WAV at `worker.submit_final` — the seam
 `Session._finalise` itself uses, so the real decoder, router and apply are all still under
 test and only the room, the gate and the block pump are gone. The other 63 keep the acoustic
-loop, because the loop is what this harness is for. `scenario_learning` says "sameer" too and
-is deliberately not included: a correction said *twice* becoming a decode bias is its whole
-subject, so speech arriving repeatedly is the thing under test. `tests/test_selfdrive.py`
+loop. `tests/test_selfdrive.py`
 asserts the routing — which case takes which path — and deliberately never waits for a
 marginal decode to flip, because a check that is red only sometimes is the variance this
 removed, promoted to a gate.
@@ -2116,72 +1839,11 @@ syntax error in a module no test imports, the failure a green suite is structura
 to see — then `flow --help`, which catches an entry point that cannot boot at all. The
 interpreter is pinned to uv's own 3.12 on both legs.
 
-**§11's law is now measured rather than asserted.** "The platform decides what imports,
-`lite` decides what happens" had only ever been run on Windows. Green on both legs since
-2026-08-04, round ten: **Windows 1393 OK (1 skipped), macOS 1310 OK (65 skipped)**,
-green on both legs first time — 3 995 lines changed, two new windows and a new surface,
-and the platform law held without a single new marker. The reading below is 2026-08-03's
-and its analysis of the 65 stands: the skip count did not move, so nothing this round
-added a Win32 dependency anywhere but where one already was.
-
-2026-08-03: **Windows 1251 OK (1 skipped), macOS 1168 OK (65 skipped)**. Of those 65, 40
-are the six Win32 mechanisms that cannot exist off Windows — `ctypes.WinDLL`,
-`os.startfile`, kernel32's `NeedCurrentDirectoryForExePath`, the PowerShell speech host,
-Windows path case-folding, and `taskkill`/`.cmd`. **Each skip names its mechanism**,
-because a test that mocks `ctypes.WinDLL` is a test *about* `ctypes.WinDLL`: a skip with a
-reason is a fact about the platform, and a skip without one is a test nobody has to think
-about again. `test_inject_target` is the one guarded above its imports rather than on a
-class, because `inject.py` binds `user32` at module scope and the failure is the `from`
-line itself.
-
-**Four runs, one variable each, and the first three were red.** That is what the gate is
-for and it is worth writing down rather than smoothing over. Run 1 found three causes at
-once. Run 2 isolated them: the interpreter was whatever each runner had — 3.12.3 from
-`/usr/bin/python3` on Ubuntu against **3.14.6** from Homebrew on macOS, three unrelated
-experiments rather than one matrix — and `cli_env` handed out a fake CLI at
-`C:\fake\codex.exe`, which nothing minded until `trusted()` gained an `os.path.isabs`
-gate. `ntpath.isabs` accepts that string and `posixpath.isabs` does not, so 25 tests that
-carefully declared a CLI silently got none: **a regression introduced by the same round
-that added the gate, found by CI before anyone hit it.** Run 3 left one module. Run 4 was
-green.
-
-**Ubuntu was a third leg and was dropped on evidence, not preference.** uv's managed
-CPython ships tkinter on macOS and not on Linux, and the suite reaches `flow.ui` in six
-modules, so that leg could only ever report 139 errors about a Python build. macOS gives
-the same "not Windows" signal with the UI included. `ci.yml` records what the leg was and
-what would let it return, because dropping a platform quietly is how it never comes back. `release.yml` is untouched and still fires only on a `v*` tag: before this, that
-tag-gated run was the *only* gate, so nothing was checked between releases and the first
-thing that could find a broken push was a release.
-
-**The sdist carries the product and not the workshop** (`pyproject.toml`, same day).
-`uv tool install git+…/flow` builds it, and it used to build everything in the tree:
-**15,603,458 B across 384 files**, of which `.bench/` was 82 files and 14.7 MB and
-`.claude/` was 185 files and 16.7 MB — the two of them 93% of the bytes against 19 files
-and 536 KB of `flow/`. Size was the smaller half of that: `.bench/` is recorded speech,
-which is a recording of the person who recorded it. Excluded now, with `tests/`,
-`LOOP_PLAN.md`, `NEEDS_YOU.md`, `docs/decisions.md` and `docs/history/` — this project
-talking to itself, worth reading in the repo and not part of an install. Measured after:
-**428,944 B across 72 files**, 2.7% of what shipped. `tests/test_packaging.py` builds the
-real artifact rather than reading the config, and asserts both halves — that none of it is
-in there, and that `flow/` still is, which is the half a whitelist gets wrong.
-
-Everything above was checked on 2026-07-31, Windows 11, CPU-only, int8. The rows marked **↻**
-were re-measured on 2026-08-01 — four when the indicator was added, and the Send rows when
-the paste target was fixed; the rest are as recorded on the 31st and were not re-run.
-
-Since 2026-08-01 the identity behind a measurement is recorded rather than remembered.
-At startup, off the path that puts the pill on screen, `diag.record_identity()` writes the
-`faster-whisper`, `ctranslate2`, `numpy`, `sounddevice` and `tokenizers` versions, the
-Python and Windows builds, the HF commit each model name resolved to in the local cache,
-and `codex --version` / `claude --version`. On this machine that reads: faster-whisper
-1.2.1, ctranslate2 4.8.1, numpy 2.5.1, Python 3.12.10, Windows 10.0.26200, `base.en` at
-`3d3d5dee`, `small.en` at `d1d751a5`, codex 0.145.0, claude 2.1.218. The third verified
-CLI was measured on 2026-08-02 at **kiro-cli-chat 2.16.0**, and is not in that block:
-`record_identity` runs the two names it was written for, and adding a third would start a
-process for a CLI most machines do not have on every launch. Half the numbers in
-this document are latencies and error rates, and every one of them belongs to a build:
-without this, a result six months old can only be compared to a fresh one by hoping.
-
+See the [Mac and Windows replays](english-qualification.md) for scope,
+build identities and hardware gaps. The [Dictionary regression](../tests/test_home_dictate.py)
+saves correction 65, reopens the file and exercises Dictate with a controlled
+recognition result. [Historical measurements](history/recognition.md) cover the
+earlier runtime.
 ### The first minute
 
 Every line Flow needs a new user to know was a `print()`: the combos `RegisterHotKey`
@@ -2271,106 +1933,3 @@ four legs against it, or establish that the CLI reads its prompt on **stdin**, o
 machine that has it, and set `stdin_ok=True` for that entry. The second is a measurement
 like every other: codex is measured hanging on an open stdin, so this is per-CLI and no
 shipped entry carries it today.
-
-**And in every bench result**, since the same day. All nine result writers under
-`scripts/` — `accent_bench`, `asr_bench`, `command_bench`, `gate_bench`,
-`guardrail_bench`, `lexicon_bench`, `live_check`, `polish_check`, `rescue_bench` — put a
-`diag.bench_identity()` block in what they write: the date, the `faster-whisper` and
-`ctranslate2` versions, and the cache revision of every model tier that run loaded.
-Without it the pinning decision below could not even be *reviewed* from the results,
-since its reopen condition is a hash that changed between two runs and no result said
-what its hash was. The two manifest writers (`fetch_accent_data`, `ingest_recordings`)
-are deliberately not on that list: a manifest records which clips exist, which is an
-input rather than a measurement, and no model produced it.
-
-It goes under **one key**, and that matters more than it looks. `command-bench.json` is
-compared byte for byte between two runs to show a grammar change moved nothing, and a
-provenance block containing a date would break that idiom rather than inform it — so a
-comparison drops `identity` and diffs the rest. Re-run on 2026-08-01 with the block in
-place: the non-identity content came back **identical**. Its own `models` block is
-empty, which is the honest answer — that bench loads no model at all, and a revision
-hash for weights it never touched would be a provenance claim that is false.
-
-The model revision is **recorded, not pinned**. `WhisperModel(...)` does accept a
-`revision`, so pinning is available; a complete table to pin *from* is not, because
-`--model` takes any name and the benchmarks use several beyond the two defaults. A pin
-covering only those two would silently not apply to exactly the runs whose reproducibility
-is the point — measured: of the four names the benchmarks actually use, `base.en`,
-`small.en` and `medium` resolve in this cache and `distil-large-v3` reads `uncached`.
-See NEEDS_YOU.md.
-
-**Where a release comes from.** `.github/workflows/release.yml` runs on a pushed `v*`
-tag only, and in this order. The tag's number must equal `pyproject.toml`'s or the run
-stops. A release whose `.sha256` is already out stops it too, because the Scoop and winget
-manifests pin that checksum and no rebuild is byte-identical. That applies from the release
-after v0.6.0 on, because v0.6.0's own job predates the check. GitHub enforces the same
-thing on its side: release immutability has been on for this repository since 2026-09-23,
-so a release published after that cannot have its files replaced or its tag moved. It does
-not reach back, and v0.6.0 still reports itself mutable. Then comes the full unit
-suite, then the PyInstaller build from `packaging/flow.spec`, then `flow.exe --help`
-against the bundle it just made, then the zip is attached to the release with `gh`. So every published `flow-windows-x64.zip` has passed the same gate
-every commit passes, and a bundle that builds but cannot start does not reach a Releases
-page. Re-measured on the **v0.6.0** asset, downloaded from its release and read entry by
-entry (2026-09-23): **388,394,953 B unpacked across 1,683 files, 169,013,698 B zipped** —
-370 MB and 161 MB. Until then the zip had held at 126 MB: v0.3.0 measured 338,927,052 B
-unpacked across 1,196 files and 132,539,952 B zipped on 2026-08-08, v0.2.0 was within 0.1 MB
-of that, and v0.5.1's zip was 132,563,945 B. **Nearly all of the 35 MB is Piper**, which the
-release has bundled since Better voices (decisions.md 2026-09-23): 422 files, 43.9 MB
-unpacked and 32.6 MB zipped. The Microsoft voices' `edge_tts` is 0.1 MB, and onnxruntime
-was already there for faster-whisper. Of Piper's share, 20.3 MB unpacked and 18.9 MB
-zipped was one Hebrew diacritization model (`piper/hebrew/nakdimon.onnx`) that Piper opens
-only for a Hebrew voice. Every voice Flow offers is English, so from the release after
-v0.6.0 on the build leaves it out (`UNUSED_DATA` in `packaging/flow.spec`). v0.6.1, the
-first release without it, measured 149,217,257 B zipped and 367,082,201 B unpacked across
-1,682 files: 142 MB and 350 MB, 191 B off the estimate of v0.6.0's zip less the model's
-19,796,474 B. Piper is 13.7 MB of that zip now. Before that release, a local build without
-it ran `flow.exe --help`, and Piper spoke English with the file deleted and its Hebrew
-modules never imported. Models are excluded; they download to the HF cache on first decode,
-exactly as a dev install does.
-Re-taken from the published asset rather than from a local build, because a build's numbers
-stop being true the moment another build exists, and the zip a stranger receives is the one
-the guide's figures are about.
-
-**And the suite is machine-independent, which it was not until CI said so.** The first
-release run failed the gate with 14 tests that had never failed on the development
-machine: 13 mock the process layer and assert on the prompt that reached it, but
-`refine.available()` filters `CANDIDATES` through `shutil.which`, so on a runner with no
-`codex` or `claude` the code refused before the mock was ever touched — the tests were
-reading a developer's PATH as a premise. They now declare the CLI they assume
-(`tests/cli_env.py` patches `which`, not `available`, because `session.py` binds its own
-reference to the latter). The 14th asserts a model's cache revision, which is a fact
-about a warm cache rather than about an installation, and it skips with a stated reason
-where there is none. Reproduced locally before the fix by running the suite with both
-CLIs hidden and `HF_HOME` pointed at an empty directory: **10 failures + 4 errors,
-exactly the runner's tally; `OK (skipped=1)` after.**
-
-The boundary, loading and invariant corrections dated 2026-08-01 were read from source
-(`refine.py`, `session.py`, `asr.py`, `inject.py`), not re-measured. One number moved
-stages rather than changing: the 450 MB reading sat at "preload done" instead of "first
-final", because that is when both models are resident. That whole timeline was then
-re-measured on 2026-08-01 — see the loading section — and now reads 38 → 174 → 432 → 83 MB.
-
-| Check | Command | Result |
-|---|---|---|
-| bench provenance | `uv run python scripts/command_bench.py`, twice | the `identity` block resolves here (faster-whisper 1.2.1, ctranslate2 4.8.1, date) and the non-identity content of two consecutive runs is **identical**, so item 14's byte-for-byte idiom survives the addition |
-| unit tests ↻ | `uv run python -m unittest discover -s tests` | **1393 passed**, 39.4 s (2026-08-04, round ten's close; the row read 437, then 766, then 1251, for long enough each time to be worth saying out loud — the count is re-read here whenever the suite is) |
-| command grammar ↻ | `uv run python scripts/command_bench.py` | unchanged by every 2026-08-01 grammar addition, which is the point of running it: recall 100% snapped on all six corruption classes, 5/20 adversarial misroutes, **0 misroutes on 580 real utterances**, and the threshold sweep identical row for row. Run again *before* admitting the `follow and` elision, as the admission gate rather than as a check afterwards — every figure identical, and so was the rest of the file bar its date |
-| end-to-end ↻ | `uv run python scripts/selfdrive.py` | **64/64 checks passed**, including a live `codex` converse round trip and a spoken reply |
-| **does Send arrive** ↻ | `uv run python scripts/send_check.py --live`, a real mouse click on the chip | **before: 6/12.** Extended styles `0x00080088` on both toplevels; an ordinary window *unchanged — nothing arrived*; a console with *nothing there to run*; and `paste()` reported success both times. **After: 18/18**, three consecutive runs. `0x08080088` on both, the marker text in the window, the command in the console, and it ran only once Enter was pressed by hand |
-| the menu and the drag ↻ | same run, `== the pill itself` | The menu opens and dismisses, holds the foreground while it is up and gives it back; the pill tracks the cursor to the pixel. Both measured because both are what `WS_EX_NOACTIVATE` can break — and the first attempt did break the menu outright: it posted and `tk_popup` never returned |
-| the level meter ↻ | drive a session with `speaker.speaking` true and a loud mic | before: 30 blocks discarded by the echo guard and the meter still at **83% of full scale**. After: 30 discarded, meter at **0%**, `level_db` −120 dB |
-| the indicator ↻ | `scripts/ui_probe.py --hold STATE`, screenshotted | every state in the table above renders its own row; the pill's bars and the bubble's flat line agree in the speaking state |
-| flags | `uv run python -m flow --help` | 13 flags, matching the README table |
-| build | `uv build`, then install the wheel into a fresh venv | wheel + sdist built; `flow --help` runs from a clean install. `hatchling` stays out of the runtime venv, so R16 holds |
-| hotkeys ↻ | `flow.hotkey.DEFAULT_BINDINGS` | 5 actions, 1–3 fallbacks each. `quit` is the new one: `Esc` was a Tk binding, and a window that never takes focus can never receive it |
-| agent CLI | `flow.refine.available()` | `codex`, then `claude` — and `_invoke` launches **the path that lookup returned**, never the bare name. `shutil.which` honours `PATHEXT` and finds `codex.cmd`; `CreateProcess`, which is what a bare name in `Popen` reaches, appends only `.exe`. On a Hyper-V VM (2026-08-02) that gap made startup say `refine CLI: codex` while every Ask returned `codex failed to start: [WinError 2] The system cannot find the file specified` — both true at once. Invisible on the development machine, where WinGet had installed real `.EXE`s; certain for anyone who took the `npm -g` install both CLIs document |
-| speech | `flow.speak.Speaker().available` | `True` |
-| speech state | `Speaker.say()` then poll `speaking` | `True` at t=0.00 s (gated before the first phoneme), cleared by the watcher at 7.7 s for a 23-word sentence, and cleared immediately when the host is killed |
-| echo guard | same scenario with and without the guard | without: the draft gains text transcribed from the reply playing through the speakers. With: nothing, and 50 blocks counted as discarded |
-| install | `uv run python scripts/slim.py` | 243.9 MB venv, 28 distributions |
-| models | HuggingFace cache blob sizes | `base.en` 147.8 MB, `small.en` 486.1 MB |
-
-Constants were read from source rather than from memory. Numbers attributed to earlier runs
-(WER, soak drift, CLI latency) are quoted from [history/PROGRESS.md](history/PROGRESS.md) and
-[roadmap.md](roadmap.md) and were **not** re-measured here; they are labelled as recorded
-wherever they appear.

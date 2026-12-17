@@ -5,11 +5,8 @@ Pinned here:
 - **it opens once, for a profile that has not been through it**, and never under
   `--no-profile`; finishing or skipping it writes `profile.welcomed`, and the Classic
   pill's welcome card it replaced is gone;
-- **the microphone test** says "heard" only for a voice, never for a room, and closes
-  its stream before a microphone switch refreshes PortAudio;
-- **the models** it downloads are the ones the session will use, fetched without
-  pinning them, and the session is warmed when they land; the smaller pair is a choice
-  and is saved as one;
+- **the microphone test** says "heard" only for a voice, never for a room, and closes its stream;
+- **the model** named in setup is the one selected for this computer;
 - **a launch never starts a silent multi-gigabyte download** while the first run is on
   screen to show it with progress;
 - **Paste last** is on alt+shift+Z — see tests/test_history.py.
@@ -382,60 +379,29 @@ class TestTheMicrophoneTest(unittest.TestCase):
 
 
 class TestTheModelsStep(unittest.TestCase):
-    def test_it_names_what_the_session_will_use_and_whether_it_is_here(self):
-        h = Pumped(self)
-        with mock.patch("flow.home.models.complete", return_value=False):
-            _c, page = h.call("/api/start", method="GET")
-        m = page["model"]
-        self.assertEqual((m["partial"]["name"], m["final"]["name"]), h.session.asr.names)
-        self.assertFalse(m["ready"])
-        self.assertEqual(m["alternative"]["final"], "small.en")
+    def test_the_step_names_the_english_model_to_download(self):
+        from flow.home.models import BY_VARIANT
 
-    def test_download_fetches_the_missing_models_without_pinning_them(self):
         h = Pumped(self)
-        with mock.patch("flow.home.models.complete", return_value=False), \
-                mock.patch.object(h.home.models.downloads, "start") as start:
-            code, _page = h.call("/api/start/models", {"action": "download"})
-        self.assertEqual(code, 200)
-        self.assertEqual({c.args[0].name for c in start.call_args_list},
-                         set(h.session.asr.names))
-        self.assertTrue(h.home.warm_when_ready)
-        # Nothing chosen on anybody's behalf: automatic stays automatic.
-        self.assertIsNone(h.profile.final_model)
-        self.assertEqual(h.session.asr.asked, (None, None))
-
-    def test_the_session_is_warmed_when_the_last_one_lands(self):
-        h = Pumped(self)
-        h.home.warm_when_ready = True
-        job = mock.Mock(then_use="", name="large-v3")
-        with mock.patch("flow.home.models.complete", return_value=True):
-            h.home._downloaded(job)
-        wait_for(self, lambda: h.session.warmed == 1)
-        self.assertFalse(h.home.warm_when_ready)
-
-    def test_nothing_to_download_warms_now(self):
-        h = Pumped(self)
-        with mock.patch("flow.home.models.complete", return_value=True):
-            h.call("/api/start/models", {"action": "download"})
-        self.assertEqual(h.session.warmed, 1)
-
-    def test_the_smaller_pair_is_a_choice_and_is_saved_as_one(self):
-        h = Pumped(self)
-        with mock.patch("flow.home.models.complete", return_value=True):
-            code, _page = h.call("/api/start/models", {"action": "smaller"})
-        self.assertEqual(code, 200)
-        self.assertEqual(h.session.asr.asked, ("base.en", "small.en"))
-        self.assertEqual(Profile(h.profile.path).final_model, "small.en")
+        h.session.asr.loaded = False
+        h.home.default_build = "v2-int8"
+        h.home.build_choices = ("v2-int8", "int8")
+        with mock.patch("flow.parakeet.model_present", return_value=False):
+            model = h.call("/api/start", method="GET")[1]["model"]
+        self.assertEqual(model["final"]["name"], BY_VARIANT["v2-int8"].name)
+        self.assertFalse(model["ready"])
 
     def test_an_unknown_action_is_refused(self):
         h = Pumped(self)
         self.assertEqual(h.call("/api/start/models", {"action": "everything"})[0], 400)
 
     def test_pause_is_public_and_resume_restarts_from_the_same_byte_count(self):
-        from flow.home.models import Download
+        from flow.home.models import BY_VARIANT, Download
 
         h = Pumped(self)
-        job = Download("large-v3", done=123, total=1000, cancel=threading.Event())
+        h.home.default_build = "v2-int8"
+        h.home.build_choices = ("v2-int8", "int8")
+        job = Download(BY_VARIANT["v2-int8"].name, done=123, total=1000, cancel=threading.Event())
         h.home.models.downloads._jobs[job.name] = job
         status, page = h.call("/api/start/models", {"action": "pause", "name": job.name})
         self.assertEqual(status, 200, page)
@@ -468,25 +434,6 @@ class TestTheModelsStep(unittest.TestCase):
         h.home.build_choices = ("int8",)
         page = h.call("/api/start", method="GET")[1]
         self.assertNotIn("smaller", str(page["model"]["final"]["download"]))
-
-    def test_a_slow_download_offers_the_smaller_validated_build_and_keep_going(self):
-        from flow.home.models import Download
-
-        h = Pumped(self)
-        clock = [0.0]
-        job = Download("large-v3", total=1000, cancel=threading.Event(),
-                       clock=lambda: clock[0])
-        h.home.models.downloads._jobs[job.name] = job
-        clock[0] = 15.0
-        page = h.call("/api/start", method="GET")[1]
-        download = page["model"]["final"]["download"]
-        self.assertEqual(download["actions"], ["keep_going", "pause", "smaller"])
-        _c, state = h.call("/api/state", method="GET")
-        self.assertIn("download_stalled", [f["code"] for f in state["failures"]])
-        self.assertNotIn("large-v3", str(state["failures"]))
-        h.call("/api/start/models", {"action": "keep", "name": job.name})
-        self.assertFalse(job.public()["slow"])
-
 
 # ------------------------------------------------------------------------------ done
 
@@ -521,8 +468,7 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
 
-    def launch(self, profile_text=None, ready=True, builds=(), backend=""):
-        import flow.asr
+    def launch(self, profile_text=None, ready=True, builds=(), backend="", platform="darwin"):
         import flow.diag
         import flow.parakeet
         import flow.profile
@@ -533,11 +479,10 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         if profile_text is not None:
             (self.dir / "profile.json").write_text(profile_text, encoding="utf-8")
         out = io.StringIO()
-        with mock.patch.object(sys, "platform", "darwin" if builds else "linux"), \
+        with mock.patch.object(sys, "platform", platform if builds else "linux"), \
                 mock.patch.object(flow.profile, "DEFAULT_PATH", self.dir / "profile.json"), \
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session") as session, \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.parakeet, "gpu_backend", return_value=(backend, "")), \
                 mock.patch.object(flow.parakeet, "qualified_builds",
                                   side_effect=lambda device: {"vulkan": ("gpu",),
@@ -547,7 +492,7 @@ class TestTheLaunchOpensIt(unittest.TestCase):
                 mock.patch.object(Home, "models_ready", return_value=ready), \
                 contextlib.redirect_stdout(out):
             compact.return_value.switch_to = None
-            code = mod.main(["--no-speak", "--no-lexicon"])
+            code = mod.main(["--lite", "--no-speak", "--no-lexicon"])
             if builds:
                 stage_build.assert_called_once_with(builds[0])
             # The warm decision is made on a thread; let it land before reading.
@@ -588,13 +533,20 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         session.warm.assert_not_called()
         session.post.assert_not_called()
 
-    def test_managed_first_run_stages_the_cpu_build_without_warming_whisper(self):
-        _out, session, _pill = self.launch(builds=("v2-int8", "int8"))
-        self.assertEqual(session.home.default_build, "v2-int8")
-        session.warm.assert_not_called()
+    def test_clean_cpu_launch_stages_only_english(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), mock.patch("shutil.which", return_value=None), mock.patch.dict(
+                    sys.modules, {"faster_whisper": None, "ctranslate2": None}):
+                _, session, _ = self.launch(builds=("v2-int8", "int8"), platform=platform)
+                self.assertEqual(session.home.default_build, "v2-int8")
+                session.warm.assert_not_called()
+                profile = Profile(self.dir / "profile.json")
+                profile.save()
+                saved = json.loads(profile.path.read_text())
+                self.assertFalse({"partial_model", "final_model", "decode_device"} & saved.keys())
 
     def test_restart_after_interruption_stays_english_on_cuda(self):
-        _, session, _ = self.launch('{"schema":1,"engine":"whisper"}',
+        _, session, _ = self.launch('{"schema":1}',
                                     builds=("v2-gpu", "gpu"), backend="cuda")
         self.assertEqual(session.home.default_build, "v2-gpu")
         session.warm.assert_not_called()
@@ -620,7 +572,6 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         self.assertEqual(session.home.default_build, "int8")
 
     def test_no_profile_has_no_first_run(self):
-        import flow.asr
         import flow.diag
         import flow.ui_compact
 
@@ -629,7 +580,6 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         with mock.patch.object(sys, "platform", "darwin"), \
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as compact, \
                 contextlib.redirect_stdout(io.StringIO()):
             compact.return_value.switch_to = None

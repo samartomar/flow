@@ -28,7 +28,7 @@ class TodayService:
             except Exception:
                 terms = corrections = 0
             names = getattr(asr, "names", None)
-            engine = getattr(asr, "engine", "whisper")
+            engine = getattr(asr, "engine", "parakeet")
             return {
                 "read_aloud": "unavailable" if getattr(s, "speaker", None) is None else
                               "off" if getattr(s, "muted", True) else "on",

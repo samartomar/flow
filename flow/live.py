@@ -361,7 +361,7 @@ class Rtc:
 
     def __init__(self, on_message: Callable[[dict], None],
                  on_audio: Callable[[np.ndarray], None]):
-        import av  # faster-whisper's own dependency, so always here with aiortc
+        import av
         from aiortc import MediaStreamTrack, RTCPeerConnection
 
         self._on_message, self._on_audio = on_message, on_audio

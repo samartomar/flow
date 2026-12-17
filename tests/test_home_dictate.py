@@ -31,7 +31,7 @@ class DictateServiceTest(unittest.TestCase):
             {"wrong": "Kubernetis", "right": "Kubernetes", "used": 0,
              "source": "You added it"},
         ])
-        self.assertEqual(page["corrections"]["cap"], 64)
+        self.assertNotIn("cap", page["corrections"])
 
     def test_offer_names_the_workspace(self):
         h = Pumped(self)
@@ -78,15 +78,34 @@ class DictateServiceTest(unittest.TestCase):
             self.assertEqual(h.call("POST", remove, body)[0], 400)
             self.assertEqual(path.read_bytes(), line)
 
-    def test_shared_64_line_cap_refuses_an_extra_pair(self):
+    def test_correction_65_survives_restart_and_applies_in_dictate(self):
+        from test_session import FakeMic
+        from flow.lexicon import Lexicon
+        from flow.parakeet import ParakeetTranscriber
+        from flow.session import Session
+
         h = Pumped(self)
-        (h.folder / "lexicon.txt").write_text(
-            "".join(f"wrong{i} -> right{i}\n" for i in range(64)), encoding="utf-8")
+        path = h.folder / "lexicon.txt"
+        original = "Grafana\n" + "".join(f"wrong{i} -> right{i}\n" for i in range(64))
+        path.write_text(original, encoding="utf-8")
         status, page = h.call("POST", "/api/dictate/correction",
-                              {"wrong": "overflow", "right": "refused"})
-        self.assertEqual(status, 400)
-        self.assertIn("full at 64", page["error"])
-        self.assertEqual(len(h.call("GET", "/api/dictate")[1]["corrections"]["pairs"]), 64)
+                              {"wrong": "cube cuttle", "right": "kubectl"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(page["corrections"]["pairs"]), 65)
+        self.assertEqual(path.read_text(encoding="utf-8"), original + "cube cuttle -> kubectl\n")
+
+        asr = ParakeetTranscriber(lexicon=Lexicon(path))
+        mic = FakeMic()
+        mic.utterance()
+        with mock.patch.object(asr, "load"), mock.patch.object(
+                asr, "_recognise", return_value=("Run wrong0 and cube cuttle.", None, None)):
+            session = Session(asr=asr, mic=mic)
+            try:
+                session.start()
+                session.wait_idle(timeout=5)
+                self.assertEqual(session.draft.text, "Run right0 and kubectl.")
+            finally:
+                session.close()
 
     def test_drawn_command_grammar_and_active_language(self):
         h = Pumped(self)
@@ -166,7 +185,7 @@ const data = {
   corrections: {pairs: [
     {wrong: 'Cloud code', right: 'Claude Code', used: 22, source: 'From your fixes'},
     {wrong: 'a c p', right: 'ACP', used: 0, source: 'You added it'},
-  ], learned: [{wrong: 'retry budget', right: 'retry_budget', times: 2, status: 'offer'}], cap: 64, legacy_lines: 0},
+  ], learned: [{wrong: 'retry budget', right: 'retry_budget', times: 2, status: 'offer'}]},
   commands: [{say: 'scratch that', does: 'Removes what you just said'}],
   voice: {accuracy: {percent: 94, previous_percent: 91, trend: 'up', measured_at: 1762166400},
           history: [{at: 1762166400, errors_per_hundred: 9}, {at: 1762252800, errors_per_hundred: 6}],
@@ -176,7 +195,8 @@ const data = {
 };
 (async () => {
   let html = page.render(data, context);
-  assert.match(html, /2 of 64 corrections/);
+  assert.match(html, /2 corrections/);
+  assert.doesNotMatch(html, /Vocabulary|Add word|Whisper/);
   assert.match(html, /<h1>Dictionary/);
   assert.match(html, /Voice commands/);
   assert.match(html, /From your fixes/);

@@ -71,7 +71,6 @@ def run_main(mod, platform: str, argv=()) -> tuple[int, str]:
 #: is the point. No `--design`: a launch builds the one pill Flow has (decisions.md
 #: 2026-11-23, "One surface"), so that is the class patched.
 def launch(platform: str, argv=(), **patches):
-    import flow.asr
     import flow.parakeet
     import flow.ui_compact
 
@@ -82,11 +81,25 @@ def launch(platform: str, argv=(), **patches):
             mock.patch.object(flow.parakeet, "qualified_builds", return_value=("v2-int8", "int8") if platform == "darwin" else ()), \
             mock.patch("flow.home.Home.stage_build"), \
             mock.patch.object(mod, "Session") as session, \
-            mock.patch.object(flow.asr, "WhisperTranscriber"), \
             mock.patch.object(flow.ui_compact, "CompactPill") as pill:
         with contextlib.redirect_stdout(out):
             code = mod.main(["--no-profile", "--no-speak", "--no-lexicon", *argv])
     return code, out.getvalue(), pill, session
+
+
+class TestRecognitionOptions(unittest.TestCase):
+    def test_decoder_overrides_are_rejected_before_launch(self):
+        import flow.__main__ as mod
+
+        for platform in ("win32", "darwin"):
+            for flag in ("--engine", "--partial-model", "--final-model", "--model", "--decode-device"):
+                with self.subTest(platform=platform, flag=flag), mock.patch.object(
+                        sys, "platform", platform), contextlib.redirect_stderr(io.StringIO()), \
+                        mock.patch.object(mod, "_run_app") as launch:
+                    with self.assertRaises(SystemExit) as error:
+                        mod.main([flag, "auto"])
+                    self.assertEqual(error.exception.code, 2)
+                    launch.assert_not_called()
 
 
 class TestAMacGetsHands(unittest.TestCase):
@@ -308,7 +321,6 @@ class TestTheOptInUpdateCheck(unittest.TestCase):
 
     def launch_with(self, check):
         """A launch whose profile says `check`, and the output plus the mocked call."""
-        import flow.asr
         import flow.ui_compact
         import flow.__main__ as mod
         import flow.profile as profile_mod
@@ -325,7 +337,6 @@ class TestTheOptInUpdateCheck(unittest.TestCase):
         # test reads `profile.check_update` and starts a thread.
         with mock.patch.object(sys, "platform", "linux"), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill"), \
                 mock.patch.object(profile_mod, "resolve_workspace", return_value=(None, "")), \
                 mock.patch.object(profile_mod, "Profile", return_value=profile), \
@@ -406,14 +417,12 @@ class TestCtrlCIsAQuitAndNotAnAbandonment(unittest.TestCase):
     """
 
     def _interrupted(self):
-        import flow.asr
         import flow.ui_compact
 
         import flow.__main__ as mod
 
         with mock.patch.object(sys, "platform", "darwin"), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as pill:
             pill.return_value.mainloop.side_effect = KeyboardInterrupt
             with contextlib.redirect_stdout(io.StringIO()):
@@ -510,7 +519,6 @@ class TestThePinKnowsWhyItRefused(unittest.TestCase):
         # kiro-cli is on PATH after the MSI, and not in a shell that predates it. The pin
         # must agree with the probe, or `--cli kiro-cli` would be refused on the machine
         # the entry was verified on.
-        import flow.asr
         import flow.ui_compact
 
         import flow.__main__ as mod
@@ -521,7 +529,6 @@ class TestThePinKnowsWhyItRefused(unittest.TestCase):
                 mock.patch("os.path.isfile",
                            lambda p: str(p).endswith("kiro-cli.exe")), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill"), \
                 contextlib.redirect_stdout(out):
             code = mod.main(["--no-profile", "--no-speak", "--no-lexicon", "--lite",
@@ -544,7 +551,6 @@ class TestThePinKnowsWhyItRefused(unittest.TestCase):
     def test_an_installed_but_inert_cli_is_named_at_startup(self):
         # Silence would make an installed-and-unused CLI look exactly like one Flow could
         # not find, and the person who installed it is the one who can end that.
-        import flow.asr
         import flow.ui_compact
 
         import flow.__main__ as mod
@@ -557,7 +563,6 @@ class TestThePinKnowsWhyItRefused(unittest.TestCase):
                 mock.patch("shutil.which", lambda cmd, *a, **kw:
                            fake_exe("gemini") if cmd == "gemini" else None), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill"), \
                 contextlib.redirect_stdout(out):
             code = mod.main(["--no-profile", "--no-speak", "--no-lexicon", "--lite"])
@@ -584,7 +589,6 @@ class TestACwdLaunchFeedsTheRecents(unittest.TestCase):
         self.ws.mkdir()
 
     def launch(self, argv) -> int:
-        import flow.asr
         import flow.diag
         import flow.profile
         import flow.refine
@@ -598,7 +602,6 @@ class TestACwdLaunchFeedsTheRecents(unittest.TestCase):
                                   self.dir / "profile.json"), \
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill"), \
                 contextlib.redirect_stdout(out):
             return mod.main(["--no-speak", "--no-lexicon", "--lite", *argv])
@@ -652,7 +655,6 @@ class TestAHotkeysBlockIsInertWhereNothingIsRegistered(unittest.TestCase):
         self.dir = Path(d.name)
 
     def launch(self, hotkeys, argv=(), platform="win32") -> tuple[int, str]:
-        import flow.asr
         import flow.diag
         import flow.profile
         import flow.ui_compact
@@ -680,7 +682,6 @@ class TestAHotkeysBlockIsInertWhereNothingIsRegistered(unittest.TestCase):
                 mock.patch.object(flow.profile, "DEFAULT_PATH", path), \
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session"), \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as pill, \
                 contextlib.redirect_stdout(out):
             code = mod.main(["--no-speak", "--no-lexicon", *argv])
@@ -799,7 +800,6 @@ class TestTheDesignSwitch(unittest.TestCase):
         `switch_to` explicitly None, because an auto-created Mock attribute is
         truthy and the loop would be reading a Mock where it expects a name.
         """
-        import flow.asr
         import flow.diag
         import flow.paint
         import flow.parakeet
@@ -826,7 +826,6 @@ class TestTheDesignSwitch(unittest.TestCase):
                                   self.dir / "profile.json"), \
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session") as session, \
-                mock.patch.object(flow.asr, "WhisperTranscriber"), \
                 mock.patch.object(flow.paint, "make_dpi_aware") as dpi, \
                 mock.patch.object(flow.ui, "Pill") as pill, \
                 mock.patch.object(flow.ui_compact, "CompactPill") as compact, \
