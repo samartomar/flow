@@ -219,6 +219,7 @@ class TestSpeechModelApi(unittest.TestCase):
 
     def test_switch_waits_for_speech_and_restores_the_cached_model_offline(self):
         from concurrent.futures import ThreadPoolExecutor
+        import numpy as np
         from test_engine_switch import FakeEngine, FakeMic, pump, reloaded
         from flow import parakeet
         from flow.home import Home
@@ -227,11 +228,17 @@ class TestSpeechModelApi(unittest.TestCase):
         h = Pumped(self)
         h.profile.speech_build = "v2-int8"
         h.profile.save()
-        english = FakeEngine("parakeet", variant="v2-int8")
+
+        class SpeechEngine(FakeEngine):
+            def text(self, audio, **kwargs):
+                super().text(audio, **kwargs)  # Reject a decode on an unloaded engine.
+                return "Buenos días." if self.variant == "int8" else "Good morning."
+
+        english = SpeechEngine("parakeet", variant="v2-int8")
         english.load()
         session = Session(asr=english, mic=FakeMic(), profile=h.profile)
         self.addCleanup(session.close)
-        session.engine_factory = lambda engine, variant: FakeEngine(engine, variant=variant)
+        session.engine_factory = lambda engine, variant: SpeechEngine(engine, variant=variant)
         home = session.home = Home(session, profile=h.profile)
         self.addCleanup(home.close)
         home.build_choices = ("v2-int8", "int8")
@@ -288,11 +295,15 @@ class TestSpeechModelApi(unittest.TestCase):
                 settings(build="int8")
                 self.assertTrue(pump(session, lambda: session.engine_variant == "int8"))
 
-            for key in ("v2-int8", "int8", "v2-int8"):
+            for key, expected in (("v2-int8", "Good morning."), ("int8", "Buenos días."),
+                                  ("v2-int8", "Good morning.")):
                 settings(build=key)
                 self.assertTrue(pump(session, lambda: session.engine_variant == key))
                 self.assertEqual(settings()["active"], key)
                 self.assertEqual(reloaded(h.profile.path).speech_build, key)
+                session.worker.submit_final(np.zeros(1600, dtype=np.float32))
+                self.assertTrue(pump(session, lambda: bool(session.draft.text)))
+                self.assertEqual(session.send(dictate=True), expected)
 
     def test_download_bytes_pause_and_resume_cross_the_public_settings_api(self):
         h = Pumped(self)
