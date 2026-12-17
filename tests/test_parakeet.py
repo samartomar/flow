@@ -435,6 +435,9 @@ class TestTheShippedTables(unittest.TestCase):
     def test_the_sizes_add_up_to_what_the_hub_listed(self):
         self.assertEqual(parakeet.REVISION, "96a516af41686ac16739edcdf3f3292d8cab5789")
         self.assertEqual(parakeet.REPO, "istupakov/parakeet-tdt-0.6b-v3-onnx")
+        english = parakeet.VARIANTS["v2-int8"]
+        self.assertEqual(english.revision, "adf8a747f5575a5305f17542fba5c695b2adea18")
+        self.assertEqual(english.bytes, 661_331_545)
         self.assertEqual(parakeet.VARIANTS["fp32"].bytes, 41_770_866 + 2_435_420_160
                          + 72_520_893 + 139_764 + 93_939 + 97)
         self.assertEqual(parakeet.VARIANTS["int8"].bytes,
