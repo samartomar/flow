@@ -602,7 +602,13 @@ window.FlowEditor = (() => {
       if(e.code==="KeyT" || e.code==="KeyN") { e.preventDefault(); if(!e.repeat) run("new"); }
       if(e.code==="KeyF") { e.preventDefault(); root.classList.remove("fold"); filter.focus(); }
     };
-    const observer = new ResizeObserver(fit);
+    let narrow = false;
+    const observer = new ResizeObserver(() => {
+      const next = root.clientWidth <= 680;
+      if (next && !narrow && state?.mode === "ask") root.classList.add("fold");
+      narrow = next;
+      fit();
+    });
     observer.observe(root);
     close = () => {
       left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); resizeMessages.disconnect(); formatter.destroy();

@@ -1064,6 +1064,7 @@ class _AnyOf:
 class Session:
     _background_mic = False
     _mic_open_until = 0.0
+    _answer_playback = None
 
     def __init__(
         self,
@@ -1525,7 +1526,6 @@ class Session:
         #: When the CLI call in flight began. One of each kind runs at a time, so one
         #: slot is enough; it is only ever read by the trace.
         self._cli_started = 0.0
-        self._answer_playback = None
         #: Guards the three facts `start()` and `close()` disagree about — whether this
         #: session is still open, and which preload it owns. Held only around those
         #: decisions, never across a join, so closing cannot deadlock against an arm.

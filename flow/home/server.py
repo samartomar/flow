@@ -220,12 +220,12 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if length < 0 or length > limit:
+        if length < 0 or length > max(WRITING_BODY_LIMITS.values()):
             return None
-        # Unread POST bytes can reset the Windows connection before the
-        # caller receives the 400. Only consume bounded bodies.
+        # Unread draft bytes can reset the connection before the caller gets
+        # the 400. Drain only up to the largest supported editor request.
         raw = self.rfile.read(length) if length else b"{}"
-        if ctype != "application/json":
+        if length > limit or ctype != "application/json":
             return None
         try:
             body = json.loads(raw.decode("utf-8"))
