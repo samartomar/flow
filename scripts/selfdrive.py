@@ -135,30 +135,6 @@ class ScriptedMic:
 #: Every session built this run and not yet released, so `main` can reclaim them between
 #: scenarios.
 #:
-#: **This is a leak fix, and the symptom it fixes looked like something else entirely.**
-#: Each `Driver` loads the decoder onto the GPU and nothing ever released it, so a full
-#: run accumulated models until CUDA ran out — measured 2026-08-05, sixth scenario in.
-#: What that *looked* like was a flaky agent CLI: `speak()` raised `RuntimeError: CUDA
-#: failed with error out of memory`, the draft was therefore never set, `send()` found
-#: nothing to send, and the report read "the CLI answered: ✗" with an empty detail.
-#: Three CLI-shaped failures with no CLI involved, and every one of those scenarios
-#: passed alone — which is exactly what makes a leak read as load-related flake.
-#:
-#: **`close()` alone does not do it, and the first version of this fix wrongly assumed it
-#: would.** `Session.close` gives back what `start()` took — the microphone, the worker,
-#: the speaker, the preload — and deliberately not the models, because on the path it was
-#: written for (quit) the process is about to end, and on the path that *does* release
-#: them (R8's idle unload) the session is still alive. Dropping the last reference does
-#: not help either: CTranslate2 hands nothing back to the driver on `__del__`. Measured
-#: over four create/close cycles, `close()` + `gc.collect()` read **+3870, +5179, +5195,
-#: +5219 MiB** — a plateau rather than a release, which is why the suite went green
-#: without anything having been freed. Adding `asr.unload()` reads **+104, +371, +341,
-#: +357 MiB** over the same four cycles: ~3.8 GB actually returned each time.
-#:
-#: So the harness calls the R8 release path itself, which is the harness's business
-#: rather than the product's: nothing in Flow runs a dozen sessions in one process, and
-#: this does.
-#:
 #: Reclaimed between scenarios rather than at the end of each one: `Session.close` is
 #: idempotent and total (round nine, item 57), and a scenario that asserts on its driver
 #: after speaking must not have had it torn down underneath.
@@ -256,7 +232,7 @@ def scenario_dictate(report) -> None:
 
 #: A draft with the defects the case commands exist to fix.
 #:
-#: Seeded rather than dictated, and the first run of this harness is why: Whisper
+#: Seeded rather than dictated, and the first run of this harness is why: the decoder
 #: writes well-formed English, so a *dictated* opening comes back with "Samir" already
 #: capitalised and "release notes" already lowercase. "capitalize Sameer" against it is
 #: a correct no-op, and a test that calls that a failure is testing the transcriber's
@@ -558,10 +534,10 @@ def scenario_calibrate(report) -> None:
             out, self._b = self._b, []
             return out
 
-    from flow.asr import WhisperTranscriber
+    from flow.parakeet import default_transcriber
 
     mic = WholeReading(blocks(synth(PASSAGE, "passage")))
-    result = measure(mic, asr=WhisperTranscriber(), seconds=0.0)
+    result = measure(mic, asr=default_transcriber(), seconds=0.0)
     report("the reading is usable", result.usable, result.describe())
     report("room and voice are separated by a real margin",
            result.speech_db - result.floor_db > 15.0,

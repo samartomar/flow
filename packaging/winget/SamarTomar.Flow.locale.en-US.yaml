@@ -25,7 +25,7 @@ Description: |-
   one window for the speech models, the microphone, a tuning to your voice, a history if
   you choose to keep one, and the settings.
 
-  Parakeet and Whisper recognize speech on the machine. Dictation needs no API key. The agent CLI - codex or claude, on PATH and already
+  Parakeet recognizes speech on the machine. Dictation needs no API key. The agent CLI - codex or claude, on PATH and already
   signed in - is optional: without one, dictation and spoken corrections still work.
 
   The Windows zip bundles Piper (GPL), edge-tts (LGPL), and FFmpeg with additional codecs.
@@ -41,7 +41,6 @@ Moniker: flow-dictation
 Tags:
   - dictation
   - speech-to-text
-  - whisper
   - offline
   - transcription
   - voice

@@ -25,14 +25,9 @@ from flow.diag import BENCH_KEY, bench_identity  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
-#: Every script under `scripts/` that writes a *measurement*. Confirmed by grepping for
-#: json writers rather than by trusting a list: `gate_bench`, `rescue_bench`, `asr_bench`
-#: and `polish_check` are all here and were all missing from the first list drawn up.
 WRITERS = (
-    "accent_bench.py", "asr_bench.py", "cold_start.py", "command_bench.py",
-    "gate_bench.py", "guardrail_bench.py", "lexicon_bench.py", "live_check.py",
-    "parakeet_bench.py", "parakeet_landing.py", "polish_check.py", "rescue_bench.py",
-    "trigger_bias_bench.py",
+    "cold_start.py", "command_bench.py", "live_check.py",
+    "parakeet_bench.py", "parakeet_landing.py", "polish_check.py",
 )
 
 #: Deliberately not on that list. These write a manifest of the *data* a benchmark reads
@@ -48,8 +43,6 @@ CONFIGS = ("build_mac_app.py",)
 
 class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
     def test_each_writer_puts_an_identity_block_in_its_payload(self):
-        # Two shapes, because `asr_bench` merges into a file that already exists and
-        # assigns the key rather than writing a fresh dict literal.
         written = re.compile(rf'"{BENCH_KEY}"\s*(?:\]\s*=|:)\s*bench_identity\(')
         for name in WRITERS:
             body = (SCRIPTS / name).read_text(encoding="utf-8")
@@ -64,8 +57,6 @@ class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
                                 f"{name} writes a result with no provenance in it")
 
     def test_and_imports_it_rather_than_reimplementing_the_resolver(self):
-        # The hash comes from the local HF cache's own `refs/main`, and two copies of
-        # that walk would be two things to keep true.
         for name in WRITERS:
             body = (SCRIPTS / name).read_text(encoding="utf-8")
             with self.subTest(script=name):
@@ -90,62 +81,10 @@ class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
 
 class TestTheBlockItself(unittest.TestCase):
     def test_it_resolves_real_values_on_this_machine(self):
-        block = bench_identity(models=("base.en",))
-        self.assertRegex(block["faster-whisper"], r"^\d+\.\d+")
-        self.assertRegex(block["ctranslate2"], r"^\d+\.\d+")
+        block = bench_identity()
+        for package in ("onnx-asr", "onnxruntime"):
+            self.assertRegex(block[package], r"^\d+\.\d+")
         self.assertRegex(block["date"], r"^\d{4}-\d{2}-\d{2}$")
-        # The revision is the one part of this block that is a fact about the *cache*
-        # rather than about the installation, and a machine that has never decoded has
-        # no cache to read — a clean CI runner is exactly that machine. Skipped there
-        # rather than failed, and skipped loudly: the sibling test below owns the cold
-        # case, and asserting "uncached" here would quietly stop checking the hash on
-        # the machine where a hash exists, which is the whole reason the block is
-        # recorded (docs/decisions.md, model revision pinning).
-        revision = block["models"]["base.en"]
-        if revision == "uncached":
-            self.skipTest("base.en is not in this machine's HF cache — nothing to hash")
-        self.assertRegex(revision, r"^[0-9a-f]{8,}$")
-
-    def test_a_model_that_is_not_cached_says_so_instead_of_lying(self):
-        block = bench_identity(models=("no-such-model-anywhere",))
-        self.assertEqual(block["models"]["no-such-model-anywhere"], "uncached")
-
-    def test_the_repo_comes_from_the_library_not_from_a_prefix_guess(self):
-        # `Systran/faster-whisper-<name>` holds for the .en tiers and for nothing else
-        # that matters now. Guessing it made `large-v3-turbo` — the GPU default — record
-        # "uncached" forever, which is the one value provenance must not silently take.
-        from flow.diag import _hf_repo
-
-        self.assertEqual(_hf_repo("large-v3-turbo"),
-                         "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
-        self.assertEqual(_hf_repo("distil-large-v3"),
-                         "Systran/faster-distil-whisper-large-v3")
-        self.assertEqual(_hf_repo("small.en"), "Systran/faster-whisper-small.en")
-
-    def test_an_explicit_repo_id_is_left_alone(self):
-        # `--model` takes any CTranslate2 repo, and prefixing one would break a name
-        # that was already correct.
-        from flow.diag import _hf_repo
-
-        self.assertEqual(_hf_repo("org/my-ct2-model"), "org/my-ct2-model")
-
-    def test_an_unknown_short_name_still_resolves_to_something(self):
-        # It has to produce a path so the caller can miss and say "uncached", rather
-        # than raising inside a block that is written on a best-effort basis.
-        from flow.diag import _hf_repo
-
-        self.assertEqual(_hf_repo("not-a-model"), "Systran/faster-whisper-not-a-model")
-
-    def test_the_gpu_default_resolves_on_this_machine(self):
-        # The point of the fix, asserted against the cache rather than the mapping: a
-        # correct repo id that still misses the cache would record "uncached" just the
-        # same. Skipped, not failed, on a machine that has never decoded with it.
-        from flow.asr import CUDA_MODEL
-
-        revision = bench_identity(models=(CUDA_MODEL,))["models"][CUDA_MODEL]
-        if revision == "uncached":
-            self.skipTest(f"{CUDA_MODEL} is not in this machine's HF cache")
-        self.assertRegex(revision, r"^[0-9a-f]{8,}$")
 
     def test_the_device_is_named_only_when_the_caller_knows_it(self):
         # Same rule as `clis`: absent beats guessed. A bench that did not track which
@@ -162,7 +101,7 @@ class TestTheBlockItself(unittest.TestCase):
     def test_every_value_survives_a_round_trip_through_json(self):
         # It is written into a result file, so anything unserialisable is a bench that
         # crashes at the last line after doing all the work.
-        block = bench_identity(models=("base.en", "small.en"))
+        block = bench_identity()
         self.assertEqual(json.loads(json.dumps(block)), block)
 
     def test_the_whole_of_it_is_under_one_key(self):

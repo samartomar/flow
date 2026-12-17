@@ -22,11 +22,6 @@ import tomllib
 import unittest
 from pathlib import Path
 
-# Not a new dependency and not a test-only one: `uv.lock` carries PyYAML twice over as a
-# transitive of `faster-whisper` (ctranslate2 requires it, and so does huggingface-hub),
-# so it is present anywhere `flow` can be imported at all. What it buys is that the
-# workflow and the manifests are *parsed* below rather than string-matched, so a file this
-# repo breaks fails as a parse error rather than as a substring that happens to survive.
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -83,6 +78,17 @@ def asset_url() -> str:
     project = pyproject()["project"]
     repo = project["urls"]["Repository"]
     return f"{repo}/releases/download/v{project['version']}/{ASSET}"
+
+
+class TestRecognitionInstall(unittest.TestCase):
+    def test_clean_install_has_cpu_recognition_and_audio_decoding(self):
+        project = pyproject()["project"]
+        base = {req.split(">=")[0] for req in project["dependencies"] if ";" not in req}
+        self.assertTrue({"onnx-asr[cpu]", "av"}.issubset(base), base)
+        cuda = {req.split(">=")[0] for req in project["optional-dependencies"]["cuda"]}
+        self.assertEqual(cuda, {"nvidia-cublas-cu12", "nvidia-cuda-runtime-cu12"})
+        packages = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+        self.assertFalse({"faster-whisper", "ctranslate2"} & {p["name"] for p in packages})
 
 
 class TestTheLicence(unittest.TestCase):
@@ -325,11 +331,9 @@ class TestTheReleaseWorkflow(unittest.TestCase):
         self.assertNotIn('os.path.join(ROOT, "flow", "assets", "tray")', spec)
 
     def test_and_the_models_are_not_in_it(self):
-        # 605 MiB of weights that every other install downloads on first use. If a
-        # future spec starts bundling them, the README's "not in the zip" paragraph is
-        # a lie and this is where that gets caught.
+        # Model weights belong in the per-user cache.
         spec = self.SPEC.read_text(encoding="utf-8")
-        for name in ("base.en", "small.en"):
+        for name in ("v2-int8", "int8", "gpu", "v2-gpu"):
             self.assertNotIn(f'"{name}"', spec, name)
 
 

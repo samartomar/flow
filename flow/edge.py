@@ -19,8 +19,7 @@ dropped — and `flow/piper.py` remains the local answer for anyone who would ra
 
 **Streaming, because the alternative is a second of silence.** The service returns MP3, not
 PCM — there is no output-format parameter to ask otherwise — so a decode step is
-unavoidable. `av` does it, and costs nothing to depend on: faster-whisper already pulls it
-in, so this adds no wheel that was not being downloaded anyway. Buffering the whole reply
+unavoidable. PyAV decodes it locally. Buffering the whole reply
 before decoding measured 1.18 s to first sound. Feeding the demuxer from a queue as the
 bytes arrive measured 1.94 s, which was *worse*, because PyAV probes the stream before
 returning and the probe waited on data. Capping the probe fixed it: `probesize` 2048 and
