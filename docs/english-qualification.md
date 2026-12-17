@@ -60,6 +60,36 @@ run were 671 ms for CPU v2, 264 ms for Metal v2 and 269 ms for Metal v3.
 The CPU run selected the fallback build explicitly. It demonstrates real CPU
 recognition, leaving automatic failure recovery for the startup integration check.
 
+## Integrated Mac replay (#83)
+
+I launched Flow with an empty profile and copies of the verified model caches.
+The Settings API drove each change. At each ready state the label, session
+build and saved choice agreed. During the switch to v3, Settings continued
+to report English until v3 loaded. A fresh offline process restored v3 and
+then switched back to cached English. The network restrictions and editor
+were the same as above. This bypassed the pill, physical keys, microphone
+and browser clicks. It did not test a fresh network download.
+
+| Mac build | Dictate editor readback | Refine, Ask and hands-free |
+| --- | --- | --- |
+| English only, v2 Metal | Short and technical exact. “Priyar” for “Priya”. Human clip “For me I think it's Harry Potter.” | All received “Please send the report tomorrow.” |
+| Multilingual, v3 Metal | “Buenos días, ¿cómo estás?” before and after restart | All received “Buenos días, ¿cómo estás?” |
+| English only, v2 Metal restored | Short exact after switching back | Skipped repeat |
+| English only, v2 INT8 CPU | Automatic recovery after a simulated Metal helper launch failure. Short and technical exact. “Priyar” for “Priya”. Human clip “For me I think it's Harry Porter. Like” | All received “Please send the report tomorrow.” |
+
+Refine and Ask prompts contained the words shown before a controlled agent
+returned a fixed response. Hands-free used the local speech gate. On each
+build, silence left the draft untouched, produced no paste and triggered
+neither agent. The spoken English command “Delete the last word” removed
+“tomorrow” or “estás” from the hands-free draft. Neither English build
+inserted a new word or changed language. The trailing “Like” was in the
+source recording. Realtime Live was outside this check.
+
+See the [startup](../tests/test_first_run.py),
+[Settings](../tests/test_home_settings_speech_agent.py),
+[Home engine](../tests/test_home_engine.py) and
+[decoder switch](../tests/test_engine_switch.py) regression tests.
+
 ## Windows CPU results
 
 [Windows Server 2025 replay](https://github.com/samartomar/flow/actions/runs/49991899071)
