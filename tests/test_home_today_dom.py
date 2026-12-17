@@ -107,6 +107,70 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.get_by_role("button", name="Search history")).to_have_count(0)
         expect(self.page.locator(".section-head h2")).to_have_text("Recent activity")
 
+    def test_profile_shows_google_identity_separately_from_first_sync(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        self.h.home.sync = sync = Sync(self.h.home, Account(), Vault())
+        self.addCleanup(sync.close)
+        sync.command({"action": "connect"})
+        self.load()
+        self.page.locator("#profile-button").click()
+        menu = self.page.locator(".home-pop:visible")
+        expect(menu).to_contain_text("Ada Lovelace")
+        expect(menu).to_contain_text("A@example.org")
+        expect(menu).to_contain_text("Connected to Google")
+        expect(menu).to_contain_text("Not synced yet")
+        expect(menu.locator("img")).to_have_count(0)
+        menu.get_by_role("link", name="Account and sync").click()
+        body = self.page.locator("[data-settings-body]")
+        expect(body).to_contain_text("A@example.org")
+        expect(body).to_contain_text("Not synced yet")
+        self.page.locator('[data-act="data-sync"]').click()
+        self.page.locator('[data-act="data-sync-disconnect"]').click()
+        expect(body).not_to_contain_text("A@example.org")
+        self.page.keyboard.press("Escape")
+        self.page.locator("#profile-button").click()
+        expect(menu).not_to_contain_text("Ada Lovelace")
+        expect(menu).to_contain_text("Not signed in")
+
+    def test_background_sign_in_updates_account_without_reopening_dialog(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        import threading
+        ready = threading.Event()
+        class SlowAccount(Account):
+            def connect(self, cancel):
+                ready.wait(5)
+                return super().connect(cancel)
+
+        self.h.home.sync = sync = Sync(self.h.home, SlowAccount(), Vault())
+        self.addCleanup(sync.close)
+        self.addCleanup(ready.set)
+        self.load()
+        self.page.evaluate("location.hash = '#/settings/data'")
+        self.page.locator('[data-act="data-sync"]').click()
+        self.page.locator('[data-act="settings-modal-confirm"]').click()
+        self.page.get_by_role("button", name="Run in background").click()
+        ready.set()
+        expect(self.page.locator(".settings-account")).to_contain_text("Connected to Google")
+        expect(self.page.locator(".settings-modal")).to_have_count(0)
+
+    def test_account_photo_in_toolbar_menu_and_settings(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        google = Account()
+        google.photo = lambda *_: ("data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        self.h.home.sync = sync = Sync(self.h.home, google, Vault())
+        self.addCleanup(sync.close)
+        sync.command({"action": "connect"})
+        self.load()
+        expect(self.page.locator("#profile-button img")).to_be_visible()
+        self.page.locator("#profile-button").click()
+        expect(self.page.locator(".home-pop:visible img")).to_be_visible()
+        self.page.get_by_role("link", name="Account and sync").click()
+        expect(self.page.locator(".settings-account img")).to_be_visible()
+
     def test_header_tools_and_earlier_days(self):
         def earlier(data):
             data["earlier"] = [{"day": "Yesterday", "count": 1,
@@ -123,7 +187,7 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
         self.page.locator('summary[aria-label="Profile"]').click()
         self.page.locator('.home-pop a[href="#/settings/data"]').click()
-        expect(self.page.locator("#settings-title")).to_have_text("Your data")
+        expect(self.page.locator("#settings-title")).to_have_text("Account & data")
 
     def test_paused_history_explains_why_new_words_are_missing(self):
         self.load(change=lambda data: data["history"].update(paused=True))

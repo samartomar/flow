@@ -1456,6 +1456,9 @@ def _run_app(args, desktop_launch=None) -> int:
         lexicon_path=lexicon.path, trace_path=diag.path if diag is not None else None,
     )
     session.home = home
+    if profile is not None and sys.platform in ("darwin", "win32"):
+        from . import sync
+        sync.start(home)
     # The first run on a PC with a GPU backend and no Parakeet GPU build: `_engine` kept
     # Whisper for this launch and said so on the startup line; this is the download that
     # takes over. Through `home` for the reason `_background_gpu_fetch` gives.

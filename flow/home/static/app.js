@@ -202,7 +202,66 @@
   const notices = document.getElementById("alerts-list");
   const bell = document.getElementById("alerts-button");
   toggle.innerHTML = icon("sidebar", C.text, 19);
-  document.getElementById("profile-button").innerHTML = icon("account", C.text, 20);
+  const profileButton = document.getElementById("profile-button");
+  const profileIdentity = document.getElementById("profile-identity");
+  for (const [index, link] of document.querySelectorAll(".profile-pop a").entries()) {
+    link.innerHTML = icon(index ? "settings" : "account", C.muted, 17) + link.textContent +
+      icon("chevron-right", C.soft, 15);
+  }
+  const profile = {
+    state: {},
+    avatar() {
+      return this.photo ? `<img alt="" src="${esc(this.photo)}">` : icon("account", C.muted, 38);
+    },
+    identity() {
+      const {account, google_name, greeting} = this.state;
+      const name = account ? google_name || account : greeting || "Flow";
+      const email = account && account !== name ? `<span>${esc(account)}</span>` : "";
+      const status = account ? "Connected to Google" : "Not signed in";
+      return `<div class="profile-identity"><span class="profile-avatar">${this.avatar()}</span>` +
+        `<div><strong>${esc(name)}</strong>${email}` +
+        `<span class="profile-connection${account ? " connected" : ""}">${status}</span></div></div>`;
+    },
+    syncLabel() {
+      const {busy, error, review, last, daily} = this.state;
+      if (busy) return "Sync in progress";
+      if (error) return "Sync needs attention";
+      if (review) return "Review changes";
+      if (!last) return "Not synced yet";
+      const date = new Date(last * 1000).toLocaleString(undefined,
+        {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+      return `Last synced ${date} · ${daily ? "Daily" : "Manual"}`;
+    },
+    async loadPhoto(state) {
+      const {photo} = state.photo == null ? await api("settings/sync", {action: "photo"}) : state;
+      if (!photo || !/^data:image\/(jpeg|png|webp);base64,/.test(photo)) return;
+      const image = new Image();
+      image.src = photo;
+      await image.decode();
+      if (this.state.account !== state.account) return;
+      this.photo = photo;
+      profileButton.innerHTML = this.avatar();
+      document.querySelectorAll(".profile-avatar").forEach(el => { el.innerHTML = this.avatar(); });
+    },
+    async refresh() {
+      const request = this.request = api("settings/sync", {action: "profile"});
+      const state = await request;
+      if (request !== this.request) return;
+      if (state.account !== this.state.account) {
+        this.photo = "";
+        profileButton.innerHTML = icon("account", C.text, 20);
+        if (state.account) this.loadPhoto(state).catch(() => {});
+      }
+      this.state = state;
+      profileButton.title = state.account || "Profile";
+      profileIdentity.innerHTML = this.identity() + (state.account ?
+        `<div class="profile-sync">Google Drive · ${esc(this.syncLabel())}</div>` : "");
+    },
+  };
+  profileButton.innerHTML = icon("account", C.text, 20);
+  profileButton.parentElement.addEventListener("toggle", () => {
+    if (profileButton.parentElement.open) profile.refresh().catch(() => {});
+  });
   function setSidebar(hidden) {
     sidebar.hidden = hidden;
     toggle.setAttribute("aria-expanded", String(!hidden));
@@ -1657,7 +1716,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, esc, rich, icon, C, HERE, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
+    return {api, profile, esc, rich, icon, C, HERE, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
       current, location, toast, fetchPage, openFlowWindow, askConfirm};
   }
 
@@ -2613,6 +2672,7 @@
 
   renderNav();
   renderStatus();
+  profile.refresh().catch(() => {});
   show(true);
   poll();
 })();

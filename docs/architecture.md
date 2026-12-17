@@ -12,7 +12,7 @@ against a run — see [Verification](#verification) at the end.
 
 ## 1. The parts
 
-Eighteen modules in five bands. The bands are drawn by *cost*, not by feature: the top
+The main runtime bands are shown below. The bands are drawn by *cost*, not by feature: the top
 two are pure Python and stdlib, which is why the pill is on screen in 0.40 s and why a
 literal correction is microseconds. The three declared dependencies only matter in one
 box, and only two boxes are another process.
@@ -28,9 +28,11 @@ flowchart TB
     surface["<b>Surface</b> — tkinter and ctypes, stdlib only<br/>ui.py · hotkey.py · inject.py · help.py"]
     core["<b>Core</b> — pure python, no model, microseconds<br/>session.py · edits.py · phonetic.py · thread.py"]
     speech["<b>Speech in</b> — lazy, and where the memory is<br/>audio.py · asr.py · clean.py"]
-    personal["<b>Personal</b> — plain files under ~/.flow, never sent<br/>calibrate.py · profile.py · lexicon.py"]
-    external["<b>Out of process</b> — the only band that can reach the network<br/>refine.py · speak.py"]
+    personal["<b>Personal</b> — local files under ~/.flow<br/>calibrate.py · profile.py · lexicon.py"]
+    external["<b>Out of process</b> — agent CLI and speech engines<br/>refine.py · speak.py"]
     surface --> core --> speech
+    personal -->|approved fields only| sync["Optional in-process worker<br/>portable.py · sync.py · google_drive.py"]
+    sync <-->|HTTPS| drive["Google Drive private app data"]
     personal -. "learned terms bias Whisper, corrections apply to every engine" .-> speech
     external -. "half-duplex: mic is not evidence while talking" .-> speech
     core -. "semantic rewrites and questions only" .-> external
@@ -49,20 +51,18 @@ only the lexicon's `wrong -> right` corrections apply, after decoding.
 
 ### What leaves the machine
 
-That band used to be labelled "nothing leaves the machine", and the label was wrong. It
-described the *process* boundary — no API key is read, no HTTP client is linked (R9) —
-and read as a *data* boundary, which it is not: every entry in `refine.CANDIDATES` is a
-cloud-backed CLI, and starting a local executable is not the same as staying local. Which
-one answers is now a list rather than a pair (§8), and that changes nothing here except
-whose provider receives the words — which is exactly why the pill names the CLI and the
-notes name it again before a call goes out. Three are verified and invocable as of
-2026-08-02 — `codex`, `claude`, `kiro-cli` — and all three are cloud-backed, so growing
-the list widens *whose* cloud rather than reopening whether there is one. The data
-boundary is this:
+Refine and Ask invoke a local agent CLI. Cloud-backed agents send input to the
+selected provider. The pill identifies the agent, and the notes name it before
+a call goes out.
 
-- **Always local.** Microphone audio, the utterance buffers, the lexicon, the profile,
-  every local edit, SAPI speech, and Piper speech. R9 is enforced by absence — there is no
-  code in those modules that could send anything anywhere. **The front window's title is
+- **Optional settings sync.** After sign-in and approval, a worker in Flow
+  contacts Google directly. [Drive sync](proposals/portable-settings/google-drive.md)
+  can send theme, cleanup, languages, built-in writing and answer styles, user
+  dictionary terms and corrections, plus revision and deletion metadata.
+  Dictionary categories require separate selection. Sync runs manually or,
+  when enabled, daily. Offline file transfer uses the same allowlist.
+- **Always local.** Microphone audio, utterance buffers, raw profile and lexicon
+  files, local edit processing, SAPI speech and Piper speech. **The front window's title is
   in this band too**, and it is the newest thing in it (2026-11-22): Refine reads the
   program name and the title of the window a paste would go to, to decide which kind of
   writing to produce (`flow/kinds.py`). It is read at that moment, matched against a short
@@ -130,8 +130,23 @@ boundary is this:
   SHA-256 is pinned too and **checked before every launch**; it is started bound to
   `127.0.0.1` and tied to Flow with a Windows Job Object, so it listens on nothing else and
   cannot outlive a hard kill. Still no user content: what is sent to it is audio, over
-  loopback. `flow/parakeet.py` is the one module besides `version.py` that holds a URL
-  opener, and `tests/test_version.py` counts it.
+  loopback. `flow/parakeet.py` and `flow/google_drive.py` join `version.py` in holding a URL
+  opener. `tests/test_version.py` counts them.
+- **Optional Google Drive sync.** The [desktop client](proposals/portable-settings/google-drive.md)
+  uses a separate temporary loopback callback for browser authorization with
+  PKCE. Only the Drive app-data scope is requested. Refresh grants live in
+  Keychain or Windows Credential Manager. For a connected account, Flow
+  caches the optional Google profile thumbnail with its local account record.
+  The image request goes to Google’s image host without the Drive token.
+  Disconnect clears the record. The core serializes manual and
+  opt-in daily runs, posting local comparisons and applies to the session.
+  Drive files are immutable publications with server-issued IDs. The client
+  uses per-entry vector clocks to combine concurrent publications and
+  keeps tombstones for shared resets. It checks the portable payload and
+  checksum, then verifies a successor before retiring observed predecessors.
+  A local journal rolls back the profile on restart if the matching
+  dictionary rename never happened. Offline transfer and Google sync share the
+  same allowlist and Settings preview.
 - **A local port, and only while Flow Home has been opened.** `flow/home/server.py`
   binds `127.0.0.1` — never another interface — the first time the window is opened, and
   closes with Flow. It answers its own host, its own origin and a token made per launch,
@@ -1721,7 +1736,7 @@ Only the ones with a measurement or a failure behind them. Everything else is in
 
 | Path | When | What |
 |---|---|---|
-| `~/.flow/lexicon.txt` | once, if it does not exist, when the menu's **Open settings folder** is used | the user's own words, in two kinds of line. A plain term biases a Whisper decoder toward that spelling, and is ignored by Parakeet and Apple speech; `wrong -> right` is a correction applied to the decoder's *output* — whole words, left side case-insensitive, right side verbatim, one pass so corrections cannot chain. Corrections exist because bias has already failed on a word the speaker keeps having to repeat: live run 1 spent a ~7 s CLI call on "Change Semir to Samir" because the name never survived decoding, and a substitution costs microseconds and no accuracy. What Flow writes is a file of comments — creating it must not switch biasing on for someone who only wanted to find the folder — and it never overwrites one that exists. **The one other thing Flow may write is a single appended `wrong -> right` line, and only on an explicit tap in the right-click menu** (see below): it never edits, reorders, removes or reformats a line, so everything already in the file comes back byte for byte. Re-read by mtime on every decode, which is how a pair added from the menu reaches the very next utterance |
+| `~/.flow/lexicon.txt` | once, if it does not exist, when the menu's **Open settings folder** is used | the user's own words, in two kinds of line. A plain term biases a Whisper decoder toward that spelling, and is ignored by Parakeet and Apple speech; `wrong -> right` is a correction applied to the decoder's *output* — whole words, left side case-insensitive, right side verbatim, one pass so corrections cannot chain. Corrections exist because bias has already failed on a word the speaker keeps having to repeat: live run 1 spent a ~7 s CLI call on "Change Semir to Samir" because the name never survived decoding, and a substitution costs microseconds and no accuracy. What Flow writes is a file of comments — creating it must not switch biasing on for someone who only wanted to find the folder — and it never overwrites one that exists. Dictate can add or remove entries. Settings can update selected entries through import, recovery, reset or approved sync. Re-read by mtime on every decode, which is how a pair added from the menu reaches the very next utterance |
 | `~/.flow/profile.json` | `--calibrate`, every Send, choosing a voice or a trigger word, toggling auto-ask, switching the workspace, and a resolved `--cwd` (it joins the recents) | schema 1. Room, this speaker's confidence, **the microphone the room was measured through**, learned confusion pairs, misroute signatures, which installed voice reads the replies, whether auto-ask is on, whether the welcome card has been shown (`welcomed`), whether converse mode has been entered before (`converse_seen`, which gates the one-line first-entry notice — absent means **not seen**, the opposite way round from `auto_ask`, because an upgrade is the first time that notice has existed at all), the two spoken send triggers (`send_word`, `send_enter_word`), the `workspace` a converse question is asked from, the `workspaces` recents the menu offers (most recent first, bounded at `MAX_WORKSPACES` on save *and* load), an optional `hotkeys` table rebinding the six global combos, the History choice (`history`: absent until a person chooses "keep" or "off", and absent keeps nothing; `history_days`: 7, 30 or 90), and two running totals — `words_dictated` and `dictated_ms`, the lifetime half of `flow --stats`. Those two are here rather than derived from the trace because the trace is bounded and rotates, so it can say *when* but not *ever*; and they are two integers rather than a table by day because this file is a summary and R8 forbids it growing with use — a row per day is a log wearing a summary's name. They are validated as whole non-negative numbers (`_count`), written on every dictated utterance rather than at the next Send (a second process reads them, so a total that only lands at a Send reads wrong for every session that ended without one — measured 1.2 ms a save against the 0.4 ms `Diag.write` already spends on that path; since 2026-09-01 the save is *owed* by the frame that routes the utterance and paid by the next one, `Session._pump_saves`, because that frame is the one that pastes and the write was sitting between the decode and the keystroke), and absent from every profile written before the feature existed, which `--stats` says out loud instead of showing a lifetime of zero. The device is stored by name, never by index — indexes shift when anything is plugged in, so a stored one would come to mean a different microphone. Everything from the voice down is additive and read through a fallback — an older profile loads with no voice, an empty recents list and auto-ask **on**, which is the shipped default, so nobody acquires a preference they never expressed and the schema does not have to move. Written whole to a `.tmp` and moved, so a crash cannot leave a profile that loads as garbage. **Every field is validated on load, and degradation is per field** — the schema number was checked and the fields were not, so valid JSON with wrong types crashed `Profile()` before the pill existed (`send_word: 42` → `AttributeError`) or, worse, loaded clean and detonated later in gate arithmetic (`floor_db: "-60"`). Each field now answers *is this usable as what it claims to be*, never *can I coerce it* — coercion is how `"false"` became `True` and how `workspaces: "C:/one"` became five one-character entries by iterating the string, both silent and both worse than the crash they avoided. An invalid field takes its default and the rest of the file still loads, because a calibration is the expensive thing in here and nobody can re-create it by typing; `faults` names what degraded, since a setting that silently reverts is indistinguishable from one that never saved. Numbers are returned as stored rather than coerced, so a hand-written integer round-trips unchanged — a validator that rewrites the file it protects has not protected it. `hotkeys` is the one field checked for its shape and not its contents: a value that is not a table degrades to none and is named like any other wrong type, and the entries inside travel through untouched to `hotkey.overridden`, which knows the action names and the key set and can say what is wrong with each one it refuses. Dropping a bad entry here instead would be the only silent failure in that path — it would vanish between the file and the report, and nothing left would be able to say why the shortcut had not changed |
 | `~/.cache/huggingface/hub/` | first decode of each tier | the models |
 | `~/.flow/history.jsonl` | only when a person chose to keep history on Flow Home (`profile.history == "keep"`): every handover `Session.delivered` reports, a final's rejection, each Ask and its answer | one JSON object per line — `id`, `at`, `kind` (`dictated`, `refined`, `set_aside`, `asked`, `answered`), `text`, and the fields that kind carries (`app`, `words`, `how`, `heard`, `cli`, `secs`, `reason`, `conv`, `ws`, `via`, `failed`, `fixed`). **The words themselves** — the one file here that holds them, which is why it exists only by choice and is deleted when the choice becomes "off". Pruned to 7, 30 or 90 days and 20 000 entries; a line that does not validate is left out and counted |

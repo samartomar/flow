@@ -681,6 +681,23 @@ body.first .frtop { padding-right:126px; }
 .home-pop :is(a,button):hover { background:var(--hover); }
 [data-act="play-clip"][aria-pressed="true"] { background:var(--pressed); }
 
+.home-pop.profile-pop { width:min(300px, 88vw); grid-template-columns:minmax(0,1fr); padding:7px; gap:2px; }
+#profile-identity { padding:10px 10px 13px; border-bottom:1px solid var(--line); margin-bottom:4px; }
+.profile-identity { display:flex; align-items:center; gap:12px; min-width:0; }
+.profile-identity > :first-child { flex:none; }
+.profile-identity > div { min-width:0; display:grid; gap:2px; overflow-wrap:anywhere; }
+.profile-identity strong { font:600 16px/21px var(--font-ui); color:var(--ink); }
+.profile-identity span, .profile-sync { color:var(--ink-2); font:var(--text-caption); }
+.profile-identity .connected { display:flex; align-items:center; gap:6px; color:var(--hearing-text); }
+.profile-identity .connected::before { content:""; width:7px; height:7px; background:var(--hearing-mark); border-radius:50%; }
+.profile-sync { margin-top:12px; }
+.profile-pop a { gap:10px; padding:9px 10px; font:var(--text-body); }
+.profile-pop a svg:last-child { margin-left:auto; }
+
+.profile-avatar { display:flex; }
+.profile-avatar img, #profile-button img { width:42px; height:42px; border-radius:50%; object-fit:cover; }
+#profile-button img { width:24px; height:24px; }
+
 /* Flow components. Uses only tokens.css. Plain CSS, no build step (as Flow Home is made).
    State classes (.is-hover, .is-pressed, .is-focus, .is-loading, .is-error) exist so the
    system page can draw every state at rest; real pages get the same look from :hover,

@@ -47,7 +47,8 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
   window, document, localStorage, console, setTimeout, clearTimeout,
   navigator: {clipboard: {writeText: async (text) => { clipboardWrites.push(text); }}},
 });
-const context = {esc: (value) => String(value), C: {}, redraw: () => {}, toast: () => {}};
+const context = {profile: {state: {}, refresh: async () => {}, identity: () => "", syncLabel: () => "Not synced yet"},
+  esc: (value) => String(value), C: {}, redraw: () => {}, toast: () => {}};
 """ + body
     return subprocess.run(
         ["node", "-e", script, str(STATIC / "settings_mac_data.js")],

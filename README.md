@@ -285,6 +285,9 @@ voice profile all stay local, and no API key is read, stored or passed anywhere 
 
 A few things do go out, and only when you use them:
 
+- [Google Drive sync](docs/proposals/portable-settings/google-drive.md) sends only
+  approved preferences and dictionary categories to private Drive app data.
+  Sign-in and daily sync are optional. Offline export works without Google.
 - A draft you refine or a question you ask goes to that agent CLI's cloud, along with your
   workspace path if you set one. Workspace and hands-free Ask use native CLI
   sessions. Agents may retain conversations independently of Flow History.
