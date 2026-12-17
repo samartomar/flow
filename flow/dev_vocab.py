@@ -1,0 +1,511 @@
+"""Context-aware developer vocabulary post-processor for Flow.
+
+Pure Python stdlib + `flow.phonetic`. Zero new runtime dependencies, no network calls,
+and no foreground-app / window-title guessing ("You choose, Flow does not guess").
+
+Two independent signals gate every automatic correction:
+  1. Domain context: at least `min_anchors` independent technical anchor terms from the
+     same domain must appear elsewhere in the utterance (excluding the span being
+     considered, so a word can never self-activate).
+  2. Match evidence: either (a) an explicit known ASR misrecognition phrase in that
+     active domain, or (b) a phonetic match via Double Metaphone + similarity strictly
+     gated by low per-word ASR confidence from `word_scores`.
+
+User-declared corrections from `~/.flow/lexicon.txt` always take precedence via
+`protected` character spans.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from .phonetic import double_metaphone, similarity
+
+VOCAB_PATH = Path(__file__).resolve().parent / "dev_vocab.json"
+
+#: Default thresholds swept against stock Parakeet v2-gpu Metal on the Phase 1
+#: developer-dictation + ambiguous-negative + 300-clip EDACC benchmark:
+#:   - Misrecognized technical words: p50=0.631, p25=0.494, min=0.312
+#:   - Ambiguous ordinary-English negatives: min=0.761, p50=0.9999
+#:   - At word_conf_max=0.62 (token_logprob_max=ln(0.62)≈-0.48) and phonetic_min_sim=0.75:
+#:     76.6% audio term error reduction, 100% precision, 0/300 EDACC clips changed.
+DEFAULT_WORD_CONF_MAX = 0.62
+DEFAULT_TOKEN_LOGPROB_MAX = -0.48
+DEFAULT_PHONETIC_MIN_SIM = 0.75
+
+#: Token pattern keeping dotted/hyphenated tech identifiers (`pyproject.toml`, `next.js`,
+#: `cert-manager`) intact while stripping surrounding sentence punctuation.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._'-]*[A-Za-z0-9]|[A-Za-z0-9]")
+
+#: Common ordinary English words that must never be phonetically rewritten even if
+#: spoken with low ASR confidence inside a technical sentence.
+_COMMON_WORDS = frozenset({
+    "about", "above", "after", "again", "against", "almost", "already", "also",
+    "always", "another", "around", "because", "before", "being", "below", "between",
+    "both", "build", "check", "could", "create", "delete", "deploy", "does", "doing",
+    "done", "down", "during", "each", "either", "else", "enable", "error", "errors",
+    "every", "file", "files", "first", "fixed", "format", "from", "function", "good",
+    "great", "group", "handler", "have", "here", "high", "image", "index", "input",
+    "inside", "install", "instead", "into", "just", "keep", "know", "last", "later",
+    "layout", "left", "less", "like", "line", "lines", "list", "local", "logs", "long",
+    "look", "made", "main", "make", "many", "merge", "metrics", "migrate", "model",
+    "models", "module", "more", "most", "move", "much", "must", "name", "need", "needs",
+    "never", "next", "node", "none", "only", "open", "other", "output", "over", "page",
+    "part", "pass", "path", "plan", "please", "point", "port", "push", "pushing",
+    "query", "quick", "read", "ready", "really", "redeploy", "refactor", "remove",
+    "replace", "repo", "request", "restart", "result", "return", "review", "reviews",
+    "right", "role", "route", "router", "running", "same", "scale", "scaling", "schema",
+    "schemas", "script", "search", "second", "secret", "secrets", "server", "service",
+    "setup", "should", "show", "since", "size", "small", "some", "something", "spec",
+    "staging", "start", "state", "static", "status", "still", "stop", "store", "stored",
+    "string", "struct", "support", "switch", "sync", "system", "table", "tables",
+    "take", "task", "tasks", "test", "tests", "than", "that", "their", "them", "then",
+    "there", "these", "they", "thing", "think", "this", "those", "through", "time",
+    "token", "tokens", "tool", "tools", "type", "under", "until", "update", "updated",
+    "using", "valid", "validate", "value", "values", "verify", "version", "very",
+    "want", "watch", "well", "were", "what", "when", "where", "which", "while", "will",
+    "with", "within", "without", "word", "words", "work", "worker", "workers", "works",
+    "would", "write", "your",
+})
+
+
+@dataclass(frozen=True)
+class _Token:
+    start: int
+    end: int
+    raw: str
+    norm: str
+
+
+@dataclass(frozen=True)
+class _AliasRule:
+    domain: str
+    target: str
+    min_anchors: int
+
+
+@dataclass(frozen=True)
+class _PhoneticTerm:
+    canonical: str
+    norm: str
+    primary: str
+    alternate: str
+
+
+def _norm_token(word: str) -> str:
+    return word.strip(".,!?;:\"'()[]{}").lower()
+
+
+def _tokenize(text: str) -> list[_Token]:
+    return [
+        _Token(m.start(), m.end(), m.group(0), m.group(0).lower())
+        for m in _TOKEN_RE.finditer(text)
+    ]
+
+
+def _align_word_scores(
+    tokens: Sequence[_Token], word_scores: Sequence[Mapping[str, object]]
+) -> list[tuple[float, str] | None]:
+    """Align ASR `word_scores` entries to tokenized words in O(N)."""
+    aligned: list[tuple[float, str] | None] = [None] * len(tokens)
+    if not tokens or not word_scores:
+        return aligned
+
+    ws_idx = 0
+    n_ws = len(word_scores)
+    for t_idx, tok in enumerate(tokens):
+        if ws_idx >= n_ws:
+            break
+        # Look ahead up to 3 word_scores entries for a matching normalized token.
+        found = -1
+        limit = min(n_ws, ws_idx + 4)
+        for j in range(ws_idx, limit):
+            raw_w = str(word_scores[j].get("word", ""))
+            w_norm = _norm_token(raw_w)
+            if w_norm == tok.norm or (w_norm and tok.norm in w_norm.split()):
+                found = j
+                break
+        if found >= 0:
+            entry = word_scores[found]
+            score = entry.get("score")
+            scale = str(entry.get("scale", "word"))
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                aligned[t_idx] = (float(score), scale)
+            ws_idx = found + 1
+    return aligned
+
+
+def _metaphone_close(a: str, b: str) -> bool:
+    """True if two Double Metaphone codes are identical or within 1 edit (same length +/-1)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1 or max(len(a), len(b)) < 3:
+        return False
+    # Fast single-edit / substitution check
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) <= 1
+    shorter, longer = (a, b) if len(a) < len(b) else (b, a)
+    i = j = diffs = 0
+    while i < len(shorter) and j < len(longer):
+        if shorter[i] == longer[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
+def _overlaps(a: tuple[int, int], spans: Sequence[tuple[int, int]]) -> bool:
+    s0, e0 = a
+    return any(s0 < e1 and s1 < e0 for s1, e1 in spans)
+
+
+class DevVocabCorrector:
+    """Pre-indexed, domain-grouped contextual developer vocabulary corrector."""
+
+    def __init__(
+        self,
+        data: Mapping[str, object],
+        *,
+        word_conf_max: float = DEFAULT_WORD_CONF_MAX,
+        token_logprob_max: float = DEFAULT_TOKEN_LOGPROB_MAX,
+        phonetic_min_sim: float = DEFAULT_PHONETIC_MIN_SIM,
+    ) -> None:
+        self.word_conf_max = word_conf_max
+        self.token_logprob_max = token_logprob_max
+        self.phonetic_min_sim = phonetic_min_sim
+
+        # Pre-indexed structures (built once at load time):
+        # 1. anchor_index: tuple[lower_words] -> tuple[domain_names]
+        anchor_map: dict[tuple[str, ...], list[str]] = {}
+        self._max_anchor_len = 1
+
+        # 2. alias_index: tuple[lower_words] -> list[_AliasRule]
+        alias_map: dict[tuple[str, ...], list[_AliasRule]] = {}
+        self._max_alias_len = 1
+
+        # 3. Phonetic indices per domain:
+        #    - exact_phonetic[domain][metaphone_key] -> list[_PhoneticTerm]
+        #    - domain_terms[domain] -> list[_PhoneticTerm]
+        self._exact_phonetic: dict[str, dict[str, list[_PhoneticTerm]]] = {}
+        self._domain_terms: dict[str, list[_PhoneticTerm]] = {}
+        self._canonical_lower: set[str] = set()
+
+        domains = data.get("domains")
+        if not isinstance(domains, Mapping):
+            domains = {}
+
+        for domain, cfg in domains.items():
+            if not isinstance(cfg, Mapping):
+                continue
+
+            for anchor in cfg.get("anchors") or ():
+                if not isinstance(anchor, str):
+                    continue
+                key = tuple(t.norm for t in _tokenize(anchor))
+                if not key:
+                    continue
+                self._max_anchor_len = max(self._max_anchor_len, len(key))
+                bucket = anchor_map.setdefault(key, [])
+                if domain not in bucket:
+                    bucket.append(domain)
+
+            aliases = cfg.get("aliases") or {}
+            if isinstance(aliases, Mapping):
+                for wrong, spec in aliases.items():
+                    if not isinstance(wrong, str):
+                        continue
+                    if isinstance(spec, str):
+                        target, min_anchors = spec, 1
+                    elif isinstance(spec, Mapping):
+                        target = str(spec.get("to", "")).strip()
+                        min_anchors = int(spec.get("min_anchors", 1))
+                    else:
+                        continue
+                    if not target:
+                        continue
+                    key = tuple(t.norm for t in _tokenize(wrong))
+                    if not key:
+                        continue
+                    self._max_alias_len = max(self._max_alias_len, len(key))
+                    alias_map.setdefault(key, []).append(
+                        _AliasRule(domain=domain, target=target, min_anchors=min_anchors)
+                    )
+
+            no_phonetic = {
+                str(w).strip().lower()
+                for w in (cfg.get("no_phonetic") or ())
+                if isinstance(w, str)
+            }
+            exact_idx: dict[str, list[_PhoneticTerm]] = {}
+            term_list: list[_PhoneticTerm] = []
+            for term in cfg.get("terms") or ():
+                if not isinstance(term, str) or not term.strip():
+                    continue
+                clean_term = term.strip()
+                norm = clean_term.lower()
+                self._canonical_lower.add(norm)
+                # Phonetic fallback is single-word only, length >= 4, not excluded
+                if " " in clean_term or len(norm) < 4 or norm in no_phonetic:
+                    continue
+                p_key, a_key = double_metaphone(clean_term)
+                if not p_key or len(p_key) < 3:
+                    continue
+                entry = _PhoneticTerm(
+                    canonical=clean_term, norm=norm, primary=p_key, alternate=a_key
+                )
+                term_list.append(entry)
+                for k in {p_key, a_key}:
+                    if k:
+                        exact_idx.setdefault(k, []).append(entry)
+
+            self._exact_phonetic[domain] = exact_idx
+            self._domain_terms[domain] = term_list
+
+        self._anchor_index: dict[tuple[str, ...], tuple[str, ...]] = {
+            k: tuple(v) for k, v in anchor_map.items()
+        }
+        self._alias_index: dict[tuple[str, ...], tuple[_AliasRule, ...]] = {
+            k: tuple(v) for k, v in alias_map.items()
+        }
+
+    @classmethod
+    def from_file(
+        cls,
+        path: Path | str = VOCAB_PATH,
+        *,
+        word_conf_max: float = DEFAULT_WORD_CONF_MAX,
+        token_logprob_max: float = DEFAULT_TOKEN_LOGPROB_MAX,
+        phonetic_min_sim: float = DEFAULT_PHONETIC_MIN_SIM,
+    ) -> DevVocabCorrector:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(
+            data,
+            word_conf_max=word_conf_max,
+            token_logprob_max=token_logprob_max,
+            phonetic_min_sim=phonetic_min_sim,
+        )
+
+    def _detect_anchors(self, tokens: Sequence[_Token]) -> dict[str, list[tuple[int, int]]]:
+        """Return `{domain: [(tok_start, tok_end), ...]}` for all anchor occurrences."""
+        n = len(tokens)
+        norms = [t.norm for t in tokens]
+        hits: dict[str, list[tuple[int, int]]] = {}
+        max_len = min(self._max_anchor_len, n)
+        for length in range(1, max_len + 1):
+            for i in range(n - length + 1):
+                domains = self._anchor_index.get(tuple(norms[i:i + length]))
+                if domains:
+                    span = (i, i + length)
+                    for d in domains:
+                        hits.setdefault(d, []).append(span)
+        return hits
+
+    @staticmethod
+    def _independent_anchor_count(
+        anchor_hits: Mapping[str, Sequence[tuple[int, int]]],
+        domain: str,
+        tok_start: int,
+        tok_end: int,
+    ) -> int:
+        """Count distinct anchor spans in `domain` that do not overlap `[tok_start, tok_end)`."""
+        spans = anchor_hits.get(domain)
+        if not spans:
+            return 0
+        count = 0
+        for s0, e0 in spans:
+            if e0 <= tok_start or s0 >= tok_end:
+                count += 1
+        return count
+
+    def _is_low_confidence(self, score_entry: tuple[float, str] | None) -> bool:
+        if score_entry is None:
+            return False
+        score, scale = score_entry
+        if scale == "token":
+            return score <= self.token_logprob_max
+        return score <= self.word_conf_max
+
+    def _best_phonetic_match(
+        self, token: _Token, active_domains: Sequence[str]
+    ) -> str | None:
+        """Find a unique high-similarity phonetic candidate in `active_domains`."""
+        heard = token.raw
+        norm = token.norm
+        if len(norm) < 4 or norm in _COMMON_WORDS or norm in self._canonical_lower:
+            return None
+        p_heard, a_heard = double_metaphone(heard)
+        if not p_heard or len(p_heard) < 3:
+            return None
+        heard_keys = {p_heard, a_heard}
+
+        # Collect candidate terms from active domains:
+        # 1. Exact Double Metaphone bucket (O(1) per domain).
+        seen: set[str] = set()
+        candidates: list[_PhoneticTerm] = []
+        for domain in active_domains:
+            exact_idx = self._exact_phonetic.get(domain)
+            if exact_idx:
+                for key in heard_keys:
+                    for term in exact_idx.get(key, ()):
+                        if term.canonical not in seen:
+                            seen.add(term.canonical)
+                            candidates.append(term)
+
+        # 2. If no exact phonetic hit, check 1-edit metaphone neighbors in active domains
+        #    (only runs on low-confidence tokens, typically 0-2 per utterance).
+        if not candidates:
+            len_norm = len(norm)
+            for domain in active_domains:
+                for term in self._domain_terms.get(domain, ()):
+                    if abs(len(term.norm) - len_norm) > 2:
+                        continue
+                    if _metaphone_close(p_heard, term.primary) or (
+                        a_heard and _metaphone_close(a_heard, term.alternate)
+                    ):
+                        if term.canonical not in seen:
+                            seen.add(term.canonical)
+                            candidates.append(term)
+
+        if not candidates:
+            return None
+
+        best_score = 0.0
+        second_score = 0.0
+        best_term: str | None = None
+        for term in candidates:
+            if term.norm == norm:
+                return None
+            # Blend phonetic similarity with orthographic ratio so accidental
+            # metaphone collisions on unrelated spellings cannot fire.
+            sim = similarity(heard, term.canonical)
+            orth = difflib.SequenceMatcher(None, norm, term.norm).ratio()
+            # Exact metaphone match allows slightly lower orthography (e.g. Kubectel/kubectl),
+            # while near-metaphone requires stronger orthographic match (e.g. EKCE/PKCE, Rustfant/rustfmt).
+            exact_meta = bool(heard_keys & {term.primary, term.alternate})
+            if exact_meta:
+                if orth < 0.55:
+                    continue
+                score = sim
+            else:
+                if orth < 0.65:
+                    continue
+                score = 0.5 * sim + 0.5 * orth
+
+            if score > best_score:
+                second_score = best_score
+                best_score = score
+                best_term = term.canonical
+            elif score > second_score:
+                second_score = score
+
+        if best_term is None or best_score < self.phonetic_min_sim:
+            return None
+        # Conservative tie-break: if two distinct terms are almost tied, abstain.
+        if second_score > 0.0 and (best_score - second_score) < 0.03:
+            return None
+        return best_term
+
+    def apply(
+        self,
+        text: str,
+        *,
+        word_scores: Sequence[Mapping[str, object]] = (),
+        protected: Sequence[tuple[int, int]] = (),
+    ) -> str:
+        """Apply contextual developer vocabulary corrections to `text`."""
+        if not text:
+            return text
+        tokens = _tokenize(text)
+        if not tokens:
+            return text
+
+        anchor_hits = self._detect_anchors(tokens)
+        norms = [t.norm for t in tokens]
+        n = len(tokens)
+
+        replacements: list[tuple[int, int, str]] = []
+        taken_spans: list[tuple[int, int]] = list(protected)
+
+        # Stage A: Explicit known misrecognition phrases (longest match first).
+        max_len = min(self._max_alias_len, n)
+        for length in range(max_len, 0, -1):
+            for i in range(n - length + 1):
+                rules = self._alias_index.get(tuple(norms[i:i + length]))
+                if not rules:
+                    continue
+                c0, c1 = tokens[i].start, tokens[i + length - 1].end
+                if _overlaps((c0, c1), taken_spans):
+                    continue
+                # Pick first satisfied rule; require independent anchors outside [i, i+length).
+                chosen: str | None = None
+                for rule in rules:
+                    if rule.min_anchors <= 0 or (
+                        self._independent_anchor_count(anchor_hits, rule.domain, i, i + length)
+                        >= rule.min_anchors
+                    ):
+                        chosen = rule.target
+                        break
+                if chosen is not None and chosen != text[c0:c1]:
+                    replacements.append((c0, c1, chosen))
+                    taken_spans.append((c0, c1))
+
+        # Stage B: Confidence-gated phonetic fallback (only when domains are active and
+        # per-word ASR scores are available).
+        if anchor_hits and word_scores:
+            aligned = _align_word_scores(tokens, word_scores)
+            for i, tok in enumerate(tokens):
+                c0, c1 = tok.start, tok.end
+                if _overlaps((c0, c1), taken_spans):
+                    continue
+                if not self._is_low_confidence(aligned[i]):
+                    continue
+                active = [
+                    d for d in anchor_hits
+                    if self._independent_anchor_count(anchor_hits, d, i, i + 1) >= 1
+                ]
+                if not active:
+                    continue
+                match = self._best_phonetic_match(tok, active)
+                if match is not None and match != tok.raw:
+                    replacements.append((c0, c1, match))
+                    taken_spans.append((c0, c1))
+
+        if not replacements:
+            return text
+
+        replacements.sort(key=lambda r: r[0])
+        parts: list[str] = []
+        cursor = 0
+        for c0, c1, repl in replacements:
+            parts.append(text[cursor:c0])
+            parts.append(repl)
+            cursor = c1
+        parts.append(text[cursor:])
+        return "".join(parts)
+
+
+_DEFAULT_LOCK = threading.Lock()
+_DEFAULT_CORRECTOR: DevVocabCorrector | None = None
+
+
+def default_corrector() -> DevVocabCorrector:
+    """Return the process-wide pre-indexed corrector, loading `dev_vocab.json` once."""
+    global _DEFAULT_CORRECTOR
+    if _DEFAULT_CORRECTOR is not None:
+        return _DEFAULT_CORRECTOR
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CORRECTOR is None:
+            _DEFAULT_CORRECTOR = DevVocabCorrector.from_file(VOCAB_PATH)
+    return _DEFAULT_CORRECTOR

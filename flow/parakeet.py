@@ -127,6 +127,7 @@ import numpy as np
 from . import SAMPLE_RATE
 from .asr import DROP_HISTORY, Drop
 from .clean import clean_speech, invented_reason, normalise
+from .dev_vocab import DevVocabCorrector, default_corrector as default_dev_corrector
 from .lexicon import Lexicon
 
 #: Where Flow keeps what it did not install itself, beside the profile and the voices.
@@ -1240,7 +1241,9 @@ class ParakeetTranscriber:
     device = "cpu"
 
     def __init__(self, variant: str = "fp32", model_dir: Path | None = None,
-                 threads: int | None = None, lexicon: Lexicon | None = None) -> None:
+                 threads: int | None = None, lexicon: Lexicon | None = None, *,
+                 dev_vocab: bool = True,
+                 dev_corrector: DevVocabCorrector | None = None) -> None:
         if variant not in VARIANTS:
             raise ValueError(f"unknown Parakeet variant {variant!r}")
         #: Read by `Session` to tell a variant switch from a no-op.
@@ -1250,6 +1253,10 @@ class ParakeetTranscriber:
         #: The user's declared corrections, applied after the decode (P4).
         #: Its terms cannot bias this engine, so only the `wrong -> right` half is used.
         self.lexicon = lexicon if lexicon is not None else Lexicon()
+        #: Whether Flow's contextual developer vocabulary post-processor runs on
+        #: spans not already matched by `self.lexicon`.
+        self.dev_vocab = dev_vocab
+        self._dev_corrector = dev_corrector
         self._model = None
         self._loading = False
         #: One model, one decode at a time; also serialises load/unload against it.
@@ -1358,7 +1365,13 @@ class ParakeetTranscriber:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
-        corrected = self.lexicon.apply(cleaned)
+        if isinstance(self.lexicon, Lexicon):
+            corrected, user_spans = self.lexicon.apply_with_spans(cleaned)
+        else:
+            corrected, user_spans = self.lexicon.apply(cleaned), ()
+        if self.dev_vocab:
+            corrector = self._dev_corrector or default_dev_corrector()
+            corrected = corrector.apply(corrected, word_scores=scores, protected=user_spans)
         self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
         return corrected
 
@@ -1784,8 +1797,10 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
 
     def __init__(self, backend: str | None = None, model_dir: Path | None = None,
                  lexicon: Lexicon | None = None, starter=None, *,
-                 variant: str = "gpu") -> None:
-        super().__init__(variant, model_dir, None, lexicon)
+                 variant: str = "gpu", dev_vocab: bool = True,
+                 dev_corrector: DevVocabCorrector | None = None) -> None:
+        super().__init__(variant, model_dir, None, lexicon,
+                         dev_vocab=dev_vocab, dev_corrector=dev_corrector)
         self._backend = backend
         #: Overridable so tests need no real executable: `starter(backend, model_dir)`.
         self._starter = starter or (lambda backend, root: start_helper(backend, root, key=variant))
@@ -1861,9 +1876,10 @@ def default_transcriber() -> ParakeetTranscriber:
     return make_transcriber(build)
 
 
-def make_transcriber(variant: str | None, lexicon: Lexicon | None = None) -> ParakeetTranscriber:
+def make_transcriber(variant: str | None, lexicon: Lexicon | None = None, *,
+                     dev_vocab: bool = True) -> ParakeetTranscriber:
     """The transcriber for a profile's `parakeet_model`, resolved to a build."""
     key = resolve_variant(variant)
     if is_gpu(key):
-        return ParakeetGpuTranscriber(lexicon=lexicon, variant=key)
-    return ParakeetTranscriber(key, lexicon=lexicon)
+        return ParakeetGpuTranscriber(lexicon=lexicon, variant=key, dev_vocab=dev_vocab)
+    return ParakeetTranscriber(key, lexicon=lexicon, dev_vocab=dev_vocab)

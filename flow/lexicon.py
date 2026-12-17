@@ -74,6 +74,52 @@ def pairs(text: str) -> list[tuple[str, str]]:
     return entries(text)[1]
 
 
+def substitute_with_spans(
+    text: str,
+    corrections: Sequence[tuple[str, str]],
+    *,
+    protected: Sequence[tuple[int, int]] = (),
+) -> tuple[str, list[tuple[int, int]]]:
+    """Apply declared corrections and return `(result, matched_output_spans)`.
+
+    Each span in `matched_output_spans` is the `(start, end)` character range in the
+    returned string that came from a user-declared correction, so downstream
+    post-processors (such as `flow.dev_vocab`) never overwrite user choices.
+    """
+    if not text or not corrections:
+        return text, []
+    lookup: dict[str, str] = {}
+    for wrong, right in corrections:
+        lookup.setdefault(" ".join(wrong.split()).lower(), right)
+
+    def phrase(wrong: str) -> str:
+        return r"\s+".join(re.escape(w) for w in wrong.split())
+
+    ordered = sorted(lookup, key=len, reverse=True)
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(phrase(w) for w in ordered) + r")(?!\w)", re.I)
+
+    parts: list[str] = []
+    out_spans: list[tuple[int, int]] = []
+    out_len = 0
+    cursor = 0
+    for match in pattern.finditer(text):
+        prefix = text[cursor:match.start()]
+        parts.append(prefix)
+        out_len += len(prefix)
+        if any(start < match.end() and match.start() < end for start, end in protected):
+            piece = match[0]
+            parts.append(piece)
+            out_len += len(piece)
+        else:
+            piece = lookup[" ".join(match[0].split()).lower()]
+            parts.append(piece)
+            out_spans.append((out_len, out_len + len(piece)))
+            out_len += len(piece)
+        cursor = match.end()
+    parts.append(text[cursor:])
+    return "".join(parts), out_spans
+
+
 def substitute(text: str, corrections: Sequence[tuple[str, str]], *,
                protected: Sequence[tuple[int, int]] = (),
                format_unmatched: Callable[[str], str] | None = None) -> str:
@@ -280,6 +326,10 @@ class Lexicon:
         serialise work on a string nobody else can see.
         """
         return substitute(text, self.pairs())
+
+    def apply_with_spans(self, text: str) -> tuple[str, list[tuple[int, int]]]:
+        """Apply this file's corrections and return `(text, protected_output_spans)`."""
+        return substitute_with_spans(text, self.pairs())
 
     def _refresh(self) -> None:
         try:
