@@ -441,23 +441,27 @@ leaves capture active. Windows retains its existing stream-reuse policy.
 
 ### 2026-12-10 — One speech recognizer for Dictate, Refine, and Ask
 
-We chose Parakeet for all three jobs so people can choose language coverage
-and model weights without configuring engines or hardware. Flow selects the
-backend and defaults to multilingual v3. Dictate keeps the spoken language.
-Live, spoken replies and the agents behind Refine and Ask keep their own roles.
+We chose Parakeet for local Dictate, Refine and Ask so people could choose
+language coverage without configuring a recognition engine or hardware.
+Live remained independent.
 
-The [migration](https://github.com/samartomar/flow/issues/42) shipped build
-selection, staged switching, profile migration and opt-in cleanup of obsolete
-Flow downloads. Models offers a choice only when at least two builds qualify
-on the machine. Keep a working recognizer available through interrupted
-downloads. Retire each previous path only after the
-[platform checks](https://github.com/samartomar/flow/issues/43) pass.
+The [original migration](https://github.com/samartomar/flow/issues/42)
+defaulted to multilingual TDT v3. Flow offered a build selector when at
+least two builds qualified on the device. It kept the working recognizer
+available during downloads and switched builds between utterances.
+Retiring the previous recognition paths depended on
+[platform checks](https://github.com/samartomar/flow/issues/43).
 
-**Qualify English v2** when paired runs against the fixed pre-migration
-control on the same hardware show a repeatable improvement in errors per
-100 words or time from chord release to text landing, with the other measure
-holding steady. Bring trade-offs to Samar. Decoder timing alone cannot
-establish how long a user waits for text.
+At the time, adopting English v2 required paired runs on the same hardware
+against the pre-migration baseline. We wanted a repeatable improvement in
+word errors per 100 words or time from key release to text insertion, with
+the other measure holding steady. Decoder timing alone could not establish
+how long a user waited for text.
+
+The [December 17 decision](#2026-12-17--english-first-for-local-recognition-79-81)
+superseded the default, migration plan and qualification criteria. New
+profiles use English TDT v2. People can select multilingual TDT v3 in
+Settings. Flow selects a compatible build for the chosen language mode.
 
 ### 2026-12-09 — First-run speech recognition selects Parakeet v3
 

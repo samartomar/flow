@@ -19,7 +19,7 @@ _Avoid_: Converse, chat, query
 ## Speech recognition
 
 **Parakeet build**:
-A choice of language coverage and model weights for recognizing speech in **Dictate**, **Refine**, and **Ask**.
+A version of the speech model for a particular language mode and hardware. Flow selects a compatible build for local **Dictate**, **Refine** and **Ask**.
 
 ## Keys
 
