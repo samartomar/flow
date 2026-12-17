@@ -505,10 +505,11 @@ class TestRedesignedHomeSurface(unittest.TestCase):
         js = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" / "app.js"
               ).read_text(encoding="utf-8")
         self.assertNotIn("Words to listen for", js)
+        self.assertNotIn("Which languages do you speak?", js)
         self.assertNotIn("confirm(", js)
         for text in ("renderDictatePage", "renderRefinePage", "renderAskHome",
                      "Things you can say", "Test the whole chain", "Style for each app",
-                     "Which languages do you speak?", "This Mac", "Your data",
+                     "Speech model", "This Mac", "Your data",
                      "settingsDialog", "pendingConfirm", "report-preview",
                      "recorder/validate", "recorder-undo"):
             self.assertIn(text, js)
