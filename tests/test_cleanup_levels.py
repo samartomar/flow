@@ -8,6 +8,7 @@ from flow import clean
 from flow.asr import Drop
 from flow.history import History, KEEP
 from flow.lexicon import Lexicon
+from flow.parakeet import ParakeetTranscriber
 from flow.profile import Profile
 from flow.session import Session, Utterance, CONVERSE, REFINE, DICTATE
 from test_asr import FakeSegment, transcribe_with
@@ -30,8 +31,15 @@ class CleanupLevels(TestCase):
     def set_level(self, level):
         return self.h.call("POST", "/api/dictate/cleanup", {"level": level})
 
-    def decode(self, raw=RAW, index=1):
-        text, decoder = transcribe_with([FakeSegment(raw)])
+    def decode(self, raw=RAW, index=1, engine="whisper"):
+        lexicon = self.s.asr.lexicon
+        if engine == "parakeet":
+            decoder = ParakeetTranscriber(lexicon=lexicon)
+            with mock.patch.object(decoder, "load"), mock.patch.object(
+                    decoder, "_recognise", return_value=(raw, -0.1, 0.99)):
+                text = decoder.text(np.ones(16000), final=True)
+        else:
+            text, decoder = transcribe_with([FakeSegment(raw)], lexicon=lexicon)
         record = Utterance(index, np.zeros(16), 0)
         decode = decoder.take_decode()
         self.assertIsNone(decoder.take_decode())
@@ -39,6 +47,62 @@ class CleanupLevels(TestCase):
             ("final", text, .1, None, record, decode),
         ]):
             self.s._pump_decodes()
+
+    def check_dictation(self, raw, expected, dictionary=""):
+        self.s.asr.lexicon.path.write_text(dictionary)
+        for engine in ("whisper", "parakeet"):
+            for level in ("none", "light", "medium"):
+                with self.subTest(engine=engine, level=level, raw=raw, dictionary=dictionary):
+                    self.s.draft.clear()
+                    self.set_level(level)
+                    self.decode(raw, engine=engine)
+                    self.assertNotIn("send", [event.kind for event in self.s.events()])
+                    self.assertEqual(self.s.draft.text, expected)
+                    self.assertEqual(self.s._last_decode["heard"], raw)
+                    pasted = self.s.send()
+                    self.assertEqual(pasted, expected)
+                    self.s.delivered(pasted)
+
+    def test_explicit_labels(self):
+        self.check_dictation("Number zero, number one, number nine.", "Number 0, number 1, number 9.")
+
+        self.check_dictation(
+            "Number two, number three, number four, number five, number six, number seven, number eight.",
+            "Number 2, number 3, number 4, number 5, number 6, number 7, number 8.")
+        self.check_dictation("number one", "number 1")
+
+    def test_labels_respect_one_dictionary_choice(self):
+        self.check_dictation("number one", "first", "number one -> first\nnumber 1 -> item")
+        self.check_dictation("number one", "item", "number 1 -> item\nitem -> second")
+        self.check_dictation("number one", "number two", "number one -> number two")
+        self.check_dictation("number one, open eye, number two", "first, OpenAI, second",
+                             "number one -> first\nopen eye -> OpenAI\nnumber 2 -> second")
+
+    def test_labels_do_not_trigger_commands(self):
+        self.check_dictation("number one", "boom", "number one -> boom")
+        self.check_dictation("number one", "boom", "number 1 -> boom")
+
+    def test_only_single_digits_after_labels(self):
+        raw = "Keep number 4, number twenty one, number one hundred and one of the reasons."
+        self.check_dictation(raw, raw)
+
+    def test_scratch_removes_formatted_speech_without_sending(self):
+        self.decode("number one")
+        self.assertEqual(self.s.draft.text, "number 1")
+        self.decode("scratch that", index=2)
+        self.assertFalse(self.s.draft.text)
+        self.assertNotIn("send", [event.kind for event in self.s.events()])
+
+    def test_labels_stay_spoken_in_ask_refine_and_typed_input(self):
+        for mode in (CONVERSE, REFINE):
+            self.s.mode = mode
+            self.decode("number one")
+            self.assertEqual(self.s.draft.text, "number one")
+            self.s.draft.clear()
+        self.s.mode = DICTATE
+        self.s.begin_edit()
+        self.s.commit_edit("number one")
+        self.assertEqual(self.s.draft.text, "number one")
 
     def test_preview_is_local_bounded_and_matches_actual_dictation(self):
         expected = {"none": RAW, "light": LIGHT, "medium": MEDIUM}

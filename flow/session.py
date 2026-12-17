@@ -30,7 +30,7 @@ import numpy as np
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
 from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
 from .asr import Transcriber, WhisperTranscriber
-from .clean import draft_speech
+from .clean import draft_speech, route_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
@@ -3046,6 +3046,11 @@ class Session:
             kind, text, elapsed, confidence, utterance = result[:5]
             decode = result[5] if len(result) > 5 else None
             self.diag.write("decode", route=kind, ms=round(elapsed * 1000))
+            if self.mode == DICTATE and kind in ("partial", "final") and text:
+                spoken = route_speech(text, decode)
+                if spoken != text:
+                    text = spoken
+                    decode = dict(decode, corrected=spoken)
             if kind == "error":
                 self._emit("error", text)
             elif kind == "partial":

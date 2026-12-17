@@ -59,7 +59,7 @@ from __future__ import annotations
 import re
 import threading
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 #: Where the file lives unless told otherwise. `~` expands on Windows too.
 DEFAULT_PATH = Path.home() / ".flow" / "lexicon.txt"
@@ -182,7 +182,8 @@ def pairs(text: str) -> list[tuple[str, str]]:
     return entries(text)[1]
 
 
-def substitute(text: str, corrections: Sequence[tuple[str, str]]) -> str:
+def substitute(text: str, corrections: Sequence[tuple[str, str]], *,
+               format_unmatched: Callable[[str], str] | None = None) -> str:
     """Apply declared corrections to one line of decoded text.
 
     One pass, all corrections at once. Applying them in sequence would let a rewritten
@@ -201,7 +202,7 @@ def substitute(text: str, corrections: Sequence[tuple[str, str]]) -> str:
     step with the file.
     """
     if not text or not corrections:
-        return text
+        return format_unmatched(text) if format_unmatched else text
     lookup: dict[str, str] = {}
     for wrong, right in corrections:
         lookup.setdefault(" ".join(wrong.split()).lower(), right)
@@ -212,13 +213,26 @@ def substitute(text: str, corrections: Sequence[tuple[str, str]]) -> str:
         return r"\s+".join(re.escape(w) for w in wrong.split())
 
     ordered = sorted(lookup, key=len, reverse=True)
-    pattern = r"(?<!\w)(?:" + "|".join(phrase(w) for w in ordered) + r")(?!\w)"
-    return re.sub(
-        pattern,
-        lambda m: lookup[" ".join(m.group(0).split()).lower()],
-        text,
-        flags=re.IGNORECASE,
-    )
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(phrase(w) for w in ordered) + r")(?!\w)", re.I)
+
+    def replacement(match: re.Match) -> str:
+        return lookup[" ".join(match[0].split()).lower()]
+
+    if format_unmatched is None:
+        return pattern.sub(replacement, text)
+
+    # Spoken matches own their spans. Only remaining speech can be formatted
+    # and matched in its written form. Never look inside a replacement.
+    def written(span: str) -> str:
+        return pattern.sub(replacement, format_unmatched(span))
+
+    parts = []
+    start = 0
+    for match in pattern.finditer(text):
+        parts.extend((written(text[start:match.start()]), replacement(match)))
+        start = match.end()
+    parts.append(written(text[start:]))
+    return "".join(parts)
 
 
 def as_hotwords(terms: list[str]) -> str | None:

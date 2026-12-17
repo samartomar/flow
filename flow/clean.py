@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import re
 
+from .lexicon import substitute
+
 #: Above this, the model itself believes there was no speech. Chosen to sit clear of a
 #: genuine short fragment (0.099 measured) and below an outright hallucination (0.691).
 NO_SPEECH_MAX = 0.6
@@ -370,18 +372,44 @@ def continued_speech(previous, words):
     return words
 
 
+_DIGITS = {word: str(n) for n, word in enumerate(
+    "zero one two three four five six seven eight nine".split())}
+_LABEL = re.compile(
+    r"\b(number\s+)(" + "|".join(_DIGITS) + r")\b"
+    r"(?![-\s]+(?:hundred|thousand|million|billion|trillion)\b)", re.I)
+
+
+def has_numbers(text: str) -> bool:
+    return bool(_LABEL.search(text))
+
+
+def format_numbers(text: str) -> str:
+    return _LABEL.sub(lambda m: m[1] + _DIGITS[m[2].lower()], text)
+
+
+def route_speech(text, decode):
+    """Keep Dictionary overrides of numeric phrases out of command routing."""
+    if decode and decode.get("corrected") == text and decode.get("heard"):
+        spoken = clean_speech(decode["heard"])
+        if spoken != text and has_numbers(spoken):
+            return spoken
+    return text
+
+
 def draft_speech(text, decode, profile, asr):
     """Apply the selected level to accepted speech only, after routing commands."""
     if not decode or decode.get("corrected") != text:
         return text
     level = getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
-    if level == "medium":
-        return concise_speech(text)
-    if level == "none" and decode.get("heard"):
-        raw = normalise(decode["heard"])
+    if decode.get("heard"):
+        spoken = normalise(decode["heard"]) if level == "none" else clean_speech(decode["heard"])
         lexicon = getattr(asr, "lexicon", None)
-        return lexicon.apply(raw) if lexicon else raw
-    return text
+        if has_numbers(spoken):
+            pairs = lexicon.pairs() if lexicon else ()
+            text = substitute(spoken, pairs, format_unmatched=format_numbers)
+        elif level == "none":
+            text = lexicon.apply(spoken) if lexicon else spoken
+    return concise_speech(text) if level == "medium" else text
 
 
 def cleanup_examples(text: str = _CLEANUP_SAMPLE) -> dict[str, str]:

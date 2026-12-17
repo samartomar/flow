@@ -38,12 +38,12 @@ class FakeSegment:
         self.avg_logprob = avg_logprob
 
 
-def transcribe_with(segments, final=True):
+def transcribe_with(segments, final=True, lexicon=None):
     """Run text() over canned segments and return (text, transcriber)."""
     fake = mock.Mock()
     fake.transcribe.return_value = (iter(segments), None)
     with mock.patch("faster_whisper.WhisperModel", return_value=fake):
-        asr = WhisperTranscriber("base.en")
+        asr = WhisperTranscriber("base.en", lexicon=lexicon)
         out = asr.text(AUDIO, final=final)
     return out, asr
 
