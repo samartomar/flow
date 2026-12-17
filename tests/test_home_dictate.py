@@ -88,9 +88,8 @@ class DictateServiceTest(unittest.TestCase):
         self.assertIn("full at 64", page["error"])
         self.assertEqual(len(h.call("GET", "/api/dictate")[1]["corrections"]["pairs"]), 64)
 
-    def test_drawn_command_grammar_and_record_only_languages(self):
+    def test_drawn_command_grammar_and_active_language(self):
         h = Pumped(self)
-        h.profile.languages = ["en", "es"]
         page = h.call("GET", "/api/dictate")[1]
         self.assertEqual(page["commands"], [
             {"say": "scratch that", "does": "Removes what you just said"},
@@ -109,11 +108,7 @@ class DictateServiceTest(unittest.TestCase):
                              ("boom", "send_trigger"), ("go boom", "send_trigger")):
             with self.subTest(phrase=phrase):
                 self.assertEqual(edits.plan(phrase, "Meeting on Tuesday").kind, kind)
-        languages = page["voice"]["languages"]
-        self.assertEqual(languages["selected"], ["en", "es"])
-        self.assertFalse(languages["narrows_detection"])
-        self.assertIn("doesn't narrow detection yet", languages["note"])
-        self.assertIn("Hindi and Hinglish", languages["unsupported"])
+        self.assertEqual(page["voice"]["language"], h.call("GET", "/api/settings")[1]["speech_model"]["label"])
 
     def test_legacy_measure_response_also_draws_dictate(self):
         h = Pumped(self)
@@ -176,10 +171,7 @@ const data = {
   voice: {accuracy: {percent: 94, previous_percent: 91, trend: 'up', measured_at: 1762166400},
           history: [{at: 1762166400, errors_per_hundred: 9}, {at: 1762252800, errors_per_hundred: 6}],
           tune: {state: 'idle', last: {device: 'MacBook Pro Microphone', at: '03 Nov 2026', seconds: 45}},
-          check: {state: 'idle'}, languages: {selected: ['en', 'es'],
-          choices: [{code: 'en', name: 'English'}, {code: 'es', name: 'Español'}],
-          note: "Your answer is saved, but it doesn't narrow detection yet.",
-          unsupported: "Hindi and Hinglish speech isn't supported. English with an Indian accent is."}},
+          check: {state: 'idle'}, language: 'English only'},
   chain: {state: 'idle', steps: []}, shortcuts: {dictate: 'ctrl+win'},
 };
 (async () => {
@@ -217,8 +209,7 @@ const data = {
   assert.match(html, /94% of your words right the first time/);
   assert.match(html, /Up from 91%/);
   assert.match(html, /MacBook Pro Microphone, this room/);
-  assert.match(html, /English, Español/);
-  assert.match(html, /Hindi and Hinglish/);
+  assert.match(html, /English only/);
   assert.doesNotMatch(html, /doesn't narrow detection yet/);
   assert.match(html, /Tune again/);
   assert.match(html, /Change/);

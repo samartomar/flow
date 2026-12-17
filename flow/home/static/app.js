@@ -780,7 +780,7 @@
           <div class="row wrap"><b>${esc(gpu ? gpu.name : (MAC ? "No GPU found" : "No NVIDIA GPU found"))}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
             <span class="badge ${onGpu ? "green" : ""}">${onGpu ? '<span class="dot green"></span>speech runs on the GPU' : "speech runs on the CPU"}</span>
             ${engine !== "parakeet" && sp.compute_types.includes("int8") && onGpu && !sp.compute_types.includes("float16") ? '<span class="badge">int8</span>' : ""}</div>
-          <p class="note">${activeEngine === "parakeet" ? (parakeet.variant === "gpu" ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
+          <p class="note">${activeEngine === "parakeet" ? (["gpu", "v2-gpu"].includes(parakeet.variant) ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
             : esc(sp.why_cpu || "The CPU runs the smaller models in time; the large ones need a GPU.")}</p>
         </div>
       </div></section>
@@ -796,7 +796,7 @@
             ? `<p class="note">${sp.whisper_downloads_needed.length ? `Download ${esc(sp.whisper_downloads_needed.join(", "))}, then select Whisper · OpenAI to use it.` : "Select Whisper · OpenAI to use your models."}</p>`
             : '<p class="note">Download a build below, then choose Use this.</p>')
           : engine === "parakeet"
-          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${parakeet.variant === "gpu" ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${parakeet.variant === "v2-int8" ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : parakeet.variant === "gpu" ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
+          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${["gpu", "v2-gpu"].includes(parakeet.variant) ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${["v2-int8", "v2-gpu"].includes(parakeet.variant) ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : ["gpu", "v2-gpu"].includes(parakeet.variant) ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
           : `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> for the words that get pasted, <span class="mono">${esc(partialNow)}</span> for the live preview.</p>`}
         ${engine === "whisper" && activeEngine === engine && sp.swappable ? `<div class="choose">
           <label>Words that get pasted<select id="final-model">${option("final", sp.chosen.final, sp.automatic.final)}</select></label>
@@ -1676,9 +1676,6 @@
     if (settingsSection === "microphone") {
       return `<h3>Microphone</h3><p class="sub">Say something. The meter beside the microphone in use moves live.</p><div class="device-list">${d.mic.devices.map((dev, i) => `<div class="device-row"><label><input type="radio" name="settings-mic" value="${esc(dev.name)}" data-change="mic" ${d.mic.current === dev.name ? "checked" : ""}>${esc(dev.name)}</label>${bars(8, dev.listening ? "live" : "")}<span class="row"><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} up" data-act="mic-order" data-index="${i}" data-direction="-1">↑</button><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} down" data-act="mic-order" data-index="${i}" data-direction="1">↓</button></span></div>`).join("") || '<p class="note">No microphones found.</p>'}</div><div class="row"><button type="button" class="btn sm" data-act="mic-check">${settingsMicTest ? "Stop test" : "Test microphone"}</button><span id="mic-check-status" class="note"></span></div>`;
     }
-    if (settingsSection === "languages") {
-      return `<h3>Which languages do you speak?</h3><div class="language-grid">${d.languages.choices.map((l) => `<label class="language-row"><input type="checkbox" data-change="language" value="${l.code}" ${l.selected ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div><p class="note">${esc(d.languages.note)}</p><p class="note">${esc(d.languages.unsupported)}</p><button type="button" class="btn sm" data-act="languages-all">Choose all 25</button>`;
-    }
     if (settingsSection === "shortcuts") {
       const recorder = recorderState ? `<section class="recorder-box ${recorderState.result && !recorderState.result.accepted ? "warn" : ""}"><h4>Recording ${esc(recorderState.action)}</h4><p class="note">Press the keys, mouse side or middle button, or headset call button now. Esc cancels.</p>${recorderState.result ? `<p class="note">${esc(recorderState.result.reason || recorderState.result.binding || "Recorded")}</p>` : ""}<button type="button" class="btn ghost sm" data-act="recorder-cancel">Cancel</button></section>` : "";
       const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, shortcut]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
@@ -1686,9 +1683,8 @@
       const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Refine as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
       return `<h3>Shortcuts</h3>${recorder}<div class="rows">${holds}${fixed}${styles}</div>${d.recorder.undo ? '<button type="button" class="btn sm" data-act="recorder-undo">Undo the last recording</button>' : ""}`;
     }
-    if (settingsSection === "speech") {
-      const m = d.speech_model;
-      return `<h3>Speech</h3><section class="build-card"><div class="row"><h4 class="grow">${esc(m.active)}</h4><span class="badge">${esc(m.state)}</span></div><p class="note">${esc(m.size_text || "On this computer")}</p>${m.show_selector ? `<div class="row"><select id="settings-build" aria-label="Speech build">${m.choices.map((b) => `<option value="${b}" ${m.active === b ? "selected" : ""}>${b}</option>`).join("")}</select><button type="button" class="btn sm" data-act="settings-build">Change build</button></div>` : ""}</section><p class="note">Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</p>`;
+    if (["speech", "languages"].includes(settingsSection)) {
+      return window.FlowSettings.render(settingsSection, d, pageContext());
     }
     if (settingsSection === "agent") {
       return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : esc(AGENT_WORD[a] || a)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
@@ -1705,7 +1701,7 @@
     if (settingsSection === "updates") {
       return `<h3>Updates</h3><div class="rows"><div class="row setting-row"><span class="name">Flow</span><span class="value">${esc(d.updates.version)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>${d.updates.ready ? `<div class="row setting-row"><span class="name">Update ready</span><span class="value">${esc(d.updates.ready)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>` : ""}</div><p id="update-line" class="note"></p>`;
     }
-    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", `${d.languages.selected.length} of 25`, "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
+    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", esc(d.speech_model.label), "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
   }
 
   function settingsDialog(d) {
@@ -2085,7 +2081,6 @@
     "style-default-change": () => { settingsSection = "shortcuts"; location.hash = "#/settings"; },
     "project-change": () => { const select = document.querySelector('[data-change="ws"]'); if (select) select.focus(); },
     "agent-change": () => { const select = document.querySelector('[data-change="settings-agent"]'); if (select) select.focus(); },
-    "settings-build": () => run(() => api("settings/build", {build: value("settings-build")}), "Build changed"),
     "ignored-apps": () => run(() => api("settings/this-mac", {ignored_apps: (value("ignored-apps") || "").split(",").map((s) => s.trim()).filter(Boolean)}), "Saved"),
     "pause-media": () => run(() => api("settings/this-mac", {pause_media: !data.this_mac.pause_media}), "Saved"),
     sounds: () => run(() => api("settings/this-mac", {sounds: !data.this_mac.sounds}), "Saved"),
@@ -2094,7 +2089,6 @@
       catch (e) { toast(e.message, true); }
     },
     "report-copy": () => { if (reportPreview) copy(reportPreview, "Previewed report copied"); },
-    "languages-all": () => run(() => api("settings/languages", {selected: data.languages.choices.map((l) => l.code)}), "All 25 saved"),
     "mic-order": (el) => {
       const names = data.mic.devices.map((d) => d.name);
       const from = Number(el.dataset.index), to = from + Number(el.dataset.direction);
@@ -2397,12 +2391,6 @@
     }, "Microphone changed"),
     send: (el) => run(() => api("settings/send", { word: el.value }), `Say "${el.value}" to send`),
     ws: (el) => run(async () => { await api("settings/workspace", { path: el.value || null }); return fetchPage(current()); }, "Workspace changed"),
-    language: (el) => {
-      const selected = data.languages.selected.filter((code) => code !== el.value);
-      if (el.checked) selected.push(el.value);
-      if (!selected.length) { el.checked = true; return toast("Choose at least one language", true); }
-      run(() => api("settings/languages", {selected}), "Languages saved");
-    },
     "settings-agent": (el) => run(async () => { await api("agent", {cli: el.value}); return api("settings"); }, "Agent changed"),
     "refine-kind": (el) => run(() => api("settings/writing", { default: el.value }), "Saved"),
     "ask-choice-pick": (el) => run(() => api(choiceEndpoint(), { key: el.value, select: true }), "Saved"),

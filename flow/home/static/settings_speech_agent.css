@@ -26,7 +26,7 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.settings-speech-select { max-width: 112px; }
+.settings-speech-build summary { cursor: pointer; color: var(--ink-2); }
 .settings-agent-current { display: flex; align-items: center; gap: 6px; }
 .settings-project-search {
   display: flex;
