@@ -26,7 +26,7 @@ from flow.diag import BENCH_KEY, bench_identity  # noqa: E402
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
 WRITERS = (
-    "cold_start.py", "command_bench.py", "live_check.py",
+    "cold_start.py", "command_bench.py", "dev_vocab_bench.py", "live_check.py",
     "parakeet_bench.py", "parakeet_landing.py", "polish_check.py",
 )
 

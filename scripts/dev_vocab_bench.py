@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from accent_bench import BENCH, load_wav, wer_counts  # noqa: E402
 from flow import parakeet  # noqa: E402
 from flow.clean import clean_speech  # noqa: E402
+from flow.diag import bench_identity  # noqa: E402
 from parakeet_bench import load_resampled  # noqa: E402
 
 DEV_DIR = ROOT / ".bench" / "dev_vocab"
@@ -504,7 +505,10 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
             "conf_negative_ordinary_words": _pcts(neg_word_confs),
         }
 
-        BASELINE_OUT.write_text(json.dumps({"summary": summary, "clips": results}, indent=2), encoding="utf-8")
+        BASELINE_OUT.write_text(
+            json.dumps({"identity": bench_identity(device=backend), "summary": summary, "clips": results}, indent=2),
+            encoding="utf-8",
+        )
         print("\n=== Stock v2-gpu Dev-Vocab Audio Baseline ===")
         print(json.dumps(summary, indent=2))
         print("\n--- Clips with missed technical terms ---")
@@ -542,7 +546,10 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
                 "errors_per_100": 100.0 * sum(c["wer_errors"] for c in edacc_clips) / max(1, sum(c["wer_words"] for c in edacc_clips)),
                 "word_conf_dist": _pcts(edacc_confs),
             }
-            EDACC_SCORES_OUT.write_text(json.dumps({"summary": edacc_summary, "clips": edacc_clips}, indent=1), encoding="utf-8")
+            EDACC_SCORES_OUT.write_text(
+                json.dumps({"identity": bench_identity(device=backend), "summary": edacc_summary, "clips": edacc_clips}, indent=1),
+                encoding="utf-8",
+            )
             print("EDACC control summary:", json.dumps(edacc_summary, indent=2))
     finally:
         helper.stop()
