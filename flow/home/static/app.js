@@ -539,11 +539,10 @@
   const PK_LABEL = { fp32: "Accurate", int8: "Light", gpu: "GPU", "v2-int8": "English v2", "v2-gpu": "English v2 GPU" };
   const switchName = (s) => `Parakeet ${PK_LABEL[s.variant] || ""}`;
 
-  function modelActions(m, busy, sw, manageOnly = false) {
+  function modelActions(m, busy, sw) {
     if (!m.catalog) return "";
     // Under Parakeet the rows ARE the choice: a Parakeet row picks its own version, and
     // one that is not on this PC downloads first and then takes over.
-    const picks = m.engine === "parakeet" && !manageOnly;
     const queued = sw && (sw.state === "waiting" || sw.state === "loading")
       && sw.engine === m.engine && sw.variant === m.variant;
     const dl = m.download;
@@ -559,7 +558,7 @@
       ? `<span class="note warn ellipsis" title="${esc(dl.error)}">${esc(dl.error)}</span>` : "";
     if (m.installed) {
       const using = m.in_use.length > 0;
-      const use = picks && !using
+      const use = !using
         ? `<button type="button" class="btn sm primary" data-act="pk-use" data-value="${esc(m.variant)}" ${queued ? "disabled" : ""}>${queued ? "Switching&hellip;" : "Use this"}</button>` : "";
       return `${failed}${use}<span class="note">on ${HERE}</span>
         <button type="button" class="icon-btn" aria-label="Delete ${esc(m.name)}" title="${using ? "In use - choose another model first" : "Delete"}" data-act="delete" data-name="${esc(m.name)}" ${using || busy ? "disabled" : ""}>${icon("trash", using ? C.dim : C.soft, 16)}</button>`;

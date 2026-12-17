@@ -64,15 +64,10 @@ class FakeParakeet:
     @property
     def device(self) -> str:
         """Where it runs: the GPU build reports its backend, the others the CPU."""
-        return "cuda" if self.variant == "gpu" else "cpu"
+        return "cuda" if self.variant in ("gpu", "v2-gpu") else "cpu"
 
     def unload(self) -> None:
         self.loaded = False
-
-
-class FakeTranscriber(FakeParakeet):
-    def __init__(self):
-        super().__init__("v2-int8")
 
     #: What the pretend decoder hears for each accuracy sentence: the kind of misses an
     #: accent produces, so the demo's check has something to show.
@@ -103,6 +98,12 @@ class FakeTranscriber(FakeParakeet):
 
     def take_confidence(self):
         return -0.31
+
+
+class FakeTranscriber(FakeParakeet):
+    def __init__(self):
+        super().__init__("v2-int8")
+
 
 
 class FakeMic:
@@ -412,8 +413,7 @@ class FakeSession:
                         "at": time.monotonic()}
         kept = getattr(self, "_kept", {})
         kept[(self.engine, self.engine_variant)] = self.asr
-        self.asr = kept.get((name, want)) or (FakeParakeet(want) if name == "parakeet"
-                                              else FakeTranscriber())
+        self.asr = kept.get((name, want)) or FakeParakeet(want)
         self._kept = kept
         if self.profile is not None:
             self.profile.engine = name

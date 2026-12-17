@@ -936,24 +936,23 @@ class Api:
         if variant is not None and variant not in parakeet.VARIANTS:
             raise ApiError("the Parakeet build is " + " or ".join(parakeet.VARIANTS))
         s = self.session
-        if name == "parakeet":
-            asked = variant or self._call(lambda: getattr(s.profile, "parakeet_model", None))
-            chosen = BY_VARIANT[parakeet.resolve_variant(asked)]
-            why = parakeet.missing_runtime(chosen.variant)
-            if why:
-                raise ApiError(why)
-            if not parakeet.model_present(chosen.variant):
-                if body.get("installed_only"):
-                    raise ApiError(f"Download {chosen.name} on the Models page first")
-                # Other build waiting on its download no longer is: this choice replaces it.
-                for spec in PARAKEET_SPECS:
-                    other = self.home.models.downloads.jobs().get(spec.name)
-                    if other is not None and spec is not chosen:
-                        other.then_use = ""
-                # A newer choice replaces a switch that was only waiting for idle.
-                self._call(s.cancel_engine_switch)
-                self.home.models.downloads.start(chosen, then_use="engine")
-                return self.models({})
+        asked = variant or self._call(lambda: getattr(s.profile, "parakeet_model", None))
+        chosen = BY_VARIANT[parakeet.resolve_variant(asked)]
+        why = parakeet.missing_runtime(chosen.variant)
+        if why:
+            raise ApiError(why)
+        if not parakeet.model_present(chosen.variant):
+            if body.get("installed_only"):
+                raise ApiError(f"Download {chosen.name} on the Models page first")
+            # Other build waiting on its download no longer is: this choice replaces it.
+            for spec in PARAKEET_SPECS:
+                other = self.home.models.downloads.jobs().get(spec.name)
+                if other is not None and spec is not chosen:
+                    other.then_use = ""
+            # A newer choice replaces a switch that was only waiting for idle.
+            self._call(s.cancel_engine_switch)
+            self.home.models.downloads.start(chosen, then_use="engine")
+            return self.models({})
 
         def change() -> str:
             # Only a refusal waiting cannot cure is an error. Busy is a queue: `set_engine`
