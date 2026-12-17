@@ -241,7 +241,13 @@ class Home:
 
             spec = SPECS.get(job.name)
             variant = getattr(spec, "variant", "") or None
-            self.session.post(lambda: self.session.set_engine("parakeet", variant))
+
+            def activate_engine() -> None:
+                # A newer choice may have arrived while this waited for a frame.
+                if job.then_use == "engine":
+                    self.session.set_engine("parakeet", variant)
+
+            self.session.post(activate_engine)
             return
 
     def models_ready(self) -> bool:

@@ -51,7 +51,7 @@ from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
 from ..snapshot import build_snapshot
 from ..version import check_update, version
 from .bridge import CALL_TIMEOUT_SEC, Busy
-from .models import BY_VARIANT, PARAKEET_SPECS, SPECS, human
+from .models import BY_VARIANT, SPECS, human
 from .voice import accuracy_summary
 
 # Native ONNX startup on Windows can delay the session pump even though the
@@ -944,14 +944,12 @@ class Api:
         if not parakeet.model_present(chosen.variant):
             if body.get("installed_only"):
                 raise ApiError(f"Download {chosen.name} on the Models page first")
-            # Other build waiting on its download no longer is: this choice replaces it.
-            for spec in PARAKEET_SPECS:
-                other = self.home.models.downloads.jobs().get(spec.name)
-                if other is not None and spec is not chosen:
-                    other.then_use = ""
-            # A newer choice replaces a switch that was only waiting for idle.
-            self._call(s.cancel_engine_switch)
-            self.home.models.downloads.start(chosen, then_use="engine")
+
+            def download() -> None:
+                s.cancel_engine_switch()
+                self.home.models.downloads.start(chosen, then_use="engine")
+
+            self._call(download)
             return self.models({})
 
         def change() -> str:
@@ -960,6 +958,7 @@ class Api:
             # status strip says so (`speech.switch`).
             why = s.engine_hard_refusal(name, variant)
             if not why:
+                self.home.models.downloads.cancel_engine_activation()
                 s.set_engine(name, variant)
             return why
 

@@ -238,7 +238,7 @@ class Downloader:
 
     def __init__(self, on_done=None) -> None:
         self._jobs: dict[str, Download] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         #: Called with the finished `Download` on its thread. Home uses it to swap to a
         #: model somebody chose before it was here.
         self.on_done = on_done
@@ -247,10 +247,19 @@ class Downloader:
         with self._lock:
             return dict(self._jobs)
 
+    def cancel_engine_activation(self) -> None:
+        """Keep downloading for the cache, but forget any earlier engine choice."""
+        with self._lock:
+            for job in self._jobs.values():
+                if job.then_use == "engine":
+                    job.then_use = ""
+
     def start(self, spec: Spec, then_use: str = "", *, repair: bool = False,
               resume_from: int | None = None) -> Download:
         """Start downloading `spec`, or return the download already running."""
         with self._lock:
+            if then_use == "engine":
+                self.cancel_engine_activation()
             previous = self._jobs.get(spec.name)
             if (previous is not None and previous.state == "running"
                     and not previous.cancel.is_set()):
@@ -285,8 +294,9 @@ class Downloader:
             if job is None or job.state != "paused":
                 return None
             spec = SPECS[name]
-        return self.start(spec, then_use=job.then_use, repair=job.repair,
-                          resume_from=job.done)
+            # Resume and transfer any pending activation under the same lock.
+            return self.start(spec, then_use=job.then_use, repair=job.repair,
+                              resume_from=job.done)
 
     def keep_going(self, name: str) -> bool:
         job = self._jobs.get(name)

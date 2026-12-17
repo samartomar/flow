@@ -357,13 +357,34 @@ class TestTheTwoBuilds(_Case):
         self.assertEqual(self.h.session.engine_variant, "int8")
 
     def test_choosing_the_other_build_ends_a_download_waiting_to_switch(self):
-        waiting = models_mod.Download(PK8, then_use="engine")
         self.state["fp32"] = False
-        with mock.patch.object(models_mod.Downloader, "jobs", return_value={PK8: waiting}), \
-                mock.patch.object(models_mod.Downloader, "start"):
-            self.h.call("POST", "/api/models/engine",
-                        {"engine": "parakeet", "variant": "fp32"})
-        self.assertEqual(waiting.then_use, "")
+        downloads = self.h.home.models.downloads
+        gate = threading.Event()
+        with mock.patch.object(parakeet, "fetch", side_effect=lambda *a, **kw: gate.wait(2)):
+            waiting = downloads.start(models_mod.BY_VARIANT["int8"], then_use="engine")
+            try:
+                self.h.call("POST", "/api/models/engine",
+                            {"engine": "parakeet", "variant": "fp32"})
+                self.assertEqual(waiting.then_use, "")
+                self.assertEqual(downloads.jobs()[PK].then_use, "engine")
+            finally:
+                gate.set()
+                for job in downloads.jobs().values():
+                    self.assertTrue(job.finished.wait(2))
+
+    def test_cached_choice_supersedes_a_download_already_posted_for_activation(self):
+        posted = []
+        downloads = self.h.home.models.downloads
+        with (mock.patch.object(parakeet, "fetch"),
+              mock.patch.object(self.h.session, "post", side_effect=posted.append)):
+            downloads.start(models_mod.BY_VARIANT["int8"], then_use="engine")
+            self.assertTrue(self.wait(lambda: posted))
+        status, _ = self.h.call("POST", "/api/models/engine",
+                                {"engine": "parakeet", "variant": "fp32"})
+        self.assertEqual(status, 200)
+        for activate in posted:
+            activate()
+        self.assertEqual(self.h.session.engine_variant, "fp32")
 
     def test_an_unknown_build_is_refused(self):
         status, body = self.h.call("POST", "/api/models/engine",
