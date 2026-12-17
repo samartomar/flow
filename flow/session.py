@@ -4942,6 +4942,10 @@ class Session:
         why = self.engine_hard_refusal(name, variant)
         if why:
             self._pending_engine = None
+            if name == "parakeet" and variant and variant == getattr(
+                    getattr(self, "home", None), "requested_build", ""):
+                self.fail_build(variant, why)
+                return False
             self._emit("note", f"speech engine: {why}")
             return False
         self._model_request = self._ready_whisper = None
@@ -5010,7 +5014,6 @@ class Session:
             if self.profile is not None:
                 if managed:
                     self.profile.speech_build = want
-                    self.profile.mac_speech_migration = False
                 self.profile.engine = name
                 if variant is not None:
                     self.profile.parakeet_model = variant
@@ -5051,6 +5054,9 @@ class Session:
                 recover = managed and isinstance(exc, GpuStartFailed)
 
                 def report_failure() -> None:
+                    if managed and self.home.requested_build != want:
+                        self._switching_engine = False
+                        return
                     fail(text)
                     if recover:
                         self.home.recover_on_cpu()
@@ -5084,6 +5090,8 @@ class Session:
         thread that cannot be interrupted - so this is only for the wait.
         """
         if self._pending_engine is None and self._ready_whisper is None:
+            if self._engine_result and self._engine_result["state"] == "failed":
+                self._engine_result = None
             return False
         self._pending_engine = None
         self._ready_whisper = None

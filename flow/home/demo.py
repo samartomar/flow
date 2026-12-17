@@ -421,9 +421,11 @@ class FakeSession:
         return self.engine_hard_refusal(name, variant) or self.busy
 
     def _want(self, name, variant) -> str:
-        want = (variant or getattr(self.profile, "parakeet_model", "auto")
-                if name == "parakeet" else "")
-        return "fp32" if want == "auto" else want
+        from .. import parakeet
+
+        if name != "parakeet":
+            return ""
+        return parakeet.resolve_variant(variant or getattr(self.profile, "parakeet_model", None))
 
     def set_engine(self, name, variant=None) -> bool:
         """Swap the pretend transcriber, or queue the swap while `busy`."""

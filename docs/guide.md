@@ -144,9 +144,8 @@ Downloads ~244 MB of packages (28 distributions, measured) and installs Flow its
 the venv in editable mode, which is what puts the `flow` command on the path. The two
 models are fetched on first use, not at install. On a PC with no GPU, `base.en` (141 MiB)
 drives the live partials and `small.en` (464 MiB) produces the text that actually gets
-pasted. Windows Setup downloads one multilingual Parakeet v3 build and shows progress
-in Models. A compatible GPU uses its Parakeet build. A CPU-only setup downloads the int8
-build. See [Parakeet](#parakeet-from-nvidia).
+pasted. Flow downloads English-only Parakeet TDT v2 on first launch and shows progress
+in Flow Home. It uses a qualified GPU build or the CPU int8 build. See [Parakeet](#parakeet-from-nvidia).
 
 ### The agent CLI is optional, and Flow says which it found
 
@@ -310,8 +309,7 @@ uv run python -m flow        # identical, and works without installing anything
 Both are supported and do the same thing. `uv sync` installs the project into the venv in
 editable mode, so an edit to `flow/*.py` takes effect on the next run with no reinstall.
 
-The first time, Flow Home opens at [the first run](#the-first-run): eight ordered proofs,
-with **Skip setup** available throughout. After that, Flow starts as the pill alone.
+Flow Home opens with [seven setup steps](#the-first-run). You can choose **Skip setup** at any step. After that, Flow starts as the pill alone.
 
 Startup prints exactly what it found — which version this is, which agent CLI, which
 models, whether a profile and lexicon exist, whether a history is kept, which mode Send is
@@ -766,21 +764,20 @@ chord   ask      ctrl+alt+win  (hold to ask, release to send the question)
 
 ### Parakeet, from NVIDIA
 
-Windows Setup and the Mac checkout include the CPU runtime. Flow downloads one
-multilingual v3 build for your hardware. Outside macOS, CPU-only source installations
-can add the `[parakeet]` extra. Dictate lands speech in its original language. NVIDIA lists the
-[25 supported languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
+Windows Setup and the Mac checkout include the CPU runtime. On first launch, Flow
+downloads English-only Parakeet TDT v2. It uses Metal or CUDA where qualified
+and otherwise runs on the CPU. CPU-only source installs outside macOS can add
+the `[parakeet]` extra.
 
-An upgrade keeps your working recognizer available while Flow downloads and loads
-Parakeet. Flow switches between utterances and saves the choice after the build loads.
-Cached builds can start offline.
+Choose **Multilingual** in **Settings → Speech** to download Parakeet TDT v3.
+It detects the [25 supported languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
+including English, and writes the language you spoke. **Model details** shows the
+version, size and backend. Choose **English only** to switch back.
 
-**Flow Home > Models** shows the active build, its download size and setup progress.
-If Flow offers to remove files from its old Parakeet download, you can keep the files
-or reclaim the listed space. Outside macOS, command-line engine overrides remain available during
-the platform transition.
+Flow keeps the current model working until the new one loads and you finish speaking.
+It saves the successful choice and reuses cached models offline.
 
-**On the GPU.** A third version, **GPU**, runs the same model through
+**Multilingual GPU performance.** Parakeet v3 runs through
 [parakeet.cpp](https://github.com/mudler/parakeet.cpp) in a helper process: **14.5 errors per
 100 words** on the same clips — no accuracy lost to its 8-bit weights — at **63x** real time
 on a GTX 1070 through CUDA (28x through Vulkan), against 14x for the CPU builds. It needs no
@@ -832,10 +829,8 @@ them:
 cp -RL ~/.cache/huggingface/hub/models--Systran--faster-whisper-base.en <somewhere>
 ```
 
-**On macOS**, Flow stages multilingual Parakeet automatically. An in-place upgrade can
-continue with its existing recognizer during the download. Once Parakeet loads and the
-active hold finishes, Flow saves the new build. A cached build can restart offline.
-An interrupted first install resumes from Flow Home.
+**On macOS**, Flow downloads English automatically. Retry an interrupted first
+install in Flow Home. A cached build can restart offline.
 
 **When something looks wrong on a Mac**, one command answers it:
 
@@ -1176,7 +1171,7 @@ refused before it reaches anything. Nothing it serves leaves your machine.
 
 ### The first run
 
-A new profile opens Flow Home at eight ordered steps, before anything else:
+A new profile opens Flow Home at seven ordered steps, before anything else:
 
 1. **Welcome** — Dictate, Refine and Ask, with recognition on this machine.
 2. **Permissions** — Microphone, Input Monitoring and Accessibility tick live on a Mac;
@@ -1185,23 +1180,18 @@ A new profile opens Flow Home at eight ordered steps, before anything else:
 3. **Keys** — hold the talk keys for this OS and see each one light.
 4. **Microphone** — live bars prove audio arrives; no device, a busy device and silence
    are named separately. Choosing another microphone switches the pill's too.
-5. **Languages** — answer “Which languages do you speak?” All 25 start selected. The
-   answer is saved but does not narrow detection yet; Hindi and Hinglish are plainly
-   unsupported while accented English is supported.
-6. **Style** — choose by seeing one sentence written each way, including a style for the
+5. **Style** — choose by seeing one sentence written each way, including a style for the
    app you use most.
-7. **Practice** — dictate into an agent-shaped prompt, then Refine it through the real
+6. **Practice** — dictate into an agent-shaped prompt, then Refine it through the real
    capture → decode → corrections → landing chain.
-8. **History** — choose whether to keep 30 days or keep nothing; neither is chosen for you.
+7. **History** — choose whether to keep 30 days or keep nothing; neither is chosen for you.
 
-A send-off shows the speech model and its progress. A download is called slow after 15
-seconds with no bytes or when its projection exceeds ten minutes; **Keep going**, **Pause**,
-resume from the saved bytes, and a smaller validated build when available offer a way on.
+Setup shows download progress. **Pause** and **Resume** keep downloaded bytes.
+If setup fails while offline, reconnect and choose **Retry**.
 **Skip setup** ends the first run from anywhere, and practice can be skipped alone. The
 content-free `~/.flow/firstrun.json` records outcomes and times, OS and Flow versions, mic
 name and model build — never dictated or practice text. Finishing or skipping is remembered
-in `profile.json`; `--no-profile` never shows the first run. On a first launch the speech
-model is not loaded behind your back.
+in `profile.json`; `--no-profile` never shows the first run.
 
 ### History and Paste last
 

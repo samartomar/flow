@@ -468,19 +468,31 @@ class TestTheShippedTables(unittest.TestCase):
     def test_the_variant_names_are_the_catalog_names_and_the_choices_include_auto(self):
         self.assertEqual(parakeet.VARIANTS["fp32"].name, "parakeet-tdt-0.6b-v3")
         self.assertEqual(parakeet.VARIANTS["int8"].name, "parakeet-tdt-0.6b-v3-int8")
-        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu", "v2-int8"))
+        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu", "v2-int8", "v2-gpu"))
         self.assertEqual(parakeet.VARIANTS["gpu"].name, "parakeet-tdt-0.6b-v3-gpu")
 
-    def test_english_v2_is_opt_in_on_windows_cpu(self):
+    def test_english_falls_back_to_english_cpu_without_a_qualified_gpu(self):
+        for backend in ("cuda", "metal", "vulkan", ""):
+            with mock.patch.object(parakeet, "gpu_backend", return_value=(backend, "")):
+                expected = "v2-gpu" if backend in ("cuda", "metal") else "v2-int8"
+                self.assertEqual(parakeet.preferred_build(True), expected)
+                self.assertEqual(parakeet.preferred_build(True, cpu=True), "v2-int8")
+                self.assertEqual(parakeet.preferred_build(False), "gpu" if backend else "int8")
+
+    def test_cpu_english_requests_the_v2_decoder(self):
+        runtime = _FakeRuntime().patch(self)
+        parakeet.load_model("v2-int8")
+        self.assertEqual(runtime.built[0][0], "nemo-parakeet-tdt-0.6b-v2")
+
+    def test_english_v2_runs_on_windows_and_mac_cpu(self):
         with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
                 mock.patch.object(parakeet.sys, "platform", "win32"):
             self.assertLess(parakeet.VARIANTS["v2-int8"].bytes, parakeet.VARIANTS["int8"].bytes)
             self.assertEqual(parakeet.qualified_builds("cpu"), ("int8", "fp32", "v2-int8"))
         with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")), \
                 mock.patch.object(parakeet.sys, "platform", "darwin"):
-            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8",))
-            self.assertEqual(parakeet.missing_runtime("v2-int8"),
-                             "English v2 is qualified on Windows CPU")
+            self.assertEqual(parakeet.qualified_builds("cpu"), ("int8", "v2-int8"))
+            self.assertEqual(parakeet.missing_runtime("v2-int8"), "")
 
 
 class TestTheVariants(_TempCase):
@@ -512,13 +524,12 @@ class TestTheVariants(_TempCase):
         self.assertFalse(parakeet.model_present("fp32"))
         self.assertFalse(parakeet.model_present("fp32", self.tmp / "nope"))
 
-    def test_auto_prefers_fp32_then_int8_then_fp32_to_download(self):
-        self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
-        self.assertEqual(parakeet.resolve_variant(None), "fp32")
+    @mock.patch.object(parakeet, "gpu_backend", return_value=("", ""))
+    def test_auto_uses_english_even_with_multilingual_weights_cached(self, _backend):
+        self.assertEqual(parakeet.resolve_variant(None), "v2-int8")
         self.put("int8")
-        self.assertEqual(parakeet.resolve_variant("auto"), "int8")
         self.put("fp32")
-        self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
+        self.assertEqual(parakeet.resolve_variant("auto"), "v2-int8")
 
     def test_an_explicit_choice_is_honoured_even_when_it_is_not_here(self):
         self.put("fp32")
@@ -561,7 +572,7 @@ class TestTheOldSherpaFolder(_TempCase):
         self.old()
         self.assertFalse(parakeet.model_present("int8"))
         self.assertEqual(parakeet.installed_variants(), [])
-        self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
+        self.assertNotEqual(parakeet.resolve_variant("auto"), "int8")
 
     def test_it_is_counted_so_the_page_can_offer_to_remove_it(self):
         self.assertEqual(parakeet.legacy_bytes(), 0)
@@ -980,8 +991,8 @@ class TestAskingForParakeet(unittest.TestCase):
         (engine, _why), said, fetching = self.run_engine(present=False)
         self.assertEqual(engine, "parakeet")
         fetching.assert_called_once()
-        self.assertEqual(fetching.call_args.args[0], "fp32")  # nothing here: the accurate one
-        self.assertIn("2432 MB", said[0])
+        self.assertEqual(fetching.call_args.args[0], "v2-int8")
+        self.assertIn("631 MB", said[0])
         self.assertIn("huggingface.co", said[0])
         self.assertNotIn("github", said[0])
 

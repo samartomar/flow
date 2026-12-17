@@ -33,7 +33,8 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, 
   assert.throws(() => window.FlowSettings.registerSection('../secret', {render: () => ''}));
   await window.FlowSettings.ensure('everyday');
   await window.FlowSettings.ensure('languages');
-  assert.deepEqual(added.map((el) => el.src || el.href), ['/settings_listening.js', '/settings_listening.css']);
+  assert.deepEqual(added.map((el) => el.src || el.href), ['/settings_listening.js', '/settings_listening.css',
+    '/settings_speech_agent.js', '/settings_speech_agent.css']);
   window.FlowSettings.registerSection('everyday', {
     title: 'Every day',
     render: (data, context) => `<p>${context.esc(data.mic.current)}</p>`,

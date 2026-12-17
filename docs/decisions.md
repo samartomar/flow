@@ -6,6 +6,30 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-17 — English first for local recognition (#79, #81)
+
+Samar reported inserted words and mid-sentence language changes in English.
+The former checklist recorded preferences while v3 continued to detect every
+supported language. A new Mac or Windows profile now downloads English-only
+Parakeet TDT v2 automatically. [Qualification](english-qualification.md)
+records the hardware paths and replay results. CPU recovery stays in the
+same language mode.
+
+Settings offers multilingual TDT v3 on demand. A successful load between
+utterances commits the choice for local Dictate, Refine and Ask. Cached builds
+work offline. A failed first setup offers retry. Live stays independent.
+
+This greenfield decision supersedes the v3 default and migration provisions
+of #42 and #43. It also supersedes C6’s mandatory language question and
+build selector, R13’s measurement prerequisite and interim picker, and the
+December 12 record-only picker decision. First run asks no language question.
+Settings offers one choice per language mode regardless of the number of
+qualified hardware builds. Multilingual detects all 25 supported languages.
+
+There is no migration from the old checklist or fallback to
+a legacy recognizer. Reopen the model choice when another English recognizer
+passes device qualification and improves the dictation replays.
+
 ### 2026-12-16 — Explicit transforms, saved snippets and workspace boundaries
 
 The request for in-place transforms and Wispr workflow parity reopens two R16

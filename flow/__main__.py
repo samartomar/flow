@@ -463,49 +463,6 @@ def _background_gpu_fetch(home, args, saved: str, variant: str | None,
     return True
 
 
-def _cached_whisper_model(name: str) -> bool:
-    from pathlib import Path
-
-    from .home.models import BY_NAME, BY_RETIRED, complete
-
-    spec = BY_NAME.get(name) or BY_RETIRED.get(name)
-    if spec:
-        return complete(spec.repo)
-    if (Path(name) / "model.bin").is_file():
-        return True
-    from faster_whisper.utils import download_model
-
-    try:
-        download_model(name, local_files_only=True)
-    except Exception:
-        return False
-    return True
-
-
-def _mac_starting_engine(profile, selected: str, decode_plan) -> tuple[str, str]:
-    """Use an already working recognizer only while its replacement is being staged."""
-    from . import parakeet
-
-    saved = getattr(profile, "speech_build", "")
-    if saved and saved != selected and saved in parakeet.VARIANTS:
-        if not parakeet.missing_runtime(saved) and parakeet.model_present(saved):
-            return "parakeet", saved
-    if saved or not getattr(profile, "mac_speech_migration", False):
-        return "parakeet", selected
-    if profile.engine == "parakeet":
-        previous = parakeet.resolve_variant(profile.parakeet_model)
-        if not parakeet.missing_runtime(previous) and parakeet.model_present(previous):
-            return "parakeet", previous
-    partial, final, _ = decode_plan()
-    if all(_cached_whisper_model(name) for name in {partial, final}):
-        return "whisper", ""
-    from .native import available
-
-    if available(compile_if_missing=False, timeout=10.0)[0]:
-        return "native", ""
-    return "parakeet", selected
-
-
 def _recognition_options(ap: argparse.ArgumentParser) -> None:
     """Mac chooses the qualified build for its hardware. Other platforms keep their CLI."""
     if sys.platform == "darwin":
@@ -907,40 +864,17 @@ def _run_app(args, desktop_launch=None) -> int:
     build_choices = ()
     selected_build = ""
     active_variant = saved_variant
-    existing_profile = profile is not None and profile.path.is_file()
     saved_build = getattr(profile, "speech_build", "")
     if args.engine == "auto" and not whisper_asked:
         backend = "" if args.decode_device == "cpu" else parakeet.gpu_backend()[0]
-        cpu_builds = parakeet.qualified_builds("cpu")
-        if not args.decode_device and saved_build in cpu_builds:
-            build_choices = cpu_builds
-        else:
-            build_choices = parakeet.qualified_builds(backend) if backend else cpu_builds
-    if sys.platform == "darwin" and not build_choices:
-        # Even a damaged environment must not reopen the legacy model picker. An
-        # upgrading user can keep dictating while they restore their CPU runtime.
-        say("Mac CPU recognition needs its runtime. Run uv sync in the Flow checkout.")
-        build_choices = ("int8",)
+        selected_build, build_choices = parakeet.language_choices(
+            backend, saved_build, use_cache=not args.decode_device)
+        if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
+            # Surface the missing runtime in setup instead of switching engines.
+            build_choices = (selected_build, *build_choices)
     if build_choices:
-        selected_build = (saved_build if saved_build in build_choices else
-                          next(key for key in build_choices
-                               if parakeet.VARIANTS[key].language == "Multilingual v3"))
         engine, engine_why = "parakeet", ""
         active_variant = selected_build
-        if sys.platform == "darwin":
-            engine, active_variant = _mac_starting_engine(profile, selected_build, decode_plan)
-        elif existing_profile and (
-                saved_build != selected_build or not parakeet.model_present(selected_build)):
-            # Keep an existing recognizer available while its replacement is staged.
-            old_partial, old_final, _ = decode_plan()
-            previous, _ = _engine(
-                args, saved=saved_engine, variant=saved_variant)
-            if previous == "parakeet":
-                active_variant = (parakeet.resolve_variant(saved_variant)
-                                  if saved_engine == "parakeet" else "gpu")
-            else:
-                if all(_cached_whisper_model(name) for name in (old_partial, old_final)):
-                    engine = "whisper"
     else:
         engine, engine_why = _engine(
             args, saved=saved_engine, variant=saved_variant,
@@ -955,7 +889,7 @@ def _run_app(args, desktop_launch=None) -> int:
                                    resolve_variant)
 
             variant = VARIANTS[resolve_variant(active_variant)]
-            if variant.name == VARIANTS["gpu"].name:
+            if parakeet.is_gpu(variant.key):
                 backend = BACKEND_LABEL.get(gpu_backend()[0], "GPU")
                 say(f"engine: Parakeet ({variant.name}, parakeet.cpp) on the GPU via {backend}, "
                     f"for partials and finals both{engine_why}")
@@ -1571,7 +1505,7 @@ def _run_app(args, desktop_launch=None) -> int:
     # identity record below: all four are about the *process* starting, not about a
     # window appearing, and a design switch does not restart the process.
     # The first run (decisions.md 2026-09-23, "The first run"): a profile that has never
-    # finished or skipped it opens Flow Home at its eight steps, which replace the Classic
+    # finished or skipped it opens Flow Home at its seven steps, which replace the Classic
     # pill's welcome card and give the compact pill the welcome it never had.
     # `--no-profile` has nowhere to remember that it ran, so it never does.
     first_run = profile is not None and not profile.welcomed

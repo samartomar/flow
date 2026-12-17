@@ -72,7 +72,7 @@ class DictateService:
             "voice": {"tune": page["tune"], "check": page["check"],
                       "history": accuracy_measurements(self.api.home),
                       "accuracy": accuracy_summary(self.api.home),
-                      "languages": self.api._languages()},
+                      "language": self.api._speech_card()["label"]},
             "chain": chain_public,
         }
 

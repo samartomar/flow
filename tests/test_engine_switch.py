@@ -199,7 +199,7 @@ class TestSwitching(_Case):
         self.assertIs(self.session.worker._asr, new)  # the decoder follows
         self.assertEqual(new.calls, ["load", "warmup"])
         self.assertEqual(self.whisper.calls[-1], "unload")
-        self.assertIn("speech engine: parakeet (fp32)", notes(self.session))
+        self.assertIn("speech engine: parakeet (v2-int8)", notes(self.session))
 
     def test_the_choice_is_remembered_in_the_profile_once_it_has_happened(self):
         self.assertEqual(self.profile.engine, "")  # nobody has chosen yet
@@ -315,12 +315,64 @@ class TestManagedBuild(_Case):
         self.session.asr = gpu
         self.session.home.build_choices = ("gpu",)
         self.session.home.default_build = "gpu"
-        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
+        with mock.patch.object(parakeet, "qualified_builds", return_value=("int8", "fp32", "v2-int8")), \
+                mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
                 mock.patch.object(parakeet, "model_present", return_value=True):
             self.session.home.stage_build("gpu")
             self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
-        self.assertEqual(self.session.home.build_choices, parakeet.qualified_builds("cpu"))
+        self.assertEqual(self.session.home.build_choices, ("v2-int8", "int8"))
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
+    def test_interrupted_english_setup_retries_offline_then_loads_and_restarts_cached(self):
+        from flow.home.models import BY_VARIANT
+
+        key = "v2-int8"
+        home = self.session.home
+        home.build_choices = (key, "int8")
+        home.default_build = key
+        english = FakeEngine("parakeet", variant=key)
+        self.assertTrue(self.session.worker.swap(english))
+        self.session.asr = english
+        installed = False
+
+        def download(variant, **kwargs):
+            nonlocal installed
+            if fetch.call_count == 1:
+                raise parakeet.Cancelled()
+            if fetch.call_count == 2:
+                raise parakeet.NotAvailable("offline")
+            installed = True
+
+        parakeet.model_present.side_effect = lambda variant: installed and variant == key
+        with mock.patch.object(parakeet, "fetch", side_effect=download) as fetch:
+            for state in ("cancelled", "failed", "done"):
+                home.stage_build(key)
+                job = home.models.downloads.jobs()[BY_VARIANT[key].name]
+                self.assertTrue(job.finished.wait(2))
+                self.assertEqual(job.state, state)
+                self.assertFalse(self.session.asr.loaded)
+                self.assertEqual(reloaded(self.profile.path).speech_build, "")
+            self.assertTrue(pump(self.session, lambda: self.profile.speech_build == key))
+            self.assertTrue(english.loaded)
+            saved = reloaded(self.profile.path)
+            self.assertEqual(saved.speech_build, key)
+            english.unload()
+            home.stage_build(saved.speech_build)
+            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+            self.assertTrue(english.loaded)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], [key, key, key])
+
+    def test_english_gpu_start_failure_preserves_english_on_cpu(self):
+        parakeet.gpu_backend.return_value = ("metal", "")
+        gpu = FakeEngine("parakeet", variant="v2-gpu")
+        self.assertTrue(self.session.worker.swap(gpu))
+        self.session.asr = gpu
+        self.session.home.build_choices = ("gpu", "v2-gpu")
+        self.session.home.default_build = "v2-gpu"
+        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")):
+            self.session.home.stage_build("v2-gpu")
+            self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "v2-int8"))
+        self.assertEqual(reloaded(self.profile.path).speech_build, "v2-int8")
 
     def test_a_saved_build_that_fails_on_first_hold_can_be_repaired(self):
         saved = FakeEngine("parakeet", variant="int8")

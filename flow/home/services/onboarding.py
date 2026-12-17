@@ -26,7 +26,8 @@ class OnboardingService:
         self.api = api
 
     def start_page(self, _body: dict) -> dict:
-        """The eight proofs, their live state, local records and the model send-off."""
+        """The seven proofs, their live state, local records and the model send-off."""
+        from ... import parakeet
         from ...audio import input_devices
 
         s = self.api.session
@@ -110,7 +111,6 @@ class OnboardingService:
             "tune": {**self.api.home.voice.tune.public(), "last": live["last"],
                      "profile": profile is not None},
             "history": {**self.api._history_state(), "path": str(self.api._history().path or "")},
-            "languages": self.api._languages(),
             "writing": self.api.refine_page({}),
             "practice": self.api.home.voice.chain.public(),
             # The send word, so step 5 can name the word this profile actually uses. The
@@ -131,21 +131,16 @@ class OnboardingService:
             loaded = bool(live["loaded"]) and builds["active"] == key
             status = builds["switch"] or {}
             single = model(row["name"])
-            smaller = BY_VARIANT["int8"] if key != "int8" and "int8" in self.api.home.build_choices \
-                else None
             page["model"] = {
                 "partial": single, "final": single, "single": True,
-                "ready": row["installed"] and status.get("state") not in ("downloading", "failed"),
+                "ready": loaded,
                 "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
                 "downloading": status.get("state") == "downloading",
-                "alternative": {"partial": smaller.name, "final": smaller.name,
-                                "size_text": human(smaller.size)} if smaller else None,
-                "device": row["backend"].lower() if key == "gpu" else "cpu",
+                "alternative": None,
+                "device": row["backend"].lower() if parakeet.is_gpu(key) else "cpu",
                 "gpu": speech["gpu"], "measured_on": speech["measured_on"],
                 "switch": status,
             }
-            if smaller and (single["download"] or {}).get("slow"):
-                single["download"]["actions"] = [*single["download"]["actions"], "smaller"]
         elif self.api._gpu_first_run():
             page["model"] = self.api._gpu_model(live, speech)
         return page
@@ -298,13 +293,10 @@ class OnboardingService:
         if getattr(self.api.home, "build_choices", ()):
             if action == "download":
                 self.api._call(lambda: self.api.home.stage_build(self.api.home.default_build))
-            elif action == "smaller" and self.api.home.default_build != "int8" \
-                    and "int8" in self.api.home.build_choices:
-                self.api._call(lambda: self.api.home.stage_build("int8"))
             elif action == "cancel":
                 self.api._call(self.api.home.cancel_build)
             else:
-                raise ApiError("the action is download, a validated smaller build or cancel")
+                raise ApiError("the action is download or cancel")
             return self.api.start_page({})
         names = self.api._call(lambda: getattr(getattr(self.api.session, "asr", None), "names", None))
         names = names if isinstance(names, tuple) else ()
@@ -396,9 +388,6 @@ class OnboardingService:
                 return failed("mic_open_failed")
             if not listen.heard:
                 return failed("mic_silent")
-            records.record(step, "passed")
-        elif step == "languages" and action == "save":
-            self.api.set_languages({"selected": body.get("selected")})
             records.record(step, "passed")
         elif step == "style" and action == "choose":
             key = body.get("key")

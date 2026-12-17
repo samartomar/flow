@@ -1,17 +1,17 @@
 "use strict";
 
 (() => {
-  const LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Languages", "Style", "Practice", "History"];
-  const STEPS = ["welcome", "permissions", "keys", "mic", "languages", "style", "practice", "history"];
+  const LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Style", "Practice", "History"];
+  const STEPS = ["welcome", "permissions", "keys", "mic", "style", "practice", "history"];
   const CAPTURE_STEPS = {"1-welcome": 0, "2-permissions-asking": 1, "3-permissions-not-in-list": 1,
     "4-permissions-done": 1, "5-keys-waiting": 2, "6-keys-lit": 2, "7-mic-heard": 3,
-    "8-mic-busy": 3, "9-mic-silent": 3, "10-languages": 4, "10b-style": 5,
-    "11-practice-empty": 6, "12-practice-landed": 6, "13-practice-refined": 6,
-    "14-history": 7, "15-done": 8};
+    "8-mic-busy": 3, "9-mic-silent": 3, "10b-style": 4,
+    "11-practice-empty": 5, "12-practice-landed": 5, "13-practice-refined": 5,
+    "14-history": 6, "15-done": 7};
   const MAC = /Mac/.test(navigator.platform || navigator.userAgent || "");
   const state = {step: null, style: "prompt", keysLit: false, presses: new Set(),
-    access: null, accessHelp: false, mic: "", practice: "", languages: false,
-    history: null, languageSelection: null, data: null, context: null, busy: false, capture: null};
+    access: null, accessHelp: false, mic: "", practice: "",
+    history: null, data: null, context: null, busy: false, capture: null};
 
   const esc = (value) => state.context.esc(value == null ? "" : value);
   const icon = (name, cls = "") => `<span class="fr-icon ${cls}" aria-hidden="true">${state.context.icon(name, "currentColor", 16)}</span>`;
@@ -21,7 +21,6 @@
     data.mic.listen.state = ["heard", "busy"].includes(state.mic) ? "listening" : "idle";
     data.mic.listen.level_db = state.mic === "heard" ? -25 : -90;
     data.mic.listen.heard = state.mic === "heard";
-    if (name === "10-languages") data.languages.selected = ["en", "es"];
     if (name === "10b-style") {
       data.writing.sample = "so the release is slipping to thursday because uh the decode bug isn’t fixed yet, can you let the team know";
       const results = {Prompt: "Tell the team the release moves to Thursday: the decode bug isn’t fixed yet.",
@@ -89,7 +88,9 @@
     return `${heading("Your talk keys")}<div class="bigkeys">${chord ? keycaps(chord, state.keysLit, true) : "<b>the pill</b>"}</div>
       ${state.keysLit ? `<div class="ok fr-centre">${icon("check")} That’s your talk hold. It works in any app.</div>`
         : `<p class="lede fr-centre">${chord ? `Hold ${chord.split("+").length === 2 ? "both" : "these"} keys now.` : "Hold the pill now."}</p>`}
-      ${lastFailure("keys")}<div class="answer"><button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
+      ${lastFailure("keys")}<div class="answer">
+        <span class="t-caption fr-tap">Tap ${chord ? "the same keys" : "the pill"} for hands-free. Say “${esc(state.data.send?.word)}” to paste.</span>
+        <button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
   }
 
   function mic() {
@@ -111,18 +112,6 @@
       ${busy ? `<div class="bad">${icon("warning")}<div>${state.mic ? "<b>AirPods are busy.</b> Zoom has them. Close the call, or keep the built-in mic." : "<b>This microphone is busy.</b> Close the other app or choose another mic."}</div></div>` : ""}
       ${silent ? `<div class="bad">${icon("mic-off")}<div><b>Nothing heard from this mic.</b> Is it muted? Try speaking closer, or pick another one.</div></div>` : ""}
       ${none ? '<p class="fr-warning">No microphone found. Connect one and try again.</p>' : lastFailure("mic")}`;
-  }
-
-  function languages() {
-    const all = state.data.languages.choices;
-    const selected = new Set(state.languageSelection || state.data.languages.selected);
-    const initial = ["en", "es", "de", "fr", "it", "pt", "pl", "ru", "uk"].map((code) =>
-      all.find((language) => language.code === code)).filter(Boolean);
-    const shown = state.languages ? [...initial, ...all.filter((language) => !initial.includes(language))] : initial;
-    return `${heading("Which languages do you speak?", "Flow writes the language you spoke. It doesn’t translate.")}<div class="langs">${shown.map((language) =>
-      `<label class="lang ${selected.has(language.code) ? "on" : ""}"><input type="checkbox" id="fr-language-${esc(language.code)}" value="${esc(language.code)}" data-fr-language ${selected.has(language.code) ? "checked" : ""}><span class="box">${selected.has(language.code) ? icon("check") : ""}</span>${esc(language.name)}</label>`).join("")}</div>
-      <button type="button" class="btn sm fr-show-langs" data-act="fr-languages">${state.languages ? "Show fewer" : `Show all ${all.length} ${icon("chevron-down")}`}</button>
-      <div class="hint">${icon("info")}<span>${esc(state.data.languages.note)} ${esc(state.data.languages.unsupported)}</span></div>`;
   }
 
   function style() {
@@ -178,13 +167,23 @@
         `<button type="button" class="btn sm" data-act="fr-models" data-value="${values[action]}" data-name="${esc(tier.name)}">${labels[action]}</button>`).join("")}</div></div>`;
   }
 
+  function modelProgress(model) {
+    const failure = model.switch?.state === "failed" || ["failed", "cancelled"].includes(model.final.download?.state);
+    return failure
+      ? `<p class="fr-warning">${esc(model.switch?.reason || model.final.download?.error || "The model didn’t finish downloading.")} Check your connection and retry.</p>
+         <button type="button" class="btn sm" data-act="fr-models" data-value="download">Retry</button>`
+      : model.loading ? '<p role="status">Loading the speech model…</p>'
+      : modelLine(model.final, "writes the words that get pasted and draws the live preview");
+  }
+
   function done() {
     const model = state.data.model;
-    return `${heading("You’re set")}<div class="hint">${icon("terminal")}<span>Open your terminal or editor and click where you’d type.</span></div>
+    const title = model.single && !model.ready ? "Set up your speech model" : "You’re set";
+    return `${heading(title)}<div class="hint">${icon("terminal")}<span>Open your terminal or editor and click where you’d type.</span></div>
       <div class="hint">${icon("mic")}<span>Hold <span class="keys">${keycaps(state.data.keys?.dictate || "")}</span> and talk. Let go, and the words land.</span></div>
       <div class="hint">${icon("voice")}<span>The pill sits at the bottom of your screen. Point at it to choose Dictate, Notes or Ask.</span></div>
       <div class="hint">${icon("warning")}<span>If something stops working, the menu-bar icon changes and its first row says how to fix it.</span></div>
-      ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelLine(model.final, "writes the words that get pasted and draws the live preview") : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
+      ${model.ready ? "" : `<section class="fr-model-card"><h2>Your speech model</h2>${model.single ? modelProgress(model) : `${modelLine(model.partial, "draws the live preview")}${modelLine(model.final, "writes the words that get pasted")}`}
       ${model.alternative && !model.final.download ? '<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>' : ""}</section>`}`;
   }
 
@@ -209,13 +208,12 @@
       if (retry) return {label: "Try again", action: "fr-listen"};
       return {label: d.mic.listen.heard || state.mic === "heard" ? "Continue" : "I spoke — check the mic", action: "fr-next"};
     }
-    if (state.step === 4) return {label: `Use these ${(state.languageSelection || d.languages.selected).length}`, action: "fr-next"};
-    if (state.step === 5) {
+    if (state.step === 4) {
       const selected = d.writing.styles.find((item) => item.key === state.style);
       return {label: `Use ${selected?.label || "Prompt"} in ${targetName(d.target_app)}`, action: "fr-next"};
     }
-    if (state.step === 6) return {label: practiceRefined() ? "Continue" : "Skip practice", action: practiceRefined() ? "fr-next" : "fr-skip-practice"};
-    if (state.step === 7) return state.history ? {label: state.history === "keep" ? `Keep ${d.history.days || 30} days` : "Don’t keep", action: "fr-next"} : null;
+    if (state.step === 5) return {label: practiceRefined() ? "Continue" : "Skip practice", action: practiceRefined() ? "fr-next" : "fr-skip-practice"};
+    if (state.step === 6) return state.history ? {label: state.history === "keep" ? `Keep ${d.history.days || 30} days` : "Don’t keep", action: "fr-next"} : null;
     return {label: "Start using Flow", action: "fr-next"};
   }
 
@@ -225,16 +223,18 @@
     state.context = context;
     if (state.step === null) {
       const current = data.first_run?.current || "welcome";
-      state.step = current === "done" ? 8 : Math.max(0, STEPS.indexOf(current));
+      state.step = current === "done" ? 7 : Math.max(0, STEPS.indexOf(current));
       state.style = data.writing?.default || data.writing?.selected || "prompt";
     }
-    const views = [welcome, permissions, keys, mic, languages, style, practice, history, done];
-    const body = views[state.step](data);
+    const views = [welcome, permissions, keys, mic, style, practice, history, done];
+    const progress = data.model?.single && !data.model.ready && state.step < STEPS.length
+      ? `<section class="fr-model-card">${modelProgress(data.model)}</section>` : "";
+    const body = views[state.step](data) + progress;
     const action = primary();
     return `<div class="fr"><header class="frtop">${MAC ? '<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>' : ""}<div class="brand"><span class="mark">${icon("voice")}</span>Flow</div><nav class="steps" aria-label="First-run progress">${LABELS.map((label, index) =>
       `<span class="${index < state.step ? "done" : index === state.step ? "on" : ""}" ${index === state.step ? 'aria-current="step"' : ""}>${index < state.step ? icon("check") : ""}${label}</span>`).join("")}</nav>
-      ${state.step < 8 ? '<button type="button" class="btn sm skip" data-act="fr-skip">Skip setup</button>' : ""}</header>
-      <main class="frmain"><section class="frcard fr-body">${body}<footer class="frfoot">${state.step > 0 && state.step < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
+      ${state.step < 7 ? '<button type="button" class="btn sm skip" data-act="fr-skip">Skip setup</button>' : ""}</header>
+      <main class="frmain"><section class="frcard fr-body">${body}<footer class="frfoot">${state.step > 0 && state.step < 7 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
       ${action ? `<button type="button" class="btn btn-primary" data-act="${action.action}" ${action.value ? `data-value="${action.value}"` : ""}>${esc(action.label)}</button>` : ""}</footer></section></main><div></div></div>`;
   }
 
@@ -255,7 +255,7 @@
 
   async function goStep(next) {
     state.capture = null;
-    const target = Math.max(0, Math.min(8, next));
+    const target = Math.max(0, Math.min(7, next));
     // request() redraws immediately. Keep the old step visible while changing
     // the listener so the next step never offers a button that busy ignores.
     try {
@@ -267,7 +267,6 @@
     state.presses.clear();
     state.mic = "";
     state.practice = "";
-    state.languageSelection = null;
     try {
       await state.context.show(true);
     } catch (error) { state.context.toast(error.message, true); }
@@ -277,7 +276,7 @@
     if (state.busy) return;
     state.busy = true;
     try {
-      if (state.step === 8) { await finish(false); return; }
+      if (state.step === 7) { await finish(false); return; }
       if (state.step === 0) {
         if ((await sendStep({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""}))?.outcome === "passed") await goStep(1);
       } else if (state.step === 1) {
@@ -295,16 +294,14 @@
         }
         if ((await sendStep({step: "mic", action: "verify"}))?.outcome === "passed") await goStep(4);
       } else if (state.step === 4) {
-        if ((await sendStep({step: "languages", action: "save", selected: state.languageSelection || state.data.languages.selected}))?.outcome === "passed") await goStep(5);
-      } else if (state.step === 5) {
         const body = {step: "style", action: "choose", key: state.style};
         if (state.data.target_app) body.app = state.data.target_app;
-        if ((await sendStep(body))?.outcome === "passed") await goStep(6);
-      } else if (state.step === 6 && practiceRefined()) {
-        await goStep(7);
-      } else if (state.step === 7) {
+        if ((await sendStep(body))?.outcome === "passed") await goStep(5);
+      } else if (state.step === 5 && practiceRefined()) {
+        await goStep(6);
+      } else if (state.step === 6) {
         if (!state.history) return;
-        if ((await sendStep({step: "history", action: "choose", choice: state.history}))?.outcome === "passed") await goStep(8);
+        if ((await sendStep({step: "history", action: "choose", choice: state.history}))?.outcome === "passed") await goStep(7);
       }
     } finally { state.busy = false; }
   }
@@ -315,7 +312,7 @@
   }
 
   async function startPractice() {
-    if (state.step !== 6 || state.data.practice.state === "done" || ["listening", "decoding", "refining"].includes(state.data.practice.state)) return;
+    if (state.step !== 5 || state.data.practice.state === "done" || ["listening", "decoding", "refining"].includes(state.data.practice.state)) return;
     try {
       await state.context.api("dictate/chain", {action: "start", practice: true});
       await request("start");
@@ -333,7 +330,7 @@
     "fr-back": () => goStep(state.step - 1),
     "fr-skip": () => finish(true),
     "fr-skip-practice": async () => {
-      if ((await sendStep({step: "practice", action: "skip"}))?.outcome === "skipped") await goStep(7);
+      if ((await sendStep({step: "practice", action: "skip"}))?.outcome === "skipped") await goStep(6);
     },
     "fr-other-keys": () => { state.context.location.hash = "#/settings"; },
     "fr-access-help": () => { state.accessHelp = true; state.context.redraw(); },
@@ -343,7 +340,6 @@
     },
     "fr-style": (element) => { state.style = element.dataset.key; state.context.redraw(); },
     "fr-history": (element) => { state.history = element.dataset.value; state.context.redraw(); },
-    "fr-languages": () => { state.languages = !state.languages; state.context.redraw(); },
     "fr-listen": async () => {
       state.mic = "";
       try { await request("start/listen", {action: "start"}); }
@@ -359,12 +355,7 @@
 
   document.addEventListener("change", (event) => {
     const element = event.target;
-    if (element.matches?.("[data-fr-language]")) {
-      const selected = new Set(state.languageSelection || state.data.languages.selected);
-      if (element.checked) selected.add(element.value); else selected.delete(element.value);
-      state.languageSelection = state.data.languages.choices.filter((choice) => selected.has(choice.code)).map((choice) => choice.code);
-      state.context.redraw();
-    } else if (element.matches?.("[data-fr-mic]")) {
+    if (element.matches?.("[data-fr-mic]")) {
       request("start/mic", {name: element.value || null}).catch((error) => state.context.toast(error.message, true));
     }
   });
@@ -410,8 +401,6 @@
     state.presses.clear();
     state.mic = {"7-mic-heard": "heard", "8-mic-busy": "busy", "9-mic-silent": "silent"}[name] || "";
     state.practice = {"12-practice-landed": "landed", "13-practice-refined": "refined"}[name] || "";
-    state.languages = false;
-    state.languageSelection = null;
     state.history = null;
     state.style = "prompt";
     state.capture = name;

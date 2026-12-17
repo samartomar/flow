@@ -13,7 +13,6 @@ until somebody opens the window, so a session that never does never listens on a
 
 from __future__ import annotations
 
-import sys
 import threading
 
 from . import window
@@ -202,8 +201,8 @@ class Home:
         repair = result.get("state") == "failed" and result.get("variant") == key
         self.requested_build = key
         self.session.cancel_engine_switch()
-        if sys.platform == "darwin" and parakeet.missing_runtime(key):
-            self.session.fail_build(key, "Run uv sync in the Flow checkout and restart Flow")
+        if reason := parakeet.missing_runtime(key):
+            self.session.fail_build(key, reason)
         elif parakeet.model_present(key) and not repair:
             self.session.set_engine("parakeet", key)
         else:
@@ -221,14 +220,15 @@ class Home:
         """An unusable GPU can fall back to CPU when there is no working recognizer."""
         from .. import parakeet
 
-        if (self.requested_build != "gpu" or self.default_build != "gpu"
-                or self.session.engine_variant != "gpu" or self.session.asr.loaded):
+        key = self.requested_build
+        if (not parakeet.is_gpu(key) or self.default_build != key
+                or self.session.engine_variant != key or self.session.asr.loaded):
             return
-        choices = parakeet.qualified_builds("cpu")
-        if choices:
+        fallback, choices = parakeet.language_choices("", key, use_cache=False)
+        if fallback in choices:
             self.build_choices = choices
-            self.default_build = choices[0]
-            self.stage_build(self.default_build)
+            self.default_build = fallback
+            self.stage_build(fallback)
 
     def _downloaded(self, job) -> None:
         """A model somebody chose before it was here has arrived: use it now.

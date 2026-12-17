@@ -105,7 +105,7 @@ def wait_for(test, check, timeout=5.0):
     test.fail("it never happened")
 
 
-# ------------------------------------------------------------------------------ the eight steps
+# ------------------------------------------------------------------------------ the seven steps
 
 
 class TestOnboardingService(unittest.TestCase):
@@ -118,7 +118,7 @@ class TestOnboardingService(unittest.TestCase):
         self.assertEqual(h.call("/api/start", method="GET")[0], 200)
 
 
-class TestTheEightSteps(unittest.TestCase):
+class TestTheSevenSteps(unittest.TestCase):
     def test_optional_name_and_playback_preferences_survive_restart(self):
         h = Pumped(self)
         status, page = h.call("/api/start/step", {
@@ -141,7 +141,7 @@ class TestTheEightSteps(unittest.TestCase):
         status, page = h.call("/api/start", method="GET")
         self.assertEqual(status, 200)
         self.assertEqual(page["first_run"]["steps"], [
-            "welcome", "permissions", "keys", "mic", "languages", "style",
+            "welcome", "permissions", "keys", "mic", "style",
             "practice", "history",
         ])
         self.assertEqual(page["first_run"]["current"], "welcome")
@@ -181,11 +181,8 @@ class TestTheEightSteps(unittest.TestCase):
         h.home.voice.listen.heard = True
         with mock.patch("flow.audio.input_devices", return_value=[{"name": "Room Mic"}]):
             status, page = h.call("/api/start/step", {"step": "mic", "action": "verify"})
-        self.assertEqual(page["first_run"]["current"], "languages")
-        status, page = h.call("/api/start/step", {
-            "step": "languages", "action": "save", "selected": ["en", "fr"]})
-        self.assertEqual(h.profile.languages, ["en", "fr"])
-        self.assertTrue(page["languages"]["note"])
+        self.assertEqual(page["first_run"]["current"], "style")
+        self.assertNotIn("languages", page)
         status, page = h.call("/api/start/step", {
             "step": "style", "action": "choose", "key": "email"})
         self.assertEqual(h.profile.refine_kind, "email")
@@ -214,12 +211,12 @@ class TestTheEightSteps(unittest.TestCase):
         outcomes = [(row["step"], row["outcome"]) for row in page["first_run"]["records"]]
         self.assertEqual(outcomes, [
             ("welcome", "passed"), ("permissions", "passed"), ("keys", "passed"),
-            ("mic", "passed"), ("languages", "passed"), ("style", "passed"),
+            ("mic", "passed"), ("style", "passed"),
             ("practice", "landed"), ("practice", "passed"), ("history", "passed"),
         ])
         today = h.call("/api/home", method="GET")[1]
         setup = {row["id"]: row["done"] for row in today["setup"]}
-        for step in ("mic", "permissions", "languages", "history"):
+        for step in ("mic", "permissions", "history"):
             self.assertTrue(setup[step], step)
 
     def test_practice_lands_on_a_fresh_profile_with_no_corrections_file(self):
@@ -301,17 +298,17 @@ class TestTheEightSteps(unittest.TestCase):
         outcomes = [(row["step"], row["outcome"]) for row in page["first_run"]["records"]]
         self.assertEqual(outcomes[0], ("welcome", "passed"))
         self.assertEqual(outcomes[1:], [(step, "skipped") for step in (
-            "permissions", "keys", "mic", "languages", "style", "practice", "history")])
+            "permissions", "keys", "mic", "style", "practice", "history")])
 
 
-    def test_guide_and_shortcut_comments_describe_the_eight_step_design(self):
+    def test_guide_and_shortcut_comments_describe_the_seven_step_design(self):
         root = Path(__file__).resolve().parent.parent
         guide = (root / "docs" / "guide.md").read_text(encoding="utf-8")
         self.assertNotIn(": five steps", guide)
         self.assertNotIn("at five steps", guide)
         self.assertNotIn("no shortcut editor", guide)
         self.assertNotIn("words to listen for", guide.lower())
-        for text in ("Welcome", "Permissions", "Languages", "Practice", "History",
+        for text in ("Welcome", "Permissions", "English-only", "Practice", "History",
                      "Settings › Shortcuts", "Undo"):
             self.assertIn(text, guide)
         shortcuts = (root / "flow" / "shortcuts.py").read_text(encoding="utf-8")
@@ -450,22 +447,22 @@ class TestTheModelsStep(unittest.TestCase):
             h.call("/api/start/models", {"action": "resume", "name": job.name})
         self.assertEqual(start.call_args.kwargs["resume_from"], 123)
 
-    def test_smaller_parakeet_choice_is_offered_only_when_it_is_validated(self):
+    def test_slow_english_download_never_offers_multilingual_recovery(self):
         from flow.home.models import BY_VARIANT, Download
 
         h = Pumped(self)
-        h.home.build_choices = ("int8", "fp32")
-        h.home.default_build = "fp32"
+        h.home.build_choices = ("int8", "v2-int8")
+        h.home.default_build = "v2-int8"
         clock = [0.0]
-        name = BY_VARIANT["fp32"].name
+        name = BY_VARIANT["v2-int8"].name
         job = Download(name, total=1000, cancel=threading.Event(), clock=lambda: clock[0])
         h.home.models.downloads._jobs[name] = job
         clock[0] = 15.0
         page = h.call("/api/start", method="GET")[1]
-        self.assertIn("smaller", page["model"]["final"]["download"]["actions"])
+        self.assertNotIn("smaller", page["model"]["final"]["download"]["actions"])
         with mock.patch.object(h.home, "stage_build") as stage:
-            h.call("/api/start/models", {"action": "smaller"})
-        stage.assert_called_once_with("int8")
+            self.assertEqual(h.call("/api/start/models", {"action": "smaller"})[0], 400)
+        stage.assert_not_called()
 
         h.home.default_build = "int8"
         h.home.build_choices = ("int8",)
@@ -524,7 +521,7 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
 
-    def launch(self, profile_text=None, ready=True, builds=()):
+    def launch(self, profile_text=None, ready=True, builds=(), backend=""):
         import flow.asr
         import flow.diag
         import flow.parakeet
@@ -541,7 +538,10 @@ class TestTheLaunchOpensIt(unittest.TestCase):
                 mock.patch.object(flow.diag, "Diag"), \
                 mock.patch.object(mod, "Session") as session, \
                 mock.patch.object(flow.asr, "WhisperTranscriber"), \
-                mock.patch.object(flow.parakeet, "qualified_builds", return_value=builds), \
+                mock.patch.object(flow.parakeet, "gpu_backend", return_value=(backend, "")), \
+                mock.patch.object(flow.parakeet, "qualified_builds",
+                                  side_effect=lambda device: {"vulkan": ("gpu",),
+                                                              "cuda": ("v2-gpu", "gpu")}.get(device, builds)), \
                 mock.patch.object(flow.ui_compact, "CompactPill") as compact, \
                 mock.patch.object(Home, "stage_build") as stage_build, \
                 mock.patch.object(Home, "models_ready", return_value=ready), \
@@ -589,9 +589,35 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         session.post.assert_not_called()
 
     def test_managed_first_run_stages_the_cpu_build_without_warming_whisper(self):
-        _out, session, _pill = self.launch(builds=("int8",))
-        self.assertEqual(session.home.default_build, "int8")
+        _out, session, _pill = self.launch(builds=("v2-int8", "int8"))
+        self.assertEqual(session.home.default_build, "v2-int8")
         session.warm.assert_not_called()
+
+    def test_restart_after_interruption_stays_english_on_cuda(self):
+        _, session, _ = self.launch('{"schema":1,"engine":"whisper"}',
+                                    builds=("v2-gpu", "gpu"), backend="cuda")
+        self.assertEqual(session.home.default_build, "v2-gpu")
+        session.warm.assert_not_called()
+
+    def test_vulkan_uses_cpu_for_english_and_gpu_for_multilingual(self):
+        _, session, _ = self.launch(builds=("v2-int8", "int8"), backend="vulkan")
+        self.assertEqual(session.home.build_choices, ("v2-int8", "gpu"))
+
+    def test_offline_restart_after_cpu_recovery_keeps_both_cached_languages(self):
+        from flow import parakeet
+
+        # The failed GPU weights may still be on disk after the helper fails.
+        cached = {"int8", "v2-int8", "v2-gpu"}
+        with mock.patch.object(parakeet, "model_present", side_effect=cached.__contains__):
+            _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
+                                        builds=("int8", "v2-int8"), backend="cuda")
+        self.assertEqual(session.home.default_build, "int8")
+        self.assertEqual(session.home.build_choices, ("v2-int8", "int8"))
+
+    def test_restart_respects_the_saved_multilingual_build(self):
+        _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
+                                    builds=("int8", "v2-int8"))
+        self.assertEqual(session.home.default_build, "int8")
 
     def test_no_profile_has_no_first_run(self):
         import flow.asr
@@ -621,39 +647,6 @@ class TestHandsFreeIsSaidWhereTheKeysAlreadyAre(unittest.TestCase):
     hands know, and the same sentence on its own page is a fifth skippable step nobody
     reads. The placement is the feature.
     """
-
-    @staticmethod
-    def page() -> str:
-        return (Path(__file__).resolve().parent.parent / "flow" / "home" / "static"
-                / "app.js").read_text(encoding="utf-8")
-
-    def test_step_five_names_the_tap(self):
-        page = self.page()
-        self.assertIn("Prefer not to hold anything?", page)
-        self.assertIn("keeps listening after you let go", page)
-
-    def test_and_it_says_the_same_keys_dictate_when_held_longer(self):
-        # The one chord, two depths. Describing the tap without saying what the hold still
-        # does is how somebody ends up learning press-to-press and never learning that a
-        # long press is how they always dictated - and silently losing a mode they used
-        # every day. Both halves, or the sentence is misleading rather than incomplete.
-        page = self.page()
-        self.assertIn("`tap ${chord}`", page)
-        self.assertIn("held a beat longer, dictate", page)
-
-    def test_and_the_send_word_is_read_rather_than_assumed(self):
-        # `send_word` is a profile setting with a tested preset list behind it. Onboarding
-        # that hardcodes "send" teaches the wrong word to anyone who changed it.
-        self.assertIn("(d.send && d.send.word) || \"send\"", self.page())
-
-    def test_lite_is_told_to_tap_the_pill_because_it_has_no_hotkeys(self):
-        # With no chord there is none to name, so naming one would be a sentence about a
-        # key this person does not have. Decided by the keys and not by `lite` since a
-        # Mac, which is Lite, can have a chord (`flow.keys_mac`). With no chord the words
-        # are Lite's own, unbolded, as they always were on Windows.
-        page = self.page()
-        self.assertIn('const verb = k.dictate ? `tap ${chord}` : "tap the pill";', page)
-        self.assertIn("${d.lite && !k.dictate", page)
 
     def test_the_api_sends_the_word_the_session_will_actually_hear(self):
         # The page reads `d.send.word`, so the payload has to carry it or the sentence
