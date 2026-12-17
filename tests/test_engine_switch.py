@@ -73,7 +73,7 @@ class FakeEngine:
     def text(self, audio, *, final=False, hotwords="") -> str:
         if not self.loaded:
             raise AssertionError(f"{self.engine} decoded while unloaded")
-        return self.engine
+        return f"{self.engine} {self.variant}"
 
 
 def reloaded(path) -> Profile:
@@ -159,7 +159,7 @@ class TestSwitching(_Case):
     def test_a_decode_after_the_switch_runs_on_the_new_engine(self):
         self.switch("parakeet", "int8")
         self.session.worker.submit_final(np.zeros(1600, dtype=np.float32))
-        self.assertTrue(pump(self.session, lambda: "parakeet" in self.session.draft.text))
+        self.assertTrue(pump(self.session, lambda: "parakeet int8" in self.session.draft.text.lower()))
 
     def test_an_engine_that_will_not_load_leaves_the_old_one_running(self):
         def boom(name, variant=None):
@@ -245,6 +245,27 @@ class TestManagedBuild(_Case):
             self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
             self.assertTrue(fetch.call_args.kwargs["repair"])
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
+    def test_a_damaged_english_cache_repairs_only_english_before_first_save(self):
+        home = self.session.home
+        home.build_choices = ("v2-int8", "int8")
+        home.default_build = "v2-int8"
+        self.english.unload()
+
+        with mock.patch.object(self.english, "load", side_effect=RuntimeError("damaged weights")):
+            home.stage_build("v2-int8")
+            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertEqual(self.session.engine_switch()["state"], "failed")
+        self.assertFalse(reloaded(self.profile.path).speech_build)
+        self.assertFalse(self.english.loaded)
+        with mock.patch.object(parakeet, "fetch") as fetch:
+            home.stage_build("v2-int8")
+            self.assertTrue(pump(self.session, lambda: self.profile.speech_build == "v2-int8"))
+            self.assertEqual([c.args[0] for c in fetch.call_args_list], ["v2-int8"])
+            self.assertTrue(fetch.call_args.kwargs["repair"])
+        self.assertTrue(self.english.loaded)
+        self.assertIs(self.session.asr, self.english)
+        self.assertEqual(reloaded(self.profile.path).speech_build, "v2-int8")
 
     def test_a_gpu_start_failure_can_recover_on_cpu_without_a_working_engine(self):
         gpu = FakeEngine("parakeet", variant="gpu")
