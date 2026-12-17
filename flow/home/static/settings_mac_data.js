@@ -60,12 +60,12 @@
     const agent = data.agent?.label || "your agent";
     const profile = context.profile;
     const connected = profile.state.account;
+    const signInLabel = profile.state.available ? "Sign in with Google" : "Set up Google Drive";
+    const syncAction = `<button class="btn btn-secondary sm" data-act="data-sync">${connected ? "Manage sync" : signInLabel}</button>`;
     const group = title => `<div class="settings-group"><h4>${esc(title)}</h4><div class="settings-rows settings-mac-data">`;
     return `<div class="settings-rows settings-mac-data"><div class="settings-account">` +
-      profile.identity() +
-      `<button class="btn btn-secondary sm" data-act="data-sync">${connected ? "Manage sync" :
-        profile.state.available ? "Sign in with Google" : "Set up Google Drive"}</button></div>` +
-      (connected ? `<div class="settings-drive"><strong>Google Drive</strong><span>${esc(profile.syncLabel())}</span></div>` : "") +
+      profile.identity() + (connected ? syncButton("disconnect", "Disconnect") : syncAction) + "</div>" +
+      (connected ? `<div class="settings-drive"><strong>Google Drive</strong><span>${esc(profile.syncLabel())}</span>${syncAction}</div>` : "") +
       row({name: "Your name", value: data.display_name || "Not set", detail: "Shown in your Home greeting", action: "data-name", actionValue: data.display_name || ""}) +
       "</div>" + group("File transfer and recovery") +
       actionRow({name: "Export settings", value: "Choose preferences and dictionary entries to save in Downloads",
@@ -275,11 +275,6 @@
         return;
       }
       const error = state.error ? `<p role="alert">${esc(state.error)}</p>` : "";
-      if (action === "disconnect" && !state.account && !state.error) {
-        context.redraw();
-        window.FlowSettings.toast("Google disconnected. Your settings are still on this device.");
-        return;
-      }
       if (!state.account) {
         show({body: error + "<p>Flow uses private app data in Google Drive for your selected settings. Google stores this data. Review both copies before the first sync.</p>" +
           "<p>Disconnect removes the saved sign-in and stops sync. Your local settings and Drive copy remain.</p>" + exclusions,
@@ -289,7 +284,7 @@
 
       const review = state.preview;
       const status = error + `<div class="settings-account sync-account">${context.profile.identity()}` +
-        (review ? "" : syncButton("disconnect", "Disconnect")) + "</div>" +
+        syncButton("disconnect", "Disconnect") + "</div>" +
         (review ? "" : `<p>${esc(context.profile.syncLabel())}</p>`) +
         (review?.skipped || state.skipped || []).map(reason => `<p>${esc(reason)}</p>`).join("");
       if (review) {
@@ -395,7 +390,18 @@
     "data-sync": (_, context) => manage(context),
     "data-sync-enable": (_, context) => manage(context, "daily", {enabled: true}),
     "data-sync-disable": (_, context) => manage(context, "daily", {enabled: false}),
-    "data-sync-disconnect": (_, context) => manage(context, "disconnect"),
+    "data-sync-disconnect": (_, context) => context.run(async () => {
+      ++syncView;
+      try {
+        await context.profile.disconnect();
+      } finally {
+        // Disconnect discards the preview even if the vault is locked.
+        if (document.querySelector("[data-settings-body] .settings-account")) {
+          window.FlowSettings.select("data", context, false, false);
+          context.redraw();
+        }
+      }
+    }, null, false),
     "data-export": (_element, context) => reviewExport(context),
     "data-import": (_element, context) => {
       const picker = document.createElement("input");

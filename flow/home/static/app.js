@@ -208,7 +208,15 @@
     link.innerHTML = icon(index ? "settings" : "account", C.muted, 17) + link.textContent +
       icon("chevron-right", C.soft, 15);
   }
+  const disconnectButton = document.getElementById("profile-disconnect");
+  disconnectButton.innerHTML = icon("stopped", C.muted, 17) + disconnectButton.textContent;
   const profile = {
+    async disconnect() {
+      const state = await api("settings/sync", {action: "disconnect"});
+      await this.refresh();
+      if (state.error || state.account) throw new Error(state.error || "Could not disconnect Google.");
+      toast("Google disconnected. Your settings and Drive copy are unchanged.");
+    },
     state: {},
     avatar() {
       return this.photo ? `<img alt="" src="${esc(this.photo)}">` : icon("account", C.muted, 38);
@@ -253,12 +261,14 @@
         if (state.account) this.loadPhoto(state).catch(() => {});
       }
       this.state = state;
+      disconnectButton.hidden = !state.account;
       profileButton.title = state.account || "Profile";
       profileIdentity.innerHTML = this.identity() + (state.account ?
         `<div class="profile-sync">Google Drive · ${esc(this.syncLabel())}</div>` : "");
     },
   };
   profileButton.innerHTML = icon("account", C.text, 20);
+  disconnectButton.addEventListener("click", () => run(() => profile.disconnect(), null, false));
   profileButton.parentElement.addEventListener("toggle", () => {
     if (profileButton.parentElement.open) profile.refresh().catch(() => {});
   });
