@@ -1,4 +1,4 @@
-"""The Parakeet engine: an opt-in decoder, and the rules that keep it opt-in.
+"""The Parakeet engine, CPU runtime, and verified downloads.
 
 Nothing here needs the model, the network or real weights. `onnx_asr` and
 `onnxruntime` are fakes put into `sys.modules`, the variants are shrunk to a few bytes, and
@@ -7,13 +7,6 @@ contract:
 
   **Importing it costs nothing, and a default install never breaks on it.** The real
   packages are imported inside `load()` and nowhere else.
-
-  **`auto` never picks it on its own.** It is a different engine with real costs (an extra,
-  a model of 640 MB or 2.4 GB, one tier, no hotword biasing, a hallucination gate that rests
-  on three measured examples), so choosing it is the user's act. A *saved* choice is the
-  user's act too, and the flag beats it.
-
-  **A refusal says why, and names the fallback** — the same as `--engine native`.
 
   **A download is verified and atomic.** Every file is checked against its size and, where
   the hub publishes one, its SHA-256; the directory appears all at once or not at all; and

@@ -108,8 +108,8 @@ class Transcriber(Protocol):
     ) -> str:
         """Transcribe mono float32 audio at SAMPLE_RATE. Returns plain text.
 
-        `hotwords` biases this one decode — used by the constrained re-decode of a
-        suspected mis-heard command. It is passed only when non-empty, so a simpler
-        Transcriber that does not accept it still satisfies the caller.
+        Only a recognizer advertising `supports_hotwords` gets a second pass
+        with command hints. Parakeet and Apple speech ignore the hint.
+        Parakeet applies Dictionary corrections after recognition.
         """
         ...

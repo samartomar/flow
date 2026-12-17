@@ -7,9 +7,8 @@ crash is an exit code instead of a dead interpreter.
 
 **What it costs, stated rather than discovered.** Apple's recogniser reports no
 `no_speech_prob`, so `clean.py` falls to the narrow whole-utterance filler check it
-documents for exactly this case. `hotwords` is accepted and ignored, which
-makes the constrained re-decode of a suspected mis-heard command a no-op rather than an
-error. And the permission prompt is attributed to whatever launched Flow, usually a
+documents for exactly this case. Flow skips the second command pass because this
+recogniser ignores `hotwords`. The permission prompt is attributed to the launching
 terminal, because this is not a signed bundle.
 """
 
@@ -278,9 +277,7 @@ class NativeTranscriber:
 
         Apple uses the same recogniser for partials and finals.
 
-        `hotwords` is accepted and ignored too. Biasing has no equivalent here, so the
-        constrained re-decode that `Session.submit_rescue` performs comes back
-        unbiased rather than failing.
+        `hotwords` is accepted and ignored too.
         """
         block = np.ascontiguousarray(audio, dtype=np.float32)
         if block.size == 0:

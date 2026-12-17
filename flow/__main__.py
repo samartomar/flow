@@ -327,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="flow", description=__doc__)
     ap.add_argument(
         "--lexicon", default=None,
-        help=f"personal terms to bias decoding toward (default {DEFAULT_PATH})",
+        help=f"Dictionary corrections to apply after decoding (default {DEFAULT_PATH})",
     )
     ap.add_argument(
         "--no-lexicon", action="store_true",
@@ -707,17 +707,10 @@ def _run_app(args, desktop_launch=None) -> int:
             say("history: not kept - Flow Home > History asks whether to keep it")
 
     lexicon = Lexicon(NUL_PATH if args.no_lexicon else args.lexicon)
-    n_terms = len(lexicon.terms())
     if args.no_lexicon:
         say("lexicon: disabled")
-    elif n_terms:
-        # The count is worth printing: biasing costs accuracy on speech that contains
-        # none of the terms (see flow/lexicon.py), so a lexicon nobody remembers
-        # creating is a plausible cause of "it got worse".
-        say(f"lexicon: {n_terms} terms from {lexicon.path}")
     else:
-        say("lexicon: none - add names and corrections on Flow Home > Voice "
-            f"(it writes {lexicon.path})")
+        say(f"lexicon: {len(lexicon.pairs())} corrections from {lexicon.path}")
 
     # Built unless refused, not only when asked for. Speech used to be a launch flag
     # while the mode it serves is a runtime toggle, so anyone who discovered converse

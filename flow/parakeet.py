@@ -75,9 +75,8 @@ it takes is the Mac's unified memory rather than a card's.
   what a user gets, and every large file is checked against its published SHA-256. The GPU
   build's helper comes from a pinned GitHub release, with hashes for both archive and executable.
 - Partials and finals use the same model.
-- *No hotword biasing.* `hotwords` is accepted and ignored — as `native.py` does — so the
-  constrained re-decode of a suspected mis-heard command comes back unbiased. The user's
-  declared corrections (`lexicon`) are still applied after the decode.
+- Parakeet ignores `hotwords`. Flow applies declared corrections after decoding
+  and skips the second command pass.
 - The model has no silence probability. In measurements on onnx-asr,
   fp32 returned nothing on every one of the 8. int8 invented twice: "Okay." (mean token
   log-probability -0.60, which the filler list catches) and "Ha ha" (-0.90, which
@@ -316,8 +315,7 @@ INSTALL_HINT = ("the Parakeet runtime is missing - reinstall Flow or run uv sync
 def runtime_installed() -> tuple[bool, str]:
     """`(usable, why not)` for `onnx-asr` and `onnxruntime`, without importing either.
 
-    `find_spec` rather than an import: the import loads a native library, and `--engine
-    auto` must not pay for an engine it will not choose.
+    The probe avoids loading native libraries before the selected model needs them.
     """
     for module in ("onnx_asr", "onnxruntime"):
         if sys.modules.get(module) is not None:

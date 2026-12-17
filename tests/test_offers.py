@@ -138,7 +138,7 @@ class TestTheTapWritesOneLine(Temp):
         # explanation, which is the file the user then has to make sense of.
         self.assertEqual(append_pair(self.path, "semir", "Samir"), "")
         body = self.path.read_text(encoding="utf-8")
-        self.assertIn("# Flow settings", body)
+        self.assertIn("# Flow corrections", body)
         self.assertEqual(pairs(body), [("semir", "Samir")])
 
     def test_the_pair_parses_back_out_as_a_correction(self):

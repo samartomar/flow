@@ -404,12 +404,12 @@ class TestWhatProducedAMeasurement(Temp):
         for version in self.record().values():
             self.assertNotEqual(version, REFUSED)
 
-    def test_a_speech_engine_that_is_not_whisper_adds_its_own_build(self):
+    def test_parakeet_adds_its_own_build(self):
         from flow.diag import record_identity
 
         diag = Diag(self.path)
         record_identity(diag, extra=[("engine", "parakeet-gpu"),
-                                                ("parakeet.cpp", "v0.5.0-cuda")])
+                                     ("parakeet.cpp", "v0.5.0-cuda")])
         got = {r["component"]: r["version"] for r in self.lines()}
         self.assertEqual(got["engine"], "parakeet-gpu")
         self.assertEqual(got["parakeet.cpp"], "v0.5.0-cuda")

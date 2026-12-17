@@ -56,6 +56,8 @@ class ScriptedMic:
 
 
 class BiasAwareAsr:
+    supports_hotwords = True
+
     def __init__(self, finals, rescued=""):
         self.finals = list(finals)
         self.rescued = rescued

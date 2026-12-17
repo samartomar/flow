@@ -53,8 +53,7 @@ from .edits import (
 #: (delete, insert, break, undo) either take words away or add words that were never a
 #: correction of anything, and have nothing to teach.
 #: `lower` is deliberately absent. The other four mark a token as a name, an acronym or
-#: a different word; lower-casing marks it as ordinary prose, which is the one thing not
-#: worth biasing a decoder toward.
+#: a different word. Lower-casing usually marks ordinary prose.
 LEARNABLE = ("replace", "replace_all", "capitalize", "upper")
 from .help import exits_note
 from .history import (
@@ -95,11 +94,6 @@ from .thread import ASK_CONTEXT_CHARS, Thread
 # a rewrite, a name from a sentence-initial capital, or a mishearing from a change of
 # mind. So everything below is a way of asking "is this the decoder's mistake, or the
 # author's second thought", and refusing when the answer is not clearly the first.
-#
-# The cost of being wrong is why. A learned pair becomes a decode hotword, and hotwords
-# are measured double-edged in flow/lexicon.py: biasing recovers 27-34% of rare words
-# and worsens WER 14-38% relative on speech that does not contain them. A pair harvested
-# from a rewrite does not just fail to help, it spends that second number on nothing.
 
 #: How much of the draft may change before an edit stops being a correction.
 #:
@@ -119,7 +113,7 @@ from .thread import ASK_CONTEXT_CHARS, Thread
 REWRITE_SHARE = 0.25
 
 #: Below this a token is not vocabulary. "a", "an", "to", "of", "I" — the words a typed
-#: repair shuffles most and a decoder needs biasing toward least, and short enough that
+#: repair shuffles most, and short enough that
 #: they sit within any phonetic bar worth having of each other.
 MIN_LEARNABLE_CHARS = 3
 
@@ -132,9 +126,7 @@ _PAIR_EDGE = ".,!?;:\"'"
 
 #: What marks a token as an address rather than a word: a path, a URL, an email, a file
 #: name. Tested after the sentence punctuation above is stripped, so an ordinary word
-#: ending a sentence is not mistaken for a domain. None of these belong in a decode
-#: bias — nobody dictates a URL and hopes, and a hotword shaped like `flow/session.py`
-#: would be spent teaching the decoder a spelling it can only ever get wrong.
+#: ending a sentence is not mistaken for a domain. Skip addresses in suggestions.
 _ADDRESS_MARKS = frozenset("/\\@:.")
 
 
@@ -148,7 +140,7 @@ def _learnable_token(token: str) -> str | None:
     if len(token) < MIN_LEARNABLE_CHARS:
         return None
     # Numbers are dictation, never vocabulary. "2024" -> "2025" is the author correcting
-    # a fact, and no amount of repetition makes a digit string worth biasing toward.
+    # a fact, and no amount of repetition makes a digit string worth suggesting.
     if any(ch.isdigit() for ch in token):
         return None
     if any(ch in _ADDRESS_MARKS for ch in token):
@@ -178,12 +170,8 @@ def typed_pairs(before: str, after: str) -> list[tuple[str, str]]:
     word, which is why `learn_pair` keeps it and calls it the most common vocabulary
     correction there is. Typed, the same two strings are ambiguous in a way speech never
     is — "priya" -> "Priya" marks a name, but "the" -> "The" is a capital forced by a
-    full stop the user just added, and nothing in the diff tells them apart. Learning the
-    second kind would feed common function words into the hotword list, which is the
-    precise direction lexicon.py measures as harmful. So the typed path gives up
-    "priya" -> "Priya" rather than buy it with "The", "And" and "But" — and gives up
-    little, since the spoken route still teaches it and the wrong-word mishearings that
-    dominate real decoder failures change letters, not just their case.
+    full stop the user just added, and nothing in the diff tells them apart.
+    Reserve case-only learning for explicit spoken commands.
 
     Returns pairs in draft order, and returns them *unlearned*: the caller decides what
     to do with them, which is what keeps `dismissed` honoured in one place.
@@ -691,7 +679,7 @@ class DecodeWorker:
 
     def submit_rescue(self, audio: np.ndarray, hotwords: str,
                       utterance: "Utterance | None" = None) -> None:
-        """Re-decode this audio biased toward `hotwords`. Result kind: "rescue"."""
+        """Re-decode this audio with optional command hints. Result kind: "rescue"."""
         with self._cv:
             self._rescues.append((audio, hotwords, utterance))
             self._cv.notify()
@@ -3229,9 +3217,7 @@ class Session:
             new, applied = apply_local(before, p)
             if applied:
                 self.draft.set(new)
-                # P8: a correction is a confusion pair the user labelled themselves —
-                # the model wrote X, they wanted Y. Exactly the supervision hotwords
-                # need, and free to collect.
+                # Repeated corrections are offered for review in the Dictionary.
                 #
                 # The case operations are in this list, and they are not an afterthought:
                 # "capitalize sameer" is how people fix a name, it is item 3 on the
@@ -4325,7 +4311,8 @@ class Session:
                 self._after_draft_change()
                 return True
 
-        if audio is not None and self._post_hoc is None:
+        if (audio is not None and self._post_hoc is None
+                and getattr(self.asr, "supports_hotwords", False)):
             # The words as transcribed are not a command either, so ask the decoder
             # again with the command vocabulary in hand.
             #
@@ -4382,7 +4369,8 @@ class Session:
             self._start_refine(p.payload, polish=True, kind=self.kind_here())
             return
         audio = record.audio if record is not None else self._last_audio
-        if p.escalated and audio is not None and self._pending_rescue is None:
+        if (p.escalated and audio is not None and self._pending_rescue is None
+                and getattr(self.asr, "supports_hotwords", False)):
             self._pending_rescue = Rescue(p.payload, record, self.draft.revision)
             self._emit("note", f"re-listening for {p.target!r}")
             self.worker.submit_rescue(audio, command_bias(self.draft.text), record)
@@ -4585,10 +4573,7 @@ class Session:
             if not self._edit_panel_only:
                 self.draft.set(text)
             # Against what the box opened on, not against the draft: see `_edit_opened`.
-            # Nothing is applied to the text — the user has already fixed it by hand, and
-            # a correction that corrected itself would be Flow arguing with the person
-            # who just typed. Only the *next* decode is biased, exactly as a spoken pair
-            # biases it.
+            # Only a later acceptance can add an inferred pair to the Dictionary.
             learned = self._learn_typed(self._edit_opened, text)
             self._emit("note", "edited by hand - listening again"
                        + (" (what arrived while you typed is one undo back)"

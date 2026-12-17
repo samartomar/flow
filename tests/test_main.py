@@ -87,6 +87,21 @@ def launch(platform: str, argv=(), **patches):
     return code, out.getvalue(), pill, session
 
 
+class TestRecognitionOptions(unittest.TestCase):
+    def test_decoder_overrides_are_rejected_before_launch(self):
+        import flow.__main__ as mod
+
+        for platform in ("win32", "darwin"):
+            for flag in ("--engine", "--partial-model", "--final-model", "--model", "--decode-device"):
+                with self.subTest(platform=platform, flag=flag), mock.patch.object(
+                        sys, "platform", platform), contextlib.redirect_stderr(io.StringIO()), \
+                        mock.patch.object(mod, "_run_app") as launch:
+                    with self.assertRaises(SystemExit) as error:
+                        mod.main([flag, "auto"])
+                    self.assertEqual(error.exception.code, 2)
+                    launch.assert_not_called()
+
+
 class TestAMacGetsHands(unittest.TestCase):
     """The Mac's chord and paste helper (`keys_mac`), as `main()` wires them.
 

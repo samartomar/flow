@@ -15,9 +15,8 @@ wrong for somebody:
   four groups — so a threshold tuned on one voice quietly means something different for
   another. A per-user reading turns an absolute bar into a relative one.
 
-  **The words.** Every "change X to Y" the user speaks is a labelled confusion pair
-  they produced themselves: the model wrote X, they wanted Y. That is exactly the
-  supervision `hotwords` needs, and it costs nothing to collect.
+  **The words.** Repeated edits become suggested Dictionary corrections.
+  Only the corrections the user accepts change future dictation.
 
 Everything is a plain JSON file under `~/.flow/`, readable and deletable by hand. It
 never leaves the machine — R9 is not a policy here, it is that there is no code in this
@@ -472,8 +471,7 @@ class Profile:
         #: this machine has no business being one tap from grounding a question.
         #: Additive, schema stays 1, bounded at MAX_WORKSPACES on save *and* load.
         self.workspaces: list[str] = []
-        #: "wrong -> right", counted. Counted rather than listed so a one-off does not
-        #: become a permanent bias.
+        #: Count edits so a single change never prompts a correction offer.
         self.pairs: Counter[str] = Counter()
         #: Utterances the router appended that the user then undid — the signature of a
         #: command read as dictation.
@@ -1123,31 +1121,16 @@ class Profile:
     def learn_pair(self, wrong: str, right: str) -> None:
         """Record one spoken correction as a confusion pair.
 
-        Two things here were quietly throwing away the corrections most worth keeping.
-
-        **Case-only fixes are the point, not a no-op.** The guard used to compare
-        `wrong.lower() == right.lower()`, which discards "priya" -> "Priya" — and
-        capitalising a name is the single most common vocabulary correction there is.
-        The model wrote the lower-case form and the user wants the upper-case one; that
-        is exactly the supervision `hotwords` needs. Only an *identical* string is a
-        genuine no-op.
-
-        **Punctuation split the counter.** Both sides come from a word-level diff of the
-        draft, so the same name arrives as "priya," in one sentence and "priya" in the
-        next — two keys, one count each, and a term corrected twice never reaches
-        `PROMOTE_AFTER` and is never learned at all. Stripped on *both* sides: the
-        right-hand side becomes a hotword verbatim, and "Priya," biases the decoder
-        toward a spelling with a comma welded to it.
+        Keep case-only fixes such as "priya" to "Priya". Strip punctuation on
+        both sides so the same name at the end of a sentence counts toward
+        the same Dictionary suggestion.
         """
         edge = ".,!?;:\"'"
         wrong, right = wrong.strip().strip(edge), right.strip().strip(edge)
         if not wrong or not right or wrong == right:
             return
         # A case fix that only *removes* capitals is formatting, not vocabulary:
-        # "RELEASE NOTES" -> "release notes" teaches a common phrase, and biasing the
-        # decoder toward common phrases is the measured harm in flow/lexicon.py, not the
-        # benefit. Going the other way — "priya" -> "Priya", "nasa" -> "NASA" — is a
-        # proper noun being marked as one, which is exactly what a hotword is for.
+        # Capitalizing a proper noun can be a useful Dictionary correction.
         #
         # Note this tests the pair, not the case of the result: "cube cuttle" ->
         # "kubectl" is not a case variant at all, and an all-lower-case identifier is
@@ -1155,18 +1138,14 @@ class Profile:
         if wrong.lower() == right.lower() and right == right.lower():
             return
         if len(right) > 40 or len(right.split()) > 4:
-            return  # a hotword, not a sentence
+            return  # Keep suggestions short.
         self.pairs[f"{wrong.lower()} -> {right}"] += 1
         if len(self.pairs) > MAX_PAIRS:
             for key, _ in self.pairs.most_common()[MAX_PAIRS:]:
                 del self.pairs[key]
 
     def learned_terms(self, promote_after: int = PROMOTE_AFTER) -> list[str]:
-        """The right-hand sides seen often enough to bias decoding toward (P4).
-
-        Only the target survives. The wrong reading is what the model already produces
-        unaided; feeding it back as a hotword would bias toward the mistake.
-        """
+        """Distinct replacement spellings from repeated corrections."""
         out = []
         for key, count in self.pairs.most_common():
             if count < promote_after:
@@ -1190,13 +1169,7 @@ class Profile:
     ) -> list[tuple[str, str]]:
         """Inferred corrections worth asking the user to declare.
 
-        Asking, and never doing. An inferred pair is a guess from a word-level diff, and
-        the difference between "seen twice" and "the user says so" is the whole reason
-        `learn_pair` feeds hotwords and not substitutions: a hotword biases toward a
-        spelling and changes no text, while a substitution rewrites what somebody said.
-        This does not move that line — it moves the *typing*, because a correction that
-        requires opening a text file and knowing the arrow syntax is one that will not
-        get written.
+        Repeated edits qualify for an offer. Only accepted corrections change text.
 
         `declared` is what the lexicon already contains, matched on the left side the
         way the file itself matches it: case-insensitively. A pair that has been acted
@@ -1216,21 +1189,11 @@ class Profile:
         return out
 
     def dismiss_pair(self, wrong: str, right: str) -> None:
-        """Never offer this one again. Does not unlearn it.
-
-        "Stop asking" is not "forget what you learned": the inferred *hotword* was never
-        the thing that needed consent, because it biases toward the right spelling and
-        rewrites nothing. Only the substitution did.
-        """
+        """Keep the count but stop offering this correction."""
         self.dismissed.add(f"{wrong.lower()} -> {right}")
 
     def learned_pairs(self, promote_after: int = PROMOTE_AFTER) -> list[tuple[str, str, int]]:
-        """(wrong, right, times) for every pair counted often enough to be biasing now.
-
-        The list `learned_terms` is built from, with its evidence attached: Flow Home's
-        Voice page shows what Flow learned and why, because a bias nobody can see is a
-        bias nobody can take back.
-        """
+        """Repeated corrections and counts for review in Flow Home."""
         out = []
         for key, count in self.pairs.most_common():
             if count < promote_after:
@@ -1241,8 +1204,7 @@ class Profile:
         return out
 
     def forget_pair(self, wrong: str, right: str) -> bool:
-        """Unlearn one pair: its count goes, and with it the bias toward `right`. True if
-        there was one. The file is untouched — a declared correction is the person's."""
+        """Forget the observation, preserving any declared Dictionary correction."""
         key = f"{wrong.lower()} -> {right}"
         if key not in self.pairs:
             return False
