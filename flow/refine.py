@@ -7,13 +7,13 @@ Reached only for genuine rewrite requests. Measured cost of one call is ~7 s and
 ~19.7 k tokens (PROGRESS.md, stage 2a), so `edits.py` keeps every literal correction
 away from here.
 
-Stream discipline matters: both CLIs write **only the answer to stdout** and put their
-banner, prompt echo and token accounting on **stderr**. Capturing them separately means
-no output parser is needed — merging them is what makes the output look polluted.
+Keep stdout separate from diagnostics. Antigravity also needs its final result
+extracted from the protocol stream before any text reaches the editor.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from . import acp, kinds
 
@@ -576,6 +576,11 @@ class Cli:
     #: `--safe-mode` does not stop Read, the folder grant is what it needs. The folder
     #: is the picture's own and holds nothing else (`flow/screen.py`).
     image_dir_flag: str = ""
+    # Providers with their own retention policy can require an explicit selection.
+    manual_only: bool = False
+    # Per-call copy only. Never attached to the registry or a rewrite.
+    conversation: object = field(default=None, compare=False, repr=False)
+    stream_answer: object = field(default=None, compare=False, repr=False)
 
 
 def sees_images(cli: Cli) -> bool:
@@ -685,20 +690,10 @@ def shown(cli: Cli, image: str) -> Cli:
 #: and any say over what the vendor sends where. That residue is in NEEDS_YOU with its
 #: shapes, not worked around here.
 #:
-#: **kiro-cli runs from an empty directory, not the workspace (2026-11-08).** The 35.8 s
-#: above was the visible half of a worse fact: the MCP servers kiro-cli starts on every
-#: `chat` are *executables the workspace names*, launched before `--trust-tools=` is ever
-#: consulted. An empty trust list stops kiro's own tools; it does not stop a cloned
-#: repository's `.kiro/settings/mcp.json` from running whatever command it lists, as the
-#: user, every time Flow asks kiro anything there. No kiro flag skips that startup and
-#: Flow does not rewrite other tools' settings, so the door Flow owns is the `cwd`:
-#: `neutral_cwd` launches kiro-cli from a fresh temporary directory. What kiro loses is
-#: the workspace's own `.kiro` steering, which is the same project customisation the
-#: codex and claude flags above already refuse; with an empty trust list its tools could
-#: not read the project anyway. The user's own global kiro settings still apply - those
-#: are theirs, not a repository's - and kiro goes back to the 4.3 s bare-directory figure.
+#: These defaults apply to Refine and standalone calls. Workspace Ask uses
+#: the native planner in _call and persists the session for future turns.
 #:
-#: **Neither codex nor claude keeps a record of the call (2026-11-23).** Each of them
+#: **Session history in standalone mode (2026-11-23).** Each CLI normally
 #: writes its own history of what it is asked, and Flow's History setting never reached
 #: it: with History off, every rewrite and every question was still on disk, in a folder
 #: that is not Flow's. Found by having to clean up after a test run of this app. claude
@@ -755,6 +750,12 @@ def shown(cli: Cli, image: str) -> Cli:
 #: name says `Error: Unknown feature flag: <name>` and exits 1 - measured with a
 #: made-up name - which is the failure described above: it is named, and the next CLI
 #: is tried.
+# Per-call overrides only. Keep the prompt out of process listings and avoid
+# loading project configuration. The CLI may retain its own conversations.
+_AGY_SETTINGS = json.dumps({"permissions": {"deny": [
+    "command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)",
+]}}, separators=(",", ":"))
+
 CANDIDATES: tuple[Cli, ...] = (
     Cli("codex", ("codex", "exec", "--skip-git-repo-check", "--ephemeral",
                   "--disable", "hooks",
@@ -768,6 +769,10 @@ CANDIDATES: tuple[Cli, ...] = (
         probe=(r"%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe",),
         timeout_sec=60.0, marker="kiro", neutral_cwd=True,
         model_flag="--model", effort_flag="--effort", tune_at=2),
+    Cli("agy", ("agy", "--mode", "plan", "--disable-slash-commands",
+                "--settings", _AGY_SETTINGS, "--input-format", "stream-json",
+                "--output-format", "stream-json"),
+        stdin_ok=True, neutral_cwd=True, manual_only=True, model_flag="--model"),
     Cli("opencode", ("opencode",), verified=False),
     Cli("copilot", ("copilot",), verified=False),
     Cli("gemini", ("gemini",), verified=False),
@@ -1009,12 +1014,12 @@ def resolve(cli: Cli) -> str | None:
 
 
 def available() -> list[Cli]:
-    """The CLIs that may be *invoked*: found here, and with a shape somebody has run.
+    """Agents eligible for automatic selection and fallback."""
+    return [c for c in CANDIDATES if c.verified and not c.manual_only and resolve(c)]
 
-    Keeps its old meaning exactly, which is what lets every existing caller —
-    `_invoke_any`, `Session._provider`, the pill's marker, the menu's picker — stay
-    correct without knowing `verified` exists.
-    """
+
+def selectable() -> list[Cli]:
+    """Installed agents the user can explicitly pin, including manual-only choices."""
     return [c for c in CANDIDATES if c.verified and resolve(c)]
 
 
@@ -1063,6 +1068,23 @@ def _call(cli: Cli, model: str, effort: str, prompt: str, *, timeout: float,
     agent that says it takes none is refused here rather than asked blind; to a one-shot
     CLI it goes the way that CLI was measured to take one (`shown`).
     """
+    if cli.conversation is not None:
+        from .voice_stream import planner_args
+        from . import codex_daemon
+        use_acp = False
+        workspace = bool(cli.conversation.excerpts and cwd)
+        if workspace and not os.path.isdir(cwd):
+            return None, "The selected workspace is unavailable."
+        if cli.name == "codex":
+            from contextlib import nullcontext
+            folder = nullcontext(cwd) if workspace else tempfile.TemporaryDirectory(prefix="flow-cli-")
+            with folder as root:
+                return codex_daemon.ask_workspace(
+                    cli.conversation, prompt, cwd=root,
+                    exe=resolve(cli), env=_agent_env(cli), model=model, effort=effort,
+                    timeout=sane_timeout(timeout), cancel=cancel, on_chunk=on_chunk, image=image)
+        cli = replace(cli, neutral_cwd=not workspace,
+                      argv=(cli.argv[0], *planner_args(cli.name, cli.conversation)))
     if session_id or (use_acp and cli.name in acp.ROUTES and not cli.neutral_cwd):
         if cancel is not None and cancel.is_set():
             return None, f"{cli.name} was cancelled"
@@ -1103,11 +1125,13 @@ def _invoke_any(
     skipped: list[str] | None = None,
     model: str = "",
     effort: str = EFFORT_DEFAULT,
+    preferences: dict | None = None,
     health: Health | None = None,
     use_acp: bool = False,
     on_chunk=None,
     session_id: str = "",
     image: str | None = None,
+    conversation=None,
 ) -> tuple[str | None, str, Cli | None]:
     """Run `prompt`, falling through the preference order until one CLI answers.
 
@@ -1207,6 +1231,8 @@ def _invoke_any(
 
     reasons: list[str] = []
     for candidate in candidates:
+        if conversation is not None:
+            candidate = replace(candidate, conversation=conversation, stream_answer=on_chunk)
         left = deadline - time.monotonic()
         if left <= 0:
             # Named rather than silently skipped: "codex timed out" followed by nothing
@@ -1214,11 +1240,12 @@ def _invoke_any(
             # fallback was built to end.
             reasons.append(f"no time left to try {candidate.name}")
             break
-        # Tuned here rather than at the pin, so a fallback is asked for the same model
-        # and effort as the first choice. A walk that quietly reverted to a CLI's own
-        # defaults the moment the first candidate failed would be slowest exactly when
-        # the user is already waiting longest.
-        out, reason = _call(candidate, model, effort, prompt, timeout=timeout, cwd=cwd,
+        # A model ID belongs to one provider, including during fallback.
+        prefs = preferences or {}
+        chosen_model = prefs.get("models", {}).get(candidate.name, model)
+        default_kiro = candidate.name == "kiro-cli" and prefs.get("models", {}).get(candidate.name) == ""
+        level = prefs.get("efforts", {}).get(candidate.name, "default" if default_kiro else effort)
+        out, reason = _call(candidate, chosen_model, level, prompt, timeout=timeout, cwd=cwd,
                             cancel=cancel, cap=left, use_acp=use_acp, on_chunk=on_chunk,
                             image=image)
         if out is not None:
@@ -1392,6 +1419,12 @@ def _agent_env(cli: Cli, base: dict[str, str] | None = None) -> dict[str, str]:
     keep_aws = cli.name == _KEEPS_AWS or (cli.name == "claude" and _claude_on_bedrock(env))
     for name in list(env):
         upper = name.upper()
+        # Inherited Git paths can silently redirect status to a different checkout.
+        if cli.conversation is not None and upper in (
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+            del env[name]
+            continue
         if upper.startswith("AWS_") and keep_aws:
             continue
         if upper in _SECRET_NAMES or upper.startswith(_SECRET_PREFIXES):
@@ -1426,7 +1459,8 @@ class _Streams:
     child that never reads stdin must not be able to wedge the write.
     """
 
-    def __init__(self, proc: subprocess.Popen, prompt: str | None) -> None:
+    def __init__(self, proc: subprocess.Popen, prompt: str | None, events=None) -> None:
+        self.events = events
         self.over = ""
         self._parts: dict[str, list[str]] = {"out": [], "err": []}
         self._threads = [
@@ -1454,7 +1488,8 @@ class _Streams:
         parts, total = self._parts[key], 0
         try:
             while True:
-                chunk = stream.read(_READ_CHARS)
+                structured = self.events is not None and key == "out"
+                chunk = stream.readline(limit - total + 1) if structured else stream.read(_READ_CHARS)
                 if not chunk:
                     return
                 if total + len(chunk) > limit:
@@ -1463,6 +1498,8 @@ class _Streams:
                     return
                 parts.append(chunk)
                 total += len(chunk)
+                if structured:
+                    self.events.line(chunk)
         except (OSError, ValueError):
             return
         finally:
@@ -1571,6 +1608,9 @@ def _invoke(
     if cancel is not None and cancel.is_set():
         return None, f"{cli.name} was cancelled"
 
+    if cli.conversation is not None and not cli.neutral_cwd and not (cwd and os.path.isdir(cwd)):
+        return None, "The selected workspace is unavailable. Choose another folder."
+
     # Launch what `available()` found, not the name it looked up. The two resolvers do
     # not agree on Windows: `shutil.which` honours `PATHEXT` and finds `codex.cmd`, while
     # `CreateProcess` — which is what a bare name in `Popen` reaches — searches PATH
@@ -1608,6 +1648,63 @@ def _invoke(
             scratch.cleanup()
 
 
+_AGY_EMPTY = "Antigravity returned no usable answer"
+
+
+def _agy_result(out: str, err: str, code: int) -> tuple[str | None, str]:
+    """Only the single successful final response can become a paste or an answer."""
+    result = None
+    step_index = None
+    chunks = []
+    complete = False
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return None, "agy returned invalid JSON"
+        if not isinstance(event, dict) or result is not None:
+            return None, "agy returned an unexpected event"
+        if event.get("event") == "step_update":
+            # A completed answer can be delivered entirely as deltas. Only the
+            # last step can supply it. Never use tool, reasoning or partial text.
+            step = event.get("step_update")
+            if not isinstance(step, dict):
+                return None, "agy returned an invalid step"
+            index = step.get("step_index")
+            state = step.get("state")
+            delta = step.get("text_delta", "")
+            if (step.get("step_type") != "agent_response" or type(index) is not int
+                    or state not in ("ACTIVE", "DONE") or not isinstance(delta, str)):
+                step_index, chunks, complete = None, [], False
+                continue
+            if index != step_index:
+                step_index, chunks = index, []
+            complete = state == "DONE"
+            chunks.append(delta)
+        if event.get("event") == "result":
+            result = event.get("result")
+            if not isinstance(result, dict):
+                return None, "agy returned an invalid result"
+    if code or not result or result.get("status") != "SUCCESS":
+        detail = (err + str((result or {}).get("error", ""))).lower()
+        if any(word in detail for word in ("authentication", "not signed in", "log in", "login")):
+            return None, "Sign in to Antigravity with agy login in Terminal, then try again."
+        return None, "Antigravity failed. Check available models with agy models."
+    answer = result.get("response")
+    if complete and (answer is None or isinstance(answer, str) and not answer.strip()):
+        answer = "".join(chunks)
+    if answer is None or isinstance(answer, str) and not answer.strip():
+        if result.get("denied_actions"):
+            return None, ("Antigravity denied a requested action. Check the selected "
+                          "workspace or include the relevant text in your question.")
+        return None, _AGY_EMPTY
+    if not isinstance(answer, str) or "\x00" in answer:
+        return None, "Antigravity returned invalid answer text"
+    return answer.strip(), ""
+
+
 def _run(cli: Cli, executable: str, prompt: str, *, timeout: float, cwd: str | None,
          cancel: threading.Event | None, cap: float | None) -> tuple[str | None, str]:
     """The process half of `_invoke`: start it, feed it, wait for it within limits."""
@@ -1642,7 +1739,13 @@ def _run(cli: Cli, executable: str, prompt: str, *, timeout: float, cwd: str | N
         # has already spent.
         wait = min(wait, cap)
     deadline = time.monotonic() + wait
-    streams = _Streams(proc, prompt if cli.stdin_ok else None)
+    if cli.name == "agy":
+        prompt = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+    events = None
+    if cli.conversation is not None:
+        from .voice_stream import AnswerStream
+        events = AnswerStream(cli.name, cli.stream_answer, cli.conversation)
+    streams = _Streams(proc, prompt if cli.stdin_ok else None, events)
     while True:
         if streams.over:
             break
@@ -1664,9 +1767,28 @@ def _run(cli: Cli, executable: str, prompt: str, *, timeout: float, cwd: str | N
     except subprocess.TimeoutExpired:
         return _abandon(proc, f"{cli.name} timed out after {wait:.0f}s", streams)
     out, err = streams.text()
+    if cli.name == "agy":
+        answer, reason = _agy_result(out, err, proc.returncode)
+        if cli.conversation is not None and answer:
+            result = json.loads(out.strip().splitlines()[-1])["result"]
+            cid = result.get("conversation_id")
+            if isinstance(cid, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}", cid):
+                cli.conversation.native_id = cid
+        return answer, reason
 
+    if events is not None and events.limited:
+        return None, f"{cli.name} usage limit reached. Try later or choose another agent."
     if proc.returncode != 0:
+        if events is not None:
+            return None, f"{cli.name} exited {proc.returncode}. Check Agents & Models."
         return None, f"{cli.name} exited {proc.returncode}: {_why(err, out, prompt)}"
+    if events is not None:
+        answer = events.result
+        if events.failed or not isinstance(answer, str) or not answer.strip() or "\0" in answer:
+            return None, f"{cli.name} did not complete a spoken answer"
+        if isinstance(events.session, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}", events.session):
+            cli.conversation.native_id = events.session
+        return answer, ""
     return out, ""
 
 
@@ -1965,12 +2087,14 @@ def refine(
     timeout: float = TIMEOUT_SEC,
     cwd: str | None = None,
     polish: bool = False,
+    full_text: bool = False,
     context: list[str] | None = None,
     cancel: threading.Event | None = None,
     skipped: list[str] | None = None,
     app: str = "",
     model: str = "",
     effort: str = EFFORT_DEFAULT,
+    preferences: dict | None = None,
     kind: str = kinds.PROMPT,
     name: str = "",
     instructions: str | None = None,
@@ -2008,7 +2132,7 @@ def refine(
     always be non-destructive: the caller keeps the pre-edit draft, so a CLI that is
     slow, missing or misbehaving degrades the feature instead of losing the user's words.
     """
-    head, tail = _split_tail(text)
+    head, tail = ("", text) if full_text else _split_tail(text)
     prompt = (
         brief(kind, tail, name, instructions)
         if polish
@@ -2029,7 +2153,7 @@ def refine(
 
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
-        model=model, effort=effort, health=health, use_acp=use_acp,
+        model=model, effort=effort, preferences=preferences, health=health, use_acp=use_acp,
     )
     if out is None:
         return None, reason
@@ -2060,12 +2184,14 @@ def ask(
     skipped: list[str] | None = None,
     model: str = "",
     effort: str = EFFORT_DEFAULT,
+    preferences: dict | None = None,
     health: Health | None = None,
     use_acp: bool = False,
     on_chunk=None,
     session_id: str = "",
     image: str | None = None,
     image_app: str = "",
+    conversation=None,
 ) -> tuple[str | None, str]:
     """P9: put a question to the agent CLI and return its answer.
 
@@ -2091,38 +2217,54 @@ def ask(
     *is* commentary — that is what was asked for — so that guard would reject every
     correct result.
 
-    `context` is the same thread tail P6 already keeps. There is no persistent CLI
-    process: continuity is re-sent, not held open. That keeps R11 (the CLI is never on
-    the hot path) and R8 (a long session costs what a short one costs) intact, and it
-    means a crashed or upgraded CLI cannot take the conversation with it.
+    Workspace conversations use the provider's native session and the full
+    question. The brief, context replay and answer limits apply to legacy calls.
 
     Returns `(answer, cli_name)` or `(None, reason)`. Failure is always non-destructive:
     the caller keeps the draft, so an absent or slow CLI degrades converse mode to
     dictate mode rather than losing what was said.
     """
-    _, tail = _split_tail(question)
-    prompt = (
-        _ASK_ARTIFACT_PROMPT.format(text=tail)
-        if artifact
-        else _ASK_PROMPT.format(text=tail, sentences=sentences)
-    )
-    if context:
-        prior = chr(10).join(f"- {turn}" for turn in context)
-        prompt = (
-            "EARLIER IN THIS CONVERSATION (for continuity - do not answer these again):"
-            + chr(10) + prior + chr(10) + chr(10) + prompt
-        )
-    if image:
+    if (cwd or conversation is not None) and not session_id:
+        from .voice_workspace import Conversation, ask_input
+        conversation = conversation or Conversation()
+        prompt = ask_input(question, cwd if conversation.excerpts else None)
+        if conversation.provider:
+            cli = named(conversation.provider)
+            if not cli:
+                return None, "The conversation's agent is unavailable."
+        if cli is not None:
+            cli = replace(cli, conversation=conversation, stream_answer=on_chunk)
+    else:
+        _, tail = _split_tail(question)
+        prompt = (_ASK_ARTIFACT_PROMPT.format(text=tail) if artifact
+                  else _ASK_PROMPT.format(text=tail, sentences=sentences))
+        if context:
+            prior = "\n".join(f"- {turn}" for turn in context)
+            prompt = ("EARLIER IN THIS CONVERSATION (for continuity - do not answer these again):"
+                      + "\n" + prior + "\n\n" + prompt)
+    if image and (conversation is None or not cli or cli.name != "codex"):
         prompt += _SCREEN_LINE.format(path=image, app=f" ({image_app})" if image_app else "")
-
-    out, reason, chosen = _invoke_any(
-        cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
-        model=model, effort=effort, health=health, use_acp=use_acp, on_chunk=on_chunk,
-        session_id=session_id, image=image,
-    )
+    agy = conversation is None and cli is not None and cli.name == "agy"
+    options = dict(cwd=cwd, cancel=cancel, skipped=skipped, model=model, effort=effort,
+                   preferences=preferences, health=health, use_acp=use_acp,
+                   on_chunk=on_chunk, session_id=session_id, image=image)
+    if conversation is not None and cli is None:
+        options["conversation"] = conversation
+    deadline = time.monotonic() + sane_timeout(timeout) if agy else 0
+    out, reason, chosen = _invoke_any(cli, prompt, timeout=timeout, **options)
+    # Only retry an empty successful Ask. Preserve provider, cancellation and total wait.
+    if agy and out is None and reason == _AGY_EMPTY and not (cancel and cancel.is_set()):
+        remaining = deadline - time.monotonic()
+        if remaining >= 1:
+            out, reason, chosen = _invoke_any(
+                cli, prompt + "\nReturn a nonempty final answer, even if you can only explain a limitation.",
+                timeout=remaining, **options)
     if out is None:
         return None, reason
 
+    if conversation is not None:
+        conversation.provider = chosen.name
+        return out.strip(), chosen.name
     answer = _clean(out, chosen)
     if not answer:
         return None, f"{chosen.name} returned nothing"

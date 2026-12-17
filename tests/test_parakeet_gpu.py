@@ -535,7 +535,7 @@ class TestTheGpuTranscriber(_Case):
         self.install_model()
         self.install_runtime()
         self.assertIsInstance(parakeet.make_transcriber("gpu"), parakeet.ParakeetGpuTranscriber)
-        self.assertIsInstance(parakeet.make_transcriber("auto"), parakeet.ParakeetGpuTranscriber)
+        self.assertIsInstance(parakeet.make_transcriber("auto"), parakeet.ParakeetTranscriber)
         self.assertEqual(type(parakeet.make_transcriber("int8")), parakeet.ParakeetTranscriber)
 
     def test_word_confidence_is_the_mean_and_never_a_fabricated_one(self):
@@ -859,14 +859,14 @@ class TestTheShippedGpuTables(unittest.TestCase):
 
 
 class TestTheGpuVariantIsAProfileChoice(_Case):
-    def test_it_is_a_choice_and_auto_prefers_it_when_it_is_here(self):
+    def test_auto_keeps_english_on_vulkan_with_v3_cached(self):
         from flow.profile import PARAKEET_MODELS
 
         self.assertIn("gpu", PARAKEET_MODELS)
         self.assertEqual(PARAKEET_MODELS, parakeet.VARIANT_CHOICES)
         self.install_runtime()
         self.install_model()
-        self.assertEqual(parakeet.resolve_variant("auto"), "gpu")
+        self.assertEqual(parakeet.resolve_variant("auto"), "v2-int8")
         self.assertEqual(parakeet.resolve_variant("fp32"), "fp32")  # an explicit choice wins
 
     def test_auto_skips_it_when_there_is_no_backend_even_with_the_files(self):
@@ -874,7 +874,7 @@ class TestTheGpuVariantIsAProfileChoice(_Case):
         self.install_model()
         with mock.patch.object(parakeet, "gpu_backend", return_value=("", "no GPU")), \
                 mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")):
-            self.assertNotEqual(parakeet.resolve_variant("auto"), "gpu")
+            self.assertEqual(parakeet.resolve_variant("auto"), "v2-int8")
 
     def test_the_model_alone_is_not_the_variant_the_helper_is_part_of_it(self):
         self.install_model()
@@ -882,23 +882,17 @@ class TestTheGpuVariantIsAProfileChoice(_Case):
         self.install_runtime()
         self.assertTrue(parakeet.model_present("gpu"))
 
-    def test_a_machine_without_the_addon_is_offered_what_it_can_run(self):
-        with mock.patch.object(parakeet, "runtime_installed",
-                               return_value=(False, parakeet.INSTALL_HINT)):
-            self.assertEqual(parakeet.resolve_variant("auto"), "gpu")
-        with mock.patch.object(parakeet, "runtime_installed",
-                               return_value=(False, parakeet.INSTALL_HINT)), \
-                mock.patch.object(parakeet, "gpu_backend", return_value=("", "none")):
-            self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
-        with mock.patch.object(parakeet, "runtime_installed", return_value=(True, "")):
-            self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
+    def test_auto_uses_only_qualified_english_gpu_builds(self):
+        for backend in ("cuda", "metal"):
+            with mock.patch.object(parakeet, "gpu_backend", return_value=(backend, "")):
+                self.assertEqual(parakeet.resolve_variant("auto"), "v2-gpu")
 
     def test_the_gpu_build_needs_no_addon_and_the_others_still_do(self):
         with mock.patch.object(parakeet, "runtime_installed",
                                return_value=(False, parakeet.INSTALL_HINT)):
             self.assertEqual(parakeet.missing_runtime("gpu"), "")
-            self.assertEqual(parakeet.missing_runtime("fp32"), parakeet.ADDON_HINT)
-            self.assertEqual(parakeet.missing_runtime("int8"), parakeet.ADDON_HINT)
+            self.assertEqual(parakeet.missing_runtime("fp32"), parakeet.INSTALL_HINT)
+            self.assertEqual(parakeet.missing_runtime("int8"), parakeet.INSTALL_HINT)
         with mock.patch.object(parakeet, "gpu_backend", return_value=("", "no GPU here")):
             self.assertEqual(parakeet.missing_runtime("gpu"), "no GPU here")
 
@@ -930,61 +924,9 @@ class TestTheGpuVariantIsAProfileChoice(_Case):
 
 
 class TestTheMainPathKnowsTheGpuBuild(unittest.TestCase):
-    def pick(self, engine, saved, variant, missing="", model=True):
-        from flow.__main__ import _engine
-
-        said = []
-        with mock.patch.object(parakeet, "missing_runtime", return_value=missing), \
-                mock.patch.object(parakeet, "model_present", return_value=model), \
-                mock.patch.object(parakeet, "fetch") as fetching, \
-                mock.patch.object(parakeet, "download_size", return_value=976_492_004), \
-                mock.patch("flow.__main__.say", said.append):
-            got = _engine(mock.Mock(engine=engine), saved=saved,
-                          variant=variant)
-        return got, said, fetching
-
-    def test_a_saved_gpu_choice_with_no_backend_falls_back_with_the_backends_reason(self):
-        (engine, _w), said, fetching = self.pick("auto", "parakeet", "gpu",
-                                                 missing="no GPU with a CUDA or Vulkan driver")
-        self.assertEqual(engine, "whisper")
-        self.assertIn("no GPU with a CUDA or Vulkan driver", " ".join(said))
-        fetching.assert_not_called()
-
-    def test_a_saved_gpu_choice_that_is_ready_is_parakeet(self):
-        (engine, why), _s, fetching = self.pick("auto", "parakeet", "gpu")
-        self.assertEqual(engine, "parakeet")
-        fetching.assert_not_called()
-
-    def test_saved_gpu_weights_with_the_wrong_helper_name_the_missing_backend(self):
-        from flow.__main__ import _saved_parakeet_engine
-
-        with mock.patch.object(parakeet, "gpu_backend", return_value=("vulkan", "")), \
-                mock.patch.object(parakeet, "runtime_present",
-                                  side_effect=lambda backend: backend == "cuda"), \
-                mock.patch.object(parakeet, "model_present",
-                                  side_effect=lambda key, model_dir=None: model_dir is not None), \
-                mock.patch.object(parakeet, "fetch") as fetching, \
-                mock.patch("flow.__main__.say") as say:
-            self.assertEqual(_saved_parakeet_engine("gpu")[0], "whisper")
-        self.assertIn("Vulkan helper", say.call_args.args[0])
-        here = "this Mac" if sys.platform == "darwin" else "this PC"
-        self.assertIn(f"model files are already on {here}", say.call_args.args[0])
-        fetching.assert_not_called()
-
-    def test_the_flag_downloads_the_gpu_build_saying_both_sources_and_the_total(self):
-        (engine, _w), said, fetching = self.pick("parakeet", "whisper", "gpu", model=False)
-        self.assertEqual(engine, "parakeet")
-        fetching.assert_called_once()
-        self.assertEqual(fetching.call_args.args[0], "gpu")
-        self.assertIn("huggingface.co and github.com", said[0])
-        self.assertIn("931 MB", said[0])
-        self.assertTrue(all(s.isascii() for s in said))
-
     def test_the_factory_builds_the_gpu_transcriber_for_a_gpu_choice(self):
-        from flow.__main__ import _parakeet_transcriber
-
         with mock.patch.object(parakeet, "model_present", return_value=True):
-            t = _parakeet_transcriber(None, "gpu")
+            t = parakeet.make_transcriber("gpu")
         self.assertIsInstance(t, parakeet.ParakeetGpuTranscriber)
 
 
@@ -1024,6 +966,15 @@ class TestEachBuildSaysWhatItIs(unittest.TestCase):
                              variant.revision)
             self.assertIn("onnx-asr", got)
             self.assertIn("onnxruntime", got)
+
+    def test_english_gpu_keeps_its_own_weights_and_reports_the_real_backend(self):
+        with mock.patch.object(parakeet, "gpu_backend", return_value=("metal", "")):
+            asr = parakeet.make_transcriber("v2-gpu")
+            got = dict(asr.identity())
+            self.assertEqual(got["model:parakeet-tdt-0.6b-v2-gpu"],
+                             "07a08a3a405d20c5434b9a1442f6e6cf571f57ad")
+            self.assertEqual(got["parakeet.cpp"], "v0.6.1-metal")
+            self.assertEqual(parakeet.VARIANTS[asr.variant].bytes, 903_835_936)
 
     def test_the_gpu_build_names_the_helper_that_actually_runs(self):
         got = dict(parakeet.ParakeetGpuTranscriber(backend="cuda").identity())

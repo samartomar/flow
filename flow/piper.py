@@ -382,6 +382,9 @@ class Synth:
                         if epoch != self._epoch:
                             return
                     stream.write(bytes(pending[i:i + CHUNK_FRAMES * 2]))
+                    with self._lock:
+                        if self._epoch == epoch and self.started_at is None:
+                            self.started_at = time.monotonic()
                 if done:
                     break
                 item = q.get()
@@ -426,6 +429,7 @@ class Synth:
             # Set before either worker starts, for the reason `speak.Speaker.say` gives:
             # the microphone has to be gated before the first sample, or the reply's
             # opening syllable is transcribed as the user's.
+            self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
         threading.Thread(target=self._synthesise, args=(text, q, epoch),

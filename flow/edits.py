@@ -181,7 +181,7 @@ _RECALL = re.compile(
 #: R5/P7. One word presses Send; a second presses Send and then submits with Enter.
 #:
 #: Chosen by the owner 2026-08-01, and **the order is the safety argument**: whole-
-#: utterance matching means a decode that loses a word from "enter boom" yields "enter"
+#: utterance matching means a decode that loses a word from "go boom" yields "go"
 #: (no trigger at all) or "boom" (paste without submit). Degradation falls away from
 #: execution, never toward it — which is the property that makes a two-word execute
 #: trigger acceptable at all.
@@ -192,7 +192,7 @@ _RECALL = re.compile(
 #: is renaming the default *in code* on a NEEDS_YOU report — not asking the owner to
 #: hand-edit `profile.json`, which they have said they will not do.
 SEND_WORD = "boom"
-SEND_ENTER_WORD = "enter boom"
+SEND_ENTER_WORD = "go boom"
 
 #: The words the right-click menu will offer, and the whole list of them: there is no
 #: free-text entry anywhere, because a word typed into a dialog cannot be measured before
@@ -223,11 +223,11 @@ def enter_word(word: str) -> str:
     """The Send-then-Enter variant of a trigger word, in the order that degrades safely.
 
     Derived rather than asked for, and always in this order: a decode that loses a word
-    from "enter tango" yields "enter" (no trigger at all) or "tango" (paste without
+    from "go tango" yields "go" (no trigger at all) or "tango" (paste without
     submit). Reversing it would make a lost word *upgrade* a paste into a submit, which
     is the one direction a spoken execute trigger may not fail in.
     """
-    return f"enter {word.strip()}".strip()
+    return f"go {word.strip()}".strip()
 
 
 def _trigger(utterance: str, words: tuple[str, str]) -> str | None:
@@ -238,7 +238,7 @@ def _trigger(utterance: str, words: tuple[str, str]) -> str | None:
     after the lead-in the rest of this module already strips, and after the punctuation
     Whisper adds — "Boom." is the same word.
 
-    The longer word is tested first: "enter boom" ends in the plain word, and testing in
+    The longer word is tested first: "go boom" ends in the plain word, and testing in
     the other order would make the suffix unreachable.
     """
     stripped = _strip(_LEAD_ONLY.sub("", utterance)).lower()
@@ -920,7 +920,7 @@ def _plan_exact(utterance: str, draft: str = "") -> Plan:
     # After `_TAKE_REPLY`, and the order is the whole reason both can exist: "keep that
     # answer" moves it into the draft and "keep note" files it, and they share a verb.
     # Testing the more specific one first is what keeps the shared verb from being
-    # ambiguous — the same argument `_trigger` makes about "enter boom" ending in "boom".
+    # ambiguous — the same argument `_trigger` makes about "go boom" ending in "boom".
     if _KEEP_NOTE_BARE.match(u):
         return Plan("note")
 

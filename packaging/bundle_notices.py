@@ -10,6 +10,9 @@ def bundle(destination):
     for name in ("THIRD-PARTY-NOTICES.md", "THIRD-PARTY-SOURCES.md"):
         copyfile(packaging / name, destination / name)
     copyfile(packaging.parent / "LICENSE", destination / "LICENSE")
+    for path in destination.rglob("*"):
+        if path.name.lower().replace("-", "_").startswith(("faster_whisper", "ctranslate2")):
+            raise RuntimeError(f"Retired recognizer in bundle: {path}")
     found = set()
     for dist in distributions():
         name = dist.metadata["Name"]
@@ -26,7 +29,7 @@ def bundle(destination):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 copyfile(source, target)
                 found.add(name.lower().replace("_", "-"))
-    missing = {"piper-tts", "edge-tts", "av"} - found
+    missing = {"piper-tts", "edge-tts", "av", "onnx-asr", "onnxruntime"} - found
     if missing:
         raise RuntimeError(f"Missing bundled license texts for {sorted(missing)}")
 

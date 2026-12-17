@@ -27,6 +27,17 @@ class LiveSettings(unittest.TestCase):
     def post(self, **body):
         return self.home.call("POST", "/api/settings/ask-live", body)
 
+    def test_hands_free_uses_dictation_phrase_on_both_platforms(self):
+        for mac in (True, False):
+            with mock.patch("flow.home.services.settings_speech_agent._has_live", return_value=mac):
+                self.home.profile.send_enter_word = "go tango"
+                code, data = self.post(hands_free_excerpts=False)
+                self.assertEqual(code, 200)
+                self.assertEqual(data["hands_free_enter"], "go tango")
+                self.assertIs(data["hands_free_excerpts"], False)
+                self.assertEqual(self.post(hands_free_excerpts="false")[0], 400)
+        self.live.toggle.assert_not_called()
+
     def test_enabling_does_not_download_or_start_capture(self):
         code, data = self.home.call("GET", "/api/settings")
         self.assertEqual(code, 200)
@@ -82,14 +93,15 @@ for (const file of process.argv.slice(1)) vm.runInNewContext(fs.readFileSync(fil
 const ctx = {api: (path, body) => calls.push([path, body]), run: fn => fn(), current: () => 'settings'};
 const settings = window.FlowSettings;
 assert.doesNotMatch(settings.render("speech", {}, ctx), /Ask Live/);
-const data = {ask_live: {enabled: false, packs: [
+const data = {hands_free_enter:'go tango', ask_live: {enabled: false, packs: [
   {id: 'qwen', title: 'Qwen', size: '1.6 GB', description: 'Voice', state: 'available'},
   {id: 'small', title: 'Small', size: '2.8 GB', state: 'downloading', progress: 44},
   {id: 'problem', title: 'Test', state: 'error', error: '<offline>'},
   {id: 'ready', title: 'Installed voice', state: 'installed'},
 ]}};
 const html = settings.render('speech', data, ctx);
-assert.match(html, /Ask Flow/);
+assert.match(html, /go tango/);
+assert.doesNotMatch(html, /Ask Flow/);
 assert.match(html, /aria-label="Ask Live"/);
 assert.match(html, /1.6 GB/);
 assert.match(html, /44%/);

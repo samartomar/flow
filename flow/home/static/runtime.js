@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const routes = new Set(("home today history notes dictate refine voice styles ask lenses models " +
+  const routes = new Set(("home today history notes dictate refine transforms voice styles ask answer-styles perspectives models " +
     "settings settings_listening settings_shortcuts settings_speech_agent settings_mac_data start first_run").split(" "));
   const pages = {}, loads = {};
   const register = (name, page) => {
@@ -8,7 +8,7 @@
     pages[name] = page;
   };
   const ensure = (name) => {
-    if (!routes.has(name)) return Promise.resolve();
+    if (!routes.has(name) || ["perspectives", "answer-styles"].includes(name)) return Promise.resolve();
     if (pages[name]) return Promise.resolve(pages[name]);
     if (loads[name]) return loads[name];
     const asset = name === "home" ? "today" : name;

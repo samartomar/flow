@@ -7,18 +7,16 @@ cannot be reached. No real agent and no real `claude agents` run here.
 
 import json
 import os
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
-import flow.acp as acp
 import flow.sessions as sessions
 from flow.sessions import Open
 from flow.session import CONVERSE, Session
-from test_acp import ARGV, FakeAgent
+from test_acp import FakeAgent
 from test_ask_stream import FakeAsr, FakeMic, pump
 
 HERE = tempfile.gettempdir()
@@ -110,11 +108,21 @@ class Routed(unittest.TestCase):
         self.s.draft.set("why does the fallback key not register")
         with mock.patch("flow.session.ask", side_effect=fake), \
                 mock.patch("flow.sessions.find", side_effect=found):
-            self.s.send()
+            self.s._start_ask("why does the fallback key not register", live_task=True)
             return pump(self.s, lambda ev: any(e.kind in ("reply", "error") for e in ev), 5)
 
 
 class TestRouting(Routed):
+    def test_regular_workspace_ask_does_not_copy_an_unrelated_terminal(self):
+        self.s.toggle_mode(to=CONVERSE)
+        self.s.draft.set("why does the fallback key not register")
+        with mock.patch("flow.session.ask", return_value=("reply", "claude")) as ask, \
+                mock.patch("flow.sessions.find") as find:
+            self.s.send()
+            pump(self.s, lambda ev: not self.s.asking)
+            find.assert_not_called()
+            self.assertFalse(ask.call_args.kwargs["conversation"].native_id)
+
     def test_an_idle_session_hears_the_question(self):
         events = self.ask([open_session()], [("It is tried only at startup.", "claude")])
         self.assertEqual(self.calls[0]["session_id"], "term-idle")
@@ -162,7 +170,7 @@ class TestChoosingWhileItIsBusy(Routed):
         busy = mock.Mock(return_value=open_session(busy=True, sid="term-busy"))
         events, chose = [], []
         with mock.patch("flow.session.ask", side_effect=fake),                 mock.patch("flow.sessions.find", busy):
-            self.s.send()
+            self.s._start_ask("why does the fallback key not register", live_task=True)
             end = time.monotonic() + 5
             while time.monotonic() < end:
                 self.s.pump_results()

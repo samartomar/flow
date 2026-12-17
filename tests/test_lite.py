@@ -292,7 +292,7 @@ class TestTheEnterVariantCollapses(unittest.TestCase):
     """The one question the fence asks of Lite, answered and pinned.
 
     A refusal was the alternative and it is the wrong answer on `edits.enter_word`'s own
-    argument: a decode that drops a word from "enter boom" yields "boom", so a refusing
+    argument: a decode that drops a word from "go boom" yields "boom", so a refusing
     enter-variant would make the *degraded* decode the working case and the fuller
     utterance the broken one. That is the inversion the word order exists to prevent, and
     it must not come back one layer up.
@@ -314,9 +314,9 @@ class TestTheEnterVariantCollapses(unittest.TestCase):
     def test_both_spoken_triggers_reach_it_through_the_router(self):
         # End to end from the utterance, because the collapse has to survive the route,
         # not just the method call. The grammar keeps both words in Lite: somebody who
-        # learned "enter boom" in the full body will still say it.
+        # learned "go boom" in the full body will still say it.
         for said, expect in (("boom", "paste where you need it"),
-                             ("enter boom", "Enter is yours to press")):
+                             ("go boom", "Enter is yours to press")):
             with self.subTest(said=said):
                 s = session()
                 p = Pill(s, injector=False)
@@ -492,13 +492,13 @@ class TestTheSheetDropsWhatLiteDoesNotHave(unittest.TestCase):
                           in helpmod.rows(**kw))
 
     def test_lite_offers_the_plain_word_and_not_the_enter_variant(self):
-        text = self.flat(lite=True, send_words=("tango", "enter tango"))
+        text = self.flat(lite=True, send_words=("tango", "go tango"))
         self.assertIn("tango", text)
-        self.assertNotIn("enter tango", text)
+        self.assertNotIn("go tango", text)
 
     def test_full_mode_still_offers_both(self):
-        text = self.flat(send_words=("tango", "enter tango"))
-        self.assertIn("enter tango", text)
+        text = self.flat(send_words=("tango", "go tango"))
+        self.assertIn("go tango", text)
 
     def test_lite_has_no_hotkey_section_because_it_registers_none(self):
         hotkeys = mock.Mock(chosen={"toggle": "ctrl+shift+space"}, failed=[])

@@ -31,7 +31,7 @@ class DictateServiceTest(unittest.TestCase):
             {"wrong": "Kubernetis", "right": "Kubernetes", "used": 0,
              "source": "You added it"},
         ])
-        self.assertEqual(page["corrections"]["cap"], 64)
+        self.assertNotIn("cap", page["corrections"])
 
     def test_offer_names_the_workspace(self):
         h = Pumped(self)
@@ -78,19 +78,37 @@ class DictateServiceTest(unittest.TestCase):
             self.assertEqual(h.call("POST", remove, body)[0], 400)
             self.assertEqual(path.read_bytes(), line)
 
-    def test_shared_64_line_cap_refuses_an_extra_pair(self):
-        h = Pumped(self)
-        (h.folder / "lexicon.txt").write_text(
-            "".join(f"wrong{i} -> right{i}\n" for i in range(64)), encoding="utf-8")
-        status, page = h.call("POST", "/api/dictate/correction",
-                              {"wrong": "overflow", "right": "refused"})
-        self.assertEqual(status, 400)
-        self.assertIn("full at 64", page["error"])
-        self.assertEqual(len(h.call("GET", "/api/dictate")[1]["corrections"]["pairs"]), 64)
+    def test_correction_65_survives_restart_and_applies_in_dictate(self):
+        from test_session import FakeMic
+        from flow.lexicon import Lexicon
+        from flow.parakeet import ParakeetTranscriber
+        from flow.session import Session
 
-    def test_drawn_command_grammar_and_record_only_languages(self):
         h = Pumped(self)
-        h.profile.languages = ["en", "es"]
+        path = h.folder / "lexicon.txt"
+        original = "Grafana\n" + "".join(f"wrong{i} -> right{i}\n" for i in range(64))
+        path.write_text(original, encoding="utf-8")
+        status, page = h.call("POST", "/api/dictate/correction",
+                              {"wrong": "cube cuttle", "right": "kubectl"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(page["corrections"]["pairs"]), 65)
+        self.assertEqual(path.read_text(encoding="utf-8"), original + "cube cuttle -> kubectl\n")
+
+        asr = ParakeetTranscriber(lexicon=Lexicon(path))
+        mic = FakeMic()
+        mic.utterance()
+        with mock.patch.object(asr, "load"), mock.patch.object(
+                asr, "_recognise", return_value=("Run wrong0 and cube cuttle.", None, None)):
+            session = Session(asr=asr, mic=mic)
+            try:
+                session.start()
+                session.wait_idle(timeout=5)
+                self.assertEqual(session.draft.text, "Run right0 and kubectl.")
+            finally:
+                session.close()
+
+    def test_drawn_command_grammar_and_active_language(self):
+        h = Pumped(self)
         page = h.call("GET", "/api/dictate")[1]
         self.assertEqual(page["commands"], [
             {"say": "scratch that", "does": "Removes what you just said"},
@@ -99,21 +117,17 @@ class DictateServiceTest(unittest.TestCase):
             {"say": "make it shorter", "does": "Refines it shorter"},
             {"say": "new line · new paragraph", "does": "Breaks the line"},
             {"say": "boom", "does": "Sends a held draft"},
-            {"say": "enter boom", "does": "Sends and presses Enter"},
+            {"say": "go boom", "does": "Sends and presses Enter"},
             {"say": "done", "does": "Ends one piece of writing"},
         ])
         for phrase, kind in (("scratch that", "undo"),
                              ("change Tuesday to Thursday", "local"),
                              ("polish that", "semantic"), ("make it shorter", "semantic"),
                              ("new line", "local"), ("new paragraph", "local"),
-                             ("boom", "send_trigger"), ("enter boom", "send_trigger")):
+                             ("boom", "send_trigger"), ("go boom", "send_trigger")):
             with self.subTest(phrase=phrase):
                 self.assertEqual(edits.plan(phrase, "Meeting on Tuesday").kind, kind)
-        languages = page["voice"]["languages"]
-        self.assertEqual(languages["selected"], ["en", "es"])
-        self.assertFalse(languages["narrows_detection"])
-        self.assertIn("doesn't narrow detection yet", languages["note"])
-        self.assertIn("Hindi and Hinglish", languages["unsupported"])
+        self.assertEqual(page["voice"]["language"], h.call("GET", "/api/settings")[1]["speech_model"]["label"])
 
     def test_legacy_measure_response_also_draws_dictate(self):
         h = Pumped(self)
@@ -171,20 +185,18 @@ const data = {
   corrections: {pairs: [
     {wrong: 'Cloud code', right: 'Claude Code', used: 22, source: 'From your fixes'},
     {wrong: 'a c p', right: 'ACP', used: 0, source: 'You added it'},
-  ], learned: [{wrong: 'retry budget', right: 'retry_budget', times: 2, status: 'offer'}], cap: 64, legacy_lines: 0},
+  ], learned: [{wrong: 'retry budget', right: 'retry_budget', times: 2, status: 'offer'}]},
   commands: [{say: 'scratch that', does: 'Removes what you just said'}],
   voice: {accuracy: {percent: 94, previous_percent: 91, trend: 'up', measured_at: 1762166400},
           history: [{at: 1762166400, errors_per_hundred: 9}, {at: 1762252800, errors_per_hundred: 6}],
           tune: {state: 'idle', last: {device: 'MacBook Pro Microphone', at: '03 Nov 2026', seconds: 45}},
-          check: {state: 'idle'}, languages: {selected: ['en', 'es'],
-          choices: [{code: 'en', name: 'English'}, {code: 'es', name: 'Español'}],
-          note: "Your answer is saved, but it doesn't narrow detection yet.",
-          unsupported: "Hindi and Hinglish speech isn't supported. English with an Indian accent is."}},
+          check: {state: 'idle'}, language: 'English only'},
   chain: {state: 'idle', steps: []}, shortcuts: {dictate: 'ctrl+win'},
 };
 (async () => {
   let html = page.render(data, context);
-  assert.match(html, /2 of 64 corrections/);
+  assert.match(html, /2 corrections/);
+  assert.doesNotMatch(html, /Vocabulary|Add word|Whisper/);
   assert.match(html, /<h1>Dictionary/);
   assert.match(html, /Voice commands/);
   assert.match(html, /From your fixes/);
@@ -217,8 +229,7 @@ const data = {
   assert.match(html, /94% of your words right the first time/);
   assert.match(html, /Up from 91%/);
   assert.match(html, /MacBook Pro Microphone, this room/);
-  assert.match(html, /English, Español/);
-  assert.match(html, /Hindi and Hinglish/);
+  assert.match(html, /English only/);
   assert.doesNotMatch(html, /doesn't narrow detection yet/);
   assert.match(html, /Tune again/);
   assert.match(html, /Change/);

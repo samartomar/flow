@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import threading
 
+from ... import clean
 from .. import api as _api
 from . import SERVICES
 
-SAMPLE = "um invite the team to lunch on friday at noon"
+SAMPLE = "Tell the team the release moved to Thursday and ask who can help test on Wednesday."
 SAMPLE_EXAMPLES = {
-    "prompt": "Write a short message inviting the team to lunch on Friday at noon.",
-    "email": "Hi team,\nWould you like to join me for lunch on Friday at noon?",
-    "message": "Team lunch on Friday at noon? 🥗",
-    "tidy": "Invite the team to lunch on Friday at noon.",
+    "prompt": "Write a team update announcing Thursday’s release. Ask who can help test on Wednesday.",
+    "email": "Hi team,\nThe release has moved to Thursday. Who can help with testing on Wednesday?",
+    "message": "Release moved to Thursday. Anyone free to test on Wednesday?",
+    "tidy": "Tell the team the release moved to Thursday. Ask who can help test on Wednesday.",
 }
 TUNE_CLAUSES = {
     "keep": "Keep my wording where it already works.",
@@ -62,6 +63,8 @@ class RefineService:
             writing["mac_apps"] = suggestions()
             writing["delivery"] = getattr(self.api.profile, "refine_fallback", "notes")
         return {**writing, "styles": styles, "sample": SAMPLE,
+                "cleanup_level": getattr(self.api.profile, "cleanup_level", clean.DEFAULT_CLEANUP),
+                "cleanup_examples": clean.cleanup_examples(),
                 "shortcuts": self.api._shortcut_names(),
                 "apps": _app_rows(self.api.profile),
                 "preview_pending": [row["key"] for row in styles if row["key"] in pending],
@@ -92,8 +95,10 @@ class RefineService:
         if not isinstance(shortcut, str):
             raise ApiError("record a shortcut, or leave it unbound")
         shortcut = shortcut.strip().lower()
+        if shortcut == profile.style_shortcuts.get(key, ""):
+            return self.api.refine_page({})
         if shortcut:
-            result = validate(shortcut, owned=self.api._owned_bindings())
+            result = validate(shortcut, owned=self.api._owned_bindings(), allow_buttons=False)
             if not result["accepted"]:
                 raise ApiError(result["reason"])
             shortcut = result["binding"]
@@ -137,10 +142,8 @@ class RefineService:
         def start() -> dict:
             return {
                 "cwd": getattr(session, "_refine_cwd", None),
-                "cli": getattr(session, "_cli", None),
+                **_api.agents.config(session),
                 "timeout": getattr(session, "_cli_timeout", 30),
-                "model": getattr(session, "cli_model", ""),
-                "effort": getattr(session, "cli_effort", "low"),
                 "health": getattr(session, "cli_health", None),
                 "use_acp": getattr(session, "use_acp", False),
                 "name": getattr(profile, "name", ""),

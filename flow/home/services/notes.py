@@ -12,7 +12,11 @@ _LABELS = {ASK_LINE: "From Ask"}
 def _excerpt(text: str) -> str:
     lines = text.splitlines()
     first = next((i for i, line in enumerate(lines) if line.strip()), len(lines))
-    return " ".join(line.strip() for line in lines[first + 1:] if line.strip())
+    if first == len(lines):
+        return ""
+    # The title only shows the first 80 characters. Keep the rest searchable.
+    tail = lines[first].strip().lstrip("#").strip()[80:]
+    return " ".join(line.strip() for line in [tail, *lines[first + 1:]] if line.strip())
 
 
 def _edited(note) -> str:
@@ -27,7 +31,7 @@ def _edited(note) -> str:
 
 
 class NotesService:
-    METHODS = ("notes_page", "notes_new")
+    METHODS = ("notes_page", "notes_new", "notes_delete")
 
     def __init__(self, api) -> None:
         self.api = api
@@ -60,6 +64,24 @@ class NotesService:
             "shortcut": (getattr(self.api.home.hotkeys, "chosen", None) or {}).get("open_notes", ""),
         }
 
+    def notes_delete(self, body: dict) -> dict:
+        if body.get("confirmed") is not True:
+            raise _api.ApiError("Confirm deletion of the note and its versions")
+        note_id = body.get("id")
+
+        def delete():
+            window = getattr(self.api.home, "flow_window", None) or getattr(self.api.session, "flow_window", None)
+            if window is not None:
+                window.delete_library_item("note", note_id)
+            else:
+                self._store().delete(note_id)
+
+        try:
+            self.api._call(delete)
+        except (OSError, KeyError, ValueError) as exc:
+            raise _api.ApiError(str(exc) if isinstance(exc, ValueError) else "Could not delete this note") from exc
+        return self.notes_page({})
+
     def notes_new(self, _body: dict) -> dict:
         note = self._store().create()
         return {"tab": "notes", "item": note.id}
@@ -68,6 +90,7 @@ class NotesService:
 def _handle_with_notes(self, method: str, path: str, body: dict):
     action = {
         ("GET", "/api/notes"): "notes_page",
+        ("POST", "/api/notes/delete"): "notes_delete",
         ("POST", "/api/notes/new"): "notes_new",
     }.get((method, path))
     if action is not None and (method, path) not in self.routes:

@@ -70,6 +70,19 @@ def run(finals: list[str], utterances: int | None = None) -> Session:
 
 
 class TestDictation(unittest.TestCase):
+    def test_long_handsfree_phrase_settles_in_a_short_gap_without_cutting_speech(self):
+        for blocks, hang, expected in ((20, 5, 0), (100, 5, 1), (100, None, 0)):
+            with self.subTest(blocks=blocks, hang=hang):
+                s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+                self.addCleanup(s.close)
+                with mock.patch.object(s.worker, "submit_final") as finish:
+                    s.mic.utterance(loud_blocks=blocks, quiet_blocks=0)
+                    s._pump_audio(hang_blocks=hang)
+                    finish.assert_not_called()
+                    s.mic.utterance(loud_blocks=0, quiet_blocks=3)
+                    s._pump_audio(hang_blocks=hang)
+                    self.assertEqual(finish.call_count, expected)
+
     def test_first_utterance_becomes_held_draft(self):
         s = run(["Send the report to Bob."])
         self.assertEqual(s.draft.text, "Send the report to Bob.")

@@ -15,9 +15,8 @@ wrong for somebody:
   four groups — so a threshold tuned on one voice quietly means something different for
   another. A per-user reading turns an absolute bar into a relative one.
 
-  **The words.** Every "change X to Y" the user speaks is a labelled confusion pair
-  they produced themselves: the model wrote X, they wanted Y. That is exactly the
-  supervision `hotwords` needs, and it costs nothing to collect.
+  **The words.** Repeated edits become suggested Dictionary corrections.
+  Only the corrections the user accepts change future dictation.
 
 Everything is a plain JSON file under `~/.flow/`, readable and deletable by hand. It
 never leaves the machine — R9 is not a policy here, it is that there is no code in this
@@ -35,11 +34,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Sequence
 
-from . import edits, kinds, lenses
+from .clean import CLEANUP_LEVELS, DEFAULT_CLEANUP
+from . import transforms, answer_styles, ask_choices, edits, kinds, perspectives
 from .history import CHOICES as HISTORY_CHOICES
 from .history import DAYS as HISTORY_DAYS
 from .history import DAYS_DEFAULT as HISTORY_DAYS_DEFAULT
 from .languages import CODES as LANGUAGE_CODES
+from . import agents
 from .refine import EFFORT_DEFAULT, EFFORTS, MAX_TIMEOUT_SEC
 
 
@@ -347,18 +348,11 @@ REFINE_KINDS = kinds.ORDER
 #: How many styles of their own somebody may keep. A picker, not a library.
 STYLES_MAX = 24
 
-#: Where decoding may run, as `--decode-device` spells it. Spelled here rather than
-#: imported from `flow/asr.py`, which pulls in numpy and the decoder: this module is read
-#: on every launch and by `flow --stats`, which loads no model.
-DECODE_DEVICES = ("auto", "cuda", "cpu")
-#: The speech engines a person can choose and have remembered. `native` (macOS on-device
-#: speech) is deliberately not here: it is reached by `--engine native` or by `auto` when
-#: Whisper has nothing to run, and nothing on the Models page can choose it yet.
-ENGINES = ("whisper", "parakeet")
+ENGINES = ("parakeet",)
 #: Which build of Parakeet: "auto" is the most accurate one that is on this PC (fp32, else
 #: int8), and fp32 to be downloaded when neither is. Kept as a literal here so the profile
 #: never imports the engine; `flow.parakeet.VARIANT_CHOICES` is the same list.
-PARAKEET_MODELS = ("auto", "fp32", "int8", "gpu", "v2-int8")
+PARAKEET_MODELS = ("auto", "fp32", "int8", "gpu", "v2-int8", "v2-gpu")
 
 #: How many model names the settings menu will remember. A ceiling rather than a
 #: judgement: this list is only ever appended to, by hand, one name at a time, and a menu
@@ -477,8 +471,7 @@ class Profile:
         #: this machine has no business being one tap from grounding a question.
         #: Additive, schema stays 1, bounded at MAX_WORKSPACES on save *and* load.
         self.workspaces: list[str] = []
-        #: "wrong -> right", counted. Counted rather than listed so a one-off does not
-        #: become a permanent bias.
+        #: Count edits so a single change never prompts a correction offer.
         self.pairs: Counter[str] = Counter()
         #: Utterances the router appended that the user then undid — the signature of a
         #: command read as dictation.
@@ -565,6 +558,7 @@ class Profile:
         #: program's own entry above decides it. It stays selected until changed, in
         #: Flow Home or the pill's menu.
         self.refine_kind: str = REFINE_KIND_DEFAULT
+        self.cleanup_level = DEFAULT_CLEANUP
         self.refine_fallback = "notes"
         #: The user's own styles: [{"key": "my:...", "name": ..., "instructions": ...}].
         self.styles: list[dict] = []
@@ -574,15 +568,19 @@ class Profile:
         self.style_edits: dict[str, str] = {}
         #: When each style was last used, seconds since the epoch, for the Styles page.
         self.style_used: dict[str, float] = {}
+        self.transforms: dict[str, dict] = {}
         self.style_shortcuts: dict[str, str] = {}
-        #: The selected lens Ask answers through (`flow/lenses.py`, decisions.md
-        #: 2026-11-24). "none" - a plain answer - unless somebody chose another.
-        self.lens: str = lenses.NONE
-        #: The user's own lenses, a built-in's edited instructions, and when each was
+        #: Ask remembers presentation and viewpoint independently.
+        self.answer_style: str = answer_styles.NONE
+        self.answer_styles: list[dict] = []
+        self.answer_style_edits: dict[str, str] = {}
+        self.answer_style_used: dict[str, float] = {}
+        self.perspective: str = perspectives.NONE
+        #: The user's own perspectives, a built-in's edited instructions, and when each was
         #: last used: the same three shapes as the styles above.
-        self.lenses: list[dict] = []
-        self.lens_edits: dict[str, str] = {}
-        self.lens_used: dict[str, float] = {}
+        self.perspectives: list[dict] = []
+        self.perspective_edits: dict[str, str] = {}
+        self.perspective_used: dict[str, float] = {}
         #: What an email Refine writes is signed with, or "" for a sign-off line and no
         #: name. Asked for rather than read from the OS account or from git: a display
         #: name there is often not what somebody signs mail with, and a name Flow guessed
@@ -632,6 +630,7 @@ class Profile:
         #: Which model to ask the agent CLI for, "" meaning whatever it defaults to, and
         #: how hard to let it think. Both apply to whichever CLI answers - `refine.tuned`
         #: drops either for a CLI not measured to accept it.
+        self.agents = {}
         self.cli_model: str = ""
         self.cli_effort: str = EFFORT_DEFAULT
         #: Reach agent CLIs over the Agent Client Protocol, warm, before falling back to
@@ -646,6 +645,7 @@ class Profile:
         self.live_voice: bool = False
         # Independent of the realtime provider and regular read-aloud voice.
         self.ask_live_voice: str | None = None
+        self.hands_free_excerpts = True
         self.ask_live_enabled = False
         self.ask_live_auto_reflect = True
         #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
@@ -664,33 +664,20 @@ class Profile:
         #: additive, schema stays 1, and every one reads absent as "what Flow did before
         #: this field existed", so an older profile launches exactly as it always did.
         #:
-        #: The speech models, by name, or None for whatever the device should run
-        #: (`asr.default_models`). A flag still wins over these, as `--voice` wins over
-        #: `voice`: a flag is a decision for one launch, this is the standing preference.
-        self.partial_model: str | None = None
-        self.final_model: str | None = None
-        #: "auto", "cuda" or "cpu" — `--decode-device`, remembered.
-        self.decode_device: str = "auto"
-        #: "whisper" or "parakeet" — the engine the Models page chose, remembered.
-        #: `--engine` on the command line wins for one launch. **"" means nobody has
-        #: chosen**, and is what lets `--engine auto` decide (Parakeet on the GPU when this
-        #: PC has one, decisions.md 2026-10-05): a "whisper" here is a choice and `auto`
-        #: leaves it alone. It used to default to "whisper", which made "never chosen" and
-        #: "chose Whisper" the same string - and so a profile written before this change
-        #: that says "whisper" is read as a choice, because that is the safe way to be wrong.
         self.engine: str = ""
-        #: "auto", "fp32" or "int8" — which Parakeet build, remembered. See PARAKEET_MODELS.
+        #: Auto resolves to English. Only a successful load sets speech_build.
         self.parakeet_model: str = "auto"
         self.speech_build: str = ""
-        self.mac_speech_migration = False
         self.speech_cleanup_decided: bool = False
         #: The microphone, by *name* and never by index — see `Mic.device_name` for why
         #: an index stored across launches comes to mean a different device. None follows
         #: the system default, which is also what a name that is not connected falls back
         #: to, said out loud at launch.
         self.mic_device: str | None = None
+        # Retained for portable settings. Recognition uses speech_build alone.
         self.languages: list[str] = list(LANGUAGE_CODES)
         self.mic_order: list[str] = []
+        self.pill_shown: bool = True
         self.sounds: bool = False
         self.pause_media: bool = False
         self.ignored_apps: list[str] = []
@@ -720,8 +707,36 @@ class Profile:
 
     # -- persistence -------------------------------------------------------
 
+    def begin_transfer(self, staged_dictionary: Path) -> None:
+        """The dictionary rename commits a two-file transfer."""
+        from tempfile import NamedTemporaryFile
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        previous = self.path.read_text(encoding="utf8") if self.path.exists() else None
+        with NamedTemporaryFile(dir=self.path.parent, delete=False) as file:
+            file.write(json.dumps([str(staged_dictionary.absolute()), previous]).encode())
+        Path(file.name).replace(self.path.with_suffix(".transfer"))
+
+    def finish_transfer(self) -> None:
+        journal = self.path.with_suffix(".transfer")
+        try:
+            staged, previous = json.loads(journal.read_text(encoding="utf8"))
+        except FileNotFoundError:
+            return
+        # Before the dictionary rename, restore only the known profile path.
+        # Never write to a path from the journal.
+        if Path(staged).exists():
+            if previous is None:
+                self.path.unlink(missing_ok=True)
+            else:
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(previous, encoding="utf8")
+                tmp.replace(self.path)
+        journal.unlink()
+
     def load(self) -> bool:
         try:
+            self.finish_transfer()
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
@@ -771,7 +786,10 @@ class Profile:
         # Absent, null and blank all mean "use the shipped word", because none of them is
         # somebody choosing silence. A *wrong type* is different and is reported.
         self.send_word = take("send_word", _text, edits.SEND_WORD)
-        self.send_enter_word = take("send_enter_word", _text, edits.SEND_ENTER_WORD)
+        self.send_enter_word = take("send_enter_word", _text, edits.enter_word(self.send_word))
+        if (self.send_word in edits.SEND_WORD_PRESETS and
+                self.send_enter_word.casefold() == f"enter {self.send_word}"):
+            self.send_enter_word = edits.enter_word(self.send_word)
         self.workspace = take("workspace", _text)
         # Bounded on load, not only on save: the cap is a menu-stall budget, and a
         # hand-grown file must not buy a longer menu than the flag can.
@@ -805,21 +823,36 @@ class Profile:
         self.styles = take("styles", lambda v, _d: _styles(v), [])
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
+        self.transforms = take("transforms", lambda v, _d: transforms.saved(v), {})
         self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
+        self.cleanup_level = take("cleanup_level", lambda value, fallback:
+                                  value if value in CLEANUP_LEVELS else fallback, DEFAULT_CLEANUP)
         route = take("refine_fallback", _text, "notes")
         self.refine_fallback = route if route in REFINE_FALLBACKS else "notes"
         self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
         if self.refine_kind not in self.style_keys():
             self.refine_kind = REFINE_KIND_DEFAULT
-        self.lenses = take("lenses", lambda v, _d: _own(v, lenses.CUSTOM_PREFIX,
-                                                         lenses.NAME_MAX), [])
-        # No lens has nothing to edit: it is the plain answer.
-        self.lens_edits = take("lens_edits", lambda v, _d: _edits(
-            v, tuple(k for k in lenses.ORDER if k != lenses.NONE)), {})
-        self.lens_used = take("lens_used", lambda v, _d: _style_used(v), {})
-        self.lens = take("lens", _text, lenses.NONE)
-        if self.lens not in self.lens_keys():
-            self.lens = lenses.NONE
+        # Read older profiles once. New fields win and only the new names are saved.
+        for old, new in (("lens", "perspective"), ("lenses", "perspectives"),
+                         ("lens_edits", "perspective_edits"), ("lens_used", "perspective_used")):
+            if old in raw and new not in raw:
+                raw[new] = raw[old]
+        self.answer_styles = take("answer_styles", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
+                                                         ask_choices.NAME_MAX), [])
+        self.answer_style_edits = take("answer_style_edits", lambda v, _d: _edits(
+            v, tuple(k for k in answer_styles.ORDER if k != answer_styles.NONE)), {})
+        self.answer_style_used = take("answer_style_used", lambda v, _d: _style_used(v), {})
+        self.answer_style = take("answer_style", _text, answer_styles.NONE)
+        if self.answer_style not in self.answer_style_keys():
+            self.answer_style = answer_styles.NONE
+        self.perspectives = take("perspectives", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
+                                                         ask_choices.NAME_MAX), [])
+        self.perspective_edits = take("perspective_edits", lambda v, _d: _edits(
+            v, tuple(k for k in perspectives.ORDER if k != perspectives.NONE)), {})
+        self.perspective_used = take("perspective_used", lambda v, _d: _style_used(v), {})
+        self.perspective = take("perspective", _text, perspectives.NONE)
+        if self.perspective not in self.perspective_keys():
+            self.perspective = perspectives.NONE
         self.name = take("name", _text, "")
         self.panel_flows = take("panel_flows", _flag, False)
         self.panel = take("panel", _text, PANEL_DEFAULT)
@@ -834,11 +867,13 @@ class Profile:
         if self.theme not in THEMES:
             self.faults.append("theme")
             self.theme = THEME_DEFAULT
+        self.agents = take("agents", agents.clean, {})
         self.cli_model = take("cli_model", _text, "")
         self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
         self.acp = take("acp", _flag, False)
         self.live_voice = take("live_voice", _flag, False)
         self.ask_live_voice = take("ask_live_voice", _text)
+        self.hands_free_excerpts = take("hands_free_excerpts", _flag, True)
         self.ask_live_enabled = take("ask_live_enabled", _flag, False)
         self.ask_live_auto_reflect = take("ask_live_auto_reflect", _flag, True)
         landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
@@ -852,21 +887,11 @@ class Profile:
         self.cli_models = tuple(
             take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
         )
-        self.partial_model = take("partial_model", _text)
-        self.final_model = take("final_model", _text)
-        self.decode_device = take("decode_device", _text, "auto")
-        if self.decode_device not in DECODE_DEVICES:
-            self.faults.append("decode_device")
-            self.decode_device = "auto"
         self.engine = take("engine", _text, "")
         if self.engine and self.engine not in ENGINES:
             self.faults.append("engine")
             self.engine = ""
         self.speech_build = take("speech_build", _text, "")
-        # A new profile can be saved while its first download is still pending.
-        # Only a pre-cutover profile can use its previous recognizer on a retry.
-        self.mac_speech_migration = (not self.speech_build and
-                                     take("mac_speech_migration", _flag, "mac_speech_migration" not in raw))
         self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
         self.parakeet_model = take("parakeet_model", _text, "auto")
         if self.parakeet_model not in PARAKEET_MODELS:
@@ -878,6 +903,7 @@ class Profile:
         self.languages = ([code for code in LANGUAGE_CODES if code in selected]
                           if selected else list(LANGUAGE_CODES))
         self.mic_order = take("mic_order", lambda v, _d: _text_list(v, 32), [])
+        self.pill_shown = take("pill_shown", _flag, True)
         self.sounds = take("sounds", _flag, False)
         self.pause_media = take("pause_media", _flag, False)
         self.ignored_apps = take("ignored_apps", lambda v, _d: _text_list(v, 64), [])
@@ -925,29 +951,31 @@ class Profile:
                 return entry["instructions"]
         return None
 
-    def lens_keys(self) -> tuple[str, ...]:
-        """Every lens this profile can select: the built-ins, then the user's own."""
-        return (*lenses.ORDER, *(e["key"] for e in self.lenses))
+    def answer_style_keys(self) -> tuple[str, ...]:
+        """Every answer style this profile can select: the built-ins, then the user's own."""
+        return (*answer_styles.ORDER, *(e["key"] for e in self.answer_styles))
 
-    def lens_label(self, key: str) -> str:
-        if key in lenses.BUILT_IN:
-            return lenses.BUILT_IN[key].label
-        for entry in self.lenses:
-            if entry["key"] == key:
-                return entry["name"]
-        return lenses.BUILT_IN[lenses.NONE].label
+    def _answer_style_choice(self, key):
+        return ask_choices.resolve(answer_styles, key, self.answer_styles, self.answer_style_edits)
 
-    def lens_instructions(self, key: str) -> str:
-        """What a question asked through `key` carries: an edit, the user's own text, a
-        built-in's as shipped, or "" for No lens and for anything unknown."""
-        if key == lenses.NONE:
-            return ""
-        if key in lenses.BUILT_IN:
-            return self.lens_edits.get(key) or lenses.BUILT_IN[key].instructions
-        for entry in self.lenses:
-            if entry["key"] == key:
-                return entry["instructions"]
-        return ""
+    def answer_style_label(self, key: str) -> str:
+        return self._answer_style_choice(key).label
+
+    def answer_style_instructions(self, key: str) -> str:
+        return self._answer_style_choice(key).instructions
+
+    def perspective_keys(self) -> tuple[str, ...]:
+        """Every perspective this profile can select: the built-ins, then the user's own."""
+        return (*perspectives.ORDER, *(e["key"] for e in self.perspectives))
+
+    def _perspective_choice(self, key):
+        return ask_choices.resolve(perspectives, key, self.perspectives, self.perspective_edits)
+
+    def perspective_label(self, key: str) -> str:
+        return self._perspective_choice(key).label
+
+    def perspective_instructions(self, key: str) -> str:
+        return self._perspective_choice(key).instructions
 
     def save(self) -> bool:
         payload = {
@@ -982,15 +1010,21 @@ class Profile:
             "apps": dict(self.apps),
             "kinds": dict(self.kinds),
             "refine_kind": self.refine_kind,
+            "cleanup_level": self.cleanup_level,
             "refine_fallback": self.refine_fallback,
             "styles": [dict(e) for e in self.styles],
             "style_edits": dict(self.style_edits),
             "style_used": dict(self.style_used),
+            "transforms": self.transforms,
             "style_shortcuts": dict(self.style_shortcuts),
-            "lens": self.lens,
-            "lenses": [dict(e) for e in self.lenses],
-            "lens_edits": dict(self.lens_edits),
-            "lens_used": dict(self.lens_used),
+            "answer_style": self.answer_style,
+            "answer_styles": [dict(e) for e in self.answer_styles],
+            "answer_style_edits": dict(self.answer_style_edits),
+            "answer_style_used": dict(self.answer_style_used),
+            "perspective": self.perspective,
+            "perspectives": [dict(e) for e in self.perspectives],
+            "perspective_edits": dict(self.perspective_edits),
+            "perspective_used": dict(self.perspective_used),
             "name": self.name,
             "panel_flows": self.panel_flows,
             "panel": self.panel,
@@ -1003,27 +1037,26 @@ class Profile:
             "gesture": self.gesture,
             "design": self.design,
             "theme": self.theme if self.theme in THEMES else THEME_DEFAULT,
+            "agents": self.agents,
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
             "acp": self.acp,
             "live_voice": self.live_voice,
             "ask_live_voice": self.ask_live_voice,
+            "hands_free_excerpts": self.hands_free_excerpts,
             "ask_live_enabled": self.ask_live_enabled,
             "ask_live_auto_reflect": self.ask_live_auto_reflect,
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),
-            "partial_model": self.partial_model,
-            "final_model": self.final_model,
-            "decode_device": self.decode_device,
             "engine": self.engine,
             "parakeet_model": self.parakeet_model,
             "speech_build": self.speech_build,
-            "mac_speech_migration": self.mac_speech_migration and not self.speech_build,
             "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
             "languages": list(self.languages),
             "mic_order": list(self.mic_order),
+            "pill_shown": self.pill_shown,
             "sounds": self.sounds,
             "pause_media": self.pause_media,
             "ignored_apps": list(self.ignored_apps),
@@ -1088,31 +1121,16 @@ class Profile:
     def learn_pair(self, wrong: str, right: str) -> None:
         """Record one spoken correction as a confusion pair.
 
-        Two things here were quietly throwing away the corrections most worth keeping.
-
-        **Case-only fixes are the point, not a no-op.** The guard used to compare
-        `wrong.lower() == right.lower()`, which discards "priya" -> "Priya" — and
-        capitalising a name is the single most common vocabulary correction there is.
-        The model wrote the lower-case form and the user wants the upper-case one; that
-        is exactly the supervision `hotwords` needs. Only an *identical* string is a
-        genuine no-op.
-
-        **Punctuation split the counter.** Both sides come from a word-level diff of the
-        draft, so the same name arrives as "priya," in one sentence and "priya" in the
-        next — two keys, one count each, and a term corrected twice never reaches
-        `PROMOTE_AFTER` and is never learned at all. Stripped on *both* sides: the
-        right-hand side becomes a hotword verbatim, and "Priya," biases the decoder
-        toward a spelling with a comma welded to it.
+        Keep case-only fixes such as "priya" to "Priya". Strip punctuation on
+        both sides so the same name at the end of a sentence counts toward
+        the same Dictionary suggestion.
         """
         edge = ".,!?;:\"'"
         wrong, right = wrong.strip().strip(edge), right.strip().strip(edge)
         if not wrong or not right or wrong == right:
             return
         # A case fix that only *removes* capitals is formatting, not vocabulary:
-        # "RELEASE NOTES" -> "release notes" teaches a common phrase, and biasing the
-        # decoder toward common phrases is the measured harm in flow/lexicon.py, not the
-        # benefit. Going the other way — "priya" -> "Priya", "nasa" -> "NASA" — is a
-        # proper noun being marked as one, which is exactly what a hotword is for.
+        # Capitalizing a proper noun can be a useful Dictionary correction.
         #
         # Note this tests the pair, not the case of the result: "cube cuttle" ->
         # "kubectl" is not a case variant at all, and an all-lower-case identifier is
@@ -1120,18 +1138,14 @@ class Profile:
         if wrong.lower() == right.lower() and right == right.lower():
             return
         if len(right) > 40 or len(right.split()) > 4:
-            return  # a hotword, not a sentence
+            return  # Keep suggestions short.
         self.pairs[f"{wrong.lower()} -> {right}"] += 1
         if len(self.pairs) > MAX_PAIRS:
             for key, _ in self.pairs.most_common()[MAX_PAIRS:]:
                 del self.pairs[key]
 
     def learned_terms(self, promote_after: int = PROMOTE_AFTER) -> list[str]:
-        """The right-hand sides seen often enough to bias decoding toward (P4).
-
-        Only the target survives. The wrong reading is what the model already produces
-        unaided; feeding it back as a hotword would bias toward the mistake.
-        """
+        """Distinct replacement spellings from repeated corrections."""
         out = []
         for key, count in self.pairs.most_common():
             if count < promote_after:
@@ -1155,13 +1169,7 @@ class Profile:
     ) -> list[tuple[str, str]]:
         """Inferred corrections worth asking the user to declare.
 
-        Asking, and never doing. An inferred pair is a guess from a word-level diff, and
-        the difference between "seen twice" and "the user says so" is the whole reason
-        `learn_pair` feeds hotwords and not substitutions: a hotword biases toward a
-        spelling and changes no text, while a substitution rewrites what somebody said.
-        This does not move that line — it moves the *typing*, because a correction that
-        requires opening a text file and knowing the arrow syntax is one that will not
-        get written.
+        Repeated edits qualify for an offer. Only accepted corrections change text.
 
         `declared` is what the lexicon already contains, matched on the left side the
         way the file itself matches it: case-insensitively. A pair that has been acted
@@ -1181,21 +1189,11 @@ class Profile:
         return out
 
     def dismiss_pair(self, wrong: str, right: str) -> None:
-        """Never offer this one again. Does not unlearn it.
-
-        "Stop asking" is not "forget what you learned": the inferred *hotword* was never
-        the thing that needed consent, because it biases toward the right spelling and
-        rewrites nothing. Only the substitution did.
-        """
+        """Keep the count but stop offering this correction."""
         self.dismissed.add(f"{wrong.lower()} -> {right}")
 
     def learned_pairs(self, promote_after: int = PROMOTE_AFTER) -> list[tuple[str, str, int]]:
-        """(wrong, right, times) for every pair counted often enough to be biasing now.
-
-        The list `learned_terms` is built from, with its evidence attached: Flow Home's
-        Voice page shows what Flow learned and why, because a bias nobody can see is a
-        bias nobody can take back.
-        """
+        """Repeated corrections and counts for review in Flow Home."""
         out = []
         for key, count in self.pairs.most_common():
             if count < promote_after:
@@ -1206,8 +1204,7 @@ class Profile:
         return out
 
     def forget_pair(self, wrong: str, right: str) -> bool:
-        """Unlearn one pair: its count goes, and with it the bias toward `right`. True if
-        there was one. The file is untouched — a declared correction is the person's."""
+        """Forget the observation, preserving any declared Dictionary correction."""
         key = f"{wrong.lower()} -> {right}"
         if key not in self.pairs:
             return False

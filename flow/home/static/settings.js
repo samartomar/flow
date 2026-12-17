@@ -1,14 +1,14 @@
 "use strict";
 (() => {
   const assets = Object.freeze({
-    everyday: "settings_listening", microphone: "settings_listening", languages: "settings_listening",
+    everyday: "settings_listening", microphone: "settings_listening", languages: "settings_speech_agent",
     shortcuts: "settings_shortcuts", speech: "settings_speech_agent", agent: "settings_speech_agent",
     mac: "settings_mac_data", data: "settings_mac_data", updates: "settings_mac_data",
   });
   const roots = (context) => [
     ["everyday", "Every day", "settings"], ["shortcuts", "Shortcuts", "keyboard"],
-    ["speech", "Speech", "models"], ["agent", "Agent and projects", "terminal"],
-    ["mac", context.HERE === "this PC" ? "This PC" : "This Mac", "app"], ["data", "Your data", "shield"],
+    ["speech", "Speech", "models"], ["agent", "Agents & Models", "terminal"],
+    ["mac", context.HERE === "this PC" ? "This PC" : "This Mac", "app"], ["data", "Account & data", "account"],
   ];
   const titles = {microphone: "Microphone", languages: "Languages", updates: "Updates"};
   const sections = {}, loads = {};
@@ -35,8 +35,8 @@
   const fallback = (name, data) => {
     if (name === "everyday") return `<div class="settings-group"><h4>Listening</h4><div class="settings-rows">` +
       valueRow({name: "Microphone", value: data.mic?.current || "System default", action: "settings-section", actionValue: "microphone"}) +
-      valueRow({name: "Languages", value: `${data.languages?.selected?.length || 0} of ${data.languages?.choices?.length || 25}`,
-        detail: data.languages?.unsupported || "", action: "settings-section", actionValue: "languages"}) + "</div></div>" +
+      valueRow({name: "Languages", value: data.speech_model?.label || "Not loaded",
+        action: "settings-section", actionValue: "languages"}) + "</div></div>" +
       `<div class="settings-group"><h4>Sending and sounds</h4><div class="settings-rows">` +
       valueRow({name: "Send word", value: data.send?.word ? `Say “${data.send.word}” to send a held draft` : "System default"}) +
       switchRow({name: "Sounds", value: "A tick when Flow starts and stops listening", on: !!data.this_mac?.sounds, action: "sounds"}) +
@@ -44,7 +44,7 @@
     if (name === "microphone") return `<div class="settings-rows">${(data.mic?.devices || []).map((device) =>
       valueRow({name: device.name, value: device.default ? "System default" : "Available"})).join("") ||
       '<p class="note">No microphones found.</p>'}</div>`;
-    if (name === "languages") return `<p class="note">${esc(data.languages?.note || "")}</p><p class="note">${esc(data.languages?.unsupported || "")}</p>`;
+    if (name === "languages") return `<p class="note">${esc(data.speech_model?.label || "Not loaded")}</p>`;
     const rows = {
       shortcuts: [["Dictate hold", data.shortcuts?.chord?.describe || data.shortcuts?.chord?.keys || "Unbound"],
         ["Ask hold", data.shortcuts?.ask_chord?.describe || data.shortcuts?.ask_chord?.keys || "Unbound"]],
@@ -192,6 +192,7 @@
     load: async (context) => {
       remember(context);
       await ensure(selected);
+      if (selected === "data") await context.profile?.refresh();
       return context.api("settings");
     },
     render: draw,
@@ -208,9 +209,12 @@
       },
       "settings-modal-confirm": (_el, context) => {
         const accept = layer?.onConfirm;
+        const dialog = document.querySelector("[data-settings-modal]");
+        const choices = Array.from(dialog?.querySelectorAll("input[name=choice]:checked") || [],
+          input => input.value);
         layer = null;
         context.redraw();
-        accept?.();
+        accept?.(choices);
       },
     },
   };

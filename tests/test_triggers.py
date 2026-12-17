@@ -8,7 +8,7 @@ the same button the chip does, so every refusal that already exists applies unch
 Two things carry the risk and both are pinned here. **Whole-utterance matching** is what
 makes a false fire rare: the word is a command only when it is the entire thing said, so
 a mis-fire needs the speaker to have said nothing else. And **the order of the two
-defaults is the safe one** — a decode that loses a word from "enter boom" yields "enter"
+defaults is the safe one** — a decode that loses a word from "go boom" yields "enter"
 (no trigger at all) or "boom" (paste without submit). Degradation falls away from
 execution, never toward it.
 """
@@ -109,28 +109,28 @@ class TestTheWordIsTheWholeUtterance(unittest.TestCase):
 
     def test_the_defaults_are_the_ones_the_owner_chose(self):
         self.assertEqual(SEND_WORD, "boom")
-        self.assertEqual(SEND_ENTER_WORD, "enter boom")
+        self.assertEqual(SEND_ENTER_WORD, "go boom")
 
     def test_each_alone_routes_to_its_trigger(self):
         self.assertEqual(routed("boom"), "send_trigger/")
         self.assertEqual(routed("Boom."), "send_trigger/")
-        self.assertEqual(routed("enter boom"), "send_trigger/enter")
-        self.assertEqual(routed("Enter boom!"), "send_trigger/enter")
+        self.assertEqual(routed("go boom"), "send_trigger/enter")
+        self.assertEqual(routed("Go boom!"), "send_trigger/enter")
 
     def test_the_same_word_inside_a_sentence_is_dictation(self):
         for s in ("boom goes the dynamite",
                   "and then boom",
                   "the deploy went boom last night",
-                  "enter boom into the log",
-                  "press enter boom is the word"):
+                  "go boom into the log",
+                  "press go boom is the word"):
             with self.subTest(s=s):
                 self.assertEqual(routed(s), "append/")
 
     def test_degradation_falls_away_from_execution(self):
         # The order of the two words is the safety argument, so it is asserted rather
-        # than described: losing either word from "enter boom" can never *upgrade* a
+        # than described: losing either word from "go boom" can never *upgrade* a
         # paste into a submit.
-        self.assertEqual(routed("enter"), "append/", "a lost word must not execute")
+        self.assertEqual(routed("go"), "append/", "a lost word must not execute")
         self.assertEqual(routed("boom"), "send_trigger/", "and the other loses only Enter")
 
     def test_a_hedge_in_front_still_counts(self):
@@ -353,11 +353,11 @@ class TestTheListIsTheOwnersToChooseFrom(unittest.TestCase):
     def test_the_enter_variant_is_derived_in_the_order_that_degrades_safely(self):
         for word in SEND_WORD_PRESETS:
             with self.subTest(word=word):
-                self.assertEqual(enter_word(word), f"enter {word}")
+                self.assertEqual(enter_word(word), f"go {word}")
                 # The safety argument, asserted per preset rather than described once:
                 # losing either word can never upgrade a paste into a submit.
                 pair = (word, enter_word(word))
-                self.assertEqual(routed_with("enter", pair), "append/")
+                self.assertEqual(routed_with("go", pair), "append/")
                 self.assertEqual(routed_with(word, pair), "send_trigger/")
                 self.assertEqual(routed_with(enter_word(word), pair),
                                  "send_trigger/enter")
@@ -378,12 +378,12 @@ class TestItPressesTheSameButton(unittest.TestCase):
     def test_and_the_enter_variant_asks_for_the_submit(self):
         p = Pressed(session())
         p.session.draft.set(DRAFT)
-        p.say("enter boom")
+        p.say("go boom")
         self.assertEqual(p.pastes, [(DRAFT, True)])
 
     def test_an_empty_draft_refuses_with_no_paste_and_no_enter(self):
         p = Pressed(session())
-        p.say("enter boom")
+        p.say("go boom")
         self.assertEqual(p.pastes, [], "something was pasted with nothing to send")
         self.assertIn("nothing to send", p.notes())
 
@@ -414,7 +414,7 @@ class TestItPressesTheSameButton(unittest.TestCase):
         # window Send is aimed at. The session's whole part is the request.
         s = session()
         s.draft.set(DRAFT)
-        s._route("enter boom")
+        s._route("go boom")
         self.assertEqual(sends(s), ["enter"])
 
 
@@ -425,7 +425,7 @@ class TestConverseIgnoresTheSuffix(unittest.TestCase):
         # The suffix is not stripped on the way through — the session says what was
         # said, and `send()` returning "" in converse is what makes the submit
         # unreachable. One place decides, and it is the one that already refuses.
-        for word in ("boom", "enter boom"):
+        for word in ("boom", "go boom"):
             with self.subTest(word=word):
                 p = Pressed(session())
                 p.session.toggle_mode(to=CONVERSE)
@@ -445,7 +445,7 @@ class TestConverseIgnoresTheSuffix(unittest.TestCase):
         s.draft.set("what is a rollback")
         s.events()
         with mock.patch("flow.session.ask", return_value=("an answer", "codex")):
-            s._route("enter boom")
+            s._route("go boom")
             s.wait_idle(timeout=5.0)
         said = notes(s)
         self.assertIn("nothing to submit", said)
@@ -509,12 +509,12 @@ class TestTheCompactPillPressesTheSameButton(unittest.TestCase):
     def test_and_the_enter_variant_asks_for_the_submit(self):
         p = CompactPressed(session())
         p.session.draft.set(DRAFT)
-        p.say("enter boom")
+        p.say("go boom")
         self.assertEqual(p.pastes, [(DRAFT, True)])
 
     def test_an_empty_draft_refuses_with_no_paste_and_no_enter(self):
         p = CompactPressed(session())
-        p.say("enter boom")
+        p.say("go boom")
         self.assertEqual(p.pastes, [], "something was pasted with nothing to send")
         self.assertIn("nothing to send", p.notes())
 
@@ -539,7 +539,7 @@ class TestConverseIgnoresTheSuffixOnTheCompactPill(unittest.TestCase):
     """`TestConverseIgnoresTheSuffix`'s first case through `CompactPill._send`."""
 
     def test_both_variants_ask_and_neither_pastes_anything(self):
-        for word in ("boom", "enter boom"):
+        for word in ("boom", "go boom"):
             with self.subTest(word=word):
                 p = CompactPressed(session())
                 p.session.toggle_mode(to=CONVERSE)
@@ -558,12 +558,18 @@ class TestTheWordsAreThePersonsOwn(unittest.TestCase):
     """Check 5: defaults must work out of the box, because nobody will edit JSON."""
 
     def tmp_profile(self) -> Profile:
-        return Profile(Path(tempfile.mkdtemp()) / "profile.json")
+        return Profile(Path(self.enterContext(tempfile.TemporaryDirectory())) / "profile.json")
 
     def test_a_profile_with_nothing_stored_uses_the_shipped_words(self):
         p = self.tmp_profile()
         self.assertEqual(p.send_word, SEND_WORD)
         self.assertEqual(p.send_enter_word, SEND_ENTER_WORD)
+
+    def test_migrate_preset_without_changing_the_selected_word(self):
+        p = self.tmp_profile()
+        p.send_word, p.send_enter_word = "tango", "enter tango"
+        self.assertTrue(p.save())
+        self.assertEqual(Profile(p.path).send_enter_word, "go tango")
 
     def test_stored_words_win_and_survive_a_reload(self):
         p = self.tmp_profile()
@@ -688,100 +694,6 @@ if __name__ == "__main__":
 
 
 class TestTheDecoderIsNeverToldTheSendWord(unittest.TestCase):
-    """The reversal of Root 5's first half, and the reason is a safety one.
-
-    b7bc6aa put the send words into `hotwords` on every final decode, reasoning that the
-    one word whose recognition decides whether a spoken command works should not be the
-    only word Flow never biased toward. The reasoning is fine and the mechanism is not:
-    faster-whisper spends `hotwords` as `<|startofprev|>` context — the slot
-    `condition_on_previous_text=False` exists to keep empty — so the bias does not teach
-    the decoder a word, it gives it a word to guess with.
-
-    Measured against no bias at all, `small.en`, EdAcc:
-
-      - 300 conversational clips: the send word appears in text nobody said 4 times
-        against 0; pooled WER moves -0.007, inside the sampling noise.
-      - 280 short clips: 26 against 0, WER 0.534 -> 0.624, and **6 decode to exactly
-        "boom"** — "MM HMM", "UM", "YEAH THAT'S COOL", "MM HMM TRUE", "I THINK THAT WAS
-        WHAT HAPPEND". A whole-utterance match is a Send.
-      - `large-v3-turbo` on the same 280 is no safer: 14 against 0, and the same 6 false
-        sends. This is not a weak-model problem.
-
-    Whole-utterance matching was doing its job. The bias was manufacturing whole
-    utterances for it to match, which is the one direction a spoken execute trigger may
-    not fail in — the same standing refusal that keeps edit distance from firing a send.
-    """
-
-    def transcriber(self, terms=()):
-        from flow.asr import WhisperTranscriber
-
-        t = WhisperTranscriber.__new__(WhisperTranscriber)
-        t.lexicon = mock.Mock()
-        t.lexicon.terms.return_value = list(terms)
-        return t
-
-    def test_the_bias_is_the_lexicon_and_nothing_else(self):
-        self.assertEqual(self.transcriber(terms=["Sameer", "Priya"])._standing_bias(),
-                         "Sameer Priya")
-
-    def test_an_empty_lexicon_biases_nothing_at_all(self):
-        # None rather than "", because an empty string still makes the library build a
-        # prompt prefix — and a prompt that biases toward nothing is the whole defect in
-        # miniature.
-        self.assertIsNone(self.transcriber()._standing_bias())
-
-    def test_the_lexicon_is_still_capped(self):
-        from flow.lexicon import MAX_TERMS
-
-        joined = self.transcriber(
-            terms=[f"term{i}" for i in range(MAX_TERMS + 20)])._standing_bias()
-        self.assertEqual(len(joined.split()), MAX_TERMS)
-
-    def test_no_send_word_reaches_a_real_decode(self):
-        # Through `text()`, because the defect was never in a helper: it was that the
-        # array handed to the model carried a prompt. Both tiers, since a partial that
-        # decoded to "boom" would still be shown to the user as their own words.
-        from flow import SAMPLE_RATE
-        from flow.asr import WhisperTranscriber
-
-        lexicon = mock.Mock()
-        lexicon.terms.return_value = []
-        lexicon.apply.side_effect = lambda s: s
-        asr = WhisperTranscriber(lexicon=lexicon)
-        model = mock.Mock()
-        model.transcribe.return_value = ([], None)
-        asr._models = {True: model, False: model}
-        asr.load = lambda final=None: None
-
-        for seconds in (0.6, 1.5, 12.0):
-            for final in (False, True):
-                asr.text(np.zeros(int(SAMPLE_RATE * seconds), dtype=np.float32),
-                         final=final)
-                self.assertIsNone(
-                    model.transcribe.call_args.kwargs.get("hotwords"),
-                    f"{seconds}s final={final}")
-
-    def test_a_caller_supplied_rescue_bias_still_works(self):
-        # The rescue re-decode is a different thing and keeps its bias: it is aimed at
-        # one utterance the router already suspects, and it cannot fire a Send — the
-        # trigger is tested before any rescue happens.
-        from flow import SAMPLE_RATE
-        from flow.asr import WhisperTranscriber
-
-        lexicon = mock.Mock()
-        lexicon.terms.return_value = []
-        lexicon.apply.side_effect = lambda s: s
-        asr = WhisperTranscriber(lexicon=lexicon)
-        model = mock.Mock()
-        model.transcribe.return_value = ([], None)
-        asr._models = {True: model, False: model}
-        asr.load = lambda final=None: None
-
-        asr.text(np.zeros(SAMPLE_RATE, dtype=np.float32), final=True,
-                 hotwords="Tuesday Wednesday")
-        self.assertEqual(model.transcribe.call_args.kwargs["hotwords"],
-                         "Tuesday Wednesday")
-
     def test_the_session_hands_the_decoder_no_trigger(self):
         # `_finalise` used to publish the live profile's send words onto the transcriber
         # before every final. Nothing does now, and this pins that: a Transcriber with
@@ -791,14 +703,14 @@ class TestTheDecoderIsNeverToldTheSendWord(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Profile(Path(tmp) / "profile.json")
-            p.send_word, p.send_enter_word = "tango", "enter tango"
+            p.send_word, p.send_enter_word = "tango", "go tango"
             s = Session(asr=_FakeAsr(), mic=_FakeMic(), profile=p)
             s._utter = [np.full(BLOCK, 0.2, dtype=np.float32)]
             s._finalise()
             self.assertFalse(hasattr(s.asr, "trigger_words"))
             # The words are still the profile's — they just reach the router, not the
             # decoder, which is the whole point.
-            self.assertEqual(s.send_words, ("tango", "enter tango"))
+            self.assertEqual(s.send_words, ("tango", "go tango"))
             s.close()
 
 
@@ -900,13 +812,11 @@ class TestANearMissSpeaksUp(unittest.TestCase):
         self.assertNotIn("sends the draft", self.notes(other))
 
     def test_the_threshold_is_the_swept_one_and_not_the_editing_one(self):
-        # 0.78 is the lowest bar with zero false fires over 4 866 real one- and two-word
-        # sequences; `MATCH_THRESHOLD` is 0.82 and fires an *edit*. A notify rule can
-        # afford to be more sensitive than an editing one.
+        # Go Tango needs a bar above GOOD THING (0.833).
         from flow.phonetic import MATCH_THRESHOLD
         from flow.session import NEAR_MISS_SIMILARITY
 
-        self.assertEqual(NEAR_MISS_SIMILARITY, 0.78)
+        self.assertEqual(NEAR_MISS_SIMILARITY, 0.84)
         self.assertNotEqual(NEAR_MISS_SIMILARITY, MATCH_THRESHOLD)
 
     def test_no_word_in_the_corpus_scores_high_enough(self):

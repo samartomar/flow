@@ -80,6 +80,8 @@ jobs:
       - run: uv sync --frozen
 
       - name: unit suite
+        env:
+          FLOW_TEST_NATIVE_VAULT: ${{ runner.os == 'Windows' && 'yes' || 'no' }}
         run: uv run python -m unittest discover -s tests
 
       # Catches a syntax error in a module no test happens to import — the failure that
@@ -92,24 +94,63 @@ jobs:
       - name: the entry point starts
         run: uv run flow --help
 
+      - name: Check Live and Edge audio with the optional engines installed
+        run: uv run --locked --extra live --extra edge python packaging/check_audio.py
+
+  windows-package:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
       - name: Build Windows Setup
-        if: runner.os == 'Windows' && matrix.python == '3.12'
         run: |
-          uv run --locked --extra voice --extra edge --extra parakeet --group build pyinstaller --noconfirm packaging/flow.spec
+          uv run --locked --extra voice --extra edge --group build pyinstaller --noconfirm packaging/windows_replay.spec
           if ($LASTEXITCODE -ne 0) { throw "Could not build Flow" }
           uv run --locked --no-sync python packaging/bundle_notices.py dist/flow
           if ($LASTEXITCODE -ne 0) { throw "Could not bundle license notices" }
           ./packaging/build_windows_installer.ps1
 
       - name: Test Windows Setup
-        if: runner.os == 'Windows' && matrix.python == '3.12'
         run: ./packaging/test_windows_installer.ps1 -CheckRollback
+
+      - name: Replay frozen Dictate into a separate Windows editor
+        timeout-minutes: 12
+        env:
+          PYTHONHASHSEED: '0'
+          PYTHONUTF8: '1'
+        run: |
+          git rev-parse HEAD
+          Get-FileHash dist/flow/flow.exe, build/windows_replay/replay.exe
+          .\dist\flow\flow.exe --version
+          if ($LASTEXITCODE) { throw "Cannot identify Flow" }
+          uv pip install --no-deps "espeakng-loader @ https://files.pythonhosted.org/packages/9d/ed/a3d872fbad4f3a3f3db0e8c31768ab14e77cd77306de16b8b20b1e1df7ea/espeakng_loader-0.2.4-py3-none-win_amd64.whl#sha256=41f1e08ac9deda2efd1ea9de0b81dab9f5ae3c4b24284f76533d0a7b1dd7abd7"
+          if ($LASTEXITCODE) { throw "Cannot install Spanish test voice" }
+          .\.venv\Scripts\python.exe -m scripts.windows_clips
+          if ($LASTEXITCODE) { throw "Cannot record test clips" }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/helpers"
+          Copy-Item packaging/check_audio.py, scripts/selfdrive.py, scripts/send_check.py, scripts/windows_prompts.py "$env:RUNNER_TEMP/helpers"
+          Copy-Item build/windows_replay/replay.exe dist/flow
+          $env:USERPROFILE = "$env:RUNNER_TEMP/replay-home"
+          New-Item -ItemType Directory $env:USERPROFILE
+          .\dist\flow\replay.exe fresh
+          if ($LASTEXITCODE) { throw "Fresh CPU replay failed" }
+          $env:HF_HUB_OFFLINE = "1"
+          .\dist\flow\replay.exe restart
+          if ($LASTEXITCODE) { throw "Offline cached replay failed" }
 
   # The one part of Flow that is not Python, on the only runner that can compile it.
   #
   # `native/flow_stt.swift` is the macOS on-device decoder — the answer for machines that
-  # cannot reach huggingface.co, where faster-whisper's weights are the only official
-  # copy. It is written on Windows, where there is no Swift toolchain, so without this
+  # cannot reach huggingface.co, where Flow retrieves Parakeet weights. It
+  # is written on Windows, where there is no Swift toolchain, so without this
   # leg the compiler is a person on a laptop pasting errors back. The first version was
   # exactly that and shipped with a hard one in it: Swift allows top-level statements
   # only in a file called `main.swift`, and this is not one.

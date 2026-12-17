@@ -1,5 +1,7 @@
 """Ask Home and conversation actions behind Home's public API router."""
 
+from ... import answer_styles, perspectives
+from ...voice_turn import trigger_words
 from .. import api as _api
 from . import SERVICES
 
@@ -26,21 +28,30 @@ class AskService:
         h = self.api._history()
 
         def read() -> dict:
+            route = _api.agents.config(s, chat=True)
             notes = getattr(s, "notes", None)
+            window = getattr(self.api.home, "flow_window", None) or getattr(s, "flow_window", None)
             return {
+                "unsent": window.unsent_questions() if window else {},
                 "conv": getattr(s, "conversation", ""),
                 "exchanges": [dict(e) for e in getattr(s, "exchanges", [])],
                 "asking": bool(getattr(s, "asking", False)),
                 "workspace": getattr(s, "workspace", None),
-                "cli": getattr(s, "provider", "") or "",
-                "effort": getattr(s, "cli_effort", "") or "",
-                "model": getattr(s, "cli_model", "") or "",
+                "hands_free_enter": trigger_words(s)[1],
+                "hands_free": vars(s).get("ask_live") is not None,
+                "cli": getattr(route["cli"], "name", None) or getattr(s, "provider", "") or "",
+                "effort": route["effort"],
+                "model": route["model"],
                 "notes": len(notes) if notes is not None else 0,
                 "speaker": getattr(s, "speaker", None) is not None,
                 "mode": MODE_KEYS.get(getattr(s, "mode", DICTATE), "dictate"),
             }
 
         live = self.api._call(read)
+        drafts = live.pop("unsent")
+        current_draft = drafts.pop(live["conv"], "")
+        if current_draft and not live["exchanges"]:
+            live["draft"] = current_draft
         now = time.time()
         live["title"] = next((e["text"] for e in live["exchanges"] if e["kind"] == ASKED), "")
         live["turns"] = sum(e["kind"] == ASKED for e in live["exchanges"])
@@ -48,7 +59,10 @@ class AskService:
         live["exchanges"] = [_entry_view(e, now) for e in live["exchanges"]]
         live["workspace_leaf"] = _leaf(live["workspace"])
         live["ws_leaf"] = live["workspace_leaf"]
-        past = [c for c in h.conversations() if c["conv"] != live["conv"]]
+        kept = h.conversations()
+        past = [c for c in kept if c["conv"] != live["conv"]]
+        for row in past:
+            drafts.pop(row["conv"], None)
         viewing = None
         conv = body.get("conv")
         if isinstance(conv, str) and conv and conv != live["conv"]:
@@ -60,18 +74,12 @@ class AskService:
                            "ws": ws, "ws_leaf": _leaf(ws),
                            "when": _when(entries[0]["at"], now),
                            "exchanges": [_entry_view(e, now) for e in entries]}
-        lens_page = _lenses(self.api.profile)
-        for lens in lens_page["lenses"]:
-            drawn = {"architecture": ("Architect", "How it fits together, and what it touches."),
-                     "business": ("Sceptic", "What could go wrong, and what was assumed."),
-                     "none": ("Plain", "Short and direct.")}.get(lens["key"])
-            if drawn:
-                lens["label"], lens["summary"] = drawn
-            else:
-                lens["summary"] = lens["instructions"]
-        selected = next((lens["label"] for lens in lens_page["lenses"]
-                         if lens["key"] == lens_page["selected"]), "Plain")
-        live["lens"] = selected
+        choices = {}
+        for catalog in (answer_styles, perspectives):
+            group = catalog.FIELD + "s"
+            page = choices[group] = _ask_choices(self.api.profile, catalog)
+            live[catalog.FIELD] = next(row["label"] for row in page[group]
+                                       if row["key"] == page["selected"])
         history = {"choice": h.choice, "keeping": h.keeping, "days": h.days,
                    "paused": h.paused}
         return {
@@ -84,15 +92,19 @@ class AskService:
             "keeping": h.keeping,
             "days": h.days,
             "profile": self.api.profile is not None,
-            "conversations": {"current": live, "count": 1 + len(past),
+            "conversations": {"current": live, "count": 1 + len(past) + len(drafts),
+                              "saved": len(kept),
+                              "drafts": [{"conv": key, "draft": value} for key, value in drafts.items()],
                               "past": [{**c, "ws_leaf": _leaf(c["ws"]), "turns": c["asked"],
                                         "when": _home_when(c["last"], now)} for c in past]},
-            "lenses": lens_page,
+            **choices,
             "history": history,
             "project": {"current": live["workspace"],
                         "recent": list(getattr(self.api.profile, "workspaces", []) or [])
                         if self.api.profile is not None else []},
             "shortcuts": self.api._shortcut_names(),
+            "hands_free": live["hands_free"],
+            "hands_free_enter": live["hands_free_enter"],
             "cli": live["cli"],
             "open_surface": "flow-window",
         }
@@ -127,6 +139,13 @@ class AskService:
         conv = body.get("conv")
         if not isinstance(conv, str) or not conv:
             raise ApiError("name the conversation to delete")
+        window = getattr(self.api.home, "flow_window", None) or getattr(self.api.session, "flow_window", None)
+        if window is not None and body.get("confirmed") is True:
+            try:
+                self.api._call(lambda: window.delete_library_item("conversation", conv))
+            except ValueError as exc:
+                raise ApiError(str(exc)) from exc
+            return self.api.ask_page({})
         if conv == self.api._call(lambda: getattr(self.api.session, "conversation", "")):
             raise ApiError("that is the conversation on screen - start a new one first")
         if not self.api._history().remove_conversation(conv):

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import tkinter as tk
 import unittest
+from unittest import mock
 
 from flow.flow_notes import NoteStore
 from flow.flow_window import FlowWindow, attach_tk
@@ -35,7 +36,7 @@ class LibrarySidebarTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         store = NoteStore(folder.name)
-        older = store.create("Planning\nSend the roadmap to Maya")
+        older = store.create("Planning\n" + "Discuss product details. " * 8 + "Send the roadmap to Maya")
         current = store.create("Current note")
         window = FlowWindow(session(), store, Landing())
         attach_tk(window, root)
@@ -55,6 +56,7 @@ class LibrarySidebarTest(unittest.TestCase):
                     if rows.type(item) == "text"]
 
         self.assertIn("Planning", labels())
+        self.assertTrue(any("Maya" in label for label in labels()))
         self.assertNotIn("Current note", labels())
         field.focus_force()
         root.update()
@@ -66,6 +68,25 @@ class LibrarySidebarTest(unittest.TestCase):
         root.update()
         self.assertEqual(widget("library-search").get(), "")
         self.assertNotIn("Planning", labels())
+        # A draft has no History entry. The new-chat button must not strand it.
+        draft_id = window.current.id
+        window.view.set_capture_input("A question I haven't sent")
+        window.session.new_conversation.side_effect = lambda: setattr(window.session, "conversation", "fresh")
+        window.new_library_item()
+        root.update()
+        self.assertEqual(window.view.capture_input(), "")
+        drafts = [row for row in window.library_items() if row["id"] == draft_id]
+        self.assertEqual([row["text"] for row in drafts], ["A question I haven't sent"])
+        window.select_library_item(draft_id)
+        root.update()
+        self.assertEqual(window.view.capture_input(), "A question I haven't sent")
+        self.assertEqual(window.session.conversation, draft_id)
+        self.assertFalse(window.session.exchanges)
+        window.session.ask.assert_not_called()
+        window.new_library_item()
+        root.update()
+        window.delete_library_item("conversation", draft_id)
+        self.assertNotIn(draft_id, [row["id"] for row in window.library_items()])
         window.switch_library("notes")
         root.update()
         self.assertEqual(widget("library-search").get(), "MAYA")
@@ -81,6 +102,11 @@ class LibrarySidebarTest(unittest.TestCase):
         widget("library-back").invoke()
         root.update()
         self.assertTrue(widget("note-editor").winfo_ismapped())
+        self.assertTrue(widget("note-delete").winfo_ismapped())
+        with mock.patch("flow.flow_library_tk.messagebox.askyesno", return_value=False) as confirm:
+            widget("note-delete").invoke()
+            confirm.assert_called_once()
+            self.assertEqual(len(store.list()), 3)
         window.toggle_compact()
         root.update()
         widget("library-search").insert(0, "Maya")
@@ -124,6 +150,16 @@ class LibrarySidebarTest(unittest.TestCase):
         rows.event_generate("<Button-1>", x=24, y=round(y - rows.canvasy(0)))
         root.update()
         self.assertEqual(window.current.id, older.id)
+        self.assertIn("Delete", labels())
+        library = window.view.library
+        index = next(i for i, row in enumerate(library._rows) if row.item["id"] == older.id)
+        with mock.patch("flow.flow_library_tk.messagebox.askyesno", side_effect=[False, True]):
+            library._delete(index)
+            self.assertTrue(older.path.exists())
+            widget("note-delete").invoke()
+            root.update()
+        self.assertFalse(older.path.exists())
+        self.assertTrue(current.path.exists())
         self.assertEqual(errors, [])
 
 

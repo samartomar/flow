@@ -457,7 +457,7 @@ class Pool:
     def invoke(self, name: str, prompt: str, *, timeout: float, cwd: str | None = None,
                cancel: threading.Event | None = None, model: str = "",
                effort: str = "", on_chunk: Callable[[str], None] | None = None,
-               session_id: str = "", image: str | None = None) -> tuple[str | None, str, bool]:
+               session_id: str = "", image: str | None = None, conversation=None) -> tuple[str | None, str, bool]:
         """Ask `name` one question in a fresh session, or in `session_id`.
 
         `session_id` reopens a session that already exists - the one open in the user's
@@ -488,7 +488,11 @@ class Pool:
                 session = {**agent.request("session/load", params, START_SEC),
                            "sessionId": session_id}
             else:
-                session = agent.take_session(cwd)
+                prior = conversation.acp_session if conversation is not None else None
+                if conversation is not None:
+                    conversation.acp_session = None
+                session = (prior[2] if prior and prior[0] is agent and prior[1] == cwd
+                           else agent.take_session(cwd))
         except AgentError as exc:
             return None, str(exc), True
         blocks: list[dict] = [{"type": "text", "text": prompt}]
@@ -506,14 +510,24 @@ class Pool:
         offered = [m.get("modelId") for m in models.get("availableModels") or []]
         options = session.get("configOptions") or []
         modes = {o.get("id") for o in options if o.get("category") == "mode"}
+        model_options = [o for o in options if o.get("category") == "model"]
+        if model:
+            if options:
+                supported = any(o.get("currentValue") == model or any(
+                    isinstance(v, dict) and v.get("value") == model for v in o.get("options") or [])
+                    for o in model_options)
+            else:
+                supported = any(m and m.split("[")[0] == model for m in offered) or model in offered
+            if not supported:
+                return None, f"{name} does not offer that model over ACP", True
         for cid, value in choose_config(options, model, effort):
             try:
                 agent.request("session/set_config_option",
                               {"sessionId": sid, "configId": cid, "value": value}, START_SEC)
             except AgentError as exc:
-                # A refused effort or model is worth nothing more than the agent's own
-                # choice. A refused read-only mode is the one setting Refine and Ask must
-                # not run without.
+                # Retry through the same provider's CLI before any prompt leaves Flow.
+                if any(o.get("id") == cid for o in model_options):
+                    return None, f"{name} refused the selected model", True
                 if cid in modes:
                     return None, f"{name} would not stay read-only: {exc}", True
         if not options:
@@ -524,7 +538,8 @@ class Pool:
                     agent.request("session/set_model", {"sessionId": sid, "modelId": pick},
                                   START_SEC)
                 except AgentError:
-                    pass  # the agent's own model answers; a refused switch is not a failure
+                    if model:
+                        return None, f"{name} refused the selected model", True
         chunks: list[str] = []
 
         def on_update(msg: dict) -> None:
@@ -557,13 +572,15 @@ class Pool:
             return None, str(exc), True
         finally:
             agent.listen(sid, None)
-        if not session_id:
+        if not session_id and conversation is None:
             agent.warm(cwd)
         out = "".join(chunks).strip()
         if result.get("stopReason") not in (None, "end_turn") and not out:
             return None, f"{name} stopped: {result.get('stopReason')}", False
         if not out:
             return None, f"{name} answered nothing", False
+        if conversation is not None and not session_id:
+            conversation.acp_session = (agent, cwd, session)
         return out, "", False
 
     @staticmethod

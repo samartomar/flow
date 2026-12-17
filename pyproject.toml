@@ -1,7 +1,7 @@
 [project]
 name = "flow"
 version = "0.8.4"
-description = "Local dictation in 25 European languages, with Refine and Ask"
+description = "English-first local dictation, with Refine and Ask"
 requires-python = ">=3.12"
 # A public repo with no licence is all-rights-reserved: nobody may legally use what
 # they can read. MIT, chosen 2026-08-01, because the audience is developers who will
@@ -10,105 +10,27 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Samar Tomar" }]
-# The Mac launcher uses this environment across ordinary checkout updates. Its
-# CPU recognizer must survive a plain uv sync, including on an offline restart.
+# Keep CPU recognition and audio decoding available after a plain uv sync.
+# Home can install edge-tts by itself, so its MP3 decoder must already be here.
 dependencies = [
-    "faster-whisper>=1.1",
-    "onnx-asr[cpu]>=0.12; sys_platform == 'darwin'",
+    "onnx-asr[cpu]>=0.12",
+    "av>=16",
     "sounddevice>=0.4.7",
     "numpy>=2",
 ]
 
-# On Windows the default declares three packages and runs on the CPU. This is
-# the CUDA 12 runtime CTranslate2 links against at *decode* time, and it is an extra
-# because it is roughly a gigabyte of DLLs that a machine without an NVIDIA GPU has no
-# use for. With it, `asr.cuda_ready()` finds the libraries under `site-packages/nvidia`
-# and the decode moves to the GPU — which is worth about six times the speed and lets the
-# strongest model drive both tiers. Without it, nothing changes and nothing breaks.
-#
-#     uv pip install -e ".[cuda]"
-#
-# Pinned only by major version, because the constraint that matters is CTranslate2's
-# (CUDA 12, cuDNN 9) and not a specific patch of either.
-#
-# `voice` is the second engine for spoken replies, and it is an extra for the same reason
-# and by the same reading of R16: a default install still fetches three packages. What it
-# buys is the only thing that can improve the voice at all — `speak.installed_voices`
-# records why. Every voice Windows will enumerate is the 2013 `MSTTS_V110` generation, and
-# the natural voices Windows 11 installs are unreachable by any public API, so no amount
-# of installing Windows voices changes the reply.
-#
-#     uv pip install -e ".[voice]"
-#     python -m piper.download_voices en_GB-cori-high --data-dir ~/.flow/voices
-#
-# Prefer this over `[edge]` below unless you specifically want the Microsoft voices: it
-# synthesises locally, so nothing leaves the machine and no reply waits on a connection.
-# It is also the engine that works on macOS, where there is no SAPI half at all.
-#
-# Not pinned tighter than a major version: what this depends on is `PiperVoice.load` and
-# `synthesize()` yielding chunks with `audio_int16_bytes`, which `TestPiperReal` checks
-# against whatever is actually installed rather than against a version number.
 [project.optional-dependencies]
+# Parakeet's CUDA helper links cudart, cuBLAS and cuBLASLt.
 cuda = [
     "nvidia-cublas-cu12>=12",
-    "nvidia-cudnn-cu12>=9",
-    # `cudart64_12.dll`, which the GPU build of Parakeet's helper (`flow/parakeet.py`,
-    # parakeet.cpp's server) links beside cublas. ~3 MB, and the reason it is a wheel here
-    # rather than a DLL fetched with the helper: NVIDIA's runtime comes from NVIDIA's
-    # package index, not from a third party's zip.
     "nvidia-cuda-runtime-cu12>=12",
 ]
 voice = [
     "piper-tts>=1.6",
 ]
-# `live` is the opt-in live voice in Ask (`flow/live.py`): codex's realtime voice talks
-# and your agent does the work. An extra by the same reading of R16: a default install
-# still fetches three packages. aiortc is the only WebRTC stack for Python, and WebRTC is
-# the only way codex's voice answers a ChatGPT sign-in (its WebSocket wants an API key).
-# It needs codex installed and signed in; the switch is in the pill's menu.
-#
-#     uv pip install -e ".[live]"
-#
-# Not pinned tighter than 1.14, the first version tested: what this depends on is
-# `RTCPeerConnection`, a data channel and an audio track, which `flow/live.py` uses and
-# nothing more.
 live = [
     "aiortc>=1.14",
 ]
-# Outside macOS, `parakeet` adds the CPU runtime to a source install. On macOS it
-# is already a required dependency. `onnx-asr` is ~7 MB and its `cpu` extra
-# is what pulls `onnxruntime` (with the version exclusions onnx-asr itself knows about) —
-# no torch. The GPU build of Parakeet needs none of it: it runs parakeet.cpp's server as a
-# helper process (Flow downloads and checks the helper itself), and needs only the `[cuda]`
-# extra below for the CUDA backend — or a Vulkan driver, which every GPU driver provides. The models it runs are separate downloads from huggingface.co, pinned to one
-# commit, that the Models page (or `flow --engine parakeet`) fetches into `~/.flow/models`:
-# `fp32` at 2.4 GB and `int8` at 640 MB. What it buys is measured in `flow/parakeet.py`:
-# 14.7 errors per 100 words on the accent slice for fp32 against 19.5 for `small.en` and
-# 16.8 for `large-v3` on a GPU, at about 14x real time on a CPU.
-#
-#     uv pip install -e ".[parakeet]"
-#     flow --engine parakeet
-#
-# Not pinned tighter than 0.12, the first version tested: what this depends on is
-# `load_model(..., sess_options=, providers=)` and `with_timestamps().recognize()` returning
-# `.text` and `.logprobs`, which `TestParakeetReal` checks against whatever is actually
-# installed rather than against a version number. It replaced `sherpa-onnx` (a 93 MB wheel),
-# which measured 17.3 on the int8 export and cannot run the fp32 one.
-parakeet = [
-    "onnx-asr[cpu]>=0.12",
-]
-# `edge` is the one part of Flow that sends anything off the machine, which is why it is
-# an extra you have to ask for and why `flow/edge.py` says so in its first paragraph. It
-# reaches the natural voices Windows installs for Narrator and then makes unreachable —
-# see `speak.installed_voices` for the mechanism. No API key and no account; what leaves
-# is the text of each spoken reply, and only once you have both installed this and chosen
-# one of its voices. ASR, corrections and refinement stay local either way.
-#
-#     uv pip install -e ".[edge]"
-#
-# `av` is not listed because it is already here: faster-whisper depends on it, so the MP3
-# the service returns can be decoded without adding a wheel anyone was not downloading.
-#
 # 7.3 is a floor the service set, not a preference: since about 2026-10-10 it refuses the
 # handshake of anything older with HTTP 403 (measured 2026-11-23: 7.2.8 refused, 7.3.1
 # spoke). `voicepacks.ENGINES` reads this floor to offer an older copy an update.
@@ -134,6 +56,7 @@ Listing = "https://github.com/samartomar/ai-harness"
 # and `uv run` never pull `build` in — only `--group build` does. Not a runtime
 # dependency either, so R16's count is unchanged.
 [dependency-groups]
+dev = ["pyyaml>=6"]
 build = [
     "pyinstaller==6.22.3",
 ]
@@ -179,6 +102,13 @@ exclude = [
     "NEEDS_YOU.md",
     "docs/decisions.md",
     "docs/history/",
+    # Repository planning and implementation notes. Keep the user guide.
+    "docs/proposals/",
+    "docs/roadmap.md",
+    "docs/one-surface.md",
+    "docs/mac-*-plan.md",
+    "docs/mac-plan.md",
+    "docs/analysis.md",
     # Historical audit reports and architecture notes are repository references.
     "docs/audit-*/",
     "docs/architecture.md",

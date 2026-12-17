@@ -208,7 +208,7 @@ COPIED_FRAMES = 100
 PASTE_KEYS = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
 COPIED_TEXT = f"Copied. Press {PASTE_KEYS} to paste."
 #: The same line for the enter-variant of the spoken trigger, on ui.py's
-#: `COPIED_ENTER` argument (flow/ui.py:1085): "enter boom" collapses to a copy
+#: `COPIED_ENTER` argument (flow/ui.py:1085): "go boom" collapses to a copy
 #: here like every other send, and the Enter it asked for is the one step the
 #: clipboard cannot take for you. Said rather than dropped — a suffix that
 #: sometimes does something with no signal either way is how somebody learns
@@ -1026,6 +1026,7 @@ class CompactPill(tk.Tk):
     _handsfree_result = ""
     _handsfree_run = None
     _landing_run = None
+    _pin_lost_during_capture = False
     _handsfree_tail = False
     _handsfree_revision = None
     #: When hands-free last heard something, for its two-minute way out.
@@ -1258,11 +1259,9 @@ class CompactPill(tk.Tk):
     #: Where the window was when it was hidden, so `show_from_tray` puts it
     #: back rather than where the window manager feels like.
     _home = None
-    #: Under Flow.app on a Mac (`mac_app.Link.attach` sets it): the menu-bar icon shows
-    #: listening and speaking, so the pill stays off screen until a panel has something
-    #: to show, or the person picks Show the pill (`pill_wanted`). Samar, 2026-12-08.
+    #: Settings chooses the launch default. The menu can override it for this run.
     menu_bar = False
-    pill_wanted = False
+    pill_wanted = True
     #: The standalone box (the workspace palette) and its state: None when
     #: closed — which is all a fixture ever sees. `_palette` holds the
     #: palette's logic while its box is open; `_box_kind` says which box.
@@ -1427,7 +1426,7 @@ class CompactPill(tk.Tk):
         self._hidden = False
         self._home = None
         self.menu_bar = False
-        self.pill_wanted = False
+        self.pill_wanted = getattr(session.profile, "pill_shown", True) is not False
         self._box = None
         self._box_canvas = None
         self._box_kind = ""
@@ -1843,10 +1842,10 @@ class CompactPill(tk.Tk):
             self._recover -= 1
         if self._notice:
             self._notice -= 1
-            if not self._notice and not self.pinned:
+            if not self._notice and (not self.pinned or self._capture_workspace()):
                 # The notice strip's time is up; the window is 192×34 again.
                 self._sync_shell()
-        if self.pinned and not self._notice:
+        if self.pinned and not self._notice and not self._capture_workspace():
             # Pinned, the strip is never empty (asked for 2026-09-24): where the
             # words are going is the one thing the pill cannot show by colour, so
             # its line stays, and comes back whenever another has had its turn.
@@ -2042,6 +2041,9 @@ class CompactPill(tk.Tk):
                 self._toggle_free_talk()
             elif name == "send":
                 self._send()
+            elif name == "cancel_transform":
+                if vars(self).get("transform_job"):
+                    self._cancel()
             elif name == "cancel":
                 self._cancel()
             elif name == "mode":
@@ -2050,6 +2052,8 @@ class CompactPill(tk.Tk):
                 self._paste_last()
             elif name == "rewrite":
                 self._rewrite_last()
+            elif name.startswith("style:tx:"):
+                self._open_transforms(name[6:])
             elif name.startswith("style:"):
                 self.session.rewrite_last(name.split(":", 1)[1])
             elif name == "open_notes":
@@ -2500,14 +2504,14 @@ class CompactPill(tk.Tk):
                         self._hold_since = None
                         self._restore_click_mode()
             elif ev.kind == "send":
-                # The spoken trigger — "boom", or "enter boom" for a paste
+                # The spoken trigger — "boom", or "go boom" for a paste
                 # that presses Enter after itself (`edits.enter_word`). It
                 # presses the same button the `send` hotkey does, arrived at
                 # by a different route, which is ui.py:4558-4562's rule and
                 # the reason the paste is decided here rather than in the
                 # session: it belongs to this thread and to `paste_target`.
                 # Without this branch the trigger word was simply inert on
-                # this surface, and "enter boom" had nowhere to put its Enter.
+                # this surface, and "go boom" had nowhere to put its Enter.
                 self._send(submit=ev.text == "enter")
             elif ev.kind == "drop":
                 # An utterance Flow rejected. Said, never swallowed: P2 is
@@ -2591,7 +2595,7 @@ class CompactPill(tk.Tk):
             return
         if not self.session.busy:
             # A final can land between this frame's drain and the busy check.
-            if self._click_window is not None and self.session.worker.results_waiting:
+            if self.session.worker.results_waiting is True:
                 return
             paste = self._send_pending
             self._send_pending = self._ask_pending = False
@@ -2608,8 +2612,7 @@ class CompactPill(tk.Tk):
                 if self.session.draft.revision != self._handsfree_revision:
                     self._land_handsfree()
                 return
-            if (not self.session.draft.text.strip() or
-                    (self._click_utterance and self.session.draft.text == self._draft_at_hold)):
+            if not self.session.draft.text.strip() or self.session.draft.text == self._draft_at_hold:
                 self._restore_click_mode()
                 if not self.panel_flows and self._strip_is_free():
                     # Sound came in and no words came out, and the session has not
@@ -2661,6 +2664,8 @@ class CompactPill(tk.Tk):
         return sys.platform == "darwin" and self._capture_workspace()
 
     def _capture_blocked(self):
+        if vars(self).get("transform_job"):
+            return True
         # A worker may already have finished while its reply is still queued.
         # Only the event drain can spend the previous capture's destination.
         if self._capture_workspace() and (self._landing is not None or self.session.agent_busy is True):
@@ -2818,7 +2823,7 @@ class CompactPill(tk.Tk):
         `_deliver`'s, shared with the panel's Send.
 
         `submit` presses Enter after the paste and arrives from one place
-        only: the spoken "enter boom", routed here as a `send` event. No chip
+        only: the spoken "go boom", routed here as a `send` event. No chip
         and no hotkey can set it, which is the same rule the shipped surface
         runs under.
 
@@ -2890,8 +2895,10 @@ class CompactPill(tk.Tk):
         if not surface:
             return False
         inserted = False
-        if surface == "core":
-            window = vars(self.session).get("flow_window")
+        window = vars(self.session).get("flow_window")
+        if surface == "home" and window is not None:
+            inserted = window.insert_home_ask(text) is True
+        elif surface == "core":
             if window is None or not window.visible:
                 # A pill click can briefly activate Tk. Restore the captured
                 # target before asking Accessibility about its focused field.
@@ -2901,6 +2908,10 @@ class CompactPill(tk.Tk):
                 inserted = bool(window.view and window.view.insert_dictation(text))
             except tk.TclError:
                 pass  # The editor closed between the focus and insert checks.
+        self._finish_local_dictation(text, inserted)
+        return True
+
+    def _finish_local_dictation(self, text: str, inserted: bool) -> None:
         self._clear_landing_failures()
         extra = {"handsfree_run": self._landing_run} if self._landing_run is not None else {}
         self.session.delivered(text, local="inserted" if inserted else "kept", **extra)
@@ -2918,7 +2929,6 @@ class CompactPill(tk.Tk):
             self._say(short, action="stop_handsfree", action_label="Stop")
         else:
             self._say(notice)
-        return True
 
     def _deliver(self, text: str, submit: bool = False, typed: bool = False) -> None:
         """The words' way out, shared by both sends: paste where the user
@@ -2933,11 +2943,16 @@ class CompactPill(tk.Tk):
         still just a copy: the clipboard cannot press Enter for anybody, so
         the strip names the step that is theirs. Refusing the enter-variant
         was the alternative and it is wrong on `edits.enter_word`'s own
-        argument — a decode that drops a word from "enter boom" yields
+        argument — a decode that drops a word from "go boom" yields
         "boom", so refusing would make the degraded decode the working case.
         """
         if self.on_send:
             mac = sys.platform == "darwin" and not self.lite
+            if typed and self._pin_lost_during_capture and not self.pinned:
+                # Closing a pinned target isn't permission to write in the
+                # next foreground app, even if it has an editable field.
+                self._finish_local_dictation(text, inserted=False)
+                return
             if mac and not self.pinned and typed and self._mac_local_dictation(text):
                 return
             # A pin probes its own editor after it comes forward, never
@@ -2973,6 +2988,11 @@ class CompactPill(tk.Tk):
                     text = joined
                 hook.touched = False
             problem = self._hand(text, self.paste_target, **extra)
+            if problem and typed and self._pin_lost_during_capture and not self.pinned:
+                # The pin closed between target polling and the handover.
+                # Keep this phrase with the rest of the undelivered run.
+                self._finish_local_dictation(text, inserted=False)
+                return
             if problem:
                 if "secure keyboard entry" in problem.lower():
                     self._recover = RECOVER_FRAMES
@@ -2989,7 +3009,7 @@ class CompactPill(tk.Tk):
                               submitted=submit)
             if not problem and getattr(self.session, "mode", DICTATE) == DICTATE:
                 app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
-                if isinstance(app, str) and app:
+                if isinstance(app, str) and app and not (self.pinned and self._capture_workspace()):
                     name = app[:-4] if app.lower().endswith(".exe") else app
                     self._say(f"Pasted in {name}")
             return
@@ -3290,6 +3310,9 @@ class CompactPill(tk.Tk):
         end = getattr(self.session, "end_paste_run", None)
         if callable(end):
             end("Paste last pasted after it")
+        recovered = getattr(self.session, "recovered_handoff", None)
+        if not problem and callable(recovered):
+            recovered(text)
         if problem:
             self._flash = FLASH_FRAMES
             self._say(problem)
@@ -3314,7 +3337,7 @@ class CompactPill(tk.Tk):
                 self.paste_target = self.pinned
                 self._note_front()
                 return
-            self._unpin(f"unpinned - {self.pinned_name} closed")
+            self._unpin(f"unpinned - {self.pinned_name} closed", closed=True)
         hwnd = foreground_hwnd()
         if hwnd and not owned_by_flow(hwnd):
             if hwnd != self.paste_target:
@@ -3402,10 +3425,10 @@ class CompactPill(tk.Tk):
 
     def _idle_bar(self) -> bool:
         return (self._capture_workspace() and not self._hovering and self._split_close_at is None
-                and self._press_at is None and not self._panel_open and not self._notice
+                and self._press_at is None and not self._panel_open and not self._notice_visible()
                 and not self._capture_wanted() and not self.armed and not self._click_utterance
                 and not self._send_pending and not self._ask_pending and not self._flash
-                and not self._mic_gone and not self._recover and not self.pinned
+                and not self._mic_gone and not self._recover
                 and self._drafting is None and vars(self).get("_active_pill_menu") is None)
 
     def _canvas_hover(self, event) -> None:
@@ -3604,14 +3627,16 @@ class CompactPill(tk.Tk):
         else:
             if vars(self.session).get("ask_live") is not None:
                 menu.add_command(label="Open Ask", command=lambda: self._open_library("conversation"))
-            self._add_lens_rows(menu, edit=False)
+            self._add_answer_style_rows(menu, edit=False)
+            self._add_perspective_rows(menu, edit=False)
             workspace = getattr(self.session, "workspace", "")
             project = Path(workspace).name if isinstance(workspace, str) and workspace else "none"
             menu.add_command(label=f"Project: {project}", command=self._open_palette)
             new = getattr(self.session, "new_conversation", None)
             if callable(new):
                 menu.add_command(label="New conversation", command=new)
-            menu.add_command(label="Edit lenses…", command=lambda: self._open_home("lenses"))
+            menu.add_command(label="Edit answer styles…", command=lambda: self._open_home("answer-styles"))
+            menu.add_command(label="Edit perspectives…", command=lambda: self._open_home("perspectives"))
         try:
             menu.update_idletasks()
             w = max(1, round(menu.winfo_reqwidth() / self.k))
@@ -3723,6 +3748,10 @@ class CompactPill(tk.Tk):
             self._restore_click_mode()
 
     def _cancel(self) -> None:
+        if vars(self).get("transform_job"):
+            from .transform_panel import cancel
+            cancel(self)
+            return
         if not self._press_talking and not self._click_utterance:
             self._close_panel()
             return
@@ -3831,6 +3860,8 @@ class CompactPill(tk.Tk):
         """
         if self._capture_blocked():
             return
+        if not self._handsfree and not self._send_pending:
+            self._pin_lost_during_capture = False
         self._send_pending = False
         self._ask_pending = False
         self._send_since = None
@@ -3963,11 +3994,8 @@ class CompactPill(tk.Tk):
         # The gate can already have queued a final before the stop press.
         # Keep the original baseline until that final is in, so silence cannot
         # send an older draft or leave the borrowed mode stuck.
-        words = bool(pending or (self._click_utterance and self.session.busy)
-                     or (self._click_window is not None and self.session.worker.results_waiting)
+        words = bool(pending or self.session.busy or self.session.worker.results_waiting is True
                      or (draft.strip() and draft != self._draft_at_hold))
-        if not self._click_utterance:
-            self._draft_at_hold = draft
         read_audio = getattr(self.session, "hold_audio", None)
         audio = read_audio() if callable(read_audio) else None
         if self.trace is not None:
@@ -4027,7 +4055,7 @@ class CompactPill(tk.Tk):
         for the length of the hold. Hands-free is a *session* state, and a tap that is
         on its way to becoming one must not be mistaken for one that already is.
         """
-        if self._click_utterance:
+        if self._click_utterance or vars(self).get("transform_job"):
             return
         if self._handsfree:
             self._handsfree_off()
@@ -4042,6 +4070,7 @@ class CompactPill(tk.Tk):
                 return
             self._mic_gone = False
             self._handsfree = True
+            self._pin_lost_during_capture = False
             self._handsfree_run = object()
             self._handsfree_result = ""
             self._handsfree_revision = self.session.draft.revision
@@ -4377,6 +4406,7 @@ class CompactPill(tk.Tk):
             return
         app = getattr(self.session, "target_app", "") or ""
         self.pinned, self.pinned_pid = hwnd, window_pid(hwnd)
+        self._pin_lost_during_capture = False
         self._last_front = hwnd  # the window you were in, not one from an older pin
         self.pinned_name = (app.rsplit(".", 1)[0] if isinstance(app, str) and app
                             else "that window")
@@ -4386,8 +4416,10 @@ class CompactPill(tk.Tk):
         """What the strip says for as long as the pin holds a window."""
         return f"pinned to {self.pinned_name} - words go there wherever you are"
 
-    def _unpin(self, why: str = "") -> None:
+    def _unpin(self, why: str = "", *, closed: bool = False) -> None:
         """Let the pin go, and say why when there is something to say."""
+        self._pin_lost_during_capture = closed and (
+            self._handsfree or self._press_talking or self._send_pending)
         self.pinned, self.pinned_pid, self.pinned_name = 0, 0, ""
         if why:
             self._say(why)
@@ -4421,7 +4453,7 @@ class CompactPill(tk.Tk):
             # Closed since the last frame looked, and its handle perhaps
             # another window's already: the words were never meant for that one.
             name = self.pinned_name
-            self._unpin()
+            self._unpin(closed=True)
             return f"{verb}: {name} closed - the pin let it go"
         back = foreground_hwnd()
         home = False
@@ -4496,6 +4528,7 @@ class CompactPill(tk.Tk):
         m.add_command(label="Microphone", command=lambda: self._open_home("settings/microphone"))
         m.add_command(label="Hide the pill for an hour", command=self._hide_for_hour)
         m.add_separator()
+        m.add_command(label="Transforms…", command=self._open_transforms)
         m.add_command(label="Open Flow", command=self._open_home)
         m.add_command(label="Open notes", accelerator=self._shortcut_hint("open_notes"), command=self._open_notes)
         m.add_separator()
@@ -4512,6 +4545,9 @@ class CompactPill(tk.Tk):
     def _open_notes(self) -> None:
         window = vars(self.session).get("flow_window")
         if window is not None:
+            if sys.platform == "darwin" and callable(getattr(type(window), "open_notes_shortcut", None)):
+                window.open_notes_shortcut()
+                return
             self._open_library("notes")
             return
         opener = getattr(self.session, "open_notes", None)
@@ -4555,7 +4591,7 @@ class CompactPill(tk.Tk):
         # On the instance for the reason `_mode_var` is: a Tk variable dies with the
         # frame that made it, and a radio row with no variable draws no tick.
         self._style_var = tk.StringVar(value=chosen if kinds.valid(chosen) else kinds.PROMPT)
-        m.add_command(label="Refine writes as", state="disabled")
+        m.add_command(label="Writing styles", state="disabled")
         table = getattr(profile, "style_shortcuts", {})
         shortcuts = table if isinstance(table, dict) else {}
         for key in kinds.keys():
@@ -4568,26 +4604,60 @@ class CompactPill(tk.Tk):
         m.add_separator()
         if landing:
             self._add_landing_row(m)
-        m.add_command(label="Edit styles…", command=lambda: self._open_home("styles"))
+        m.add_command(label="Edit writing styles…", command=lambda: self._open_home("styles"))
 
-    def _add_lens_rows(self, m, *, edit=True) -> None:
-        """The lens Ask answers through, ticked - the Styles rows' twin for Ask."""
+    def _add_answer_style_rows(self, m, *, edit=True) -> None:
+        """The format of Ask replies, ticked - the Styles rows' twin for Ask."""
         profile = getattr(self.session, "profile", None)
-        keys = getattr(profile, "lens_keys", None) if profile is not None else None
-        if not callable(keys) or not hasattr(self.session, "select_lens"):
+        keys = getattr(profile, "answer_style_keys", None) if profile is not None else None
+        if not callable(keys) or not hasattr(self.session, "select_answer_style"):
             return
         offered = keys()
         if not isinstance(offered, (tuple, list)):
             return
-        chosen = getattr(profile, "lens", "none")
-        self._lens_var = tk.StringVar(value=chosen)
-        m.add_command(label="Ask answers as", state="disabled")
+        chosen = getattr(profile, "answer_style", "default")
+        self._answer_style_var = tk.StringVar(value=chosen)
+        m.add_command(label="Answer styles", state="disabled")
         for key in offered:
-            m.add_radiobutton(label=profile.lens_label(key), value=key, variable=self._lens_var,
-                              command=lambda k=key: self.session.select_lens(k))
+            m.add_radiobutton(label=profile.answer_style_label(key), value=key, variable=self._answer_style_var,
+                              command=lambda k=key: self.session.select_answer_style(k))
         m.add_separator()
         if edit:
-            m.add_command(label="Edit lenses…", command=lambda: self._open_home("lenses"))
+            m.add_command(label="Edit answer styles…", command=lambda: self._open_home("answer-styles"))
+
+    def _add_perspective_rows(self, m, *, edit=True) -> None:
+        """The perspective Ask answers through, ticked - the Styles rows' twin for Ask."""
+        profile = getattr(self.session, "profile", None)
+        keys = getattr(profile, "perspective_keys", None) if profile is not None else None
+        if not callable(keys) or not hasattr(self.session, "select_perspective"):
+            return
+        offered = keys()
+        if not isinstance(offered, (tuple, list)):
+            return
+        chosen = getattr(profile, "perspective", "none")
+        self._perspective_var = tk.StringVar(value=chosen)
+        m.add_command(label="Perspectives", state="disabled")
+        for key in offered:
+            m.add_radiobutton(label=profile.perspective_label(key), value=key, variable=self._perspective_var,
+                              command=lambda k=key: self.session.select_perspective(k))
+        m.add_separator()
+        if edit:
+            m.add_command(label="Edit perspectives…", command=lambda: self._open_home("perspectives"))
+
+    def _open_transforms(self, key="tx:palette"):
+        from .transforms import request
+        if getattr(self.session, "capturing", False) is True:
+            self._say("Finish recording before opening Transforms.")
+            return
+        home = getattr(self.session, "home", None)
+        if home:
+            if sys.platform == "darwin" and key != "tx:palette":
+                from .transform_panel import run_shortcut
+                run_shortcut(self, home, key)
+                return
+            why = request(home, key)
+            if why:
+                self._say(why)
 
     def _open_home(self, page: str = "home") -> None:
         """Open Flow Home, or say on the strip why it could not open.
@@ -5650,7 +5720,8 @@ class CompactPill(tk.Tk):
         # Pin hover already names the destination. Keep unrelated messages
         # and recovery actions visible, and leave the notice timer intact.
         return bool(self._notice) and not (
-            self.pinned and self._hover_part == "pin" and self._split_tooltip_visible
+            self.pinned and ((self._capture_workspace() and not self._hovering)
+                             or (self._hover_part == "pin" and self._split_tooltip_visible))
             and self._notice_text == self._pin_line() and not self._notice_action
         )
 
@@ -6776,7 +6847,13 @@ class CompactPill(tk.Tk):
 
     def _run_notice_action(self) -> None:
         action = self._notice_action
-        if action == "stop_handsfree":
+        if action == "transform_changes":
+            from .transform_panel import show_changes
+            self._notice = 0
+            show_changes(self)
+        elif action == "cancel_transform":
+            self._cancel()
+        elif action == "stop_handsfree":
             self._notice = 0
             self._handsfree_off()
         elif action == "my_words_back":

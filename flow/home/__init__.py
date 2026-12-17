@@ -13,7 +13,6 @@ until somebody opens the window, so a session that never does never listens on a
 
 from __future__ import annotations
 
-import sys
 import threading
 
 from . import window
@@ -25,8 +24,8 @@ from .server import HomeServer
 
 #: The pages the window has, by the name the URL and the rail use. "start" is the first
 #: run, which the rail does not list: it is opened once, by `__main__`, and left for good.
-PAGES = ("home", "history", "notes", "dictate", "refine", "voice", "styles", "ask",
-         "lenses", "models", "settings", "start")
+PAGES = ("home", "history", "notes", "dictate", "refine", "transforms", "voice", "styles", "ask",
+         "answer-styles", "perspectives", "models", "settings", "start")
 SETTINGS_SECTIONS = frozenset({"everyday", "microphone", "languages", "shortcuts", "speech",
                                "agent", "mac", "data", "updates"})
 
@@ -52,18 +51,6 @@ class Home:
         self.trace_path = trace_path
         #: The pill on screen. Set by `__main__.build` every time a surface is built.
         self.surface = None
-        #: A model choice waiting on a download: (partial, final, device). Applied by
-        #: `_downloaded` when the model it needs lands. See `Api.model_use`.
-        self.pending_models: tuple | None = None
-        #: Warm the session once the models it uses are all on this PC — set by the first
-        #: run's Download, which fetches the models the session will use without pinning
-        #: them in the profile, so it cannot ride on `pending_models`.
-        self.warm_when_ready = False
-        #: What `--engine auto` decided about the Parakeet GPU build for this launch:
-        #: "use" (installed, running), "fetch" (Whisper until the background download
-        #: lands) or "" (not on this path). Set by `__main__` from the same `_gpu_auto`
-        #: that chose the engine, so the first run's model step cannot disagree with it.
-        self.gpu_auto = ""
         self.build_choices: tuple[str, ...] = ()
         self.default_build = ""
         self.requested_build = ""
@@ -162,6 +149,9 @@ class Home:
         return page
 
     def close(self) -> None:
+        if getattr(self, "sync", None):
+            self.sync.close()
+        self.api.catalog.close()
         # A tuning or a check still listening gives the microphone back first; the
         # process is going, but a stream left open is a stream Windows shows as in use.
         self.voice.tune.cancel()
@@ -199,8 +189,8 @@ class Home:
         repair = result.get("state") == "failed" and result.get("variant") == key
         self.requested_build = key
         self.session.cancel_engine_switch()
-        if sys.platform == "darwin" and parakeet.missing_runtime(key):
-            self.session.fail_build(key, "Run uv sync in the Flow checkout and restart Flow")
+        if reason := parakeet.missing_runtime(key):
+            self.session.fail_build(key, reason)
         elif parakeet.model_present(key) and not repair:
             self.session.set_engine("parakeet", key)
         else:
@@ -218,14 +208,15 @@ class Home:
         """An unusable GPU can fall back to CPU when there is no working recognizer."""
         from .. import parakeet
 
-        if (self.requested_build != "gpu" or self.default_build != "gpu"
-                or self.session.engine_variant != "gpu" or self.session.asr.loaded):
+        key = self.requested_build
+        if (not parakeet.is_gpu(key) or self.default_build != key
+                or self.session.engine_variant != key or self.session.asr.loaded):
             return
-        choices = parakeet.qualified_builds("cpu")
-        if choices:
+        fallback, choices = parakeet.language_choices("", key, use_cache=False)
+        if fallback in choices:
             self.build_choices = choices
-            self.default_build = choices[0]
-            self.stage_build(self.default_build)
+            self.default_build = fallback
+            self.stage_build(fallback)
 
     def _downloaded(self, job) -> None:
         """A model somebody chose before it was here has arrived: use it now.
@@ -233,14 +224,6 @@ class Home:
         Runs on the download's thread, so the swap is posted rather than waited on — the
         session applies it at its next frame, and the page sees it at its next poll.
         """
-        self.models.forget_scan()
-        if self.warm_when_ready and self.models_ready():
-            # The first run's models are all here: load them now, so the first thing
-            # somebody says is not also the load.
-            self.warm_when_ready = False
-            warm = getattr(self.session, "warm", None)
-            if callable(warm):
-                self.session.post(warm)
         if job.then_use == "build":
             from .models import SPECS
 
@@ -254,45 +237,24 @@ class Home:
             self.session.post(activate)
             return
         if job.then_use == "engine":
-            # Parakeet was chosen before its model was here ("downloads first, then
-            # takes over", as the tier dropdowns do). Posted, so the session applies it —
-            # and refuses it, with a note, if the person is mid-sentence by now.
             from .models import SPECS
 
             spec = SPECS.get(job.name)
             variant = getattr(spec, "variant", "") or None
-            self.session.post(lambda: self.session.set_engine("parakeet", variant))
-            return
-        pending = self.pending_models
-        if not job.then_use or pending is None:
-            return
-        partial, final, device = pending
-        wanted = {"partial": partial, "final": final}
-        if wanted.get(job.then_use) != job.name:
-            return
-        from .models import BY_NAME, complete
 
-        # Both tiers may have been waiting; swap only once everything asked for is here.
-        # A name outside the catalogue (a retired model already on this PC) needs nothing.
-        for name in (partial, final):
-            if name in BY_NAME and not complete(BY_NAME[name].repo):
-                return
-        self.pending_models = None
-        self.session.post(lambda: self.session.set_models(partial, final, device))
+            def activate_engine() -> None:
+                # A newer choice may have arrived while this waited for a frame.
+                if job.then_use == "engine":
+                    self.session.set_engine("parakeet", variant)
+
+            self.session.post(activate_engine)
+            return
 
     def models_ready(self) -> bool:
-        """Whether every model the session will decode with is on this PC.
+        from .. import parakeet
 
-        A name outside the catalogue (a flag, a hand-edited profile) cannot be checked
-        and is taken as present: the check exists to decide whether to *offer* a
-        download, and offering one for a model Flow cannot fetch would be a dead button.
-        """
-        from .models import BY_NAME, complete
-
-        names = getattr(getattr(self.session, "asr", None), "names", None)
-        if not isinstance(names, tuple):
-            return True
-        return all(complete(BY_NAME[n].repo) for n in names if n in BY_NAME)
+        key = self.default_build or getattr(self.session.asr, "variant", "")
+        return not key or parakeet.model_present(key)
 
 
 __all__ = ["Home", "PAGES"]

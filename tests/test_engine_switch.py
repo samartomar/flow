@@ -73,7 +73,7 @@ class FakeEngine:
     def text(self, audio, *, final=False, hotwords="") -> str:
         if not self.loaded:
             raise AssertionError(f"{self.engine} decoded while unloaded")
-        return self.engine
+        return f"{self.engine} {self.variant}"
 
 
 def reloaded(path) -> Profile:
@@ -101,9 +101,9 @@ class _Case(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.profile = Profile(Path(self._tmp.name) / "profile.json")
-        self.whisper = FakeEngine("whisper")
-        self.whisper.loaded = True
-        self.session = Session(asr=self.whisper, mic=FakeMic(), profile=self.profile)
+        self.english = FakeEngine("parakeet", variant="v2-int8")
+        self.english.loaded = True
+        self.session = Session(asr=self.english, mic=FakeMic(), profile=self.profile)
         self.addCleanup(self.session.close)
         self.built: list[FakeEngine] = []
         self.gate: threading.Event | None = None
@@ -130,97 +130,36 @@ class _Case(unittest.TestCase):
 
 
 class TestSwitching(_Case):
-    def test_whisper_tier_switch_keeps_working_models_when_cpu_fallback_is_missing(self):
-        from flow.asr import WhisperTranscriber, default_models
-
-        current = WhisperTranscriber("old-partial", "old-final", device="cuda")
-        current._resolved = "cuda"
-        current._models = {False: "working partial", True: "working final"}
-        current._built = {False: "old-partial", True: "old-final"}
-        self.session.asr = current
-        self.assertTrue(self.session.worker.swap(current))
-        self.profile.partial_model, self.profile.final_model = current.asked
-        self.profile.save()
-        model = mock.Mock(side_effect=[RuntimeError("GPU unavailable"),
-                                       FileNotFoundError("CPU model missing")])
-        with mock.patch.dict(sys.modules, {"faster_whisper": mock.Mock(WhisperModel=model)}):
-            self.session.set_models(None, None, "cuda", installed_only=True)
-            self.assertTrue(pump(self.session, lambda: any(
-                "CPU model missing" in e.text for e in self.session._events)))
-        self.assertEqual([(c.args[0], c.kwargs["device"], c.kwargs["local_files_only"])
-                          for c in model.call_args_list],
-                         [(default_models("cuda")[0], "cuda", True),
-                          (default_models("cpu")[0], "cpu", True)])
-        self.assertIs(self.session.worker._asr, current)
-        self.assertEqual(current._models, {False: "working partial", True: "working final"})
-        saved = reloaded(self.profile.path)
-        self.assertEqual((saved.partial_model, saved.final_model), current.asked)
-
-    def test_whisper_tier_switch_reuses_unchanged_tier_and_commits_after_load(self):
-        from flow.asr import WhisperTranscriber
-
-        current = WhisperTranscriber("base.en", "old-final", device="cpu")
-        current._models = {False: "working partial", True: "working final"}
-        current._built = {False: "base.en", True: "old-final"}
-        self.session.asr = current
-        self.assertTrue(self.session.worker.swap(current))
-        model = mock.Mock()
-        with mock.patch.dict(sys.modules, {"faster_whisper": mock.Mock(WhisperModel=model)}):
-            self.session.set_models("base.en", "small.en", "cpu", installed_only=True)
-            self.assertTrue(pump(self.session, lambda: self.session.asr is not current))
-        model.assert_called_once()
-        self.assertTrue(model.call_args.kwargs["local_files_only"])
-        self.assertIs(self.session.asr, self.session.worker._asr)
-        self.assertEqual(self.session.asr._models[False], "working partial")
-        self.assertIs(self.session.asr._models[True], model.return_value)
-        saved = reloaded(self.profile.path)
-        self.assertEqual((saved.partial_model, saved.final_model), ("base.en", "small.en"))
-
-    def test_missing_whisper_stays_offline_and_keeps_parakeet_running(self):
-        from flow.asr import WhisperTranscriber
-
-        current = FakeEngine("parakeet")
-        self.session.asr = current
-        candidate = WhisperTranscriber("small.en", "small.en", device="cpu")
-        self.session.engine_factory = mock.Mock(return_value=candidate)
-        with mock.patch("flow.home.models.complete", return_value=False), \
-                mock.patch.object(candidate, "load") as load:
-            self.assertTrue(self.session.set_engine("whisper"))
-            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-            load.assert_not_called()
-        self.assertIs(self.session.asr, current)
-        self.assertIn("Download small.en", self.session.engine_switch()["reason"])
-
     def test_it_loads_the_new_engine_swaps_it_in_and_unloads_the_old_one(self):
-        self.switch()
+        self.switch("parakeet", "int8")
         new = self.built[0]
         self.assertEqual(self.session.engine, "parakeet")
         self.assertIs(self.session.asr, new)
         self.assertIs(self.session.worker._asr, new)  # the decoder follows
         self.assertEqual(new.calls, ["load", "warmup"])
-        self.assertEqual(self.whisper.calls[-1], "unload")
-        self.assertIn("speech engine: parakeet (fp32)", notes(self.session))
+        self.assertEqual(self.english.calls[-1], "unload")
+        self.assertIn("speech engine: parakeet (int8)", notes(self.session))
 
     def test_the_choice_is_remembered_in_the_profile_once_it_has_happened(self):
         self.assertEqual(self.profile.engine, "")  # nobody has chosen yet
-        self.switch()
+        self.switch("parakeet", "int8")
         self.assertEqual(reloaded(self.profile.path).engine, "parakeet")
 
     def test_switching_back_reuses_the_engine_it_already_has(self):
-        self.switch("parakeet")
-        self.switch("whisper")
-        self.assertIs(self.session.asr, self.whisper)
+        self.switch("parakeet", "int8")
+        self.switch("parakeet", "v2-int8")
+        self.assertIs(self.session.asr, self.english)
         self.assertEqual(len(self.built), 1)  # the factory was only needed once
-        self.assertEqual(self.profile.engine, "whisper")
+        self.assertEqual(self.profile.engine, "parakeet")
 
     def test_the_engine_in_use_is_a_no_op(self):
-        self.assertTrue(self.session.set_engine("whisper"))
+        self.assertTrue(self.session.set_engine("parakeet", "v2-int8"))
         self.assertEqual(self.built, [])
 
     def test_a_decode_after_the_switch_runs_on_the_new_engine(self):
-        self.switch()
+        self.switch("parakeet", "int8")
         self.session.worker.submit_final(np.zeros(1600, dtype=np.float32))
-        self.assertTrue(pump(self.session, lambda: "parakeet" in self.session.draft.text))
+        self.assertTrue(pump(self.session, lambda: "parakeet int8" in self.session.draft.text.lower()))
 
     def test_an_engine_that_will_not_load_leaves_the_old_one_running(self):
         def boom(name, variant=None):
@@ -229,16 +168,16 @@ class TestSwitching(_Case):
             return engine
 
         self.session.engine_factory = boom
-        self.assertTrue(self.session.set_engine("parakeet"))
+        self.assertTrue(self.session.set_engine("parakeet", "int8"))
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-        self.assertIs(self.session.asr, self.whisper)
-        self.assertTrue(self.whisper.loaded)
+        self.assertIs(self.session.asr, self.english)
+        self.assertTrue(self.english.loaded)
         self.assertEqual(self.profile.engine, "")  # a switch that failed is not a choice
         self.assertTrue(any("did not load" in n for n in notes(self.session)))
 
     def test_a_factory_that_raises_is_a_note_and_not_a_crash(self):
         self.session.engine_factory = mock.Mock(side_effect=RuntimeError("bad"))
-        self.assertFalse(self.session.set_engine("parakeet"))
+        self.assertFalse(self.session.set_engine("parakeet", "int8"))
         self.assertIn("could not start", notes(self.session)[-1])
         self.assertFalse(self.session._switching_engine)
 
@@ -250,25 +189,23 @@ class TestManagedBuild(_Case):
 
         self.session.home = Home(self.session, profile=self.profile)
         self.session.home.build_choices = ("int8",)
-        self.profile.engine = "whisper"
-        self.profile.final_model = "small"
+        self.profile.engine = "parakeet"
         self.assertTrue(self.profile.save())
 
     def test_commit_only_after_loaded_and_the_utterance_finishes(self):
         self.gate = threading.Event()
         self.session.home.stage_build("int8")
         self.assertEqual(reloaded(self.profile.path).speech_build, "")
-        self.assertIs(self.session.asr, self.whisper)
+        self.assertIs(self.session.asr, self.english)
         self.session._utter = [np.zeros(1)]
         self.gate.set()
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-        self.assertTrue(self.whisper.loaded)
-        self.assertEqual(reloaded(self.profile.path).engine, "whisper")
+        self.assertTrue(self.english.loaded)
+        self.assertEqual(reloaded(self.profile.path).engine, "parakeet")
         self.session._utter.clear()
         self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
         saved = reloaded(self.profile.path)
         self.assertEqual(saved.speech_build, "int8")
-        self.assertEqual(saved.final_model, "small")
 
     def test_ready_build_waits_for_release_even_when_the_held_gate_is_quiet(self):
         self.gate = threading.Event()
@@ -276,7 +213,7 @@ class TestManagedBuild(_Case):
         self.session._holding = True
         self.gate.set()
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-        self.assertIs(self.session.asr, self.whisper)
+        self.assertIs(self.session.asr, self.english)
         self.assertEqual(reloaded(self.profile.path).speech_build, "")
         self.session._holding = False
         self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
@@ -288,8 +225,8 @@ class TestManagedBuild(_Case):
         self.session.home.cancel_build()
         self.gate.set()
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-        self.assertIs(self.session.asr, self.whisper)
-        self.assertTrue(self.whisper.loaded)
+        self.assertIs(self.session.asr, self.english)
+        self.assertTrue(self.english.loaded)
         self.assertFalse(self.built[0].loaded)
         self.assertEqual(reloaded(self.profile.path).speech_build, "")
 
@@ -301,7 +238,7 @@ class TestManagedBuild(_Case):
             self.session.home.stage_build("int8")
             self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
             self.assertEqual(self.session.engine_switch()["state"], "failed")
-            self.assertIs(self.session.asr, self.whisper)
+            self.assertIs(self.session.asr, self.english)
             self.assertEqual(reloaded(self.profile.path).speech_build, "")
         with mock.patch.object(parakeet, "fetch") as fetch:
             self.session.home.stage_build("int8")
@@ -309,18 +246,91 @@ class TestManagedBuild(_Case):
             self.assertTrue(fetch.call_args.kwargs["repair"])
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
+    def test_a_damaged_english_cache_repairs_only_english_before_first_save(self):
+        home = self.session.home
+        home.build_choices = ("v2-int8", "int8")
+        home.default_build = "v2-int8"
+        self.english.unload()
+
+        with mock.patch.object(self.english, "load", side_effect=RuntimeError("damaged weights")):
+            home.stage_build("v2-int8")
+            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+        self.assertEqual(self.session.engine_switch()["state"], "failed")
+        self.assertFalse(reloaded(self.profile.path).speech_build)
+        self.assertFalse(self.english.loaded)
+        with mock.patch.object(parakeet, "fetch") as fetch:
+            home.stage_build("v2-int8")
+            self.assertTrue(pump(self.session, lambda: self.profile.speech_build == "v2-int8"))
+            self.assertEqual([c.args[0] for c in fetch.call_args_list], ["v2-int8"])
+            self.assertTrue(fetch.call_args.kwargs["repair"])
+        self.assertTrue(self.english.loaded)
+        self.assertIs(self.session.asr, self.english)
+        self.assertEqual(reloaded(self.profile.path).speech_build, "v2-int8")
+
     def test_a_gpu_start_failure_can_recover_on_cpu_without_a_working_engine(self):
         gpu = FakeEngine("parakeet", variant="gpu")
         self.assertTrue(self.session.worker.swap(gpu))
         self.session.asr = gpu
         self.session.home.build_choices = ("gpu",)
         self.session.home.default_build = "gpu"
-        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
+        with mock.patch.object(parakeet, "qualified_builds", return_value=("int8", "fp32", "v2-int8")), \
+                mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")), \
                 mock.patch.object(parakeet, "model_present", return_value=True):
             self.session.home.stage_build("gpu")
             self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
-        self.assertEqual(self.session.home.build_choices, parakeet.qualified_builds("cpu"))
+        self.assertEqual(self.session.home.build_choices, ("v2-int8", "int8"))
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
+
+    def test_interrupted_english_setup_retries_offline_then_loads_and_restarts_cached(self):
+        from flow.home.models import BY_VARIANT
+
+        key = "v2-int8"
+        home = self.session.home
+        home.build_choices = (key, "int8")
+        home.default_build = key
+        english = FakeEngine("parakeet", variant=key)
+        self.assertTrue(self.session.worker.swap(english))
+        self.session.asr = english
+        installed = False
+
+        def download(variant, **kwargs):
+            nonlocal installed
+            if fetch.call_count == 1:
+                raise parakeet.Cancelled()
+            if fetch.call_count == 2:
+                raise parakeet.NotAvailable("offline")
+            installed = True
+
+        parakeet.model_present.side_effect = lambda variant: installed and variant == key
+        with mock.patch.object(parakeet, "fetch", side_effect=download) as fetch:
+            for state in ("cancelled", "failed", "done"):
+                home.stage_build(key)
+                job = home.models.downloads.jobs()[BY_VARIANT[key].name]
+                self.assertTrue(job.finished.wait(2))
+                self.assertEqual(job.state, state)
+                self.assertFalse(self.session.asr.loaded)
+                self.assertEqual(reloaded(self.profile.path).speech_build, "")
+            self.assertTrue(pump(self.session, lambda: self.profile.speech_build == key))
+            self.assertTrue(english.loaded)
+            saved = reloaded(self.profile.path)
+            self.assertEqual(saved.speech_build, key)
+            english.unload()
+            home.stage_build(saved.speech_build)
+            self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
+            self.assertTrue(english.loaded)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], [key, key, key])
+
+    def test_english_gpu_start_failure_preserves_english_on_cpu(self):
+        parakeet.gpu_backend.return_value = ("metal", "")
+        gpu = FakeEngine("parakeet", variant="v2-gpu")
+        self.assertTrue(self.session.worker.swap(gpu))
+        self.session.asr = gpu
+        self.session.home.build_choices = ("gpu", "v2-gpu")
+        self.session.home.default_build = "v2-gpu"
+        with mock.patch.object(gpu, "load", side_effect=parakeet.GpuStartFailed("bad device")):
+            self.session.home.stage_build("v2-gpu")
+            self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "v2-int8"))
+        self.assertEqual(reloaded(self.profile.path).speech_build, "v2-int8")
 
     def test_a_saved_build_that_fails_on_first_hold_can_be_repaired(self):
         saved = FakeEngine("parakeet", variant="int8")
@@ -404,12 +414,12 @@ class TestTheGpuBuild(_Case):
         self.assertEqual(self.built[0].variant, "gpu")
 
     def test_the_old_engine_is_unloaded_only_after_the_swap(self):
-        # The GPU build is loaded while Whisper still holds its memory, and Whisper is
+        # The GPU build is loaded while the CPU build still holds its memory, and it is
         # released last: a load that runs out of video memory then fails with a reason
         # and leaves the engine that was working.
         self.installed()
         self.switch("parakeet", "gpu")
-        self.assertEqual(self.whisper.calls[-1], "unload")
+        self.assertEqual(self.english.calls[-1], "unload")
         self.assertEqual(self.built[0].calls[:1], ["load"])
 
     def test_a_load_that_fails_keeps_the_working_engine_and_says_why(self):
@@ -424,8 +434,8 @@ class TestTheGpuBuild(_Case):
         self.session.engine_factory = no_memory
         self.session.set_engine("parakeet", "gpu")
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-        self.assertIs(self.session.asr, self.whisper)
-        self.assertTrue(self.whisper.loaded)
+        self.assertIs(self.session.asr, self.english)
+        self.assertTrue(self.english.loaded)
         status = self.session.engine_switch()
         self.assertEqual(status["state"], "failed")
         self.assertIn("not enough video memory", status["reason"])
@@ -443,7 +453,7 @@ class TestTheGpuBuild(_Case):
         parakeet.runtime_installed.return_value = (False, "missing")
         self.assertTrue(self.session.set_engine("parakeet", "gpu"))
         self.assertFalse(self.session.set_engine("parakeet", "fp32"))
-        self.assertIn("Parakeet add-on", notes(self.session)[-1])
+        self.assertIn("Parakeet runtime", notes(self.session)[-1])
 
     def test_it_must_be_downloaded_first(self):
         self.installed(gpu=False)
@@ -466,8 +476,8 @@ class TestHardRefusalsStillRefuse(_Case):
         self.assertFalse(self.session.set_engine(name))
         self.assertIn(why_part, notes(self.session)[-1])
         self.assertEqual(self.built, [])
-        self.assertIs(self.session.asr, self.whisper)
-        self.assertEqual(self.whisper.calls, [])  # not unloaded, not touched
+        self.assertIs(self.session.asr, self.english)
+        self.assertEqual(self.english.calls, [])  # not unloaded, not touched
         self.assertEqual(self.profile.engine, "")  # a refusal is not a choice either
         self.assertIsNone(self.session._pending_engine)  # and never queued
 
@@ -480,8 +490,8 @@ class TestHardRefusalsStillRefuse(_Case):
 
     def test_parakeet_without_its_runtime_says_how_to_get_it(self):
         parakeet.runtime_installed.return_value = (False, "missing")
-        self.refused("Parakeet add-on")
-        self.assertIn('.[parakeet]', notes(self.session)[-1])
+        self.refused("Parakeet runtime")
+        self.assertIn('uv sync', notes(self.session)[-1])
 
     def test_parakeet_without_its_model_says_to_download_it(self):
         parakeet.model_present.side_effect = lambda key, model_dir=None: False
@@ -490,16 +500,18 @@ class TestHardRefusalsStillRefuse(_Case):
     def test_a_refusal_even_while_busy_is_still_a_refusal_and_not_a_queue(self):
         self.session.gate.speaking = True
         parakeet.runtime_installed.return_value = (False, "missing")
-        self.refused("Parakeet add-on")
+        self.refused("Parakeet runtime")
 
     def test_a_hard_refusal_takes_back_a_queued_choice(self):
         self.session.gate.speaking = True
-        self.assertTrue(self.session.set_engine("parakeet"))
+        self.assertTrue(self.session.set_engine("parakeet", "int8"))
         self.assertFalse(self.session.set_engine("deepgram"))
         self.assertIsNone(self.session._pending_engine)
 
-    def test_whisper_is_allowed_when_idle(self):
-        self.assertEqual(self.session.engine_refusal("whisper"), "")
+    def test_retired_engine_is_refused_even_when_idle(self):
+        self.assertTrue(self.session.engine_refusal("whisper"))
+        self.assertFalse(self.session.set_engine("whisper"))
+        self.assertIs(self.session.asr, self.english)
 
     def test_engine_refusal_still_answers_could_it_happen_right_now(self):
         self.assertEqual(self.session.engine_hard_refusal("parakeet"), "")
@@ -534,16 +546,16 @@ class TestBusyIsAQueue(_Case):
     def test_each_kind_of_busy_queues_and_nothing_is_built(self):
         for reason in ("talking", "held", "decoding", "reply"):
             with self.subTest(reason=reason):
-                session = Session(asr=FakeEngine("whisper"), mic=FakeMic(),
+                session = Session(asr=FakeEngine("parakeet", variant="v2-int8"), mic=FakeMic(),
                                   profile=self.profile)
                 self.addCleanup(session.close)
                 session.engine_factory = self.session.engine_factory
                 self.session, saved = session, self.session
                 try:
                     clear = self.busy(reason)
-                    self.assertTrue(session.set_engine("parakeet"))
+                    self.assertTrue(session.set_engine("parakeet", "int8"))
                     self.assertEqual(session.engine_switch()["state"], "waiting")
-                    self.assertEqual(session.engine, "whisper")
+                    self.assertEqual(session.engine, "parakeet")
                     self.assertEqual(self.built, [])
                     self.assertIn("as soon as you are not talking", notes(session)[-1])
                     clear()
@@ -577,18 +589,18 @@ class TestBusyIsAQueue(_Case):
 
     def test_choosing_the_engine_already_running_cancels_it(self):
         clear = self.busy("talking")
-        self.session.set_engine("parakeet")
-        self.assertTrue(self.session.set_engine("whisper"))
+        self.session.set_engine("parakeet", "int8")
+        self.assertTrue(self.session.set_engine("parakeet", "v2-int8"))
         self.assertIsNone(self.session._pending_engine)
         self.assertIsNone(self.session.engine_switch())
         clear()
         self.session.pump_results()
         self.assertEqual(self.built, [])
-        self.assertEqual(self.session.engine, "whisper")
+        self.assertEqual(self.session.engine, "parakeet")
 
     def test_it_can_be_cancelled_explicitly(self):
         clear = self.busy("talking")
-        self.session.set_engine("parakeet")
+        self.session.set_engine("parakeet", "int8")
         self.assertTrue(self.session.cancel_engine_switch())
         self.assertFalse(self.session.cancel_engine_switch())  # nothing left to cancel
         self.assertIn("cancelled", notes(self.session)[-1])
@@ -613,31 +625,31 @@ class TestBusyIsAQueue(_Case):
 
     def test_speech_during_the_load_goes_back_to_the_queue_keeping_what_loaded(self):
         self.gate = threading.Event()
-        self.assertTrue(self.session.set_engine("parakeet"))
+        self.assertTrue(self.session.set_engine("parakeet", "int8"))
         new = self.built[0]
         self.session.gate.speaking = True  # they started talking while it loaded
         self.gate.set()
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
-        self.assertIs(self.session.asr, self.whisper)
-        self.assertTrue(self.whisper.loaded)
-        self.assertNotIn("unload", self.whisper.calls)
+        self.assertIs(self.session.asr, self.english)
+        self.assertTrue(self.english.loaded)
+        self.assertNotIn("unload", self.english.calls)
         self.assertNotIn("unload", new.calls)  # kept, so the retry does not reload it
         self.assertEqual(self.session.engine_switch()["state"], "waiting")
         self.session.gate.speaking = False
-        self.assertTrue(pump(self.session, lambda: self.session.engine == "parakeet"))
+        self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
         self.assertEqual(len(self.built), 1)
         self.assertEqual(new.calls.count("load"), 2)  # idempotent in the real transcriber
 
     def test_a_queued_switch_whose_runtime_vanished_fails_with_the_reason(self):
         clear = self.busy("talking")
-        self.session.set_engine("parakeet")
+        self.session.set_engine("parakeet", "int8")
         parakeet.runtime_installed.return_value = (False, "gone")
         clear()
         self.session.pump_results()
         status = self.session.engine_switch()
         self.assertEqual(status["state"], "failed")
-        self.assertIn("Parakeet add-on", status["reason"])
-        self.assertEqual(self.session.engine, "whisper")
+        self.assertIn("Parakeet runtime", status["reason"])
+        self.assertEqual(self.session.engine, "parakeet")
 
     def test_an_engine_that_will_not_load_is_a_failure_the_page_can_read(self):
         def boom(name, variant=None):
@@ -683,16 +695,16 @@ class TestTheStatusTheModelsPageReads(_Case):
 
     def test_the_footer_engine_does_not_change_until_the_swap_has_happened(self):
         self.session.gate.speaking = True
-        self.session.set_engine("parakeet")
-        self.assertEqual(self.session.engine, "whisper")
-        self.assertIs(self.session.asr, self.whisper)
+        self.session.set_engine("parakeet", "int8")
+        self.assertEqual(self.session.engine, "parakeet")
+        self.assertIs(self.session.asr, self.english)
 
 
 class TestTheSwapItself(_Case):
     def test_a_decode_queued_during_the_load_blocks_the_swap_itself(self):
         # The worker's own lock is the last line: even if the busy check were skipped, a
         # queued decode refuses the swap rather than being handed another transcriber.
-        worker = DecodeWorker(self.whisper)
+        worker = DecodeWorker(self.english)
         self.addCleanup(worker.close)
         with worker._cv:
             worker._finals.append((np.zeros(10, dtype=np.float32), None))
@@ -702,13 +714,13 @@ class TestTheSwapItself(_Case):
 
     def test_closing_during_the_load_releases_what_was_loaded(self):
         self.gate = threading.Event()
-        self.assertTrue(self.session.set_engine("parakeet"))
+        self.assertTrue(self.session.set_engine("parakeet", "int8"))
         new = self.built[0]
         self.session._closed = True
         self.gate.set()
         self.assertTrue(pump(self.session, lambda: not self.session._switching_engine))
         self.assertEqual(new.calls[-1], "unload")
-        self.assertIs(self.session.asr, self.whisper)
+        self.assertIs(self.session.asr, self.english)
 
 
 class TestTheEngineIsAProfileSetting(unittest.TestCase):
@@ -718,18 +730,8 @@ class TestTheEngineIsAProfileSetting(unittest.TestCase):
         self.path = Path(self._tmp.name) / "profile.json"
 
     def test_it_defaults_to_unchosen_which_is_what_lets_auto_decide(self):
-        # "" and not "whisper": a saved "whisper" is somebody's choice and `auto` leaves
-        # it alone, so "never chose" has to be a different value (decisions.md 2026-10-05).
         self.assertEqual(Profile(self.path).engine, "")
-        self.assertEqual(ENGINES, ("whisper", "parakeet"))
-
-    def test_a_saved_whisper_is_a_choice_and_survives_a_round_trip(self):
-        p = Profile(self.path)
-        p.engine = "whisper"
-        p.save()
-        q = reloaded(self.path)
-        self.assertEqual(q.engine, "whisper")
-        self.assertNotIn("engine", q.faults)
+        self.assertEqual(ENGINES, ("parakeet",))
 
     def test_it_round_trips(self):
         p = Profile(self.path)
@@ -771,7 +773,7 @@ class TestTheEngineIsAProfileSetting(unittest.TestCase):
         self.assertEqual(PARAKEET_MODELS, parakeet.VARIANT_CHOICES)
 
     def test_an_older_profile_without_it_has_not_chosen(self):
-        self.path.write_text(json.dumps({"schema": 1, "decode_device": "cpu"}),
+        self.path.write_text(json.dumps({"schema": 1, "warm": True}),
                              encoding="utf-8")
         q = reloaded(self.path)
         self.assertEqual(q.engine, "")

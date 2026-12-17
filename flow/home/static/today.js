@@ -127,11 +127,11 @@
     return `<div class="row health">${icon(healthIcon, colour, 15)}<strong class="grow">${esc(health)}</strong></div>${lines.join("")}`;
   }
 
-  function setupCard(data, steps, done, nextStep, context) {
+  function setupCard(data, steps, done, context) {
     const {esc, icon, C} = context;
     const destinations = {permissions: "start", mic: "settings/microphone", agent: "settings/agent", model: "settings/speech"};
     return `<section class="card setup-today"><div class="setup-progress"><h2 class="grow">Finish setting up</h2><div class="progress green"><div data-w="${Math.round(done / steps.length * 100)}"></div></div><span class="note setup-count">${done} of ${steps.length}</span></div><div class="setup-checklist">
-      ${steps.map((item) => `<div class="check ${item.done ? "done" : ""} ${item.id === "model" && data.model.state === "loading" ? "setup-download" : ""}"><span class="tick">${item.done ? icon("check", "#FFFFFF", 14) : ""}</span><div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : item.id === "model" && data.model.state === "loading" ? `<div class="progress setup-download-bar"><div data-w="${Math.round((data.model.progress || 0) * 100)}"></div></div>` : item.id === "languages" ? `<a class="btn sm ${item === nextStep ? "primary" : ""}" data-act="today-languages" href="#/settings/languages">${esc(item.action)}</a>` : item.id === "workspace" ? `<button type="button" class="btn sm" data-act="today-workspace">${esc(item.action)}</button>` : item.id === "history" ? `<button type="button" class="btn sm" data-act="today-history-keep">Keep ${esc(data.history?.days || 30)} days</button>` : `<a class="btn sm" href="#/${esc(destinations[item.id] || item.page)}" aria-label="Open ${esc(item.title)}">${item.id === "permissions" ? "Open setup" : esc(item.action || "Open")}</a>`}</div>`).join("")}</div></section>`;
+      ${steps.map((item) => `<div class="check ${item.done ? "done" : ""} ${item.id === "model" && data.model.state === "loading" ? "setup-download" : ""}"><span class="tick">${item.done ? icon("check", "#FFFFFF", 14) : ""}</span><div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : item.id === "model" && data.model.state === "loading" ? `<div class="progress setup-download-bar"><div data-w="${Math.round((data.model.progress || 0) * 100)}"></div></div>` : item.id === "workspace" ? `<button type="button" class="btn sm" data-act="today-workspace">${esc(item.action)}</button>` : item.id === "history" ? `<button type="button" class="btn sm" data-act="today-history-keep">Keep ${esc(data.history?.days || 30)} days</button>` : `<a class="btn sm" href="#/${esc(destinations[item.id] || item.page)}" aria-label="Open ${esc(item.title)}">${item.id === "permissions" ? "Open setup" : esc(item.action || "Open")}</a>`}</div>`).join("")}</div></section>`;
   }
 
   function shortcut(value, context) {
@@ -196,7 +196,6 @@
     const s = data.stats || {}, a = data.accuracy || {}, receipt = data.receipt || {};
     const steps = setupSteps(data);
     const done = steps.filter((item) => item.done).length;
-    const nextStep = steps.find((item) => !item.done && item.action && item.id !== "model");
     const rows = recentRows(data, context);
     const history = data.history?.choice === "keep";
     const mixed = data.recent?.some(row => row.outcome === "asked");
@@ -205,7 +204,7 @@
       ${banners(data, context)}
       <div class="today-layout"><section class="today-main">
         ${data.day_one ? "" : guide(data, context)}
-        ${data.day_one ? setupCard(data, steps, done, nextStep, context) : ""}
+        ${data.day_one ? setupCard(data, steps, done, context) : ""}
         <div class="section-head"><h2>${label}</h2>
           ${data.day_one ? "" : `<a class="note today-count" href="#/history" title="${history ? "All history" : "History settings"}">${history ? Number(s.today_count ?? (data.recent || []).length).toLocaleString() + " today" : "History settings"}</a>
             ${history ? `<button type="button" class="icon-btn" data-act="search-history" aria-label="Search history" title="Search history">${icon("search", C.muted, 17)}</button>` : ""}`}

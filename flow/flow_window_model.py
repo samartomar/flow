@@ -7,8 +7,10 @@ import time
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from . import answer_styles, perspectives
 
-class LensRow(NamedTuple):
+
+class AskChoiceRow(NamedTuple):
     key: str
     label: str
     description: str
@@ -33,24 +35,31 @@ class JobView:
     options: tuple[object, ...]
 
 
-_LENS_COPY = {
-    "none": ("Plain", "Short and direct"),
-    "architecture": ("Architect", "How it fits together"),
-    "business": ("Sceptic", "What could go wrong"),
-}
 _FILE = re.compile(r"`([^`\n]+\.[A-Za-z0-9]+)`")
 
 
-def lens_rows(profile) -> list[LensRow]:
-    keys = getattr(profile, "lens_keys", None)
-    labels = getattr(profile, "lens_label", None)
-    available = tuple(keys()) if callable(keys) else ("none", "architecture", "business")
-    selected = getattr(profile, "lens", "none")
+def perspective_rows(profile):
+    return _choice_rows(profile, perspectives)
+
+
+def answer_style_rows(profile):
+    return _choice_rows(profile, answer_styles)
+
+
+def _choice_rows(profile, catalog) -> list[AskChoiceRow]:
+    keys = getattr(profile, catalog.FIELD + "_keys", None)
+    labels = getattr(profile, catalog.FIELD + "_label", None)
+    available = tuple(keys()) if callable(keys) else catalog.ORDER
+    selected = getattr(profile, catalog.FIELD, catalog.NONE)
     rows = []
     for key in available:
-        fallback, description = _LENS_COPY.get(key, (key, "Your lens"))
+        builtin = catalog.BUILT_IN.get(key)
+        fallback = builtin.label if builtin else key
         label = labels(key) if callable(labels) else fallback
-        rows.append(LensRow(key, label, description, key == selected))
+        description = catalog.SUMMARIES.get(key, "Your " + catalog.TITLE)
+        if key in (getattr(profile, catalog.FIELD + "_edits", {}) or {}):
+            description = "Custom instructions"
+        rows.append(AskChoiceRow(key, label, description, key == selected))
     return rows
 
 

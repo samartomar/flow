@@ -66,6 +66,35 @@ def room_and_voice(room_db, voice_db, room_blocks=40, voice_blocks=200, seed=3):
     return out
 
 
+class TestAskPreferences(unittest.TestCase):
+    def test_old_viewpoint_migrates_once_and_preserves_edits_and_usage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "profile.json"
+            p = Profile(path)
+            p.save()
+            old = json.loads(path.read_text())
+            for key in ("perspective", "perspectives", "perspective_edits", "perspective_used"):
+                old.pop(key)
+            old.update(lens="my:reviewer", lenses=[{"key": "my:reviewer", "name": "Reviewer",
+                                                   "instructions": "Check assumptions."}],
+                       lens_edits={"business": "Costs first."}, lens_used={"business": 123.0})
+            path.write_text(json.dumps(old))
+            p = Profile(path)
+            self.assertEqual(p.perspective, "my:reviewer")
+            self.assertEqual(p.answer_style, "default")
+            p.answer_style = "concise"
+            p.save()
+            saved = json.loads(path.read_text())
+            self.assertFalse(any(key.startswith("lens") for key in saved))
+            saved["lens"] = "architecture"
+            path.write_text(json.dumps(saved))
+            p = Profile(path)
+            self.assertEqual((p.answer_style, p.perspective), ("concise", "my:reviewer"))
+            self.assertEqual(p.perspective_instructions(p.perspective), "Check assumptions.")
+            self.assertEqual(p.perspective_edits, old["lens_edits"])
+            self.assertEqual(p.perspective_used, old["lens_used"])
+
+
 class TestPersistence(unittest.TestCase):
     def test_a_missing_profile_is_the_normal_first_run(self):
         p = tmp_profile()
@@ -181,17 +210,6 @@ class TestLearnedWords(unittest.TestCase):
         p = tmp_profile()
         p.learn_pair("Samir", "samir")
         self.assertFalse(p.pairs)
-
-    def test_the_lexicon_merges_them_after_the_file_terms(self):
-        p = tmp_profile()
-        for _ in range(2):
-            p.learn_pair("sameer", "Samir")
-        lx = Lexicon(NUL_PATH, learned=p.learned_terms)
-        self.assertEqual(lx.terms(), ["Samir"])
-
-    def test_learning_that_raises_cannot_break_decoding(self):
-        lx = Lexicon(NUL_PATH, learned=lambda: 1 / 0)
-        self.assertEqual(lx.terms(), [])
 
 
 class TestMisrouteTelemetry(unittest.TestCase):
@@ -377,12 +395,6 @@ class TestPerSpeakerConfidence(unittest.TestCase):
     def test_confident_speech_is_never_dropped_either_way(self):
         self.assertIsNone(invented_reason("some real words", 0.2, -0.95))
 
-    def test_the_transcriber_carries_the_baseline(self):
-        from flow.asr import WhisperTranscriber
-
-        self.assertEqual(WhisperTranscriber(baseline=-0.62).baseline, -0.62)
-        self.assertIsNone(WhisperTranscriber().baseline)
-
 
 class TestCalibrationRefusesDigitalSilence(unittest.TestCase):
     """A muted or noise-gated mic emits exact zeros, and they are not a room.
@@ -552,11 +564,6 @@ class TestCorrectionsTeachVocabularyOnTheFly(unittest.TestCase):
         # Once is as likely to be the user changing their mind as the model mishearing.
         p = self._learn([("capitalize sameer", self.DRAFT)])
         self.assertEqual(p.learned_terms(), [])
-
-    def test_a_learned_term_reaches_the_decoder_without_a_lexicon_file(self):
-        p = self._learn([("capitalize sameer", self.DRAFT)] * 2)
-        lx = Lexicon(NUL_PATH, learned=p.learned_terms)
-        self.assertEqual(lx.hotwords(), "Sameer")
 
 
 class TestTheReadAnswersChoiceIsRemembered(unittest.TestCase):
@@ -1075,7 +1082,7 @@ class TestAValidProfileIsUnmoved(unittest.TestCase):
         p.floor_db, p.speech_db, p.confidence = -61.5, -24.0, 0.88
         p.calibrated_at, p.calibrated_device = 1_700_000_000.0, "USB Mic"
         p.voice, p.read_answers = "Microsoft Mark", True
-        p.send_word, p.send_enter_word = "tango", "enter tango"
+        p.send_word, p.send_enter_word = "tango", "go tango"
         p.workspace = "D:/dev/flow"
         p.workspaces = ["D:/dev/flow", "D:/dev/other"]
         p.pairs = Counter({"sameer -> Samir": 2})

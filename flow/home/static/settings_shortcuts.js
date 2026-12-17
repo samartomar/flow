@@ -44,7 +44,8 @@
     const owner = hotkeys.find(item => matches(item.shortcut || item.override));
     if (owner) return fixed.find(([action]) => owner.action === action)?.[1] || owner.label;
     const style = currentData.writing?.styles?.find(item => matches(currentData.style_shortcuts?.[item.key]));
-    return style?.label || style?.name;
+    return style?.label || style?.name || Object.entries(currentData.transform_names || {})
+      .find(([key]) => matches(currentData.style_shortcuts?.[key]))?.[1];
   };
   const warning = (result) => {
     if (result.code === "flow_key") {
@@ -60,7 +61,8 @@
   const recorderHtml = () => {
     if (!recorder) return "";
     const label = recorder.action === "dictate" ? "Dictate" : recorder.action === "ask" ? "Ask" :
-      fixed.find(([action]) => action === recorder.action)?.[1] || "this style";
+      fixed.find(([action]) => action === recorder.action)?.[1] ||
+      currentData.transform_names?.[recorder.action.slice(6)] || "this style";
     if (recorder.phase === "success") {
       const hold = ["dictate", "ask"].includes(recorder.action);
       return `<div class="recorder ok" role="status" aria-live="polite"><span class="settings-recorder-icon">${shared?.icon("check", shared?.C.soft, 16) || "✓"}</span>` +
@@ -97,7 +99,9 @@
     const styles = (data.writing?.styles || []).map((style) =>
       row(`style:${style.key}`, style.label || style.name, styleKeys[style.key] || "")).join("");
     return recorderHtml() + group("Talking", holds) + group("One press", presses) +
-      group("Refine as a style", styles);
+      group("Refine as a style", styles) + (data.transform_names ? group("Transforms",
+        Object.entries(data.transform_names).map(([key,name]) =>
+          row(`style:${key}`,name,styleKeys[key] || "")).join("")) : "");
   };
   const redraw = () => shared?.redraw();
   const stop = () => {

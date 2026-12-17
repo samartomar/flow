@@ -23,9 +23,9 @@ pipes, the shape `keys_mac` already uses with `flow_keys`:
   prints goes to the app's
   log, so these are told apart by prefix.
 
-Under Flow.app the pill is off screen unless a panel has something to show or the person
-picked Show the pill (Samar, 2026-12-08): the icon in the menu bar is where a Mac looks
-for "is it listening", beside macOS's own microphone light.
+Flow.app starts with the resting pill visible unless Settings turns it off.
+The menu-bar icon shows microphone and playback status and can temporarily
+show or hide the pill without changing the next launch.
 
 Nothing here runs off a Mac or outside Flow.app: `active()` is the gate, and a terminal
 `uv run flow` is exactly what it was.
@@ -200,8 +200,7 @@ class Link:
     def attach(self, surface) -> None:
         self.surface = surface
         self._said.clear()
-        # The menu-bar icon stands in for the pill (see the module's docstring). Set on
-        # every surface, a design switch included; the shipped design has no such flag.
+        # Keep menu visibility controls attached when replacing the surface.
         if hasattr(surface, "menu_bar"):
             surface.menu_bar = True
         if not self._said_ready:

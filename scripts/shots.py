@@ -146,13 +146,13 @@ class FakeProfile:
         self.workspaces = [str(REPO)]
         self.landing = {}
         self.refine_kind = "prompt"
-        self.lens = "none"
+        self.perspective = "none"
 
-    def lens_keys(self):
+    def perspective_keys(self):
         return ("none", "architecture", "business")
 
-    def lens_label(self, key):
-        return {"none": "No lens", "architecture": "Architecture",
+    def perspective_label(self, key):
+        return {"none": "No perspective", "architecture": "Architecture",
                 "business": "Business"}.get(key, key)
 
     def save(self) -> bool:
@@ -294,8 +294,8 @@ class FakeSession:
     def set_workspace(self, path) -> None: ...
     def select_style(self, key) -> None:
         self.profile.refine_kind = key
-    def select_lens(self, key) -> None:
-        self.profile.lens = key
+    def select_perspective(self, key) -> None:
+        self.profile.perspective = key
     def keep_note(self, text: str = "") -> bool: return True
     def wrap_up(self) -> None: ...
     def new_conversation(self) -> None: ...

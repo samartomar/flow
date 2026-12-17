@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import SAMPLE_RATE  # noqa: E402
 from flow.audio import BLOCK, Mic, SpeechGate, rms_db  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import default_transcriber  # noqa: E402
 from flow.diag import bench_identity  # noqa: E402
 from flow.edits import plan  # noqa: E402
 
@@ -169,18 +169,16 @@ def stage_b(device: int | None) -> dict:
             "preroll_blocks": preroll, "floor_db": round(gate.floor_db, 1)}
 
 
-def stage_c(device: int | None) -> dict:
+def stage_c(asr, device: int | None) -> dict:
     """R4's 1.5 s partial budget, measured on live audio for the first time.
 
     The published number came from cutting prefixes out of a WAV and decoding them
     back to back. That measures the model. This measures the loop: capture, gate,
     queue, decode, all competing for the same CPU.
     """
-    from flow.asr import WhisperTranscriber
 
     print("\nC — partial latency, live (R4 budget: < 1.5 s)")
     print("  loading the partial model...")
-    asr = WhisperTranscriber()
     asr.load(final=False)
 
     ask("Talk continuously for about fifteen seconds. Enter, then speak.")
@@ -249,7 +247,7 @@ def stability(rows: list[dict]) -> dict:
     }
 
 
-def stage_d(device: int | None, takes: int = 1) -> dict:
+def stage_d(asr, device: int | None, takes: int = 1) -> dict:
     """The eleven prompted commands, spoken live, decoded and routed.
 
     Same items and same draft as the recording sheet, so this number and the phone
@@ -262,12 +260,10 @@ def stage_d(device: int | None, takes: int = 1) -> dict:
     variance is not visible from one sample. Consecutive takes of the *same* item, so
     the repetition costs the speaker nothing but breath.
     """
-    from flow.asr import WhisperTranscriber
 
     print(f"\nD — the eleven commands, spoken live"
           + (f", {takes} takes each" if takes > 1 else ""))
     print("  loading the final model...")
-    asr = WhisperTranscriber()
     asr.load(final=True)
 
     rows = []
@@ -373,15 +369,16 @@ def main() -> None:
     print("Ctrl-C at any point; whatever finished is still written out.")
 
     out: dict = {}
+    asr = default_transcriber() if "C" in stages or "D" in stages else None
     try:
         if "A" in stages:
             out["A_capture"] = stage_a(args.device)
         if "B" in stages:
             out["B_gate"] = stage_b(args.device)
         if "C" in stages:
-            out["C_partial_latency"] = stage_c(args.device)
+            out["C_partial_latency"] = stage_c(asr, args.device)
         if "D" in stages:
-            out["D_commands"] = stage_d(args.device, max(1, args.takes))
+            out["D_commands"] = stage_d(asr, args.device, max(1, args.takes))
         if "E" in stages:
             out["E_target"] = stage_e()
     except KeyboardInterrupt:
@@ -389,15 +386,11 @@ def main() -> None:
 
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "live-check.json"
-    # Both tiers, asked of a transcriber rather than read off the CPU constants. Those
-    # constants stopped being the answer when the defaults became device-dependent —
-    # a GPU run is `large-v3-turbo` twice — and a result naming models that did not
-    # decode it is worse than one naming none.
-    probe = WhisperTranscriber()
-    path.write_text(
-        json.dumps({"identity": bench_identity(models=probe.names,
-                                               device=probe.device),
-                    **out}, indent=1), encoding="utf-8")
+    out["identity"] = bench_identity()
+    if asr is not None:
+        out["identity"].update(device=asr.device, model=asr.identity())
+        asr.unload()
+    path.write_text(json.dumps(out, indent=1), encoding="utf-8")
     print(f"\nwritten -> {path}")
 
 

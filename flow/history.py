@@ -101,6 +101,9 @@ _FIELDS: dict[str, type | tuple[type, ...]] = {
                        # whole is "taken back" (decisions.md 2026-09-23)
     "note": str,       # what went wrong, when something did
     "heard": str,      # a refined entry: the words before the CLI shaped them
+    "native_id": str,
+    "implemented": bool,
+    "plan_ready": bool,
     "cli": str,        # which agent CLI answered or refined, as it reported itself
     "secs": (int, float),
     "reason": str,     # a set-aside entry: why the filter took it
@@ -202,6 +205,21 @@ def _valid(raw) -> dict | None:
             continue
         entry[key] = _cut(value) if isinstance(value, str) else value
     return entry
+
+
+def answers_by_question(entries: list[dict]) -> dict[str, str]:
+    """Pair a newest-first snapshot before filtering or paginating its questions."""
+    replies = {}
+    pending = {}
+    for entry in entries:
+        conv = entry.get("conv")
+        if not conv:
+            continue
+        if entry["kind"] == ANSWERED:
+            pending[conv] = entry["text"]
+        elif entry["kind"] == ASKED and conv in pending:
+            replies[entry["id"]] = pending.pop(conv)
+    return replies
 
 
 def matches(entry: dict, query: str) -> bool:
@@ -625,21 +643,27 @@ class History:
         if run is not self._active_run or not self._run_parts:
             return False
         previous = self._run_row()
-        if previous is None or previous.get("app") != entry.get("app"):
-            return False
-        if previous.get("how") != entry.get("how") and not (
-                previous.get("how") == "pasted, then changed" and entry.get("how") == "pasted"):
+        if previous is None:
             return False
         first = previous["id"]
         joined = previous["text"] + " " + entry["text"]
         if len(joined) > MAX_TEXT:
             return False  # Keep the overflow separately rather than lose words.
+        # A change of editor does not end the recording. Avoid attributing
+        # the entire transcript to the first application or handoff.
+        if previous.get("app") != entry.get("app"):
+            previous["app"] = "multiple apps"
+        if previous.get("how") != entry.get("how") and not (
+                previous.get("how") == "pasted, then changed" and entry.get("how") == "pasted"):
+            previous["how"] = "mixed"
         for key in ("heard", "corrected"):
             if key in previous or key in entry:
                 previous[key] = _cut(previous.get(key, previous["text"]) + " " + entry.get(key, entry["text"]))
         if "word_scores" in previous or "word_scores" in entry:
             previous["word_scores"] = (previous.get("word_scores", []) + entry.get("word_scores", []))[:4000]
-        previous["last_phrase"] = len(entry["text"])
+        # A kept handoff can include earlier unlanded pauses. A successful
+        # handoff still replays only the most recent phrase.
+        previous["last_phrase"] = min(len(joined), entry.get("last_phrase", len(entry["text"])))
         previous["text"] = joined
         previous["words"] = len(joined.split())
         self._run_parts[entry["id"]] = len(entry["text"])
@@ -663,6 +687,10 @@ class History:
         withdrawn = entry.get("how") == "taken back"
         if handsfree_run is not None and not withdrawn and self._extend_run(entry, handsfree_run):
             return
+        if handsfree_run is not None:
+            # A new row starts its own suffix even when the in-memory recovery
+            # predates opting into History or the previous row was deleted.
+            entry.pop("last_phrase", None)
         if entry["kind"] in HANDED and not withdrawn:
             self._active_run = handsfree_run
             self._run_parts = {entry["id"]: len(entry["text"])} if handsfree_run is not None else {}
@@ -698,7 +726,7 @@ class History:
         retained = {e["id"] for e in kept}
         self._discard_audio(e for e in self._items if e["id"] not in retained)
         self._items = kept
-        if self.newest is not None and self.newest["at"] < cutoff:
+        if self.newest is not None and self.newest["id"] not in retained:
             self.newest = None
         self._rewrite()
         return True
@@ -708,15 +736,19 @@ class History:
             return 0
 
         def drop() -> int:
-            before = len(self._items)
-            self._discard_audio(e for e in self._items if doomed(e))
-            self._items = [e for e in self._items if not doomed(e)]
-            gone = before - len(self._items)
+            before = self._items
+            self._items = [e for e in before if not doomed(e)]
+            gone = len(before) - len(self._items)
             if gone:
+                # A locked history file must not look deleted until restart.
+                # Keep the entry and its recording available for a retry.
+                if not self._rewrite():
+                    self._items = before
+                    raise OSError("Could not delete from History. Check storage and try again.")
+                self._discard_audio(e for e in before if doomed(e))
                 if self.newest is not None and doomed(self.newest):
                     self.newest = next((e for e in reversed(self._items)
                                         if e["kind"] in HANDED), None)
-                self._rewrite()
             return gone
 
         return self._call(drop)

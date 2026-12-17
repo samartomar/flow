@@ -103,7 +103,6 @@ class TestTheScore(unittest.TestCase):
         self.assertIsNone(accuracy.per_hundred([]))
 
     def test_only_names_are_offered_for_the_dictionary(self):
-        # Biasing common words is the measured harm; a missed name is the measured help.
         self.assertEqual(worth_offering("Ask Priya to check the Kubernetes logs.",
                                         ["Ask", "Priya", "check", "Kubernetes"]),
                          ["Priya", "Kubernetes"])
@@ -124,29 +123,18 @@ class TestTheDictionaryFile(unittest.TestCase):
             p.write_bytes(text.encode("utf-8"))
         return p
 
-    def test_a_word_is_appended_and_the_rest_kept(self):
-        p = self.path("# mine\nSamir")
-        self.assertEqual(lexicon.append_term(p, "  Grafana  "), "")
-        self.assertEqual(p.read_text(encoding="utf-8"), "# mine\nSamir\nGrafana\n")
-
-    def test_a_word_that_is_there_or_cannot_be_a_line_is_refused(self):
-        p = self.path("Samir\n")
-        self.assertIn("already", lexicon.append_term(p, "samir"))
-        self.assertIn("#", lexicon.append_term(p, "a#b"))
-        self.assertIn("#", lexicon.append_term(p, "a -> b"))
-        self.assertIn("40", lexicon.append_term(p, "x" * 41))
-        self.assertEqual(p.read_text(encoding="utf-8"), "Samir\n")
+    def test_invalid_correction_sides_are_refused(self):
+        p = self.path()
+        self.assertIn("#", lexicon.append_pair(p, "a#b", "term"))
+        self.assertIn("#", lexicon.append_pair(p, "term", "a -> b"))
+        self.assertIn("40", lexicon.append_pair(p, "term", "x" * 41))
 
     def test_a_missing_file_starts_from_the_template(self):
         p = self.path()
-        self.assertEqual(lexicon.append_term(p, "Priya"), "")
+        self.assertEqual(lexicon.append_pair(p, "pria", "Priya"), "")
         text = p.read_text(encoding="utf-8")
         self.assertTrue(text.startswith(lexicon.TEMPLATE))
-        self.assertEqual(lexicon.entries(text)[0], ["Priya"])
-
-    def test_the_cap_is_refused_not_trimmed(self):
-        p = self.path("".join(f"term{i}\n" for i in range(lexicon.MAX_TERMS)))
-        self.assertIn("full", lexicon.append_term(p, "one-more"))
+        self.assertEqual(lexicon.pairs(text), [("pria", "Priya")])
 
     def test_a_correction_for_a_word_already_corrected_is_refused(self):
         p = self.path("semir -> Samir\n")
@@ -196,7 +184,7 @@ class TestWhatFlowLearned(unittest.TestCase):
         self.assertEqual(self.profile().learned_pairs(),
                          [("cube control", "kubectl", 3), ("semir", "Samir", 2)])
 
-    def test_forgetting_takes_the_bias_with_it(self):
+    def test_forgetting_removes_the_learned_term(self):
         p = self.profile()
         self.assertTrue(p.forget_pair("Cube Control", "kubectl"))
         self.assertNotIn("kubectl", p.learned_terms())
@@ -395,7 +383,7 @@ class TestTheAccuracyCheckEndToEnd(unittest.TestCase):
         for _ in accuracy.SENTENCES:
             h.call("/api/voice/check", {"action": "record"})
             h.wait(h.home.voice.check, ("ready", "done"))
-        h.call("/api/voice/word", {"term": "Priya"})
+        h.call("/api/voice/correction", {"wrong": "pria", "right": "Priya"})
         self.assertEqual(h.call("/api/voice", method="GET")[1]["check"]["offers"], ["Samir"])
 
     def test_cancel_gives_the_microphone_back(self):
@@ -449,18 +437,16 @@ class TestTuningEndToEnd(unittest.TestCase):
 
 
 class TestTheDictionaryThroughThePage(unittest.TestCase):
-    def test_add_and_remove_a_word_and_a_correction(self):
+    def test_add_and_remove_a_correction(self):
         h = Pumped(self)
-        self.assertEqual(h.call("/api/voice/word", {"term": "Grafana"})[0], 200)
         self.assertEqual(h.call("/api/voice/correction", {"wrong": "semir", "right": "Samir"})[0], 200)
         d = h.call("/api/voice", method="GET")[1]["dictionary"]
-        self.assertEqual(d["terms"], ["Grafana"])
+        self.assertNotIn("terms", d)
         self.assertEqual(d["corrections"], [{"wrong": "semir", "right": "Samir"}])
-        self.assertEqual(d["used"], 2)
-        h.call("/api/voice/word/remove", {"term": "grafana"})
+        self.assertEqual(d["used"], 1)
         h.call("/api/voice/correction/remove", {"wrong": "SEMIR"})
         d = h.call("/api/voice", method="GET")[1]["dictionary"]
-        self.assertEqual((d["terms"], d["corrections"]), ([], []))
+        self.assertEqual(d["corrections"], [])
         # And the template Flow wrote is still there, byte for byte.
         self.assertEqual((h.folder / "lexicon.txt").read_text(encoding="utf-8"), lexicon.TEMPLATE)
 
@@ -484,7 +470,7 @@ class TestTheDictionaryThroughThePage(unittest.TestCase):
         h.home.lexicon_path = lexicon.NUL_PATH
         d = h.call("/api/voice", method="GET")[1]["dictionary"]
         self.assertFalse(d["enabled"])
-        status, body = h.call("/api/voice/word", {"term": "Grafana"})
+        status, body = h.call("/api/voice/correction", {"wrong": "pria", "right": "Priya"})
         self.assertEqual(status, 400)
         self.assertIn("--no-lexicon", body["error"])
 

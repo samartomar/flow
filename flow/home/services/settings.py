@@ -2,6 +2,7 @@
 
 import queue
 
+from ... import ask_choices, transforms as tx
 from ...shortcuts import parsed_overrides
 from .. import api as _api
 from . import SERVICES
@@ -23,10 +24,79 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_lens', 'new_lens', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
+
+    def google_sync(self, body):
+        sync = getattr(self.api.home, "sync", None)
+        if body.get("action") in ("profile", "photo"):
+            summary = sync.profile(load_photo=body["action"] == "photo") if sync else {"available": False, "busy": False}
+            return dict(summary, greeting=getattr(self.api.profile, "display_name", ""))
+        if sync is None:
+            return {"available": False, "busy": False}
+        return sync.command(body)
+
+    def transfer(self, body):
+        import json
+        from flow import portable
+        from flow.exports import save_download
+
+        profile = self.api._need_profile()
+        path = self.api.home.lexicon_path
+
+        def run():
+            action = body.get("action")
+            categories = body.get("categories")
+            sync = getattr(self.api.home, "sync", None)
+            connected = sync and sync.account
+            backup = sync.backup if connected else profile.path.parent / "sync" / "offline.import.json"
+            if action in ("recover", "restore", "forget"):
+                return sync.recover(body) if connected else portable.recover(profile, path, backup, body)
+            if action == "review":
+                data = portable.export(profile, path, portable.CATEGORIES)
+                return data | {"keys": {
+                    "terms": [portable.term_key(term) for term in data["terms"]],
+                    "pairs": [portable.pair_key(wrong) for wrong, _ in data["pairs"]],
+                }}
+            if action in ("export", "download") and isinstance(categories, list):
+                data = portable.export(profile, path, categories)
+                text = json.dumps(data, ensure_ascii=False, indent=2)
+                if action == "download":
+                    reviewed = body.get("reviewed")
+                    if not isinstance(reviewed, dict):
+                        raise ValueError("Review before exporting.")
+                    if any(data[c] != reviewed.get(c) for c in categories):
+                        raise _api.ApiError("Your settings changed. Review them again.")
+                    return {"name": save_download("Flow-settings", ".json", text.encode())}
+                return {"file": text}
+            if action in ("preview", "apply") and isinstance(body.get("file"), str):
+                data = portable.loads(body["file"])
+                if action == "preview":
+                    return portable.preview(profile, path, data)
+                current = portable.preview(profile, path, data)
+                if current["changes"] != body.get("reviewed"):
+                    raise _api.ApiError("Your settings changed. Review the file again.")
+                portable.apply_with_backup(profile, path, data, body.get("choices"), backup)
+                return {"applied": True}
+            raise ValueError("Choose a transfer action.")
+
+        try:
+            def transfer_locked():
+                sync = getattr(self.api.home, "sync", None)
+                if not sync:
+                    return run()
+                with sync.lock:
+                    if sync.busy and body.get("action") in ("apply", "restore", "forget"):
+                        raise _api.ApiError("Wait for sync to finish.")
+                    return run()
+
+            return self.api._call(transfer_locked)
+        except OSError as exc:
+            raise _api.ApiError("Check access to your settings and Downloads folders.") from exc
+        except (ValueError, RecursionError, TypeError, KeyError) as exc:
+            raise _api.ApiError("Check the settings file and selected categories.") from exc
 
     def settings(self, _body: dict) -> dict:
         from ..audio import input_devices
@@ -49,6 +119,7 @@ class SettingsService:
                          and not getattr(mic, "want", None)),
                 "workspace": getattr(s, "workspace", None),
                 "agent": getattr(s, "provider", "") or "",
+                "preferences": _api.agents.preferences(s),
                 "read_answers": not bool(getattr(s, "muted", True)),
             }
 
@@ -147,8 +218,12 @@ class SettingsService:
                       if profile is not None else False},
             "apps": _app_rows(profile),
             "writing": _writing(profile),
+            "transform_names": {tx.PALETTE: "Open palette",
+                                **({tx.VIEW_CHANGES: "See changes"} if sys.platform == "darwin" else {}),
+                                **{key: row["name"] for key, row in tx.catalog(profile).items()}},
             "style_shortcuts": dict(getattr(profile, "style_shortcuts", {}) or {}) if profile else {},
-            "lenses": _lenses(profile),
+            "perspectives": _ask_choices(profile, perspectives),
+            "answer_styles": _ask_choices(profile, answer_styles),
             "paths": paths,
             "profile": profile is not None,
             "display_name": getattr(profile, "display_name", ""),
@@ -156,13 +231,12 @@ class SettingsService:
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self.api._history_state(),
-            "languages": self.api._languages(),
             "recorder": {"undo": getattr(self.api.home, "recorder_undo_token", None),
                          "event": button_event,
                          "device_name": getattr(hotkeys, "recorder_device_name", "")},
             "speech_model": self.api._speech_card(),
             **live_settings(self.api),
-            "agent": {"current": live["agent"],
+            "agent": {"current": live["agent"], "preferences": live["preferences"],
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
                       "choices": ["auto"] + [c.name for c in _api.available()]},
             "projects": {"current": live["workspace"],
@@ -184,7 +258,7 @@ class SettingsService:
     def _speech_card(self) -> dict:
         from .services.settings_speech_agent import speech_card
 
-        return speech_card(self.api)
+        return self.api._call(lambda: speech_card(self.api))
 
     def _owned_bindings(self, action="") -> list[str]:
         profile = self.api.profile
@@ -350,7 +424,8 @@ class SettingsService:
             self.api.profile.hotkeys = _with_hotkey(self.api.profile.hotkeys, action, shortcut)
         else:
             key = action.split(":", 1)[1]
-            if key not in self.api.profile.style_keys():
+            controls = (tx.PALETTE, tx.VIEW_CHANGES) if sys.platform == "darwin" else (tx.PALETTE,)
+            if key not in (*self.api.profile.style_keys(), *controls, *tx.catalog(self.api.profile)):
                 raise ApiError("that is not one of your styles")
             table = dict(self.api.profile.style_shortcuts)
             if shortcut:
@@ -394,7 +469,7 @@ class SettingsService:
                 surface = self.api.home.surface
                 if surface is None:
                     raise ApiError("the pill is not available")
-                surface.pill_wanted = bool(body["pill_shown"])
+                profile.pill_shown = surface.pill_wanted = bool(body["pill_shown"])
                 if surface.pill_wanted:
                     surface.show_from_tray()
                 elif getattr(surface, "menu_bar", False):
@@ -418,30 +493,6 @@ class SettingsService:
         self.api._save()
         return self.api.settings({})
 
-    def _languages(self) -> dict:
-        selected = list(getattr(self.api.profile, "languages", languages.CODES)) \
-            if self.api.profile is not None else list(languages.CODES)
-        return {
-            "choices": [{"code": code, "name": name, "selected": code in selected}
-                        for code, name in languages.CHOICES],
-            "selected": selected,
-            "narrows_detection": languages.NARROWS_DETECTION,
-            "note": languages.NARROWING_NOTE,
-            "unsupported": languages.UNSUPPORTED_NOTE,
-        }
-
-    def set_languages(self, body: dict) -> dict:
-        selected = body.get("selected")
-        if not isinstance(selected, list) or not selected \
-                or any(code not in languages.CODES for code in selected) \
-                or len(set(selected)) != len(selected):
-            raise ApiError("choose one or more of the 25 languages")
-        profile = self.api._need_profile()
-        self.api._call(lambda: setattr(profile, "languages",
-                                   [code for code in languages.CODES if code in selected]))
-        self.api._save()
-        return self.api.settings({})
-
     def _save_display_name(self, name) -> None:
         if not isinstance(name, str) or len(name.strip()) > 60:
             raise ApiError("Enter a name up to 60 characters.")
@@ -455,7 +506,8 @@ class SettingsService:
 
     def set_theme(self, body: dict) -> dict:
         theme = body.get("theme")
-        if theme not in ("light", "dark", "system"):
+        from flow.profile import THEMES
+        if theme not in THEMES:
             raise ApiError("the theme is light, dark or system")
         profile = self.api._need_profile()
         self.api._call(lambda: setattr(profile, "theme", theme))
@@ -836,80 +888,78 @@ class SettingsService:
         self.api._save()
         return self.api.settings({})
 
-    def set_lens(self, body: dict) -> dict:
-        """Select a lens, change its instructions, put a built-in back, or rename or
-        delete one of yours (decisions.md 2026-11-24). No lens has nothing to change."""
-        profile = self.api._need_profile()
-        key = body.get("key")
-        text, name = body.get("instructions"), body.get("name")
-        if key not in profile.lens_keys():
-            raise ApiError("that is not one of your lenses")
-        builtin = key in lenses.BUILT_IN
-        if key == lenses.NONE and (text is not None or body.get("reset") or name is not None
-                                   or body.get("delete")):
-            raise ApiError("No lens is the plain answer - there is nothing to change")
-        if text is not None and (not isinstance(text, str) or not text.strip()
-                                 or len(text) > lenses.TEXT_MAX):
-            raise ApiError(f"a lens needs instructions, at most {lenses.TEXT_MAX} characters")
-        if name is not None:
-            if builtin:
-                raise ApiError("a built-in lens keeps its name")
-            if not isinstance(name, str) or not name.strip() or len(name.strip()) > lenses.NAME_MAX:
-                raise ApiError(f"give it a name of at most {lenses.NAME_MAX} characters")
-        if body.get("delete") and builtin:
-            raise ApiError("a built-in lens cannot be deleted - put it back to the original")
+    def set_answer_style(self, body):
+        return self._change_choice(body, answer_styles)
 
-        def apply() -> None:
-            if body.get("select"):
-                profile.lens = key
-            if body.get("delete"):
-                profile.lenses = [e for e in profile.lenses if e["key"] != key]
-                profile.lens_used.pop(key, None)
-                if profile.lens == key:
-                    profile.lens = lenses.NONE
+    def new_answer_style(self, body):
+        return self._change_choice(body, answer_styles, create=True)
+
+    def set_perspective(self, body):
+        return self._change_choice(body, perspectives)
+
+    def new_perspective(self, body):
+        return self._change_choice(body, perspectives, create=True)
+
+    def _change_choice(self, body, catalog, *, create=False):
+        """Only the route chooses the catalog. Keys are local to that catalog."""
+        profile = self.api._need_profile()
+        field, title = catalog.FIELD, catalog.TITLE
+        own = getattr(profile, field + "s")
+        keys = getattr(profile, field + "_keys")()
+        label = getattr(profile, field + "_label")
+        edits = getattr(profile, field + "_edits")
+        key = body.get("key")
+        name, text = body.get("name"), body.get("instructions")
+        if create:
+            if len(own) >= STYLES_MAX:
+                raise ApiError(f"Delete one of your {title}s first.")
+        elif key not in keys:
+            raise ApiError(f"That is not one of your {title}s.")
+        elif key == catalog.NONE and (text is not None or name is not None
+                                     or body.get("reset") or body.get("delete")):
+            raise ApiError(f"{label(key)} cannot be changed.")
+        elif key in catalog.BUILT_IN and (name is not None or body.get("delete")):
+            raise ApiError(f"A built-in {title} cannot be renamed or deleted.")
+        if create or text is not None:
+            if not isinstance(text, str) or not text.strip() or len(text) > ask_choices.TEXT_MAX:
+                raise ApiError(f"Enter instructions up to {ask_choices.TEXT_MAX} characters.")
+            text = text.strip()
+        if create or name is not None:
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > ask_choices.NAME_MAX:
+                raise ApiError(f"Enter a name up to {ask_choices.NAME_MAX} characters.")
+            name = " ".join(name.split())
+            if any(label(k).casefold() == name.casefold() for k in keys if create or k != key):
+                raise ApiError(f"One of your {title}s already has that name.")
+        if create:
+            base = key = ask_choices.custom_key(name)
+            n = 2
+            while key in keys:
+                key = f"{base}-{n}"
+                n += 1
+
+        def apply():
+            if create:
+                own.append({"key": key, "name": name, "instructions": text})
                 return
-            if builtin:
-                edits = dict(profile.lens_edits)
+            if body.get("delete"):
+                own[:] = [e for e in own if e["key"] != key]
+                getattr(profile, field + "_used").pop(key, None)
+                if getattr(profile, field) == key:
+                    setattr(profile, field, catalog.NONE)
+                return
+            if body.get("select"):
+                setattr(profile, field, key)
+            if key in catalog.BUILT_IN:
                 if body.get("reset"):
                     edits.pop(key, None)
                 elif text is not None:
-                    edits[key] = text.strip()
-                profile.lens_edits = edits
-                return
-            for entry in profile.lenses:
-                if entry["key"] == key:
-                    if text is not None:
-                        entry["instructions"] = text.strip()
-                    if name is not None:
-                        entry["name"] = " ".join(name.split())
-
-        self.api._call(apply)
-        self.api._save()
-        return self.api.settings({})
-
-    def new_lens(self, body: dict) -> dict:
-        """A lens of your own: a name and how to look at a question."""
-        profile = self.api._need_profile()
-        name, text = body.get("name"), body.get("instructions")
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > lenses.NAME_MAX:
-            raise ApiError(f"give it a name of at most {lenses.NAME_MAX} characters")
-        if not isinstance(text, str) or not text.strip() or len(text) > lenses.TEXT_MAX:
-            raise ApiError(f"a lens needs instructions, at most {lenses.TEXT_MAX} characters")
-        if len(profile.lenses) >= STYLES_MAX:
-            raise ApiError(f"that is {STYLES_MAX} lenses already - delete one first")
-        clean = " ".join(name.split())
-        taken = [profile.lens_label(k).lower() for k in profile.lens_keys()]
-        if clean.lower() in taken:
-            raise ApiError("there is a lens with that name already")
-        base = key = lenses.custom_key(clean)
-        n = 2
-        while key in profile.lens_keys():
-            key = f"{base}-{n}"
-            n += 1
-
-        def apply() -> None:
-            profile.lenses = [*profile.lenses,
-                              {"key": key, "name": clean, "instructions": text.strip()}]
+                    edits[key] = text
+            else:
+                entry = next(e for e in own if e["key"] == key)
+                if name is not None:
+                    entry["name"] = name
+                if text is not None:
+                    entry["instructions"] = text
 
         self.api._call(apply)
         self.api._save()

@@ -52,6 +52,453 @@ class AskLiveTest(unittest.TestCase):
         self.capture.events.append(("text", text))
         self.live.tick()
 
+    def test_settings_fragments_and_interrupted_correction_require_review(self):
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        for part in ("Check if there", "if there are more settings."):
+            self.capture.events.append(("text", part, {"corrected": part}))
+            self.live.tick()
+        self.assertEqual(draft[0], "Check if there are more settings.")
+        with patch("flow.session.ask") as agent:
+            self.capture.events.append(("interrupt", "Actually I meant Windows. Go Tango."))
+            self.live.tick()
+            self.assertIn("Actually I meant Windows", draft[0])
+            self.say(self.live.enter_phrase)
+            agent.assert_not_called()
+
+    def test_settings_voice_controls(self):
+        from flow.voice_turn import playback_control, spoken_turn
+        words = ("tango", "go tango")
+        self.assertEqual(spoken_turn("Yes go tango", words), ("Yes", "retry"))
+        self.assertEqual(spoken_turn("I said. Go Tango.", words)[1], "")
+        self.assertEqual(playback_control("Wait, actually I meant Windows."),
+                         ("interrupt", "actually I meant Windows"))
+        self.assertEqual(playback_control("Stop listening."), ("stop_session", ""))
+        self.assertIsNone(playback_control("You can say stop speaking."))
+        self.assertIsNone(playback_control("Go Tango."))
+
+    def test_hands_free_interview_uses_composer_and_explicit_sends(self):
+        self.s.profile.ask_live_enabled = False
+        self.s.speaker = Mock(speaking=False)
+        self.s.muted = False
+        self.window.view = Mock()
+        draft = ["Grill me about"]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        with patch("flow.session.ask", side_effect=[("Who uses it?", "local"), ("Why?", "local")]) as agent:
+            self.window.toggle_hands_free()
+            self.live.tick()
+            self.say("the project.")
+            self.say("Don't ask Flow.")
+            self.assertEqual(draft[0], "Grill me about the project. Don't ask Flow.")
+            agent.assert_not_called()
+            self.say("Go boom!")
+            pump(self.s, lambda events: not self.s.asking)
+            self.live.tick()
+            self.assertEqual(draft[0], "")
+            self.assertEqual(agent.call_args.args[0], "Grill me about the project. Don't ask Flow.")
+            self.say("Yes")
+            self.say("Go boom.")
+            pump(self.s, lambda events: not self.s.asking)
+            self.live.tick()
+            self.assertEqual(agent.call_count, 2)
+            self.assertEqual(agent.call_args.kwargs["context"], [])
+            self.assertFalse(agent.call_args.kwargs["conversation"].implementing)
+            self.assertEqual(self.voice.speak.call_count, 2)
+            self.s.speaker.say.assert_not_called()
+            self.say("Unsaved thought")
+            self.say("Stop listening")
+            self.assertFalse(self.live.enabled)
+            self.assertEqual(draft[0], "Unsaved thought")
+
+    def test_only_configured_dictation_enter_command_submits(self):
+        self.s.profile.send_word = "tango"
+        self.s.profile.send_enter_word = "go tango"
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("Good", "local")) as agent:
+            self.say("Ask Flow.")
+            self.say("Go boom.")
+            self.say("Tango.")
+            self.say("Mention go tango.")
+            agent.assert_not_called()
+            self.say("Okay, go tango!")
+            pump(self.s, lambda events: not self.s.asking)
+            agent.assert_called_once()
+            self.assertIn("Ask Flow. Go boom. Tango. Mention go tango.", agent.call_args.args[0])
+
+    def test_draft_uses_dictation_level_without_rewriting_typed_text(self):
+        self.window.view = Mock()
+        draft = ["Typed in order to test."]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        self.s.profile.cleanup_level = "medium"
+        phrase = "We left in order to be number one."
+        self.capture.events = [("text", phrase, {"corrected": phrase, "heard": "Um, " + phrase})]
+        self.live.tick()
+        self.assertEqual(draft[0], "Typed in order to test. We left to be number one.")
+
+    def test_spoken_development_request_is_a_normal_planning_turn(self):
+        self.window.view = Mock()
+        self.window.view.capture_input.return_value = "Switch to development mode. Fix the scroll."
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("Plan", "claude")) as agent:
+            self.live.tick()
+            self.live.send_now()
+            pump(self.s, lambda events: not self.s.asking)
+            self.assertEqual(agent.call_args.args[0], "Switch to development mode. Fix the scroll.")
+            self.assertFalse(agent.call_args.kwargs["conversation"].implementing)
+
+    def test_standalone_enter_command_in_interview(self):
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("Which option?", "local")) as agent:
+            self.say("Grill with doc. skill is available?")
+            agent.assert_not_called()
+            self.assertIn("go boom", self.live.status)
+            self.say("Go boom.")
+            pump(self.s, lambda e: not self.s.asking)
+            agent.assert_called_once()
+            self.assertIn("grill-with-docs", agent.call_args.args[0].lower())
+            self.assertNotIn("ask floor", agent.call_args.args[0].lower())
+            self.live.tick()
+            self.say("Don't ask Flow.")
+            self.say("How do I ask Flow?")
+            self.assertEqual(agent.call_count, 1)
+            self.say("Check the code. Go boom.")
+            self.assertNotIn("Go boom", agent.call_args.args[0])
+            pump(self.s, lambda e: not self.s.asking)
+            self.assertEqual(agent.call_count, 2)
+            self.assertIn("How do I ask Flow?", agent.call_args.args[0])
+
+    def test_reconnect_preserves_draft_and_requires_fresh_confirmation(self):
+        self.window.view = Mock()
+        draft = ["Original"]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        self.live.tick()
+        self.capture.events = [("fragment", "Ask Flow.")]
+        self.live.tick()
+        self.assertEqual(draft[0], "Original Ask Flow.")
+        self.capture.events = [("recover", "audio lost")]
+        self.live.tick()
+        self.assertTrue(self.live.enabled)
+        with patch.object(self.window, "ask", return_value="busy") as ask:
+            self.say("Go boom.")
+            ask.assert_not_called()
+            self.say("Go boom.")
+            ask.assert_called_once_with(draft[0], spoken=True)
+        self.assertTrue(self.s.mic_on_loan)
+
+    def test_failure_restores_draft_without_overwriting_new_words(self):
+        self.window.view = Mock()
+        draft = ["First question"]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=(None, "claude usage limit reached")):
+            for next_words in ("", "Next thought"):
+                self.say("Go boom.")
+                draft[0] = next_words
+                pump(self.s, lambda events: not self.s.asking)
+                self.live.tick()
+                self.assertEqual(draft[0], next_words or "First question")
+                self.assertIn("limit", self.voice.speak.call_args.args[0])
+
+    def test_reconnect_is_bounded_and_releases_input(self):
+        self.window.toggle_hands_free()
+        for _ in range(3):
+            self.capture.events.append(("recover", "device removed"))
+            self.live.tick()
+        self.assertFalse(self.live.enabled)
+        self.assertFalse(self.s.mic_on_loan)
+
+    def test_interrupt_suppresses_remaining_speech_and_resumes_on_both_hosts(self):
+        for host in ("darwin", "win32"):
+            with self.subTest(host=host), patch("sys.platform", host):
+                self.window.view = Mock()
+                self.window.view.capture_input.return_value = ""
+                self.window.toggle_hands_free()
+                self.live.tick()
+                self.live._op = self.s._ask_op = 52
+                self.voice.busy = self.voice.playing = True
+                self.capture.events.append(("interrupt", ""))
+                self.live.tick()
+                self.voice.busy = self.voice.playing = False
+                self.live.completed(52, "The rest of the answer.")
+                self.live.tick()
+                self.assertFalse(self.capture.muted)
+                self.voice.speak.assert_not_called()
+                self.say("One more thing")
+                self.window.view.set_capture_input.assert_called_with("One more thing")
+                self.live.stop()
+                self.s._ask_op = None
+
+    def test_implementation_resumes_only_the_current_answer(self):
+        from pathlib import Path
+        self.s._refine_cwd = str(Path.cwd())
+        def answer(question, conversation, **kwargs):
+            conversation.native_id = "saved-session"
+            return "Plan", "claude"
+        with patch("flow.session.ask", side_effect=answer) as agent:
+            self.s.ask("Plan a change")
+            pump(self.s, lambda events: not self.s.asking)
+            self.window.current.exchanges = list(self.s.exchanges)
+            with self.assertRaises(ValueError):
+                self.window.implement_plan("stale")
+            self.assertEqual(agent.call_count, 1)
+            self.window.implement_plan(self.s.exchanges[-1]["id"])
+            pump(self.s, lambda events: not self.s.asking)
+            turn = agent.call_args.kwargs["conversation"]
+            self.assertTrue(turn.implementing)
+            self.assertEqual(turn.native_id, "saved-session")
+            self.s.ask("What changed?")
+            pump(self.s, lambda events: not self.s.asking)
+            self.assertFalse(agent.call_args.kwargs["conversation"].implementing)
+
+    def test_silent_engine_retries_default_then_reports_failure_and_replays(self):
+        self.s.speaker = Mock(speaking=False, playback_started=None)
+        self.s.speaker.say.return_value = True
+        live = self.s.ask_live = AskLive(self.s, self.window, capture_factory=lambda *a, **k: self.capture)
+        with patch("flow.speak.Speaker") as system:
+            fallback = system.return_value
+            fallback.speaking = False
+            fallback.playback_started = None
+            live.toggle(hands_free=True)
+            live.read_aloud("First answer.")
+            live.tick()
+            live.tick()
+            fallback.say.assert_called_once_with("First answer.")
+            live.tick()
+            self.assertIn("Replay", live.status)
+            self.assertTrue(live.replay())
+            live.tick()
+            self.assertEqual(self.s.speaker.say.call_count, 2)
+            live.stop()
+
+    def test_visible_progress_survives_background_noise_until_first_reply(self):
+        self.window.view = Mock()
+        self.window.view.capture_input.return_value = "Discuss the next step."
+        self.window.toggle_hands_free()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with patch("flow.ask_live.monotonic", return_value=100) as clock, patch(
+                "flow.session.ask", side_effect=lambda *a, **k: (gate.wait(2) and "Done.", "local")):
+            self.say("Go boom.")
+            clock.return_value = 107
+            self.capture.events = [("empty", "")]
+            self.live.tick()
+            self.assertIn("7s", self.live.status)
+            self.assertIn("Waiting", self.live.status)
+            self.live.partial(self.s._ask_op, "Beginning")
+            self.live.tick()
+            self.assertIn("Answering", self.live.status)
+            gate.set()
+            pump(self.s, lambda _: not self.s.asking)
+            self.live.tick()
+            self.assertNotIn("7s", self.live.status)
+
+    def test_noise_does_not_starve_a_reply(self):
+        self.window.toggle_hands_free()
+        self.capture.receiving = True
+        with patch("flow.ask_live.monotonic", return_value=10) as now:
+            self.live.read_aloud("Ready.")
+            self.live.tick()
+            self.voice.speak.assert_not_called()
+            now.return_value = 11.5
+            self.live.tick()
+            self.voice.speak.assert_called_once_with("Ready.")
+
+    def test_manual_send_finishes_speech_once(self):
+        self.window.view = Mock()
+        d = ["Review"]
+        self.window.view.capture_input.side_effect = lambda: d[0]
+        self.window.view.set_capture_input.side_effect = lambda v: d.__setitem__(0, v)
+        self.window.toggle_hands_free()
+        self.live.tick()
+        self.capture.events = [("speech", "")]
+        self.live.tick()
+        self.capture.finish_input = Mock(return_value=True)
+        with patch("flow.session.ask", return_value=("OK", "local")) as agent:
+            self.assertTrue(self.live.send_now())
+            self.live.send_now()
+            agent.assert_not_called()
+            self.capture.events = [("text", "the feature."), ("flushed", ""), ("text", "Next.")]
+            self.live.tick()
+            pump(self.s, lambda _: not self.s.asking)
+            agent.assert_called_once()
+            self.assertIn("Review the feature.", agent.call_args.args[0])
+            self.assertEqual(self.s.exchanges[0]["via"], "typed")
+            self.assertEqual(d[0], "Next.")
+
+    def test_retry_removes_isolated_misheard_go_without_auto_sending(self):
+        self.s.profile.send_word, self.s.profile.send_enter_word = "tango", "go tango"
+        draft = [""]
+        self.window.view = Mock()
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        self.live.tick()
+        with patch("flow.session.ask", return_value=("OK", "local")) as agent:
+            self.say("We already have a dictionary future.")
+            self.say("Go time boo.")
+            self.say("Go time boo.")
+            agent.assert_not_called()
+            self.say("Go Tango.")
+            pump(self.s, lambda _: not self.s.asking)
+            agent.assert_called_once()
+            self.assertEqual(agent.call_args.args[0].split("\n")[0], "We already have a dictionary feature.")
+        from flow.voice_turn import terminology
+        self.assertEqual(terminology("Discuss the dictionary future tense."), "Discuss the dictionary future tense.")
+
+    def test_go_pronunciations_require_a_complete_isolated_command(self):
+        from flow.voice_turn import split_turn
+        for spoken in ("Go. Tango!", "Go tan go.", "Go Chango.", "Go Tango. Go Tango.", "Go Tengo"):
+            self.assertEqual(split_turn(spoken, ("tango", "go tango")), ("", "send"))
+        for spoken in ("Good thing", "go", "Enter Tango", "Don't go Tango", "Tango", "Go boom"):
+            self.assertEqual(split_turn(spoken, ("tango", "go tango")), (spoken, ""))
+
+    def test_split_go_and_tango_send_only_existing_draft(self):
+        self.s.profile.send_word, self.s.profile.send_enter_word = "tango", "go tango"
+        draft = ["Inspect the project."]
+        self.window.view = Mock()
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        self.live.tick()
+        with patch("flow.session.ask", return_value=("OK", "local")) as agent:
+            self.say("Go.")
+            agent.assert_not_called()
+            self.say("Tango.")
+            pump(self.s, lambda _: not self.s.asking)
+            agent.assert_called_once()
+            self.assertEqual(agent.call_args.args[0].split("\n")[0], "Inspect the project.")
+
+    def test_same_breath_tango_uses_cleanup_after_command(self):
+        self.s.profile.send_word, self.s.profile.send_enter_word = "tango", "go tango"
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.s.profile.cleanup_level = "medium"
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("OK", "local")) as agent:
+            text = "We left in order to arrive early. Go Tango."
+            self.capture.events = [("text", text, {"corrected": text, "heard": "Um, " + text})]
+            self.live.tick()
+            pump(self.s, lambda _: not self.s.asking)
+            self.assertEqual(agent.call_args.args[0].splitlines()[0], "We left to arrive early.")
+
+    def test_tango_mishear_and_stop_keep_the_task(self):
+        self.s.profile.send_word, self.s.profile.send_enter_word = "tango", "go tango"
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("OK", "local")) as agent:
+            self.say("Yes. Good angle.")
+            self.assertEqual(draft[0], "Yes.")
+            agent.assert_not_called()
+            self.say("Go Tango.")
+            pump(self.s, lambda _: not self.s.asking)
+            self.assertEqual(self.s.exchanges[0]["via"], "voice")
+            self.live.tick()
+            self.say("Keep this. Don't send it.")
+            self.say("Go Tango.")
+            self.assertEqual(agent.call_count, 1)
+            self.say("I'm good. Let's end the Hands free now. Let's stop here.")
+            self.assertFalse(self.live.enabled)
+            self.assertIn("Keep this.", draft[0])
+            self.assertNotIn("stop here", draft[0])
+
+    def test_uncertain_words_can_be_restored_without_sending(self):
+        self.s.profile.send_word, self.s.profile.send_enter_word = "tango", "go tango"
+        self.window.view = Mock()
+        draft = [""]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda value: draft.__setitem__(0, value)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask") as agent:
+            self.say("Check the camera. Good angle.")
+            self.assertEqual(self.live.recovery, "Keep words")
+            self.assertTrue(self.live.recover_answer("Keep words"))
+            self.assertEqual(draft[0], "Check the camera. Good angle.")
+            self.say("That's all for now.")
+            self.assertFalse(self.live.enabled)
+            agent.assert_not_called()
+
+    def test_explicit_final_command_in_same_segment(self):
+        from flow.voice_turn import spoken_turn
+        words = ("tango", "go tango")
+        self.assertEqual(spoken_turn("Continue. Go Tango.", words), ("Continue.", "send"))
+        self.assertEqual(spoken_turn("Go. Tango!", words), ("", "send"))
+        for phrase in ("Don't send. Go Tango.", "Don't send it. Go Tango.", "Mention go tango.", "Not now. Go tango.",
+                       "Go tango in my notes", "Tell me about Go Tango.", "Wait. Go tango."):
+            self.assertEqual(spoken_turn(phrase, words), (phrase, ""))
+
+    def test_enter_variants_match_dictation_only(self):
+        from flow.voice_turn import split_turn
+        from flow.edits import SEND_WORD_PRESETS, enter_word
+        for word in SEND_WORD_PRESETS:
+            phrase = enter_word(word)
+            for text in [word, "enter", "Task flow.", "Ask Flow.", "Mention " + phrase,
+                         "Not now. " + phrase, phrase + " into the log"]:
+                self.assertEqual(split_turn(text, (word, phrase)), (text, ""))
+            self.assertEqual(split_turn(phrase.title() + "!", (word, phrase)), ("", "send"))
+
+    def test_spoken_summary_keeps_decisions_examples_and_safety(self):
+        from flow.voice_turn import spoken_digest
+        answer = ("We have a plan.\n* **Trigger:** Run automatically.\n"
+                  "* **Patterns:** Convert three point five to 3.5.\n"
+                  "* **Safety:** Leave ordinary prose unchanged.\n"
+                  "* **Pipeline order:** Apply before the dictionary.\n" +
+                  "Further background. " * 28 + "What would you change?")
+        speech = spoken_digest(answer)
+        for phrase in ("automatically", "3.5", "ordinary prose", "dictionary", "What would you change?"):
+            self.assertIn(phrase, speech)
+        self.assertNotIn("Further background", speech)
+
+    def test_manual_send_preserves_typed_words_and_mid_turn_mute(self):
+        self.window.view = Mock()
+        self.window.view.capture_input.return_value = "Type agents dot md"
+        self.s.muted = False
+        self.s.speaker = Mock(speaking=False)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask", return_value=("A complete answer.", "local")) as agent:
+            self.live.send_now()
+            self.s.toggle_speech()
+            pump(self.s, lambda _: not self.s.asking)
+            self.live.tick()
+            self.assertEqual(agent.call_args.args[0].splitlines()[0], "Type agents dot md")
+            self.voice.speak.assert_not_called()
+
+    def test_spoken_digest_and_first_sentence(self):
+        self.window.toggle_hands_free()
+        self.live._op = self.s._ask_op = 43
+        lead = "Start with the offline adapter."
+        self.live.partial(self.live._op, lead)
+        self.voice.speak.assert_called_once_with(lead)
+        answer = lead + " More background." * 55 + " Risk: it needs network access. Which target first?"
+        self.live.completed(self.live._op, answer)
+        self.live.tick()
+        spoken = self.voice.speak.call_args.args[0]
+        self.assertIn("network access", spoken)
+        self.assertTrue(spoken.endswith("Which target first?"))
+        self.assertNotIn(lead, spoken)
+        self.assertEqual(self.live._answer, answer)
+
     def test_explicit_ownership_and_release(self):
         self.assertFalse(self.live.enabled)
         self.begin()
@@ -83,7 +530,7 @@ class AskLiveTest(unittest.TestCase):
             self.assertNotIn("working", self.voice.speak.call_args.args[0])
             self.say("What is four plus four?")
             self.assertFalse(self.s.asking)
-            self.say("Ask Flow!")
+            self.say("Go boom!")
             self.assertTrue(self.s.asking)
             self.say("Any updates?")
             self.voice.speak.assert_called_with("Still working on it.")
@@ -245,7 +692,7 @@ class AskLiveTest(unittest.TestCase):
             self.assertIn("another idea", self.live.draft)
             self.assertFalse(self.s.exchanges)
             self.live.clear_draft()
-            self.say("Ask Flow")
+            self.say("Go boom")
             self.assertFalse(self.s.asking)
             self.assertEqual(self.live.draft, "")
 

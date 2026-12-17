@@ -28,8 +28,9 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import acp, jobs, kinds, lenses, live, screen, sessions
-from .asr import Transcriber, WhisperTranscriber
+from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
+from .asr import Transcriber
+from .clean import draft_speech, route_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
@@ -52,14 +53,14 @@ from .edits import (
 #: (delete, insert, break, undo) either take words away or add words that were never a
 #: correction of anything, and have nothing to teach.
 #: `lower` is deliberately absent. The other four mark a token as a name, an acronym or
-#: a different word; lower-casing marks it as ordinary prose, which is the one thing not
-#: worth biasing a decoder toward.
+#: a different word. Lower-casing usually marks ordinary prose.
 LEARNABLE = ("replace", "replace_all", "capitalize", "upper")
 from .help import exits_note
 from .history import (
     ANSWERED,
     ASKED,
     DICTATED,
+    MAX_TEXT,
     REFINED,
     SET_ASIDE,
     NullHistory,
@@ -93,11 +94,6 @@ from .thread import ASK_CONTEXT_CHARS, Thread
 # a rewrite, a name from a sentence-initial capital, or a mishearing from a change of
 # mind. So everything below is a way of asking "is this the decoder's mistake, or the
 # author's second thought", and refusing when the answer is not clearly the first.
-#
-# The cost of being wrong is why. A learned pair becomes a decode hotword, and hotwords
-# are measured double-edged in flow/lexicon.py: biasing recovers 27-34% of rare words
-# and worsens WER 14-38% relative on speech that does not contain them. A pair harvested
-# from a rewrite does not just fail to help, it spends that second number on nothing.
 
 #: How much of the draft may change before an edit stops being a correction.
 #:
@@ -117,7 +113,7 @@ from .thread import ASK_CONTEXT_CHARS, Thread
 REWRITE_SHARE = 0.25
 
 #: Below this a token is not vocabulary. "a", "an", "to", "of", "I" — the words a typed
-#: repair shuffles most and a decoder needs biasing toward least, and short enough that
+#: repair shuffles most, and short enough that
 #: they sit within any phonetic bar worth having of each other.
 MIN_LEARNABLE_CHARS = 3
 
@@ -130,9 +126,7 @@ _PAIR_EDGE = ".,!?;:\"'"
 
 #: What marks a token as an address rather than a word: a path, a URL, an email, a file
 #: name. Tested after the sentence punctuation above is stripped, so an ordinary word
-#: ending a sentence is not mistaken for a domain. None of these belong in a decode
-#: bias — nobody dictates a URL and hopes, and a hotword shaped like `flow/session.py`
-#: would be spent teaching the decoder a spelling it can only ever get wrong.
+#: ending a sentence is not mistaken for a domain. Skip addresses in suggestions.
 _ADDRESS_MARKS = frozenset("/\\@:.")
 
 
@@ -146,7 +140,7 @@ def _learnable_token(token: str) -> str | None:
     if len(token) < MIN_LEARNABLE_CHARS:
         return None
     # Numbers are dictation, never vocabulary. "2024" -> "2025" is the author correcting
-    # a fact, and no amount of repetition makes a digit string worth biasing toward.
+    # a fact, and no amount of repetition makes a digit string worth suggesting.
     if any(ch.isdigit() for ch in token):
         return None
     if any(ch in _ADDRESS_MARKS for ch in token):
@@ -176,12 +170,8 @@ def typed_pairs(before: str, after: str) -> list[tuple[str, str]]:
     word, which is why `learn_pair` keeps it and calls it the most common vocabulary
     correction there is. Typed, the same two strings are ambiguous in a way speech never
     is — "priya" -> "Priya" marks a name, but "the" -> "The" is a capital forced by a
-    full stop the user just added, and nothing in the diff tells them apart. Learning the
-    second kind would feed common function words into the hotword list, which is the
-    precise direction lexicon.py measures as harmful. So the typed path gives up
-    "priya" -> "Priya" rather than buy it with "The", "And" and "But" — and gives up
-    little, since the spoken route still teaches it and the wrong-word mishearings that
-    dominate real decoder failures change letters, not just their case.
+    full stop the user just added, and nothing in the diff tells them apart.
+    Reserve case-only learning for explicit spoken commands.
 
     Returns pairs in draft order, and returns them *unlearned*: the caller decides what
     to do with them, which is what keeps `dismissed` honoured in one place.
@@ -291,19 +281,9 @@ SCREEN_MODE_NOTE = {
 
 #: How close an utterance has to sound to a configured trigger before Flow says so.
 #:
-#: Swept, not chosen. Over every distinct one- and two-word sequence in the 580 real
-#: EdAcc utterances — **4 866 of them** — against all six shipped presets and their
-#: enter-variants: 0.70 fires 13 times, 0.75 fires 7 (`ZOOM`/boom, `MAN`/mango,
-#: `BOOK`/boom, `DOING`/tango, `POEM`/boom, `TONIC`/tango), and **0.78 and everything
-#: above it fires zero**. Against 25 plausible decoder misses written down before the
-#: sweep ran, 0.78 catches 22, 0.82 catches 21, 0.90 catches 15. So 0.78 is the knee:
-#: the lowest bar with no false fire on real speech, and the one that gives up least.
-#:
-#: Deliberately *not* `edits.MATCH_THRESHOLD` (0.82), and the difference is what the two
-#: numbers buy. That one fires an edit; this one only speaks. A notify rule can afford to
-#: be more sensitive than an editing one, and sharing a constant would tie a note's
-#: sensitivity to a rewrite's caution for no reason but tidiness.
-NEAR_MISS_SIMILARITY = 0.78
+#: Go Tango vs GOOD THING scores 0.833. At 0.84 no hint fires on
+#: the 4,866 EdAcc sequences in test_triggers. This only affects hints.
+NEAR_MISS_SIMILARITY = 0.84
 
 #: How many recent items are kept for the Recent menu. Bounded by count the way `Thread`
 #: is, and for R8's reason: a long session must cost what a short one costs.
@@ -316,11 +296,6 @@ NEAR_MISS_SIMILARITY = 0.78
 #: somebody the next shape is an opt-in on-disk history, never a default one.
 RECENT_MAX = 20
 
-#: How many exchanges of the conversation on screen are held for Flow Home, whether or not
-#: history is kept. Bounded for R8's reason, and far past what `ASK_CONTEXT_CHARS` lets
-#: the CLI see: the page shows what was said, the thread is what the CLI is told.
-EXCHANGES_MAX = 100
-
 #: What a Recent entry is, in one word: dictated, asked, or answered. Roles rather than a
 #: bare list, because "what I said" and "what came back" are the two things somebody is
 #: looking for and a flat list makes them look the same.
@@ -332,6 +307,10 @@ RECENT_ANSWERED = "answer"
 #: worker-idle check below, this is what bounds partial latency.
 PARTIAL_MIN_GROWTH_SEC = 0.7
 HANDSFREE_PARTIAL_SEC = 0.384  # six 64 ms blocks
+# Accept a shorter natural gap once speech has accumulated. Continuous
+# sound still uses the decoder limit, never an arbitrary mid-word cut.
+HANDSFREE_LONG_SEC = 6.0
+HANDSFREE_LONG_GAP = 3  # 192 ms
 
 #: How long `Session._available` trusts one PATH walk for the agent CLIs.
 CLI_LOOKUP_SEC = 30.0
@@ -626,8 +605,9 @@ class DecodeWorker:
     backlog. Finals go through a FIFO because losing one would lose the user's words.
     """
 
-    def __init__(self, asr: Transcriber) -> None:
+    def __init__(self, asr: Transcriber, *, separate_partial_errors=False) -> None:
         self._asr = asr
+        self._separate_partial_errors = separate_partial_errors
         self._cv = threading.Condition()
         self._partial: np.ndarray | None = None
         #: (audio, utterance). The record rides with the work rather than being looked up
@@ -699,7 +679,7 @@ class DecodeWorker:
 
     def submit_rescue(self, audio: np.ndarray, hotwords: str,
                       utterance: "Utterance | None" = None) -> None:
-        """Re-decode this audio biased toward `hotwords`. Result kind: "rescue"."""
+        """Re-decode this audio with optional command hints. Result kind: "rescue"."""
         with self._cv:
             self._rescues.append((audio, hotwords, utterance))
             self._cv.notify()
@@ -777,7 +757,8 @@ class DecodeWorker:
                     extra["cancelled"] = lambda: self._partial_stale
                 text = self._asr.text(audio, final=(kind != "partial"), **extra)
             except Exception as exc:  # a decode failure must not kill the thread
-                text, kind = f"{type(exc).__name__}: {exc}", "error"
+                text = f"{type(exc).__name__}: {exc}"
+                kind = "partial_error" if self._separate_partial_errors and kind == "partial" else "error"
             elapsed = time.perf_counter() - started
             if kind == "partial":
                 with self._cv:
@@ -1071,6 +1052,7 @@ class _AnyOf:
 class Session:
     _background_mic = False
     _mic_open_until = 0.0
+    _answer_playback = None
 
     def __init__(
         self,
@@ -1088,9 +1070,11 @@ class Session:
         background_mic: bool = False,
         linger_mic: bool = sys.platform != "darwin",
     ) -> None:
-        # `mic` and `asr` are injectable so the state machine can be tested without a
-        # microphone or a 141 MB model — the routing logic is where the subtle bugs live.
-        self.asr = asr or WhisperTranscriber()
+        if asr is None:
+            from .parakeet import default_transcriber
+
+            asr = default_transcriber()
+        self.asr = asr
         #: Lite (product.md): the draft is copied rather than pasted. Nothing in the
         #: state machine changes — routing, the draft, the thread and every refusal are
         #: the same brain — so this is read in exactly one place, the note that would
@@ -1107,16 +1091,9 @@ class Session:
         self._mic_open_until = 0.0
         self.gate = SpeechGate()
         self.worker = DecodeWorker(self.asr)
-        #: How `set_engine` makes a transcriber it has not built yet: `factory(name)`.
-        #: Set by `__main__`, which knows what each engine is built from (the asked-for
-        #: models, the lexicon, the speaker's baseline, the device). None means this
-        #: session cannot change engine live — a test's fake, or `--calibrate`.
+        # Home switches between qualified builds using the same lexicon.
         self.engine_factory = None
-        #: Every transcriber this session has run, by engine name, so switching back
-        #: reuses the one that already holds the user's tier choice and baseline.
         self._engines: dict[str, Transcriber] = {}
-        self._model_request: object | None = None
-        self._ready_whisper: WhisperTranscriber | None = None
         self._switching_engine = False
         #: A switch waiting for idle, as (engine, variant) - see `set_engine`.
         self._pending_engine: tuple[str, str | None] | None = None
@@ -1154,10 +1131,11 @@ class Session:
         #: The conversation on screen, as entries (`history.make_entry`), in memory
         #: whether or not history is kept: Flow Home draws it from here, and a person
         #: who chose "off" can still read what they asked a minute ago.
-        self.exchanges: deque[dict] = deque(maxlen=EXCHANGES_MAX)
+        self.exchanges: list[dict] = []
         #: The last thing a Send handed over, and when — what Paste last pastes. In
         #: memory, like Recent; `history.newest` stands in for it after a restart.
         self._handed: tuple[str, float] | None = None
+        self._kept_run = None
         #: The Type pastes a spoken correction can still change, and the correction a
         #: surface has yet to make (decisions.md 2026-09-23, "Correcting a Type paste").
         #: `_paste_ended` is why the last run stopped being changeable, for the note a
@@ -1176,14 +1154,15 @@ class Session:
         self._refined: dict | None = None
         self._refine_failed = False
         self._last_decode: dict | None = None
+        self._rejected_decode: dict | None = None
         self.egress: deque[dict] = deque(maxlen=500)
         #: The words the refine in flight was asked to shape.
         self._refine_before = ""
         #: Whether the rewrite in flight is a whole-text one (a kind) or an instruction.
         self._refine_polish = False
         #: Whether the ask in flight came from Flow Home's composer. A typed question is
-        #: answered on the page it was typed on: it is not read aloud, and it does not
-        #: raise the pill's panel over an exchange the panel was not showing.
+        #: answered on the page it was typed on without raising the pill's panel.
+        #: The same read-aloud preference applies to every Ask reply.
         self._ask_typed = False
         #: Where the last wrap-up was written, or "" when it stopped at the screen — so
         #: Flow Home can name the file it just made.
@@ -1301,6 +1280,12 @@ class Session:
         #: Reach agent CLIs over ACP, warm (`flow.acp`), for Refine and Ask. From the
         #: profile, off by default (decisions.md 2026-12-04 says why); off without one,
         #: so a session built in a test starts no agent.
+        prefs = agents.clean(getattr(profile, "agents", {}))
+        if prefs:
+            self._cli = cli or named(prefs.get("selected", "auto"))
+            agent = getattr(self._cli, "name", "auto")
+            self.cli_model = prefs.get("models", {}).get(agent, "")
+            self.cli_effort = prefs.get("efforts", {}).get(agent, EFFORT_DEFAULT)
         self.use_acp: bool = getattr(profile, "acp", False) is True
         #: "go do it": tasks handed to agents working in the background (`flow.jobs`).
         #: Always over ACP whatever `use_acp` says - a job is a session that plans,
@@ -1330,6 +1315,7 @@ class Session:
         self._hold_pause = 0
         #: The question out was handed over by the live voice, so its answer goes back
         #: to the voice to say rather than to Flow's own.
+        self._voice_conversation = None
         self._ask_live = False
         #: What the voice handed over, said back to it with the answer.
         self._ask_live_task = ""
@@ -2103,9 +2089,9 @@ class Session:
         process took six (measured 2026-12-04); switching to Refine or Ask is the moment
         somebody has said they are about to need it. The CLI is the pin, or the first the
         walk would try."""
-        if not self.use_acp:
+        if not self.use_acp or (self.mode == CONVERSE and self._refine_cwd):
             return
-        cli = self._cli
+        cli = agents.conversation_cli(self) if self.mode == CONVERSE else self._cli
         if cli is None:
             order = available()
             if self.cli_health is not None:
@@ -2114,7 +2100,7 @@ class Session:
         if cli is not None:
             acp.POOL.prewarm(cli.name, self._refine_cwd)
 
-    def _provider(self) -> str:
+    def _provider(self, *, chat=True) -> str:
         """Which agent CLI will answer, named *before* it is used.
 
         The notes already said which CLI answered, and the startup diagnostics say which
@@ -2122,7 +2108,8 @@ class Session:
         moment somebody is about to press Ask, that the question is leaving the machine.
         Naming it after the fact is a receipt, not a warning.
 
-        The pin comes first, because the pin is what `_start_refine` and `_start_ask`
+        Existing conversations keep their agent. Otherwise the pin comes first.
+        The pin is what `_start_refine` and `_start_ask`
         hand to `refine`/`ask` — reading the preference order here named codex while
         claude answered, and printed that one line under a marker that had it right.
         A pin that is no longer on PATH is still named: `_invoke_any` does not
@@ -2132,7 +2119,7 @@ class Session:
         switch and the start of a CLI call — each of which is already paying for a user
         action or a process start; a pin skips even that.
         """
-        cli = self._cli
+        cli = agents.conversation_cli(self) if chat else self._cli
         if cli is None:
             # In the order the walk will take them: a CLI that did not answer lately is
             # tried last (`refine.Health`), and naming it here anyway would be the old
@@ -2187,7 +2174,7 @@ class Session:
         seconds however often this is asked. Read-only for the same reason `capturing`
         is: the surface pulls facts, and the session is never told one.
         """
-        return self._provider()
+        return self._provider(chat=getattr(self, "mode", None) != REFINE)
 
     def _available(self) -> list:
         """`refine.available()`, remembered for `CLI_LOOKUP_SEC`.
@@ -2371,6 +2358,16 @@ class Session:
         self._pump_drops()
         self._pump_refine()
         self._pump_ask()
+        if self._answer_playback:
+            op, sent, requested = self._answer_playback
+            started = getattr(self.speaker, "playback_started", None)
+            if isinstance(started, (float, int)) and started >= requested:
+                self.diag.write("ask_stage", effect="playback_start", op=op,
+                                ms=round((started - sent) * 1000))
+                self._answer_playback = None
+            elif not self.talking:
+                self.diag.write("ask_stage", effect="playback_unconfirmed", op=op)
+                self._answer_playback = None
         self._pump_linger()
         self._pump_live()
         self._pump_engine()
@@ -2428,7 +2425,7 @@ class Session:
 
         **`announce()`, not `describe()` — this is the fix for the spoken sign-off.**
         The event used to carry `describe()`, which quotes the rejected text and its
-        evidence, and the compact surface *speaks* its events. So a Whisper
+        evidence, and the compact surface *speaks* its events. So a
         hallucination on silence came back out of the speaker as a sentence nobody in
         the room had said: "dropped 'Thank you for watching.' (empty, ns=0.85 lp=-1.10,
         final)". A burst of near-empty captures from the flaky tap gesture produced a
@@ -2453,7 +2450,13 @@ class Session:
             # History page can hand the words back — the recovery P2 promised and a
             # bubble note that scrolls away never delivered.
             if getattr(drop, "final", False) and drop.text.strip():
-                decode, self._last_decode = self._last_decode, None
+                # A decoder can reject a segment and accept another from the
+                # same recording. Never give the rejection the kept words.
+                decode = self._rejected_decode
+                if decode and decode.get("heard", "").strip() == drop.text.strip():
+                    self._rejected_decode = None
+                else:
+                    decode = None
                 self.history.add(SET_ASIDE, drop.text, reason=drop.reason,
                                  heard=(decode or {}).get("heard", ""),
                                  corrected=(decode or {}).get("corrected", ""),
@@ -2650,7 +2653,7 @@ class Session:
 
         **The utterance in flight is decoded, not discarded.** Those are seconds of
         speech somebody actually said, and invariant 4's one forbidden outcome is losing
-        words quietly. Whisper decodes a truncated utterance perfectly well — that is
+        words quietly. A decoder can transcribe a truncated utterance perfectly well — that is
         already the bargain `MAX_UTTERANCE_SEC` strikes at 24 s, where the cut lands on
         an audio block rather than on a word — and the same call is already made one
         pump along, where speech in flight when a spoken reply begins is committed
@@ -2919,7 +2922,10 @@ class Session:
         if epoch is not self._block_epoch:
             self._block_epoch, self._eligible_blocks = epoch, 0
         for block in blocks:
-            started, stopped = self.gate.push(block, hang_blocks=hang_blocks)
+            gap = hang_blocks
+            if gap is not None and self._utter_sec() >= HANDSFREE_LONG_SEC:
+                gap = min(gap, HANDSFREE_LONG_GAP)
+            started, stopped = self.gate.push(block, hang_blocks=gap)
             self._heard_blocks += 1
             level = self.gate.last_level_db
             if self._heard_peak is None or level > self._heard_peak:
@@ -2945,8 +2951,7 @@ class Session:
                 # anything, which is precisely when they most want to see it.
                 if self.state not in (State.REFINING, State.ASKING):
                     self._set_state(State.LISTENING)
-                # Risk 7: never let one utterance cross Whisper's 30 s mel window,
-                # past which decode cost stops being flat.
+                # Bound the size and latency of each decode during continuous speech.
                 if self._utter_sec() >= MAX_UTTERANCE_SEC:
                     self._finalise()
             elif stopped:
@@ -3022,22 +3027,37 @@ class Session:
         for result in self.worker.results():
             kind, text, elapsed, confidence, utterance = result[:5]
             decode = result[5] if len(result) > 5 else None
-            if kind == "final":
-                self._last_decode = decode
             self.diag.write("decode", route=kind, ms=round(elapsed * 1000))
+            if self.mode == DICTATE and kind in ("partial", "final") and text:
+                text, decode = route_speech(text, decode, self.asr)
             if kind == "error":
                 self._emit("error", text)
             elif kind == "partial":
                 # Only non-empty: a partial that clean.py filtered to nothing would
                 # otherwise pop an empty bubble open on screen.
                 if text:
-                    self._emit("partial", text)
+                    self._emit("partial", self._dictation_text(text, decode))
                     self._hear_trigger(text)
             elif kind == "rescue":
                 self._finish_rescue(text, utterance)
             elif text:
+                previous = self._last_decode if self.can_rescue else None
+                revision = self.draft.revision
+                self._last_decode = decode
                 self._route(text, confidence, record=utterance)
+                # Before one handover several spoken appends may have reached
+                # the same held draft. Keep the complete original for History.
+                if previous and self.draft.revision == revision:
+                    self._last_decode = previous  # e.g. a spoken send trigger
+                elif previous and decode and self.can_rescue and self._last_append.record is utterance:
+                    self._last_decode = {
+                        key: (previous.get(key, "") + " " + decode.get(key, "")).strip()[:MAX_TEXT]
+                        for key in ("heard", "corrected")
+                    }
+                    self._last_decode["word_scores"] = (
+                        previous.get("word_scores", []) + decode.get("word_scores", []))[:4000]
             else:
+                self._rejected_decode = decode
                 # The utterance decoded to nothing — silence, noise, or a hallucination
                 # that clean.py rejected. Without this the state machine stays on
                 # LISTENING and the pill sits there green with nothing happening.
@@ -3199,9 +3219,7 @@ class Session:
             new, applied = apply_local(before, p)
             if applied:
                 self.draft.set(new)
-                # P8: a correction is a confusion pair the user labelled themselves —
-                # the model wrote X, they wanted Y. Exactly the supervision hotwords
-                # need, and free to collect.
+                # Repeated corrections are offered for review in the Dictionary.
                 #
                 # The case operations are in this list, and they are not an afterthought:
                 # "capitalize sameer" is how people fix a name, it is item 3 on the
@@ -3294,7 +3312,6 @@ class Session:
         text = raw.strip()
         if not text:
             return
-        self._handed = (text, time.time())
         # `inject` says "not pasted: ..." for every refusal, and a warning ("your
         # clipboard held an image") for a paste that happened anyway; only the first is
         # a paste that did not land. A copy has no warnings: any problem is a failure.
@@ -3306,10 +3323,21 @@ class Session:
             how = "cancelled"
         else:
             how = "not pasted" if "not pasted" in (problem or "") else "pasted"
+        # While a destination is unavailable, each pause must preserve the
+        # preceding unlanded words even when History is off. Keep individual
+        # handovers intact for History, playback and the landing trace.
+        kept_run = handsfree_run if how in ("kept", "not pasted") else None
+        recovery = text
+        if kept_run is not None and kept_run is self._kept_run and self._handed:
+            recovery = self._handed[0] + " " + text
+        self._handed = (recovery, time.time())
+        self._kept_run = kept_run
         app = self.target_app if isinstance(self.target_app, str) else ""
         fields = {"app": "Flow" if local else app,
                   "words": len(text.split()), "how": how, "note": problem or ""}
         decode, self._last_decode = self._last_decode, None
+        if decode and how == "pasted" and not submitted:
+            self.recent_dictation = (text, time.monotonic())
         if decode:
             fields.update(heard=decode.get("heard", ""), corrected=decode.get("corrected", ""),
                           word_scores=decode.get("word_scores", []))
@@ -3338,8 +3366,12 @@ class Session:
                 fields["style"] = self.refine_kind
             if handoff and handoff[0] is raw and handoff[1] == self.draft.revision:
                 fields["playback"] = self._dictation_audio(handoff[2])
-            if handsfree_run is not None and how in ("pasted", "inserted") and fields["outcome"] == "dictated":
+            if handsfree_run is not None and how in ("pasted", "inserted", "kept", "not pasted") and fields["outcome"] == "dictated":
                 fields["handsfree_run"] = handsfree_run
+                if recovery != text:
+                    # Save the same pending suffix Paste last offers in memory.
+                    # It can span several pauses after the destination closes.
+                    fields["last_phrase"] = len(recovery)
             entry = self.history.add(DICTATED, text, **fields)
         self._refine_failed = False
         landed = refined is not None and refined["text"].strip() == text
@@ -3567,7 +3599,7 @@ class Session:
         if self._refine_op is not None:
             self._emit("note", "still rewriting - one moment")
             return
-        if not self._provider():
+        if not self._provider(chat=False):
             self._emit("note", "nothing to rewrite with - that needs claude or codex, "
                                "see Flow Home, Models")
             return
@@ -3783,6 +3815,11 @@ class Session:
         if self._paste_run is run:
             run.at = now
         self._emit("edit", fix.note)
+
+    def recovered_handoff(self, text: str) -> None:
+        """After Paste last, subsequent pauses should not replay recovered text."""
+        if self._handed and self._handed[0] == text:
+            self._kept_run = None
 
     @property
     def last_handed(self) -> str:
@@ -4121,6 +4158,14 @@ class Session:
             return
         self._recent.append((role, text))
 
+    def _dictation_text(self, text: str, decode: dict | None) -> str:
+        """Apply the chosen level only to speech accepted for the dictation draft.
+
+        The router always sees the original command grammar. Neither a cleanup
+        substitution nor a filler in a spoken command can change what executes.
+        """
+        return draft_speech(text, decode, self.profile, self.asr) if self.mode == DICTATE else text
+
     def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
         """Keep the last dictation, with **its own** audio, for a reinterpretation.
 
@@ -4129,6 +4174,11 @@ class Session:
         the next utterance to have been captured meanwhile is the case rescue exists to
         serve, and reading the slot paired the words with the wrong sound.
         """
+        if record is not None:
+            output = self._dictation_text(utterance, self._last_decode)
+            if output != utterance and self._last_decode:
+                self._last_decode["corrected"] = output
+            utterance = output
         # Track only uninterrupted spoken appends. Never infer a recording from
         # matching words or from the most recently completed decode.
         revision = self.draft.revision
@@ -4263,7 +4313,8 @@ class Session:
                 self._after_draft_change()
                 return True
 
-        if audio is not None and self._post_hoc is None:
+        if (audio is not None and self._post_hoc is None
+                and getattr(self.asr, "supports_hotwords", False)):
             # The words as transcribed are not a command either, so ask the decoder
             # again with the command vocabulary in hand.
             #
@@ -4320,7 +4371,8 @@ class Session:
             self._start_refine(p.payload, polish=True, kind=self.kind_here())
             return
         audio = record.audio if record is not None else self._last_audio
-        if p.escalated and audio is not None and self._pending_rescue is None:
+        if (p.escalated and audio is not None and self._pending_rescue is None
+                and getattr(self.asr, "supports_hotwords", False)):
             self._pending_rescue = Rescue(p.payload, record, self.draft.revision)
             self._emit("note", f"re-listening for {p.target!r}")
             self.worker.submit_rescue(audio, command_bias(self.draft.text), record)
@@ -4523,10 +4575,7 @@ class Session:
             if not self._edit_panel_only:
                 self.draft.set(text)
             # Against what the box opened on, not against the draft: see `_edit_opened`.
-            # Nothing is applied to the text — the user has already fixed it by hand, and
-            # a correction that corrected itself would be Flow arguing with the person
-            # who just typed. Only the *next* decode is biased, exactly as a spoken pair
-            # biases it.
+            # Only a later acceptance can add an inferred pair to the Dictionary.
             learned = self._learn_typed(self._edit_opened, text)
             self._emit("note", "edited by hand - listening again"
                        + (" (what arrived while you typed is one undo back)"
@@ -4692,70 +4741,10 @@ class Session:
             self.profile.save()
         self._emit("note", f"the agent CLI gets {self._cli_timeout:.0f} s per call")
 
-    def set_models(self, partial: str | None, final: str | None,
-                   device: str | None = None, *, installed_only: bool = False) -> bool:
-        """Choose the speech models, mid-session. None means what this device should run.
-
-        An installed-only choice loads in parallel with the live decoder. Once the tiers
-        are ready and the session is idle, the worker takes them and the profile is saved.
-        Other callers retain the lazy swap followed by a background preload.
-        """
-        swap = getattr(self.asr, "swap", None)
-        if not callable(swap):
-            self._emit("note", "this speech engine has no models to choose between")
-            return False
-        partial = (partial or "").strip() or None
-        final = (final or "").strip() or None
-        self._model_request = None
-        self._ready_whisper = None
-        if installed_only:
-            current = self.asr
-            request = self._model_request = object()
-            self._engine_result = None
-
-            def ready(candidate: WhisperTranscriber | None, error: str = "") -> None:
-                if self._model_request is not request or self.asr is not current or self._closed:
-                    return
-                self._model_request = None
-                self._ready_whisper = candidate
-                if error:
-                    self._engine_failed("whisper", "", f"could not switch speech models: {error}")
-
-            def prepare() -> None:
-                try:
-                    candidate = current.installed_replacement(partial, final, device)
-                except Exception as exc:
-                    self.post(lambda error=str(exc): ready(None, error))
-                    return
-                self.post(lambda: ready(candidate))
-
-            threading.Thread(target=prepare, daemon=True, name="swap-models").start()
-            self._emit("note", "loading the installed speech models")
-            return True
-        if self.profile is not None:
-            self.profile.partial_model = partial
-            self.profile.final_model = final
-            if device is not None:
-                self.profile.decode_device = device
-            self.profile.save()
-
-        def run() -> None:
-            try:
-                changed = swap(partial, final, device)
-            except Exception as exc:
-                self._emit("error", f"could not switch speech models: {exc}")
-                return
-            if changed:
-                self._warm()
-
-        threading.Thread(target=run, daemon=True, name="swap-models").start()
-        self._emit("note", "switching speech models - the next words may wait on the load")
-        return True
-
     @property
     def engine(self) -> str:
-        """Which speech engine decodes now: "whisper", "parakeet" or "native"."""
-        return getattr(self.asr, "engine", "whisper")
+        """Which speech engine decodes now: "parakeet" or "native"."""
+        return getattr(self.asr, "engine", "")
 
     @property
     def engine_variant(self) -> str:
@@ -4773,15 +4762,6 @@ class Session:
     def _engine_key(name: str, variant: str) -> str:
         return f"{name}:{variant}" if variant else name
 
-    def whisper_model_names(self):
-        """The tiers a switch back to Whisper would load, including launch overrides."""
-        if sys.platform == "darwin" and getattr(getattr(self, "home", None), "build_choices", ()):
-            return None
-        whisper = self._engines.get("whisper")
-        if whisper is None and self.engine_factory is not None:
-            whisper = self.engine_factory("whisper", "")
-        return getattr(whisper, "names", None)
-
     def engine_hard_refusal(self, name: str, variant: str | None = None) -> str:
         """Why the engine can never change to `name` *as things stand*, or "".
 
@@ -4792,9 +4772,6 @@ class Session:
         """
         from .profile import ENGINES
 
-        if (name != "parakeet" and sys.platform == "darwin"
-                and getattr(getattr(self, "home", None), "build_choices", ())):
-            return "Mac recognition uses Parakeet"
         if name not in ENGINES:
             return "Flow does not know that speech engine"
         if getattr(self, "_closed", False):
@@ -4846,7 +4823,7 @@ class Session:
         return ""
 
     def set_engine(self, name: str, variant: str | None = None) -> bool:
-        """Change the speech engine live, to "whisper" or "parakeet". True when it is
+        """Switch Parakeet builds between utterances. True when it is
         happening or has been queued; False when refused.
 
         `variant` ("fp32" or "int8") picks Parakeet's build, and is how the same swap that
@@ -4863,8 +4840,7 @@ class Session:
         waiting for. `engine_switch()` is what the page shows.
 
         When nothing is in the way, the new transcriber is built and **loaded on a thread
-        of its own** - Parakeet's 3 to 5 s, or Whisper's models if this is the first time
-        back - and only then swapped in on this thread: `DecodeWorker.swap` re-checks that
+        of its own** and only then swapped in on this thread. DecodeWorker.swap checks
         nothing is decoding, the new one replaces `self.asr`, and the old one is unloaded
         last, so no decode is ever handed a transcriber that is being torn down. If the
         person started talking while it loaded, the loaded engine is kept (not reloaded) and
@@ -4874,9 +4850,12 @@ class Session:
         why = self.engine_hard_refusal(name, variant)
         if why:
             self._pending_engine = None
+            if name == "parakeet" and variant and variant == getattr(
+                    getattr(self, "home", None), "requested_build", ""):
+                self.fail_build(variant, why)
+                return False
             self._emit("note", f"speech engine: {why}")
             return False
-        self._model_request = self._ready_whisper = None
         want = self._parakeet_variant(variant) if name == "parakeet" else ""
         label = f"{name} ({want})" if want else name
         if self._switching_engine:
@@ -4932,9 +4911,8 @@ class Session:
             self._engine_result = {"state": "done", "engine": name, "variant": want,
                                    "reason": "", "at": time.monotonic()}
             self.asr = new
-            self._model_request = self._ready_whisper = None
-            old_engine = getattr(old, "engine", "whisper")
-            if not (managed and sys.platform == "darwin" and old_engine != "parakeet"):
+            old_engine = getattr(old, "engine", "")
+            if old_engine == "parakeet":
                 self._engines[self._engine_key(old_engine, getattr(old, "variant", ""))] = old
             self._engines[key] = new
             if old is not new:
@@ -4942,7 +4920,6 @@ class Session:
             if self.profile is not None:
                 if managed:
                     self.profile.speech_build = want
-                    self.profile.mac_speech_migration = False
                 self.profile.engine = name
                 if variant is not None:
                     self.profile.parakeet_model = variant
@@ -4962,16 +4939,7 @@ class Session:
             from .parakeet import GpuStartFailed
 
             try:
-                if isinstance(new, WhisperTranscriber):
-                    from .home.models import BY_NAME, BY_RETIRED, complete
-
-                    for model_name in dict.fromkeys(new.names):
-                        spec = BY_NAME.get(model_name) or BY_RETIRED.get(model_name)
-                        if spec and not complete(spec.repo):
-                            raise ValueError(f"Download {model_name} on the Models page first")
-                    new.load(local_files_only=True)
-                else:
-                    new.load()
+                new.load()
                 warm = getattr(new, "warmup", None)
                 if callable(warm):
                     warm()
@@ -4983,6 +4951,9 @@ class Session:
                 recover = managed and isinstance(exc, GpuStartFailed)
 
                 def report_failure() -> None:
+                    if managed and self.home.requested_build != want:
+                        self._switching_engine = False
+                        return
                     fail(text)
                     if recover:
                         self.home.recover_on_cpu()
@@ -5015,10 +4986,11 @@ class Session:
         A switch whose engine is already loading cannot be taken back - the load is on a
         thread that cannot be interrupted - so this is only for the wait.
         """
-        if self._pending_engine is None and self._ready_whisper is None:
+        if self._pending_engine is None:
+            if self._engine_result and self._engine_result["state"] == "failed":
+                self._engine_result = None
             return False
         self._pending_engine = None
-        self._ready_whisper = None
         self._engine_result = None
         self._emit("note", "speech engine: switch cancelled")
         return True
@@ -5041,10 +5013,6 @@ class Session:
 
         if self._switching_engine and self._switching_to is not None:
             return shape("loading", *self._switching_to)
-        if self._model_request is not None:
-            return shape("loading", "whisper", "")
-        if self._ready_whisper is not None:
-            return shape("waiting", "whisper", "", "waiting for the decoder")
         if self._pending_engine is not None:
             name, variant = self._pending_engine
             want = self._parakeet_variant(variant) if name == "parakeet" else ""
@@ -5069,15 +5037,6 @@ class Session:
         noticed on the frame it happens, with no timer and no polling of its own. Cheap
         when nothing is queued: one attribute test.
         """
-        candidate = getattr(self, "_ready_whisper", None)
-        if candidate is not None and not self._engine_busy() and self.worker.swap(candidate):
-            self._ready_whisper = None
-            self.asr = self._engines["whisper"] = candidate
-            if self.profile is not None:
-                self.profile.partial_model, self.profile.final_model = candidate.asked
-                self.profile.decode_device = candidate._device
-                self.profile.save()
-            self._emit("note", "speech models switched")
         pending = getattr(self, "_pending_engine", None)
         if pending is None or self._switching_engine or self._engine_busy():
             return
@@ -5215,34 +5174,42 @@ class Session:
         self._emit("note", f"Refine writes {kinds.get(key).noun} now")
         return True
 
-    def _lens_here(self) -> tuple[str, str]:
-        """The selected lens's name and instructions, ("", "") for No lens, and when it
-        was used, for the Lenses page."""
+    def _ask_preference(self, catalog) -> tuple[str, str]:
         profile = self.profile
-        key = getattr(profile, "lens", lenses.NONE) if profile is not None else lenses.NONE
-        text_of = getattr(profile, "lens_instructions", None)
+        field = catalog.FIELD
+        key = getattr(profile, field, catalog.NONE)
+        text_of = getattr(profile, field + "_instructions", None)
         text = text_of(key) if callable(text_of) and isinstance(key, str) else ""
         if not text:
             return "", ""
-        label_of = getattr(profile, "lens_label", None)
-        name = label_of(key) if callable(label_of) else key
-        used = getattr(profile, "lens_used", None)
+        label_of = getattr(profile, field + "_label", None)
+        used = getattr(profile, field + "_used", None)
         if isinstance(used, dict):
             used[key] = round(time.time(), 1)
             self._request_save()
-        return name, text
+        return label_of(key) if callable(label_of) else key, text
 
-    def select_lens(self, key: str) -> bool:
-        """Select the lens Ask answers through: the pill's menu and Flow Home set the
-        same field, and it stays selected until changed."""
+    def select_answer_style(self, key: str) -> bool:
         profile = self.profile
-        keys = getattr(profile, "lens_keys", None) if profile is not None else None
+        keys = getattr(profile, "answer_style_keys", None)
         if not callable(keys) or key not in keys():
             return False
-        profile.lens = key
+        profile.answer_style = key
         profile.save()
-        self._emit("note", "Ask answers plainly now" if key == lenses.NONE
-                   else f"Ask answers through the {profile.lens_label(key)} lens now")
+        self._emit("note", f"Answer style · {profile.answer_style_label(key)}")
+        return True
+
+    def select_perspective(self, key: str) -> bool:
+        """Select the perspective Ask answers through: the pill's menu and Flow Home set the
+        same field, and it stays selected until changed."""
+        profile = self.profile
+        keys = getattr(profile, "perspective_keys", None) if profile is not None else None
+        if not callable(keys) or key not in keys():
+            return False
+        profile.perspective = key
+        profile.save()
+        self._emit("note", "No perspective selected" if key == perspectives.NONE
+                   else f"Ask answers through the {profile.perspective_label(key)} perspective now")
         return True
 
     def kind_here(self) -> str:
@@ -5327,7 +5294,8 @@ class Session:
             self.refine_kind = kind if kinds.valid(kind) else self.kind_here()
         style = kinds.get(self.refine_kind)
         self._settle_state()
-        who = self._provider() or "no CLI on PATH"
+        route = agents.config(self)
+        who = self._provider(chat=False) or "no CLI on PATH"
         self._emit(
             "note",
             f"{style.doing} via {who}" if polish
@@ -5373,8 +5341,7 @@ class Session:
             result = refine(
                 before, instruction, cwd=self._refine_cwd, polish=polish,
                 context=context, cancel=self._cancel,
-                cli=self._cli, timeout=self._cli_timeout,
-                model=self.cli_model, effort=self.cli_effort,
+                timeout=self._cli_timeout, **route,
                 skipped=passed_over, app=app, kind=wanted, name=signed,
                 instructions=styled,
                 health=self.cli_health, use_acp=self.use_acp,
@@ -5497,6 +5464,9 @@ class Session:
         self.muted = not self.muted
         if self.muted and self.speaker is not None:
             self.speaker.stop()
+        live = getattr(self, "ask_live", None)
+        if self.muted and live and live.hands_free:
+            live.interrupt()
         if self.profile is not None:
             # Remembered, and saved now rather than at the next Send: a choice about how
             # someone wants to work, made just before closing the app, is still a choice.
@@ -5527,6 +5497,7 @@ class Session:
         self._new_exchange()
         self.reply = ""
         self._ask_op = None
+        self._voice_conversation = None
         self._ask_stop.set()
         self._refine_open = False
         self._emit("conversation", "")
@@ -5692,12 +5663,13 @@ class Session:
         if self._ask_op is None:
             return False
         self._ask_op = None
+        self._voice_conversation = None
         self._ask_stop.set()
         self._emit("note", "answer stopped")
         self._settle_state()
         return True
 
-    def ask(self, question: str) -> str:
+    def ask(self, question: str, *, spoken=False, implement=False) -> str:
         """Flow Home's composer: a typed question, into the conversation on screen.
 
         Returns "" when it is on its way, or the reason it is not — which the page shows,
@@ -5705,10 +5677,8 @@ class Session:
 
         The same path a spoken question takes from `send()` — the thread, the framing,
         the workspace, the context budget — so a conversation can move between the pill
-        and the page mid-sentence and the CLI cannot tell. Three things differ, all on
-        arrival (`_pump_ask`): the answer is not read aloud, it does not raise the pill's
-        panel, and the pill's mode is left alone. Typing into the page is not a request
-        to change what the pill does next.
+        and the page mid-sentence. Composer answers respect Read answers aloud
+        while leaving the pill's mode and panel alone.
         """
         question = (question or "").strip()
         if not question:
@@ -5717,8 +5687,21 @@ class Session:
             return "still waiting on the last answer"
         if not self._provider():
             return "no agent CLI found - install claude or codex and sign in to it"
+        if implement:
+            last = self.exchanges[-1] if self.exchanges else {}
+            if (self._screen_taking or not last.get("native_id") or last.get("kind") != ANSWERED
+                    or not self.workspace or path_key(last.get("ws")) != path_key(self.workspace)
+                    or last.get("cli") != getattr(agents.conversation_cli(self), "name", None)
+                    or (getattr(vars(self).get("ask_live"), "hands_free", False) is True
+                        and getattr(self.profile, "hands_free_excerpts", True) is False)):
+                return "Reopen the plan in its original workspace."
         self.thread.add(question)
-        self._start_ask(question, typed=True)
+        if implement:
+            self._start_ask(question, typed=True, implement=True)
+        elif spoken:
+            self._start_ask(question, typed=True, spoken=True)
+        else:
+            self._start_ask(question, typed=True)
         return ""
 
     def resume(self, conv: str, entries: list[dict]) -> str:
@@ -5738,13 +5721,18 @@ class Session:
                  if e.get("kind") in (ASKED, ANSWERED) and (e.get("text") or "").strip()]
         if not turns:
             return "that conversation has nothing to carry on from"
+        # Resuming must never send an earlier project's thread to the active agent.
+        if any(path_key(e.get("ws") or None) != path_key(self._refine_cwd)
+               for e in turns if e["kind"] == ASKED):
+            return "Choose the original workspace to resume this conversation, or start a new chat."
         self.thread.clear()
         for e in turns:
             text = e["text"].strip()
             self.thread.add(text if e["kind"] == ASKED else f"(reply) {text}")
         self.conversation = conv
+        self._voice_conversation = None
         self.exchanges.clear()
-        self.exchanges.extend(entries[-EXCHANGES_MAX:])
+        self.exchanges.extend(entries)
         answers = [e for e in turns if e["kind"] == ANSWERED]
         questions = [e for e in turns if e["kind"] == ASKED]
         self.reply = answers[-1]["text"] if answers else ""
@@ -5826,7 +5814,7 @@ class Session:
                        if who else
                        "converse mode - no agent CLI on PATH, so Ask has nothing to send")
         elif self.mode == REFINE:
-            who = self._provider()
+            who = self._provider(chat=False)
             # The same work as converse's sentence: the provider, the fact that the
             # words leave the machine, and the workspace they leave *from* — which in
             # this mode is the point of the exercise, because the workspace is the
@@ -5988,9 +5976,19 @@ class Session:
             self._emit("note", "still rewriting - one moment")
             return ""
         self._playback_handoff = None
-        if (dictate or self.mode == DICTATE) and self._playback_revision == self.draft.revision:
-            self._playback_handoff = (self.draft.text, self.draft.revision + 1, self._playback_ids)
-        text = self.draft.clear()
+        text = self.draft.text
+        if dictate or self.mode == DICTATE:
+            # Expand only on dictation handoff, after command routing. The saved
+            # text cannot trigger a second command, Ask request or Refine prompt.
+            from . import snippets
+            from .lexicon import Lexicon
+
+            lexicon = getattr(self.asr, "lexicon", None)
+            if isinstance(lexicon, Lexicon) and self.can_rescue:
+                text = snippets.expand(lexicon.path, text)
+            if self._playback_revision == self.draft.revision:
+                self._playback_handoff = (text, self.draft.revision + 1, self._playback_ids)
+        self.draft.clear()
         # Cleared here rather than in `_after_draft_change`, which send() does not call:
         # a stale timestamp would leave the countdown armed against an empty draft.
         self._settled_at = None
@@ -6036,7 +6034,8 @@ class Session:
         self._set_state(State.IDLE)
         return text
 
-    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False) -> None:
+    def _start_ask(self, question: str, typed: bool = False, live_task: bool = False,
+                   spoken: bool = False, implement: bool = False) -> None:
         """P9: put the draft to the CLI off the hot path (R11) and wait for the reply.
 
         `typed` is a question from Flow Home's composer rather than from the pill; see
@@ -6048,7 +6047,7 @@ class Session:
         if self._screen_taking:
             # The eye was clicked a moment before the release, and the picture is not
             # back yet. The question waits for it - briefly, never for a hung window.
-            self._ask_held = (question, typed, live_task)
+            self._ask_held = (question, typed, live_task, spoken)
             gen = self._screen_gen
             timer = threading.Timer(
                 SCREEN_WAIT_SEC, lambda: self.post(lambda: self._ask_waited_too_long(gen)))
@@ -6062,26 +6061,31 @@ class Session:
         # Decided from the request, before the answer exists to bias the guess. The
         # flag outlives the call because the *speaker* needs it when the answer lands.
         artifact = self._ask_artifact = is_artifact_request(question)
-        # Framed here rather than in `refine.ask`, so the notes and the trace stay
-        # measurements of what the *user* said: `question` is their words.
-        #
-        # Cut to fit *before* handing it over, and that is a defect fix rather than
-        # tidiness. `ask()` keeps the tail of an over-long input and walks the cut
-        # forward to a sentence boundary — so with a long question containing no
-        # punctuation, the first boundary it finds is inside the framing, and the cut
-        # takes the whole question and half the preamble with it. Measured exactly that
-        # way: a 5 000-character question arrived at the CLI as two sentences of
-        # instructions and none of the prompt. Keeping the framed string inside
-        # `MAX_CHARS` makes that split a no-op, so the framing is intact by construction
-        # rather than by luck.
-        framing = ask_framing(self._refine_cwd)
-        # The selected lens (decisions.md 2026-11-24): a viewpoint the answer is given
-        # from, carried after the grounding and counted in the same budget.
-        lens_name, lens_text = self._lens_here()
-        framing += lenses.clause(lens_name, lens_text)
-        budget = max(0, REFINE_MAX_CHARS - len(framing))
-        kept = question if len(question) <= budget else question[-budget:]
-        framed = kept + framing
+        hands_free = getattr(vars(self).get("ask_live"), "hands_free", False) is True
+        excerpts = not hands_free or getattr(self.profile, "hands_free_excerpts", True) is not False
+        native = bool(self._refine_cwd or hands_free) and not live_task
+        if native:
+            framed = kept = question
+            style_text = perspective_text = ""
+        else:
+            framing = ask_framing(self._refine_cwd)
+            # The selected perspective (decisions.md 2026-11-24): a viewpoint the answer is given
+            # from, carried after the grounding and counted in the same budget.
+            perspective_name, perspective_text = self._ask_preference(perspectives)
+            style_name, style_text = self._ask_preference(answer_styles)
+            preferences = sorted(filter(None, (
+                perspectives.clause(perspective_name, perspective_text),
+                answer_styles.clause(style_name, style_text),
+            )), key=len)
+            # Share the remaining space fairly, reserving at least half for the question.
+            space = max(0, REFINE_MAX_CHARS - len(framing) - min(len(question), REFINE_MAX_CHARS // 2))
+            for index, preference in enumerate(preferences):
+                part = preference[:space // (len(preferences) - index)]
+                framing += part
+                space -= len(part)
+            budget = max(0, REFINE_MAX_CHARS - len(framing))
+            kept = question if len(question) <= budget else question[-budget:]
+            framed = kept + framing
 
         self._remember_recent(RECENT_ASKED, question)
         # Recorded from the *user's* words, like the note and the trace above it, and
@@ -6101,22 +6105,26 @@ class Session:
         # kiro-cli would not be helped by one anyway: given a picture with Ask's prompt it
         # stopped reading the working folder (decisions.md, "The picture no longer
         # decides").
-        if (shot is not None and self._cli is not None
-                and not can_see(self._cli, self.use_acp)):
+        route = agents.config(self, chat=True)
+        cli = route["cli"]
+        if (shot is not None and cli is not None
+                and not can_see(cli, self.use_acp)):
             screen.discard(shot)
             shot = None
-            self._emit("note", f"{self._cli.name} takes no picture - asking without it")
+            self._emit("note", f"{cli.name} takes no picture - asking without it")
         seen = self._screen_name(shot) if shot is not None else ""
         self.screen_seen = seen
         entry = make_entry(ASKED, question, conv=self.conversation,
                            ws=self._refine_cwd,
-                           via="live" if live_task else "typed" if typed else "voice",
+                           via="live" if live_task else "typed" if typed and not spoken else "voice",
                            cli=self._provider() or "", outcome="asked",
                            screen=getattr(shot, "app", "") or ("window" if shot else ""))
         self.exchanges.append(entry)
         self.egress.append(entry)
         self.history.keep(entry)
-        self.diag.write("ask", op=op, chars=len(question),
+        self.diag.write("ask", op=op, chars=len(question), source=entry["via"],
+                        project=bool(excerpts and self._refine_cwd),
+                        access="code" if implement else "plan" if native else "chat",
                         sent=len(kept), mode=self.mode, artifact=artifact,
                         screen=shot is not None)
         self._cli_started = time.perf_counter()
@@ -6129,8 +6137,10 @@ class Session:
         # be noise on the common case.
         who = self._provider() or "nobody — no CLI on PATH"
         where = self._workspace_leaf()
-        if lens_text:
-            who = f"{who} through the {lens_name} lens"
+        if style_text:
+            who += f" · {style_name}"
+        if perspective_text:
+            who = f"{who} through the {perspective_name} perspective"
         # The moment of egress names the picture too: what leaves the machine is said as
         # it leaves, the workspace decision's rule.
         if seen:
@@ -6149,15 +6159,28 @@ class Session:
         # The thread already holds this question (send() added it), so the context is
         # every *earlier* turn — passing the current one would ask the CLI not to
         # answer the thing it was just asked.
-        context = self.thread.tail(ASK_CONTEXT_CHARS)[:-1]
-        # The card is showing all of them; only some of them go. That gap used to be
-        # invisible, and an invisible gap is what makes a CLI look like it has forgotten
-        # a conversation the user can still see — the note is the difference between
-        # amnesia and a bound. Said only when it bites, so the ordinary case stays quiet.
-        behind = len(self.thread.turns) - 1
-        if behind > len(context):
-            self._emit("note", f"the CLI saw the last {len(context)} of {behind} "
-                               f"earlier turns - the older ones did not fit")
+        workspace = self._refine_cwd
+        voice_options = {}
+        context = []
+        if native:
+            from .voice_workspace import Conversation
+            prior = Conversation(workspace=workspace if excerpts else None,
+                                 excerpts=excerpts, implementing=implement)
+            last = next((e for e in reversed(self.exchanges)
+                         if e.get("kind") == ANSWERED and not e.get("failed")), {})
+            if (last.get("native_id") and last.get("cli") == getattr(cli, "name", None)
+                    and path_key(last.get("ws")) == path_key(prior.workspace)):
+                prior.provider = last["cli"]
+                prior.native_id = last["native_id"]
+            self._voice_conversation = prior
+            voice_options["conversation"] = prior
+        else:
+            self._voice_conversation = None
+            context = self.thread.tail(ASK_CONTEXT_CHARS)[:-1]
+            behind = len(self.thread.turns) - 1
+            if behind > len(context):
+                self._emit("note", f"the CLI saw the last {len(context)} of {behind} "
+                                   f"earlier turns - the older ones did not fit")
 
         # This question's own stop, raised when it is dropped (a new conversation) as
         # well as when Flow quits: over ACP the agent then stops within a frame instead
@@ -6165,7 +6188,15 @@ class Session:
         stop = self._ask_stop = threading.Event()
         halt = _AnyOf(self._cancel, stop)
 
+        started = self._cli_started
+        first = True
+
         def piece(text: str) -> None:
+            nonlocal first
+            if first and text.strip():
+                first = False
+                self.diag.write("ask_stage", op=op, effect="public_text",
+                                ms=round((time.perf_counter() - started) * 1000))
             # The agent's reader thread: hop to this one, and show the piece only if
             # the question it belongs to is still the one being asked.
             self.post(lambda: self._partial_reply(op, typed, text))
@@ -6178,13 +6209,15 @@ class Session:
             image = shot.path if shot is not None else None
             image_app = getattr(shot, "app", "") if shot is not None else ""
             try:
-                target = self._open_session(halt, say)
+                target = None if voice_options else self._open_session(halt, say)
                 result = None
                 if target is not None:
                     result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
                                  artifact=artifact, cli=named(target.agent),
-                                 timeout=self.ask_timeout, model=self.cli_model,
-                                 effort=self.cli_effort, skipped=passed_over,
+                                 timeout=self.ask_timeout,
+                                 model=route.get("preferences", {}).get("models", {}).get(target.agent, route["model"]),
+                                 effort=route.get("preferences", {}).get("efforts", {}).get(target.agent, route["effort"]),
+                                 skipped=passed_over,
                                  health=self.cli_health, use_acp=True, on_chunk=piece,
                                  session_id=target.session_id,
                                  image=image, image_app=image_app)
@@ -6193,13 +6226,14 @@ class Session:
                             f"asking a side chat instead")
                         result = None
                 if result is None:
-                    result = ask(framed, cwd=self._refine_cwd, context=context,
+                    result = ask(framed, cwd=workspace, context=context, **voice_options,
                                  cancel=halt, artifact=artifact,
-                                 cli=self._cli, timeout=self.ask_timeout,
-                                 model=self.cli_model, effort=self.cli_effort,
+                                 timeout=self.ask_timeout, **route,
                                  skipped=passed_over, health=self.cli_health,
                                  use_acp=self.use_acp, on_chunk=piece,
                                  image=image, image_app=image_app)
+            except (OSError, ValueError, RuntimeError) as exc:
+                result = None, f"Ask could not prepare the workspace ({type(exc).__name__})"
             finally:
                 # Whatever happened - answered, refused, timed out, cancelled - the agent
                 # is finished with the picture, and nothing else ever reads it.
@@ -6493,8 +6527,9 @@ class Session:
         """
         if not self.use_acp or not self._refine_cwd:
             return None
-        agents = [self._cli.name] if self._cli is not None else [c.name for c in available()]
-        target = sessions.find(self._refine_cwd, agents)
+        cli = agents.config(self, chat=True)["cli"]
+        names = [cli.name] if cli is not None else [c.name for c in available()]
+        target = sessions.find(self._refine_cwd, names)
         if target is None:
             return None
         where = "terminal" if target.kind == "interactive" else "background"
@@ -6525,7 +6560,7 @@ class Session:
                     # Woken at once by a choice on the card; otherwise looked at again.
                     self._busy_pick.wait(BUSY_POLL_SEC)
                     if not self._busy_pick.is_set():
-                        target = sessions.find(self._refine_cwd, agents)
+                        target = sessions.find(self._refine_cwd, names)
             finally:
                 self.post(lambda: self._set_waiting_on(None))
             if target is None:
@@ -6554,6 +6589,8 @@ class Session:
         """The answer so far, for the surface that asked: shown while it grows."""
         if op != self._ask_op or not text:
             return
+        if (controller := vars(self).get("ask_live")) is not None and getattr(controller, "hands_free", False):
+            controller.partial(op, text)
         # The shortcut may already have returned to Dictate. Route by the
         # answer surface, independent of the current recording mode.
         if getattr(self, "flow_window", None) is not None:
@@ -6595,8 +6632,12 @@ class Session:
             # Recorded as a turn so the next question inherits it — this is what makes
             # "and what about the other one?" mean anything.
             self.thread.add(f"(reply) {answer}")
-            entry = make_entry(ANSWERED, answer, conv=self.conversation, cli=note,
-                               secs=secs)
+            native = getattr(self, "_voice_conversation", None)
+            entry = make_entry(ANSWERED, answer, conv=self.conversation, cli=note, secs=secs,
+                               ws=native.workspace if native else None,
+                               native_id=native.native_id if native else None,
+                               implemented=True if native and native.implementing else None,
+                               plan_ready=True if native and native.plan_ready else None)
             self.exchanges.append(entry)
             self.history.keep(entry)
             # Spoken questions share the conversation transcript with typed
@@ -6616,7 +6657,8 @@ class Session:
                                  f'{agent}: {said} Say it so every part of what they '
                                  f'asked is answered, each in its own words.')
                 self._live_retelling = True
-            elif not typed and self.speaker is not None and not self.muted:
+            elif (self.speaker is not None and not self.muted
+                  and not ((owner := vars(self).get("ask_live")) and owner.owns_answer(op))):
                 spoken = answer
                 if self._ask_artifact:
                     lines = answer.count("\n") + 1
@@ -6624,7 +6666,13 @@ class Session:
                             or len(answer) > ARTIFACT_SAY_MAX_CHARS):
                         # The work is on screen in full; the voice only points at it.
                         spoken = f"a {lines}-line answer is on screen"
-                self.speaker.say(spoken)
+                requested = time.monotonic()
+                if self.speaker.say(spoken) is False:
+                    self.diag.write("ask_stage", effect="playback_failed", op=op)
+                    self._emit("error", "Playback failed · check your audio output and try Read aloud")
+                else:
+                    self.diag.write("ask_stage", effect="voice_dispatch", op=op)
+                    self._answer_playback = (op, requested - secs, requested)
             # One sentence, both facts. A fallback that rescues a call is good news and
             # still has to be legible: without the tail, a 40 s wait answered by the
             # third CLI looked exactly like a fast first-choice answer, and the provider
@@ -6632,7 +6680,7 @@ class Session:
             self._emit("note", f"answered via {note}" if not skipped
                        else f"answered via {note}, after {'; then '.join(skipped)}")
         if (live := vars(self).get("ask_live")) is not None:
-            live.completed(op, answer)
+            live.completed(op, answer, note or "")
         # Not IDLE: the microphone was open for the whole wait, so there may be a draft
         # by now — and a rewrite of it may already be out. Reporting nothing held would
         # also stop the countdown that was running on that draft, silently.

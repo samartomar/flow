@@ -1,5 +1,6 @@
 """Today service behind Home's public API router."""
 
+from ...history import answers_by_question
 from .. import api as _api
 from ..voice import accuracy_measurements
 from . import SERVICES
@@ -27,7 +28,7 @@ class TodayService:
             except Exception:
                 terms = corrections = 0
             names = getattr(asr, "names", None)
-            engine = getattr(asr, "engine", "whisper")
+            engine = getattr(asr, "engine", "parakeet")
             return {
                 "read_aloud": "unavailable" if getattr(s, "speaker", None) is None else
                               "off" if getattr(s, "muted", True) else "on",
@@ -71,7 +72,6 @@ class TodayService:
             permissions = "Microphone, Input Monitoring and Accessibility"
             if permissions_done:
                 permissions += " are on"
-        languages_done = proved("languages") or older_profile and bool(getattr(profile, "languages", ()))
         history_done = proved("history") or older_profile and getattr(profile, "history", None) is not None
         agent_name = AGENT_NAMES.get(live["cli"], live["cli"]) if live["cli"] else "Ask and Refine"
         downloading = (live["downloaded_bytes"] is not None and live["total_bytes"])
@@ -87,9 +87,6 @@ class TodayService:
              "detail": (f"Found on {HERE}, for rewriting and questions" if live["cli"]
                         else "install claude or codex to ask questions and refine prompts"),
              "page": "settings"},
-            {"id": "languages", "title": "Languages you speak", "done": languages_done,
-             "detail": "All 25 for now. Hindi and Hinglish aren’t supported.",
-             "page": "settings", "action": "Choose languages"},
             {"id": "model", "title": "Speech model", "done": live["loaded"],
              "detail": (_loaded_detail(live) if live["loaded"]
                         else download_detail if live["loading"] else "not loaded yet"),
@@ -116,7 +113,11 @@ class TodayService:
             midnight = _midnight(now)
             today_entries = []
             # Home previews three previous active days. History keeps the full list.
-            for entry in h.entries(HISTORY_FILTERS["all"]):
+            snapshot = h.entries()
+            answers = answers_by_question(snapshot)
+            for entry in snapshot:
+                if entry["kind"] not in HISTORY_FILTERS["all"]:
+                    continue
                 if entry["at"] >= midnight:
                     today_entries.append(entry)
                     continue
@@ -127,16 +128,12 @@ class TodayService:
                 group["count"] += 1
                 if len(group["entries"]) < 5:
                     group["entries"].append({**_entry_view(entry, now), "playable": entry["id"] in playable})
-            answers = {}
-            for answer in reversed(h.entries((ANSWERED,))):
-                if answer["at"] >= _midnight(now) and answer.get("conv"):
-                    answers[answer["conv"]] = answer["text"]
             views = [_entry_view(e, now) for e in today_entries]
             for row in views:
                 row["playable"] = row["id"] in playable
                 row["side"] = "ask" if row["kind"] == ASKED else "dictate"
                 if row["kind"] == ASKED:
-                    row["answer"] = answers.get(row.get("conv"), "")
+                    row["answer"] = answers.get(row["id"], "")
                     row["workspace"] = str(row.get("ws", "")).replace("\\", "/").rstrip("/").split("/")[-1]
                     row["agent"] = AGENT_NAMES.get(row.get("cli"), row.get("cli", ""))
             recent = views[:7]

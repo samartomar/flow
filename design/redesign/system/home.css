@@ -450,8 +450,6 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
 .fr-bigmeter { display: flex; justify-content: center; min-height: {{px:52}}; align-items: center; }
 .fr-bigmeter .meter { height: {{px:48}}; gap: {{px:4}}; }
 .fr-bigmeter .meter i { width: {{px:4}}; }
-.fr-languages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: {{px:7}} {{px:16}}; }
-.fr-language { display: flex; align-items: center; gap: {{px:9}}; min-height: {{px:32}}; }
 .fr-style-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: {{px:12}}; }
 .fr-style { display: flex; flex-direction: column; align-items: flex-start; gap: {{px:7}}; padding: {{px:15}}; border: {{px:1}} solid var(--line); border-radius: {{px:12}}; background: var(--sheet); color: var(--text); text-align: left; cursor: pointer; }
 .fr-style.on { border-color: var(--text); box-shadow: 0 0 0 {{px:1}} var(--text); }
@@ -613,8 +611,8 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
 .chain-step.failed { border-color: var(--wrong-mark); }
 .said { max-width: 58em; padding: {{px:12}} {{px:16}}; border-radius: {{px:10}}; background: var(--sheet-sunken); border: {{px:1}} solid var(--line); color: var(--ink-2); margin-bottom: {{px:14}}; white-space: pre-line; }
 .said .label { display: block; margin-bottom: {{px:4}}; }
-.style-grid, .lens-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: {{px:12}}; margin-bottom: {{px:20}}; }
-.lens-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.style-grid, .perspective-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: {{px:12}}; margin-bottom: {{px:20}}; }
+.perspective-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .style-card { border-radius: {{px:12}}; background: var(--sheet); border: {{px:1}} solid var(--line); padding: {{px:16}}; display: grid; gap: {{px:10}}; align-content: start; }
 .style-card.on { border-color: var(--ink); box-shadow: 0 0 0 {{px:1}} var(--ink); }
 .style-result { white-space: pre-line; color: var(--ink-2); font: {{px:14}}/{{px:21}} var(--font-ui); margin: 0; }
@@ -647,7 +645,7 @@ body.first .page { align-items: stretch; padding: {{px:18}} {{px:28}} {{px:32}};
   .settings-dialog { grid-template-columns: {{px:160}} minmax(0, 1fr); }
   .correction-pair { grid-template-columns: minmax(0, 1fr) {{px:20}} minmax(0, 1fr) {{px:70}} {{px:28}}; }
   .correction-pair .note:first-of-type { display: none; }
-  .lens-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .perspective-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chain-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -680,3 +678,21 @@ body.first .frtop { padding-right:126px; }
 .home-pop :is(a,button) { display:flex; align-items:center; justify-content:space-between; padding:{{px:8}}; border-radius:{{px:7}}; text-align:left; color:var(--ink); }
 .home-pop :is(a,button):hover { background:var(--hover); }
 [data-act="play-clip"][aria-pressed="true"] { background:var(--pressed); }
+
+.home-pop.profile-pop { width:min(300px, 88vw); grid-template-columns:minmax(0,1fr); padding:7px; gap:2px; }
+#profile-identity { padding:10px 10px 13px; border-bottom:1px solid var(--line); margin-bottom:4px; }
+.profile-identity { display:flex; align-items:center; gap:12px; min-width:0; }
+.profile-identity > :first-child { flex:none; }
+.profile-identity > div { min-width:0; display:grid; gap:2px; overflow-wrap:anywhere; }
+.profile-identity strong { font:600 16px/21px var(--font-ui); color:var(--ink); }
+.profile-identity span, .profile-sync { color:var(--ink-2); font:var(--text-caption); }
+.profile-identity .connected { display:flex; align-items:center; gap:6px; color:var(--hearing-text); }
+.profile-identity .connected::before { content:""; width:7px; height:7px; background:var(--hearing-mark); border-radius:50%; }
+.profile-sync { margin-top:12px; }
+.profile-pop :is(a,button) { gap:10px; padding:9px 10px; font:var(--text-body); }
+.profile-pop button { justify-content:flex-start; color:var(--ink-2); }
+.profile-pop a svg:last-child { margin-left:auto; }
+
+.profile-avatar { display:flex; }
+.profile-avatar img, #profile-button img { width:42px; height:42px; border-radius:50%; object-fit:cover; }
+#profile-button img { width:24px; height:24px; }

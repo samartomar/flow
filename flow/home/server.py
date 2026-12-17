@@ -33,7 +33,7 @@ HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
 FONTS = HERE.parent / "assets" / "fonts"
 
-SURFACE_MODULES = ("editor today history notes dictate refine ask settings settings_listening settings_shortcuts "
+SURFACE_MODULES = ("editor note_format today history notes dictate refine transforms ask settings settings_listening settings_shortcuts "
                    "settings_speech_agent settings_mac_data start").split()
 
 #: Every path that serves a file, and the file. Nothing else does.
@@ -63,6 +63,14 @@ FILES: dict[str, tuple[Path, str]] = {
 
 #: The largest request body accepted. Every setting is a few hundred bytes.
 MAX_BODY = 64 * 1024
+# An editor save carries both the original and edited document. Allow for
+# multi-byte text and JSON escaping without widening unrelated settings routes.
+WRITING_BODY_LIMITS = {
+    "/api/settings/transfer": 256 * 1024,  # JSON plus both sides of the review
+    "/api/flow-window/editor": 2 * 1024 * 1024,
+    "/api/transforms/preview": 640 * 1024,
+    "/api/transforms/replace": 640 * 1024,
+}
 
 #: Sent on every response. The policy allows the page's own files and nothing else: no
 #: inline script, no remote fonts, no framing by another site.
@@ -206,19 +214,19 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(payload).encode("utf-8"),
                    "application/json; charset=utf-8")
 
-    def _body(self) -> dict | None:
+    def _body(self, limit: int = MAX_BODY) -> dict | None:
         """The JSON object a POST carried, or None when it is not one."""
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if length < 0 or length > MAX_BODY:
+        if length < 0 or length > max(WRITING_BODY_LIMITS.values()):
             return None
-        # Unread POST bytes can reset the Windows connection before the
-        # caller receives the 400. Only consume bounded bodies.
+        # Unread draft bytes can reset the connection before the caller gets
+        # the 400. Drain only up to the largest supported editor request.
         raw = self.rfile.read(length) if length else b"{}"
-        if ctype != "application/json":
+        if length > limit or ctype != "application/json":
             return None
         try:
             body = json.loads(raw.decode("utf-8"))
@@ -241,7 +249,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             body: dict = {}
             if method == "POST":
-                parsed = self._body()
+                parsed = self._body(WRITING_BODY_LIMITS.get(path, MAX_BODY))
                 if parsed is None:
                     self._json(400, {"error": "expected a JSON object"})
                     return

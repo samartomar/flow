@@ -994,7 +994,7 @@ def photograph_ticket52(out: Path) -> list[Path]:
 FIRST_RUN_STATES = (
     "1-welcome", "2-permissions-asking", "3-permissions-not-in-list", "4-permissions-done",
     "5-keys-waiting", "6-keys-lit", "7-mic-heard", "8-mic-busy", "9-mic-silent",
-    "10-languages", "10b-style", "11-practice-empty", "12-practice-landed",
+    "10b-style", "11-practice-empty", "12-practice-landed",
     "13-practice-refined", "14-history", "15-done",
 )
 

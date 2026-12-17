@@ -57,3 +57,12 @@
 .spelling-table td:nth-child(2) { width: 24px; }
 .spelling-table tbody tr:hover { background: var(--hover); }
 .dictate-commands h2 { margin-bottom: 14px; font: var(--text-title); }
+.dictionary-entry .what { min-width: 0; overflow-wrap: anywhere; }
+.entry-preview { white-space: pre-wrap; color: var(--ink-2); max-height: 5em; overflow: auto; }
+.entry-form { width: min(480px, 90vw); border: 1px solid var(--line); border-radius: 16px; background: var(--sheet); color: var(--ink); padding: 24px; }
+.entry-form::backdrop { background: color-mix(in srgb, var(--base-neutral-950) 32%, transparent); }
+.entry-form form, .entry-form label { display: grid; gap: 16px; }
+.entry-form label { gap: 6px; }
+.entry-form textarea { resize: vertical; min-height: 128px; }
+.entry-form footer { display: flex; justify-content: flex-end; gap: 8px; }
+.entry-form [role=alert] { color: var(--error); }

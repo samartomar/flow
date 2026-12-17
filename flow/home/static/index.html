@@ -10,6 +10,8 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/runtime.js" defer></script>
 <link rel="stylesheet" href="/editor.css">
+<link rel="stylesheet" href="/note_format.css">
+<script src="/note_format.js" defer></script>
 <script src="/editor.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
@@ -25,7 +27,12 @@
     </details>
     <details class="home-tool" name="tools">
       <summary class="icon-btn" id="profile-button" title="Profile" aria-label="Profile"></summary>
-      <div class="home-pop"><h2>Local profile</h2><a href="#/settings/everyday">Settings</a><a href="#/settings/data">Your data</a></div>
+      <div class="home-pop profile-pop">
+        <div id="profile-identity"></div>
+        <a href="#/settings/data">Account and sync</a>
+        <a href="#/settings/everyday">Settings</a>
+        <button type="button" id="profile-disconnect" hidden>Disconnect</button>
+      </div>
     </details>
   </div>
 </header>

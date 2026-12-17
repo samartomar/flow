@@ -23,10 +23,11 @@ import threading
 import time
 import traceback
 import webbrowser
+from contextvars import ContextVar
 from datetime import date
 from pathlib import Path
 
-from .. import kinds, languages, lenses, stats
+from .. import answer_styles, kinds, perspectives, stats
 from ..clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ..edits import SEND_WORD_PRESETS, enter_word
 from ..history import (
@@ -44,13 +45,21 @@ from ..history import (
 )
 from ..history import DAYS as HISTORY_DAYS
 from ..profile import SCREEN_DEFAULT, SCREEN_MODES, STYLES_MAX
-from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, available, named, style_text
+from .. import agents, agent_catalog
+from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, named, selectable as available, style_text
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
 from ..snapshot import build_snapshot
 from ..version import check_update, version
-from .bridge import Busy
-from .models import BY_NAME, BY_RETIRED, BY_VARIANT, PARAKEET_SPECS, SPECS, human
+from .bridge import CALL_TIMEOUT_SEC, Busy
+from .models import BY_VARIANT, SPECS, human
 from .voice import accuracy_summary
+
+# Native ONNX startup on Windows can delay the session pump even though the
+# model loads on a worker. Give the build request and its response reads one
+# shared grace period. Other requests keep the normal menu timeout.
+_BUILD_DEADLINE = ContextVar("build_deadline", default=None)
+_BUILD_WAIT_SEC = 10.0
+
 
 #: Session mode -> the word the pages use. The product has two sides, Dictate and Ask;
 #: Refine is Dictate with a polish step, and says so.
@@ -144,7 +153,8 @@ MAX_QUESTION_CHARS = 20_000
 #: What people call the programs Flow pastes into most often. Anything else is its own
 #: executable's name, tidied the way the pill's row tidies it (`ui.app_label`).
 AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code",
-               "opencode": "OpenCode", "copilot": "Copilot", "kiro-cli": "Kiro CLI"}
+               "opencode": "OpenCode", "copilot": "Copilot", "kiro-cli": "Kiro CLI",
+               "agy": "Antigravity"}
 
 APP_NAMES = {
     "windowsterminal.exe": "Windows Terminal", "wt.exe": "Windows Terminal",
@@ -162,9 +172,6 @@ APP_NAMES = {
 
 #: What the Speech model row calls an engine that has no model names of its own.
 LEGACY_ROW = "sherpa-onnx-legacy"
-#: What the Whisper tab's "Remove N models Flow no longer lists" sends: every retired model
-#: that is on this PC and not in use, through the same delete as a row's trash can.
-UNLISTED_ROW = "unlisted-whisper"
 
 
 def _update_ready():
@@ -285,6 +292,7 @@ def _entry_view(e: dict, now: float) -> dict:
     # "dictated" and "refined" describe the content, even on older rows
     # whose handoff failed. Never report failure as a successful paste.
     label = {"kept": "Kept in History", "inserted": "Inserted in Flow",
+             "mixed": "Multiple destinations",
              "copied": "Copied to clipboard"}.get(e.get("how"))
     if label:
         view["landing"] = label
@@ -365,20 +373,18 @@ def _writing(profile) -> dict:
             "kinds": [{"key": st["key"], "label": st["label"]} for st in styles]}
 
 
-def _lenses(profile) -> dict:
-    """What the Lenses page needs (decisions.md 2026-11-24): every lens with the
-    instructions a question carries through it, which is selected, and when each was
-    last used. The Styles page's shape, for Ask."""
-    selected = getattr(profile, "lens", lenses.NONE) if profile is not None else lenses.NONE
-    edits = getattr(profile, "lens_edits", {}) or {} if profile is not None else {}
-    used = getattr(profile, "lens_used", {}) or {} if profile is not None else {}
-    own = getattr(profile, "lenses", []) or [] if profile is not None else []
+def _ask_choices(profile, catalog) -> dict:
+    field = catalog.FIELD
+    selected = getattr(profile, field, catalog.NONE)
+    edits = getattr(profile, field + "_edits", {}) or {}
+    used = getattr(profile, field + "_used", {}) or {}
+    own = getattr(profile, field + "s", []) or []
     rows = []
-    for key in lenses.ORDER:
-        lens = lenses.BUILT_IN[key]
-        rows.append({"key": key, "label": lens.label, "builtin": True,
-                     "plain": key == lenses.NONE, "edited": bool(edits.get(key)),
-                     "instructions": edits.get(key) or lens.instructions,
+    for key in catalog.ORDER:
+        choice = catalog.BUILT_IN[key]
+        rows.append({"key": key, "label": choice.label, "builtin": True,
+                     "plain": key == catalog.NONE, "edited": bool(edits.get(key)),
+                     "instructions": edits.get(key) or choice.instructions,
                      "used": used.get(key)})
     for entry in own:
         if isinstance(entry, dict) and "key" in entry:
@@ -387,8 +393,11 @@ def _lenses(profile) -> dict:
                          "instructions": entry.get("instructions", ""),
                          "used": used.get(entry["key"])})
     if selected not in [r["key"] for r in rows]:
-        selected = lenses.NONE
-    return {"selected": selected, "lenses": rows}
+        selected = catalog.NONE
+    for row in rows:
+        row["summary"] = (row["instructions"] if row["edited"] else
+                          catalog.SUMMARIES.get(row["key"], row["instructions"]))
+    return {"selected": selected, field + "s": rows}
 
 
 class ApiError(Exception):
@@ -404,6 +413,7 @@ class Api:
 
     def __init__(self, home) -> None:
         self.home = home
+        self.catalog = agent_catalog.Catalog()
         self._bind_page_services()
         self.routes = {
             ("GET", "/api/state"): self.state,
@@ -414,23 +424,26 @@ class Api:
             ("POST", "/api/models/download"): self.model_download,
             ("POST", "/api/models/cancel"): self.model_cancel,
             ("POST", "/api/models/delete"): self.model_delete,
-            ("POST", "/api/models/use"): self.model_use,
             ("POST", "/api/models/engine"): self.model_engine,
             ("POST", "/api/models/build"): self.model_build,
             ("POST", "/api/models/build/cancel"): self.model_build_cancel,
             ("POST", "/api/models/cleanup"): self.model_cleanup,
             ("POST", "/api/models/engine/cancel"): self.model_engine_cancel,
             ("POST", "/api/agent"): self.agent,
+            ("POST", "/api/agents/catalog"): self.agent_catalog,
+            ("POST", "/api/agents/login"): self.agent_login,
+            ("POST", "/api/agents/preferences"): self.agent_preferences,
             ("POST", "/api/replies"): self.replies,
             ("POST", "/api/replies/preview"): self.replies_preview,
             ("POST", "/api/voices/engine"): self.voice_engine,
             ("POST", "/api/voices/piper"): self.piper_voice,
             ("GET", "/api/dictate"): self.dictate_page,
+            ("POST", "/api/dictate/cleanup"): self.dictate_cleanup,
+            ("POST", "/api/dictate/cleanup/preview"): self.dictate_cleanup_preview,
+            ("POST", "/api/dictate/snippet"): self.dictate_snippet,
             ("POST", "/api/dictate/correction"): self.dictate_correction,
             ("POST", "/api/dictate/chain"): self.chain_test,
             ("GET", "/api/voice"): self.voice_page,
-            ("POST", "/api/voice/word"): self.add_word,
-            ("POST", "/api/voice/word/remove"): self.remove_word,
             ("POST", "/api/voice/correction"): self.add_correction,
             ("POST", "/api/voice/correction/remove"): self.remove_correction,
             ("POST", "/api/voice/learned"): self.learned,
@@ -449,6 +462,12 @@ class Api:
             ("POST", "/api/history/delete"): self.history_delete,
             ("POST", "/api/history/clear"): self.history_clear,
             ("POST", "/api/history/fix"): self.history_fix,
+            ("GET", "/api/transforms"): self.transforms_page,
+            ("POST", "/api/transforms/save"): self.save_transform,
+            ("POST", "/api/transforms/cancel"): self.cancel_transform,
+            ("POST", "/api/transforms/preview"): self.preview_transform,
+            ("POST", "/api/transforms/source"): self.transform_source,
+            ("POST", "/api/transforms/replace"): self.replace_selection,
             ("GET", "/api/refine"): self.refine_page,
             ("POST", "/api/refine/key"): self.set_refine_key,
             ("POST", "/api/refine/run"): self.run_refine,
@@ -470,7 +489,6 @@ class Api:
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
-            ("POST", "/api/settings/languages"): self.set_languages,
             ("POST", "/api/settings/mic-order"): self.set_mic_order,
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
             ("POST", "/api/settings/report-preview"): self.report_preview,
@@ -479,6 +497,8 @@ class Api:
             ("POST", "/api/settings/recorder/validate"): self.recorder_validate,
             ("POST", "/api/settings/recorder"): self.record_shortcut,
             ("POST", "/api/settings/name"): self.set_display_name,
+            ("POST", "/api/settings/sync"): self.google_sync,
+            ("POST", "/api/settings/transfer"): self.transfer,
             ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
             ("POST", "/api/settings/read_answers"): self.set_read_answers,
@@ -495,8 +515,10 @@ class Api:
             ("POST", "/api/settings/writing"): self.set_writing,
             ("POST", "/api/settings/style"): self.set_style,
             ("POST", "/api/settings/style/new"): self.new_style,
-            ("POST", "/api/settings/lens"): self.set_lens,
-            ("POST", "/api/settings/lens/new"): self.new_lens,
+            ("POST", "/api/settings/answer-style"): self.set_answer_style,
+            ("POST", "/api/settings/answer-style/new"): self.new_answer_style,
+            ("POST", "/api/settings/perspective"): self.set_perspective,
+            ("POST", "/api/settings/perspective/new"): self.new_perspective,
             ("POST", "/api/settings/flows"): self.set_flows,
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
@@ -528,6 +550,12 @@ class Api:
         if route is None:
             return 404, {"error": "no such page"}
         try:
+            if method == "POST" and path in ("/api/models/build", "/api/settings/build"):
+                token = _BUILD_DEADLINE.set(time.monotonic() + _BUILD_WAIT_SEC)
+                try:
+                    return 200, route(body)
+                finally:
+                    _BUILD_DEADLINE.reset(token)
             return 200, route(body)
         except ApiError as exc:
             return exc.status, {"error": str(exc)}
@@ -548,6 +576,9 @@ class Api:
         return self.home.profile
 
     def _call(self, fn):
+        deadline = _BUILD_DEADLINE.get()
+        if deadline is not None:
+            return self.home.bridge.call(fn, timeout=max(CALL_TIMEOUT_SEC, deadline - time.monotonic()))
         return self.home.bridge.call(fn)
 
     #: Whether this process has already asked Microsoft for its natural-voice catalogue.
@@ -618,7 +649,7 @@ class Api:
                 "workspace": getattr(s, "workspace", None),
                 "loading": loading,
                 "models": list(names) if isinstance(names, tuple) else None,
-                "engine": getattr(asr, "engine", "whisper"),
+                "engine": getattr(asr, "engine", "parakeet"),
                 "mic": getattr(getattr(s, "mic", None), "device_name", "") or "",
                 "cli": getattr(s, "provider", "") or "",
                 "lent": getattr(s, "mic_on_loan", "") or "",
@@ -650,6 +681,12 @@ class Api:
             kind, name = "", ""
         data["button_event"] = name if kind == "b" else ""
         data["navigate"] = self.home.take_navigate()
+        request = getattr(self.home, "transform_request", None)
+        if request:
+            if request.expired():
+                self.home.transform_request = None
+            else:
+                data["transform_request"] = request.token
         data["version"] = version()
         data["lite"] = bool(self.home.lite)
         return data
@@ -716,7 +753,7 @@ class Api:
             health = getattr(s, "cli_health", None)
             return {
                 "pinned": pinned.name if pinned is not None else None,
-                "model": getattr(s, "cli_model", "") or "",
+                "model": agents.config(s)["model"],
                 "models": list(getattr(profile, "cli_models", ()) or ()),
                 "effort": getattr(s, "cli_effort", "") or "",
                 "screen": getattr(s, "screen_mode", "") or SCREEN_DEFAULT,
@@ -792,43 +829,8 @@ class Api:
 
     def model_cancel(self, body: dict) -> dict:
         spec = self._spec(body)
-        self._cancel_download(spec)
+        self.home.models.downloads.cancel(spec.name)
         return self.models({})
-
-    def _cancel_download(self, spec) -> bool:
-        """Cancel `spec`'s download. A switch that was waiting on it is declined, and that is
-        remembered.
-
-        **A cancel is somebody saying no; a failure is not.** The background fetch that
-        `--engine auto` starts on a PC with a GPU (decisions.md 2026-10-05) is skipped at the
-        next launch only for a person who has chosen an engine, and cancelling it is that
-        choice: they are running Whisper, so `profile.engine` becomes "whisper" - the same
-        value the Models page's Whisper button saves - unless one is already saved. The
-        Models page still offers Download & use. A download that *fails* saves nothing and
-        retries at the next launch, once, with its reason in the strip.
-        """
-        jobs = self.home.models.downloads.jobs()
-        job = jobs.get(spec.name)
-        was_switching = (job is not None and job.state == "running"
-                         and job.then_use == "engine")
-        cancelled = self.home.models.downloads.cancel(spec.name)
-        if cancelled and was_switching:
-            self._remember_whisper()
-        return cancelled
-
-    def _remember_whisper(self) -> None:
-        """Save "whisper" as the engine unless a choice is already saved, on the session's
-        thread. What turns a declined Parakeet fetch into somebody who has chosen."""
-        profile = self.profile
-        if profile is None:
-            return
-
-        def remember() -> None:
-            if not profile.engine:
-                profile.engine = "whisper"
-                profile.save()
-
-        self._call(remember)
 
     def model_delete(self, body: dict) -> dict:
         if getattr(self.home, "build_choices", ()):
@@ -841,12 +843,6 @@ class Api:
             if not parakeet.remove_legacy():
                 raise ApiError(f"the old Parakeet files are not on {HERE}")
             return self.models({})
-        if body.get("name") == UNLISTED_ROW:
-            # Models Flow stopped listing (decisions.md 2026-10-05). Only what nothing is
-            # using, and only on this press: the page names them first.
-            if not self.home.models.remove_unlisted():
-                raise ApiError(f"there are no unlisted models on {HERE}")
-            return self.models({})
         spec = self._spec(body)
         if spec.name in self.home.models.in_use():
             raise ApiError(f"{spec.name} is in use - choose another model first")
@@ -857,97 +853,42 @@ class Api:
 
         if not remove(spec):
             raise ApiError(f"{spec.name} is not on {HERE}")
-        self.home.models.forget_scan()
-        return self.models({})
-
-    def model_use(self, body: dict) -> dict:
-        """Choose the models; a model that is not here yet is downloaded first, then used.
-
-        The body carries both tiers — a name, or null for automatic — so the page states
-        the whole choice rather than a change to it. `device` is optional.
-        """
-        partial, final = body.get("partial"), body.get("final")
-        device = body.get("device")
-        from .models import complete
-
-        if getattr(self.home, "build_choices", ()):
-            raise ApiError("Choose an available Parakeet build in Models")
-        # A model that left the list is still a model Flow can run, when it is already on
-        # this PC: the Models page shows the one the profile names, and a press of "Use
-        # these" that changes only the other tier must not be refused for it. Not
-        # downloadable, so one that is not here is as unknown as it ever was.
-        for value in (partial, final):
-            if value is not None and value not in BY_NAME and not (
-                    value in BY_RETIRED and complete(BY_RETIRED[value].repo)):
-                raise ApiError("Flow does not know that model")
-        if device is not None and device not in ("auto", "cuda", "cpu"):
-            raise ApiError("the device is auto, cuda or cpu")
-        if body.get("installed_only"):
-            from ..asr import default_models, resolve_device
-
-            automatic = default_models(resolve_device(device or "auto"))
-            for selected in dict.fromkeys((partial or automatic[0], final or automatic[1])):
-                spec = BY_NAME.get(selected) or BY_RETIRED.get(selected)
-                if spec and not complete(spec.repo):
-                    raise ApiError(f"Download {selected} on the Models page first")
-            self.home.pending_models = None
-            self._call(lambda: self.session.set_models(partial, final, device, installed_only=True))
-            return self.models({})
-        waiting = []
-        for tier, value in (("partial", partial), ("final", final)):
-            if value in BY_NAME and not complete(BY_NAME[value].repo):
-                self.home.models.downloads.start(BY_NAME[value], then_use=tier)
-                waiting.append(tier)
-        if waiting:
-            # Remember the whole choice now, so the download's finish swaps to exactly
-            # what was asked for even if the page is closed by then.
-            self.home.pending_models = (partial, final, device)
-        else:
-            # A choice that applies now also ends one still waiting on a download: that
-            # download's finish must not swap back to what was chosen before this.
-            self.home.pending_models = None
-            self._call(lambda: self.session.set_models(partial, final, device))
         return self.models({})
 
     def _speech_builds(self) -> dict:
         from .. import parakeet
 
         profile = self.profile
-        active = self.session.engine_variant
+        active = self.session.engine_variant if self.session.asr.loaded else ""
         requested = self.home.requested_build
-        builds = []
-        for key in self.home.build_choices:
+
+        def describe(key):
             variant = parakeet.VARIANTS[key]
-            size = variant.bytes
-            if key == "gpu":
-                size += parakeet.RUNTIMES[parakeet.gpu_backend()[0]].zip.size
-            builds.append({"key": key, "language": variant.language,
-                           "precision": variant.precision, "size_text": human(size),
-                           "installed": parakeet.model_present(key)})
+            size = parakeet.download_size(key)
+            return {"key": key, "language": variant.language,
+                    "label": "English only" if variant.english_only else "Multilingual",
+                    "english_only": variant.english_only,
+                    "precision": variant.precision, "size_text": human(size),
+                    "installed": parakeet.model_present(key)}
+
+        builds = [describe(key) for key in dict.fromkeys(self.home.build_choices)
+                  if key in BY_VARIANT]
         status = self.session.engine_switch()
         if requested:
             job = self.home.models.downloads.jobs().get(BY_VARIANT[requested].name)
-            if job is not None and job.state in ("running", "failed"):
+            if job is not None and job.state in ("running", "paused", "failed"):
                 status = {**job.public(),
-                          "state": "downloading" if job.state == "running" else "failed",
+                          "state": "downloading" if job.state == "running" else job.state,
                           "engine": "parakeet", "variant": requested, "reason": job.error,
                           "downloaded": human(job.done), "download_size": human(job.total)}
-        usable = active and parakeet.model_present(active)
-        failed = status and status["state"] == "failed" and status["variant"] == active
-        if active not in self.home.build_choices or (
-                requested == active and (failed or getattr(profile, "speech_build", "") != active)):
-            usable = usable and self.session.asr.loaded
-        cleanup = (parakeet.legacy_bytes() if profile is not None and usable
+        cleanup = (parakeet.legacy_bytes() if profile is not None and active in BY_VARIANT
                    and profile.speech_build == active and not profile.speech_cleanup_decided else 0)
         active_build = next((build for build in builds if build["key"] == active), None)
-        if usable and active_build is None:
-            variant = parakeet.VARIANTS[active]
-            active_build = {"language": variant.language, "precision": variant.precision,
-                            "size_text": human(variant.bytes)}
-        return {"options": builds, "active": active if usable else "",
-                "active_build": active_build if usable else None,
+        if active_build is None and active in BY_VARIANT:
+            active_build = describe(active)
+        return {"options": builds, "active": active, "active_build": active_build,
                 "engine": self.session.engine, "default": self.home.default_build,
-                "backend": self.session.asr.device if self.session.engine == "parakeet" else "",
+                "backend": getattr(self.session.asr, "device", "") if active else "",
                 "requested": requested, "switch": status, "cleanup": human(cleanup) if cleanup else ""}
 
     def model_build(self, body: dict) -> dict:
@@ -983,57 +924,33 @@ class Api:
         return self.models({})
 
     def model_engine(self, body: dict) -> dict:
-        """Choose the speech engine: Whisper, or Parakeet from NVIDIA.
-
-        **Busy is a queue, not an error.** A choice made while you are talking, a reply is
-        playing or a decode is running is remembered and applied the moment the session is
-        idle; `speech.switch` in the Models payload is what says so.
-
-        Consistent with the tier dropdowns' "downloads first, then takes over": Parakeet
-        with its model missing **starts the download and switches when it lands**, rather
-        than refusing or downloading silently on a click that said "use". Everything else
-        that can stop a switch — the runtime not installed, the microphone open, a decode
-        running, a reply playing — comes back as an error carrying the same sentence the
-        session's note would say, so the page shows why and nothing half-happens.
-        """
-        from ..profile import ENGINES
-
+        """Queue a Parakeet build switch between utterances."""
         from .. import parakeet
 
         if getattr(self.home, "build_choices", ()):
             raise ApiError("Choose an available Parakeet build in Models")
         name = body.get("engine")
-        if name not in ENGINES:
-            raise ApiError("the engine is " + " or ".join(ENGINES))
-        # Parakeet's build - "fp32" (accurate), "int8" (light) or "gpu" - or None for the profile's.
+        if name != "parakeet":
+            raise ApiError("the engine is parakeet")
         variant = body.get("variant")
         if variant is not None and variant not in parakeet.VARIANTS:
             raise ApiError("the Parakeet build is " + " or ".join(parakeet.VARIANTS))
-        # Choosing Whisper ends a Parakeet download that was only waiting to switch.
-        if name != "parakeet":
-            for spec in PARAKEET_SPECS:
-                job = self.home.models.downloads.jobs().get(spec.name)
-                if job is not None:
-                    job.then_use = ""
         s = self.session
-        if name == "parakeet":
-            asked = variant or self._call(lambda: getattr(s.profile, "parakeet_model", None))
-            chosen = BY_VARIANT[parakeet.resolve_variant(asked)]
-            why = parakeet.missing_runtime(chosen.variant)
-            if why:
-                raise ApiError(why)
-            if not parakeet.model_present(chosen.variant):
-                if body.get("installed_only"):
-                    raise ApiError(f"Download {chosen.name} on the Models page first")
-                # Other build waiting on its download no longer is: this choice replaces it.
-                for spec in PARAKEET_SPECS:
-                    other = self.home.models.downloads.jobs().get(spec.name)
-                    if other is not None and spec is not chosen:
-                        other.then_use = ""
-                # A newer choice replaces a switch that was only waiting for idle.
-                self._call(s.cancel_engine_switch)
+        asked = variant or self._call(lambda: getattr(s.profile, "parakeet_model", None))
+        chosen = BY_VARIANT[parakeet.resolve_variant(asked)]
+        why = parakeet.missing_runtime(chosen.variant)
+        if why:
+            raise ApiError(why)
+        if not parakeet.model_present(chosen.variant):
+            if body.get("installed_only"):
+                raise ApiError(f"Download {chosen.name} on the Models page first")
+
+            def download() -> None:
+                s.cancel_engine_switch()
                 self.home.models.downloads.start(chosen, then_use="engine")
-                return self.models({})
+
+            self._call(download)
+            return self.models({})
 
         def change() -> str:
             # Only a refusal waiting cannot cure is an error. Busy is a queue: `set_engine`
@@ -1041,6 +958,7 @@ class Api:
             # status strip says so (`speech.switch`).
             why = s.engine_hard_refusal(name, variant)
             if not why:
+                self.home.models.downloads.cancel_engine_activation()
                 s.set_engine(name, variant)
             return why
 
@@ -1053,6 +971,24 @@ class Api:
         """Take back a speech-engine switch that is waiting for the session to be idle."""
         self._call(self.session.cancel_engine_switch)
         return self.models({})
+
+    def agent_catalog(self, body):
+        name = body.get("refresh", "")
+        if name not in ("", *agents.NAMES):
+            raise ApiError("Unknown agent.")
+        return self.catalog.read(refresh=name)
+
+    def agent_login(self, body):
+        name = body.get("provider")
+        if name not in agents.NAMES:
+            raise ApiError("Unknown agent.")
+        return self.catalog.read(login=name)
+
+    def agent_preferences(self, body):
+        try:
+            return self._call(lambda: agents.update(self.session, body))
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
 
     def agent(self, body: dict) -> dict:
         s = self.session
@@ -1274,15 +1210,12 @@ class Api:
         """Open one of Flow's own folders in the file manager. Only these, never a path
         the page sends: the page names *which* folder, and this decides where that is."""
         what = body.get("what")
-        from .models import cache_dir
 
         folders = {
             "settings": self.profile.path.parent if self.profile is not None else None,
             "trace": Path(self.home.trace_path).parent if self.home.trace_path else None,
             "lexicon": Path(self.home.lexicon_path).parent if self.home.lexicon_path else None,
-            "models": Path(cache_dir()) if cache_dir() else None,
-            # Parakeet's models are not in the Hugging Face cache: Open folder on the
-            # Models page opens the one for the engine in use.
+            "models": parakeet_models_dir(),
             "parakeet": parakeet_models_dir(),
         }
         folder = folders.get(what) if isinstance(what, str) else None

@@ -77,6 +77,17 @@ class TestTheProcessStaysWarm(FakeAgent):
         self.assertEqual(len(pids), 1)
         self.assertEqual(self.methods().count("initialize"), 1)
 
+    def test_voice_session_is_scoped_to_one_conversation(self):
+        from flow.voice_workspace import Conversation
+        voice = Conversation()
+        self.ask("one", conversation=voice)
+        self.ask("two", conversation=voice)
+        self.ask("rewrite")
+        self.ask("new conversation", conversation=Conversation())
+        ids = [r["params"]["sessionId"] for r in self.requests() if r["method"] == "session/prompt"]
+        self.assertEqual(ids[0], ids[1])
+        self.assertEqual(len(set(ids)), 3)
+
     def test_every_call_gets_a_fresh_session_so_one_rewrite_never_sees_another(self):
         self.ask("one")
         self.ask("two")
@@ -236,8 +247,11 @@ class TestSettingsByCategory(FakeAgent):
     def test_a_refused_model_is_not_mistaken_for_a_refused_mode(self):
         self.env["FAKE_ACP_CONFIG"] = json.dumps(CLAUDE_OPTIONS)
         self.env["FAKE_ACP_REFUSE"] = "model"
-        out, _, _ = self.ask(model="sonnet")
-        self.assertTrue(out.startswith("ANSWER"))
+        out, reason, retry = self.ask(model="sonnet")
+        self.assertIsNone(out)
+        self.assertTrue(retry)
+        self.assertIn("selected model", reason)
+        self.assertNotIn("session/prompt", self.methods())
 
     def test_a_refused_effort_costs_nothing(self):
         self.env["FAKE_ACP_CONFIG"] = json.dumps(CLAUDE_OPTIONS)
@@ -305,8 +319,7 @@ class TestRefineUsesItWhenAsked(unittest.TestCase):
         seen = []
         with mock.patch.object(refine_mod, "available", return_value=[Cli("claude", ("claude",))]):
             answer, who = refine_mod.ask("what is up", cli=Cli("claude", ("claude", "-p")),
-                                         timeout=10, cwd=tempfile.gettempdir(), use_acp=True,
-                                         on_chunk=seen.append)
+                                         timeout=10, use_acp=True, on_chunk=seen.append)
         self.assertTrue(seen)
         self.assertIn("WHAT IS UP", seen[-1])
         self.assertIn("WHAT IS UP", answer)

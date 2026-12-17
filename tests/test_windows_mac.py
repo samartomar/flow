@@ -151,5 +151,102 @@ class TheUiUsesThemOnAMac(unittest.TestCase):
             self.assertIs(getattr(ui, name), getattr(wm, name), name)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "CoreFoundation range and string tests")
+class TransformField(unittest.TestCase):
+    """Real AX ranges and CF strings, with a disposable, in-memory editor."""
+
+    def setUp(self):
+        import ctypes
+        from types import SimpleNamespace
+
+        self.ctypes = ctypes
+        self.cf, cg, ax = wm._lib()
+        self.native = ax
+        self.value, self.span = "draft", (2, 0)
+        self.secure = self.reject = self.ignore = False
+        self.on_select = None
+        self.writes = []
+        stub = SimpleNamespace(
+            AXIsProcessTrusted=lambda: True, AXUIElementCreateSystemWide=lambda: self.string("system"),
+            AXUIElementSetMessagingTimeout=lambda *args: None, AXValueCreate=ax.AXValueCreate,
+            AXValueGetValue=ax.AXValueGetValue, AXUIElementSetAttributeValue=self.write,
+        )
+        for obj in (mock.patch.object(wm, "_lib", return_value=(self.cf, cg, stub)),
+                    mock.patch.object(wm, "_ax_copy", side_effect=self.read)):
+            obj.start()
+            self.addCleanup(obj.stop)
+
+    def string(self, value):
+        return self.cf.CFStringCreateWithCString(None, value.encode(), wm._UTF8)
+
+    def read(self, element, name):
+        start, length = self.span
+        if name == "AXSelectedTextRange":
+            return self.native.AXValueCreate(4, self.ctypes.byref((self.ctypes.c_long * 2)(*self.span)))
+        if name == "AXSelectedText":
+            if not length:
+                return None
+            part = self.value.encode("utf-16-le")[2*start:2*(start+length)]
+            return self.string(part.decode("utf-16-le"))
+        return self.string({"AXFocusedUIElement": "editor", "AXRole": "AXTextArea",
+                            "AXSubrole": "AXSecureTextField" if self.secure else "AXTextArea",
+                            "AXValue": self.value}[name])
+
+    def write(self, element, key, value):
+        if wm._string(key) == "AXSelectedTextRange":
+            self.span = wm._range(value)
+            if self.on_select:
+                self.on_select()
+            return 0
+        start, length = self.span
+        self.writes.append(wm._string(value))
+        if self.reject or self.ignore:
+            return int(self.reject)
+        raw = self.value.encode("utf-16-le")
+        edited = self.writes[-1].encode("utf-16-le")
+        self.value = (raw[:2*start] + edited + raw[2*(start+length):]).decode("utf-16-le")
+        self.span = (start + len(edited)//2, 0)
+        return 0
+
+    def test_selection_retry_undo_and_changed_draft(self):
+        self.value, self.span = "🎧 original end", (3, 8)
+        target = wm.selected_text(allow_field=True)
+        self.assertEqual(target.text, "original")
+        self.assertTrue(target.replace("🎉"))
+        self.assertEqual(self.value, "🎧 🎉 end")
+        self.assertTrue(target.update("edited"))
+        self.assertEqual(self.value, "🎧 edited end")
+        self.assertTrue(target.update(target.text))
+        self.assertEqual(self.value, "🎧 original end")
+        self.value += " latest"
+        self.assertFalse(target.update("stale"))
+        self.assertEqual(self.value, "🎧 original end latest")
+
+    def test_empty_caret_uses_recent_only_for_editable_nonsecure_field(self):
+        self.value, self.span = "", (0, 0)
+        self.assertIsNone(wm.selected_text(allow_field=True))
+        self.secure = True
+        self.assertIsNone(wm.selected_text(allow_field=True, recent="recent"))
+        self.secure = False
+        target = wm.selected_text(allow_field=True, recent="recent")
+        self.assertEqual(target.text, "recent")
+        self.assertTrue(target.replace("updated"))
+        self.assertTrue(target.update(target.field))
+        self.assertEqual(self.value, "")
+
+    def test_rejected_and_silently_ignored_whole_field_write_restore_caret(self):
+        target = wm.selected_text(allow_field=True)
+        for self.reject, self.ignore in [(True, False), (False, True)]:
+            self.assertFalse(target.replace("changed"))
+            self.assertEqual(self.span, (2, 0))
+            self.assertEqual(self.value, "draft")
+
+    def test_edit_during_range_selection_aborts_write(self):
+        target = wm.selected_text(allow_field=True)
+        self.on_select = lambda: setattr(self, "value", "user kept typing")
+        self.assertFalse(target.replace("obsolete"))
+        self.assertEqual(self.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -252,7 +252,7 @@ class TestTheNotesAWordlessPillMustAnswer(unittest.TestCase):
         # counter stop and nothing else.
         #
         # "done - ", "Refine writes " and "Ask answers " joined on 2026-11-24: a piece
-        # ended by "done", and a style or lens chosen from the pill's menu, are said
+        # ended by "done", and a style or perspective chosen from the pill's menu, are said
         # where they were chosen.
         self.assertEqual(uc.SAID_NOTES,
                          ("nothing to", "still ", "only the last",

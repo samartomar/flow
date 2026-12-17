@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import re
 
+from .lexicon import substitute
+
 #: Above this, the model itself believes there was no speech. Chosen to sit clear of a
 #: genuine short fragment (0.099 measured) and below an outright hallucination (0.691).
 NO_SPEECH_MAX = 0.6
@@ -270,6 +272,173 @@ def normalise(text: str) -> str:
     text = collapse_phrase_repeats(text)
     text = strip_signoff_prefix(text)
     return re.sub(r"\s{2,}", " ", text).strip()
+
+
+# Match complete hesitation sounds, never parts of words, units like mm,
+# acronyms, quoted examples or compounds such as "uh-oh".
+_HESITATION = re.compile(
+    r"(?<!\S)(?:[Uu]h+m*|[Uu]m+s?|[Ee]rm+|[Hh]mm+|[Mm]mm+|"
+    r"[Mm] [Mm]m|^[Mm]m|[Mm]m(?=,)|(?<=[.!?] )[Mm]m|mM)(?=$|[\s,.!?])"
+)
+# Bare "um" is also a normal German preposition and Portuguese article.
+_ENGLISH_CONTEXT = re.compile(
+    r"\b(?:I|we|they|you|the|this|that|is|it|and|please|can|could|would|should|just|to|my)\b", re.I
+)
+_RESTART = re.compile(
+    r"\b((?:I|we|you|they|he|she|it|the|a|to|and|but|if there|if we)(?: [a-z']+){0,2})"
+    r"(?:,? \1)+\b", re.I,
+)
+
+
+def clean_speech(text: str) -> str:
+    """Tidy decoded speech before applying personal spelling corrections."""
+    text = normalise(text)
+    english = _ENGLISH_CONTEXT.search(text)
+    sounds = list(_HESITATION.finditer(text))
+    if sounds and not _HESITATION.sub("", text).strip(" ,.!?"):
+        return ""
+    for i in reversed(range(len(sounds))):
+        match = sounds[i]
+        before, after = text[:match.start()], text[match.end():]
+        if match[0].lower() == "mm":
+            if re.search(r"(?:\d|\b(?:unit|units|in|per|from|of|as|concentration))$", before.rstrip(), re.I):
+                continue
+            if match[0] == "mM" and before and not english and not after.startswith(","):
+                continue
+        if re.search(r"\b(?:word|type|spell|write|literal|say|called|named)$", before.strip(), re.I):
+            continue
+        if match[0].lower() == "um" and not english and not after.startswith((",", "...")):
+            continue
+        before = before.rstrip()
+        if after.startswith(","):
+            # In "We, um, uh, need" leave the middle comma for the
+            # preceding hesitation so it can consume the opening comma.
+            if not i or before[sounds[i-1].end():] != ",":
+                before = before.removesuffix(",")
+            after = after[1:]
+        after = after.lstrip()
+        if not before or before.endswith((".", "!", "?")):
+            after = after.lstrip(".!? ")
+            if after and match[0][0].isupper():
+                after = after[0].upper() + after[1:]
+        gap = " " if before and after and after[0] not in ".!?,;" else ""
+        text = before + gap + after
+    # A stutter may hide a repeated lead-in ("I I think I think").
+    for _ in range(2):
+        text = _RESTART.sub(r"\1", text)
+    return text
+
+
+CLEANUP_LEVELS = ("none", "light", "medium")
+DEFAULT_CLEANUP = "light"
+_CLEANUP_SAMPLE = "Um, we need to leave early in order to catch the train."
+
+# Local phrase substitutions only. Keep qualifiers, uncertainty, negatives,
+# names, dates and quantities. Skip literal examples, code and quoted speech.
+_CONCISE = {
+    "in order to": "to",
+    "due to the fact that": "because",
+    "at this point in time": "now",
+    "at the present time": "currently",
+    "in the event that": "if",
+    "for the purpose of": "for",
+    "each and every": "each",
+}
+_SHORTEN = re.compile(r"(?<!\S)(?:" + "|".join(map(re.escape, _CONCISE)) + r")(?=\s+\w)", re.I)
+
+
+def concise_speech(text: str) -> str:
+    """Shorten a few redundant English expressions in already cleaned speech."""
+    if any(c in text for c in '"`“”«»‘<>') or re.search(r"(?<!\w)'|\b(?:literal|spell|quote|type|phrase)\b", text, re.I):
+        return text
+
+    def replace(match):
+        phrase = match[0]
+        if phrase != phrase.lower() and phrase != phrase.capitalize():
+            return phrase
+        short = _CONCISE[phrase.lower()]
+        return short.capitalize() if phrase[0].isupper() else short
+
+    return _SHORTEN.sub(replace, text)
+
+
+def continued_speech(previous, words):
+    """Apply the shared restart grammar only across an unchanged ASR boundary."""
+    tail = previous[-120:]
+    combined = tail + " " + words
+    for match in _RESTART.finditer(combined):
+        if match.end(1) == len(tail) and len(match[1].split()) >= 2:
+            return combined[match.end():].lstrip()
+    return words
+
+
+_DIGITS = {word: str(n) for n, word in enumerate(
+    "zero one two three four five six seven eight nine".split())}
+_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|(?<!\d\.)[0-9]+(?!\.\d))\b"
+_SCALE = r"(?:hundred|thousand|million|billion|trillion)"
+_TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_NEXT_DIGIT = rf"\s+(?:(?:dot|point)\s+)?{_DIGIT}"
+_RUN = rf"{_DIGIT}(?:{_NEXT_DIGIT})*"
+_SCALED = rf"{_RUN}[-\s]+{_SCALE}\b"
+_LIST_ITEM = rf",\s+(?!one\s+of\b|{_SCALED}){_DIGIT}"
+_NUMBERS = re.compile(
+    # A compound ends at a comma, even if a new list starts immediately after.
+    rf"(?P<compound>\b(?:{_TENS}|{_SCALE})[-\s]+{_RUN}|(?:\bnumber\s+)?{_SCALED})|"
+    rf"(?P<label>\bnumber\s+)?(?P<body>{_DIGIT}(?P<more>(?:{_NEXT_DIGIT}|{_LIST_ITEM})*))", re.I)
+
+
+def _eligible(match: re.Match) -> bool:
+    if match["compound"] or not (match["label"] or match["more"]):
+        return False
+    return bool(re.search(r"[a-z]", match["body"], re.I))
+
+
+def format_numbers(text: str) -> str:
+    def render(match):
+        if not _eligible(match):
+            return match[0]
+        digits = re.sub(_DIGIT, lambda m: _DIGITS.get(m[0].lower(), m[0]), match[0], flags=re.I)
+        # Fractional digits belong together, unlike a standalone digit sequence.
+        return re.sub(r"\s+(?:dot|point)\s+(\d+(?:\s+\d+)*)",
+                      lambda m: "." + "".join(m[1].split()), digits, flags=re.I)
+
+    return _NUMBERS.sub(render, text)
+
+
+def route_speech(text, decode, asr):
+    """Keep numeric corrections for the draft, preserving other command corrections."""
+    if not decode or decode.get("corrected") != text or not decode.get("heard"):
+        return text, decode
+    spoken = clean_speech(decode["heard"])
+    spans = [m.span() for m in _NUMBERS.finditer(spoken) if _eligible(m)]
+    spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", spoken))
+    if not spans:
+        return text, decode
+    lexicon = getattr(asr, "lexicon", None)
+    pairs = lexicon.pairs() if lexicon else ()
+    routed = substitute(spoken, pairs, protected=spans) if spoken != text else text
+    return routed, dict(decode, corrected=routed, numeric_speech=spoken)
+
+
+def draft_speech(text, decode, profile, asr):
+    """Apply the selected level to accepted speech only, after routing commands."""
+    if not decode or decode.get("corrected") != text:
+        return text
+    level = getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
+    if decode.get("numeric_speech") or (level == "none" and decode.get("heard")):
+        spoken = normalise(decode["heard"]) if level == "none" else decode["numeric_speech"]
+        lexicon = getattr(asr, "lexicon", None)
+        if decode.get("numeric_speech"):
+            pairs = lexicon.pairs() if lexicon else ()
+            text = substitute(spoken, pairs, format_unmatched=format_numbers)
+        else:
+            text = lexicon.apply(spoken) if lexicon else spoken
+    return concise_speech(text) if level == "medium" else text
+
+
+def cleanup_examples(text: str = _CLEANUP_SAMPLE) -> dict[str, str]:
+    light = clean_speech(text)
+    return {"none": normalise(text), "light": light, "medium": concise_speech(light)}
 
 
 def invented_reason(

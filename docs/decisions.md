@@ -6,6 +6,54 @@ numbered condition that reopens it. The items these decisions spec'd are archive
 their evidence in [history/loop-rounds-1-3.md](history/loop-rounds-1-3.md). New
 decisions append here when NEEDS_YOU.md closes them.
 
+### 2026-12-17 — English first for local recognition (#79, #81)
+
+Samar reported inserted words and mid-sentence language changes in English.
+The former checklist recorded preferences while v3 continued to detect every
+supported language. A new Mac or Windows profile now downloads English-only
+Parakeet TDT v2 automatically. [Qualification](english-qualification.md)
+records the hardware paths and replay results. CPU recovery stays in the
+same language mode.
+
+Settings offers multilingual TDT v3 on demand. A successful load between
+utterances commits the choice for local Dictate, Refine and Ask. Cached builds
+work offline. A failed first setup offers retry. Live stays independent.
+
+This greenfield decision supersedes the v3 default and migration provisions
+of #42 and #43. It also supersedes C6’s mandatory language question and
+build selector, R13’s measurement prerequisite and interim picker, and the
+December 12 record-only picker decision. First run asks no language question.
+Settings offers one choice per language mode regardless of the number of
+qualified hardware builds. Multilingual detects all 25 supported languages.
+
+There is no migration from the old checklist or fallback to
+a legacy recognizer. Reopen the model choice when another English recognizer
+passes device qualification and improves the dictation replays.
+
+### 2026-12-16 — Explicit transforms, saved snippets and workspace boundaries
+
+The request for in-place transforms and Wispr workflow parity reopens two R16
+exclusions. The user can explicitly transform selected text or a supported
+editable field on Mac. The normal Refine path keeps its existing scope.
+Dictionary snippets expand only when the user has saved a matching phrase and
+the whole dictation matches it. Expansion happens after command routing and
+never feeds Ask or Refine.
+
+Switching the Ask workspace starts a new conversation. Reopening a saved chat
+cannot move its questions into another workspace. Choose the original workspace
+before resuming it. This tightens the earlier carry-on behavior.
+
+### 2026-12-15 — Writing styles for Refine, Answer styles and Perspectives for Ask
+
+Refine rewrites the user's words with a **Writing style**. Ask answers a question.
+The user can request the same format across different viewpoints and vice versa.
+Ask therefore remembers an **Answer style** and a **Perspective** independently.
+Default adds no format preference. No perspective adds no viewpoint.
+
+This supersedes the single Lens control from 2026-11-24. Existing selections,
+custom instructions, edits and usage move to Perspectives. The old names are
+read only for migration. Writing styles and app assignments stay separate.
+
 ### 2026-12-14 — Windows follows the compact hover pill shipped in #59
 
 Samar requested Windows acceptance against the latest Mac implementation,
@@ -174,15 +222,20 @@ labels say where each came from (screen `flowwin/8-versions`).
   build if one exists. It resumes where it stopped.
 
 **R12 · Corrections.**
-- The cap stays at 64 lines (`flow/lexicon.py`) while Whisper ships. Lifting it
-  belongs to Whisper's removal (#46).
+- Applied in #46 and #77. Dictionary saves correction pairs without the
+  former 64-entry prompt limit. Plain lines remain intact and inactive.
+  [`test_correction_65_survives_restart_and_applies_in_dictate`](../tests/test_home_dictate.py#L81)
+  saves pair 65 through Home, reloads the file and checks that Dictate
+  applies both an earlier pair and the new pair.
+- [Retired decoder measurements](history/recognition.md) preserve the send-word
+  experiment, lexicon cost and translation task.
 - A fix made by hand is offered back on the pill as "Always write X as Y?" (ask
   first, 2026-08-01).
 - Teaching Refine by voice (area 16) is not in this redesign.
 
-**R13 · Languages.** The measurement of whether Parakeet v3 can be held to the chosen
-languages comes before the picker slice. Until then the picker records the answer and
-says it doesn't narrow detection yet (2026-12-11).
+**R13 · Languages.** #79 supersedes the proposed checklist. English only
+downloads automatically. Multilingual detects all 25 supported languages
+including English. See [build qualification](english-qualification.md).
 
 **R14 · Records.** `firstrun.json` (R11) holds:
 - step outcomes and times;
@@ -289,7 +342,9 @@ drawing on Tk/GDI+ or on a Mac (the limits are listed in
 
 ### 2026-12-11 — Corrections only, languages you speak, and Hindi said plainly
 
-Decided by Samar in the same design review as the two entries below. Not yet built.
+Decided by Samar in the same design review as the two entries below.
+This records the proposal at the time. See R12 and R13 above for the
+implemented scope and [retired behavior](history/recognition.md) for context.
 
 **Corrections only.** Parakeet ignores hotwords (`flow/parakeet.py`: "`hotwords` is
 accepted and ignored"), so on Parakeet a word added on its own changes nothing Flow
@@ -4426,3 +4481,42 @@ during cached model repair. The Mac CLI leaves hardware and weight selection to 
 The default Mac Python environment includes the CPU runtime so that a subsequent
 `uv sync` preserves cached offline dictation. Whisper dependencies continue to serve
 in-place migration and the Windows fallback. The Windows physical check is deferred.
+
+## 2026-12-16 — Read answers aloud applies to typed Ask questions
+
+This supersedes the typed-question silence rule. Sending a question from Home
+uses the same read-aloud setting as speaking it. The answer stays in the
+conversation without raising the pill panel. Muting still suppresses speech.
+
+## 2026-12-17 — Hands-free Ask and trusted project access
+
+Starting Hands-free explicitly requests spoken replies for the session.
+Muting during a reply also interrupts queued hands-free speech. The saved
+preference for ordinary Ask is unchanged by starting or ending Hands-free.
+
+For Ask in a selected trusted workspace, this supersedes the November 8 Kiro
+working-directory decision. All four CLIs read the current checkout in place.
+Kiro can start workspace programs before its tool policy applies. Flow refuses
+known local startup configuration in the project or its ancestors below the
+home directory, including MCP settings, hooks and agents. This guard is not
+a sandbox. Only select trusted folders. Refine and hands-free requests with
+project access disabled retain the isolated launch for Kiro.
+
+The real-workspace probe on macOS read an untracked source file and followed
+up across a permission change with each CLI. Regression tests cover launch
+directories, blocked startup configuration, project opt-out and file review.
+
+## 2026-12-17 — Native sessions for workspace and hands-free Ask
+
+Use the selected CLI’s planning mode and resume its session in the same
+workspace. Users want the project’s own setup and continuity with their IDE.
+This supersedes the Kiro startup filter above and earlier guarantees about
+disabling hooks and session storage for these Ask calls. Choosing a workspace
+trusts its startup configuration. Plan Mode requests planning and Flow asks
+before requesting implementation. The CLI governs actual tool access.
+
+These sessions skip Flow’s Answer style and Perspective prompts. Supply a
+Grill Me fallback only when requested and absent from the workspace.
+Flow History retention remains independent of native CLI session storage.
+The active conversation retains its turns until closed so scrollback and
+explicit Markdown export include the full retained discussion.

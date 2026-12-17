@@ -53,6 +53,8 @@ class BiasAwareAsr:
     """Returns one text normally and another when biased — a stand-in for a decoder
     that gets the command right once it knows what to listen for."""
 
+    supports_hotwords = True
+
     def __init__(self, finals: list[str], rescued: str = "") -> None:
         self.finals = list(finals)
         self.rescued = rescued

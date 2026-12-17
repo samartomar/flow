@@ -660,15 +660,15 @@ class TestAQuestionIsNeverSentOnItsOwn(unittest.TestCase):
         self.assertEqual(s.draft.text, "how do I widen a column")
 
 
-class TestAQuestionGoesThroughTheSelectedLens(unittest.TestCase):
-    """decisions.md 2026-11-24: the selected lens is a viewpoint the answer is given
-    from. No lens, the default, adds nothing - today's Ask."""
+class TestAQuestionGoesThroughTheSelectedPerspective(unittest.TestCase):
+    """decisions.md 2026-11-24: the selected perspective is a viewpoint the answer is given
+    from. No perspective, the default, adds nothing - today's Ask."""
 
-    def ask_with(self, lens="none", **profile):
+    def ask_with(self, perspective="none", **profile):
         from flow.profile import Profile
         import tempfile
         p = Profile(Path(tempfile.mkdtemp()) / "profile.json")
-        p.lens = lens
+        p.perspective = perspective
         for k, v in profile.items():
             setattr(p, k, v)
         s = Session(asr=FakeAsr(), mic=FakeMic(), profile=p)
@@ -682,39 +682,58 @@ class TestAQuestionGoesThroughTheSelectedLens(unittest.TestCase):
             s.pump_results()
         return s, call.call_args.args[0], p
 
-    def test_no_lens_adds_nothing(self):
-        _s, sent, _p = self.ask_with()
-        self.assertNotIn("lens", sent)
+    def test_answer_style_and_perspective_compose_independently(self):
+        _, sent, p = self.ask_with("business", answer_style="concise")
+        self.assertIn("Preferred answer style (Concise)", sent)
+        self.assertIn("Business perspective", sent)
+        self.assertIn("concise", p.answer_style_used)
+        self.assertIn("business", p.perspective_used)
+        _, sent, _ = self.ask_with(answer_style="detailed")
+        self.assertIn("Detailed", sent)
+        self.assertNotIn("perspective", sent)
 
-    def test_a_built_in_lens_is_carried_after_the_question(self):
+    def test_long_choices_keep_question_and_both_preferences(self):
+        _, sent, _ = self.ask_with("business", answer_style="concise",
+                                   answer_style_edits={"concise": "X" * 4000},
+                                   perspective_edits={"business": "Y" * 4000})
+        self.assertLessEqual(len(sent), 2000)
+        self.assertTrue(sent.startswith("should we ship the mac build first"))
+        self.assertIn("XXXXXXXX", sent)
+        self.assertIn("YYYYYYYY", sent)
+
+    def test_no_perspective_adds_nothing(self):
+        _s, sent, _p = self.ask_with()
+        self.assertNotIn("perspective", sent)
+
+    def test_a_built_in_perspective_is_carried_after_the_question(self):
         s, sent, p = self.ask_with("business")
         self.assertTrue(sent.startswith("should we ship the mac build first"))
-        self.assertIn("Answer through the Business lens", sent)
+        self.assertIn("Answer through the Business perspective", sent)
         self.assertIn("business point of view", sent)
         notes = [e.text for e in s.events() if e.kind == "note"]
-        self.assertTrue(any("through the Business lens" in n for n in notes), notes)
-        self.assertIn("business", p.lens_used)
+        self.assertTrue(any("through the Business perspective" in n for n in notes), notes)
+        self.assertIn("business", p.perspective_used)
 
-    def test_your_own_and_edited_lenses_send_their_own_words(self):
+    def test_your_own_and_edited_perspectives_send_their_own_words(self):
         _s, sent, _p = self.ask_with(
-            "my:pm", lenses=[{"key": "my:pm", "name": "PM", "instructions": "Scope first."}])
-        self.assertIn("Answer through the PM lens", sent)
+            "my:pm", perspectives=[{"key": "my:pm", "name": "PM", "instructions": "Scope first."}])
+        self.assertIn("Answer through the PM perspective", sent)
         self.assertIn("Scope first.", sent)
         _s, sent, _p = self.ask_with("architecture",
-                                     lens_edits={"architecture": "Boxes and arrows."})
+                                     perspective_edits={"architecture": "Boxes and arrows."})
         self.assertIn("Boxes and arrows.", sent)
 
-    def test_selecting_a_lens_is_saved_and_said(self):
+    def test_selecting_a_perspective_is_saved_and_said(self):
         from flow.profile import Profile
         import tempfile
         p = Profile(Path(tempfile.mkdtemp()) / "profile.json")
         s = Session(asr=FakeAsr(), mic=FakeMic(), profile=p)
         self.addCleanup(s.close)
-        self.assertTrue(s.select_lens("architecture"))
-        self.assertEqual(Profile(p.path).lens, "architecture")
-        self.assertIn("Ask answers through the Architecture lens now",
+        self.assertTrue(s.select_perspective("architecture"))
+        self.assertEqual(Profile(p.path).perspective, "architecture")
+        self.assertIn("Ask answers through the Architecture perspective now",
                       [e.text for e in s.events() if e.kind == "note"])
-        self.assertFalse(s.select_lens("memo"))
+        self.assertFalse(s.select_perspective("memo"))
 
 if __name__ == "__main__":
     unittest.main()

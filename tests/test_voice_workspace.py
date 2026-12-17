@@ -1,0 +1,150 @@
+"""The same workspace contract applies before any provider runs."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from flow import agents, refine
+from flow.voice_workspace import Conversation, ask_input
+
+
+class VoiceWorkspace(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "AGENTS.md").write_text("See docs/team.md", encoding="utf-8")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/team.md").write_text("Use short routes.", encoding="utf-8")
+        skill = self.root / ".agents/skills/grill-me/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("Ask about the route first.", encoding="utf-8")
+
+    def test_settings_interview_defers_to_workspace_skills(self):
+        q = "Grill me about saving settings with Google across Windows and Mac."
+        self.assertEqual(ask_input(q, self.root), q)
+        self.assertIn("Grill Me:", ask_input(q, self.root / "docs"))
+        self.assertIn("Grill Me:", ask_input("I have an idea to discuss", self.root / "docs"))
+        (self.root / ".git").mkdir()
+        self.assertEqual(ask_input(q, self.root / "docs"), q)
+        for text in ("Yes", "Does Grill Me work?", "Group the remaining questions."):
+            self.assertEqual(ask_input(text, self.root / "docs"), text)
+
+    def test_workspace_turns_use_native_planners_and_session_ids(self):
+        from flow.voice_stream import planner_args
+        for name, planner, resume in (("claude", "plan", "--resume"),
+                                      ("agy", "plan", "--conversation"),
+                                      ("kiro-cli", "kiro_planner", "--resume-id")):
+            voice = Conversation(native_id="session-id", provider=name)
+            q = "Which settings already have defaults?" * 500
+            with patch.object(refine, "_run", return_value=("a" * 10000, "")) as run:
+                answer, _ = refine.ask(q, cli=refine.named(name), conversation=voice,
+                                       context=["old"], cwd=str(self.root), use_acp=True)
+                self.assertEqual(len(answer), 10000)
+                args = run.call_args.args[0].argv
+                self.assertIn(planner, args)
+                self.assertEqual(args[args.index(resume) + 1], "session-id")
+                self.assertEqual(run.call_args.args[2], q)
+                self.assertEqual(Path(run.call_args.kwargs["cwd"]), self.root)
+                voice.implementing = True
+                self.assertNotIn(planner, planner_args(name, voice))
+                self.assertIn("session-id", planner_args(name, voice))
+
+    def test_codex_plan_and_handoff_use_same_thread(self):
+        with patch("flow.codex_daemon.Daemon") as factory:
+            d = factory.return_value.__enter__.return_value
+            d.call.side_effect = lambda *a, **kw: {"thread": {"id": "saved"}, "model": "m"}
+            voice = Conversation()
+            for mode, method in (("plan", "thread/start"), ("default", "thread/resume")):
+                voice.implementing = mode == "default"
+                d.next_note.side_effect = [
+                    {"method": "item/completed", "params": {"item": {"type": "plan", "text": "proposal"}}},
+                    {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}]
+                answer, _ = refine.ask("Discuss", cli=refine.named("codex"), conversation=voice,
+                                       cwd=str(self.root))
+                self.assertEqual(answer, "proposal")
+                self.assertEqual(factory.call_args.kwargs["cwd"], str(self.root))
+                start, turn = d.call.call_args_list[-2:]
+                self.assertEqual(start.args[0], method)
+                if voice.implementing:
+                    self.assertEqual(start.args[1]["threadId"], "saved")
+                self.assertEqual(turn.args[1]["collaborationMode"]["mode"], mode)
+                self.assertEqual(turn.args[1]["input"], [{"type": "text", "text": "Discuss"}])
+
+    def test_first_public_word_can_paint_before_sentence_end(self):
+        from flow.voice_stream import AnswerStream
+        seen = []
+        stream = AnswerStream("claude", seen.append)
+        stream.line('{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Existing"}}}')
+        self.assertEqual(seen, ["Existing"])
+
+    def test_inherited_git_paths_dont_redirect_ask(self):
+        from dataclasses import replace
+        for name in agents.NAMES:
+            cli = replace(refine.named(name), conversation=Conversation())
+            env = refine._agent_env(cli, {"Git_Dir": "/other", "GIT_WORK_TREE": "/other"})
+            self.assertNotIn("Git_Dir", env)
+            self.assertNotIn("GIT_WORK_TREE", env)
+
+
+class ProviderEvents(unittest.TestCase):
+    def test_tool_activity_is_status_only_for_all_agents(self):
+        import json
+        from flow.voice_stream import AnswerStream
+        for name, event in {
+            "codex": {"type": "item.started", "item": {"type": "command_execution"}},
+            "claude": {"type": "stream_event", "event": {"content_block": {"type": "tool_use"}}},
+            "kiro-cli": {"type": "sessionUpdate", "data": {"update": {"sessionUpdate": "tool_call"}}},
+            "agy": {"step_update": {"step_type": "view_file"}},
+        }.items():
+            conversation, chunks = Conversation(), []
+            reader = AnswerStream(name, chunks.append, conversation)
+            reader.line(json.dumps(event))
+            self.assertEqual(conversation.progress, "Checking project", name)
+            self.assertFalse(reader.failed)
+            self.assertFalse(chunks)
+
+    def test_quota_errors_are_not_answers(self):
+        from flow.voice_stream import AnswerStream
+        seen = []
+        stream = AnswerStream("claude", seen.append)
+        stream.line('{"type":"assistant","error":"rate_limit"}')
+        self.assertTrue(stream.limited)
+        self.assertEqual(seen, [])
+
+    def test_first_sentence_is_forwarded_without_waiting_for_64_characters(self):
+        import json
+        from flow.voice_stream import AnswerStream
+        seen = []
+        reader = AnswerStream("claude", seen.append)
+        reader.line(json.dumps({"type":"stream_event","event":{"delta":{
+            "type":"text_delta","text":"Start locally. That way"}}}))
+        self.assertEqual(seen, ["Start locally. That way"])
+
+    def test_four_providers_only_forward_public_answer_events(self):
+        import json
+        from flow.voice_stream import AnswerStream
+        for name, messages in {
+            "claude": [
+                {"type": "stream_event", "event": {"delta": {"type": "thinking_delta", "text": "private."}}},
+                {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Public."}}},
+                {"type": "result", "result": "Public."}],
+            "codex": [
+                {"type": "item.completed", "item": {"type": "reasoning", "text": "private."}},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "Public."}}],
+            "agy": [
+                {"event": "step_update", "step_update": {"step_type": "thinking", "text_delta": "private."}},
+                {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 1,
+                                                         "state": "ACTIVE", "text_delta": "Public."}}],
+            "kiro-cli": [
+                {"type": "sessionUpdate", "data": {"update": {"sessionUpdate": "tool_call", "text": "private."}}},
+                {"type": "sessionUpdate", "data": {"update": {"sessionUpdate": "agent_message_chunk",
+                                                               "content": {"type": "text", "text": "Public."}}}},
+                {"type": "runFinished", "data": {"status": "success", "finalText": "Public."}}],
+        }.items():
+            seen = []
+            reader = AnswerStream(name, seen.append)
+            for msg in messages:
+                reader.line(json.dumps(msg))
+            self.assertFalse(reader.failed, name)
+            self.assertEqual(seen, ["Public."], name)
+            if name != "agy":
+                self.assertEqual(reader.result, "Public.")

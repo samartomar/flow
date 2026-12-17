@@ -65,11 +65,10 @@ const data = {speech_model: {
     done_text: '400 MB', total_text: '640 MB'},
 }};
 const html = window.FlowSettings.render('speech', data, context);
-assert.match(html, /Downloading, 400 of 640 MB\. You can dictate meanwhile\./);
+assert.match(html, /Downloading, 400 MB of 640 MB\. You can dictate meanwhile\./);
 assert.match(html, /<progress[^>]*value="419430400"[^>]*max="671088640"/);
 assert.match(html, />Pause</);
-assert.match(html, /<select[^>]*aria-label="Speech build"/);
-assert.match(html, /<option value="int8" selected/);
+assert.match(html, />Cancel</);
 assert.equal((html.match(/settings-speech-build/g) || []).length, 1);
 (async () => {
   window.FlowSettings.action('speech', 'speech-download',
@@ -151,12 +150,12 @@ const context = {
   run: async (fn) => await fn(), show() {}, toast() {}, redraw() {},
 };
 const data = {
-  agent: {current: 'claude', label: 'Claude Code', choices: ['auto', 'claude', 'codex', 'kiro-cli']},
+  agent: {current: 'claude', label: 'Claude Code', choices: ['auto', 'claude', 'codex', 'kiro-cli', 'agy']},
   ask: {read_answers: false, speaks: true},
   projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site']},
 };
 let html = window.FlowSettings.render('agent', data, context);
-assert.match(html, /Your agent/);
+assert.match(html, /Default · Automatic/);
 assert.match(html, /Read answers aloud/);
 assert.match(html, /role="switch" aria-checked="false"/);
 assert.match(html, /Add a folder/);
@@ -169,12 +168,9 @@ assert.match(compactHtml, /…\/B10\/profile\/billing/);
 assert.match(compactHtml, /title="\/Users\/tester\/dev\/products\/flow-visual-fix-notes/);
 page.actions['settings-section']({dataset: {value: 'agent'}}, context);
 page.render(data, context);
-window.FlowSettings.action('agent', 'agent-choose', {}, context);
+window.FlowSettings.action('agent', 'agent-pin', {dataset:{name:'codex'}}, context);
 html = window.FlowSettings.render('agent', data, context);
-for (const label of ['Automatic', 'Claude Code', 'Codex', 'Kiro CLI']) assert.match(html, new RegExp(label));
-const select = {dataset: {settingsChange: 'agent'}, value: 'codex'};
-select.closest = () => select;
-listeners.change[0]({target: select, preventDefault() {}});
+for (const label of ['Automatic', 'Claude Code', 'Codex', 'Kiro CLI', 'Antigravity']) assert.match(html, new RegExp(label));
 window.FlowSettings.action('agent', 'read-answers', {getAttribute: () => 'false'}, context);
 window.FlowSettings.action('agent', 'project-select', {dataset: {path: '/work/export-service'}, getAttribute: () => 'false'}, context);
 window.FlowSettings.action('agent', 'project-add', {}, context);
@@ -188,10 +184,10 @@ assert.equal(empty.hidden, true);
 setTimeout(() => {
   try {
     assert.equal(JSON.stringify(calls), JSON.stringify([
-      ['agent', {cli: 'codex'}],
+      ['agents/preferences', {cli: 'codex'}],
       ['settings/read_answers', {on: true}],
       ['settings/workspace', {path: '/work/export-service'}],
-      ['settings/workspace/add', {}], ['settings'],
+      ['settings/workspace/add', {}], ['settings'], ['agents/catalog', {}],
     ]));
   } catch (error) { console.error(error); process.exit(1); }
 }, 20);
@@ -204,6 +200,111 @@ setTimeout(() => {
 
 
 class TestSpeechModelApi(unittest.TestCase):
+    def test_cached_switch_can_outlast_a_normal_frame_request(self):
+        import time
+        from flow import parakeet
+        from flow.home.bridge import CALL_TIMEOUT_SEC
+
+        h = Pumped(self)
+        h.home.build_choices = ("v2-int8", "int8")
+        # A native model load can keep the session from pumping for several
+        # seconds on Windows. One POST should suffice, even across this gap.
+        h.session.post(lambda: time.sleep(CALL_TIMEOUT_SEC + 0.25))
+        with mock.patch.object(parakeet, "model_present", return_value=True), \
+                mock.patch.object(parakeet, "missing_runtime", return_value=""), \
+                mock.patch.object(audio, "input_devices", return_value=[]):
+            status, page = h.call("POST", "/api/settings/build", {"build": "v2-int8"})
+        self.assertEqual(status, 200, page)
+        self.assertEqual(page["speech_model"]["active"], "v2-int8")
+
+    def test_switch_waits_for_speech_and_restores_the_cached_model_offline(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import numpy as np
+        from test_engine_switch import FakeEngine, FakeMic, pump, reloaded
+        from flow import parakeet
+        from flow.home import Home
+        from flow.session import Session
+
+        h = Pumped(self)
+        h.profile.speech_build = "v2-int8"
+        h.profile.save()
+
+        class SpeechEngine(FakeEngine):
+            def text(self, audio, **kwargs):
+                super().text(audio, **kwargs)  # Reject a decode on an unloaded engine.
+                return "Buenos días." if self.variant == "int8" else "Good morning."
+
+        english = SpeechEngine("parakeet", variant="v2-int8")
+        english.load()
+        session = Session(asr=english, mic=FakeMic(), profile=h.profile)
+        self.addCleanup(session.close)
+        session.engine_factory = lambda engine, variant: SpeechEngine(engine, variant=variant)
+        home = session.home = Home(session, profile=h.profile)
+        self.addCleanup(home.close)
+        home.build_choices = ("v2-int8", "int8")
+
+        def settings(**body):
+            method, path = ("POST", "/api/settings/build") if body else ("GET", "/api/settings")
+            result = pool.submit(home.api.handle, method, path, body)
+            self.assertTrue(pump(session, result.done))
+            status, page = result.result()
+            self.assertEqual(status, 200, page)
+            return page["speech_model"]
+
+        with ThreadPoolExecutor() as pool, \
+                mock.patch.object(parakeet, "model_present", return_value=True), \
+                mock.patch.object(parakeet, "missing_runtime", return_value=""), \
+                mock.patch.object(parakeet, "fetch", side_effect=AssertionError("offline")), \
+                mock.patch.object(audio, "input_devices", return_value=[]):
+            with mock.patch.object(session, "engine_factory", None):
+                card = settings(build="int8")
+                self.assertEqual((card["active"], card["state"]), ("v2-int8", "failed"))
+                self.assertIn("cannot switch", card["reason"])
+                self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+                settings(action="cancel")
+            with mock.patch.object(FakeEngine, "load", side_effect=RuntimeError("invalid weights")):
+                settings(build="int8")
+                card = settings()
+                self.assertEqual((card["active"], card["state"]), ("v2-int8", "failed"))
+                self.assertIn("invalid weights", card["reason"])
+                self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+                settings(action="cancel")
+            session._holding = True
+            card = settings(build="int8")
+            self.assertEqual((card["active"], card["state"]), ("v2-int8", "waiting"))
+            self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+            self.assertEqual(settings(action="cancel")["state"], "ready")
+            session._holding = False
+            self.assertEqual(settings()["active"], "v2-int8")
+            cached = {"v2-int8"}
+
+            def download(key, **kwargs):
+                if not online:
+                    raise parakeet.NotAvailable("offline")
+                cached.add(key)
+
+            with mock.patch.object(parakeet, "model_present", side_effect=lambda key: key in cached), \
+                    mock.patch.object(parakeet, "fetch", side_effect=download):
+                online = False
+                settings(build="int8")
+                card = settings()
+                self.assertEqual((card["active"], card["state"]), ("v2-int8", "failed"))
+                self.assertIn("offline", card["reason"])
+                self.assertEqual(reloaded(h.profile.path).speech_build, "v2-int8")
+                online = True
+                settings(build="int8")
+                self.assertTrue(pump(session, lambda: session.engine_variant == "int8"))
+
+            for key, expected in (("v2-int8", "Good morning."), ("int8", "Buenos días."),
+                                  ("v2-int8", "Good morning.")):
+                settings(build=key)
+                self.assertTrue(pump(session, lambda: session.engine_variant == key))
+                self.assertEqual(settings()["active"], key)
+                self.assertEqual(reloaded(h.profile.path).speech_build, key)
+                session.worker.submit_final(np.zeros(1600, dtype=np.float32))
+                self.assertTrue(pump(session, lambda: bool(session.draft.text)))
+                self.assertEqual(session.send(dictate=True), expected)
+
     def test_download_bytes_pause_and_resume_cross_the_public_settings_api(self):
         h = Pumped(self)
         h.home.build_choices = ("int8", "fp32")

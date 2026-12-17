@@ -286,11 +286,11 @@ def recorded() -> dict:
     """The same question as recall(), asked of real accented audio instead of strings.
 
     Everything above this line corrupts clean text the way ASR is *believed* to corrupt
-    it. This decodes what a person actually said, through the real final-tier model,
+    it. This decodes what a person actually said, through the default recognizer,
     and routes the transcript — so an accent that defeats the acoustic model and an
     accent that defeats the grammar both show up, and they show up separately.
     """
-    from flow.asr import WhisperTranscriber
+    from flow.parakeet import default_transcriber
 
     mf = Path(__file__).resolve().parent.parent / ".bench" / "recorded" / \
         "manifest-recorded.jsonl"
@@ -307,7 +307,7 @@ def recorded() -> dict:
 
     import numpy as np
 
-    asr = WhisperTranscriber()
+    asr = default_transcriber()
     root = mf.parent
     print(f"\nRECORDED — {len(commands)} spoken commands from "
           f"{len({r['speaker'] for r in commands})} speaker(s), decoded and routed\n")
@@ -335,7 +335,10 @@ def recorded() -> dict:
     print()
     for group, s in sorted(out.items()):
         print(f"  {group:<14}{s['hit']:>3}/{s['n']:<4} {s['hit'] / s['n']:>7.1%}")
-    return out
+    identity = bench_identity(device=asr.device)
+    identity["model"] = asr.identity()
+    asr.unload()
+    return {"identity": identity, **out}
 
 
 def main() -> None:
@@ -343,7 +346,7 @@ def main() -> None:
         rec = recorded()
         out = BENCH / "command-bench-recorded.json"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"identity": bench_identity(), **rec}, indent=1),
+        out.write_text(json.dumps(rec or {"identity": bench_identity()}, indent=1),
                        encoding="utf-8")
         print(f"\ndetail -> {out}")
         return

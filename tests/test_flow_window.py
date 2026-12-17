@@ -54,7 +54,7 @@ class Landing:
 def session(**changes):
     values = dict(
         conversation="conv-live", exchanges=[], asking=False, provider="claude",
-        target_app="Terminal", profile=SimpleNamespace(lens="none"),
+        target_app="Terminal", profile=SimpleNamespace(perspective="none"),
         jobs=SimpleNamespace(jobs=[]), speaker=SimpleNamespace(),
         draft=SimpleNamespace(text="", clear=mock.Mock(return_value="")), busy=False,
     )
@@ -64,7 +64,7 @@ def session(**changes):
     s.ask = mock.Mock(return_value="")
     s.new_conversation = mock.Mock()
     s.answer_job = mock.Mock(return_value=True)
-    s.select_lens = mock.Mock(return_value=True)
+    s.select_perspective = mock.Mock(return_value=True)
     return s
 
 
@@ -76,6 +76,30 @@ class TestWindowStates(unittest.TestCase):
 
     def window(self, s=None, landing=None):
         return FlowWindow(s or session(), self.store, landing=landing)
+
+    def test_delete_selected_note_removes_versions_without_resurrecting_tab(self):
+        w = self.window()
+        other = w.new_note("keep")
+        note = w.new_note("discard")
+        w.type_note("revision")
+        w.delete_library_item("note", note.id)
+        self.assertFalse(note.path.exists())
+        self.assertFalse(note.path.with_suffix(".versions.json").exists())
+        self.assertEqual(w.current.id, other.id)
+        self.assertEqual([tab.id for tab in w.tabs], [other.id])
+        w.capture_mode = "notes"
+        with self.assertRaises(ValueError):
+            w.delete_library_item("note", other.id)
+        self.assertTrue(other.path.exists())
+
+    def test_delete_ask_clears_active_context_and_removes_history(self):
+        s = session(history=mock.Mock(choice="keep"))
+        s.new_conversation.side_effect = lambda: setattr(s, "conversation", "fresh")
+        w = self.window(s)
+        w.open_conversation()
+        w.delete_library_item("conversation", "conv-live")
+        s.history.remove_conversation.assert_called_once_with("conv-live")
+        self.assertEqual([tab.id for tab in w.tabs], ["fresh"])
 
     def test_windows_expand_opens_the_same_document_in_home(self):
         home = SimpleNamespace(open=mock.Mock(return_value=""))
@@ -323,19 +347,19 @@ class TestWindowStates(unittest.TestCase):
         with mock.patch("flow.flow_window._system_dark", return_value=True):
             self.assertEqual(w.palette, __import__("flow.theme", fromlist=["DARK"]).DARK)
 
-    def test_lens_selection_repeats_only_after_again_as(self):
+    def test_perspective_selection_repeats_only_after_again_as(self):
         from flow.flow_window_tk import TkFlowWindow
 
         view = TkFlowWindow.__new__(TkFlowWindow)
-        view.window = mock.Mock(lens_repeat=False)
-        view._lens_selected("business")
-        view.window.choose_lens.assert_called_once_with("business")
+        view.window = mock.Mock(perspective_repeat=False)
+        view._perspective_selected("business")
+        view.window.choose_perspective.assert_called_once_with("business")
         view.window.again_as.assert_not_called()
 
-        view.window.lens_repeat = True
-        view._lens_selected("architecture")
+        view.window.perspective_repeat = True
+        view._perspective_selected("architecture")
         view.window.again_as.assert_called_once_with("architecture")
-        view.window.choose_lens.assert_called_once_with("business")
+        view.window.choose_perspective.assert_called_once_with("business")
 
     def test_empty_composer_never_submits_its_placeholder_as_a_question(self):
         from flow.flow_window_tk import TkFlowWindow

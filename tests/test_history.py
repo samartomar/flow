@@ -8,7 +8,7 @@ Pinned here:
   by count, a hand-broken line costing that line and not the page;
 - **the session records what happened**, never what it guessed: a handover as dictated or
   refined, a final's rejection as set aside, both halves of an Ask — and a typed question
-  from Flow Home is answered on the page, not read aloud and not raised on the pill;
+  from Flow Home stays on the page and respects the read-aloud preference;
 - **Flow Home's two pages** read and change all of it through the API: the choice, the
   retention, a fix that can reach the dictionary, a kept conversation carried on;
 - **Paste last** waits for the keys that asked for it, hands the foreground back after the
@@ -49,7 +49,7 @@ from flow.home import Home  # noqa: E402
 from flow.home import api as home_api  # noqa: E402
 from flow.home.demo import FakeSession  # noqa: E402
 from flow.profile import Profile  # noqa: E402
-from flow.session import CONVERSE, DICTATE, Event, Session  # noqa: E402
+from flow.session import CONVERSE, DICTATE, Session  # noqa: E402
 
 from test_artifact import FakeAsr, FakeMic, FakeSpeaker  # noqa: E402
 
@@ -224,6 +224,14 @@ class TestTheFileIsBoundedAndForgiving(unittest.TestCase):
                 h.add(DICTATED, f"entry {i}")
             texts = [e["text"] for e in h.entries()]
         self.assertEqual(texts, ["entry 4", "entry 3", "entry 2"])
+
+    def test_paste_last_fallback_cannot_resurrect_an_evicted_dictation(self):
+        h = kept(self)
+        with mock.patch.object(history, "MAX_ENTRIES", 1):
+            h.add(DICTATED, "past retention")
+            h.add(ASKED, "recent question")
+            self.assertEqual([row["kind"] for row in h.entries()], [ASKED])
+            self.assertIsNone(h.newest)
 
     def test_a_broken_line_costs_that_line_and_is_counted(self):
         where = folder(self)
@@ -595,14 +603,17 @@ class TestTheSessionRecordsAsks(unittest.TestCase):
         last = s.exchanges[-1]
         self.assertEqual((last["kind"], last["failed"]), (ANSWERED, "codex timed out"))
 
-    def test_a_typed_question_is_answered_on_the_page_and_not_read_aloud(self):
+    def test_composer_answers_follow_read_aloud_without_raising_the_pill(self):
         sp = FakeSpeaker()
         s, _h = session(self, speaker=sp)
         self.ask(s, typed=True)
         kinds = [ev.kind for ev in s.events()]
         self.assertIn("answer", kinds)
         self.assertNotIn("reply", kinds)
-        self.assertEqual(sp.said, [])
+        self.assertEqual(sp.said, ["ALTER TABLE."])
+        s.muted = True
+        self.ask(s, question="and now?", typed=True)
+        self.assertEqual(sp.said, ["ALTER TABLE."])
         self.assertEqual(s.exchanges[0]["via"], "typed")
         # The pill's mode is left alone: typing on the page is not a mode switch.
         self.assertEqual(s.mode, DICTATE)
@@ -637,6 +648,58 @@ class TestTheSessionRecordsAsks(unittest.TestCase):
         self.assertNotEqual(s.conversation, second)
         self.assertEqual(list(s.exchanges), [])
 
+    def test_typed_ask_reports_voice_dispatch_and_actual_playback(self):
+        speaker = FakeSpeaker()
+        s, _ = session(self, speaker=speaker)
+        s.diag = mock.Mock()
+        def start(text):
+            import time
+            speaker.playback_started = time.monotonic()
+            return True
+        speaker.say = start
+        self.ask(s, typed=True)
+        stages = [call.kwargs["effect"] for call in s.diag.write.call_args_list
+                  if call.args[0] == "ask_stage"]
+        self.assertEqual(stages, ["voice_dispatch", "playback_start"])
+        speaker.say = lambda text: False
+        self.ask(s, typed=True)
+        self.assertTrue(any(e.kind == "error" and "Playback failed" in e.text for e in s.events()))
+
+    def test_workspace_reopen_resumes_saved_provider_after_a_failed_turn(self):
+        root = str(folder(self))
+        s, h = session(self, refine_cwd=root)
+        for name in ("claude", "codex", "kiro-cli", "agy"):
+            for kind, text, fields in (
+                (ASKED, "Grill me about Google settings sync", {}),
+                (ANSWERED, "What about deletion?", {"cli": name, "native_id": "saved-session"}),
+                (ASKED, "Keep deletions local", {}),
+                (ANSWERED, "", {"failed": "timeout"}),
+            ):
+                h.keep(make_entry(kind, text, conv=name, ws=root, **fields))
+            h.flush()
+            saved = History(h.path, h.profile).conversation(name)
+            self.assertEqual(s.resume(name, saved), "")
+            with mock.patch("flow.session.ask", return_value=("OK", name)) as ask, \
+                    mock.patch.object(Session, "_provider", return_value=name):
+                self.assertEqual(s.ask("What about conflicts?"), "")
+                s.wait_idle(timeout=5)
+            self.assertEqual(ask.call_args.args[0], "What about conflicts?")
+            self.assertEqual(ask.call_args.kwargs["context"], [])
+            turn = ask.call_args.kwargs["conversation"]
+            self.assertEqual((turn.provider, turn.native_id), (name, "saved-session"))
+
+    def test_active_and_reopened_ask_keep_all_messages(self):
+        s, h = session(self)
+        for i in range(59):
+            self.ask(s, question=f"Question {i}", typed=True)
+        conv = s.conversation
+        saved = h.conversation(conv)
+        self.assertEqual(len(saved), 118)
+        self.assertEqual(list(s.exchanges), saved)
+        s.new_conversation()
+        self.assertEqual(s.resume(conv, saved), "")
+        self.assertEqual(list(s.exchanges), saved)
+
     def test_resume_rebuilds_the_thread_the_cli_is_told(self):
         s, _h = session(self)
         entries = [make_entry(ASKED, "first question", conv="c9"),
@@ -649,6 +712,17 @@ class TestTheSessionRecordsAsks(unittest.TestCase):
                                           "second question"])
         self.assertEqual(s.reply, "first answer")
         self.assertEqual(len(s.exchanges), 4)
+
+    def test_resume_refuses_to_move_questions_between_workspaces(self):
+        project = str(folder(self))
+        s, _ = session(self, refine_cwd=project)
+        current = s.conversation
+        for other in (None, str(folder(self))):
+            entries = [make_entry(ASKED, "private question", conv="old", ws=other)]
+            self.assertIn("workspace", s.resume("old", entries))
+            self.assertEqual(s.conversation, current)
+            self.assertFalse(s.thread.turns)
+        self.assertEqual(s.resume("old", [make_entry(ASKED, "same", ws=project)]), "")
 
     def test_resume_refuses_while_an_answer_is_coming(self):
         s, _h = session(self)
@@ -733,7 +807,8 @@ class TestTheHistoryPage(unittest.TestCase):
         store.add(DICTATED, "raw words", outcome="kept_as_said", style="Prompt", how="pasted")
         store.flush()
         _code, page = h.call("/api/history/list", {})
-        rows = {row["text"]: row for row in page["entries"]}
+        _code, unclear = h.call("/api/history/list", {"kind": "set_aside"})
+        rows = {row["text"]: row for row in page["entries"] + unclear["entries"]}
         expected = {
             "dictated words": ("dictated", False),
             "refined words": ("refined", False),
@@ -809,7 +884,8 @@ class TestTheHistoryPage(unittest.TestCase):
         self.assertTrue(page["paused"])
         target = page["entries"][0]["id"]
         _c, page = h.call("/api/history/delete", {"id": target})
-        self.assertEqual(page["counts"]["all"], 2)
+        self.assertEqual(page["counts"]["all"], 1)
+        self.assertEqual(page["counts"]["set_aside"], 1)
         self.assertEqual(h.call("/api/history/delete", {"id": target})[0], 400)
         _c, page = h.call("/api/history/clear", {})
         self.assertEqual(page["counts"]["all"], 0)
@@ -868,7 +944,7 @@ class TestTheHistoryPage(unittest.TestCase):
         h = Pumped(self, choice=KEEP)
         entry = h.session.history.add(SET_ASIDE, "check cube control")
         h.session.history.flush()
-        body = {"id": entry["id"], "wrong": "cube control", "right": "kubectl",
+        body = {"kind": "set_aside", "id": entry["id"], "wrong": "cube control", "right": "kubectl",
                 "always": True}
         code, answer = h.call("/api/history/fix", body)
         self.assertEqual(code, 200)
@@ -979,6 +1055,22 @@ class TestTheConversationsPage(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(page["current"]["conv"], "old")
         self.assertEqual(page["past"], [])
+
+    def test_confirmed_deletion_replaces_active_ask_and_forgets_its_history(self):
+        from flow.flow_notes import NoteStore
+        from flow.flow_window import FlowWindow
+        h = Pumped(self, choice=KEEP)
+        h.home.flow_window = window = FlowWindow(h.session, NoteStore(h.folder / "notes"))
+        conv = h.session.conversation
+        h.session.history.add(ASKED, "Delete me", conv=conv)
+        h.session.history.add(ASKED, "Keep me", conv="other")
+        window.open_conversation()
+        status, page = h.call("/api/ask/delete", {"conv": conv, "confirmed": True})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(page["current"]["conv"], conv)
+        self.assertEqual(window.current.id, h.session.conversation)
+        self.assertFalse(h.session.history.conversation(conv))
+        self.assertEqual(page["past"][0]["conv"], "other")
 
     def test_the_conversation_on_screen_cannot_be_deleted_from_under_it(self):
         h = Pumped(self, choice=KEEP)

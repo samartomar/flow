@@ -64,44 +64,10 @@ class FakeParakeet:
     @property
     def device(self) -> str:
         """Where it runs: the GPU build reports its backend, the others the CPU."""
-        return "cuda" if self.variant == "gpu" else "cpu"
-
-    def text(self, audio, *, final: bool = False, hotwords: str = "") -> str:
-        return ""
+        return "cuda" if self.variant in ("gpu", "v2-gpu") else "cpu"
 
     def unload(self) -> None:
         self.loaded = False
-
-
-class FakeTranscriber:
-    engine = "whisper"
-
-    def __init__(self) -> None:
-        self._asked = (None, None)
-        self.device = "cuda"
-        self.loading = False
-        self.loaded = True
-        self.lexicon = None
-        self.swaps: list[tuple] = []
-
-    @property
-    def asked(self):
-        return self._asked
-
-    @property
-    def names(self):
-        from ..asr import default_models
-
-        auto = default_models(self.device)
-        return (self._asked[0] or auto[0], self._asked[1] or auto[1])
-
-    def swap(self, partial, final, device=None) -> bool:
-        before = self.names
-        self._asked = (partial, final)
-        if device and device != "auto":
-            self.device = device
-        self.swaps.append((partial, final, device))
-        return before != self.names
 
     #: What the pretend decoder hears for each accuracy sentence: the kind of misses an
     #: accent produces, so the demo's check has something to show.
@@ -111,7 +77,7 @@ class FakeTranscriber:
         "Send the summary": "Send the summary to Semir and set up a meeting on Thursday afternoon.",
     }
 
-    def text(self, audio, *, final: bool = False, hotwords: str = "") -> str:
+    def text(self, audio, *, final: bool = False) -> str:
         """A take shorter than ten seconds is an accuracy sentence, heard in order; a
         longer one is the tuning passage. The pretend decoder cannot know which sentence
         was read, so it takes them in turn — the demo reads them in turn too."""
@@ -132,6 +98,12 @@ class FakeTranscriber:
 
     def take_confidence(self):
         return -0.31
+
+
+class FakeTranscriber(FakeParakeet):
+    def __init__(self):
+        super().__init__("v2-int8")
+
 
 
 class FakeMic:
@@ -353,6 +325,18 @@ class FakeSession:
         self.exchanges = [dict(e) for e in entries]
         return ""
 
+    def select_answer_style(self, key):
+        if self.profile is None or key not in self.profile.answer_style_keys():
+            return False
+        self.profile.answer_style = key
+        return self.profile.save()
+
+    def select_perspective(self, key):
+        if self.profile is None or key not in self.profile.perspective_keys():
+            return False
+        self.profile.perspective = key
+        return self.profile.save()
+
     def keep_note(self, text: str = "", question: str = "") -> bool:
         if not text:
             return False
@@ -378,13 +362,6 @@ class FakeSession:
     def warm(self) -> None:
         self.warmed += 1
 
-    def set_models(self, partial, final, device=None, *, installed_only=False) -> bool:
-        self.asr.swap(partial, final, device)
-        if self.profile is not None:
-            self.profile.partial_model, self.profile.final_model = partial, final
-            self.profile.save()
-        return True
-
     @property
     def engine(self) -> str:
         return self.asr.engine
@@ -409,9 +386,11 @@ class FakeSession:
         return self.engine_hard_refusal(name, variant) or self.busy
 
     def _want(self, name, variant) -> str:
-        want = (variant or getattr(self.profile, "parakeet_model", "auto")
-                if name == "parakeet" else "")
-        return "fp32" if want == "auto" else want
+        from .. import parakeet
+
+        if name != "parakeet":
+            return ""
+        return parakeet.resolve_variant(variant or getattr(self.profile, "parakeet_model", None))
 
     def set_engine(self, name, variant=None) -> bool:
         """Swap the pretend transcriber, or queue the swap while `busy`."""
@@ -434,8 +413,7 @@ class FakeSession:
                         "at": time.monotonic()}
         kept = getattr(self, "_kept", {})
         kept[(self.engine, self.engine_variant)] = self.asr
-        self.asr = kept.get((name, want)) or (FakeParakeet(want) if name == "parakeet"
-                                              else FakeTranscriber())
+        self.asr = kept.get((name, want)) or FakeParakeet(want)
         self._kept = kept
         if self.profile is not None:
             self.profile.engine = name
@@ -467,6 +445,7 @@ class FakeSession:
 
     def set_cli(self, cli) -> None:
         self.cli = cli
+        self.provider = cli.name if cli else "claude"
 
     def set_cli_model(self, model: str) -> None:
         self.cli_model = model.strip()
@@ -491,6 +470,9 @@ class FakeSession:
         return not self.muted
 
     def set_workspace(self, path) -> bool:
+        if self.asking or self.workspace == (path or None):
+            return False
+        self.new_conversation()
         self.workspace = path or None
         if self.profile is not None and path:
             self.profile.note_workspace(path)
@@ -711,12 +693,11 @@ def main(argv=None) -> int:
     ap.add_argument("--first-run", action="store_true",
                     help="open at the first run's eight steps, as a new profile does")
     ap.add_argument("--parakeet", action="store_true",
-                    help="pretend the Parakeet add-on and its model are installed, so the "
+                    help="pretend the Parakeet runtime and its model are installed, so the "
                          "Models page shows the engine choice enabled")
     ap.add_argument("--gpu-first-run", action="store_true",
                     help="pretend a first run on a PC with a GPU: the Parakeet GPU build is "
-                         "not installed and its background download is part way through, so "
-                         "the first run's model step shows that instead of Whisper's pair")
+                         "not installed and its background download is part way through")
     ap.add_argument("--old-voices", action="store_true",
                     help="pretend the Microsoft voices were added before October 2026 and "
                          "one is chosen: the service refuses that copy, so Preview says why "
@@ -730,19 +711,19 @@ def main(argv=None) -> int:
         parakeet.runtime_installed = lambda: (True, "")
         parakeet.gpu_backend = lambda: ("cuda", "")
         parakeet.model_present = lambda key, model_dir=None: not (
-            args.gpu_first_run and key == "gpu")
+            args.gpu_first_run and key == "v2-gpu")
     home, _session = build(kept=args.history)
     if args.old_voices:
         old_voices(home, _session)
     if args.gpu_first_run:
         import threading as _threading
 
-        from .models import PARAKEET_GPU, Download
-
-        home.gpu_auto = "fetch"
-        home.models.downloads._jobs[PARAKEET_GPU.name] = Download(
-            PARAKEET_GPU.name, done=int(PARAKEET_GPU.size * 0.43), total=PARAKEET_GPU.size,
-            then_use="engine", cancel=_threading.Event())
+        from .models import PARAKEET_V2_GPU, Download
+        home.build_choices = ("v2-gpu", "gpu")
+        home.default_build = home.requested_build = "v2-gpu"
+        home.models.downloads._jobs[PARAKEET_V2_GPU.name] = Download(
+            PARAKEET_V2_GPU.name, done=int(PARAKEET_V2_GPU.size * 0.43), total=PARAKEET_V2_GPU.size,
+            then_use="build", cancel=_threading.Event())
     page = "start" if args.first_run else "home"
     url = home.url(page)
     print(url, flush=True)

@@ -46,6 +46,41 @@ class TestAReleaseAfterAPauseStillPastes(unittest.TestCase):
     exact class of report this surface has drawn six times.
     """
 
+    def test_pause_final_in_flight_or_queued_at_release_is_never_stranded(self):
+        for busy in (True, False):
+            with self.subTest(busy=busy):
+                sent = []
+                s = session(state=State.LISTENING)
+                p = sending_pill(s, sent)
+                p._talk_start()
+                s.talk_end.return_value = False  # the gate already closed
+                s.busy = busy
+                s.worker.results_waiting = not busy
+                p._talk_end(send=True)
+                self.assertTrue(p._send_pending)
+                # The worker may finish between a frame's drain and busy check.
+                s.busy = False
+                s.worker.results_waiting = True
+                p._pump_send()
+                self.assertTrue(p._send_pending)
+                s.worker.results_waiting = False
+                s.draft.text = s.send.return_value = "final words"
+                p._pump_send()
+                p._pump_send()
+                self.assertEqual(sent, ["final words"])
+
+    def test_queued_partial_alone_does_not_send_an_older_draft(self):
+        sent = []
+        s = session(state=State.LISTENING, draft_text="old draft")
+        p = sending_pill(s, sent)
+        p._talk_start()
+        s.talk_end.return_value = False
+        s.worker.results_waiting = True
+        p._talk_end(send=True)
+        s.worker.results_waiting = False
+        p._pump_send()
+        s.send.assert_not_called()
+
     def test_a_release_after_a_trailing_pause_pastes_exactly_once(self):
         sent = []
         s = session(state=State.LISTENING)

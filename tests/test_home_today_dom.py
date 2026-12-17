@@ -107,6 +107,125 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.get_by_role("button", name="Search history")).to_have_count(0)
         expect(self.page.locator(".section-head h2")).to_have_text("Recent activity")
 
+    def test_profile_shows_google_identity_separately_from_first_sync(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        self.h.home.sync = sync = Sync(self.h.home, Account(), Vault())
+        self.addCleanup(sync.close)
+        sync.command({"action": "connect"})
+        self.load()
+        self.page.locator("#profile-button").click()
+        menu = self.page.locator(".home-pop:visible")
+        expect(menu).to_contain_text("Ada Lovelace")
+        expect(menu).to_contain_text("A@example.org")
+        expect(menu).to_contain_text("Connected to Google")
+        expect(menu).to_contain_text("Not synced yet")
+        expect(menu.locator("img")).to_have_count(0)
+        menu.get_by_role("link", name="Account and sync").click()
+        body = self.page.locator("[data-settings-body]")
+        expect(body).to_contain_text("A@example.org")
+        expect(body).to_contain_text("Not synced yet")
+        self.page.locator('[data-act="data-sync"]').click()
+        self.page.locator('[data-settings-modal] [data-act="data-sync-disconnect"]').click()
+        expect(body).not_to_contain_text("A@example.org")
+        self.page.keyboard.press("Escape")
+        self.page.locator("#profile-button").click()
+        expect(menu).not_to_contain_text("Ada Lovelace")
+        expect(menu).to_contain_text("Not signed in")
+
+    def open_sync_preview(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        self.google, self.vault = Account(), Vault()
+        self.h.home.sync = sync = Sync(self.h.home, self.google, self.vault)
+        self.addCleanup(sync.close)
+        sync.command({"action": "connect"})
+        self.load()
+        self.page.locator("#profile-button").click()
+        self.page.get_by_role("link", name="Account and sync").click()
+        self.page.get_by_role("button", name="Manage sync").click()
+        self.page.get_by_role("button", name="Sync Now").click()
+        expect(self.page.get_by_role("button", name="Approve sync")).to_be_visible()
+        self.disconnect = self.page.get_by_role("button", name="Disconnect", exact=True)
+
+    def assert_disconnected(self, surface):
+        expect(self.page.locator(surface).get_by_text("Not signed in", exact=True)).to_be_visible()
+        expect(self.page.get_by_role("button", name="Approve sync")).to_have_count(0)
+        expect(self.disconnect).to_have_count(0)
+        self.assertFalse(self.h.home.sync.profile()["review"])
+        self.assertFalse(self.vault)
+        self.assertFalse(self.google.files)
+
+    def test_profile_disconnect_with_pending_preview(self):
+        self.open_sync_preview()
+        self.page.goto("about:blank")
+        self.load()
+        self.page.locator("#profile-button").click()
+        expect(self.page.locator(".profile-pop")).to_contain_text("Review changes")
+        self.disconnect.click()
+        self.page.locator("#profile-button").click()
+        self.assert_disconnected(".profile-pop")
+
+    def test_settings_disconnect_with_pending_preview(self):
+        self.open_sync_preview()
+        self.page.reload()
+        expect(self.page.locator("[data-settings-body]")).to_contain_text("Review changes")
+        self.disconnect.click()
+        self.assert_disconnected("[data-settings-body]")
+
+    def test_disconnect_in_preview(self):
+        self.open_sync_preview()
+        self.disconnect.click()
+        self.assert_disconnected("[data-settings-body]")
+
+    def test_failed_disconnect_dismisses_discarded_preview_and_allows_retry(self):
+        from unittest.mock import patch
+        self.open_sync_preview()
+        with patch.object(self.vault, "delete", side_effect=OSError):
+            self.disconnect.click()
+            expect(self.page.locator("#toast")).to_contain_text("Cannot clear credentials")
+            expect(self.page.get_by_role("button", name="Approve sync")).to_have_count(0)
+        self.disconnect.click()
+        self.assert_disconnected("[data-settings-body]")
+
+    def test_background_sign_in_updates_account_without_reopening_dialog(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        import threading
+        ready = threading.Event()
+        class SlowAccount(Account):
+            def connect(self, cancel):
+                ready.wait(5)
+                return super().connect(cancel)
+
+        self.h.home.sync = sync = Sync(self.h.home, SlowAccount(), Vault())
+        self.addCleanup(sync.close)
+        self.addCleanup(ready.set)
+        self.load()
+        self.page.evaluate("location.hash = '#/settings/data'")
+        self.page.locator('[data-act="data-sync"]').click()
+        self.page.locator('[data-act="settings-modal-confirm"]').click()
+        self.page.get_by_role("button", name="Run in background").click()
+        ready.set()
+        expect(self.page.locator(".settings-account")).to_contain_text("Connected to Google")
+        expect(self.page.locator(".settings-modal")).to_have_count(0)
+
+    def test_account_photo_in_toolbar_menu_and_settings(self):
+        from flow.sync import Sync
+        from test_google_sync import Account, Vault
+        google = Account()
+        google.photo = lambda *_: ("data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        self.h.home.sync = sync = Sync(self.h.home, google, Vault())
+        self.addCleanup(sync.close)
+        sync.command({"action": "connect"})
+        self.load()
+        expect(self.page.locator("#profile-button img")).to_be_visible()
+        self.page.locator("#profile-button").click()
+        expect(self.page.locator(".home-pop:visible img")).to_be_visible()
+        self.page.get_by_role("link", name="Account and sync").click()
+        expect(self.page.locator(".settings-account img")).to_be_visible()
+
     def test_header_tools_and_earlier_days(self):
         def earlier(data):
             data["earlier"] = [{"day": "Yesterday", "count": 1,
@@ -123,7 +242,7 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.locator("html")).to_have_attribute("data-theme", "dark")
         self.page.locator('summary[aria-label="Profile"]').click()
         self.page.locator('.home-pop a[href="#/settings/data"]').click()
-        expect(self.page.locator("#settings-title")).to_have_text("Your data")
+        expect(self.page.locator("#settings-title")).to_have_text("Account & data")
 
     def test_paused_history_explains_why_new_words_are_missing(self):
         self.load(change=lambda data: data["history"].update(paused=True))
@@ -299,10 +418,10 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.locator(".day-one-tip [data-tab='notes']")).to_have_count(0)
         expect(self.page.locator('a[href="#/notes"]').first).to_be_visible()
 
-    def test_day_one_has_three_of_seven_download_and_real_choices(self):
+    def test_day_one_has_three_of_six_download_and_real_choices(self):
         self.load("day_one")
-        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
-        self.assertEqual(self.page.locator(".setup-today .check").count(), 7)
+        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 6")
+        self.assertEqual(self.page.locator(".setup-today .check").count(), 6)
         self.assertIn("400 of 640 MB", self.page.locator(".setup-download").inner_text())
         self.assertEqual(self.page.locator(".page-head [data-tab='notes']").count(), 0)
         self.assertIn("Nothing said yet", self.page.locator(".today-empty").inner_text())
@@ -314,8 +433,7 @@ class TestTodayRealDom(unittest.TestCase):
         with self.page.expect_request("**/api/history/choice") as kept:
             self.page.locator("[data-act='today-history-keep']").click()
         self.assertEqual(json.loads(kept.value.post_data), {"choice": "keep"})
-        self.page.locator("[data-act='today-languages']").click()
-        expect(self.page.locator(".listening-languages")).to_be_visible()
+        self.assertEqual(self.page.locator("[data-act='today-languages']").count(), 0)
 
     def test_no_agent_keeps_dictation_ready_and_opens_agent_settings(self):
         self.load(change=lambda data: data.update(agent_available=False))
@@ -527,7 +645,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertGreaterEqual(count["x"], heading["x"] + heading["width"])
         self.assertLessEqual(self.page.locator(".setup-count").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-count").evaluate("(el) => el.clientWidth"))
         self.assertLessEqual(self.page.locator(".setup-progress").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-progress").evaluate("(el) => el.clientWidth"))
-        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
+        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 6")
 
     def test_1024_at_200_percent_keeps_stopped_actions_visible_and_outside_message(self):
         failure = {"code": "core_crashed", "level": 4, "sentence": "Flow quit at 16:58",

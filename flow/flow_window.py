@@ -18,13 +18,15 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import kinds, theme
+from .exports import save_download
 from .flow_notes import ASK_LINE, REFINE_PROMPT, NoteStore, YOU_SAID, YOU_TYPED
-from .flow_window_model import JobView, job_view, lens_rows, version_rows
+from .flow_window_model import JobView, answer_style_rows, job_view, perspective_rows, version_rows
 
 WINDOW_W, WINDOW_H, STRIP_H = 460, 640, 44
 _SYSTEM_THEME = [0.0, False]
 _LINK = re.compile(r"\[([^]]+)]\((https?://[^)]+)\)")
 _INLINE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*)")
+_NOTE_INLINE = re.compile(r"`[^`]+`|\*\*[^*]+\*\*|(?<!\*)\*[^*]+\*(?!\*)|<u>[^<]+</u>")
 
 
 def _system_dark() -> bool:
@@ -53,7 +55,7 @@ def _system_dark() -> bool:
 
 
 def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
-                  palette=None) -> None:
+                  palette=None, *, editable=False) -> None:
     """Render a Markdown answer as Tk text, with semantic tags and real links."""
     opener = open_link or webbrowser.open
     if clear:
@@ -90,14 +92,18 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
 
     def _plain(text: str, tags=()) -> None:
         pos = 0
-        for match in _INLINE.finditer(text):
+        for match in (_NOTE_INLINE if editable else _INLINE).finditer(text):
             if match.start() > pos:
                 widget.insert("end", text[pos:match.start()], tags)
             token = match.group(0)
             if token.startswith("`"):
                 widget.insert("end", token[1:-1], (*tags, "code"))
-            else:
+            elif token.startswith("**"):
                 widget.insert("end", token[2:-2], (*tags, "bold"))
+            elif token.startswith("<u>"):
+                widget.insert("end", token[3:-4], (*tags, "underline"))
+            else:
+                widget.insert("end", token[1:-1], (*tags, "italic"))
             pos = match.end()
         if pos < len(text):
             widget.insert("end", text[pos:], tags)
@@ -115,7 +121,12 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             widget.insert("end", "\n", ("heading",))
         elif re.match(r"^\s*([-+*]|\d+[.)])\s+", raw):
             item = re.sub(r"^\s*([-+*]|\d+[.)])\s+", "", raw)
-            inline("• " + item, ("list",))
+            if editable and re.match(r"^\[([ xX])\] ", item):
+                inline(("☐ " if item[1] == " " else "☑ ") + item[4:], ("list",))
+            elif editable and re.match(r"^\d+[.)] ", raw):
+                inline(raw, ("list",))
+            else:
+                inline("• " + item, ("list",))
             widget.insert("end", "\n", ("list",))
         elif not raw.strip():
             widget.insert("end", "\n")
@@ -220,9 +231,11 @@ class FlowWindow:
         history = getattr(session, "history", None)
         self.conversations = ConversationStore(history) if history is not None else None
         self.tabs: list[FlowTab] = []
+        self.composer_drafts: dict[tuple[str, str], str] = {}
         self.current: FlowTab | None = None
         self.empty_notes = False
         self.in_home = False
+        self._home_ask_focus = None
         self.compact = sys.platform == "win32"
         self._compact_library = False
         self._expanded_library = True
@@ -237,8 +250,8 @@ class FlowWindow:
         self.ask_drawer = False
         self.versions_open = False
         self.selected_version = ""
-        self.lenses_open = False
-        self.lens_repeat = False
+        self.perspectives_open = False
+        self.perspective_repeat = False
         self.more_open = False
         self.composer_text = ""
         self.job_changes_open = False
@@ -281,6 +294,27 @@ class FlowWindow:
     def sidebar_visible(self) -> bool:
         return self._compact_library if self.compact else self._expanded_library
 
+    def home_ask_focus(self, item, focused: bool) -> None:
+        # A withdrawn Tk editor is also the backing store for Home. Its own
+        # keyboard focus cannot tell us which document is active in WebKit.
+        if (focused and self.in_home and self.current and self.current.kind == "conversation"
+                and self.current.id == item and not self.capture_mode):
+            self._home_ask_focus = (item, time.monotonic())
+        elif self._home_ask_focus and self._home_ask_focus[0] == item:
+            self._home_ask_focus = None
+
+    def insert_home_ask(self, text: str) -> bool:
+        if not self._home_ask_focus or not self.in_home or not self.visible or not self.view:
+            return False
+        item, seen = self._home_ask_focus
+        if (time.monotonic() - seen > 2 or self.capture_mode or not self.current
+                or self.current.kind != "conversation" or self.current.id != item):
+            return False
+        before = self.view.capture_input()
+        gap = " " if before and not before[-1].isspace() and text[:1].isalnum() else ""
+        self.view.set_capture_input(before + gap + text)
+        return True
+
     def dock_in_home(self) -> bool:
         home = getattr(self.session, "home", None)
         if getattr(home, "flow_window", None) is not self:
@@ -298,11 +332,14 @@ class FlowWindow:
     def toggle_compact(self) -> None:
         if self.compact and self.dock_in_home():
             return
+        returning_to_note = self.in_home and self.library_mode == "notes" and not self.capture_mode
         self.in_home = False
         self._flush_note()
         self.compact = not self.compact
         self._compact_library = False
         self._refresh()
+        if returning_to_note:
+            self.activate()
 
     def toggle_sidebar(self) -> None:
         if self.capture_mode:
@@ -313,6 +350,19 @@ class FlowWindow:
         else:
             self._expanded_library = not self._expanded_library
         self._refresh()
+
+    def unsent_questions(self) -> dict[str, str]:
+        """Return short labels for draft-only tabs, without persisting them in History."""
+        labels = {}
+        for tab in self.tabs:
+            if tab.kind != "conversation" or tab.exchanges:
+                continue
+            text = self.composer_drafts.get((tab.kind, tab.id), "")
+            if tab is self.current and self.view and not self.capture_mode:
+                text = self.view.capture_input()
+            if isinstance(text, str) and text.strip():
+                labels[tab.id] = text.strip()[:80]
+        return labels
 
     def library_items(self) -> list[dict]:
         """Keep Notes independent of History. Include the current unsaved Ask."""
@@ -330,6 +380,9 @@ class FlowWindow:
                 # A cleared or expired conversation must not reappear via
                 # an old in-memory tab. The active conversation stays usable.
                 if tab is not self.current and tab.id not in chats:
+                    draft = self.composer_drafts.get((tab.kind, tab.id), "")
+                    if not tab.exchanges and draft.strip():
+                        chats[tab.id] = dict(id=tab.id, title="Unsent draft", text=draft, at=0)
                     continue
                 recent = tab.exchanges[-1] if tab.exchanges else {}
                 row = chats.setdefault(tab.id, dict(id=tab.id, title=tab.title, text="",
@@ -367,6 +420,79 @@ class FlowWindow:
             self.open_conversation(item_id)
         else:
             self._refresh()
+
+    def delete_library_item(self, kind: str, item_id: str) -> None:
+        """Remove the selected item and retire any tabs that could reopen it."""
+        if not item_id or kind not in ("note", "conversation"):
+            raise ValueError("Choose a note or conversation first")
+        if self.capture_mode or self._dictating_note or self._live_tab is not None:
+            raise ValueError("Finish recording first")
+        if self._refining_note or getattr(self.session, "agent_busy", False) or self.session.asking:
+            raise ValueError("Wait for the current answer first")
+        self._flush_note()
+        selected = self.current and (self.current.kind, self.current.id) == (kind, item_id)
+        if kind == "note":
+            self.notes.delete(item_id)
+            if self._last_note and self._last_note.id == item_id:
+                self._last_note = None
+        else:
+            active = self.session.conversation == item_id
+            removed = self.conversations and self.conversations.history.remove_conversation(item_id)
+            if active:
+                self.session.new_conversation()
+            elif not removed and not self.composer_drafts.get((kind, item_id)):
+                raise ValueError("This conversation is already gone")
+        self.composer_drafts.pop((kind, item_id), None)
+        self.tabs[:] = [t for t in self.tabs if (t.kind, t.id) != (kind, item_id)]
+        if selected:
+            self.current = None
+            self._close_transients()
+            if kind == "conversation":
+                self.answer = self.streaming = self.composer_text = ""
+                self.open_conversation()
+                return
+            remaining = self.notes.list()
+            if remaining:
+                self.open_note(max(remaining, key=lambda n: n.versions[-1].at).id)
+                return
+            self.empty_notes = True
+        self._refresh()
+
+    def ask_workspaces(self):
+        """Use the running agent's folder, even if the saved preference differs."""
+        from .profile import path_key
+
+        current = getattr(self.session, "workspace", None) or ""
+        recent = getattr(getattr(self.session, "profile", None), "workspaces", ()) or ()
+        choices = {}
+        for path in (current, *recent):
+            if path:
+                choices.setdefault(path_key(path), path)
+        return current, list(choices.values())
+
+    def switch_ask_workspace(self, path: str) -> None:
+        """Move only the unsent text across the session's conversation boundary."""
+        from pathlib import Path
+        from .profile import path_key
+
+        s, tab = self.session, self.current
+        if self.capture_mode or self.library_mode != "ask" or not tab or tab.id != s.conversation:
+            raise ValueError("Return to the active chat after recording to change workspace.")
+        if getattr(s, "agent_busy", False) or s.asking or self.streaming:
+            raise ValueError("Wait for the answer before switching workspace.")
+        if path_key(path or None) == path_key(s.workspace):
+            return
+        if path and not Path(path).is_dir():
+            raise ValueError("That folder is no longer available. Choose another workspace.")
+        draft = self.view.capture_input()
+        self._keep_current_conversation()
+        if not s.set_workspace(path or None):
+            raise ValueError("Workspace unchanged. Check the folder and try again.")
+        # set_workspace starts a fresh thread but can retain the previous reply.
+        s.reply = ""
+        self.open_conversation()
+        self.view.set_capture_input(draft)
+        self.composer_drafts.pop((tab.kind, tab.id), None)
 
     def new_library_item(self) -> None:
         if self.capture_mode:
@@ -628,12 +754,26 @@ class FlowWindow:
 
     @property
     def ask_live(self):
-        return vars(self.session).get("ask_live") if sys.platform == "darwin" else None
+        return vars(self.session).get("ask_live")
 
     @property
     def live_available(self) -> bool:
         live = self.ask_live
-        return live is not None and getattr(live, "available", True)
+        return live is not None and (getattr(live, "hands_free", False) is True or
+                                     (sys.platform == "darwin" and getattr(live, "available", True)))
+
+    def toggle_hands_free(self) -> None:
+        live = self.ask_live
+        if live is None:
+            return
+        if live.enabled:
+            self.stop_live()
+        elif (self.can_ask and not self.capture_mode and not self.ask_recording
+              and not self.session.agent_busy and self.visible and not self.minimised
+              and (self.current is None or self.current.kind == "conversation")):
+            live.toggle(hands_free=True)
+            self._live_tab = self.current if live.enabled else None
+        self._refresh()
 
     def toggle_live(self) -> None:
         live = self.ask_live
@@ -647,8 +787,11 @@ class FlowWindow:
             self._live_tab = self.current if live.enabled else None
         self._refresh()
 
-    def stop_live(self) -> None:
+    def live_stopped(self) -> None:
         self._live_tab = None
+
+    def stop_live(self) -> None:
+        self.live_stopped()
         live = self.ask_live
         if live is not None and live.enabled:
             live.stop()
@@ -796,12 +939,12 @@ class FlowWindow:
         say(text)
         return True
 
-    def ask(self, question: str) -> str:
+    def ask(self, question: str, *, spoken=False) -> str:
         if self.capture_mode:
             return "Finish recording first"
         if not self.can_ask:
             return "no agent CLI found - choose an agent first"
-        why = self.session.ask(question)
+        why = self.session.ask(question, spoken=True) if spoken else self.session.ask(question)
         self.notice = why
         if not why:
             self._streaming_stopped = False
@@ -844,6 +987,23 @@ class FlowWindow:
         return []
 
     @property
+    def ask_progress(self):
+        if not self.session.asking and not self.streaming:
+            return ""
+        stage = getattr(getattr(self.session, "_voice_conversation", None), "progress", "")
+        stage = stage or ("Answering" if self.streaming else "Waiting for reply")
+        return f"{stage} · {int(getattr(self.session, 'waited', 0))} s"
+
+    def message_page(self, before=None):
+        """Page backwards by absolute entry position, stable while new replies arrive."""
+        entries = self.current_exchanges
+        end = len(entries) if before is None else before
+        if type(end) is not int or not 0 <= end <= len(entries):
+            raise ValueError("The conversation changed. Reopen it to continue.")
+        start = max(0, end - 24)
+        return start, entries[start:end]
+
+    @property
     def current_answer(self) -> str:
         if self.current is None or self.current.kind != "conversation":
             return ""
@@ -853,7 +1013,7 @@ class FlowWindow:
 
     def toggle_more(self) -> None:
         self.more_open = not self.more_open
-        self.lenses_open = False
+        self.perspectives_open = False
         self._refresh()
 
     def suggestions(self) -> list[str]:
@@ -863,33 +1023,108 @@ class FlowWindow:
 
     def update_composer(self, text: str) -> None:
         self.composer_text = text
-        self.lenses_open = text == "/" and self.current is not None \
+        self.perspectives_open = text == "/" and self.current is not None \
             and self.current.kind == "conversation"
-        if self.lenses_open:
-            self.lens_repeat = False
+        if self.perspectives_open:
+            self.perspective_repeat = False
         self._refresh()
 
-    def lens_rows(self):
-        return lens_rows(getattr(self.session, "profile", None))
+    def answer_style_rows(self):
+        return answer_style_rows(getattr(self.session, "profile", None))
 
-    def choose_lens(self, lens: str) -> bool:
-        if not self.session.select_lens(lens):
+    def choose_answer_style(self, key: str) -> bool:
+        if not self.session.select_answer_style(key):
             return False
-        self.lenses_open = False
+        self._refresh()
+        return True
+
+    def perspective_rows(self):
+        return perspective_rows(getattr(self.session, "profile", None))
+
+    def choose_perspective(self, perspective: str) -> bool:
+        if not self.session.select_perspective(perspective):
+            return False
+        self.perspectives_open = False
         self.more_open = False
         self._refresh()
         return True
 
-    def toggle_lenses(self) -> None:
-        self.lenses_open = not self.lenses_open
-        self.lens_repeat = self.lenses_open
+    def toggle_perspectives(self) -> None:
+        self.perspectives_open = not self.perspectives_open
+        self.perspective_repeat = self.perspectives_open
         self.more_open = False
         self._refresh()
 
-    def toggle_lens_choices(self) -> None:
-        self.lenses_open = not self.lenses_open
-        self.lens_repeat = False
+    def toggle_perspective_choices(self) -> None:
+        self.perspectives_open = not self.perspectives_open
+        self.perspective_repeat = False
         self.more_open = False
+        self._refresh()
+
+    @property
+    def native_session_id(self):
+        last = next((e for e in reversed(self.current_exchanges)
+                     if e.get("kind") == "answered" and not e.get("failed")), {})
+        return last.get("native_id", "")
+
+    def export_session(self):
+        """Export the full conversation independently of either view's scroll position."""
+        if self.session.asking:
+            raise ValueError("Wait for the reply to finish before exporting.")
+        messages = []
+        for entry in self.current_exchanges:
+            if entry.get("kind") == "asked":
+                speaker = "You"
+            elif entry.get("kind") == "answered":
+                speaker = entry.get("cli") or "Assistant"
+            else:
+                continue
+            text = entry.get("text") or entry.get("failed")
+            if text:
+                messages.append(f"## {speaker}\n\n{text}")
+        if not messages:
+            raise ValueError("No messages to export.")
+        header = "# Flow Ask"
+        if self.native_session_id:
+            header += f"\n\nSession ID `{self.native_session_id}`"
+        markdown = "\n\n".join([header, *messages]) + "\n"
+        try:
+            return save_download(time.strftime("Flow-Ask-%Y%m%d-%H%M%S"), ".md",
+                                 markdown.encode("utf-8"))
+        except OSError as exc:
+            raise ValueError("Could not save the conversation in Downloads.") from exc
+
+    def copy_session_id(self):
+        session_id = self.native_session_id
+        if not session_id or self.session.asking:
+            raise ValueError("Wait for the agent to return a session ID.")
+        self.view._copy(session_id)
+        self.notice = "Session ID copied"
+
+    @property
+    def plan_answer(self):
+        """Bind the switch to the visible answer and its native workspace session."""
+        from .profile import path_key
+
+        entries = self.current_exchanges
+        if not entries or self.capture_mode or self.session.asking:
+            return ""
+        last = entries[-1]
+        if (last.get("kind") == "answered" and last.get("native_id")
+                and last.get("ws") and path_key(last["ws"]) == path_key(self.session.workspace)
+                and not last.get("implemented")):
+            return last["id"]
+        return ""
+
+    def implement_plan(self, answer_id):
+        active = self.session.exchanges
+        if (not answer_id or self.plan_answer != answer_id
+                or not active or active[-1].get("id") != answer_id):
+            raise ValueError("The plan changed. Check the latest answer.")
+        why = self.session.ask("Yes, implement this plan.", implement=True)
+        if why:
+            raise ValueError(why)
+        self._streaming_stopped = False
         self._refresh()
 
     def answer_actions(self, text: str) -> list[tuple[str, Callable, bool]]:
@@ -898,18 +1133,18 @@ class FlowWindow:
             ("To a note", lambda: self.to_note(text), False),
             ("Keep", lambda: self.keep(text), False),
             ("Read aloud", lambda: self.read_aloud(text), False),
-            ("Again as", self.toggle_lenses, False),
+            ("Again as", self.toggle_perspectives, False),
         ]
 
-    def again_as(self, lens: str) -> str:
+    def again_as(self, perspective: str) -> str:
         question = next((e.get("text", "") for e in reversed(
             self.current_exchanges) if e.get("kind") == "asked"), "")
         if not question:
             return "ask something first"
-        if not self.session.select_lens(lens):
-            return "that lens is not available"
-        self.lenses_open = False
-        self.lens_repeat = False
+        if not self.session.select_perspective(perspective):
+            return "that perspective is not available"
+        self.perspectives_open = False
+        self.perspective_repeat = False
         self.more_open = False
         return self.ask(question)
 
@@ -965,10 +1200,31 @@ class FlowWindow:
         self.previewing = False
         self.ask_drawer = False
         self.versions_open = False
-        self.lenses_open = False
+        self.perspectives_open = False
         self.more_open = False
         self.selected_version = ""
         self.job_changes_open = False
+
+    def open_notes_shortcut(self) -> None:
+        """A tap hides focused Notes or resumes the most recent note ready for typing."""
+        if self.capture_mode or self._dictating_note:
+            return
+        if (self.visible and self.activated and not self.minimised and not self.in_home
+                and self.library_mode == "notes" and self.view and self.view.has_focus()):
+            self._flush_note()
+            self.close()
+            return
+        # Undocked Mac shortcuts open the small writing panel. A docked
+        # editor can still have an autosave pending, so leave it in Home.
+        if sys.platform == "darwin" and not self.in_home:
+            self.compact = True
+        self.open("notes")
+        if self.current is None:
+            self.new_note()
+        if self.in_home:
+            self.dock_in_home()
+        else:
+            self.activate()
 
     def open(self, tab: str = "", item: str = "") -> None:
         if self.capture_mode and (item or self.capture_mode != "ask" or tab != "conversation"):
@@ -1068,7 +1324,14 @@ class FlowWindow:
             return
         self._keep_current_conversation()
         if tab.kind == "conversation" and tab.id != getattr(self.session, "conversation", ""):
-            if self.conversations is not None:
+            if not tab.exchanges and self.composer_drafts.get((tab.kind, tab.id)):
+                if self.session.asking or getattr(self.session, "agent_busy", False) is True:
+                    raise ValueError("Wait for the current answer before changing conversations")
+                # A never-sent question has no history to resume. Start with a
+                # clean thread and restore the original in-memory composer.
+                self.session.new_conversation()
+                self.session.conversation = tab.id
+            elif self.conversations is not None:
                 why = self.conversations.resume(self.session, tab.id)
                 if why:
                     raise ValueError(why)
@@ -1140,6 +1403,8 @@ class FlowWindow:
             events = getattr(self.session, "events", None)
             if callable(events):
                 pending = events()
+        # Deltas are cumulative. Draw only the newest one per UI frame.
+        partial = False
         for event in pending:
             kind, text = event.kind, event.text
             if kind == "draft" and self._dictating_note and text.strip():
@@ -1171,12 +1436,18 @@ class FlowWindow:
                     self.answer = text
                     if self.current is not None:
                         self.current.drawer_answer = text
+                partial = True
+                continue
             elif kind in ("reply", "answer"):
+                partial = False
                 self.streaming = ""
                 self.answer = text
                 if self.ask_drawer and self.current is not None:
                     self.current.drawer_answer = text
             elif kind == "error":
+                if not self.session.asking:
+                    self.streaming = ""
+                    partial = False
                 self.notice = text
             elif kind == "conversation":
                 self.answer = ""
@@ -1188,6 +1459,8 @@ class FlowWindow:
                 # The pill owns these updates. Rebuilding Notes on every
                 # dictation frame destroys the focused editor before delivery.
                 continue
+            self._refresh()
+        if partial:
             self._refresh()
         if self._dictation_stopping and not getattr(self.session, "busy", False):
             clear = getattr(getattr(self.session, "draft", None), "clear", None)

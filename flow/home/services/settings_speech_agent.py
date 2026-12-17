@@ -6,43 +6,30 @@ from ..models import BY_VARIANT, human
 def speech_card(api) -> dict:
     from ..api import ENGINE_NAMES
 
-    asr = getattr(api.session, "asr", None)
-    engine = getattr(asr, "engine", "") or ""
-    variant = getattr(asr, "variant", "") or getattr(api.profile, "speech_build", "") \
-        if api.profile is not None else getattr(asr, "variant", "") or ""
-    names = getattr(asr, "names", ()) if engine == "whisper" else ()
-    active = variant or (names[-1] if names else ENGINE_NAMES.get(engine, engine or "Speech model"))
-    spec = BY_VARIANT.get(variant)
-    configured = list(getattr(api.home, "build_choices", ()) or ())
-    choices = list(dict.fromkeys(choice for choice in configured if choice in BY_VARIANT))
+    asr = api.session.asr
+    builds = api._speech_builds()
+    active = builds["active_build"] or {}
+    options = builds["options"]
+    choices = [row["key"] for row in options]
+    status = builds["switch"] or {}
+    state = status.get("state")
+    if not builds["requested"] or state in (None, "done"):
+        state = "ready" if asr.loaded else "loading" if getattr(asr, "loading", False) else "not loaded"
+    label = active.get("label") or ENGINE_NAMES.get(builds["engine"], builds["engine"])
     card = {
-        "active": active,
-        "engine": engine,
-        "state": "loading" if getattr(asr, "loading", False)
-        else "ready" if getattr(asr, "loaded", False) else "not loaded",
-        "size_text": human(spec.size) if spec is not None else "",
+        "active": builds["active"], "engine": builds["engine"],
+        "label": label if asr.loaded else "Not loaded",
+        "backend": builds["backend"], "options": options,
+        "active_build": active, "requested": builds["requested"],
+        "state": state, "reason": status.get("reason", ""),
         "choices": choices if len(choices) >= 2 else [],
         "show_selector": len(choices) >= 2,
-        "dictation_available": bool(getattr(asr, "loaded", False)),
+        "dictation_available": bool(asr.loaded),
         "download": None,
     }
-
-    requested = getattr(api.home, "requested_build", "") or variant
-    card["requested"] = requested if requested in choices else active
-    requested_spec = BY_VARIANT.get(requested)
-    if requested_spec is None:
-        return card
-    job = api.home.models.downloads.jobs().get(requested_spec.name)
-    if job is None or job.state not in ("running", "paused", "failed"):
-        return card
-    card["state"] = "downloading" if job.state == "running" else job.state
-    card["download"] = {
-        **job.public(),
-        "name": job.name,
-        "build": requested,
-        "done_text": human(job.done),
-        "total_text": human(job.total),
-    }
+    if "downloaded" in status:
+        card["download"] = {**status, "build": status["variant"],
+                            "done_text": status["downloaded"], "total_text": status["download_size"]}
     return card
 
 
@@ -50,11 +37,14 @@ def change_build(api, body: dict) -> None:
     from ..api import ApiError
 
     action = body.get("action", "")
+    if action == "cancel":
+        api.model_build_cancel({})
+        return
     if not action:
         api.model_build(body)
         return
     if action not in ("pause", "resume"):
-        raise ApiError("the model action is pause or resume")
+        raise ApiError("the model action is pause, resume or cancel")
     variant = body.get("build") or getattr(api.home, "requested_build", "") \
         or getattr(api.session, "engine_variant", "")
     spec = BY_VARIANT.get(variant)
@@ -74,11 +64,15 @@ def _has_live(api) -> bool:
 
 
 def live_settings(api) -> dict:
+    result = {}
+    if getattr(api.session, "ask_live", None) is not None and api.profile:
+        result = {"hands_free_enter": api.profile.send_enter_word,
+                  "hands_free_excerpts": api.profile.hands_free_excerpts}
     if not _has_live(api):
-        return {}
+        return result
     from ...live_models import packs
 
-    return {"ask_live": {
+    return {**result, "ask_live": {
         "enabled": bool(getattr(api.profile, "ask_live_enabled", False)),
         "packs": [{**pack, "size": human(pack["bytes"])} for pack in packs()],
     }}
@@ -87,6 +81,20 @@ def live_settings(api) -> dict:
 def change_live(api, body: dict) -> None:
     from ..api import ApiError
 
+    if set(body) == {"hands_free_excerpts"}:
+        enabled = body["hands_free_excerpts"]
+        if not isinstance(enabled, bool) or not api.profile:
+            raise ApiError("Choose whether to include project excerpts")
+
+        def save_excerpts():
+            before = api.profile.hands_free_excerpts
+            api.profile.hands_free_excerpts = enabled
+            if not api.profile.save():
+                api.profile.hands_free_excerpts = before
+                raise ApiError("Could not save the project preference")
+
+        api._call(save_excerpts)
+        return
     if not _has_live(api):
         raise ApiError("Ask Live is available in the Mac app with a saved profile", 404)
 

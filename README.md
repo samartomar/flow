@@ -86,12 +86,13 @@ flow
 ```
 
 After a tool install, run `flow` from any directory. Use `uv run flow` inside a
-Flow source checkout. The Windows zip and Scoop build include Piper for offline
+Flow source checkout. Both include ONNX Runtime for CPU dictation and PyAV for audio decoding.
+The Windows zip and Scoop build include Piper for offline
 voices and edge-tts for Natural voices. With the Python install, add those engines
 with the `voice` and `edge` extras. See [the guide](docs/guide.md#with-uv--nothing-to-clone)
 for the install command and CUDA setup.
 
-On first run, Windows Setup and the portable package download one multilingual Parakeet v3
+On first run, Windows Setup and the portable package download one English-only Parakeet v2
 build for your hardware. Flow Home shows the download progress.
 
 ### macOS
@@ -103,9 +104,10 @@ words are pasted into the app you were in, and replies are spoken with the Mac's
 voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
 
 Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
-into `~/Applications`. The Mac selects the qualified multilingual v3 build for its hardware.
+into `~/Applications`. The Mac selects the qualified English v2 build for its hardware.
 A normal `uv sync` includes the CPU runtime. Flow downloads the int8 weights when it
-selects CPU. Open the app from Spotlight or Finder. Its
+selects CPU. Open the app from Spotlight or Finder. The pill appears by
+default. Settings remembers whether to show it at launch. The app’s
 menu-bar icon shows a microphone while Flow listens and a speaker while it talks, and
 holds Open Flow, Paste last, Show the pill, Pin to <app>, the mode and Quit. The first
 time, Flow asks for three permissions, each naming Flow:
@@ -148,9 +150,17 @@ spoken corrections work without either. [The guide](docs/guide.md#install) has t
 6. For hands-free dictation, tap <kbd>Ctrl</kbd>+<kbd>Win</kbd> once. Speak and pause
    to paste each phrase. Tap again to stop.
 
-The first run proves eight steps in order: welcome, permissions, keys, microphone,
-languages, style, practice and History, then a send-off with the model download. You can
-skip setup.
+Flow cleans up common hesitation sounds and repeated starts locally. Use Refine
+for a broader rewrite. If you keep History, pauses in a hands-free recording
+share an entry. Open **What Flow heard** to check the original wording or
+**Unclear speech** to recover speech that Flow set aside.
+
+To continue hands-free dictation in Ask on Mac, unpin the other app and
+select a conversation in Flow Home. With the question field focused,
+dictation appends to the draft. Press **Send** when ready.
+
+Setup checks permissions, keys and the microphone, then offers writing styles,
+practice and History. The English model downloads automatically. You can skip setup.
 
 ## Type, Refine, Ask
 
@@ -166,7 +176,7 @@ words are in. Change mode from the pill's right-click menu or with
 | Ask | violet | On Mac, the answer and follow-ups stay in the same conversation window. |
 
 **Refine on Mac.** Press **Control+1** to start recording and again to finish.
-Open **Flow Home → Refine → Style for each app** to assign a style to an app.
+Open **Flow Home → Writing styles** to assign a style to an app.
 For other apps, **When no app is configured** lets you open Notes, insert directly
 or copy to the clipboard. The last two options use your default style.
 
@@ -177,7 +187,11 @@ or **Insert** to send the current text back to the captured destination.
 Press **Control+1** while editing a note to choose a style for that note.
 Use **Control+2** to ask a question in the conversation window.
 
-**Choose how Refine writes.** Open **Flow Home → Refine** or use the pill’s right-click
+Choose **Delete** in the library or the trash button in Flow Home. Confirming
+removes that note and its saved versions or that Ask conversation and its
+messages. Copies you pasted elsewhere remain there.
+
+**Choose how Refine writes.** Open **Flow Home → Writing styles** or use the pill’s right-click
 menu. Choose Prompt, Email, Chat message, or Tidy up. In Flow Home you can edit any
 style, add your own, or set one for a particular program. Select Email before dictating
 an email. Saying *"make it an email"* types those words.
@@ -187,9 +201,35 @@ and say *"add that it’s due Friday"*. Flow replaces the email in place. Say *"
 start a new piece. Editing the text yourself or changing windows or styles also starts
 a new piece.
 
-**Choose how Ask answers.** In **Flow Home → Lenses**, leave **No lens** selected for a
-plain answer, choose a viewpoint such as Business, or create your own. Turn on
-**Read answers aloud** here if you want speech. It’s off by default.
+**Transform text once.** Open **Flow Home → Transforms** to try Polish, Refine
+prompt, Make concise, Make a list, Professional or Simplify. Edit a card to
+change its rules and preview your own text, or create a custom transform.
+Choosing a transform sends the text to your configured agent and applies
+the rewrite in place. Select **See changes** to compare, copy, retry or undo.
+The writing style and Ask preferences stay unchanged. Press **Esc** to cancel.
+
+In Flow Home press **⌘⇧K** on Mac or **Ctrl+Shift+K** on Windows to find a
+transform. In an expanded note or Ask draft, select text first to rewrite only
+that part. With no selection the whole draft is used. Ask never sends the draft
+as a question. In History, use **More → Transform a copy**.
+
+On Mac, assign a shortcut to a transform and press it in a supported editable
+field. Flow uses your selection, then the readable field if nothing is selected.
+An empty field can use the last successfully pasted dictation for 60 seconds.
+Flow checks the destination again before inserting. If you switch apps or edit
+the destination while it works, use **Copy result** to keep the rewrite.
+Undo and retry require an unchanged, readable field. For editors that expose
+only a selection, use the app’s own Undo. Transforms accept up to 3,000 words
+and 48,000 characters within the request size limit.
+
+**Choose how Ask answers.** Workspace and hands-free sessions use the CLI’s own
+instructions and skip Flow’s Answer style and Perspective. For other Ask sessions,
+select an **Answer style** in **Flow Home → Ask**
+for the format and a **Perspective** for the viewpoint. Try **Bullet points**
+with **Business** for a list focused on value, cost and risk. Choose **Default**
+and **No perspective** to leave both open. Each selection stays in effect until
+you change it. Use **Manage** to edit instructions or turn on **Read answers
+aloud**, which is off by default.
 
 Point Refine and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
 and the answers are about your code.
@@ -245,10 +285,14 @@ voice profile all stay local, and no API key is read, stored or passed anywhere 
 
 A few things do go out, and only when you use them:
 
+- [Google Drive sync](docs/proposals/portable-settings/google-drive.md) sends only
+  approved preferences and dictionary categories to private Drive app data.
+  Sign-in and daily sync are optional. Offline export works without Google.
 - A draft you refine or a question you ask goes to that agent CLI's cloud, along with your
-  workspace path if you set one. On your PC, `codex` and `claude` are told to keep no
-  record of the call and to leave your hooks out of it; `kiro-cli` has no switch for
-  keeping no record. Flow uses the foreground program locally to apply any style you
+  workspace path if you set one. Workspace and hands-free Ask use native CLI
+  sessions. Agents may retain conversations independently of Flow History.
+  Use trusted workspaces because configured hooks, tools and startup programs
+  can run during planning. Flow uses the foreground program locally to apply any style you
   assigned to it. Window titles are never stored or sent.
 - Dictation that uses the clipboard is marked to be excluded from OS clipboard history on Windows and macOS.
 - If you choose one of Microsoft's natural voices to read answers, the text of each answer
@@ -261,21 +305,17 @@ doc.
 
 ## Known limits
 
-- Flow's default speech model, Parakeet v3, hears 25 European languages, detected as you
-  speak, and writes the language you spoke. Spoken commands (*"scratch that"*,
+- Flow starts with English-only Parakeet TDT v2. Choose **Multilingual** in
+  **Settings → Speech** to download Parakeet TDT v3. It detects 25 languages,
+  including English, and writes the language you spoke. Spoken commands (*"scratch that"*,
   *"change X to Y"*, *"boom"*) are English.
-- Hindi isn't one of the 25. Today the Whisper GPU models (`large-v3` and `small`) hear
-  Hindi and Hinglish and write them as English. That path goes when Whisper is retired,
-  and after that Hindi speech isn't supported. English with an Indian accent is, and it's
+- Hindi and Hinglish dictation are unsupported. English with an Indian accent is, and it's
   measured on the accent benchmark.
 - Corrections have to be phrased as commands. *"delete the bit about the standup"* works;
   *"I feel it should not contain the summary"* gets typed as words.
 - With Parakeet, a word added on its own doesn't change what Flow hears. Corrections do:
   "when Flow writes this, write that", and Flow offers one when you fix the same word
-  twice. On a Whisper model the word list still steers recognition, and cuts both ways: it
-  recovers 27–34% of the rare words the model missed, but raises the error rate by 14–38%
-  on speech that doesn't contain them (measured on EdAcc with `small.en`), so add the
-  words you say often, not every word you know.
+  twice.
 - The live preview refreshes about once a second and is shown dimmed. The final text
   always replaces it.
 - How accurate it is depends on your voice. Flow Home ▸ Voice ▸ **How well Flow hears you**
@@ -316,6 +356,7 @@ edge-tts, and FFmpeg with additional codecs. Their licenses and source locations
 beside `flow.exe`. [Third-party notices](packaging/THIRD-PARTY-NOTICES.md)
 
 The Parakeet engine Flow recognises speech with runs NVIDIA's
+[Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) or
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC-BY-4.0,
 converted and quantised copies by [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
 and [mudler](https://huggingface.co/mudler/parakeet-cpp-gguf)) through

@@ -18,7 +18,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # sibling helpers
@@ -28,7 +27,6 @@ from flow.refine import MAX_CHARS  # noqa: E402
 from flow.session import (  # noqa: E402
     AUTO_ASK_SEC, CONVERSE, GROUNDING, Session, ask_framing,
 )
-from flow.thread import CONTEXT_CHARS  # noqa: E402
 from cli_env import cli_on_path  # noqa: E402
 
 
@@ -135,13 +133,7 @@ class TestWhereTheQuestionIsAskedFrom(Temp):
 
 
 class TestTheQuestionAsksForAnAnswer(Temp):
-    """What `_invoke` actually receives — asserted there, not at `ask()`'s door.
-
-    This class used to pin the opposite (`test_it_says_what_the_conversation_is_for`
-    asserted "refine" and "prompt" in the framing) and it was green through the whole of
-    root 1: three outside users asked questions and got their phrasing critiqued, because
-    the framing told codex to critique it and codex obeyed. The inversion is the item.
-    """
+    """Check the prompt and working directory at the provider boundary."""
 
     def framed(self, question: str, workspace=None, context=()) -> str:
         seen: list[str] = []
@@ -151,15 +143,12 @@ class TestTheQuestionAsksForAnAnswer(Temp):
             s.thread.add(turn)
         s.thread.add(question)
 
-        def fake_invoke(cli, prompt, **kw):
+        def fake_invoke(cli, model, effort, prompt, **kw):
             seen.append(prompt)
+            self.sent_cwd = kw["cwd"]
             return "an answer", ""
 
-        # `cli_on_path` because `_invoke` is only reached once `_invoke_any` has found
-        # a CLI to reach it with, and that lookup is a PATH lookup. Without it this
-        # asserts nothing on a machine with no agent CLI installed — which is how a
-        # clean CI runner found it.
-        with cli_on_path(), mock.patch("flow.refine._invoke", fake_invoke):
+        with cli_on_path(), mock.patch("flow.refine._call", fake_invoke):
             s._start_ask(question)
             s.wait_idle(timeout=5.0)
         s.close()
@@ -167,25 +156,13 @@ class TestTheQuestionAsksForAnAnswer(Temp):
         return seen[0]
 
     def test_the_draft_and_the_workspace_both_reach_the_cli(self):
-        prompt = self.framed("write a migration for last_seen_at",
-                             workspace=r"D:\dev\products\acme")
-        self.assertIn("write a migration for last_seen_at", prompt)
-        self.assertIn(r"D:\dev\products\acme", prompt)
+        project = str(self.dir)
+        question = "write a migration for last_seen_at"
+        self.assertEqual(self.framed(question, workspace=project), question)
+        self.assertEqual(self.sent_cwd, project)
 
-    def test_it_asks_for_an_answer_rather_than_a_critique(self):
-        # The exact sentence the users met, gone: "Discuss and improve the prompt
-        # itself … Do not carry out the task it describes."
-        prompt = self.framed("write a migration", workspace=str(self.dir))
-        tail = prompt[prompt.index("---\n") + 4:]
-        self.assertIn("answer the question above", tail.lower())
-        for word in ("do not carry out", "improve the prompt", "refine the prompt"):
-            self.assertNotIn(word, tail.lower(), f"the workshop framing survived: {word}")
-
-    def test_the_workspace_clause_grants_rather_than_instructs(self):
-        # "consult it when the question concerns it" — a question about the weather
-        # must not send the CLI reading source files, and one about the project must.
-        prompt = self.framed("how is this structured", workspace=str(self.dir))
-        self.assertIn("consult it when the question concerns it", prompt)
+    def test_workspace_followup_has_no_history_replay(self):
+        self.assertEqual(self.framed("Why?", workspace=str(self.dir), context=["old"]), "Why?")
 
     def test_with_no_workspace_it_still_frames_and_claims_no_project(self):
         prompt = self.framed("write a migration")
@@ -200,15 +177,9 @@ class TestTheQuestionAsksForAnAnswer(Temp):
         self.assertIn("how do I add a column", prompt)
         self.assertIn("EARLIER IN THIS CONVERSATION", prompt)
 
-    def test_a_question_past_max_chars_still_carries_the_workspace(self):
-        # The framing trails the question deliberately: `ask()` keeps the *tail* of an
-        # over-long input, so anything placed in front of it is the first thing thrown
-        # away — and it would be thrown away for exactly the long questions this is
-        # most likely to be handling.
+    def test_workspace_question_is_not_cut_to_the_refine_budget(self):
         long = "x" * (MAX_CHARS + 3_000)
-        prompt = self.framed(long, workspace=str(self.dir))
-        self.assertIn(str(self.dir), prompt)
-        self.assertIn("Answer the question above", prompt)
+        self.assertEqual(self.framed(long, workspace=str(self.dir)), long)
 
     def test_the_preamble_is_a_constant_rather_than_a_string_in_the_call(self):
         self.assertIn("{workspace}", GROUNDING)
@@ -327,7 +298,7 @@ class TestSwitchingTheGround(Temp):
         s.events()
         return s
 
-    def test_a_switch_reaches_the_next_ask_and_its_preamble(self):
+    def test_a_switch_reaches_the_next_ask_without_a_preamble(self):
         old, new = self.dir / "old", self.dir / "new"
         old.mkdir()
         new.mkdir()
@@ -336,17 +307,18 @@ class TestSwitchingTheGround(Temp):
         self.assertTrue(s.set_workspace(str(new)))
         self.assertEqual(s.workspace, str(new))
 
-        def fake_invoke(cli, prompt, **kw):
+        def fake_invoke(cli, model, effort, prompt, **kw):
             seen.append(prompt)
+            self.sent_cwd = kw["cwd"]
             return "an answer", ""
 
-        with cli_on_path(), mock.patch("flow.refine._invoke", fake_invoke):
+        with cli_on_path(), mock.patch("flow.refine._call", fake_invoke):
             s._start_ask("q")
             s.wait_idle(timeout=5.0)
         s.close()
         self.assertTrue(seen, "the CLI was never invoked")
-        self.assertIn(str(new), seen[0])
-        self.assertNotIn(str(old), seen[0])
+        self.assertEqual(seen, ["q"])
+        self.assertEqual(self.sent_cwd, str(new))
 
     def test_a_switch_clears_the_thread_and_says_both_things_in_one_line(self):
         new = self.dir / "acme"

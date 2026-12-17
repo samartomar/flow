@@ -35,7 +35,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import audio, kinds, mac_app, stats  # noqa: E402
-from flow.asr import WhisperTranscriber  # noqa: E402
 from flow.home import Home, PAGES  # noqa: E402
 from flow.home import api as api_mod  # noqa: E402
 from flow.home import models as models_mod  # noqa: E402
@@ -153,6 +152,18 @@ class TestTheServerAnswersOnlyItsOwnWindow(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.calls, [("POST", "/api/settings/send", {"word": "tango"})])
 
+    def test_large_draft_round_trip_is_limited_to_writing_routes(self):
+        draft = "Project requirements and acceptance criteria. " * 900
+        for path, payload in (
+            ("/api/flow-window/editor", {"action": "edit", "value": draft, "base": draft}),
+            ("/api/transforms/preview", {"text": "東京で会いましょう " * 2700}),
+            ("/api/transforms/replace", {"text": "東京で会いましょう " * 2700}),
+        ):
+            status, _, _ = self.request(path, payload)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(self.calls[-1][2], payload)
+        self.assertEqual(self.request("/api/settings/send", {"value": draft * 2})[0], 400)
+
     def test_the_page_and_its_files_are_served_with_the_policy(self):
         for path in ("/", "/tokens.css", "/app.css", "/theme.js", "/app.js",
                      "/fonts/IBMPlexSans-Regular.ttf"):
@@ -193,7 +204,8 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
 
     def test_no_inline_script(self):
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count("<script"), 4)
+        self.assertEqual(html.count("<script"), 5)
+        self.assertIn('<script src="/note_format.js" defer></script>', html)
         self.assertIn('<script src="/editor.js" defer></script>', html)
         self.assertIn('<script src="/theme.js"></script>', html)
         self.assertIn('<script src="/runtime.js" defer></script>', html)
@@ -482,7 +494,7 @@ class TestTheHomePage(unittest.TestCase):
         status, page = h.call("GET", "/api/home")
         self.assertEqual(status, 200)
         self.assertEqual([s["id"] for s in page["setup"]],
-                         ["mic", "permissions", "agent", "languages", "model", "workspace", "history"])
+                         ["mic", "permissions", "agent", "model", "workspace", "history"])
         self.assertEqual({r["side"] for r in page["recent"]}, {"dictate", "ask"})
 
     def test_the_counts_come_from_this_sessions_files_and_not_the_home_folder(self):
@@ -597,107 +609,15 @@ class TestTheHomePage(unittest.TestCase):
 
 
 class TestTheModelsPage(unittest.TestCase):
-    def patched(self, installed=()):
-        cached = {models_mod.BY_NAME[n].repo: 1_000_000 for n in installed}
-        return (mock.patch.object(models_mod, "on_disk", return_value=cached),
-                mock.patch.object(models_mod, "complete",
-                                  side_effect=lambda repo: repo in cached),
-                mock.patch.object(models_mod, "gpu", return_value={"name": "Test GPU",
-                                                                   "memory_mb": 8192}),
-                mock.patch.object(models_mod, "compute_types", return_value=["int8"]))
-
-    def call(self, h, method, path, body=None, installed=("large-v3", "small")):
-        patches = self.patched(installed)
-        for p in patches:
-            p.start()
-        self.addCleanup(lambda: [p.stop() for p in patches])
-        return h.call(method, path, body)
-
-    def test_every_catalog_model_is_a_row_with_the_one_in_use_marked(self):
-        h = Pumped(self)
-        status, page = self.call(h, "GET", "/api/models")
-        self.assertEqual(status, 200)
-        rows = {r["name"]: r for r in page["speech"]["models"]}
-        # Every Whisper model, and Parakeet beside them as an engine's row.
-        self.assertEqual(set(rows), set(models_mod.SPECS))
-        self.assertEqual(rows["large-v3"]["in_use"], ["final"])
-        self.assertEqual(rows["small"]["in_use"], ["partial"])
-        self.assertTrue(rows["large-v3"]["installed"])
-        self.assertFalse(rows["small.en"]["installed"])
-
-    def test_the_numbers_say_where_they_were_measured(self):
-        h = Pumped(self)
-        page = self.call(h, "GET", "/api/models")[1]
-        self.assertIn("GTX 1070", page["speech"]["measured_on"])
-        rows = {r["name"]: r for r in page["speech"]["models"]}
-        self.assertEqual(rows["large-v3"]["errors"], 16.8)
-        # What left the list is not a row: the page names it only when something uses it.
-        self.assertNotIn("distil-large-v3.5", rows)
-        self.assertNotIn("blind", rows["large-v3"])
-
-    def test_choosing_models_that_are_here_swaps_them_now(self):
-        h = Pumped(self)
-        self.call(h, "POST", "/api/models/use",
-                  {"partial": None, "final": "large-v3", "device": "auto"})
-        self.assertEqual(h.session.asr.swaps[-1], (None, "large-v3", "auto"))
-        self.assertEqual(h.profile.final_model, "large-v3")
-
-    def test_a_model_that_is_not_here_downloads_first_and_waits(self):
-        h = Pumped(self)
-        with mock.patch.object(models_mod.Downloader, "start") as start:
-            self.call(h, "POST", "/api/models/use",
-                      {"partial": None, "final": "small.en"})
-        start.assert_called_once()
-        self.assertEqual(start.call_args.kwargs.get("then_use"), "final")
-        self.assertEqual(h.session.asr.swaps, [])
-        self.assertEqual(h.home.pending_models, (None, "small.en", None))
-
-    def test_the_finished_download_is_used_then(self):
-        h = Pumped(self)
-        h.home.pending_models = (None, "small.en", None)
-        job = models_mod.Download("small.en", state="done", then_use="final")
-        with mock.patch.object(models_mod, "complete", return_value=True):
-            h.home._downloaded(job)
-        deadline = time.time() + 2
-        while not h.session.asr.swaps and time.time() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(h.session.asr.swaps[-1], (None, "small.en", None))
-        self.assertIsNone(h.home.pending_models)
-
-    def test_a_choice_that_applies_now_ends_one_still_waiting(self):
-        # A model that had to download, then one that is here: the download's finish
-        # must not swap back to the choice that was abandoned.
-        h = Pumped(self)
-        with mock.patch.object(models_mod.Downloader, "start"):
-            self.call(h, "POST", "/api/models/use", {"partial": None, "final": "small.en"})
-        self.call(h, "POST", "/api/models/use",
-                  {"partial": None, "final": "large-v3", "device": "auto"})
-        self.assertIsNone(h.home.pending_models)
-        job = models_mod.Download("small.en", state="done", then_use="final")
-        with mock.patch.object(models_mod, "complete", return_value=True), \
-                mock.patch.object(h.session, "post") as post:
-            h.home._downloaded(job)
-        post.assert_not_called()
-        self.assertEqual(h.session.asr.swaps[-1], (None, "large-v3", "auto"))
-
     def test_an_unknown_model_is_refused(self):
         h = Pumped(self)
-        status, body = self.call(h, "POST", "/api/models/use", {"final": "gpt-4"})
+        status, _ = h.call("POST", "/api/models/download", {"name": "unknown"})
         self.assertEqual(status, 400)
-        self.assertIn("does not know", body["error"])
-
-    def test_the_model_in_use_cannot_be_deleted(self):
-        h = Pumped(self)
-        with mock.patch.object(models_mod, "delete") as delete:
-            status, body = self.call(h, "POST", "/api/models/delete", {"name": "large-v3"})
-        self.assertEqual(status, 400)
-        self.assertIn("in use", body["error"])
-        delete.assert_not_called()
 
     def test_the_agent_settings_apply(self):
         h = Pumped(self)
         with mock.patch.object(api_mod, "available", return_value=[]):
-            self.call(h, "POST", "/api/agent", {"effort": "high", "model": "gpt-5",
+            h.call("POST", "/api/agent", {"effort": "high", "model": "gpt-5",
                                                "timeout": 45})
         self.assertEqual(h.session.cli_effort, "high")
         self.assertEqual(h.session.cli_model, "gpt-5")
@@ -706,16 +626,16 @@ class TestTheModelsPage(unittest.TestCase):
     def test_a_cli_that_is_not_installed_cannot_be_pinned(self):
         h = Pumped(self)
         with mock.patch.object(api_mod, "available", return_value=[]):
-            status, body = self.call(h, "POST", "/api/agent", {"cli": "codex"})
+            status, body = h.call("POST", "/api/agent", {"cli": "codex"})
         self.assertEqual(status, 400)
         self.assertIn("not installed", body["error"])
 
     def test_the_reply_voice_and_mute(self):
         h = Pumped(self)
-        self.call(h, "POST", "/api/replies", {"voice": "Microsoft Zira Desktop", "muted": True})
+        h.call("POST", "/api/replies", {"voice": "Microsoft Zira Desktop", "muted": True})
         self.assertEqual(h.session.speaker.voice, "Microsoft Zira Desktop")
         self.assertTrue(h.session.muted)
-        status, body = self.call(h, "POST", "/api/replies", {"voice": "Nobody"})
+        status, body = h.call("POST", "/api/replies", {"voice": "Nobody"})
         self.assertEqual(status, 400)
 
 
@@ -776,7 +696,7 @@ class TestTheSettingsPage(unittest.TestCase):
             status, _ = h.call("POST", "/api/settings/send", {"word": "tango"})
             self.assertEqual(status, 200)
             self.assertEqual((h.profile.send_word, h.profile.send_enter_word),
-                             ("tango", "enter tango"))
+                             ("tango", "go tango"))
             status, body = h.call("POST", "/api/settings/send", {"word": "hello"})
         self.assertEqual(status, 400)
         self.assertIn("listed words", body["error"])
@@ -1095,84 +1015,6 @@ class TestTheSessionRunsWhatWasPosted(unittest.TestCase):
         self.assertEqual(order[0], "posted")
 
 
-class FakeAsr:
-    def __init__(self):
-        self.swapped = threading.Event()
-        self.args = None
-
-    def swap(self, partial, final, device=None):
-        self.args = (partial, final, device)
-        self.swapped.set()
-        return True
-
-
-class TestAModelSwapIsLive(unittest.TestCase):
-    def session(self, asr):
-        s = Session.__new__(Session)
-        s.asr = asr
-        s.profile = mock.Mock()
-        s._events = __import__("collections").deque()
-        s._warm = mock.Mock()
-        return s
-
-    def test_the_choice_is_saved_and_the_swap_runs_off_the_pills_thread(self):
-        asr = FakeAsr()
-        s = self.session(asr)
-        self.assertTrue(s.set_models("small", "large-v3", "cuda"))
-        self.assertTrue(asr.swapped.wait(2))
-        self.assertEqual(asr.args, ("small", "large-v3", "cuda"))
-        self.assertEqual((s.profile.partial_model, s.profile.final_model),
-                         ("small", "large-v3"))
-        s.profile.save.assert_called()
-        deadline = time.time() + 2
-        while not s._warm.called and time.time() < deadline:
-            time.sleep(0.01)
-        s._warm.assert_called_once()
-
-    def test_an_engine_with_nothing_to_swap_says_so(self):
-        s = self.session(object())
-        self.assertFalse(s.set_models(None, "large-v3"))
-        self.assertIn("no models", s._events[-1].text)
-
-
-class TestTheTranscriberSwap(unittest.TestCase):
-    def transcriber(self):
-        t = WhisperTranscriber("base.en", "small.en", device="cpu")
-        t._models = {False: "partial-model", True: "final-model"}
-        t._built = {False: "base.en", True: "small.en"}
-        return t
-
-    def test_only_the_tier_that_changed_is_dropped(self):
-        t = self.transcriber()
-        self.assertTrue(t.swap("base.en", "large-v3"))
-        self.assertEqual(t._models, {False: "partial-model", True: None})
-        self.assertEqual(t.names, ("base.en", "large-v3"))
-        self.assertEqual(t.asked, ("base.en", "large-v3"))
-
-    def test_the_same_choice_changes_nothing(self):
-        t = self.transcriber()
-        self.assertFalse(t.swap("base.en", "small.en"))
-        self.assertEqual(t._models, {False: "partial-model", True: "final-model"})
-
-    def test_a_decode_never_gets_a_model_a_swap_just_dropped(self):
-        # `load()` returns, a swap drops the tier, then the decode reads it: the lookup
-        # loads again rather than handing `transcribe` a None.
-        t = self.transcriber()
-        calls = []
-
-        def load(final=None):
-            calls.append(final)
-            if len(calls) == 1:
-                t._models[True] = None  # the swap lands here
-            else:
-                t._models[True] = "rebuilt"
-                t._built[True] = "large-v3"
-
-        t.load = load
-        self.assertEqual(t._model(True), ("rebuilt", "large-v3"))
-        self.assertEqual(calls, [True, True])
-
-
 class TestTheMicrophoneSwitch(unittest.TestCase):
     def session(self):
         s = Session.__new__(Session)
@@ -1318,31 +1160,25 @@ class TestProfileKeepsWhatFlagsUsedTo(unittest.TestCase):
     def test_the_new_fields_round_trip(self):
         folder = Path(tempfile.mkdtemp())
         p = Profile(folder / "profile.json")
-        p.partial_model, p.final_model = "small", "large-v3"
-        p.decode_device, p.mic_device = "cuda", "Yeti Nano"
+        p.mic_device = "Yeti Nano"
         p.cli_timeout, p.warm = 45.0, False
         self.assertTrue(p.save())
         q = Profile(folder / "profile.json")
-        self.assertEqual((q.partial_model, q.final_model, q.decode_device, q.mic_device,
-                          q.cli_timeout, q.warm),
-                         ("small", "large-v3", "cuda", "Yeti Nano", 45.0, False))
+        self.assertEqual((q.mic_device, q.cli_timeout, q.warm), ("Yeti Nano", 45.0, False))
         self.assertEqual(q.faults, [])
 
     def test_an_older_profile_launches_as_it_always_did(self):
         folder = Path(tempfile.mkdtemp())
         (folder / "profile.json").write_text(json.dumps({"schema": 1}), encoding="utf-8")
         q = Profile(folder / "profile.json")
-        self.assertEqual((q.partial_model, q.final_model, q.decode_device, q.mic_device,
-                          q.cli_timeout, q.warm),
-                         (None, None, "auto", None, None, True))
+        self.assertEqual((q.mic_device, q.cli_timeout, q.warm), (None, None, True))
 
     def test_nonsense_degrades_and_is_named(self):
         folder = Path(tempfile.mkdtemp())
         (folder / "profile.json").write_text(json.dumps(
-            {"schema": 1, "decode_device": "tpu", "cli_timeout": -5}), encoding="utf-8")
+            {"schema": 1, "cli_timeout": -5}), encoding="utf-8")
         q = Profile(folder / "profile.json")
-        self.assertEqual((q.decode_device, q.cli_timeout), ("auto", None))
-        self.assertIn("decode_device", q.faults)
+        self.assertIsNone(q.cli_timeout)
         self.assertIn("cli_timeout", q.faults)
 
 
@@ -1350,135 +1186,20 @@ class TestProfileKeepsWhatFlagsUsedTo(unittest.TestCase):
 
 
 class TestDownloadsReportBytesAndStop(unittest.TestCase):
-    def test_the_snapshot_bytes_bar_is_what_is_counted(self):
-        job = models_mod.Download("large-v3")
-        bar_cls = models_mod._progress_class(job)
-        bytes_bar = bar_cls(desc="Reconstructing (incomplete total...)", total=0, unit="B")
-        bytes_bar.total = 1000
-        bytes_bar.update(250)
-        bytes_bar.update(250)
-        wire = bar_cls(desc="Downloading bytes", total=0, unit="B")
-        wire.update(999)  # the wire's count is not the snapshot's
-        files = bar_cls(desc="Fetching 5 files", total=5)
-        files.update(2)
-        self.assertEqual((job.done, job.total), (500, 1000))
-        self.assertEqual((job.files_done, job.files_total), (2, 5))
-
-    def test_cancel_raises_inside_the_download(self):
-        job = models_mod.Download("large-v3", cancel=threading.Event())
-        bar = models_mod._progress_class(job)(desc="Reconstructing", total=10, unit="B")
-        job.cancel.set()
-        with self.assertRaises(models_mod.Cancelled):
-            bar.update(1)
-
-    def test_a_run_that_finishes_calls_back_and_one_that_fails_says_why(self):
-        done = []
-        d = models_mod.Downloader(on_done=done.append)
-        spec = models_mod.BY_NAME["base.en"]
-        with mock.patch("huggingface_hub.snapshot_download") as snap:
-            job = d.start(spec, then_use="partial")
-            deadline = time.time() + 2
-            while job.state == "running" and time.time() < deadline:
-                time.sleep(0.01)
-        self.assertEqual(job.state, "done")
-        self.assertEqual(done, [job])
-        self.assertEqual(snap.call_args.kwargs["allow_patterns"], models_mod.ALLOW_PATTERNS)
-
-        with mock.patch("huggingface_hub.snapshot_download",
-                        side_effect=OSError("Max retries exceeded (network unreachable)")):
-            job = d.start(models_mod.BY_NAME["small.en"])
-            deadline = time.time() + 2
-            while job.state == "running" and time.time() < deadline:
-                time.sleep(0.01)
-        self.assertEqual(job.state, "failed")
-        self.assertIn("huggingface.co", job.error)
-
     def test_a_second_start_joins_the_running_download(self):
         d = models_mod.Downloader()
         gate = threading.Event()
-        with mock.patch("huggingface_hub.snapshot_download",
+        with mock.patch("flow.parakeet.fetch",
                         side_effect=lambda *a, **k: gate.wait(2)):
-            first = d.start(models_mod.BY_NAME["base.en"])
-            second = d.start(models_mod.BY_NAME["base.en"], then_use="final")
+            first = d.start(models_mod.PARAKEET_V2_INT8)
+            second = d.start(models_mod.PARAKEET_V2_INT8, then_use="build")
             self.assertIs(first, second)
-            self.assertEqual(second.then_use, "final")
+            self.assertEqual(second.then_use, "build")
             gate.set()
 
     def test_sizes_read_the_way_a_download_is_read(self):
         self.assertEqual(models_mod.human(2970 * 1024 * 1024), "2.9 GB")
         self.assertEqual(models_mod.human(464 * 1024 * 1024), "464 MB")
-
-
-class TestTheSettingsPageNeverSaysCpuWhileTheGpuIsLoading(unittest.TestCase):
-    """The device on the Models page must be the real one, from the first second.
-
-    It was not, and the error was in the one direction that costs something: the page
-    read the device off the *live transcriber* and fell back to a literal `"cpu"` when
-    there was not one yet. `session.asr` is None for the whole warm-up, which is exactly
-    when somebody opens Settings to check whether the GPU is being used — so a machine
-    decoding on `large-v3` in CUDA was told "cpu", and the "Run speech on" dropdown said
-    "Automatic" instead of showing the stored choice. The answer was always in the
-    profile; the page just was not looking at it.
-
-    Measured on this machine rather than assumed: `resolve_device("auto")` returned
-    `cuda`, `cuda_reason()` returned "", and the profile already held
-    `decode_device: "cuda"` — so the default was always validating and preferring the
-    GPU, and only the report of it was wrong.
-    """
-
-    def snapshot(self, session, resolved="cuda"):
-        mm = models_mod.ModelManager(session)
-        mm._scan = (time.monotonic(), {})
-        with mock.patch("flow.asr.resolve_device", return_value=resolved), \
-                mock.patch.object(models_mod, "gpu", return_value=None):
-            return mm.snapshot()
-
-    @staticmethod
-    def session(asr, device="cuda"):
-        return SimpleNamespace(asr=asr,
-                               profile=SimpleNamespace(decode_device=device))
-
-    def test_a_cold_machine_still_reports_the_gpu_it_is_about_to_use(self):
-        out = self.snapshot(self.session(None, "cuda"))
-        self.assertEqual(out["device"], "cuda")
-        self.assertEqual(out["device_asked"], "cuda")
-
-    def test_and_the_dropdown_shows_the_stored_choice_not_automatic(self):
-        # The half a person acts on: the select is bound to `device_asked`, so before
-        # the fix a profile saved as `cuda` rendered as "Automatic".
-        out = self.snapshot(self.session(None, "cuda"))
-        self.assertNotEqual(out["device_asked"], "auto")
-
-    def test_auto_still_resolves_through_the_probe(self):
-        # `auto` is a preference, not a device, so it must come back resolved — and it
-        # has to be the *same* probe the startup line uses, or the page and the console
-        # can disagree about the same machine.
-        out = self.snapshot(self.session(None, "auto"), resolved="cuda")
-        self.assertEqual(out["device"], "cuda")
-        self.assertEqual(out["device_asked"], "auto")
-
-    def test_a_cpu_machine_is_told_cpu_and_not_promised_a_gpu(self):
-        out = self.snapshot(self.session(None, "auto"), resolved="cpu")
-        self.assertEqual(out["device"], "cpu")
-
-    def test_a_loaded_transcriber_still_wins(self):
-        # The live object is the best answer when there is one; the profile is only the
-        # fallback for the window before it exists.
-        class Up:
-            _device = "cuda"
-            device = "cuda"
-            asked = (None, None)
-            names = ("small", "large-v3")
-            loading = False
-
-            def swap(self, *a):
-                return None
-
-        out = self.snapshot(self.session(Up(), "cpu"))
-        self.assertEqual(out["device"], "cuda")
-        self.assertEqual(out["device_asked"], "cuda")
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestEdgeCatalogueIsAskedOnlyWhenSomeoneLooks(unittest.TestCase):
@@ -1702,51 +1423,67 @@ class TestStylesAreSeenEditedAndYourOwn(unittest.TestCase):
                 self.assertEqual(status, 400)
 
 
-class TestLensesAreSeenEditedAndYourOwn(unittest.TestCase):
-    """decisions.md 2026-11-24: the Lenses page, the Styles page's twin for Ask."""
+class TestPerspectivesAreSeenEditedAndYourOwn(unittest.TestCase):
+    """decisions.md 2026-11-24: the Perspectives page, the Styles page's twin for Ask."""
 
     page = TestWhatRefineWritesIsASetting.page
     post = TestWhatRefineWritesIsASetting.post
 
-    def lenses(self, page):
-        return {l["key"]: l for l in page["lenses"]["lenses"]}
+    def perspectives(self, page):
+        return {l["key"]: l for l in page["perspectives"]["perspectives"]}
 
-    def test_no_lens_is_selected_and_the_built_ins_are_shown(self):
+    def test_no_perspective_is_selected_and_the_built_ins_are_shown(self):
         page = self.page(Pumped(self))
-        self.assertEqual(page["lenses"]["selected"], "none")
-        self.assertEqual(list(self.lenses(page)), ["none", "architecture", "business"])
-        self.assertTrue(self.lenses(page)["none"]["plain"])
+        self.assertEqual(page["perspectives"]["selected"], "none")
+        self.assertEqual(list(self.perspectives(page)), ["none", "architecture", "business"])
+        self.assertTrue(self.perspectives(page)["none"]["plain"])
 
-    def test_a_lens_is_selected_edited_and_put_back(self):
+    def test_a_perspective_is_selected_edited_and_put_back(self):
         h = Pumped(self)
-        _s, page = self.post(h, "/api/settings/lens", {"key": "business", "select": True})
-        self.assertEqual(page["lenses"]["selected"], "business")
-        _s, page = self.post(h, "/api/settings/lens",
+        _s, page = self.post(h, "/api/settings/perspective", {"key": "business", "select": True})
+        self.assertEqual(page["perspectives"]["selected"], "business")
+        _s, page = self.post(h, "/api/settings/perspective",
                              {"key": "business", "instructions": "Money first."})
-        self.assertTrue(self.lenses(page)["business"]["edited"])
-        _s, page = self.post(h, "/api/settings/lens", {"key": "business", "reset": True})
-        self.assertFalse(self.lenses(page)["business"]["edited"])
+        self.assertTrue(self.perspectives(page)["business"]["edited"])
+        _s, page = self.post(h, "/api/settings/perspective", {"key": "business", "reset": True})
+        self.assertFalse(self.perspectives(page)["business"]["edited"])
         saved = Profile(h.profile.path)
-        self.assertEqual((saved.lens, saved.lens_edits), ("business", {}))
+        self.assertEqual((saved.perspective, saved.perspective_edits), ("business", {}))
 
-    def test_your_own_lens_is_added_and_deleted(self):
+    def test_answer_style_crud_keeps_perspective_and_writing_style(self):
         h = Pumped(self)
-        _s, page = self.post(h, "/api/settings/lens/new",
+        writing = h.profile.refine_kind
+        route = "/api/settings/answer-style"
+        self.post(h, "/api/settings/perspective", {"key": "business", "select": True})
+        self.post(h, route + "/new", {"name": "Brief", "instructions": "One line."})
+        self.post(h, route, {"key": "my:brief", "select": True, "instructions": "Two lines."})
+        p = Profile(h.profile.path)
+        self.assertEqual(p.answer_style_instructions(p.answer_style), "Two lines.")
+        self.post(h, route, {"key": "my:brief", "delete": True})
+        self.post(h, route, {"key": "detailed", "instructions": "Give examples."})
+        self.post(h, route, {"key": "detailed", "reset": True})
+        p = Profile(h.profile.path)
+        self.assertEqual((p.answer_style, p.answer_styles, p.answer_style_edits), ("default", [], {}))
+        self.assertEqual((p.perspective, p.refine_kind), ("business", writing))
+
+    def test_your_own_perspective_is_added_and_deleted(self):
+        h = Pumped(self)
+        _s, page = self.post(h, "/api/settings/perspective/new",
                              {"name": "Reviewer", "instructions": "What could break."})
-        self.assertIn("my:reviewer", self.lenses(page))
-        self.post(h, "/api/settings/lens", {"key": "my:reviewer", "select": True})
-        _s, page = self.post(h, "/api/settings/lens", {"key": "my:reviewer", "delete": True})
-        self.assertNotIn("my:reviewer", self.lenses(page))
-        self.assertEqual(page["lenses"]["selected"], "none")
+        self.assertIn("my:reviewer", self.perspectives(page))
+        self.post(h, "/api/settings/perspective", {"key": "my:reviewer", "select": True})
+        _s, page = self.post(h, "/api/settings/perspective", {"key": "my:reviewer", "delete": True})
+        self.assertNotIn("my:reviewer", self.perspectives(page))
+        self.assertEqual(page["perspectives"]["selected"], "none")
 
     def test_what_cannot_be_done_is_refused(self):
         h = Pumped(self)
         for path, body in (
-                ("/api/settings/lens", {"key": "none", "instructions": "x"}),
-                ("/api/settings/lens", {"key": "business", "delete": True}),
-                ("/api/settings/lens", {"key": "memo", "select": True}),
-                ("/api/settings/lens/new", {"name": "Business", "instructions": "x"}),
-                ("/api/settings/lens/new", {"name": "X", "instructions": " "})):
+                ("/api/settings/perspective", {"key": "none", "instructions": "x"}),
+                ("/api/settings/perspective", {"key": "business", "delete": True}),
+                ("/api/settings/perspective", {"key": "memo", "select": True}),
+                ("/api/settings/perspective/new", {"name": "Business", "instructions": "x"}),
+                ("/api/settings/perspective/new", {"name": "X", "instructions": " "})):
             with self.subTest(path=path, body=body):
                 status, _ = self.post(h, path, body)
                 self.assertEqual(status, 400)
