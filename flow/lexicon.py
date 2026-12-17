@@ -188,7 +188,7 @@ def remove_entry(path: Path | str, *, term: str | None = None,
     newline at the end. A comment on the same line as the entry goes with it, because it
     was about the entry.
 
-    `term` names a word to listen for, `wrong` a correction by its left side — matched
+    `term` names a plain word, `wrong` a correction by its left side — matched
     the way `entries` matches them, case-insensitively — and every line that would read
     as that entry is removed, so it is gone rather than shadowed by a duplicate.
     Undo passes `expected_right` to remove only a single unchanged, freshly added line.

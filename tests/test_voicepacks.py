@@ -92,9 +92,8 @@ class TestAEnginesAreTheExtrasOwn(unittest.TestCase):
     def test_default_install_keeps_cpu_recognition_and_optional_voices(self):
         deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
             "project"]["dependencies"]
-        self.assertIn("onnx-asr[cpu]>=0.12; sys_platform == 'darwin'", deps)
-        self.assertEqual({dep for dep in deps if ";" not in dep},
-                         {"faster-whisper>=1.1", "sounddevice>=0.4.7", "numpy>=2"})
+        self.assertEqual(set(deps), {"onnx-asr[cpu]>=0.12", "av>=16",
+                                     "sounddevice>=0.4.7", "numpy>=2"})
 
 
 class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):
