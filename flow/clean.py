@@ -374,17 +374,36 @@ def continued_speech(previous, words):
 
 _DIGITS = {word: str(n) for n, word in enumerate(
     "zero one two three four five six seven eight nine".split())}
-_LABEL = re.compile(
-    r"\b(number\s+)(" + "|".join(_DIGITS) + r")\b"
-    r"(?![-\s]+(?:hundred|thousand|million|billion|trillion)\b)", re.I)
+_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|[0-9]+)\b"
+_SCALE = r"(?:hundred|thousand|million|billion|trillion)"
+_TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_NUMBERS = re.compile(
+    rf"(?P<compound>\b(?:{_TENS}|{_SCALE})[-\s]+)?"
+    rf"(?P<label>\bnumber\s+)?(?P<body>{_DIGIT}"
+    rf"(?P<more>(?:,?\s+|\s+(?:dot|point)\s+){_DIGIT})*)"
+    rf"(?P<scale>[-\s]+{_SCALE}\b)?", re.I)
+
+
+def _eligible(match: re.Match) -> bool:
+    if match["compound"] or match["scale"] or not (match["label"] or match["more"]):
+        return False
+    return bool(re.search(r"[a-z]", match["body"], re.I))
 
 
 def has_numbers(text: str) -> bool:
-    return bool(_LABEL.search(text))
+    return any(_eligible(m) for m in _NUMBERS.finditer(text))
 
 
 def format_numbers(text: str) -> str:
-    return _LABEL.sub(lambda m: m[1] + _DIGITS[m[2].lower()], text)
+    def render(match):
+        if not _eligible(match):
+            return match[0]
+        digits = re.sub(_DIGIT, lambda m: _DIGITS.get(m[0].lower(), m[0]), match[0], flags=re.I)
+        # Fractional digits belong together, unlike a standalone digit sequence.
+        return re.sub(r"\s+(?:dot|point)\s+(\d+(?:\s+\d+)*)",
+                      lambda m: "." + "".join(m[1].split()), digits, flags=re.I)
+
+    return _NUMBERS.sub(render, text)
 
 
 def route_speech(text, decode):

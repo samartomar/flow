@@ -63,6 +63,31 @@ class CleanupLevels(TestCase):
                     self.assertEqual(pasted, expected)
                     self.s.delivered(pasted)
 
+    def test_digit_sequences(self):
+        self.check_dictation("one, two, three", "1, 2, 3")
+        self.check_dictation("four five six", "4 5 6")
+        self.check_dictation("zero zero five", "0 0 5")
+
+    def test_decimals_and_versions(self):
+        self.check_dictation("three point five", "3.5")
+        self.check_dictation("zero point zero five", "0.05")
+        self.check_dictation("one dot two dot zero", "1.2.0")
+        self.check_dictation("Number one, version one dot two dot zero, value three point five.",
+                             "Number 1, version 1.2.0, value 3.5.")
+        self.check_dictation("Use 2 dot zero, 3.5 and 1.2.0.", "Use 2.0, 3.5 and 1.2.0.")
+
+    def test_ambiguous_numbers(self):
+        for raw in ("the point is", "one dot", "dot zero", "twenty one", "one of the reasons",
+                    "one plus two", "twenty one point five", "one two hundred", "number one hundred"):
+            self.check_dictation(raw, raw)
+
+    def test_decimal_dictionary_priority(self):
+        self.check_dictation("three point five", "half", "three point five -> half\n3.5 -> value")
+        self.check_dictation("three point five", "value", "3.5 -> value")
+        self.check_dictation("three point five", "value", "3.5 -> value\nvalue -> other")
+        self.check_dictation("three point five", "boom", "3.5 -> boom")
+        self.check_dictation("one dot two", "boom", "one dot two -> boom")
+
     def test_explicit_labels(self):
         self.check_dictation("Number zero, number one, number nine.", "Number 0, number 1, number 9.")
 
