@@ -156,7 +156,11 @@ PARAKEET_V2_INT8 = Spec(
     parakeet.VARIANTS["v2-int8"].bytes, 16.0, 0.021, engine="parakeet",
     basis="Windows CPU", variant="v2-int8",
     note="an English-only choice with fewer errors overall on the accent suite")
-PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU, PARAKEET_V2_INT8)
+PARAKEET_V2_GPU = Spec(
+    "parakeet-tdt-0.6b-v2-gpu", parakeet.VARIANTS["v2-gpu"].name,
+    parakeet.VARIANTS["v2-gpu"].bytes, 15.54, engine="parakeet", variant="v2-gpu",
+    note="English only through parakeet.cpp")
+PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU, PARAKEET_V2_INT8, PARAKEET_V2_GPU)
 
 #: Real-time factor of the GPU build on the GTX 1070, 300 EdAcc clips, by backend. CUDA
 #: 0.016 (63x real time, p50 88 ms) on parakeet.cpp v0.6.1, 2026-11-08 - it was 0.020 (p50
@@ -259,8 +263,9 @@ def remove(spec: Spec) -> bool:
     if not root.exists():
         return False
     shutil.rmtree(root, ignore_errors=True)
-    if spec.variant == "gpu":
-        # The helper goes with it: it is 36 or 313 MB that nothing else here uses.
+    # The two languages share one helper. Keep it until its last model goes.
+    if parakeet.is_gpu(spec.variant) and not any(
+            parakeet.variant_dir(key).exists() for key in BY_VARIANT if parakeet.is_gpu(key)):
         backend = parakeet.gpu_backend()[0]
         if backend in parakeet.RUNTIMES:
             shutil.rmtree(parakeet.runtime_dir(backend), ignore_errors=True)
@@ -740,7 +745,7 @@ class ModelManager:
                 "speed_basis": (GPU_BASIS.get(backend, spec.basis) if spec.variant == "gpu"
                                 else spec.basis),
                 # Which GPU backend the speed is for ("CUDA" or "Vulkan"), for the GPU row.
-                "backend": parakeet.BACKEND_LABEL.get(backend, "") if spec.variant == "gpu" else "",
+                "backend": parakeet.BACKEND_LABEL.get(backend, "") if parakeet.is_gpu(spec.variant) else "",
                 "note": spec.note,
                 "maker": spec.maker,
                 "family": spec.family,
@@ -833,7 +838,7 @@ def engines(variant: str = "fp32") -> list[dict]:
     """
     variants = [{"key": spec.variant, "name": spec.name,
                  "label": {"fp32": "Accurate", "int8": "Light", "gpu": "GPU",
-                           "v2-int8": "English v2"}[spec.variant],
+                           "v2-int8": "English v2", "v2-gpu": "English v2 GPU"}[spec.variant],
                  "installed": parakeet.model_present(spec.variant),
                  "why": parakeet.missing_runtime(spec.variant),
                  "size_text": human(parakeet.download_size(spec.variant)),

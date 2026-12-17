@@ -1025,6 +1025,15 @@ class TestEachBuildSaysWhatItIs(unittest.TestCase):
             self.assertIn("onnx-asr", got)
             self.assertIn("onnxruntime", got)
 
+    def test_english_gpu_keeps_its_own_weights_and_reports_the_real_backend(self):
+        with mock.patch.object(parakeet, "gpu_backend", return_value=("metal", "")):
+            asr = parakeet.make_transcriber("v2-gpu")
+            got = dict(asr.identity())
+            self.assertEqual(got["model:parakeet-tdt-0.6b-v2-gpu"],
+                             "07a08a3a405d20c5434b9a1442f6e6cf571f57ad")
+            self.assertEqual(got["parakeet.cpp"], "v0.6.1-metal")
+            self.assertEqual(parakeet.VARIANTS[asr.variant].bytes, 903_835_936)
+
     def test_the_gpu_build_names_the_helper_that_actually_runs(self):
         got = dict(parakeet.ParakeetGpuTranscriber(backend="cuda").identity())
         self.assertEqual(got["engine"], "parakeet-gpu")

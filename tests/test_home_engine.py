@@ -31,7 +31,8 @@ PK = "parakeet-tdt-0.6b-v3"
 PK8 = "parakeet-tdt-0.6b-v3-int8"
 PKG = "parakeet-tdt-0.6b-v3-gpu"
 PKV2 = "parakeet-tdt-0.6b-v2-int8"
-PARAKEET_ROWS = (PK, PK8, PKG, PKV2)
+PKV2G = "parakeet-tdt-0.6b-v2-gpu"
+PARAKEET_ROWS = (PK, PK8, PKG, PKV2, PKV2G)
 
 
 class _Case(unittest.TestCase):
@@ -379,7 +380,8 @@ class TestTheTwoBuilds(_Case):
         entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
         self.assertEqual(entry["variant"], "fp32")
         self.assertEqual([(v["key"], v["label"], v["installed"]) for v in entry["variants"]],
-                         [("fp32", "Accurate", True), ("int8", "Light", True), ("gpu", "GPU", False), ("v2-int8", "English v2", False)])
+                         [("fp32", "Accurate", True), ("int8", "Light", True), ("gpu", "GPU", False),
+                          ("v2-int8", "English v2", False), ("v2-gpu", "English v2 GPU", False)])
 
     def test_a_downloaded_build_switches_and_is_remembered(self):
         status, body = self.h.call("POST", "/api/models/engine",
@@ -726,6 +728,18 @@ class TestTheGpuRow(_Case):
         self.assertEqual((entry["variant"], entry["backend"]), ("gpu", "CUDA"))
         step = next(s for s in self.h.call("GET", "/api/home")[1]["setup"] if s["id"] == "model")
         self.assertEqual(step["detail"], "Parakeet, on the GPU (CUDA)")
+
+    def test_removing_multilingual_keeps_the_helper_for_english(self):
+        root = Path(self.tmp.name)
+        self.with_backend("metal")
+        with mock.patch.object(parakeet, "MODELS_DIR", root):
+            helper = parakeet.runtime_dir("metal")
+            for directory in (helper, root / PKG, root / PKV2G):
+                directory.mkdir()
+            self.assertTrue(models_mod.remove(models_mod.PARAKEET_GPU))
+            self.assertTrue(helper.exists())
+            self.assertTrue(models_mod.remove(models_mod.PARAKEET_V2_GPU))
+            self.assertFalse(helper.exists())
 
     def test_deleting_it_removes_the_model_and_the_helper(self):
         root = Path(self.tmp.name)
