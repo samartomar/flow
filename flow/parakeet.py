@@ -717,23 +717,8 @@ def installed_variants() -> list[str]:
 
 
 def resolve_variant(asked: str | None) -> str:
-    """Which variant to use for a profile's `parakeet_model`.
-
-    An explicit "gpu", "fp32" or "int8" is honoured whether or not it is downloaded — the
-    caller decides whether to fetch it. "auto" (or nothing) is the best one that is here:
-    the GPU build when it is downloaded and a backend exists, then fp32, then int8. With
-    none downloaded it is fp32 when the ONNX runtime is installed, else the GPU build when
-    a backend exists (so a machine that never installed the add-on is offered what it can
-    run), else fp32.
-    """
-    if asked in VARIANTS:
-        return asked
-    for key in ("gpu", "fp32", "int8"):
-        if model_present(key):
-            return key
-    if runtime_installed()[0]:
-        return "fp32"
-    return "gpu" if gpu_backend()[0] else "fp32"
+    """Auto means English on qualified hardware, regardless of cached weights."""
+    return asked if asked in VARIANTS else preferred_build(True)
 
 
 def installed_bytes(key: str, model_dir: Path | None = None) -> int:

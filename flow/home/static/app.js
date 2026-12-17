@@ -1332,7 +1332,7 @@
   }
 
   // ------------------------------------------------------------------ the first run
-  const START_LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Languages", "Style", "Practice", "History"];
+  const START_LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Style", "Practice", "History"];
   let startStep = 0;
   let startStyle = "prompt";
   let startKeysLit = false;
@@ -1425,13 +1425,6 @@
       ${l.state !== "listening" && !heard ? '<button type="button" class="btn sm" data-act="fr-listen">Listen again</button>' : ""}`;
   }
 
-  function stepLanguages(d) {
-    const selected = new Set(d.languages.selected);
-    return `<h1 class="fr-title">Which languages do you speak?</h1><p class="sub">Flow writes the language you spoke. It doesn’t translate.</p>
-      <div class="fr-languages">${d.languages.choices.map((l) => `<label class="fr-language"><input type="checkbox" data-change="fr-language" value="${l.code}" ${selected.has(l.code) ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div>
-      <p class="note">${esc(d.languages.note)}</p><p class="note">${icon("info", C.soft, 14)} ${esc(d.languages.unsupported)}</p>`;
-  }
-
   function stepStyle(d) {
     const w = d.writing;
     return `<h1 class="fr-title">How should Refine write?</h1><div class="said"><span class="label">You said, once</span>${esc(w.sample)}</div>
@@ -1512,23 +1505,23 @@
       always have.</p>`;
   }
 
-  const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, stepLanguages, stepStyle, stepPractice, stepHistory, stepDone];
+  const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, stepStyle, stepPractice, stepHistory, stepDone];
   function renderStart(d) {
     const body = START_VIEWS[startStep](d);
     const progress = START_LABELS.map((label, i) => `<span class="fr-step ${i < startStep ? "done" : i === startStep ? "on" : ""}">${i < startStep ? icon("check", C.green, 12) : ""}${label}</span>`).join("");
     const primary = [
       "Set it up · 2 minutes", !MAC || accessAllOn(startAccess || d.mac_access) ? "Continue" : "Check permissions",
       "Continue", d.mic.listen.heard || startMicState === "heard" ? "Continue" : "I spoke — check the mic",
-      `Use these ${d.languages.selected.length}`, `Use ${d.writing.styles.find((s) => s.key === startStyle)?.label || "Prompt"}`,
+      `Use ${d.writing.styles.find((s) => s.key === startStyle)?.label || "Prompt"}`,
       practiceIsRefined(d) ? "Continue" : d.practice.state === "done" || startPracticeState === "landed" ? "Refine it" : d.practice.state === "refining" ? "Refining…" : "Start practice", "Continue", "Start using Flow",
     ][startStep];
     return `<div class="fr"><div class="fr-head"><span class="fr-brand"><span class="brand-mark" aria-hidden="true"></span>Flow</span>
       <div class="fr-steps" aria-label="First-run progress">${progress}</div>
-      ${startStep < 8 ? '<button type="button" class="btn sm" data-act="fr-skip">Skip setup</button>' : ""}</div>
+      ${startStep < 7 ? '<button type="button" class="btn sm" data-act="fr-skip">Skip setup</button>' : ""}</div>
       <section class="fr-body">${body}</section>
-      <div class="fr-foot">${startStep > 0 && startStep < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
-        <div class="row">${startStep === 6 && !(d.practice.state === "done" || ["landed", "refined"].includes(startPracticeState)) ? '<button type="button" class="btn" data-act="fr-skip-practice">Skip practice</button>' : ""}
-        ${startStep === 7 ? "" : `<button type="button" class="btn primary" data-act="fr-next" ${startStep === 2 && !startKeysLit ? "disabled" : ""}>${primary}</button>`}</div></div></div>`;
+      <div class="fr-foot">${startStep > 0 && startStep < 7 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
+        <div class="row">${startStep === 5 && !(d.practice.state === "done" || ["landed", "refined"].includes(startPracticeState)) ? '<button type="button" class="btn" data-act="fr-skip-practice">Skip practice</button>' : ""}
+        ${startStep === 6 ? "" : `<button type="button" class="btn primary" data-act="fr-next" ${startStep === 2 && !startKeysLit ? "disabled" : ""}>${primary}</button>`}</div></div></div>`;
   }
 
   async function sendStart(body) {
@@ -1545,7 +1538,7 @@
 
   async function goStep(n) {
     const from = startStep;
-    startStep = Math.max(0, Math.min(8, n));
+    startStep = Math.max(0, Math.min(7, n));
     startCapture = null;
     if (startStep !== 2) startKeyPresses.clear();
     startMicState = "";
@@ -1556,7 +1549,7 @@
   }
 
   async function advanceStart() {
-    if (startStep === 8) { await finishStart(false); return; }
+    if (startStep === 7) { await finishStart(false); return; }
     if (startStep === 0) {
       const last = await sendStart({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""});
       if (last?.outcome === "passed") await goStep(1);
@@ -1567,15 +1560,12 @@
       const last = await sendStart({step: "mic", action: "verify"});
       if (last?.outcome === "passed") await goStep(4);
     } else if (startStep === 4) {
-      const last = await sendStart({step: "languages", action: "save", selected: data.languages.selected});
-      if (last?.outcome === "passed") await goStep(5);
-    } else if (startStep === 5) {
       const body = {step: "style", action: "choose", key: startStyle};
       if (data.target_app) body.app = data.target_app;
       const last = await sendStart(body);
-      if (last?.outcome === "passed") await goStep(6);
-    } else if (startStep === 6) {
-      if (practiceIsRefined(data) && data.practice.state === "done") { await goStep(7); return; }
+      if (last?.outcome === "passed") await goStep(5);
+    } else if (startStep === 5) {
+      if (practiceIsRefined(data) && data.practice.state === "done") { await goStep(6); return; }
       if (data.practice.state === "refining") return;
       if (!(data.practice.state === "done" || startPracticeState === "landed")) {
         await run(() => here(api("dictate/chain", {action: "start", practice: true})));
@@ -1584,7 +1574,7 @@
       const landed = await sendStart({step: "practice", action: "land"});
       if (landed?.outcome !== "landed") return;
       const refined = await sendStart({step: "practice", action: "refine", key: startStyle});
-      if (refined?.outcome === "passed") await goStep(7);
+      if (refined?.outcome === "passed") await goStep(6);
     }
   }
 
@@ -1610,9 +1600,9 @@
     if (state === "4-permissions-done") startAccess = {mic: "on", listen: "on", ax: "on"};
     const indexes = {"1-welcome": 0, "2-permissions-asking": 1, "3-permissions-not-in-list": 1,
       "4-permissions-done": 1, "5-keys-waiting": 2, "6-keys-lit": 2, "7-mic-heard": 3,
-      "8-mic-busy": 3, "9-mic-silent": 3, "10-languages": 4, "10b-style": 5,
-      "11-practice-empty": 6, "12-practice-landed": 6, "13-practice-refined": 6,
-      "14-history": 7, "15-done": 8};
+      "8-mic-busy": 3, "9-mic-silent": 3, "10b-style": 4,
+      "11-practice-empty": 5, "12-practice-landed": 5, "13-practice-refined": 5,
+      "14-history": 6, "15-done": 7};
     startStep = indexes[state];
     redraw();
   };
@@ -2155,7 +2145,7 @@
     "fr-skip": () => finishStart(true),
     "fr-skip-practice": async () => {
       const last = await sendStart({step: "practice", action: "skip"});
-      if (last?.outcome === "skipped") await goStep(7);
+      if (last?.outcome === "skipped") await goStep(6);
     },
     "fr-other-keys": () => {
       recorderState = {action: "dictate", result: null};
@@ -2187,7 +2177,7 @@
         : el.dataset.value === "pause" ? "Paused" : el.dataset.value === "resume" ? "Resuming" : ""),
     "fr-history": async (el) => {
       const last = await sendStart({step: "history", action: "choose", choice: el.dataset.value});
-      if (last?.outcome === "passed") await goStep(8);
+      if (last?.outcome === "passed") await goStep(7);
     },
     "check-start": () => run(() => here(api("voice/check", { action: "start" }))),
     "check-record": () => run(() => here(api("voice/check", { action: "record" }))),
@@ -2408,12 +2398,6 @@
     "ask-choice-pick": (el) => run(() => api(choiceEndpoint(), { key: el.value, select: true }), "Saved"),
     "app-kind": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: el.value }); return fetchPage(current()); }, "Saved"),
     "history-days": (el) => run(() => api("history/days", { days: Number(el.value), ...historyView }), `Kept for ${el.value} days`),
-    "fr-language": (el) => {
-      const selected = new Set(data.languages.selected);
-      if (el.checked) selected.add(el.value); else selected.delete(el.value);
-      data.languages.selected = data.languages.choices.filter((l) => selected.has(l.code)).map((l) => l.code);
-      redraw();
-    },
     "fr-mic": (el) => run(() => api("start/mic", { name: el.value || null }), "Microphone changed"),
   };
 

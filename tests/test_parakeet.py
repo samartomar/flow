@@ -524,13 +524,12 @@ class TestTheVariants(_TempCase):
         self.assertFalse(parakeet.model_present("fp32"))
         self.assertFalse(parakeet.model_present("fp32", self.tmp / "nope"))
 
-    def test_auto_prefers_fp32_then_int8_then_fp32_to_download(self):
-        self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
-        self.assertEqual(parakeet.resolve_variant(None), "fp32")
+    @mock.patch.object(parakeet, "gpu_backend", return_value=("", ""))
+    def test_auto_uses_english_even_with_multilingual_weights_cached(self, _backend):
+        self.assertEqual(parakeet.resolve_variant(None), "v2-int8")
         self.put("int8")
-        self.assertEqual(parakeet.resolve_variant("auto"), "int8")
         self.put("fp32")
-        self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
+        self.assertEqual(parakeet.resolve_variant("auto"), "v2-int8")
 
     def test_an_explicit_choice_is_honoured_even_when_it_is_not_here(self):
         self.put("fp32")
@@ -573,7 +572,7 @@ class TestTheOldSherpaFolder(_TempCase):
         self.old()
         self.assertFalse(parakeet.model_present("int8"))
         self.assertEqual(parakeet.installed_variants(), [])
-        self.assertEqual(parakeet.resolve_variant("auto"), "fp32")
+        self.assertNotEqual(parakeet.resolve_variant("auto"), "int8")
 
     def test_it_is_counted_so_the_page_can_offer_to_remove_it(self):
         self.assertEqual(parakeet.legacy_bytes(), 0)
@@ -992,8 +991,8 @@ class TestAskingForParakeet(unittest.TestCase):
         (engine, _why), said, fetching = self.run_engine(present=False)
         self.assertEqual(engine, "parakeet")
         fetching.assert_called_once()
-        self.assertEqual(fetching.call_args.args[0], "fp32")  # nothing here: the accurate one
-        self.assertIn("2432 MB", said[0])
+        self.assertEqual(fetching.call_args.args[0], "v2-int8")
+        self.assertIn("631 MB", said[0])
         self.assertIn("huggingface.co", said[0])
         self.assertNotIn("github", said[0])
 

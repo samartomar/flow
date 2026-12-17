@@ -26,7 +26,6 @@
       {"id": "mic", "title": "Microphone", "done": true, "detail": "MacBook Pro Microphone heard you at 09:02", "page": "settings"},
       {"id": "permissions", "title": "Permissions", "done": true, "detail": "Microphone, Input Monitoring and Accessibility are on", "page": "settings"},
       {"id": "agent", "title": "Claude Code", "done": true, "detail": "Found on this Mac, for rewriting and questions", "page": "settings"},
-      {"id": "languages", "title": "Languages you speak", "done": false, "detail": "All 25 for now. Hindi and Hinglish aren’t supported.", "page": "settings", "action": "Choose languages"},
       {"id": "model", "title": "Speech model", "done": false, "detail": "Downloading, 400 of 640 MB", "page": "models"},
       {"id": "workspace", "title": "A folder for Ask", "done": false, "detail": "The project your questions are about", "page": "settings", "action": "Choose folder"},
       {"id": "history", "title": "History", "done": false, "detail": "Off. Keeping it lets you find and paste things again.", "page": "history", "action": "Keep 30 days"}

@@ -688,16 +688,16 @@ class Profile:
         #: "chose Whisper" the same string - and so a profile written before this change
         #: that says "whisper" is read as a choice, because that is the safe way to be wrong.
         self.engine: str = ""
-        #: "auto", "fp32" or "int8" — which Parakeet build, remembered. See PARAKEET_MODELS.
+        #: Auto resolves to English. Only a successful load sets speech_build.
         self.parakeet_model: str = "auto"
         self.speech_build: str = ""
-        self.mac_speech_migration = False
         self.speech_cleanup_decided: bool = False
         #: The microphone, by *name* and never by index — see `Mic.device_name` for why
         #: an index stored across launches comes to mean a different device. None follows
         #: the system default, which is also what a name that is not connected falls back
         #: to, said out loud at launch.
         self.mic_device: str | None = None
+        # Retained for portable settings. Recognition uses speech_build alone.
         self.languages: list[str] = list(LANGUAGE_CODES)
         self.mic_order: list[str] = []
         self.pill_shown: bool = True
@@ -921,10 +921,6 @@ class Profile:
             self.faults.append("engine")
             self.engine = ""
         self.speech_build = take("speech_build", _text, "")
-        # A new profile can be saved while its first download is still pending.
-        # Only a pre-cutover profile can use its previous recognizer on a retry.
-        self.mac_speech_migration = (not self.speech_build and
-                                     take("mac_speech_migration", _flag, "mac_speech_migration" not in raw))
         self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
         self.parakeet_model = take("parakeet_model", _text, "auto")
         if self.parakeet_model not in PARAKEET_MODELS:
@@ -1088,7 +1084,6 @@ class Profile:
             "engine": self.engine,
             "parakeet_model": self.parakeet_model,
             "speech_build": self.speech_build,
-            "mac_speech_migration": self.mac_speech_migration and not self.speech_build,
             "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
             "languages": list(self.languages),

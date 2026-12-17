@@ -75,8 +75,8 @@ body.first:has(.failure-banners) .fr { min-height: calc(100vh - var(--toolbar-he
 .fr .answer { display: flex; flex-direction: row; gap: 8px; justify-content: center; padding: 0; border: 0; background: transparent; }
 .mics .opt { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 10px; box-shadow: 0 0 0 1px var(--line); margin-bottom: 8px; cursor: pointer; }
 .mics .opt.on { box-shadow: 0 0 0 2px var(--ink); }
-.mics .opt:has(input:focus-visible), .lang:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
-.mics .opt input, .lang input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.mics .opt:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mics .opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .mics .opt .grow { min-width: 0; }
 .mics .opt .meter { justify-self: end; }
 .bigmeter { display: flex; gap: 4px; align-items: center; height: 48px; justify-content: center; }
@@ -106,12 +106,7 @@ body.first:has(.failure-banners) .fr { min-height: calc(100vh - var(--toolbar-he
 .bigmeter .meter i:nth-child(11) { height: 16px; }
 .bigmeter .meter i:nth-child(12) { height: 10px; }
 .bigmeter .meter i:nth-child(n + 13) { height: 6px; }
-.langs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 16px; }
-.lang { position: relative; display: flex; gap: 10px; align-items: center; height: 34px; cursor: pointer; }
-.lang .box { width: 18px; height: 18px; border-radius: 5px; border: 1.4px solid var(--control-edge); display: grid; place-items: center; flex: none; }
-.lang.on .box { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
-.lang .box .fr-icon, .lang .box svg { width: 13px; height: 13px; }
-.fr-show-langs, .fr-help-toggle, .fr-refine { justify-self: start; }
+.fr-help-toggle, .fr-refine { justify-self: start; }
 .fr .choice { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; border: 0; padding: 0; background: transparent; }
 .fr .choice .c { border: 0; border-radius: 12px; box-shadow: 0 0 0 1px var(--line); padding: 16px; display: grid; gap: 6px; align-content: start; background: var(--sheet); color: var(--ink); text-align: left; cursor: pointer; }
 .fr .choice .c:hover { background: var(--hover); }
@@ -150,7 +145,7 @@ body.first:has(.failure-banners) .fr { min-height: calc(100vh - var(--toolbar-he
   .frcard { padding: 26px 22px; }
   .frtop { padding: 14px 16px; }
   .lights { display: none; }
-  .modes, .choice, .langs { grid-template-columns: minmax(0, 1fr); }
+  .modes, .choice { grid-template-columns: minmax(0, 1fr); }
   .perm { grid-template-columns: 28px minmax(0, 1fr); }
   .perm > :last-child { grid-column: 2; }
   .frfoot { align-items: stretch; }

@@ -79,7 +79,7 @@ def launch(platform: str, argv=(), **patches):
 
     out = io.StringIO()
     with mock.patch.object(sys, "platform", platform), \
-            mock.patch.object(flow.parakeet, "qualified_builds", return_value=("int8",) if platform == "darwin" else ()), \
+            mock.patch.object(flow.parakeet, "qualified_builds", return_value=("v2-int8", "int8") if platform == "darwin" else ()), \
             mock.patch("flow.home.Home.stage_build"), \
             mock.patch.object(mod, "Session") as session, \
             mock.patch.object(flow.asr, "WhisperTranscriber"), \
@@ -820,7 +820,7 @@ class TestTheDesignSwitch(unittest.TestCase):
 
         out = io.StringIO()
         with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch.object(flow.parakeet, "qualified_builds", return_value=("int8",)), \
+                mock.patch.object(flow.parakeet, "qualified_builds", return_value=("v2-int8", "int8")), \
                 mock.patch("flow.home.Home.stage_build"), \
                 mock.patch.object(flow.profile, "DEFAULT_PATH",
                                   self.dir / "profile.json"), \

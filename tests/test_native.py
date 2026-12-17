@@ -1,4 +1,4 @@
-"""Migration-only Mac recognizers and the existing Apple Speech helper protocol."""
+"""Apple Speech helper protocol."""
 
 import struct
 import subprocess
@@ -12,56 +12,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import flow.native as native  # noqa: E402
-
-class TestMacRecognitionMigration(unittest.TestCase):
-    def test_first_setup_and_cached_repair_never_consult_legacy_models(self):
-        from flow.__main__ import _mac_starting_engine
-        from flow.profile import Profile
-        from tempfile import TemporaryDirectory
-
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "profile.json"
-            profile = Profile(path)
-            plan = mock.Mock(side_effect=AssertionError("legacy engine selection"))
-            for saved in ("", "gpu"):
-                profile.speech_build = saved
-                profile.save()
-                restarted = Profile(path)
-                self.assertFalse(restarted.mac_speech_migration)
-                self.assertEqual(_mac_starting_engine(restarted, "gpu", plan), ("parakeet", "gpu"))
-
-    def test_invalid_migration_marker_cannot_enable_a_legacy_recognizer(self):
-        import json
-        from tempfile import TemporaryDirectory
-        from flow.profile import Profile
-
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "profile.json"
-            for invalid in (None, "false", 0, 1):
-                with self.subTest(invalid=invalid):
-                    path.write_text(json.dumps({"schema": 1, "mac_speech_migration": invalid}))
-                    self.assertFalse(Profile(path).mac_speech_migration)
-
-    def test_only_an_unmigrated_profile_uses_an_existing_local_recognizer(self):
-        from flow.__main__ import _mac_starting_engine
-        from flow.profile import Profile
-        from tempfile import TemporaryDirectory
-
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "profile.json"
-            path.write_text('{"schema":1,"engine":"whisper"}', encoding="utf-8")
-            profile = Profile(path)
-            plan = lambda: ("base", "small", [])
-            with mock.patch("flow.__main__._cached_whisper_model", return_value=True), \
-                    mock.patch.object(native, "available") as probe:
-                self.assertEqual(_mac_starting_engine(profile, "gpu", plan), ("whisper", ""))
-                probe.assert_not_called()
-            profile.save()
-            with mock.patch("flow.__main__._cached_whisper_model", return_value=False), \
-                    mock.patch.object(native, "available", return_value=(True, "")) as probe:
-                self.assertEqual(_mac_starting_engine(Profile(path), "gpu", plan), ("native", ""))
-                probe.assert_called_once_with(compile_if_missing=False, timeout=10.0)
-
 
 def _only(present):
     """A `Path.exists` that is true for exactly one path.

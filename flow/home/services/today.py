@@ -72,7 +72,6 @@ class TodayService:
             permissions = "Microphone, Input Monitoring and Accessibility"
             if permissions_done:
                 permissions += " are on"
-        languages_done = proved("languages") or older_profile and bool(getattr(profile, "languages", ()))
         history_done = proved("history") or older_profile and getattr(profile, "history", None) is not None
         agent_name = AGENT_NAMES.get(live["cli"], live["cli"]) if live["cli"] else "Ask and Refine"
         downloading = (live["downloaded_bytes"] is not None and live["total_bytes"])
@@ -88,9 +87,6 @@ class TodayService:
              "detail": (f"Found on {HERE}, for rewriting and questions" if live["cli"]
                         else "install claude or codex to ask questions and refine prompts"),
              "page": "settings"},
-            {"id": "languages", "title": "Languages you speak", "done": languages_done,
-             "detail": "All 25 for now. Hindi and Hinglish aren’t supported.",
-             "page": "settings", "action": "Choose languages"},
             {"id": "model", "title": "Speech model", "done": live["loaded"],
              "detail": (_loaded_detail(live) if live["loaded"]
                         else download_detail if live["loading"] else "not loaded yet"),

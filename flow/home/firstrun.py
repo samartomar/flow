@@ -1,4 +1,4 @@
-"""Local, content-free records of the eight first-run proofs."""
+"""Local, content-free records of the seven first-run proofs."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..version import version
 
-STEPS = ("welcome", "permissions", "keys", "mic", "languages", "style", "practice", "history")
+STEPS = ("welcome", "permissions", "keys", "mic", "style", "practice", "history")
 
 
 class FirstRun:

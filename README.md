@@ -91,7 +91,7 @@ voices and edge-tts for Natural voices. With the Python install, add those engin
 with the `voice` and `edge` extras. See [the guide](docs/guide.md#with-uv--nothing-to-clone)
 for the install command and CUDA setup.
 
-On first run, Windows Setup and the portable package download one multilingual Parakeet v3
+On first run, Windows Setup and the portable package download one English-only Parakeet v2
 build for your hardware. Flow Home shows the download progress.
 
 ### macOS
@@ -103,7 +103,7 @@ words are pasted into the app you were in, and replies are spoken with the Mac's
 voices. Building needs the Xcode Command Line Tools (`xcode-select --install`).
 
 Run Flow as an app: `uv run python scripts/build_mac_app.py --open` builds **Flow.app**
-into `~/Applications`. The Mac selects the qualified multilingual v3 build for its hardware.
+into `~/Applications`. The Mac selects the qualified English v2 build for its hardware.
 A normal `uv sync` includes the CPU runtime. Flow downloads the int8 weights when it
 selects CPU. Open the app from Spotlight or Finder. The pill appears by
 default. Settings remembers whether to show it at launch. The app’s
@@ -158,9 +158,8 @@ To continue hands-free dictation in Ask on Mac, unpin the other app and
 select a conversation in Flow Home. With the question field focused,
 dictation appends to the draft. Press **Send** when ready.
 
-The first run proves eight steps in order: welcome, permissions, keys, microphone,
-languages, style, practice and History, then a send-off with the model download. You can
-skip setup.
+Setup checks permissions, keys and the microphone, then offers writing styles,
+practice and History. The English model downloads automatically. You can skip setup.
 
 ## Type, Refine, Ask
 
@@ -305,8 +304,9 @@ doc.
 
 ## Known limits
 
-- Flow's default speech model, Parakeet v3, hears 25 European languages, detected as you
-  speak, and writes the language you spoke. Spoken commands (*"scratch that"*,
+- Flow starts with English-only Parakeet TDT v2. Choose **Multilingual** in
+  **Settings → Speech** to download Parakeet TDT v3. It detects 25 languages,
+  including English, and writes the language you spoke. Spoken commands (*"scratch that"*,
   *"change X to Y"*, *"boom"*) are English.
 - Hindi isn't one of the 25. Today the Whisper GPU models (`large-v3` and `small`) hear
   Hindi and Hinglish and write them as English. That path goes when Whisper is retired,
@@ -360,6 +360,7 @@ edge-tts, and FFmpeg with additional codecs. Their licenses and source locations
 beside `flow.exe`. [Third-party notices](packaging/THIRD-PARTY-NOTICES.md)
 
 The Parakeet engine Flow recognises speech with runs NVIDIA's
+[Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) or
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC-BY-4.0,
 converted and quantised copies by [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
 and [mudler](https://huggingface.co/mudler/parakeet-cpp-gguf)) through
