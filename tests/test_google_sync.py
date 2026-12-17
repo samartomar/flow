@@ -306,7 +306,7 @@ class Settings(unittest.TestCase):
   context.run = fn => fn();
   let state = {available:true, categories:[]};
   context.api = async (path, body) => {
-    if (path === "settings/transfer") return {preferences:{}, terms:["<word>"], pairs:[]};
+    if (path === "settings/transfer") return {preferences:{}, terms:["<word>"], pairs:[], keys:{terms:["term:canonical"]}};
     if (body.action === "connect") state.account = "user";
     if (body.action === "sync") state.preview = {id:"id", local:{terms:["<word>"]},
       remote:{terms:[]}, changes:[]};
@@ -539,9 +539,9 @@ device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
   context.run = fn => fn();
   let state = {available:true, account:"user", categories:["terms"], snapshot:true};
   context.api = async (path, body) => {
-    if (path === "settings/transfer") return {preferences:{}, terms:["<word>"], pairs:[]};
+    if (path === "settings/transfer") return {preferences:{}, terms:["<word>"], pairs:[], keys:{terms:["term:canonical"]}};
     if (body.action === "recover") state.preview = {id:"id", local:{terms:["<word>"]},
-      recovery:true, remote:{terms:[]}, changes:[]};
+      recovery:true, remote:{terms:[]}, changes:[{key:"theme",local:"dark",incoming:"light"}]};
     return state;
   };
   const actions = sections.data.actions;
@@ -549,8 +549,132 @@ device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
   assert.match(modalCalls.at(-1).body, /Reset everywhere/);
   await actions["data-sync-local"]({}, context);
   assert.match(modalCalls.at(-1).body, /&lt;word&gt;/);
+  assert.match(modalCalls.at(-1).body, /term:canonical/);
   await actions["data-sync-recover"]({}, context);
+  assert.match(modalCalls.at(-1).body, /dark → light/);
   assert.match(modalCalls.at(-1).confirmLabel, /Restore/);
 })().catch(error => { console.error(error); process.exit(1); });
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_removal_during_listing_survives_sync(self):
+        a, b = self.linked()
+        listing = self.google.list
+
+        def remove():
+            self.google.list = listing
+            a.call("POST", "/api/voice/correction/remove", {"wrong": "semir"})
+            return listing()
+
+        self.google.list = remove
+        self.call(a, "sync")
+        self.assertNotIn("Samir", a.home.lexicon_path.read_text())
+        self.call(self.start(a), "sync")
+        self.call(b, "sync")
+        self.assertNotIn("Samir", b.home.lexicon_path.read_text())
+
+    def test_interrupted_local_reset_stays_local(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        a, b = self.linked()
+        a.profile.theme = "dark"
+        self.call(a, "sync")
+        replace = Path.replace
+
+        def interrupt(path, target):
+            if target.parent.name == "sync" and a.profile.theme == "light":
+                raise OSError()
+            return replace(path, target)
+
+        with patch.object(Path, "replace", interrupt):
+            self.call(a, "reset", keys=["theme"], scope="local")
+        self.call(self.start(a), "sync")
+        self.call(b, "sync")
+        self.assertEqual(a.profile.theme, "light")
+        self.assertEqual(b.profile.theme, "dark")
+
+    def test_preference_recovery_keeps_pending_pair_removal(self):
+        a, b = self.linked()
+        self.approve(a, ["preferences"])
+        b.profile.theme = "dark"
+        self.call(b, "sync")
+        self.call(a, "sync")
+        self.approve(a, ["preferences", "pairs"])
+        a.call("POST", "/api/voice/correction/remove", {"wrong":"semir"})
+        preview = self.call(a, "recover")["preview"]
+        self.call(a, "restore", preview=preview["id"])
+        self.call(a, "sync")
+        self.call(b, "sync")
+        self.assertNotIn("Samir", b.home.lexicon_path.read_text())
+
+    def test_import_and_drive_share_one_previous_copy(self):
+        a, b = self.linked()
+        a.profile.theme = "dark"
+        self.call(a, "sync")
+        self.call(b, "sync")
+        url = "/api/settings/transfer"
+        file = '{"version":1,"terms":["Flow"]}'
+        _, preview = b.call("POST", url, dict(action="preview", file=file))
+        b.call("POST", url, dict(action="apply", file=file, reviewed=preview["changes"],
+                                 choices=["term:flow"]))
+        review = self.call(self.start(b), "recover")["preview"]
+        self.assertEqual(review["changes"], [dict(key="term:flow", local="Flow", incoming=None)])
+        self.call(b, "forget")
+        self.assertFalse(b.call("POST", url, dict(action="recover"))[1]["available"])
+
+    def test_disabled_dictionary_and_unsupported_choice_preserve_drive_values(self):
+        from flow import portable
+        from unittest.mock import patch
+        a, b = self.linked()
+        a.profile.theme = "dark"
+        self.call(a, "sync")
+        b.home.lexicon_path = None
+        b.profile.cleanup_level = "none"
+        with patch.dict(portable.OPTIONS, theme=["light"]):
+            state = self.call(b, "sync", categories=["preferences"])
+            self.assertIn("preview", state)
+            self.assertIn("theme", str(state["preview"]["skipped"]))
+            result = self.call(b, "approve", preview=state["preview"]["id"])
+            self.assertFalse(result["error"])
+            self.assertEqual(b.profile.theme, "light")
+        self.call(a, "sync")
+        self.assertEqual(a.profile.theme, "dark")
+        self.assertEqual(a.profile.cleanup_level, "none")
+        self.assertIn("Samir", a.home.lexicon_path.read_text())
+
+    def test_drive_rejects_incomplete_or_excessive_scans(self):
+        from flow.google_drive import Drive
+        for pages, count, size in ((100, 0, 0), (1, 100, 0), (1, 8, 980000)):
+            calls = 0
+
+            def request(req):
+                nonlocal calls
+                if urlsplit(req.full_url).path.endswith("/files"):
+                    calls += 1
+                    return dict(files=[dict(id=str(i)) for i in range(count)],
+                                nextPageToken=str(calls) if calls < pages else "")
+                return {"payload": "x" * size}
+
+            with self.assertRaises(OSError):
+                Drive(request, "access").list()
+        with self.assertRaises(OSError):
+            Drive(lambda req: {"incompleteSearch":True, "files":[]}, "access").list()
+
+    def test_failed_recovery_copy_write_cannot_publish_local_reset(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        a, b = self.linked()
+        a.profile.theme = "dark"
+        self.call(a, "sync")
+        replace = Path.replace
+
+        def interrupt(path, target):
+            if target.name.endswith(".import.json"):
+                raise OSError()
+            return replace(path, target)
+
+        with patch.object(Path, "replace", interrupt):
+            self.assertTrue(self.call(a, "reset", keys=["theme"], scope="local")["error"])
+        self.call(self.start(a), "sync")
+        self.call(b, "sync")
+        self.assertEqual(b.profile.theme, "dark")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ... import clean
+from ... import clean, portable
 from .. import api as _api
 from . import SERVICES
 
@@ -238,7 +238,7 @@ class DictateService:
             raise ApiError(why)
         sync = getattr(self.api.home, "sync", None)
         if sync:
-            sync.removed("term:" + term.strip().lower())
+            sync.removed(portable.term_key(term))
         return self.api.voice_page({})
 
     def add_correction(self, body: dict) -> dict:
@@ -269,7 +269,7 @@ class DictateService:
             raise ApiError(why)
         sync = getattr(self.api.home, "sync", None)
         if sync:
-            sync.removed("pair:" + wrong.strip().lower())
+            sync.removed(portable.pair_key(wrong))
         return self.api.voice_page({})
 
     def learned(self, body: dict) -> dict:

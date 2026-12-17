@@ -10,6 +10,9 @@ from . import portable, reconcile
 from .google_drive import SignInError
 
 
+LOCAL_ACTIONS = {"reset", "resume", "recover", "restore", "forget"}
+
+
 def _write(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as file:
@@ -92,7 +95,8 @@ class Sync:
         preview = {"preview": self.review} if self.review else {}
         return dict(**preview, available=True, busy=self.busy, account=self.account.get("label"),
                     error=self.error, daily=self.state.get("daily", False),
-                    snapshot=bool(self.state.get("snapshot")),
+                    snapshot=bool(self.account and self.backup.exists()),
+                    skipped=self.state.get("skipped", []),
                     excluded=self.state.get("excluded", []),
                     last=self.state.get("last"), categories=self.state.get("categories", []))
 
@@ -125,7 +129,7 @@ class Sync:
                 self.review = None
             elif (not self.busy and not self.stop.is_set() and
                   (action == "connect" and not self.account or
-                   action in ("sync", "approve", "reset", "resume", "recover", "restore", "forget") and self.account)):
+                   action in LOCAL_ACTIONS | {"sync", "approve"} and self.account)):
                 self.busy = True
                 self.error = ""
                 self.cancel = threading.Event()
@@ -165,7 +169,7 @@ class Sync:
                     except Exception:
                         self.account = self.state = {}
                         raise SignInError("Cannot save sign-in. Check credential storage and disk access.") from None
-            elif body["action"] in ("reset", "resume", "recover", "restore", "forget"):
+            elif body["action"] in LOCAL_ACTIONS:
                 generation = self.cancel
                 self.home.api._call(lambda: self._local(body, generation))
             else:
@@ -197,35 +201,32 @@ class Sync:
                     and key not in self.state.get("excluded", [])):
                 self._save(resets=sorted(set(self.state.get("resets", [])) | {key}))
 
+    @property
+    def backup(self):
+        return self.folder / (self.key + ".import.json")
+
+    def recover(self, body):
+        def prepare(keys):
+            self._save(resets=sorted(set(self.state.get("resets", [])) - set(keys)), daily=False)
+
+        return portable.recover(self.home.profile, self.home.lexicon_path, self.backup, body, prepare)
+
     def _local(self, body, generation):
         with self.lock:
             self.check()
             if generation is not self.cancel or not self.busy:
                 return
             review, self.review = self.review, None
-            if body["action"] == "forget":
-                self._save(snapshot=None)
-                return
-            if body["action"] in ("recover", "restore"):
-                snapshot = self.state["snapshot"]
-                saved = snapshot["settings"]
-                if snapshot["checksum"] != reconcile.digest(saved):
-                    raise ValueError("Invalid backup")
-                changes = self.compare(saved)
-                categories = [group for group in portable.CATEGORIES if group in saved]
-                current = self.capture(categories)
-                values = portable.flatten(saved)
-                for key, value in portable.flatten(current).items():
-                    if key not in values and key not in portable.FIELDS:
-                        values[key] = None
-                        changes.append(dict(key=key, local=value, incoming=None))
-                if body["action"] == "recover":
-                    self.review = dict(id=secrets.token_hex(16), recovery=True,
-                                       local=current, remote=saved, changes=changes)
-                elif (review and review.get("recovery") and review["id"] == body.get("preview")
-                      and review["local"] == current and review["remote"] == saved):
-                    self._apply(current, values)
-                    self._save(resets=[], daily=False)
+            if body["action"] in ("recover", "restore", "forget"):
+                if body["action"] == "forget":
+                    self.backup.unlink(missing_ok=True)
+                elif body["action"] == "recover":
+                    result = self.recover(body)
+                    if result["available"]:
+                        self.review = dict(id=secrets.token_hex(16), recovery=True, **result)
+                elif review and review.get("recovery") and review["id"] == body.get("preview"):
+                    reviewed = {k: v for k, v in review.items() if k not in ("id", "recovery")}
+                    self.recover(dict(action="restore", reviewed=reviewed))
                 else:
                     raise SignInError("Settings changed. Preview recovery again.")
                 return
@@ -251,8 +252,13 @@ class Sync:
             else:
                 excluded.difference_update(keys)
                 resets.update(keys)
-            self._apply(current, dict.fromkeys(keys))
+            previous = self.state
             self._save(excluded=sorted(excluded), resets=sorted(resets))
+            try:
+                self._apply(current, dict.fromkeys(keys))
+            except (ValueError, OSError):
+                self._save(excluded=previous.get("excluded", []), resets=previous.get("resets", []))
+                raise
 
     def _apply(self, current, values):
         settings = {key: portable.DEFAULTS.get(key) if value is None else value
@@ -260,15 +266,8 @@ class Sync:
         document = portable.document(settings)
         changes = self.compare(document)
         remove = [key for key, value in settings.items() if value is None and key in portable.flatten(current)]
-        if changes or remove:
-            previous = self.state.get("snapshot")
-            self._save(snapshot=dict(settings=current, checksum=reconcile.digest(current)))
-            try:
-                portable.apply(self.home.profile, self.home.lexicon_path, document,
-                               [row["key"] for row in changes], remove=remove)
-            except (ValueError, OSError):
-                self._save(snapshot=previous)
-                raise
+        portable.apply_with_backup(self.home.profile, self.home.lexicon_path, document,
+                                   [row["key"] for row in changes], self.backup, remove=remove)
 
     def capture(self, categories):
         return portable.export(self.home.profile, self.home.lexicon_path, categories)
@@ -279,11 +278,9 @@ class Sync:
             raise ValueError("Unsupported settings")
         return review["changes"]
 
-    def commit(self, expected, categories, document, clocks, device):
+    def commit(self, expected, categories, document, clocks, device, skipped):
         with self.lock:
             self.check()
-            if self.capture(categories) != expected:
-                raise SignInError("Local changes pending. Review again with Sync Now.")
             values = portable.flatten(document["settings"]) | dict.fromkeys(document["deleted"])
             active = {key: clock for key, clock in clocks.items()
                       if portable.category(key) in categories and key not in self.state.get("excluded", [])
@@ -292,7 +289,7 @@ class Sync:
             now = self.clock()
             self._save(categories=categories, base=self.capture(categories), clocks=active,
                        resets=sorted(set(self.state.get("resets", [])) - active.keys()),
-                       device=device, pending={}, last=now, attempt=now)
+                       device=device, pending={}, skipped=skipped, last=now, attempt=now)
             self.review = None
 
     def _sync(self, drive, body):
@@ -310,29 +307,54 @@ class Sync:
         for _ in range(4):
             files = drive.list()
 
-            def inspect():
-                self.check()
-                local = self.capture(categories)
-                remote, clocks = reconcile.read(files, self.compare)
-                updated, changes, device = reconcile.merge(
-                    state, portable.flatten(local), remote, clocks, categories, choices)
-                self.compare(updated["settings"])
-                if len(json.dumps(updated).encode()) > 1024 * 1024:
-                    raise SignInError("The Drive copy is too large. Export your settings locally.")
-                return local, remote, updated, changes, device
+            remote, clocks = reconcile.read(files, portable.validate)
+            unsupported = {}
+            if "preferences" in categories:
+                for key, alternatives in remote.items():
+                    if key in portable.FIELDS:
+                        for value in alternatives:
+                            if value is not None:
+                                unsupported.update(portable.validate(portable.document({key: value})))
+            skipped = list(unsupported.values())
+            enabled = categories
+            if not portable.dictionary_enabled(self.home.lexicon_path) and set(categories) - {"preferences"}:
+                enabled = [c for c in categories if c == "preferences"]
+                skipped.append("Dictionary disabled on this device.")
 
-            local, remote, updated, changes, device = self.home.api._call(inspect)
+            def inspect():
+                with self.lock:
+                    self.check()
+                    return self.state, self.capture(categories)
+
+            state, local = self.home.api._call(inspect)
+            if "preferences" in categories:
+                for field in portable.FIELDS:
+                    if field not in local["preferences"] and field not in unsupported:
+                        skipped.append(f"{field} uses a custom or unsupported selection and stays local.")
+            working = state | {"excluded": [*state.get("excluded", []), *unsupported]}
+            updated, changes, device = reconcile.merge(
+                working, portable.flatten(local), remote, clocks, enabled, choices)
+            portable.validate(updated["settings"])
+            if len(json.dumps(updated).encode()) > 1024 * 1024:
+                raise SignInError("The Drive copy is too large. Export your settings locally.")
+            resets = state.get("resets", [])
+
+            def unchanged():
+                self.check()
+                if self.state.get("resets", []) != resets or self.capture(categories) != local:
+                    raise SignInError("Local changes pending. Review again with Sync Now.")
+
             fingerprint = reconcile.digest(files)
             if approving:
-                if review["local"] != local or review["files"] != fingerprint:
+                if review["resets"] != resets or review["local"] != local or review["files"] != fingerprint:
                     raise SignInError("Settings changed. Review again with Sync Now.")
                 if not isinstance(choices, list) or set(choices) - {row["choice"] for row in changes}:
                     raise ValueError("Invalid choices")
             elif categories != state["categories"] or changes:
                 with self.lock:
                     self.check()
-                    self.review = dict(id=secrets.token_hex(16), files=fingerprint, categories=categories,
-                                       local=local, changes=changes, remote=portable.document(
+                    self.review = dict(id=secrets.token_hex(16), files=fingerprint, resets=resets, categories=categories,
+                                       local=local, changes=changes, skipped=skipped, remote=portable.document(
                                            {k: v[0] for k, v in remote.items()}, categories))
                 return
 
@@ -348,8 +370,7 @@ class Sync:
                         self.check()
                         self._save(device=device, pending=dict(id=key, publication=updated))
                         state = self.state
-                if self.home.api._call(lambda: self.capture(categories)) != local:
-                    raise SignInError("Local changes pending. Review again with Sync Now.")
+                self.home.api._call(unchanged)
                 self.check()
                 drive.create(key, updated)
                 if drive.list() != files | {key: updated}:
@@ -368,7 +389,10 @@ class Sync:
         def apply():
             with self.lock:
                 if self.busy and generation is self.cancel:
-                    self.commit(local, categories, updated, updated["clocks"], device)
+                    unchanged()
+                    active = {k: v for k, v in updated["clocks"].items()
+                              if k not in unsupported and portable.category(k) in enabled}
+                    self.commit(local, categories, updated, active, device, skipped)
         self.home.api._call(apply)
 
 

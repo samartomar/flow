@@ -71,7 +71,7 @@
         action: "data-export", label: "Review"}) +
       actionRow({name: "Import settings", value: "Compare a Flow file with your current choices",
         action: "data-import", label: "Choose file"}) +
-      actionRow({name: "Undo file import", value: "Review or remove the copy saved before your last import",
+      actionRow({name: "Previous settings", value: "Review or remove the copy saved before your last change",
         action: "data-recover", label: "Review"}) +
       actionRow({name: "Google Drive", value: "Optional sync for preferences and dictionary",
         action: "data-sync", label: "Manage"}) +
@@ -234,6 +234,9 @@
     return rows.map(text => `<p>${esc(text)}</p>`).join("") || "<p>No selected settings yet.</p>";
   };
 
+  const recoveryRows = changes => changes.map(({key, local, incoming}) =>
+    `<p>${esc(labels[key] || key)} · ${esc(describe(key, local))} → ${esc(describe(key, incoming))}</p>`).join("") || "<p>Settings already match.</p>";
+
   let syncView = 0;
   function manage(context, action = "status", data = {}) {
     const view = ++syncView;
@@ -264,13 +267,13 @@
         return;
       }
       const last = state.last ? new Date(state.last * 1000).toLocaleString() : "Never";
-      const status = error + `<p>${esc(state.account)} · Last sync · ${esc(last)}</p>`;
       const review = state.preview;
+      const status = error + `<p>${esc(state.account)} · Last sync · ${esc(last)}</p>` +
+        (review?.skipped || state.skipped || []).map(reason => `<p>${esc(reason)}</p>`).join("");
       if (review) {
         if (review.recovery) {
-          show({title: "Restore previous settings?", body: status + "<h3>This device</h3>" + syncSummary(review.local) +
-            "<h3>Previous copy</h3>" + syncSummary(review.remote) +
-            "<p>This replaces the listed categories on this device and turns off daily sync.</p>",
+          show({title: "Restore previous settings?", body: status + recoveryRows(review.changes) +
+            "<p>Restoring these values turns off daily sync.</p>",
             confirmLabel: "Restore on this device", danger: true,
             onCancel: () => manage(context, "cancel"),
             onConfirm: () => manage(context, "restore", {preview: review.id})});
@@ -310,7 +313,7 @@
   function resetValues(context, scope) {
     return context.run(async () => {
       const state = await context.api("settings/sync", {action:"status"});
-      const {preferences, terms, pairs} = await transfer(context, "review");
+      const {preferences, terms, pairs, keys} = await transfer(context, "review");
       const rows = [];
       const resume = scope === "resume";
       if (resume) {
@@ -321,9 +324,9 @@
             rows.push(choice(key, labels[key] + " · " + describe(key, value)));
         }
         if (state.categories.includes("terms"))
-          for (const term of terms) rows.push(choice("term:" + term.toLowerCase(), term));
+          terms.forEach((term, i) => rows.push(choice(keys.terms[i], term)));
         if (state.categories.includes("pairs"))
-          for (const pair of pairs) rows.push(choice("pair:" + pair[0].toLowerCase(), describe("", pair)));
+          pairs.forEach((pair, i) => rows.push(choice(keys.pairs[i], describe("", pair))));
       }
       const explanation = resume ? "Use the shared values at the next sync." : scope === "local" ?
         "Restore defaults or remove entries here. Selected values stay local until you resume syncing them." :
@@ -338,12 +341,10 @@
   function recoverImport(context, remove = false) {
     return context.run(async () => {
       const reviewed = await transfer(context, "recover");
-      if (!reviewed.available) return window.FlowSettings.toast("No previous file import for this account.");
-      const rows = reviewed.changes.map(({key, local, incoming}) =>
-        `<p>${esc(labels[key] || key)} · ${esc(describe(key, local))} → ${esc(describe(key, incoming))}</p>`).join("");
-      window.FlowSettings.modal({title: remove ? "Remove previous copy?" : "Undo file import?",
+      if (!reviewed.available) return window.FlowSettings.toast("No previous copy for this account.");
+      window.FlowSettings.modal({title: remove ? "Remove previous copy?" : "Restore previous settings?",
         body: remove ? "<p>This deletes the saved copy. Current settings stay in place.</p>" :
-          (rows || "<p>Settings already match.</p>") +
+          recoveryRows(reviewed.changes) + (reviewed.connected ? "<p>Restoring turns off daily sync.</p>" : "") +
           '<button class="btn btn-secondary sm" data-act="data-forget-import">Remove copy</button>',
         danger: true, confirmLabel: remove ? "Remove copy" : "Restore previous values",
         onConfirm: () => context.run(async () => {

@@ -47,12 +47,16 @@ class SettingsService:
             action = body.get("action")
             categories = body.get("categories")
             sync = getattr(self.api.home, "sync", None)
-            account = sync.key if sync and sync.account else "offline"
-            backup = profile.path.parent / "sync" / (account + ".import.json")
+            connected = sync and sync.account
+            backup = sync.backup if connected else profile.path.parent / "sync" / "offline.import.json"
             if action in ("recover", "restore", "forget"):
-                return portable.recover_import(profile, path, backup, body)
+                return sync.recover(body) if connected else portable.recover(profile, path, backup, body)
             if action == "review":
-                return portable.export(profile, path, portable.CATEGORIES)
+                data = portable.export(profile, path, portable.CATEGORIES)
+                return data | {"keys": {
+                    "terms": [portable.term_key(term) for term in data["terms"]],
+                    "pairs": [portable.pair_key(wrong) for wrong, _ in data["pairs"]],
+                }}
             if action in ("export", "download") and isinstance(categories, list):
                 data = portable.export(profile, path, categories)
                 text = json.dumps(data, ensure_ascii=False, indent=2)
@@ -71,12 +75,21 @@ class SettingsService:
                 current = portable.preview(profile, path, data)
                 if current["changes"] != body.get("reviewed"):
                     raise _api.ApiError("Your settings changed. Review the file again.")
-                portable.import_file(profile, path, data, body.get("choices"), backup)
+                portable.apply_with_backup(profile, path, data, body.get("choices"), backup)
                 return {"applied": True}
             raise ValueError("Choose a transfer action.")
 
         try:
-            return self.api._call(run)
+            def transfer_locked():
+                sync = getattr(self.api.home, "sync", None)
+                if not sync:
+                    return run()
+                with sync.lock:
+                    if sync.busy and body.get("action") in ("apply", "restore", "forget"):
+                        raise _api.ApiError("Wait for sync to finish.")
+                    return run()
+
+            return self.api._call(transfer_locked)
         except OSError as exc:
             raise _api.ApiError("Check access to your settings and Downloads folders.") from exc
         except (ValueError, RecursionError, TypeError, KeyError) as exc:

@@ -123,6 +123,12 @@ class GoogleDrive:
         return drive
 
 
+# Bound pagination, retained JSON and per-key revision comparisons independently.
+MAX_PAGES = 8
+MAX_PUBLICATIONS = 16
+MAX_SCAN_BYTES = 4 * 1024 * 1024
+
+
 class Drive:
     def __init__(self, request, access):
         self.request = request
@@ -135,16 +141,24 @@ class Drive:
         files = {}
         params = dict(spaces="appDataFolder", q="trashed=false and name='flow-settings.json'",
                       fields="nextPageToken,incompleteSearch,files(id)")
-        while True:
+        remaining = MAX_SCAN_BYTES
+        for _ in range(MAX_PAGES):
             page = self.get("files", **params)
-            if page.get("incompleteSearch"):
+            remaining -= len(json.dumps(page).encode())
+            if page.get("incompleteSearch") or remaining < 0:
                 raise OSError("Incomplete scan")
             for item in page["files"]:
                 key = item["id"]
+                if len(files) >= MAX_PUBLICATIONS or key in files:
+                    raise OSError("Too many or repeated Drive copies")
                 files[key] = self.get("files/" + quote(key, safe=""), alt="media")
+                remaining -= len(json.dumps(files[key]).encode())
+                if remaining < 0:
+                    raise OSError("Drive scan is too large")
             if not page.get("nextPageToken"):
                 return files
             params["pageToken"] = page["nextPageToken"]
+        raise OSError("Too many Drive pages")
 
     def reserve(self):
         return self.get("files/generateIds", count=1, space="appDataFolder")["ids"][0]

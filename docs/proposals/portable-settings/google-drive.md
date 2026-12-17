@@ -62,10 +62,9 @@ dictionary. Drive retains deletion markers including the normalized entry
 name so an offline computer cannot bring back a deleted entry. Omitting
 an entry from a file does not request a shared deletion.
 
-**Review copy** previews the selected categories from before the previous
-local apply for this Google account. Confirm to restore them here and turn
-off daily sync. Check the result before syncing again. **Remove copy**
-deletes that local recovery copy. Disconnect keeps it for this account.
-File imports have a separate **Undo file import** under Your data. Review
-the previous values there to restore them or remove the saved copy. Offline
-imports made while signed out are available again after signing out.
+**Review copy** and **Previous settings** show changes from the same local
+copy. Each successful import, sync apply or reset that changes values
+replaces the previous copy for this account. Confirm to restore the listed
+values here and turn off daily sync. Check the result before syncing again.
+**Remove copy** deletes that local recovery copy. Disconnect keeps it for
+this account. Signed-out imports have their own copy under **Previous settings**.

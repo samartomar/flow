@@ -33,7 +33,7 @@ def loads(text):
 
 
 def _dictionary(path):
-    if path is None or Path(path) == lexicon.NUL_PATH:
+    if not dictionary_enabled(path):
         return ""
     try:
         return Path(path).read_bytes().decode("utf-8-sig")
@@ -59,17 +59,25 @@ def export(profile, path, categories):
     return result
 
 
+def term_key(term):
+    return "term:" + term.strip().lower()
+
+
+def pair_key(wrong):
+    return "pair:" + wrong.strip().lower()
+
+
 def _entries(terms, pairs):
-    return {**{"term:" + term.lower(): term for term in terms},
-            **{"pair:" + wrong.lower(): [wrong, right] for wrong, right in pairs}}
+    return {**{term_key(term): term for term in terms},
+            **{pair_key(wrong): [wrong, right] for wrong, right in pairs}}
 
 
 def _line(value):
     return value if isinstance(value, str) else " -> ".join(value)
 
 
-def preview(profile, path, document):
-    """Compare by dictionary identity, keeping omitted or unsupported values local."""
+def validate(document):
+    """Check the wire format independently of the receiving device."""
     if (not isinstance(document, dict) or type(document.get("version")) is not int
             or document["version"] != 1 or document.keys() - {"version", *CATEGORIES}):
         raise ValueError("Unsupported file format or version.")
@@ -88,30 +96,45 @@ def preview(profile, path, document):
     if parsed != terms or [list(p) for p in corrections] != pairs:
         raise ValueError("Invalid or duplicate dictionary entries.")
 
-    changes, skipped = [], []
+    skipped = {}
     for key, value in prefs.items():
         if key not in FIELDS:
-            skipped.append(f"{key} stays on this device.")
+            skipped[key] = f"{key} stays on this device."
             continue
         if key == "languages":
             if (not isinstance(value, list) or not value or any(not isinstance(v, str) for v in value)
                     or len(set(value)) != len(value)):
                 raise ValueError("Invalid languages.")
             if any(v not in languages.CODES for v in value):
-                skipped.append("Languages include unsupported choices. Keeping your selection.")
+                skipped[key] = "Languages include unsupported choices. Keeping your selection."
                 continue
-            value = [v for v in languages.CODES if v in value]
         elif not isinstance(value, str):
             raise ValueError("Invalid preference.")
         elif value not in OPTIONS[key]:
-            skipped.append(f"{key} does not support {value} on this device.")
+            skipped[key] = f"{key} does not support {value} on this device."
+    return skipped
+
+
+def dictionary_enabled(path):
+    return path is not None and Path(path) != lexicon.NUL_PATH
+
+
+def preview(profile, path, document):
+    """Compare by dictionary identity, keeping omitted or unsupported values local."""
+    unsupported = validate(document)
+    changes, skipped = [], list(unsupported.values())
+    terms, pairs = document.get("terms", []), document.get("pairs", [])
+    for key, value in document.get("preferences", {}).items():
+        if key in unsupported:
             continue
+        if key == "languages":
+            value = [v for v in languages.CODES if v in value]
         current = getattr(profile, key)
         if current != value:
             changes.append(dict(key=key, local=current, incoming=value))
 
     if terms or pairs:
-        if path is None or Path(path) == lexicon.NUL_PATH:
+        if not dictionary_enabled(path):
             skipped.append("Dictionary disabled on this device.")
         else:
             local = _entries(*lexicon.entries(_dictionary(path)))
@@ -213,31 +236,45 @@ def document(values, categories=CATEGORIES):
     return {"version": 1, **{group: result[group] for group in categories}}
 
 
-def import_file(profile, path, document, choices, backup):
-    """Stage a recovery copy beside the profile for this account's last import."""
+def apply_with_backup(profile, path, document, choices, backup, *, remove=()):
+    """Keep one recovery copy for the last local apply, regardless of source."""
     from tempfile import NamedTemporaryFile
 
     if not isinstance(choices, list) or not all(isinstance(key, str) for key in choices):
         raise ValueError("Invalid choices")
-    if not choices:
+    keys = choices + list(remove)
+    if not keys:
         return
-    categories = sorted({category(key) for key in choices})
+    categories = sorted({category(key) for key in keys})
     saved = export(profile, path, categories)
     if any(key in FIELDS and key not in saved["preferences"] for key in choices):
         raise ValueError("A custom style must stay local.")
     backup.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=backup.parent, delete=False) as file:
-        data = json.dumps(dict(settings=saved, keys=choices))
-        file.write(json.dumps([data, hashlib.sha256(data.encode()).hexdigest()]).encode())
-    staged = Path(file.name)
+
+    def store(content):
+        with NamedTemporaryFile(dir=backup.parent, delete=False) as file:
+            staged = Path(file.name)
+            try:
+                file.write(content)
+                file.close()
+                staged.replace(backup)
+            finally:
+                staged.unlink(missing_ok=True)
+
+    previous = backup.read_bytes() if backup.exists() else None
+    data = json.dumps(dict(settings=saved, keys=keys))
+    store(json.dumps([data, hashlib.sha256(data.encode()).hexdigest()]).encode())
     try:
-        apply(profile, path, document, choices)
-        staged.replace(backup)
-    finally:
-        staged.unlink(missing_ok=True)
+        apply(profile, path, document, choices, remove=remove)
+    except (ValueError, OSError):
+        if previous is None:
+            backup.unlink(missing_ok=True)
+        else:
+            store(previous)
+        raise
 
 
-def recover_import(profile, path, backup, body):
+def recover(profile, path, backup, body, before_restore=None):
     if not backup.exists():
         return {"available": False}
     content, checksum = loads(backup.read_text(encoding="utf8"))
@@ -252,13 +289,17 @@ def recover_import(profile, path, backup, body):
     current = flatten(export(profile, path, [group for group in CATEGORIES if group in saved]))
     changes = [row for row in review["changes"] if row["key"] in data["keys"]]
     remove = [key for key in data["keys"] if key not in old and key in current and key not in FIELDS]
-    result = dict(available=True, changes=changes + [
-        dict(key=key, local=current[key], incoming=None) for key in remove])
+    removed = [dict(key=key, local=current[key], incoming=None) for key in remove]
+    result = dict(available=True, connected=before_restore is not None, remote=saved,
+                  checksum=checksum, changes=changes + removed)
     if body["action"] == "recover":
         return result
     if result != body.get("reviewed"):
         raise ValueError("Preview recovery again.")
     if body["action"] == "restore":
+        if before_restore:
+            before_restore(data["keys"])
         apply(profile, path, saved, [row["key"] for row in changes], remove=remove)
-    backup.unlink()
+    elif body["action"] == "forget":
+        backup.unlink()
     return {"available": False}
