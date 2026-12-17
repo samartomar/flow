@@ -45,3 +45,9 @@ if __name__ == "__main__":
     selfdrive.synth(SHORT, "short")
     selfdrive.synth(TECHNICAL, "technical")
     spanish()
+
+    # The source control used hash seed 0 for selfdrive's room noise. Frozen
+    # Python ignores PYTHONHASHSEED, so prepare once and reuse identical blocks.
+    for name in ("short", "technical", "spanish"):
+        path = selfdrive.CACHE / f"{name}.wav"
+        np.save(path.with_suffix(".npy"), selfdrive.blocks(path, 120, 120))

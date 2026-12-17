@@ -117,7 +117,7 @@ def replay(pill, key, hwnd):
         send_check._u.SendMessageW(hwnd, 0x000C, 0, ctypes.cast(empty, ctypes.c_void_p))
         assert not send_check.edit_text(hwnd)
         if expected:
-            audio = selfdrive.blocks(ROOT / "clips" / f"{name}.wav", 120, 120)
+            audio = np.load(ROOT / "clips" / f"{name}.npy", allow_pickle=False)
         else:
             noise = np.random.default_rng(76).normal(0, .0003 if name == "quiet" else 0,
                                                     (32000 // selfdrive.BLOCK, selfdrive.BLOCK))
@@ -183,6 +183,7 @@ class ReplayPill(ui_compact.CompactPill):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
     if sys.argv[1] == "editor":
         send_check.run_target_window()
