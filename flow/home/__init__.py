@@ -162,6 +162,8 @@ class Home:
         return page
 
     def close(self) -> None:
+        if getattr(self, "sync", None):
+            self.sync.close()
         self.api.catalog.close()
         # A tuning or a check still listening gives the microphone back first; the
         # process is going, but a stream left open is a stream Windows shows as in use.

@@ -71,6 +71,8 @@
         action: "data-export", label: "Review"}) +
       actionRow({name: "Import settings", value: "Compare a Flow file with your current choices",
         action: "data-import", label: "Choose file"}) +
+      actionRow({name: "Google Drive", value: "Optional sync for preferences and dictionary",
+        action: "data-sync", label: "Manage"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
         action: "data-report-preview", label: "Preview report"}) +
       actionRow({name: "Start over", value: "Forget history, corrections, snippets, learned words and voice tuning",
@@ -220,7 +222,78 @@
     }, null, false);
   }
 
+  const syncButton = (action, label) =>
+    `<button class="btn btn-secondary sm" type="button" data-act="data-sync-${action}">${label}</button>`;
+  const syncSummary = doc => {
+    const rows = Object.entries(doc.preferences || {}).map(([key, value]) =>
+      labels[key] + " · " + describe(key, value));
+    if (doc.terms) rows.push(`Terms (${doc.terms.length}) · ${doc.terms.join(", ")}`);
+    if (doc.pairs) rows.push(`Corrections (${doc.pairs.length}) · ${doc.pairs.map(p => describe("", p)).join(", ")}`);
+    return rows.map(text => `<p>${esc(text)}</p>`).join("") || "<p>No selected settings yet.</p>";
+  };
+
+  let syncView = 0;
+  function manage(context, action = "status", data = {}) {
+    const view = ++syncView;
+    const command = (action, body = {}) => context.api("settings/sync", {action, ...body});
+    const show = options => window.FlowSettings.modal({title: "Google Drive", ...options});
+    return context.run(async () => {
+      let state = await command(action, data);
+      if (view !== syncView) return;
+      if (!state.available) {
+        show({body: "<p>Google sync needs a configured desktop client and a working profile. You can still export and import settings.</p>", confirmLabel: "Done"});
+        return;
+      }
+      if (state.busy) {
+        show({body: state.account ? "<p>Checking Drive…</p>" : "<p>Continue in your browser…</p>",
+          confirmLabel: "Run in background", onConfirm: () => { ++syncView; },
+          onCancel: () => { ++syncView; return context.run(() => command("cancel"), null, false); }});
+        while (state.busy && view === syncView) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          state = await command("status");
+        }
+        if (view !== syncView) return;
+      }
+      const error = state.error ? `<p role="alert">${esc(state.error)}</p>` : "";
+      if (!state.account) {
+        show({body: error + "<p>Flow uses private app data in Google Drive for your selected settings. Google stores this data. Review both copies before the first sync.</p>" +
+          "<p>Disconnect removes the saved sign-in and stops sync. Your local settings and Drive copy remain.</p>" + exclusions,
+          confirmLabel: "Sign in with Google", onConfirm: () => manage(context, "connect")});
+        return;
+      }
+      const last = state.last ? new Date(state.last * 1000).toLocaleString() : "Never";
+      const status = error + `<p>${esc(state.account)} · Last sync · ${esc(last)}</p>`;
+      const review = state.preview;
+      if (review) {
+        const rows = review.changes.filter(row => row.local !== null).map(({key, local, incoming}) =>
+          choice(key, (labels[key] || key) + " · " + describe(key, local) + " → " + describe(key, incoming))).join("");
+        show({title: "Review sync", body: status + "<h3>This device</h3>" + syncSummary(review.local) +
+          "<h3>Google Drive</h3>" + syncSummary(review.remote) +
+          "<p>Sync combines distinct entries. For differences, check to use Drive or leave unchecked to use this device on both copies.</p>" + rows,
+          confirmLabel: "Approve sync",
+          onCancel: () => context.run(() => command("cancel"), null, false),
+          onConfirm: choices => manage(context, "approve", {preview: review.id, choices})});
+        return;
+      }
+      const {terms, pairs} = await transfer(context, "review");
+      if (view !== syncView) return;
+      const enabled = name => state.categories.includes(name);
+      show({body: status + (state.pending ? "<p>Local changes pending</p>" : "") +
+        choice("preferences", "Preferences", !state.categories.length || enabled("preferences")) +
+        choice("terms", `Terms (${terms.length}) ${sample(terms)}`, enabled("terms")) +
+        choice("pairs", `Corrections (${pairs.length}) ${sample(pairs)}`, enabled("pairs")) +
+        "<p>Changing categories requires a new preview. Unchecked categories stay in Drive if previously synced.</p>" +
+        (state.categories.length ? syncButton(state.daily ? "disable" : "enable", state.daily ? "Turn off daily sync" : "Turn on daily sync") : "") +
+        syncButton("disconnect", "Disconnect") + exclusions,
+        confirmLabel: "Sync Now", onConfirm: categories => manage(context, "sync", {categories})});
+    }, null, false);
+  }
+
   const dataActions = {
+    "data-sync": (_, context) => manage(context),
+    "data-sync-enable": (_, context) => manage(context, "daily", {enabled: true}),
+    "data-sync-disable": (_, context) => manage(context, "daily", {enabled: false}),
+    "data-sync-disconnect": (_, context) => manage(context, "disconnect"),
     "data-export": (_element, context) => reviewExport(context),
     "data-import": (_element, context) => {
       const picker = document.createElement("input");
@@ -286,7 +359,7 @@
         `<li><strong>${esc(item.agent)}</strong><span>${esc(item.text)}</span></li>`).join("");
       window.FlowSettings.modal({
         title: `What leaves ${context.HERE}`,
-        body: `<p>${esc(receipt.sentence)}</p>${items ? `<ul class="settings-egress-list">${items}</ul>` : `<p>No text or audio has left ${context.HERE} today.</p>`}`,
+        body: "<p>Optional Google Drive sync sends selected settings separately from this agent report.</p>" + `<p>${esc(receipt.sentence)}</p>${items ? `<ul class="settings-egress-list">${items}</ul>` : `<p>No text or audio has left ${context.HERE} today.</p>`}`,
         confirmLabel: "Done",
         cancelLabel: "Close",
         onConfirm: () => {},

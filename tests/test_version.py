@@ -359,7 +359,8 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
     def test_and_nothing_else_in_the_package_opens_a_url(self):
         # `flow/edge.py` reaches Microsoft's speech service through `edge-tts`, which is
         # an extra you have to install and a voice you have to choose; it is enumerated
-        # in the same document. Beyond `version.py`, one other module holds a URL opener:
+        # in the same document. Beyond `version.py`, the Google Drive integration uses a
+        # redirect-blocking opener after opt-in. The remaining opener belongs to
         # `flow/parakeet.py`, which fetches the Parakeet models from huggingface.co at pinned
         # commits and, for the GPU build, a helper from a pinned github.com release (each
         # file hash-checked, the executable again before every launch) — only when asked
@@ -367,9 +368,9 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
         # enumerated in the same document under "Network, but never user content".
         openers = {
             path.name for path in (ROOT / "flow").glob("*.py")
-            if "urlopen" in path.read_text(encoding="utf-8")
+            if any(name in path.read_text(encoding="utf-8") for name in ("urlopen", "build_opener"))
         }
-        self.assertEqual(openers, {"version.py", "parakeet.py"})
+        self.assertEqual(openers, {"version.py", "parakeet.py", "google_drive.py"})
 
 
 class TestEveryLineSurvivesALegacyConsole(unittest.TestCase):

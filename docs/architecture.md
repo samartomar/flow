@@ -130,8 +130,17 @@ boundary is this:
   SHA-256 is pinned too and **checked before every launch**; it is started bound to
   `127.0.0.1` and tied to Flow with a Windows Job Object, so it listens on nothing else and
   cannot outlive a hard kill. Still no user content: what is sent to it is audio, over
-  loopback. `flow/parakeet.py` is the one module besides `version.py` that holds a URL
-  opener, and `tests/test_version.py` counts it.
+  loopback. `flow/parakeet.py` and `flow/google_drive.py` join `version.py` in holding a URL
+  opener. `tests/test_version.py` counts them.
+- **Optional Google Drive sync.** The [desktop client](proposals/portable-settings/google-drive.md)
+  uses a separate temporary loopback callback for browser authorization with
+  PKCE. Only the Drive app-data scope is requested. Refresh grants live in
+  Keychain or Windows Credential Manager. The core serializes manual and
+  opt-in daily runs, posting local comparisons and applies to the session.
+  Drive files are immutable publications with server-issued IDs. The client
+  verifies a successor before retiring its predecessor and pauses when it
+  encounters multiple copies. Offline transfer and Google sync share the
+  same allowlist and Settings preview.
 - **A local port, and only while Flow Home has been opened.** `flow/home/server.py`
   binds `127.0.0.1` — never another interface — the first time the window is opened, and
   closes with Flow. It answers its own host, its own origin and a token made per launch,

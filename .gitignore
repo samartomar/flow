@@ -53,3 +53,7 @@ docs/social-preview.gif
 /flow-windows-x64*.zip
 /flow-windows-x64.zip.sha256
 /Flow-Setup.exe
+
+# Google desktop OAuth client metadata
+google-desktop.json
+client_secret_*.json

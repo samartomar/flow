@@ -46,6 +46,12 @@ ROOT = os.path.dirname(SPECPATH)  # noqa: F821 — PyInstaller injects SPECPATH
 sys.path.insert(0, ROOT)
 
 datas = []
+# A release builder may supply the same public desktop client as the Mac build.
+client = os.environ.get("FLOW_GOOGLE_DESKTOP_FILE")
+if client:
+    if os.path.basename(client) != "google-desktop.json":
+        raise ValueError("Name the desktop client file google-desktop.json")
+    datas.append((client, "flow"))
 binaries = []
 hiddenimports = collect_submodules("flow")
 

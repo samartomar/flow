@@ -80,6 +80,8 @@ jobs:
       - run: uv sync --frozen
 
       - name: unit suite
+        env:
+          FLOW_TEST_NATIVE_VAULT: ${{ runner.os == 'Windows' && 'yes' || 'no' }}
         run: uv run python -m unittest discover -s tests
 
       # Catches a syntax error in a module no test happens to import — the failure that

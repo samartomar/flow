@@ -496,6 +496,7 @@ class Api:
             ("POST", "/api/settings/recorder/validate"): self.recorder_validate,
             ("POST", "/api/settings/recorder"): self.record_shortcut,
             ("POST", "/api/settings/name"): self.set_display_name,
+            ("POST", "/api/settings/sync"): self.google_sync,
             ("POST", "/api/settings/transfer"): self.transfer,
             ("POST", "/api/settings/theme"): self.set_theme,
             ("POST", "/api/settings/gesture"): self.set_gesture,
