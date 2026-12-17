@@ -24,7 +24,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow.asr import WhisperTranscriber  # noqa: E402
+from flow.parakeet import ParakeetTranscriber  # noqa: E402
 from flow.audio import BLOCK  # noqa: E402
 from flow.refine import Cli  # noqa: E402
 from flow.session import CONVERSE, DEAF_DB, DICTATE, Session, State  # noqa: E402
@@ -351,21 +351,20 @@ class TestTheWholeExchangeIsAccountedFor(unittest.TestCase):
 
 class TestTheModelReportsItsOwnLoad(unittest.TestCase):
     def test_a_fresh_transcriber_is_not_loading(self):
-        self.assertFalse(WhisperTranscriber().loading)
+        self.assertFalse(ParakeetTranscriber("v2-int8").loading)
 
     def test_loading_is_true_while_a_tier_is_built_and_false_after(self):
         # No model is downloaded here: the build is replaced, and what is under test is
         # the flag around it, which is what the UI reads.
-        asr = WhisperTranscriber()
+        asr = ParakeetTranscriber("v2-int8")
         seen = []
 
         class FakeModel:
             def __init__(self, *a, **kw):
                 seen.append(asr.loading)
 
-        with mock.patch.dict(
-            sys.modules, {"faster_whisper": mock.Mock(WhisperModel=FakeModel)}
-        ):
+        with mock.patch("flow.parakeet.model_present", return_value=True), \
+                mock.patch("flow.parakeet.load_model", side_effect=FakeModel):
             asr.load(final=False)
         self.assertEqual(seen, [True], "the flag was not up during the build")
         self.assertFalse(asr.loading, "the flag never came down")
@@ -373,14 +372,13 @@ class TestTheModelReportsItsOwnLoad(unittest.TestCase):
 
     def test_the_flag_comes_down_even_if_the_build_fails(self):
         # A failed load must not leave the indicator claiming a load forever.
-        asr = WhisperTranscriber()
+        asr = ParakeetTranscriber("v2-int8")
 
         def boom(*a, **kw):
             raise RuntimeError("no such model")
 
-        with mock.patch.dict(
-            sys.modules, {"faster_whisper": mock.Mock(WhisperModel=boom)}
-        ):
+        with mock.patch("flow.parakeet.model_present", return_value=True), \
+                mock.patch("flow.parakeet.load_model", side_effect=boom):
             with self.assertRaises(RuntimeError):
                 asr.load(final=False)
         self.assertFalse(asr.loading)

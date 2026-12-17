@@ -14,23 +14,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from accent_bench import (  # noqa: E402
-    LIB_LOG_PROB,
-    LIB_NO_SPEECH,
-    apply_filters,
     norm_words,
     wer_counts,
 )
 from accent_report import rate_for, table_for  # noqa: E402
 from asr_bench import median, summarise_gate, wer  # noqa: E402
 from ingest_recordings import (  # noqa: E402
+    timed_words,
     find_boundaries,
     free_end,
     number_at,
 )
-
-
-def seg(text, ns, lp):
-    return {"text": text, "ns": ns, "lp": lp}
 
 
 class TestMedian(unittest.TestCase):
@@ -79,88 +73,6 @@ class TestGateSummary(unittest.TestCase):
         self.assertEqual([r["secs"] for r in s["per_length"]], [2, 8, 12])
 
 
-class TestApplyFilters(unittest.TestCase):
-    """The false-reject number P2 is bounded by comes out of here, so it is pinned."""
-
-    def test_clean_speech_survives_both_filters(self):
-        f = apply_filters([seg("change Tuesday to Wednesday", 0.01, -0.2)])
-        self.assertEqual(f["app_text"], "change Tuesday to Wednesday")
-        self.assertEqual(f["legacy_text"], "change Tuesday to Wednesday")
-        self.assertEqual((f["lib_skipped"], f["clean_dropped"]), (0, 0))
-
-    def test_the_shipped_build_attributes_what_the_library_used_to_eat(self):
-        # flow/asr.py passes no_speech_threshold=None, so this segment now reaches
-        # Flow's filter. Flow still drops it — but as a *named* rule with its signals
-        # recorded, rather than vanishing inside the library.
-        f = apply_filters([seg("some ordinary words here", 0.7, -1.2)])
-        self.assertEqual(f["lib_skipped"], 0)
-        self.assertEqual(f["app_text"], "")
-        self.assertEqual(f["reasons"], {"unconfident": 1})
-
-    def test_the_library_skip_was_always_redundant(self):
-        # Worth pinning because it corrects the audit: the library skips on
-        # ns > 0.6 AND lp < -1.0, and lp < -1.0 implies lp < -0.8, so every segment it
-        # ate was already failing Flow's own rule. Turning it off changes attribution,
-        # not which words survive — verified on all 681 segments of the short slice.
-        for ns, lp in ((0.61, -1.01), (0.9, -1.5), (0.7, -2.0)):
-            with self.subTest(ns=ns, lp=lp):
-                text = "a longer stretch of ordinary words"
-                old = apply_filters([seg(text, ns, lp)], LIB_NO_SPEECH, LIB_LOG_PROB)
-                new = apply_filters([seg(text, ns, lp)])
-                self.assertEqual(old["lib_skipped"], 1)
-                self.assertEqual(new["lib_skipped"], 0)
-                self.assertEqual(old["app_text"], new["app_text"])
-
-    def test_the_pre_fix_build_can_still_be_scored(self):
-        # Passing the library's own defaults reproduces the build measured before the
-        # fix, which is the counterfactual every P2 number is quoted against.
-        f = apply_filters([seg("some ordinary words here", 0.7, -1.2)],
-                          LIB_NO_SPEECH, LIB_LOG_PROB)
-        self.assertEqual(f["lib_skipped"], 1)
-        self.assertEqual(f["app_text"], "")
-
-    def test_library_skip_needed_both_of_its_signals(self):
-        # ns above 0.6 but logprob above -1.0: even the old build kept it.
-        f = apply_filters([seg("some ordinary words here", 0.7, -0.5)],
-                          LIB_NO_SPEECH, LIB_LOG_PROB)
-        self.assertEqual(f["lib_skipped"], 0)
-
-    def test_the_spoken_correction_the_old_rule_deleted(self):
-        # Short, confident, high no-speech: exactly a spoken correction. The shipped
-        # rule keeps it; the rule it replaced dropped it for being short.
-        f = apply_filters([seg("delete that line", 0.9, -0.3)])
-        self.assertEqual(f["app_text"], "delete that line")
-        self.assertEqual(f["legacy_text"], "")
-        self.assertEqual(f["reasons"], {})
-
-    def test_both_rules_still_drop_the_hiss_hallucination(self):
-        # The measured hiss hallucination from clean.py's table.
-        f = apply_filters([seg("You", 0.899, -0.919)])
-        self.assertEqual(f["app_text"], "")
-        self.assertEqual(f["legacy_text"], "")
-        self.assertEqual(f["reasons"], {"filler": 1})
-
-    def test_the_silence_hallucination_survives_the_rule_change(self):
-        # The trap this change had to avoid: the digital-silence 'You' (ns 0.691,
-        # logprob -0.711) is short but NOT unconfident, so a naive "require two
-        # signals" would have re-admitted the exact thing the filter exists for.
-        # The filler list is what still catches it.
-        f = apply_filters([seg("You", 0.6907, -0.7109)])
-        self.assertEqual(f["app_text"], "")
-        self.assertEqual(f["reasons"], {"filler": 1})
-
-    def test_drops_are_annotated_in_place(self):
-        segs = [seg("You", 0.9, -0.95), seg("kept text here", 0.01, -0.2)]
-        apply_filters(segs)
-        self.assertEqual(segs[0]["drop"], "filler")
-        self.assertNotIn("drop", segs[1])
-
-    def test_partial_survival_is_not_a_false_reject(self):
-        f = apply_filters([seg("You", 0.9, -0.9), seg("the real sentence", 0.01, -0.2)])
-        self.assertEqual(f["app_text"], "the real sentence")
-        self.assertEqual(f["clean_dropped"], 1)
-
-
 class TestNormWords(unittest.TestCase):
     def test_fillers_drop_from_both_sides(self):
         self.assertEqual(norm_words("um so uh yes"), ["so", "yes"])
@@ -200,6 +112,10 @@ class TestFindBoundaries(unittest.TestCase):
     It has no labels to work from — only the order of the spoken numbers — so every
     way that order can be violated is a way to mislabel every clip after it.
     """
+
+    def test_item_number_and_following_sentencepiece_word_keep_their_onsets(self):
+        words = timed_words(["▁One", ".", "▁Un", "do"], [0.2, 0.3, 1.0, 1.2], 1.8)
+        self.assertEqual(words, [w("One.", 0.2, 1.0), w("Undo", 1.0, 1.8)])
 
     def test_returns_number_start_and_speech_start_separately(self):
         # The number is scaffolding. A clip that opens with "two" is not a command,

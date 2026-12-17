@@ -171,8 +171,7 @@ def measure(
     if asr is not None and blocks and speech_sec >= MIN_SPEECH_SEC:
         loud = [b for b, lv in zip(blocks, levels) if lv >= mid]
         if loud:
-            # Only the speech, and only the tail of it: Whisper pads to one 30 s mel
-            # window, so handing it a minute costs time without adding evidence.
+            # Limit the calibration decode to the last 30 seconds of speech.
             audio = np.concatenate(loud)[-30 * SAMPLE_RATE:]
             text = asr.text(audio, final=True)
             take = getattr(asr, "take_confidence", None)

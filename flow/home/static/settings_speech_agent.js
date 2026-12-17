@@ -7,7 +7,7 @@
   const progressText = (model) => {
     const download = model.download || {};
     const state = model.state === "paused" ? "Paused" : "Downloading";
-    const amount = `${String(download.done_text || "0 MB").split(" ")[0]} of ${download.total_text || "0 MB"}`;
+    const amount = `${download.done_text || "0 MB"} of ${download.total_text || "0 MB"}`;
     const available = model.dictation_available ? "You can dictate meanwhile." :
       "Dictation is unavailable until a speech model is ready.";
     return `${state}, ${amount}. ${available}`;
@@ -15,36 +15,44 @@
   const scheduleProgress = (model, packs, context) => {
     clearTimeout(progressTimer);
     progressTimer = 0;
-    if (model.state !== "downloading" && !packs.some(pack => pack.state === "downloading")) return;
+    if (!["downloading", "waiting", "loading"].includes(model.state) && !packs.some(pack => pack.state === "downloading")) return;
     progressTimer = setTimeout(() => {
       if (currentSection === "speech" && context.current?.() === "settings") {
         context.run(() => context.api("settings"));
       }
     }, 1000);
   };
-  const modelValue = (model) => {
-    const label = model.engine === "parakeet" ? "Parakeet" : model.active || "Speech model";
-    if (model.download && ["downloading", "paused"].includes(model.state)) {
-      const download = model.download;
-      return `<strong>${esc(label)}</strong>` +
-        `<progress class="settings-speech-progress" aria-label="Speech model download" ` +
-        `value="${Number(download.done) || 0}" max="${Number(download.total) || 0}"></progress>` +
-        `<span class="settings-detail" role="status">${esc(progressText(model))}</span>`;
-    }
-    const detail = model.state === "ready" ? "Ready · 25 European languages" :
-      model.state === "failed" ? `Download failed${model.download?.error ? `: ${model.download.error}` : ""}` :
-      model.state === "loading" ? "Loading" : "Not loaded";
-    return `<strong>${esc(label)}</strong><span class="settings-detail">${esc(detail)}</span>`;
-  };
-  const modelControl = (model) => {
-    const selector = model.show_selector && model.choices?.length >= 2 ?
-      `<select id="settings-build-choice" class="settings-speech-select" aria-label="Speech build" data-settings-change="speech-build">` +
-      model.choices.map((build) => `<option value="${esc(build)}" ${(model.requested || model.active) === build ? "selected" : ""}>${esc(build)}</option>`).join("") +
-      "</select>" : "";
-    const action = model.state === "downloading" ? "pause" : model.state === "paused" ? "resume" : "";
-    const button = action ?
-      `<button type="button" class="btn btn-secondary sm" data-act="speech-download" data-action="${action}" data-build="${esc(model.download.build)}">${action === "pause" ? "Pause" : "Resume"}</button>` : "";
-    return selector || button ? `<span class="settings-speech-controls">${selector}${button}</span>` : "";
+  const recognition = (model) => {
+    const active = model.active_build;
+    const options = model.options || [];
+    const target = options.find(row => row.key === model.requested)?.label || "speech model";
+    const busy = ["downloading", "paused", "waiting", "loading"].includes(model.state);
+    const download = model.download;
+    const action = model.state === "paused" ? "resume" : "pause";
+    const details = active?.language ?
+      `<details><summary>Model details</summary>Parakeet TDT ${esc(active.language)} · ${esc(active.precision)} · ${esc(active.size_text)} · ${esc(model.backend)}</details>` : "";
+    const status = download && busy ?
+      `<progress class="settings-speech-progress" aria-label="Speech model download" value="${Number(download.done) || 0}" max="${Number(download.total) || 0}"></progress>` +
+      esc(`${target} · ${progressText(model)}`) :
+      model.state === "failed" ? esc(`Could not switch to ${target}. ${model.reason || ""}`) :
+      model.state === "waiting" ? "Waiting for dictation to finish…" :
+      model.state === "loading" ? esc(`Loading ${target}…`) : "";
+    const control = (name, text) => `<button type="button" class="btn btn-secondary sm" data-act="speech-download" data-action="${name}" data-build="${esc(model.requested || "")}">${text}</button>`;
+    const controls = busy && (model.requested || download) ? `<span class="settings-speech-controls">` +
+      (download ? control(action, action === "pause" ? "Pause" : "Resume") : "") +
+      control("cancel", "Cancel") + "</span>" : "";
+    return `<div class="settings-value-row settings-speech-build"><span class="settings-name">Model</span>` +
+      `<div class="settings-value"><strong>${esc(model.label || "Parakeet")}</strong>${details}` +
+      `<span class="settings-detail" role="status">${status}</span></div>${controls}</div>` +
+      options.map(row => {
+        const retry = model.state === "failed" && row.key === model.requested;
+        const hint = row.english_only ? "Recommended" : "25 languages including English";
+        const verb = retry ? "Retry" : row.installed ? "Use" : "Download";
+        const button = row.key === model.active ? "<span>Active</span>" :
+          `<button type="button" class="btn btn-secondary sm" data-act="speech-choose" aria-label="${verb} ${esc(row.label)}" data-build="${esc(row.key)}"${busy ? " disabled" : ""}>${verb}</button>`;
+        return `<div class="settings-value-row"><span class="settings-name">${esc(row.label)}</span>` +
+          `<span class="settings-value">${hint}<span class="settings-detail">${row.installed ? "Installed" : esc(row.size_text)}</span></span>${button}</div>`;
+      }).join("");
   };
 
   const livePack = (pack) => {
@@ -83,8 +91,7 @@
       return `<div class="settings-rows settings-speech-rows">` +
         `<div class="settings-value-row"><span class="settings-name">Recognition</span>` +
         `<span class="settings-value">On ${context.HERE}. Your voice never leaves it.</span></div>` +
-        `<div class="settings-value-row settings-speech-build"><span class="settings-name">Model</span>` +
-        `<span class="settings-value">${modelValue(model)}</span>${modelControl(model)}</div>` +
+        recognition(model) +
         `<div class="settings-value-row"><span class="settings-name">Accuracy</span>` +
         `<span class="settings-value">Check how well Flow hears you</span>` +
         `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Voice &amp; languages</button></div></div>` +
@@ -121,6 +128,8 @@
           apply();
         }
       },
+      "speech-choose": (element, context) =>
+        context.run(() => context.api("settings/build", {build: element.dataset.build})),
       "speech-download": (element, context) => {
         context.run(() => context.api("settings/build", {
           action: element.dataset.action,
@@ -131,9 +140,6 @@
     changes: {
       "hands-free-excerpts": (element, context) => {
         context.run(() => context.api("settings/ask-live", {hands_free_excerpts: element.checked}));
-      },
-      "speech-build": (element, context) => {
-        context.run(() => context.api("settings/build", {build: element.value}));
       },
     },
   };
@@ -315,6 +321,15 @@
     if (empty) empty.hidden = shown > 0;
   });
 
+  window.FlowSettings.registerSection("languages", {
+    title: "Languages", actions: speech.actions, leave: speech.leave,
+    render(data, context) {
+      currentSection = "speech";
+      const model = data.speech_model || {};
+      scheduleProgress(model, [], context);
+      return `<div class="settings-rows">${recognition(model)}</div>`;
+    },
+  });
   window.FlowSettings.registerSection("speech", speech);
   window.FlowSettings.registerSection("agent", agent);
 })();

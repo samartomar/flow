@@ -15,9 +15,8 @@ wrong for somebody:
   four groups — so a threshold tuned on one voice quietly means something different for
   another. A per-user reading turns an absolute bar into a relative one.
 
-  **The words.** Every "change X to Y" the user speaks is a labelled confusion pair
-  they produced themselves: the model wrote X, they wanted Y. That is exactly the
-  supervision `hotwords` needs, and it costs nothing to collect.
+  **The words.** Repeated edits become suggested Dictionary corrections.
+  Only the corrections the user accepts change future dictation.
 
 Everything is a plain JSON file under `~/.flow/`, readable and deletable by hand. It
 never leaves the machine — R9 is not a policy here, it is that there is no code in this
@@ -349,18 +348,11 @@ REFINE_KINDS = kinds.ORDER
 #: How many styles of their own somebody may keep. A picker, not a library.
 STYLES_MAX = 24
 
-#: Where decoding may run, as `--decode-device` spells it. Spelled here rather than
-#: imported from `flow/asr.py`, which pulls in numpy and the decoder: this module is read
-#: on every launch and by `flow --stats`, which loads no model.
-DECODE_DEVICES = ("auto", "cuda", "cpu")
-#: The speech engines a person can choose and have remembered. `native` (macOS on-device
-#: speech) is deliberately not here: it is reached by `--engine native` or by `auto` when
-#: Whisper has nothing to run, and nothing on the Models page can choose it yet.
-ENGINES = ("whisper", "parakeet")
+ENGINES = ("parakeet",)
 #: Which build of Parakeet: "auto" is the most accurate one that is on this PC (fp32, else
 #: int8), and fp32 to be downloaded when neither is. Kept as a literal here so the profile
 #: never imports the engine; `flow.parakeet.VARIANT_CHOICES` is the same list.
-PARAKEET_MODELS = ("auto", "fp32", "int8", "gpu", "v2-int8")
+PARAKEET_MODELS = ("auto", "fp32", "int8", "gpu", "v2-int8", "v2-gpu")
 
 #: How many model names the settings menu will remember. A ceiling rather than a
 #: judgement: this list is only ever appended to, by hand, one name at a time, and a menu
@@ -479,8 +471,7 @@ class Profile:
         #: this machine has no business being one tap from grounding a question.
         #: Additive, schema stays 1, bounded at MAX_WORKSPACES on save *and* load.
         self.workspaces: list[str] = []
-        #: "wrong -> right", counted. Counted rather than listed so a one-off does not
-        #: become a permanent bias.
+        #: Count edits so a single change never prompts a correction offer.
         self.pairs: Counter[str] = Counter()
         #: Utterances the router appended that the user then undid — the signature of a
         #: command read as dictation.
@@ -673,31 +664,17 @@ class Profile:
         #: additive, schema stays 1, and every one reads absent as "what Flow did before
         #: this field existed", so an older profile launches exactly as it always did.
         #:
-        #: The speech models, by name, or None for whatever the device should run
-        #: (`asr.default_models`). A flag still wins over these, as `--voice` wins over
-        #: `voice`: a flag is a decision for one launch, this is the standing preference.
-        self.partial_model: str | None = None
-        self.final_model: str | None = None
-        #: "auto", "cuda" or "cpu" — `--decode-device`, remembered.
-        self.decode_device: str = "auto"
-        #: "whisper" or "parakeet" — the engine the Models page chose, remembered.
-        #: `--engine` on the command line wins for one launch. **"" means nobody has
-        #: chosen**, and is what lets `--engine auto` decide (Parakeet on the GPU when this
-        #: PC has one, decisions.md 2026-10-05): a "whisper" here is a choice and `auto`
-        #: leaves it alone. It used to default to "whisper", which made "never chosen" and
-        #: "chose Whisper" the same string - and so a profile written before this change
-        #: that says "whisper" is read as a choice, because that is the safe way to be wrong.
         self.engine: str = ""
-        #: "auto", "fp32" or "int8" — which Parakeet build, remembered. See PARAKEET_MODELS.
+        #: Auto resolves to English. Only a successful load sets speech_build.
         self.parakeet_model: str = "auto"
         self.speech_build: str = ""
-        self.mac_speech_migration = False
         self.speech_cleanup_decided: bool = False
         #: The microphone, by *name* and never by index — see `Mic.device_name` for why
         #: an index stored across launches comes to mean a different device. None follows
         #: the system default, which is also what a name that is not connected falls back
         #: to, said out loud at launch.
         self.mic_device: str | None = None
+        # Retained for portable settings. Recognition uses speech_build alone.
         self.languages: list[str] = list(LANGUAGE_CODES)
         self.mic_order: list[str] = []
         self.pill_shown: bool = True
@@ -910,21 +887,11 @@ class Profile:
         self.cli_models = tuple(
             take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
         )
-        self.partial_model = take("partial_model", _text)
-        self.final_model = take("final_model", _text)
-        self.decode_device = take("decode_device", _text, "auto")
-        if self.decode_device not in DECODE_DEVICES:
-            self.faults.append("decode_device")
-            self.decode_device = "auto"
         self.engine = take("engine", _text, "")
         if self.engine and self.engine not in ENGINES:
             self.faults.append("engine")
             self.engine = ""
         self.speech_build = take("speech_build", _text, "")
-        # A new profile can be saved while its first download is still pending.
-        # Only a pre-cutover profile can use its previous recognizer on a retry.
-        self.mac_speech_migration = (not self.speech_build and
-                                     take("mac_speech_migration", _flag, "mac_speech_migration" not in raw))
         self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
         self.parakeet_model = take("parakeet_model", _text, "auto")
         if self.parakeet_model not in PARAKEET_MODELS:
@@ -1082,13 +1049,9 @@ class Profile:
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),
-            "partial_model": self.partial_model,
-            "final_model": self.final_model,
-            "decode_device": self.decode_device,
             "engine": self.engine,
             "parakeet_model": self.parakeet_model,
             "speech_build": self.speech_build,
-            "mac_speech_migration": self.mac_speech_migration and not self.speech_build,
             "speech_cleanup_decided": self.speech_cleanup_decided,
             "mic_device": self.mic_device,
             "languages": list(self.languages),
@@ -1158,31 +1121,16 @@ class Profile:
     def learn_pair(self, wrong: str, right: str) -> None:
         """Record one spoken correction as a confusion pair.
 
-        Two things here were quietly throwing away the corrections most worth keeping.
-
-        **Case-only fixes are the point, not a no-op.** The guard used to compare
-        `wrong.lower() == right.lower()`, which discards "priya" -> "Priya" — and
-        capitalising a name is the single most common vocabulary correction there is.
-        The model wrote the lower-case form and the user wants the upper-case one; that
-        is exactly the supervision `hotwords` needs. Only an *identical* string is a
-        genuine no-op.
-
-        **Punctuation split the counter.** Both sides come from a word-level diff of the
-        draft, so the same name arrives as "priya," in one sentence and "priya" in the
-        next — two keys, one count each, and a term corrected twice never reaches
-        `PROMOTE_AFTER` and is never learned at all. Stripped on *both* sides: the
-        right-hand side becomes a hotword verbatim, and "Priya," biases the decoder
-        toward a spelling with a comma welded to it.
+        Keep case-only fixes such as "priya" to "Priya". Strip punctuation on
+        both sides so the same name at the end of a sentence counts toward
+        the same Dictionary suggestion.
         """
         edge = ".,!?;:\"'"
         wrong, right = wrong.strip().strip(edge), right.strip().strip(edge)
         if not wrong or not right or wrong == right:
             return
         # A case fix that only *removes* capitals is formatting, not vocabulary:
-        # "RELEASE NOTES" -> "release notes" teaches a common phrase, and biasing the
-        # decoder toward common phrases is the measured harm in flow/lexicon.py, not the
-        # benefit. Going the other way — "priya" -> "Priya", "nasa" -> "NASA" — is a
-        # proper noun being marked as one, which is exactly what a hotword is for.
+        # Capitalizing a proper noun can be a useful Dictionary correction.
         #
         # Note this tests the pair, not the case of the result: "cube cuttle" ->
         # "kubectl" is not a case variant at all, and an all-lower-case identifier is
@@ -1190,18 +1138,14 @@ class Profile:
         if wrong.lower() == right.lower() and right == right.lower():
             return
         if len(right) > 40 or len(right.split()) > 4:
-            return  # a hotword, not a sentence
+            return  # Keep suggestions short.
         self.pairs[f"{wrong.lower()} -> {right}"] += 1
         if len(self.pairs) > MAX_PAIRS:
             for key, _ in self.pairs.most_common()[MAX_PAIRS:]:
                 del self.pairs[key]
 
     def learned_terms(self, promote_after: int = PROMOTE_AFTER) -> list[str]:
-        """The right-hand sides seen often enough to bias decoding toward (P4).
-
-        Only the target survives. The wrong reading is what the model already produces
-        unaided; feeding it back as a hotword would bias toward the mistake.
-        """
+        """Distinct replacement spellings from repeated corrections."""
         out = []
         for key, count in self.pairs.most_common():
             if count < promote_after:
@@ -1225,13 +1169,7 @@ class Profile:
     ) -> list[tuple[str, str]]:
         """Inferred corrections worth asking the user to declare.
 
-        Asking, and never doing. An inferred pair is a guess from a word-level diff, and
-        the difference between "seen twice" and "the user says so" is the whole reason
-        `learn_pair` feeds hotwords and not substitutions: a hotword biases toward a
-        spelling and changes no text, while a substitution rewrites what somebody said.
-        This does not move that line — it moves the *typing*, because a correction that
-        requires opening a text file and knowing the arrow syntax is one that will not
-        get written.
+        Repeated edits qualify for an offer. Only accepted corrections change text.
 
         `declared` is what the lexicon already contains, matched on the left side the
         way the file itself matches it: case-insensitively. A pair that has been acted
@@ -1251,21 +1189,11 @@ class Profile:
         return out
 
     def dismiss_pair(self, wrong: str, right: str) -> None:
-        """Never offer this one again. Does not unlearn it.
-
-        "Stop asking" is not "forget what you learned": the inferred *hotword* was never
-        the thing that needed consent, because it biases toward the right spelling and
-        rewrites nothing. Only the substitution did.
-        """
+        """Keep the count but stop offering this correction."""
         self.dismissed.add(f"{wrong.lower()} -> {right}")
 
     def learned_pairs(self, promote_after: int = PROMOTE_AFTER) -> list[tuple[str, str, int]]:
-        """(wrong, right, times) for every pair counted often enough to be biasing now.
-
-        The list `learned_terms` is built from, with its evidence attached: Flow Home's
-        Voice page shows what Flow learned and why, because a bias nobody can see is a
-        bias nobody can take back.
-        """
+        """Repeated corrections and counts for review in Flow Home."""
         out = []
         for key, count in self.pairs.most_common():
             if count < promote_after:
@@ -1276,8 +1204,7 @@ class Profile:
         return out
 
     def forget_pair(self, wrong: str, right: str) -> bool:
-        """Unlearn one pair: its count goes, and with it the bias toward `right`. True if
-        there was one. The file is untouched — a declared correction is the person's."""
+        """Forget the observation, preserving any declared Dictionary correction."""
         key = f"{wrong.lower()} -> {right}"
         if key not in self.pairs:
             return False

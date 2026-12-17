@@ -2,11 +2,6 @@
 (() => {
   const settings = window.FlowSettings;
   let currentData = {}, currentContext = null, sendWord = "boom", popover = "";
-  let languageDraft = null, languageQuery = "", languageExpanded = false, languageDirty = false;
-  const names = {en: "English", es: "Español"};
-  const samples = {en: "Hello", es: "Hola", de: "Hallo", fr: "Bonjour", it: "Ciao", pt: "Olá",
-    pl: "Cześć", ru: "Привет", uk: "Привіт", nl: "Hallo", sv: "Hej", cs: "Ahoj"};
-  const languageOrder = ["en", "es", "de", "fr", "it", "pt", "pl", "ru", "uk", "nl", "sv", "cs"];
   const esc = window.FlowSettings.esc;
   const preferredDevice = (data) => (data.mic?.devices || []).find((device) => /airpods/i.test(device.name))?.name ||
     (data.mic?.order || []).find((name) => /airpods/i.test(name)) || "";
@@ -90,18 +85,10 @@
   const everyday = (data, context) => {
     currentData = data;
     currentContext = context;
-    languageDraft = null;
-    languageQuery = "";
-    languageExpanded = false;
-    languageDirty = false;
-    const available = data.languages?.choices || [];
-    const selected = (data.languages?.selected || []).map((code) =>
-      available.find(choice => choice.code === code)?.name || names[code] || code);
-    const languages = selected.length > 3 ? `${selected.length} languages selected` : selected.join(", ");
     return `<div class="settings-group"><h4>Listening</h4><div class="settings-rows">` +
       microphoneValueRow(data) +
-      settings.valueRow({name: "Languages", value: languages || "None",
-        detail: data.languages?.unsupported || "", action: "settings-section", actionValue: "languages"}) +
+      settings.valueRow({name: "Languages", value: data.speech_model?.label || "Not loaded",
+        action: "settings-section", actionValue: "languages"}) +
       `</div></div><div class="settings-group"><h4>Sending and sounds</h4><div class="settings-rows">` +
       settings.valueRow({name: "Send word", value: `Say “${data.send?.word || "boom"}” to send a held draft`,
         detail: `“${data.send?.enter_word || "go boom"}” also presses Enter`, action: "listening-send"}) +
@@ -111,33 +98,6 @@
         on: !!data.this_mac?.pause_media, action: "listening-pause-media"}) +
       settings.switchRow({name: "Show the pill", value: "Keep it on screen when you’re not talking",
         on: data.pill?.shown !== false, action: "listening-pill"}) + "</div></div>" + microphonePopover(data, context);
-  };
-  const languages = (data, context) => {
-    if (popover) { popover = ""; stopListening(); }
-    currentData = data;
-    currentContext = context;
-    if (!languageDraft || !languageDirty) languageDraft = [...(data.languages?.selected || [])];
-    const fold = (value) => value.toLocaleLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
-    const query = fold(languageQuery.trim());
-    const choices = [...(data.languages?.choices || [])].sort((a, b) => {
-      const ai = languageOrder.indexOf(a.code), bi = languageOrder.indexOf(b.code);
-      return (ai < 0 ? languageOrder.length : ai) - (bi < 0 ? languageOrder.length : bi);
-    });
-    const matches = choices.filter((choice) => !query || fold(choice.name).includes(query));
-    const shown = languageExpanded || query ? matches : matches.slice(0, 12);
-    return `<button type="button" class="btn btn-secondary sm listening-back" data-act="settings-section" data-value="everyday">Every day</button>` +
-      `<label class="listening-search">${context.icon("search", context.C.soft, 16)}<input type="search" data-listening-search` +
-      ` aria-label="Search 25 languages" placeholder="Search 25 languages" value="${esc(languageQuery)}"></label>` +
-      `<div class="settings-group"><h4>Which languages do you speak?</h4><div class="listening-languages">` +
-      (shown.map((choice) => `<label class="listening-language${languageDraft.includes(choice.code) ? " on" : ""}">` +
-        `<input type="checkbox" data-settings-change="listening-language" value="${esc(choice.code)}"${languageDraft.includes(choice.code) ? " checked" : ""}>` +
-        `<span class="listening-check">${languageDraft.includes(choice.code) ? context.icon("check", "currentColor", 14) : ""}</span>` +
-        `<span>${esc(choice.name)}</span><span class="listening-sample">${esc(samples[choice.code] || "")}</span></label>`).join("") ||
-        '<p class="note">No languages match this search.</p>') + `</div>` +
-      (!languageExpanded && !query && matches.length > 12 ? `<button type="button" class="btn btn-secondary sm listening-more" data-act="listening-languages-more">Show ${matches.length - 12} more ${context.icon("chevron-down", context.C.soft, 14)}</button>` : "") +
-      `</div><div class="listening-note">${context.icon("info", context.C.soft, 16)}<span>${esc(data.languages?.unsupported || "")}<br>${esc(data.languages?.note || "")}</span></div>` +
-      `<div class="listening-language-actions"><button type="button" class="btn btn-secondary" data-act="listening-languages-all">Choose all ${choices.length}</button>` +
-      `<button type="button" class="btn btn-primary" data-act="listening-languages-use"${languageDraft.length ? "" : " disabled"}>Use these ${languageDraft.length}</button></div>`;
   };
   settings.registerSection("everyday", {
     title: "Every day",
@@ -186,40 +146,6 @@
         `<div class="listening-mic-page"><h4>Speak to test the selected microphone</h4>${microphoneOptions(data, context)}</div>`;
     },
     actions: {"listening-mic-select": selectMicrophone},
-  });
-  settings.registerSection("languages", {
-    title: "Languages",
-    render: languages,
-    actions: {
-      "listening-languages-more": (_el, context) => { languageExpanded = true; context.redraw(); },
-      "listening-languages-all": (_el, context) => {
-        const selected = (currentData.languages?.choices || []).map((choice) => choice.code);
-        languageDraft = [...selected];
-        languageDirty = false;
-        return context.run(() => context.api("settings/languages", {selected}), "All 25 saved");
-      },
-      "listening-languages-use": (_el, context) => {
-        if (!languageDraft?.length) return;
-        const selected = [...languageDraft];
-        languageDirty = false;
-        return context.run(() => context.api("settings/languages", {selected}), "Languages saved");
-      },
-    },
-    changes: {
-      "listening-language": (element, context) => {
-        const selected = new Set(languageDraft || []);
-        if (element.checked) selected.add(element.value); else selected.delete(element.value);
-        languageDraft = (currentData.languages?.choices || []).map((choice) => choice.code).filter((code) => selected.has(code));
-        languageDirty = true;
-        context.redraw();
-      },
-    },
-  });
-  document.addEventListener("input", (event) => {
-    if (!event.target.matches?.("[data-listening-search]")) return;
-    languageQuery = event.target.value;
-    currentContext?.redraw();
-    focusSoon("[data-listening-search]");
   });
   window.addEventListener?.("keydown", (event) => {
     if (!popover) return;

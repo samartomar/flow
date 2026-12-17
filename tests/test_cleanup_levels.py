@@ -1,5 +1,6 @@
 """Local cleanup changes dictation only. Routing and drop gates always run first."""
 
+from types import SimpleNamespace
 from unittest import TestCase, mock
 
 import numpy as np
@@ -11,9 +12,8 @@ from flow.lexicon import Lexicon
 from flow.parakeet import ParakeetTranscriber
 from flow.profile import Profile
 from flow.session import Session, Utterance, CONVERSE, REFINE, DICTATE
-from test_asr import FakeSegment, transcribe_with
 from test_home import Pumped
-from test_session import FakeMic, FakeTranscriber
+from test_session import FakeMic
 
 RAW = "Um, we need to leave early in order to catch the train."
 LIGHT = "We need to leave early in order to catch the train."
@@ -23,23 +23,20 @@ MEDIUM = "We need to leave early to catch the train."
 class CleanupLevels(TestCase):
     def setUp(self):
         self.h = Pumped(self)
-        asr = FakeTranscriber([])
-        asr.lexicon = Lexicon(self.h.folder / "lexicon.txt")
+        self.model = mock.Mock()
+        self.enterContext(mock.patch("flow.parakeet.model_present", return_value=True))
+        self.enterContext(mock.patch("flow.parakeet.load_model", return_value=self.model))
+        asr = ParakeetTranscriber("v2-int8", lexicon=Lexicon(self.h.folder / "lexicon.txt"))
         self.s = Session(asr=asr, mic=FakeMic(), profile=self.h.profile)
         self.addCleanup(self.s.close)
 
     def set_level(self, level):
         return self.h.call("POST", "/api/dictate/cleanup", {"level": level})
 
-    def decode(self, raw=RAW, index=1, engine="whisper"):
-        lexicon = self.s.asr.lexicon
-        if engine == "parakeet":
-            decoder = ParakeetTranscriber(lexicon=lexicon)
-            with mock.patch.object(decoder, "load"), mock.patch.object(
-                    decoder, "_recognise", return_value=(raw, -0.1, 0.99)):
-                text = decoder.text(np.ones(16000), final=True)
-        else:
-            text, decoder = transcribe_with([FakeSegment(raw)], lexicon=lexicon)
+    def decode(self, raw=RAW, index=1):
+        decoder = self.s.asr
+        self.model.recognize.return_value = SimpleNamespace(text=raw, logprobs=[-0.1])
+        text = decoder.text(np.zeros(16), final=True)
         record = Utterance(index, np.zeros(16), 0)
         decode = decoder.take_decode()
         self.assertIsNone(decoder.take_decode())
@@ -50,18 +47,17 @@ class CleanupLevels(TestCase):
 
     def check_dictation(self, raw, expected, dictionary=""):
         self.s.asr.lexicon.path.write_text(dictionary)
-        for engine in ("whisper", "parakeet"):
-            for level in ("none", "light", "medium"):
-                with self.subTest(engine=engine, level=level, raw=raw, dictionary=dictionary):
-                    self.s.draft.clear()
-                    self.set_level(level)
-                    self.decode(raw, engine=engine)
-                    self.assertNotIn("send", [event.kind for event in self.s.events()])
-                    self.assertEqual(self.s.draft.text, expected)
-                    self.assertEqual(self.s._last_decode["heard"], raw)
-                    pasted = self.s.send()
-                    self.assertEqual(pasted, expected)
-                    self.s.delivered(pasted)
+        for level in ("none", "light", "medium"):
+            with self.subTest(level=level, raw=raw, dictionary=dictionary):
+                self.s.draft.clear()
+                self.set_level(level)
+                self.decode(raw)
+                self.assertNotIn("send", [event.kind for event in self.s.events()])
+                self.assertEqual(self.s.draft.text, expected)
+                self.assertEqual(self.s._last_decode["heard"], raw)
+                pasted = self.s.send()
+                self.assertEqual(pasted, expected)
+                self.s.delivered(pasted)
 
     def test_digit_sequences(self):
         self.check_dictation("one, two, three", "1, 2, 3")
@@ -189,6 +185,17 @@ class CleanupLevels(TestCase):
         self.s.send()
         self.decode("Um.")
         self.assertEqual(self.s.draft.text, "")
+
+    def test_command_rescue_skips_a_second_decode_without_hint_support(self):
+        self.decode("Meeting on Tuesday.")
+        self.decode("and we discussed the budget", index=2)
+        draft = self.s.draft.text
+        self.assertFalse(self.s.rescue_last_append())
+        self.assertEqual(self.s.draft.text, draft)
+        with mock.patch.object(self.s, "_start_refine") as refine:
+            self.decode("change Blarg to Friday", index=3)
+            refine.assert_called_once()
+        self.assertEqual(self.model.recognize.call_count, 3)
 
     def test_medium_respects_literals_and_qualifiers(self):
         for literal in ('Write "in order to" twice.', "We might, possibly, arrive late.",

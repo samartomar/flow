@@ -38,11 +38,6 @@ class TestFirstRunSurface(unittest.TestCase):
                                 return box.left >= nav.left && box.right <= nav.right;
                             });
                         }"""))
-                    page.evaluate("window.flowFirstRunCapture('10-languages')")
-                    german = page.locator('[data-fr-language][value="de"]')
-                    german.press("Space")
-                    self.assertTrue(german.is_checked())
-                    self.assertTrue(german.evaluate("el => document.activeElement === el"))
                 finally:
                     browser.close()
         finally:
@@ -92,14 +87,6 @@ class TestFirstRunSurface(unittest.TestCase):
                     self.assertEqual(page.locator(".bigmeter .meter i").evaluate_all(
                         "els => els.slice(0, 2).map(el => getComputedStyle(el).height)"),
                         ["8px", "14px"])
-                    page.evaluate("window.flowFirstRunCapture('10-languages')")
-                    page.locator("[data-act='fr-languages']").click()
-                    page.locator("[data-fr-language][value='en']").uncheck()
-                    page.locator("[data-fr-language][value='de']").check()
-                    page.wait_for_timeout(1200)
-                    self.assertFalse(page.locator("[data-fr-language][value='en']").is_checked())
-                    self.assertTrue(page.locator("[data-fr-language][value='de']").is_checked())
-                    self.assertEqual(page.locator(".frfoot .btn-primary").inner_text(), "Use these 2")
                     session.asr = demo.FakeTranscriber()
                     page.evaluate("window.flowFirstRunCapture('11-practice-empty')")
                     page.locator("#fr-practice").click()
@@ -133,7 +120,7 @@ class TestFirstRunSurface(unittest.TestCase):
                     production.wait_for_selector(".fr-body")
                     for state in ("1-welcome", "2-permissions-asking", "3-permissions-not-in-list",
                                   "4-permissions-done", "5-keys-waiting", "6-keys-lit", "7-mic-heard",
-                                  "8-mic-busy", "9-mic-silent", "10-languages", "10b-style",
+                                  "8-mic-busy", "9-mic-silent", "10b-style",
                                   "11-practice-empty", "12-practice-landed", "13-practice-refined", "14-history",
                                   "15-done"):
                         reference.goto((STATIC.parent.parent.parent / "design" / "redesign" /
@@ -183,11 +170,11 @@ class TestFirstRunSurface(unittest.TestCase):
         finally:
             home.close()
 
-    def test_all_sixteen_drawn_states_render_through_the_start_page(self):
+    def test_all_fifteen_drawn_states_render_through_the_start_page(self):
         states = [
             "1-welcome", "2-permissions-asking", "3-permissions-not-in-list",
             "4-permissions-done", "5-keys-waiting", "6-keys-lit", "7-mic-heard",
-            "8-mic-busy", "9-mic-silent", "10-languages", "10b-style",
+            "8-mic-busy", "9-mic-silent", "10b-style",
             "11-practice-empty", "12-practice-landed", "13-practice-refined",
             "14-history", "15-done",
         ]
@@ -207,14 +194,6 @@ const data = {
   first_run: {current: 'welcome', last: null}, keys: {dictate: 'ctrl+cmd'},
   mac_access: null, mic: {current: 'MacBook Pro Microphone', chosen: '', devices: [],
     listen: {state: 'idle', heard: false, error: '', level_db: -90}},
-  languages: {selected: ['en'], choices: [
-    {code: 'bg', name: 'Български'}, {code: 'hr', name: 'Hrvatski'}, {code: 'cs', name: 'Čeština'},
-    {code: 'da', name: 'Dansk'}, {code: 'nl', name: 'Nederlands'}, {code: 'en', name: 'English'},
-    {code: 'et', name: 'Eesti'}, {code: 'fi', name: 'Suomi'}, {code: 'fr', name: 'Français'},
-    {code: 'de', name: 'Deutsch'}, {code: 'es', name: 'Español'}, {code: 'it', name: 'Italiano'},
-    {code: 'pt', name: 'Português'}, {code: 'pl', name: 'Polski'}, {code: 'ru', name: 'Русский'},
-    {code: 'uk', name: 'Українська'}, ...Array.from({length: 9}, (_, i) => ({code: `l${i}`, name: `Language ${i}`}))],
-    note: 'Your answer is saved, but it doesn’t narrow detection yet.', unsupported: 'Hindi and Hinglish speech isn’t supported. English with an Indian accent is.'},
   writing: {sample: 'sample', styles: [{key: 'prompt', label: 'Prompt', result: 'result'}]},
   target_app: 'Terminal', practice: {state: 'idle', fixed: '', error: ''},
   history: {choice: null, days: 30}, model: {partial: {name: 'base', installed: true},
@@ -225,7 +204,10 @@ const liveView = (current, fields) => {
   vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
   return page.render({...data, first_run: {current}, ...fields}, context);
 };
+output['keys-lite'] = liveView('keys', {keys: {}, lite: true, send: {word: 'goose'}});
 output['mic-off'] = liveView('permissions', {mac_access: {mic: 'off', listen: 'on', ax: 'on'}});
+output['practice-offline'] = liveView('practice', {model: {single: true, ready: false,
+  final: {name: 'English'}, switch: {state: 'failed', reason: 'offline'}}});
 output['practice-live'] = liveView('practice', {practice: {state: 'done', fixed: 'My draft'}});
 for (const state of states) {
   window.flowFirstRunCapture(state);
@@ -233,18 +215,22 @@ for (const state of states) {
 }
 data.model.ready = false;
 output['model-pending'] = page.render(data, context);
+data.model.single = true;
+data.model.switch = {state: 'failed', reason: 'offline'};
+output['model-failed'] = page.render(data, context);
 window.flowFirstRunCapture('14-history');
 page.render(data, context);
 page.actions['fr-history']({dataset: {value: 'off'}}, context);
 output['history-explicit'] = page.render(data, context);
 console.log(JSON.stringify(output));
 """
+        # The suite’s first Node process can take over ten seconds on Windows CI.
         result = subprocess.run(
             ["node", "-e", script, str(STATIC / "start.js"), json.dumps(states)],
-            check=False, capture_output=True, encoding="utf-8", timeout=10)
+            check=False, capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         views = json.loads(result.stdout)
-        self.assertEqual(set(views), {*states, "model-pending", "history-explicit", "mic-off", "practice-live"})
+        self.assertEqual(set(views), {*states, "keys-lite", "model-failed", "model-pending", "history-explicit", "mic-off", "practice-live", "practice-offline"})
         self.assertIn("Talk, and Flow writes it", views["1-welcome"])
         self.assertIn(">Notes</b>", views["1-welcome"])
         self.assertIn("Type or dictate a draft. Click Send", views["1-welcome"])
@@ -260,16 +246,14 @@ console.log(JSON.stringify(output));
         self.assertNotIn("fr-access-help", views["4-permissions-done"])
         self.assertNotIn('data-act="fr-next"', views["5-keys-waiting"])
         self.assertIn('data-act="fr-next"', views["6-keys-lit"])
+        self.assertIn("Hold both keys", views["5-keys-waiting"])
+        self.assertIn("Tap the same keys for hands-free", views["5-keys-waiting"])
+        self.assertIn("Say “boom” to paste", views["5-keys-waiting"])
+        self.assertIn("Tap the pill for hands-free", views["keys-lite"])
+        self.assertIn("Say “goose” to paste", views["keys-lite"])
         self.assertIn("Flow can hear you.", views["7-mic-heard"])
         self.assertIn("AirPods are busy.", views["8-mic-busy"])
         self.assertIn("Nothing heard from this mic.", views["9-mic-silent"])
-        self.assertIn("Show all 25", views["10-languages"])
-        self.assertIn("doesn’t narrow detection yet", views["10-languages"])
-        language_names = ["English", "Español", "Deutsch", "Français", "Italiano",
-                          "Português", "Polski", "Русский", "Українська"]
-        positions = [views["10-languages"].index(name) for name in language_names]
-        self.assertEqual(positions, sorted(positions))
-        self.assertNotIn("Български", views["10-languages"])
         self.assertIn("Writing styles", views["10b-style"])
         self.assertIn("Use Prompt in Terminal", views["10b-style"])
         self.assertIn("can you let the team know</div>", views["10b-style"])
@@ -289,8 +273,14 @@ console.log(JSON.stringify(output));
         self.assertIn("Start using Flow", views["15-done"])
         self.assertNotIn("Your speech model", views["15-done"])
         self.assertIn("Your speech model", views["model-pending"])
+        self.assertIn("draws the live preview", views["model-pending"])
+        self.assertIn("writes the words that get pasted", views["model-pending"])
+        self.assertIn("Retry", views["practice-offline"])
+        self.assertIn("offline", views["model-failed"])
+        self.assertIn("Retry", views["model-failed"])
+        self.assertNotIn("You’re set", views["model-failed"])
 
-    def test_first_languages_click_after_mic_is_not_lost_during_refresh(self):
+    def test_first_style_click_after_mic_is_not_lost_during_refresh(self):
         script = r"""
 const fs = require('fs'), vm = require('vm');
 let page, click;
@@ -299,18 +289,17 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window,
   document: {addEventListener() {}}, navigator: {platform: 'MacIntel'}});
 const data = {first_run: {current: 'mic'}, keys: {},
   mic: {current: 'Mic', devices: [{name: 'Mic'}], listen: {heard: true}},
-  languages: {choices: [{name: 'English', code: 'en'}], selected: ['en']},
-  writing: {styles: []}};
+  practice: {}, writing: {styles: [{key: "prompt", label: "Prompt"}]}};
 const saved = [];
 function draw() {
   const view = page.render(data, context);
-  if (!click && view.includes('Which languages do you speak?')) {
+  if (!click && view.includes('Choose a writing style')) {
     click = new Promise(resolve => setImmediate(() => resolve(page.actions['fr-next']())));
   }
 }
 const context = {esc: String, icon: () => '', toast: message => { throw Error(message); },
   async api(path, body) {
-    if (body.step === 'languages') saved.push(body.selected);
+    if (body.step === 'style') saved.push(body.key);
     if (body.step) data.first_run.last = {step: body.step, outcome: 'passed'};
     return data;
   },
@@ -325,7 +314,7 @@ page.actions['fr-next']().then(async () => {
 """
         result = subprocess.run(["node", "-e", script, str(STATIC / "start.js")],
                                 check=True, capture_output=True, encoding="utf-8", timeout=10)
-        self.assertEqual(json.loads(result.stdout), [["en"]])
+        self.assertEqual(json.loads(result.stdout), ["prompt"])
 
     def test_live_mic_failures_offer_the_drawn_recovery_action(self):
         script = r"""
@@ -339,7 +328,7 @@ const context = {esc: String, icon: () => '', C: {}, HERE: 'this Mac', redraw() 
 const data = {first_run: {current: 'mic', last: null}, keys: {},
   mic: {current: 'AirPods Pro', chosen: 'AirPods Pro', devices: [{name: 'AirPods Pro'}],
     listen: {state: 'failed', heard: false, error: 'busy in another app', level_db: -90}},
-  languages: {}, writing: {}, practice: {}, history: {}, model: {}};
+  writing: {}, practice: {}, history: {}, model: {}};
 const output = [];
 output.push(page.render(data, context));
 data.first_run.last = {step: 'mic', outcome: 'failed', failure: 'mic_silent'};

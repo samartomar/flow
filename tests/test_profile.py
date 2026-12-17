@@ -211,17 +211,6 @@ class TestLearnedWords(unittest.TestCase):
         p.learn_pair("Samir", "samir")
         self.assertFalse(p.pairs)
 
-    def test_the_lexicon_merges_them_after_the_file_terms(self):
-        p = tmp_profile()
-        for _ in range(2):
-            p.learn_pair("sameer", "Samir")
-        lx = Lexicon(NUL_PATH, learned=p.learned_terms)
-        self.assertEqual(lx.terms(), ["Samir"])
-
-    def test_learning_that_raises_cannot_break_decoding(self):
-        lx = Lexicon(NUL_PATH, learned=lambda: 1 / 0)
-        self.assertEqual(lx.terms(), [])
-
 
 class TestMisrouteTelemetry(unittest.TestCase):
     def test_it_records_the_opening_words_only(self):
@@ -406,12 +395,6 @@ class TestPerSpeakerConfidence(unittest.TestCase):
     def test_confident_speech_is_never_dropped_either_way(self):
         self.assertIsNone(invented_reason("some real words", 0.2, -0.95))
 
-    def test_the_transcriber_carries_the_baseline(self):
-        from flow.asr import WhisperTranscriber
-
-        self.assertEqual(WhisperTranscriber(baseline=-0.62).baseline, -0.62)
-        self.assertIsNone(WhisperTranscriber().baseline)
-
 
 class TestCalibrationRefusesDigitalSilence(unittest.TestCase):
     """A muted or noise-gated mic emits exact zeros, and they are not a room.
@@ -581,11 +564,6 @@ class TestCorrectionsTeachVocabularyOnTheFly(unittest.TestCase):
         # Once is as likely to be the user changing their mind as the model mishearing.
         p = self._learn([("capitalize sameer", self.DRAFT)])
         self.assertEqual(p.learned_terms(), [])
-
-    def test_a_learned_term_reaches_the_decoder_without_a_lexicon_file(self):
-        p = self._learn([("capitalize sameer", self.DRAFT)] * 2)
-        lx = Lexicon(NUL_PATH, learned=p.learned_terms)
-        self.assertEqual(lx.hotwords(), "Sameer")
 
 
 class TestTheReadAnswersChoiceIsRemembered(unittest.TestCase):

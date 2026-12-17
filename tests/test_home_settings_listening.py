@@ -31,14 +31,14 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
 const data = {
   mic: {current: 'MacBook Pro Microphone', devices: [{name: 'MacBook Pro Microphone', level_db: -90}], order: ['AirPods Pro']},
-  languages: {selected: ['en', 'es'], unsupported: 'Hindi and Hinglish speech isn’t supported. English with an Indian accent is.'},
+  speech_model: {label: 'English only'},
   send: {word: 'boom', enter_word: 'go boom'},
   this_mac: {sounds: true, pause_media: false}, pill: {shown: true},
 };
 const html = window.FlowSettings.render('everyday', data, {esc: (v) => String(v), icon: () => '', C: {}});
 for (const copy of ['Listening', 'Microphone', 'Languages', 'Sending and sounds', 'Send word',
   'Say “boom” to send a held draft', '“go boom” also presses Enter', 'Sounds',
-  'Pause media', 'Show the pill', 'English, Español', 'Prefers AirPods Pro when connected']) {
+  'Pause media', 'Show the pill', 'English only', 'Prefers AirPods Pro when connected']) {
   assert.ok(html.includes(copy), copy);
 }
 assert.equal((html.match(/>Change</g) || []).length, 3);
@@ -188,7 +188,7 @@ const context = {
 
 
 class TestLanguageSettings(unittest.TestCase):
-    def test_search_expansion_selection_and_honest_record_only_notice(self):
+    def test_switch_languages_and_retry_failed_load(self):
         script = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -204,64 +204,41 @@ const window = {FlowPages: {register: (_name, value) => { page = value; }}, addE
 const sandbox = {window, document, console, setTimeout, clearTimeout};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
-const pairs = [
-  ['bg', 'Български'], ['hr', 'Hrvatski'], ['cs', 'Čeština'], ['da', 'Dansk'],
-  ['nl', 'Nederlands'], ['en', 'English'], ['et', 'Eesti'], ['fi', 'Suomi'],
-  ['fr', 'Français'], ['de', 'Deutsch'], ['el', 'Ελληνικά'], ['hu', 'Magyar'],
-  ['it', 'Italiano'], ['lv', 'Latviešu'], ['lt', 'Lietuvių'], ['mt', 'Malti'],
-  ['pl', 'Polski'], ['pt', 'Português'], ['ro', 'Română'], ['sk', 'Slovenčina'],
-  ['sl', 'Slovenščina'], ['es', 'Español'], ['sv', 'Svenska'], ['uk', 'Українська'], ['ru', 'Русский'],
-];
-const data = {languages: {
-  choices: pairs.map(([code, name]) => ({code, name, selected: code === 'en' || code === 'es'})),
-  selected: ['en', 'es'], narrows_detection: false,
-  note: "Your answer is saved, but it doesn't narrow detection yet.",
-  unsupported: "Hindi and Hinglish speech isn't supported. English with an Indian accent is.",
+const data = {speech_model: {
+  active: 'v2-int8', label: 'English only', backend: 'CPU', state: 'ready', engine: 'parakeet',
+  active_build: {language: 'English v2', size_text: '610 MB', precision: 'int8'},
+  options: [{key: 'v2-int8', label: 'English only', english_only: true, installed: true},
+            {key: 'int8', label: 'Multilingual', size_text: '640 MB'}],
 }};
 const calls = [];
 const context = {
-  esc: (v) => String(v), icon: () => '', C: {}, redraw: () => page.render(data, context),
-  run: (fn) => fn(), toast: () => {}, current: () => 'settings', show: () => {},
-  api: async (path, body) => { calls.push([path, body]); return data; },
+  run: (fn) => fn(), api: async (path, body) => { calls.push([path, body]); return data; },
 };
-(async () => {
-  page.render(data, context);
-  page.actions['settings-section']({dataset: {value: 'languages'}}, context);
-  let html = page.render(data, context);
-  assert.equal((html.match(/class="listening-language[ "]/g) || []).length, 12);
-  assert.ok(html.includes('Show 13 more'));
-  assert.ok(html.includes('Use these 2'));
-  assert.ok(html.includes("narrow detection yet"));
-  assert.ok(html.includes('Hindi and Hinglish'));
-  listeners.input[0]({target: {matches: () => true, value: 'espan'}});
-  html = window.FlowSettings.render('languages', data, context);
-  assert.ok(html.includes('Español'));
-  assert.ok(!html.includes('Deutsch'));
-  listeners.input[0]({target: {matches: () => true, value: ''}});
-  page.actions['listening-languages-more']({}, context);
-  html = window.FlowSettings.render('languages', data, context);
-  assert.equal((html.match(/class="listening-language[ "]/g) || []).length, 25);
-  const checkbox = {dataset: {settingsChange: 'listening-language'}, value: 'fr', checked: true};
-  listeners.change[0]({target: {closest: () => checkbox}, preventDefault: () => {}});
-  await page.actions['listening-languages-use']({}, context);
-  await page.actions['listening-languages-all']({}, context);
-  assert.equal(JSON.stringify(calls), JSON.stringify([
-    ['settings/languages', {selected: ['en', 'fr', 'es']}],
-    ['settings/languages', {selected: pairs.map(([code]) => code)}],
-  ]));
-})().catch((error) => { console.error(error); process.exit(1); });
+const settings = window.FlowSettings;
+let html = settings.render('languages', data, context);
+assert.match(html, /English only.*Recommended/);
+assert.match(html, /Multilingual.*25 languages including English.*640 MB/);
+assert.match(html, /<details.*English v2.*610 MB.*CPU/);
+assert.doesNotMatch(html, /checkbox/);
+settings.action('languages', 'speech-choose', {dataset: {build: 'int8'}}, context);
+assert.equal(JSON.stringify(calls), JSON.stringify([['settings/build', {build: 'int8'}]]));
+Object.assign(data.speech_model, {requested: 'int8', state: 'failed', reason: 'Missing runtime'});
+html = settings.render('languages', data, context);
+assert.match(html, /English only.*Active/);
+assert.match(html, /Missing runtime/);
+assert.match(html, />Retry</);
 """
-        result = run_node(script, STATIC / "settings.js", STATIC / "settings_listening.js")
+        result = run_node(script, STATIC / "settings.js", STATIC / "settings_speech_agent.js")
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class TestListeningGeometry(unittest.TestCase):
     def test_popover_picker_and_compact_text_rules_exist(self):
         css = (STATIC / "settings_listening.css").read_text(encoding="utf-8")
-        for rule in ("width: 340px", "grid-template-columns: 1fr 1fr",
+        for rule in ("width: 340px",
                      "@media (max-width: 1100px)", "@media (max-width: 700px)",
                      ":focus-visible", "prefers-reduced-motion", "var(--raised)",
-                     "var(--on-primary)", "top: 16px", "left: 220px",
+                     "top: 16px", "left: 220px",
                      ".settings-body:has(.listening-back)"):
             self.assertIn(rule, css)
         self.assertNotIn("top: calc(50% - 304px)", css)

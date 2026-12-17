@@ -50,7 +50,7 @@ def stopped_state() -> dict:
         "workspace": None,
         "loading": False,
         "models": None,
-        "engine": "whisper",
+        "engine": "parakeet",
         "cli": "",
         "lent": "",
         "asking": False,

@@ -38,23 +38,20 @@ spoken command, both modes, and what is stored where.
 | **Fix it by hand** | The **Edit** chip turns the draft into a text box; the mic stands down while you type |
 | **Say the send** | "boom" pastes, "go boom" pastes and presses Enter — whole utterance only |
 | **Remember the thread** | Send doesn't erase — "follow up", "follow and …", and "bring back my last prompt" all work |
-| **Silence stays silent** | Whisper invents words on silence and noise; those are filtered out, and every rejection is shown |
+| **Speech filtering** | History can show what Flow set aside and why |
 | **Adapts to you** | One 60-second calibration measures your room and your voice instead of guessing |
 | **Send** | Pastes into the window you were working in, and presses Enter only if you asked for it |
 
 ## Install
 
-**Full Flow is Windows 10/11.** The paste and hotkey layer is 96 Win32 call sites and the
-timing behaviour around them was measured on Windows, so a native macOS *body* means
-re-taking those measurements rather than swapping a few calls — it waits for Mac users
-asking and Mac hardware to measure on.
+Flow supports Windows 10/11 and Apple silicon Macs.
 
 **On a Mac, Flow has hands**: a Control+Command chord (Fn too, for a profile that
 chooses it), through a listen-only event tap
 (Input Monitoring) and a paste into the app you were in (Accessibility). Without either
 grant it falls back to the pill and the clipboard and says which grant is missing.
 **On Linux, Flow starts in Lite** rather than refusing. Everything that does not need
-hands is there — both decoder tiers, the correction loop, the lexicon, the profile, the
+hands is there — local recognition, the correction loop, the lexicon, the profile, the
 polish, the thread, converse mode — and Send copies the draft for you to paste. See
 [README](../README.md#macos) for the short version and
 [product.md](product.md#flow-lite--the-portable-body) for the definition and the fence.
@@ -70,8 +67,8 @@ To remove it, use **Settings → Apps → Installed apps**.
 
 On supported NVIDIA systems, Windows Setup offers **Use faster NVIDIA CUDA
 acceleration**. Selecting it downloads NVIDIA's CUDA runtime and, if needed,
-Flow's CUDA helper. Setup shows download progress and keeps existing Parakeet v3
-GPU weights. Flow supports Vulkan on compatible systems when CUDA is unavailable.
+Flow's CUDA helper. A Windows PC with Vulkan alone uses CPU for English
+and can accelerate Multilingual with Vulkan.
 
 ### Without Python at all — the binary
 
@@ -130,9 +127,8 @@ uv tool install 'flow[cuda,voice,edge] @ git+https://github.com/samartomar/flow'
 flow --home
 ```
 
-The CUDA wheels are large. You can omit `cuda` if you already have CUDA 12 on PATH
-or use the Parakeet Vulkan helper. Flow Home lists its helper and model downloads
-under **Models**.
+You can omit `cuda` if CUDA 12 is on PATH or you use CPU recognition.
+Flow Home shows the active build in **Settings → Speech → Model details**.
 
 ### From a clone — to change it
 
@@ -140,13 +136,8 @@ under **Models**.
 uv sync && uv run flow
 ```
 
-Downloads ~244 MB of packages (28 distributions, measured) and installs Flow itself into
-the venv in editable mode, which is what puts the `flow` command on the path. The two
-models are fetched on first use, not at install. On a PC with no GPU, `base.en` (141 MiB)
-drives the live partials and `small.en` (464 MiB) produces the text that actually gets
-pasted. Windows Setup downloads one multilingual Parakeet v3 build and shows progress
-in Models. A compatible GPU uses its Parakeet build. A CPU-only setup downloads the int8
-build. See [Parakeet](#parakeet-from-nvidia).
+This installs Flow in editable mode with the CPU runtime and PyAV.
+First launch downloads the [English-only model](#parakeet-from-nvidia).
 
 ### The agent CLI is optional, and Flow says which it found
 
@@ -162,32 +153,10 @@ newline, and every prompt Flow sends is multi-line: the CLI would receive the fr
 none of your words, and answer confidently about nothing. Flow refuses a CLI that resolves
 to a `.cmd` or `.bat` before it starts anything, and says so with the cure in the message.
 
-### Slimming it down (optional, ~106 MB)
-
-Two of those packages are unreachable from this app:
-
-| Package | Size | Why it is never used |
-|---|---|---|
-| `onnxruntime` (+`protobuf`) | 34 MB | Only for faster-whisper's Silero VAD. Flow always passes `vad_filter=False` because it does its own speech gating |
-| `av` | 66 MB | Only for decoding audio *files*. Flow feeds numpy arrays from the mic and never calls `decode_audio()` |
-
-```bash
-uv run python scripts/slim.py --apply
-```
-
-Recorded measurement: **243.5 MB → 137.3 MB**, with the full test suite and a real decode
-still passing. `av` is replaced by a small stub because faster-whisper imports it at
-package load time; the stub raises a clear error if anything ever does reach for it.
-
-This deliberately breaks a dependency contract, which is why it is opt-in. A future
-faster-whisper release could start touching `av` at import time or enable VAD by default.
-Nothing is lost either way — `uv sync` rebuilds the full venv, and
-`uv run python scripts/slim.py --undo` reinstalls both packages.
-
 ## Requirements
 
-- Windows 10/11 for full Flow; macOS or Linux runs [Lite](#install)
-- [`uv`](https://docs.astral.sh/uv/) (it fetches Python 3.12 and the deps itself)
+- Windows 10/11 or Apple silicon macOS. Linux runs [Lite](#install).
+- [uv](https://docs.astral.sh/uv/) for source installs
 - A microphone
 - Optional: `codex`, `claude`, `kiro-cli` or `agy` on PATH, already signed in. Needed for semantic rewrites,
   prompt polish and converse mode. Everything else works without them.
@@ -310,8 +279,7 @@ uv run python -m flow        # identical, and works without installing anything
 Both are supported and do the same thing. `uv sync` installs the project into the venv in
 editable mode, so an edit to `flow/*.py` takes effect on the next run with no reinstall.
 
-The first time, Flow Home opens at [the first run](#the-first-run): eight ordered proofs,
-with **Skip setup** available throughout. After that, Flow starts as the pill alone.
+Flow Home opens with [seven setup steps](#the-first-run). You can choose **Skip setup** at any step. After that, Flow starts as the pill alone.
 
 Startup prints exactly what it found — which version this is, which agent CLI, which
 models, whether a profile and lexicon exist, whether a history is kept, which mode Send is
@@ -323,11 +291,10 @@ version: 0.7.0 (nothing checks for updates on its own; --check-update asks GitHu
 refine CLI: codex
   (falls back to claude if it fails)
 CLI timeout: 20s per call
-models: base.en for partials, small.en for finals
+engine: Parakeet (parakeet-tdt-0.6b-v2-int8, onnx-asr) on the CPU, 8 threads
 profile: room -96.5 dB, margin 18.0 dB, 2 learned pairs
 trace: C:\Users\you\.flow\diag.jsonl (timings and state only, no words; --no-profile to disable)
 history: not kept - Flow Home > History asks whether to keep it
-lexicon: none - add names and corrections on Flow Home > Voice (it writes C:\Users\you\.flow\lexicon.txt)
 speech: on, voice Microsoft Susan (9 installed; --voice, or the right-click menu, to change)
 workshop: not set - Ask runs without a project
 mode: DICTATE - Send pastes into the focused window (--converse, or ctrl+alt+M, to ask instead)
@@ -348,12 +315,7 @@ hold the pill or ctrl+win to talk | hold ctrl+alt+win to ask | tap ctrl+win for 
 | Flag | Effect |
 |---|---|
 | `--home` | open [Flow Home](#flow-home) as soon as the pill is up |
-| `--partial-model X` | Outside macOS. Fast model for live partials (default `base.en` on a CPU, `small` on a GPU). Flow Home's Models page chooses it too, and remembers; the flag wins for one launch |
-| `--final-model X` | Outside macOS. Stronger model for the pasted text (default `small.en` on a CPU, `large-v3` on a GPU). Same as above: Models remembers it, the flag wins for one launch |
-| `--model X` | Outside macOS. Pin BOTH tiers to one model, for a low-memory machine |
-| `--decode-device {auto,cuda,cpu}` | Outside macOS. Where decoding runs (default `auto`: the GPU when there is a working one). Models remembers a choice; the flag wins for one launch |
-| `--engine {auto,whisper,native,parakeet}` | Outside macOS. Choose Whisper or Parakeet on platforms with the legacy picker. On Mac, Flow selects a qualified build automatically. |
-| `--lexicon PATH` | personal terms file (default `~/.flow/lexicon.txt`) |
+| `--lexicon PATH` | corrections file (default `~/.flow/lexicon.txt`) |
 | `--no-lexicon` | ignore that file without deleting it |
 | `--device N` | input device index; list them with `scripts/devices.py`. **Pinned**: if it goes away mid-session Flow retries *this* index and never substitutes another — see [When the microphone goes away](#if-the-microphone-goes-away-mid-session). Flow Home's Settings chooses a microphone by name instead, which is what most people want |
 | `--arm` | start listening immediately, no click needed |
@@ -369,9 +331,9 @@ hold the pill or ctrl+win to talk | hold ctrl+alt+win to ask | tap ctrl+win for 
 | `--no-warm` | do not load the model at startup; wait until it is first needed |
 | `--cli-model NAME` | ask the CLI for this model; remembered, and blank clears it |
 | `--cli-effort LEVEL` | how hard the CLI may think: `low`, `medium`, `high`, `xhigh`, `max` (default `low`) |
-| `--cli-timeout SEC` | how long to wait for one CLI call (default 20, or what Flow Home's Models page remembers) |
+| `--cli-timeout SEC` | how long to wait for one CLI call (default 20, or your saved timeout) |
 | `--cwd PATH` | the project converse-mode questions are asked from; overrides the stored `workspace` ([P9](#converse-mode-p9)) |
-| `--lite` | no global hotkeys and no target-window tracking (automatic off Windows — see [Install](#install)). On Windows it also makes Send copy instead of paste; on a Mac Send still pastes, through System Events |
+| `--lite` | no global hotkeys and no target-window tracking (automatic on Linux — see [Install](#install)). On Windows it also makes Send copy instead of paste; on a Mac Send still pastes, through System Events |
 | `--version` | print `flow X.Y.Z` and exit. The same number the startup block names, and the one Help shows at the bottom of the sheet |
 | `--check-update` | ask GitHub once whether a newer release exists, print one line, and exit. Manual only: nothing in Flow ever checks on its own, and the request carries no version, no identifier and no account — see [What leaves the machine](architecture.md#what-leaves-the-machine) |
 | `--stats` | print how much has been dictated — today and all time — and exit, without loading a model or opening the microphone. See [The numbers](#the-numbers). With `--no-profile` it reads nothing and says so |
@@ -766,77 +728,23 @@ chord   ask      ctrl+alt+win  (hold to ask, release to send the question)
 
 ### Parakeet, from NVIDIA
 
-Windows Setup and the Mac checkout include the CPU runtime. Flow downloads one
-multilingual v3 build for your hardware. Outside macOS, CPU-only source installations
-can add the `[parakeet]` extra. Dictate lands speech in its original language. NVIDIA lists the
-[25 supported languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
+Windows and Mac include the CPU runtime. On first launch, Flow Home
+shows progress as it downloads **English only** (Parakeet TDT v2).
+Flow uses Metal on supported Macs, CUDA on supported Windows PCs
+and CPU elsewhere. If setup stops or the files fail verification, reconnect
+and choose **Retry** to finish English setup.
 
-An upgrade keeps your working recognizer available while Flow downloads and loads
-Parakeet. Flow switches between utterances and saves the choice after the build loads.
-Cached builds can start offline.
+Choose **Multilingual** in **Settings → Speech** to download Parakeet TDT v3.
+It detects the [25 supported languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
+including English, and writes the language you spoke. **Model details** shows the
+version, size and backend. Choose **English only** to switch back.
 
-**Flow Home > Models** shows the active build, its download size and setup progress.
-If Flow offers to remove files from its old Parakeet download, you can keep the files
-or reclaim the listed space. Outside macOS, command-line engine overrides remain available during
-the platform transition.
+Flow keeps the current model working until the new one loads and you finish speaking.
+It saves the successful choice and reuses cached models offline.
 
-**On the GPU.** A third version, **GPU**, runs the same model through
-[parakeet.cpp](https://github.com/mudler/parakeet.cpp) in a helper process: **14.5 errors per
-100 words** on the same clips — no accuracy lost to its 8-bit weights — at **63x** real time
-on a GTX 1070 through CUDA (28x through Vulkan), against 14x for the CPU builds. It needs no
-add-on: it is a 940 MB model plus a 36 MB (Vulkan) or 313 MB (CUDA) helper that Flow
-downloads, checks and keeps under `~/.flow/models/`. Flow uses CUDA when the `[cuda]` wheels
-are installed and an NVIDIA GPU is present, and Vulkan otherwise (any Vulkan GPU; the driver
-provides it). Apple silicon uses the shipped Metal helper. The first CUDA load on an older card takes about half a
-minute while the driver compiles the kernels, and the strip says so; every load after is
-about a second. Switching away stops the helper and returns its video memory.
-
-What it costs: one model does the live preview *and* the pasted words, so there are no tiers
-to choose between; it cannot be steered toward command words (a mis-heard command is not
-retried with a hint); and its guard against words it invented rests on a threshold measured
-on only three examples, which `flow/clean.py` says. The models come from huggingface.co at
-one pinned commit, each file checked against its published SHA-256, into
-`~/.flow/models/`. Once downloaded, the active build can restart offline. An earlier Flow kept a differently-built copy
-under `~/.flow/models/sherpa-onnx-…`; this version does not use it, and Models offers to
-remove it. `uv run python scripts/parakeet_bench.py fp32` reproduces every number.
-
-### Without HuggingFace
-
-faster-whisper's model files are published on HuggingFace and nowhere else official —
-SYSTRAN's GitHub ships the library, not the weights. On a network that blocks
-`huggingface.co` there are three ways through, and they are in this order for a reason.
-
-**An internal proxy, if your organisation runs one.** Nothing to move, nothing to host:
-
-```bash
-export HF_ENDPOINT=https://<your-org-proxy>/huggingface
-```
-
-**Local Whisper models outside macOS.** `--model`, `--partial-model` and `--final-model` take a path as
-happily as a name, so a folder holding `config.json`, `model.bin`, `tokenizer.json` and
-`vocabulary.txt` is all Flow needs:
-
-```bash
-uv run python -m flow --model ~/flow-models/base.en
-```
-
-`--model` pins **both** decoder tiers to one model — 138 MB for `base.en` instead of 599
-for the usual pair. Finals come out a little weaker, since `small.en` is what that tier
-exists for, and everything else is unchanged.
-
-Copying a HuggingFace cache between machines needs one flag: the cache stores every file
-as a symlink into `blobs/`, so a plain copy arrives as four broken links. Dereference
-them:
-
-```bash
-cp -RL ~/.cache/huggingface/hub/models--Systran--faster-whisper-base.en <somewhere>
-```
-
-**On macOS**, Flow stages multilingual Parakeet automatically. An in-place upgrade can
-continue with its existing recognizer during the download. Once Parakeet loads and the
-active hold finishes, Flow saves the new build. A cached build can restart offline.
-An interrupted first install resumes from Flow Home.
-
+Multilingual can also use Vulkan on Windows. Detection covers all 25
+languages automatically. Hindi speech is unsupported. Indian-accented English
+works in either mode. Spoken commands are in English.
 **When something looks wrong on a Mac**, one command answers it:
 
 ```bash
@@ -1078,7 +986,7 @@ no knowable length:
 | Indicator | What is happening | Can it hear you? |
 |---|---|---|
 | — (bars moving) | listening | yes |
-| ⋯ `loading the model` | first decode of a tier, about a second | yes |
+| ⋯ `loading the model` | preparing the selected build | yes |
 | ⋯ `decoding` | you stopped talking and the model is working | yes |
 | ⋯ `refining` | the agent CLI is rewriting the draft, about 6 s | yes |
 | ⋯ `asking` | the agent CLI is answering, about 8–10 s | yes |
@@ -1140,7 +1048,7 @@ cursor blinking in a box while the keystrokes go somewhere else.
 An edit that lands on top of words dictated while the editor was open says so too, and
 those words are on the undo stack — displaced is not lost.
 
-Partial text is dimmed and italic: partials come from the faster model and can contain
+Partial text is dimmed and italic: partials use incomplete audio and can contain
 nonsense at mid-word boundaries, so "not final yet" has to be visible. A converse-mode
 reply is rendered in its own colour, because mistaking the model's words for your own is
 the one confusion converse mode can create that dictate mode cannot.
@@ -1156,13 +1064,13 @@ grows a setting; Flow Home holds every one ([decisions.md](decisions.md), 2026-0
 | **Today** | What you said today and where it landed, each row's outcome and recovery actions, your accuracy and trend, and a privacy receipt for anything sent to an agent |
 | **History** | Only if you choose to keep one: searchable past dictations and conversations, with **What Flow heard**, corrections, Copy, Paste again and Delete ([History and Paste last](#history-and-paste-last)) |
 | **Notes** | Notes and Ask conversations open in the floating Flow window beside your work; notes stay plain Markdown with restorable versions |
-| **Dictate** | Corrections as “when Flow writes X, write Y” pairs, the spoken-command grammar, your accuracy history, room tuning and a test of the whole mic → hearing → corrections → landing chain |
+| **Dictionary** | Corrections as “when Flow writes X, write Y” pairs, the spoken-command grammar, your accuracy history, room tuning and a test of the whole mic → hearing → corrections → landing chain |
 | **Refine** | One sentence shown as each style writes it, style editing and per-app choices, plus an optional recorded key for each style |
 | **Ask** | Conversations, answer styles and perspectives. Answers and their actions open in the Flow window |
 | **Settings** | A dialog opened with Ctrl/Cmd+comma. Value + Change rows for the theme, microphone and live levels, languages, recorded shortcuts, speech model and downloads, agent and projects, this-Mac options, a fully previewed setup report and updates |
 
 A setting made here is remembered in `profile.json`, and a flag given at launch still wins
-for that launch — `--final-model` over the Models page, `--device` over the microphone.
+for that launch. For example, `--device` overrides the saved microphone.
 
 **What it is.** A page Flow serves itself, shown in a Microsoft Edge app window — Edge
 comes with Windows 11, so this adds nothing to install. The window keeps a profile of its
@@ -1176,7 +1084,7 @@ refused before it reaches anything. Nothing it serves leaves your machine.
 
 ### The first run
 
-A new profile opens Flow Home at eight ordered steps, before anything else:
+A new profile opens Flow Home at seven ordered steps, before anything else:
 
 1. **Welcome** — Dictate, Refine and Ask, with recognition on this machine.
 2. **Permissions** — Microphone, Input Monitoring and Accessibility tick live on a Mac;
@@ -1185,23 +1093,18 @@ A new profile opens Flow Home at eight ordered steps, before anything else:
 3. **Keys** — hold the talk keys for this OS and see each one light.
 4. **Microphone** — live bars prove audio arrives; no device, a busy device and silence
    are named separately. Choosing another microphone switches the pill's too.
-5. **Languages** — answer “Which languages do you speak?” All 25 start selected. The
-   answer is saved but does not narrow detection yet; Hindi and Hinglish are plainly
-   unsupported while accented English is supported.
-6. **Style** — choose by seeing one sentence written each way, including a style for the
+5. **Style** — choose by seeing one sentence written each way, including a style for the
    app you use most.
-7. **Practice** — dictate into an agent-shaped prompt, then Refine it through the real
+6. **Practice** — dictate into an agent-shaped prompt, then Refine it through the real
    capture → decode → corrections → landing chain.
-8. **History** — choose whether to keep 30 days or keep nothing; neither is chosen for you.
+7. **History** — choose whether to keep 30 days or keep nothing; neither is chosen for you.
 
-A send-off shows the speech model and its progress. A download is called slow after 15
-seconds with no bytes or when its projection exceeds ten minutes; **Keep going**, **Pause**,
-resume from the saved bytes, and a smaller validated build when available offer a way on.
+Setup shows download progress. **Pause** and **Resume** keep downloaded bytes.
+If setup fails while offline, reconnect and choose **Retry**.
 **Skip setup** ends the first run from anywhere, and practice can be skipped alone. The
 content-free `~/.flow/firstrun.json` records outcomes and times, OS and Flow versions, mic
 name and model build — never dictated or practice text. Finishing or skipping is remembered
-in `profile.json`; `--no-profile` never shows the first run. On a first launch the speech
-model is not loaded behind your back.
+in `profile.json`; `--no-profile` never shows the first run.
 
 ### History and Paste last
 
@@ -1234,8 +1137,8 @@ record" and "codex runs none of the user's hooks").
 here* corrects that entry; *Always fix it* also adds the correction to your dictionary
 ([Vocabulary](#vocabulary-p4)), so it stops coming out wrong.
 
-**Set aside.** Whisper writes "Thank you." and "you" into silence, and Flow's filter drops
-them ([clean.py](../flow/clean.py)). With a history kept, what it dropped is listed under
+**Set aside.** [Flow's filter](../flow/clean.py) can reject uncertain speech.
+If you keep History, you can find those words under
 **Set aside** with the reason, so if it was really you, Copy has it back.
 
 **Paste last** pastes the newest thing a Send handed over, again, into the window in
@@ -1522,8 +1425,7 @@ the model explaining itself instead of revising.
 
 If a command gets typed into your draft as text, say **"that was a command"** (or press
 the **Was a command** chip). Flow withdraws the append, re-reads those words as an
-instruction, and if they still are not one, re-decodes the stored audio (on a Whisper
-model, biased toward the command vocabulary and your draft's own words). If nothing works
+instruction and, if needed, decodes the stored audio again. If that fails,
 the words go back exactly
 where they were — dictation is never the price of a failed guess.
 
@@ -2031,8 +1933,7 @@ Without a history, a conversation lasts until Flow quits, as it always has.
 ### Hearing the reply
 
 **Answers are not read aloud unless you ask for it.** An answer stays on its card, and
-nothing speaks unasked. **Read answers aloud** on Flow Home ▸ Ask ▸ Manage turns it on; it is
-the same switch as **Spoken replies** on the Models page, it is remembered in
+nothing speaks unasked. **Read answers aloud** on Flow Home ▸ Ask ▸ Manage turns it on. The setting lives in
 `profile.json` as `read_answers`, and turning it off cuts off whatever is mid-sentence.
 `--no-speak` refuses the engine at launch. **Read aloud** under an answer on the
 Conversations page reads that one answer whatever the switch says.
@@ -2194,7 +2095,7 @@ which voices you want.)
 > `flow/piper.py` is the local answer if you would rather not.
 
 **It is fast enough to talk to.** The service returns MP3 rather than PCM, so there is a
-decode step — `av`, which faster-whisper already installs, so no new download. Buffering
+decode step through PyAV (`av`), included in the base install. Buffering
 the whole reply before decoding measured 1.18 s to first sound; feeding the decoder as the
 bytes arrive measured *1.94 s*, which was worse, because PyAV probes the stream and the
 probe waited on the network. Capping the probe gives **0.58 s to first sound**, 0.13 s
@@ -2288,124 +2189,22 @@ ignores a stored one and learns nothing that session.
 
 ## Vocabulary (P4)
 
-**Which of this applies depends on the speech model.** Parakeet, which the first run
-selects since 2026-12-09, and Apple speech take no word list: a plain term, and a word
-Flow learned from your fixes, change nothing they hear. With them, only the corrections
-change the text: `wrong -> right` lines in the file, and learned pairs you accepted with
-**Always fix**. Everything below about biasing is about a Whisper model, which still
-takes the list until Whisper is retired (decisions.md 2026-12-10 and 2026-12-11).
+If Flow keeps writing “cube cuttle” when you say “kubectl”, open
+**Flow Home → Dictionary → Corrections**. Enter `cube cuttle` on the left
+and `kubectl` on the right, then add the correction. The next time Flow
+hears “run cube cuttle”, Dictate writes “run kubectl”.
 
-Whisper decodes toward what it has seen most, so a name, a repo or a piece of in-house
-jargon loses to whatever common word sounds nearest — and it loses harder in an accent.
-Two sources bias it back:
+Flow applies corrections after recognition. It matches whole words
+regardless of case and writes your replacement exactly as entered.
+It does this once, so a replacement cannot start another correction.
+Choose a longer phrase if the same word should sometimes stay unchanged.
 
-**`~/.flow/lexicon.txt`** — one term per line, `#` for comments, re-read whenever it
-changes so a name added mid-session lands on the next utterance. Capped at 64 whole terms
-(the library silently truncates mid-term at 223 tokens). A second kind of line,
-`wrong -> right`, is for the word the recogniser keeps getting wrong *despite* the
-biasing: it rewrites the decoder's output directly — whole words, left side
-case-insensitive, right side verbatim — and biases nothing, because a correction you
-had to declare is one biasing already failed on.
-
-**What Flow learned from you** — a spoken correction is a confusion pair you labelled
-yourself: the model wrote X, you wanted Y. Say the same fix **twice** and, on a Whisper
-model, Y joins the decode bias, live, with no file to edit and no restart. Only Y: the
-wrong reading is what
-the model already produces unaided, so feeding it back would bias toward the mistake.
-These live in the profile, not in your file — the file stays something you typed and own.
-
-Both phrasings teach, and they agree with each other:
-
-```
-capitalize sameer          -> learns Sameer
-change sameer to Samir     -> learns Samir
-all caps nasa              -> learns NASA
-change cube cuttle to kubectl -> learns kubectl
-```
-
-Two things deliberately teach nothing. **Lower-casing** (`lowercase RELEASE NOTES`) is
-formatting rather than vocabulary, and biasing a decoder toward a common phrase is the
-measured harm below, not the benefit. And **one correction is not enough** — once is as
-likely to be you changing your mind as the model mishearing; twice is a pattern.
-
-**Typing a fix teaches the same way saying it does.** Open **Edit**, repair a word by
-hand, commit with `Ctrl+Enter`, and Flow compares what the box opened on against what you
-committed. A word swapped for one that sounds like it is the same confusion pair
-`change X to Y` would have taught — same counter, same **twice**, same 64-pair cap, same
-one-tap offer in the same menu. Nothing is applied to the draft you just fixed; only the
-next decode is biased.
-
-This matters most exactly where saying it fails. If corrections phrased as descriptions
-do not route for you — the register limitation in
-[Known limitations](#known-limitations) — the **Edit** chip was already the way out, and
-it now teaches as well. The two routes share one tally, so saying a fix once and typing
-the same fix once is the **twice**: it is the same word going wrong twice in front of
-you, and how you reported it is not the part being counted.
-
-A typed edit is a diff rather than something you said out loud, so it is read more
-strictly. Beyond the two rules above, it deliberately teaches nothing from:
-
-- **A rewrite.** Past about a quarter of the draft changed, the whole edit is dropped —
-  not mined for the good-looking half. Reworking a sentence is writing, not correcting,
-  and the word pairs left lying around in a rewrite are an artefact of how the diff
-  lined the two texts up.
-- **Case-only changes**, and this is the one place typing is stricter than speaking.
-  `priya` to `Priya` and `the` to `The` are the same diff, and the second is a capital
-  that a full stop you just typed forced. Said out loud, `capitalize priya` names the
-  word and is learned; typed, Flow gives that up rather than feed common words like
-  *The*, *And* and *But* into the bias — which is the direction the measurement below
-  says hurts.
-- **Punctuation alone, and words purely added or removed.** Nothing was corrected *to*
-  anything.
-- **Numbers, URLs, paths and email addresses.** `2024` to `2025` is a fact you changed,
-  not a word Flow misheard, and nobody dictates an address and hopes.
-- **Words under three letters.** `ot` to `to` is a typo being fixed.
-- **Anything that does not sound alike.** `cat` to `meeting` is you changing your mind.
-  The pair has to be phonetically close, at the same bar the correction router uses to
-  find the word you just named.
-
-Every one of those refusals is the same trade as the file itself: on a Whisper model a
-learned word biases the decoder, and biasing is measured to cut both ways
-([Known limitations](#known-limitations)). A pair harvested from a rewrite would not
-just fail to help — it would spend the cost and buy nothing.
-
-**And it will offer to write the arrow line for you.** A pair you have corrected twice is
-also a candidate for a `wrong -> right` substitution, but a guess from a word-level diff
-is not consent to rewrite what you said — so Flow asks instead of acting. Right-click and
-up to three of them sit in the menu:
-
-```
-Add correction:  semir → Samir
-Never offer  ▸   semir → Samir
-```
-
-One tap appends the line to `~/.flow/lexicon.txt`, and it applies to the very next
-utterance. A pair already in the file stops being offered; **Never offer** drops one
-without unlearning the bias, which never needed consent because it rewrites nothing.
-
-**Flow Home's Dictate page holds Corrections.** It lists everything Flow learned from
-your fixes — how many times you made each fix, and whether it is fixed every time,
-declined, or still on offer — with **Always fix**, **Never** and **Forget**. Corrections
-are “when Flow writes X, write Y” pairs, added by example. Plain legacy lines stay in the
-file for Whisper compatibility, but are not advertised as a working Parakeet feature.
-**Flow writes to the file only when you act, and only what you acted on**:
-an Add appends one line at the end, a Remove takes out that entry's lines — and every
-other byte of the file comes back exactly as it was, comments and all. (The one other
-write is creating the file from a template of comments when it does not exist yet.)
-
-**How well Flow hears you** on the same page reads you five short sentences and scores
-what it heard, word by word, through the same models and dictionary it pastes with —
-errors per 100 words, in your voice, with each miss shown. A name it missed is one tap
-from the dictionary.
-
-Undo-straight-after-append is also recorded, as the signature of a command read as
-dictation. It is **reported**, never applied automatically: changing the alias table
-changes what a word means for every future utterance, and "this was a command twice"
-cannot establish "this is never dictation".
-
-**On a Whisper model, biasing cuts both ways, and the measurement says so loudly.** See
-[Known limitations](#known-limitations).
-
+If you make the same repair repeatedly, Flow can suggest a pair.
+Approve it to use it in future dictation. You can also edit
+`~/.flow/lexicon.txt` directly. Put one pair on each line, for example
+`cube cuttle -> kubectl`. Flow reads changes without a restart.
+Lines beginning with `#` are comments. Single terms are preserved
+and have no effect on recognition or output.
 ## The numbers
 
 `flow --stats` prints how much you have actually dictated. It reads two files and exits —
@@ -2469,14 +2268,13 @@ figure — along with everything else in there.
 
 | Path | Written by | Contents |
 |---|---|---|
-| `~/.flow/lexicon.txt` | you, by hand — and by Flow only when you act: creating it from a template of comments when it is missing, appending one line when you tap an offered correction or press Add on Flow Home's Voice page, and taking out one entry's lines when you press Remove there | terms to bias toward (used only by a Whisper model), and `wrong -> right` corrections to apply. The template is comments only, so the opt-in is typing a line that is not a comment. Flow never edits, reorders or reformats a line — everything you did not ask to change comes back byte for byte |
-| `~/.flow/profile.json` | `--calibrate`, every Send, every dictated utterance, choosing a voice, a style or a perspective, every Refine and Ask (when the style or perspective was last used), and switching **Read answers aloud** — and by you, for the two fields nothing else can set | measured room/voice/confidence and the microphone name the room was measured through, learned confusion pairs, misroute signatures, the chosen voice, whether answers are read aloud (`read_answers`), the two spoken send words, the `workspace` a converse question is asked from, an optional `hotkeys` table rebinding the six global combos ([Changing them](#changing-them)), what [Flow Home](#flow-home) chose — the speech models and where they run, the microphone by name, the CLI's wait, whether the model loads at startup, the selected style (`refine_kind`), your styles and your changes to the built-in ones (`styles`, `style_edits`, `style_used`), the programs with their own style (`kinds`), your answer styles (`answer_style`, `answer_styles`, `answer_style_edits`, `answer_style_used`) and perspectives (`perspective`, `perspectives`, `perspective_edits`, `perspective_used`), and whether to keep a history and for how long (`history`, `history_days`: absent means not chosen, which keeps nothing) — and two running totals — words dictated and the milliseconds of speech behind them ([The numbers](#the-numbers)). Plain JSON, readable and deletable by hand; an older profile loads with the shipped defaults for anything it lacks, and a field Flow cannot use is dropped on its own without costing the rest of the file |
-| `~/.flow/models/` | `--engine parakeet`, and Flow Home's Models page | the Parakeet models, as plain files (not the Hugging Face cache, which onnxruntime cannot read external weights through): `parakeet-tdt-0.6b-v3` at 2.4 GB and `parakeet-tdt-0.6b-v3-int8` at 640 MB. Models lists them with their sizes and deletes the one you do not use |
-| `~/.cache/huggingface/hub/` | first decode, and Flow Home's Models page | the models. `base.en` 141 MiB, `small.en` 464 MiB, `large-v3` 2.9 GiB; Models lists them with their sizes and deletes the ones you do not use, and offers to remove the ones an earlier Flow listed (`large-v2`, `medium.en`, `distil-large-v3`, `distil-large-v3.5`, `large-v3-turbo`) |
+| `~/.flow/lexicon.txt` | you and Dictionary | [Corrections](#vocabulary-p4) and comments. Adding a pair preserves existing lines |
+| `~/.flow/profile.json` | `--calibrate`, every Send, every dictated utterance, choosing a voice, a style or a perspective, every Refine and Ask (when the style or perspective was last used), and switching **Read answers aloud** — and by you, for the two fields nothing else can set | measured room/voice/confidence and the microphone name the room was measured through, learned confusion pairs, misroute signatures, the chosen voice, whether answers are read aloud (`read_answers`), the two spoken send words, the `workspace` a converse question is asked from, an optional `hotkeys` table rebinding the six global combos ([Changing them](#changing-them)), what [Flow Home](#flow-home) chose — the saved speech build, the microphone by name, the CLI's wait, whether the model loads at startup, the selected style (`refine_kind`), your styles and your changes to the built-in ones (`styles`, `style_edits`, `style_used`), the programs with their own style (`kinds`), your answer styles (`answer_style`, `answer_styles`, `answer_style_edits`, `answer_style_used`) and perspectives (`perspective`, `perspectives`, `perspective_edits`, `perspective_used`), and whether to keep a history and for how long (`history`, `history_days`: absent means not chosen, which keeps nothing) — and two running totals — words dictated and the milliseconds of speech behind them ([The numbers](#the-numbers)). Plain JSON, readable and deletable by hand; an older profile loads with the shipped defaults for anything it lacks, and a field Flow cannot use is dropped on its own without costing the rest of the file |
+| `~/.flow/models/` | setup and Settings → Speech | verified Parakeet builds for offline use |
 | `~/.flow/history.jsonl` | **only if you chose to keep a history** on Flow Home's History page: every Send, every Ask and its answer, and what the speech filter set aside | one JSON line per entry, the words included — which is why it exists only by your choice ([History and Paste last](#history-and-paste-last)). Kept 7, 30 or 90 days and at most 20 000 entries, then trimmed; **Stop keeping** deletes it. A line broken by hand costs that line only |
 | `~/.flow/home/` | Microsoft Edge, for the Flow Home window | the window's own browser profile — its size and position, and Edge's cache. Nothing Flow writes; deleting it resets the window |
 | `~/.flow/diag.jsonl` (+ `.1`) | every state change, route, CLI call and device event, unless `--no-profile` | a content-free shadow of the event stream: timestamps, state transitions, route kinds, operation ids, durations, provider names, lengths, error *categories*, on each route a `confidence` — how well the decoder heard the utterance being routed, or `null` when that is unknown — and on each utterance that reached the draft, how many words it was and how long it took to say ([The numbers](#the-numbers)). **No words.** A count of words is a number; the words are never written Field names are an allow-list checked against a deny-list at import, so a draft cannot get in by being short. Bounded with one rotation: two files, a known ceiling. Startup names the path out loud |
-| `.bench/` | `scripts/` | benchmark audio, results and manifests. **Tracked**, except the downloadable corpora and the volunteer recordings — a recording is a person, so those live outside the repo and out of its history; `.bench/README.md` says where. Every result file carries an `identity` block naming the date, the `faster-whisper`/`ctranslate2` versions and the model revisions that run loaded |
+| `.bench/` | developer scripts | benchmark results and manifests. See [recording policy](../.bench/README.md) |
 
 Deleting `~/.flow/profile.json` forgets every inference and nothing else. None of these
 files is ever uploaded — the one value in them that can leave the machine is the
@@ -2491,13 +2289,9 @@ tracked at all, and which parts of it are deliberately not.
 
 ## Known limitations
 
-- **Partials refresh about once a second, not per word.** Decode has a ~0.8 s floor on
-  CPU, so text arrives in bursts. Wispr Flow feels smoother here.
-- **Partials can contain nonsense** at mid-word boundaries. They are shown dimmed and
-  are always replaced by the final text.
-- **Partials and finals disagree**, because they come from different models — the text
-  visibly rewrites itself when an utterance ends. That is the price of the split; see
-  the R4 gate in [docs/roadmap.md](roadmap.md) for why one model cannot do both.
+- **Preview text can change.** The model sees more of the sentence as you
+  speak. A partial can end halfway through a word. Wait for the final text
+  before correcting it.
 - **Elevated windows reject the paste** (Windows UIPI). The draft is put on the
   clipboard first, so `Ctrl+V` by hand still works.
 - **A rewrite longer than one line cannot be taken back by voice.** Flow takes text back
@@ -2545,20 +2339,9 @@ tracked at all, and which parts of it are deliberately not.
   saying it would have, so the route that works for you is also the one that improves
   ([Vocabulary](#vocabulary-p4)). See
   [docs/roadmap.md](roadmap.md#the-first-anchor-group-recording-and-what-it-found-2026-08-01).
-- **A personal lexicon cuts both ways, on a Whisper model.** Parakeet and Apple speech
-  ignore its plain terms and use only its `wrong -> right` corrections. On Whisper,
-  `~/.flow/lexicon.txt` biases decoding toward your names and jargon. Measured on EdAcc
-  with `small.en`: it recovers **27-34%** of the rare
-  words the model otherwise missed *when they are actually spoken*, and makes WER
-  **14-38% relatively worse** on speech containing none of the terms — 0.201 to 0.278 with
-  only eight irrelevant terms. The harm did not scale down with size, so there is no safe
-  small-lexicon recommendation. The file therefore does not exist until you create it. Add
-  terms you say often, not every term you know.
-- **~450 MB resident with both models loaded** (181 MB with only the partial tier).
-  An idle session releases both after 5 minutes. `--model base.en` pins one tier if memory
-  is tight.
-- **~848 MB installed**, or ~742 MB after `scripts/slim.py --apply`. The floor is
-  `ctranslate2` (60 MB), numpy (42 MB) and the two models (141 + 464 MiB, measured).
+- **Corrections need a match.** If Flow spells a name two different ways,
+  save a separate correction for each spelling. A correction cannot restore
+  a word missing from the transcript.
 - **A microphone that comes back gets three tries and about two seconds.** When the
   device goes away mid-session Flow reopens immediately and twice more a second apart,
   then stops listening and says so ([the full sequence](#if-the-microphone-goes-away-mid-session)).
@@ -2571,58 +2354,20 @@ tracked at all, and which parts of it are deliberately not.
   anything, so a sentence spoken across an unplug arrives with its middle missing. The
   note says the utterance was cut; it cannot say what you said into a microphone that
   was not there.
-- **Speaking for more than 24 s without a pause can split a word.** Whisper decodes
-  inside a single 30 s window, so an utterance is cut and committed before that boundary
-  to keep latency flat. The cut lands on an audio block, not on a word, so continuous
+- **Speaking for more than 24 s without a pause can split a word.** Flow
+  cuts continuous audio at a block boundary, so uninterrupted
   speech past 24 s can produce `think` + `ing`. Any natural pause resets the timer, so
   this needs genuinely unbroken speech to hit.
 - **Spanish read-register accuracy is closed as unmeasurable.** No obtainable corpus
   contains it; the only route left is a volunteer recording. See
   [docs/recording-kit.md](recording-kit.md).
-- **The hands are Windows only.** The GUI is tkinter and portable, but hotkeys, paste,
-  DPI awareness and speech are all Win32 via ctypes. Off Windows that half is absent
-  rather than broken — [Lite](#install) runs the brain and the ear and copies the draft
-  instead of pasting it, so the last inch is your own Ctrl+V.
+- **Linux uses Lite.** Copy the result into the target window yourself.
 
 ## Measured
 
-Windows 11, CPU-only, int8, 1280x720 RDP session. Latency figures are `base.en`
-(the partial tier); accuracy figures are in [docs/roadmap.md](roadmap.md).
+See [Mac and Windows recognition checks](english-qualification.md) for
+tested builds, download sizes, timing and known misses.
 
-Verified on this machine while writing this document:
-
-| | |
-|---|---|
-| Test suite | **1,965 tests, 42.1 s**, no mic or model needed |
-| End-to-end | `scripts/selfdrive.py`, **64/64 checks**, live CLI round trip |
-| Build | `uv build` → wheel + sdist; wheel installs into a clean venv and its `flow` command runs |
-| Dependencies | 3 declared, **28 installed**, 243.9 MB venv |
-| Models on disk | `base.en` 147.8 MB, `small.en` 486.1 MB (141 / 464 MiB) |
-| Agent CLIs found | `codex`, then `claude` as fallback |
-| Speech engine | `System.Speech` available |
-| Hotkeys | 4 actions, each with 1-3 fallback combos |
-
-Recorded in [PROGRESS.md](history/PROGRESS.md) from earlier runs, not re-measured here:
-
-|                                                     |                                                               |
-| --------------------------------------------------- | ------------------------------------------------------------- |
-| | | |
-|---|---|---|
-| Time to first word, warm (restart, no reboot) | **2.97 s** — 0.21 s import + 0.22 s CUDA probe + 2.55 s model load (RTX-class CUDA, warm page cache; `results-warm3.json`) |
-| Time to first word, after a reboot | **not yet measured on this machine.** An earlier version of this table said "~1.4 s (0.40 s import + 0.98 s model load)", which was typed from a run nobody in the repo could repeat — and whose two parts did not add up to its own total. `uv run python scripts/cold_start.py` after a restart is the number to quote; run warm it understates a cold boot by seconds, which is why the script labels its own output |
-| Decode, 1 s of audio                                | 0.75 s                                                        |
-| Decode, 8 s of audio                                | 0.91 s — nearly flat, because Whisper pads to one 30 s window |
-| Partial decode, worst of 6 accents, 1-8 s of speech | 0.79-1.07 s (R4 budget 1.5 s)                                 |
-| Final decode, `small.en`, full 10-20 s utterance    | 3.65 s median, 4.87 s worst                                   |
-| Semantic rewrite via `codex`                        | ~5.7 s, ~19.7 k tokens                                        |
-| Prompt polish                                       | 5.3 s median, 15/15 detail tokens retained, 0/5 preambles     |
-| Converse round trip                                 | 10.4 s first answer, 7.8 s follow-up                          |
-| Long session, warm baseline                         | RSS −3.6 MB over 6.5 min; decode latency +3 ms (+0.3%)        |
-| Resident memory                                     | 181 MB one tier, 450 MB both, 100 MB after idle unload        |
-| Calibration on this machine                         | room −96.5 dB, voice −39.9 dB, gap 56.6 dB, confidence −0.193 |
-
-Accuracy numbers are deliberately absent from this table: the only ones measured on this
-machine come from synthesised speech, where WER was 0.000, and that says more about the
-test audio than about a real microphone. The real ones, on recordings of accented
-speakers, are in [docs/roadmap.md](roadmap.md) with their denominators.
-
+Time to first word after a reboot is **not yet measured** for this build.
+Run `uv run python scripts/cold_start.py` just after restarting, with the
+model already downloaded. Repeated runs measure a warm file cache.

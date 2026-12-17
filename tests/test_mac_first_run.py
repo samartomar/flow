@@ -84,8 +84,8 @@ class HomeInFlowApp(unittest.TestCase):
 
 
 class TheFirstRunStep(unittest.TestCase):
-    def test_permissions_follow_welcome_in_the_eight_step_order(self):
-        self.assertIn("const views = [welcome, permissions, keys, mic, languages, style, practice, history, done];", JS)
+    def test_permissions_follow_welcome_in_the_seven_step_order(self):
+        self.assertIn("const views = [welcome, permissions, keys, mic, style, practice, history, done];", JS)
         self.assertIn('elif step == "permissions" and action == "verify"',
                       (ROOT / "flow" / "home" / "services" / "onboarding.py").read_text(encoding="utf-8"))
 

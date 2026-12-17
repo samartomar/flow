@@ -14,25 +14,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_home import Pumped  # noqa: E402
 
 
-class TestLanguagesAreRecordedHonestly(unittest.TestCase):
-    def test_all_25_default_on_and_the_answer_does_not_claim_to_narrow_parakeet(self):
+class TestRecognitionLanguages(unittest.TestCase):
+    def test_only_a_loaded_model_is_active_even_when_a_preference_is_saved(self):
         h = Pumped(self)
+        h.home.build_choices = ("v2-int8", "int8")
+        h.profile.speech_build = "int8"
+        h.session.asr = SimpleNamespace(engine="parakeet", variant="v2-int8",
+                                        loaded=False, device="CPU")
         status, page = h.call("GET", "/api/settings")
         self.assertEqual(status, 200)
-        languages = page["languages"]
-        self.assertEqual(len(languages["choices"]), 25)
-        self.assertEqual(len(languages["selected"]), 25)
-        self.assertTrue(all(row["selected"] for row in languages["choices"]))
-        self.assertFalse(languages["narrows_detection"])
-        self.assertIn("doesn't narrow detection yet", languages["note"])
-        self.assertIn("Hindi and Hinglish", languages["unsupported"])
-        chosen = [row["code"] for row in languages["choices"] if row["code"] in ("en", "fr")]
-        status, page = h.call("POST", "/api/settings/languages", {"selected": chosen})
-        self.assertEqual(status, 200)
-        self.assertEqual(page["languages"]["selected"], ["en", "fr"])
-        h.profile.load()
-        self.assertEqual(h.profile.languages, ["en", "fr"])
-        self.assertFalse(page["languages"]["narrows_detection"])
+        self.assertNotIn("languages", page)
+        self.assertFalse(page["speech_model"]["active"])
+        h.session.asr.loaded = True
+        status, page = h.call("GET", "/api/settings")
+        card = page["speech_model"]
+        self.assertEqual(card["active"], "v2-int8")
+        self.assertEqual(card["backend"], "CPU")
+        self.assertEqual(card["label"], "English only")
+        self.assertEqual([row["label"] for row in card["options"]],
+                         ["English only", "Multilingual"])
 
 
 class TestNativeButtonRecording(unittest.TestCase):
@@ -106,17 +106,17 @@ class TestDictateIsPairsCommandsAndVoice(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("terms", page["corrections"])
         self.assertNotIn("Words to listen for", str(page))
-        self.assertEqual(page["corrections"]["cap"], 64)
+        self.assertNotIn("cap", page["corrections"])
         self.assertEqual(page["corrections"]["pairs"], [
             {"wrong": "cube control", "right": "kubectl", "used": 4, "source": "From your fixes"},
         ])
-        self.assertEqual(page["corrections"]["used"], 2)
-        self.assertEqual(page["corrections"]["legacy_lines"], 1)
+        self.assertEqual(page["corrections"]["used"], 1)
+        self.assertNotIn("terms", page)
         status, page = h.call("POST", "/api/dictate/correction",
                               {"wrong": "session dot pie", "right": "session.py"})
         self.assertEqual(status, 200)
         self.assertEqual(page["corrections"]["pairs"][-1]["right"], "session.py")
-        self.assertEqual(page["corrections"]["used"], 3)
+        self.assertEqual(page["corrections"]["used"], 2)
         self.assertIn("scratch that", [row["say"] for row in page["commands"]])
         self.assertEqual([row["errors_per_hundred"] for row in page["voice"]["history"]], [8, 5])
         self.assertEqual(page["voice"]["accuracy"]["percent"], 95)
@@ -505,10 +505,11 @@ class TestRedesignedHomeSurface(unittest.TestCase):
         js = (Path(__file__).resolve().parent.parent / "flow" / "home" / "static" / "app.js"
               ).read_text(encoding="utf-8")
         self.assertNotIn("Words to listen for", js)
+        self.assertNotIn("Which languages do you speak?", js)
         self.assertNotIn("confirm(", js)
         for text in ("renderDictatePage", "renderRefinePage", "renderAskHome",
                      "Things you can say", "Test the whole chain", "Style for each app",
-                     "Which languages do you speak?", "This Mac", "Your data",
+                     "Speech model", "This Mac", "Your data",
                      "settingsDialog", "pendingConfirm", "report-preview",
                      "recorder/validate", "recorder-undo"):
             self.assertIn(text, js)

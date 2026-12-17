@@ -15,7 +15,7 @@ sequence is enforced: a bare "one" inside a sentence cannot open item 1 if item 
 already been seen, so ordinary speech containing a number word does not shift every
 label after it.
 
-Usage:  uv run python scripts/ingest_recordings.py [--model small.en]
+Usage:  uv run python scripts/ingest_recordings.py (requires downloaded v2-int8)
         reads  .bench/recorded/inbox/<group>_<id>.<ext>
         writes .bench/recorded/<group>/<id>_<NN>.wav
                .bench/recorded/manifest-recorded.jsonl
@@ -33,7 +33,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from flow.asr import decode_options  # noqa: E402
+from flow import parakeet  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent / ".bench" / "recorded"
 INBOX = ROOT / "inbox"
@@ -104,11 +104,7 @@ WORDS = {
 
 
 def decode_audio(path: Path) -> np.ndarray:
-    """Any phone format to 16 kHz mono, through the PyAV that faster-whisper ships.
-
-    No ffmpeg on this machine and none needed — but `scripts/slim.py --apply` stubs
-    `av` out to save ~100 MB, so ingestion must run on a non-slimmed install.
-    """
+    """Decode phone audio to 16 kHz mono with PyAV."""
     import av
 
     container = av.open(str(path))
@@ -142,7 +138,7 @@ def decode_audio(path: Path) -> np.ndarray:
 
 
 def number_at(word: str) -> int | None:
-    """The item number this word announces, or None. Punctuation is Whisper's."""
+    """The item number this word announces, or None."""
     w = word.strip().strip(".,:;!?-–—").lower()
     if w.isdigit():
         return int(w)
@@ -178,7 +174,7 @@ def find_boundaries(words: list[dict], n_items: int) -> dict[int, tuple[float, f
         if hit is None:
             expect += 1
             continue
-        # Not clamped to the number word's end: Whisper reports word ends late and
+        # Not clamped to the number word's end: estimated word ends are
         # contiguous with the next start, so clamping silently zeroed the pad.
         speech = words[hit + 1]["start"] if hit + 1 < len(words) else words[hit]["end"]
         starts[expect] = (words[hit]["start"],
@@ -193,7 +189,7 @@ def free_end(words: list[dict], last_start: float, phrase: str) -> float | None:
 
     Only used for recordings made before the sheet announced the free window as item
     12. Nothing else separates them: in the first real recording the largest silence
-    anywhere after item 11 was 0.68 s, and Whisper punctuated the entire 17 s tail as
+    anywhere after item 11 was 0.68 s, and the decoder punctuated the entire 17 s tail as
     one run-on, so neither pause nor full stop marks the seam. What is known is the
     prompted wording, so the end of *that* is the boundary; matching is phonetic
     because the whole point of these recordings is that the wording arrives accented.
@@ -223,14 +219,19 @@ def write_wav(path: Path, audio: np.ndarray) -> None:
         w.writeframes((audio * 32767.0).astype(np.int16).tobytes())
 
 
+def timed_words(tokens, timestamps, duration):
+    """Join SentencePiece fragments. Each next onset bounds the previous word."""
+    words = []
+    for token, t in zip(tokens, timestamps, strict=True):
+        if not words or token.startswith(("▁", " ")):
+            if words:
+                words[-1]["end"] = t
+            words.append({"word": "", "start": t, "end": duration})
+        words[-1]["word"] += token.lstrip("▁ ")
+    return words
+
+
 def main() -> None:
-    from faster_whisper import WhisperModel
-
-    argv = sys.argv[1:]
-    model_name = "small.en"
-    if "--model" in argv:
-        model_name = argv[argv.index("--model") + 1]
-
     # `.mpeg`/`.mpg` are here because a real phone produced them: the first Indian-accent
     # recordings arrived as MP3 in an .mpeg container. The decoder never cared — ffmpeg
     # reads the codec, not the extension — so an allow-list that omitted them silently
@@ -253,22 +254,15 @@ def main() -> None:
         print(f"nothing to ingest in {INBOX}")
         return
 
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    model = parakeet.load_model("v2-int8")
     manifest = ROOT / "manifest-recorded.jsonl"
     rows = []
 
     for path in named:
         group, ident = path.stem.rsplit("_", 1)
         audio = decode_audio(path)
-        segments, _ = model.transcribe(
-            audio, word_timestamps=True,
-            **(decode_options(final=True) | {"temperature": (0.0,)}),
-        )
-        words, texts = [], []
-        for seg in segments:
-            texts.append(seg.text.strip())
-            for w in (seg.words or []):
-                words.append({"word": w.word, "start": w.start, "end": w.end})
+        result = model.recognize(audio, sample_rate=SR)
+        words = timed_words(result.tokens, result.timestamps, len(audio) / SR)
 
         starts = find_boundaries(words, FREE_ITEM)
         free = starts.pop(FREE_ITEM, None)
@@ -283,7 +277,7 @@ def main() -> None:
         for idx, (num, (_, start)) in enumerate(ordered):
             # Ends where the *next* number is announced, not where its speech begins —
             # then pulled back to this item's own last word, because the announced
-            # number is a whole syllable early in Whisper's own timing and otherwise
+            # number is a whole syllable early in the original recording and otherwise
             # lands inside the clip ("undo that" came back as "Undo that. Nice.").
             bound = ordered[idx + 1][1][0] if idx + 1 < len(ordered) else (
                 free_start if free_start else len(audio) / SR
@@ -294,11 +288,9 @@ def main() -> None:
             if len(clip) < int(0.3 * SR):
                 print(f"  item {num}: too short ({len(clip) / SR:.1f}s), skipped")
                 continue
-            # Whisper word tokens carry their own leading space; joining on " " too
-            # doubles every gap.
             said = re.sub(
                 r"\s+", " ",
-                "".join(w["word"] for w in words if start <= w["start"] < end),
+                " ".join(w["word"] for w in words if start <= w["start"] < end),
             ).strip()
             _, op, note = EXPECTED[num - 1]
             word = TRIGGER_WORDS.get(num)
@@ -325,7 +317,7 @@ def main() -> None:
             clip = audio[int(free_start * SR):]
             said = re.sub(
                 r"\s+", " ",
-                "".join(w["word"] for w in words if w["start"] >= free_start),
+                " ".join(w["word"] for w in words if w["start"] >= free_start),
             ).strip()
             wav = ROOT / group / f"{ident}_free.wav"
             write_wav(wav, clip)

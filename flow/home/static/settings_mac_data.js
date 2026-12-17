@@ -176,7 +176,7 @@
   const choice = (key, label, checked = false) =>
     `<label class="transfer-choice"><input type="checkbox" name="choice" value="${esc(key)}"${checked ? " checked" : ""}>` +
     `<span>${esc(label)}</span></label>`;
-  const labels = {theme: "Theme", cleanup_level: "Cleanup", languages: "Languages",
+  const labels = {theme: "Theme", cleanup_level: "Cleanup", languages: "Legacy language list (does not affect recognition)",
     refine_kind: "Writing style", answer_style: "Answer style"};
   const describe = (key, value) => Array.isArray(value) ? value.join(key === "languages" ? ", " : " → ") : value ?? "Absent";
   const sample = (entries) => entries.slice(0, 3).map(entry => describe("", entry)).join(", ");

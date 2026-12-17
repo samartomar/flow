@@ -418,10 +418,10 @@ class TestTodayRealDom(unittest.TestCase):
         expect(self.page.locator(".day-one-tip [data-tab='notes']")).to_have_count(0)
         expect(self.page.locator('a[href="#/notes"]').first).to_be_visible()
 
-    def test_day_one_has_three_of_seven_download_and_real_choices(self):
+    def test_day_one_has_three_of_six_download_and_real_choices(self):
         self.load("day_one")
-        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
-        self.assertEqual(self.page.locator(".setup-today .check").count(), 7)
+        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 6")
+        self.assertEqual(self.page.locator(".setup-today .check").count(), 6)
         self.assertIn("400 of 640 MB", self.page.locator(".setup-download").inner_text())
         self.assertEqual(self.page.locator(".page-head [data-tab='notes']").count(), 0)
         self.assertIn("Nothing said yet", self.page.locator(".today-empty").inner_text())
@@ -433,8 +433,7 @@ class TestTodayRealDom(unittest.TestCase):
         with self.page.expect_request("**/api/history/choice") as kept:
             self.page.locator("[data-act='today-history-keep']").click()
         self.assertEqual(json.loads(kept.value.post_data), {"choice": "keep"})
-        self.page.locator("[data-act='today-languages']").click()
-        expect(self.page.locator(".listening-languages")).to_be_visible()
+        self.assertEqual(self.page.locator("[data-act='today-languages']").count(), 0)
 
     def test_no_agent_keeps_dictation_ready_and_opens_agent_settings(self):
         self.load(change=lambda data: data.update(agent_available=False))
@@ -646,7 +645,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertGreaterEqual(count["x"], heading["x"] + heading["width"])
         self.assertLessEqual(self.page.locator(".setup-count").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-count").evaluate("(el) => el.clientWidth"))
         self.assertLessEqual(self.page.locator(".setup-progress").evaluate("(el) => el.scrollWidth"), self.page.locator(".setup-progress").evaluate("(el) => el.clientWidth"))
-        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 7")
+        self.assertEqual(self.page.locator(".setup-count").inner_text(), "3 of 6")
 
     def test_1024_at_200_percent_keeps_stopped_actions_visible_and_outside_message(self):
         failure = {"code": "core_crashed", "level": 4, "sentence": "Flow quit at 16:58",

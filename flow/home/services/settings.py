@@ -24,7 +24,7 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -231,7 +231,6 @@ class SettingsService:
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self.api._history_state(),
-            "languages": self.api._languages(),
             "recorder": {"undo": getattr(self.api.home, "recorder_undo_token", None),
                          "event": button_event,
                          "device_name": getattr(hotkeys, "recorder_device_name", "")},
@@ -259,7 +258,7 @@ class SettingsService:
     def _speech_card(self) -> dict:
         from .services.settings_speech_agent import speech_card
 
-        return speech_card(self.api)
+        return self.api._call(lambda: speech_card(self.api))
 
     def _owned_bindings(self, action="") -> list[str]:
         profile = self.api.profile
@@ -491,30 +490,6 @@ class SettingsService:
             raise ApiError("order the microphones by name, without duplicates")
         profile = self.api._need_profile()
         self.api._call(lambda: setattr(profile, "mic_order", list(names)))
-        self.api._save()
-        return self.api.settings({})
-
-    def _languages(self) -> dict:
-        selected = list(getattr(self.api.profile, "languages", languages.CODES)) \
-            if self.api.profile is not None else list(languages.CODES)
-        return {
-            "choices": [{"code": code, "name": name, "selected": code in selected}
-                        for code, name in languages.CHOICES],
-            "selected": selected,
-            "narrows_detection": languages.NARROWS_DETECTION,
-            "note": languages.NARROWING_NOTE,
-            "unsupported": languages.UNSUPPORTED_NOTE,
-        }
-
-    def set_languages(self, body: dict) -> dict:
-        selected = body.get("selected")
-        if not isinstance(selected, list) or not selected \
-                or any(code not in languages.CODES for code in selected) \
-                or len(set(selected)) != len(selected):
-            raise ApiError("choose one or more of the 25 languages")
-        profile = self.api._need_profile()
-        self.api._call(lambda: setattr(profile, "languages",
-                                   [code for code in languages.CODES if code in selected]))
         self.api._save()
         return self.api.settings({})
 

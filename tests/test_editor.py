@@ -1548,16 +1548,14 @@ class TestTheTypedRouteReachesTheSameOfferMenu(unittest.TestCase):
         self.assertEqual(
             s.profile.offered_pairs(declared=[("semir", "Samir")]), [])
 
-    def test_the_term_reaches_the_decode_bias(self):
-        # The end of the whole chain: what a learned pair is actually *for*.
+    def test_the_editor_remembers_a_repeated_correction(self):
         s = session(profile=tmp_profile())
         for draft, fixed in (("tell semir today", "tell Samir today"),
                              ("semir is here now", "Samir is here now")):
             s.draft.set(draft)
             s.begin_edit()
             s.commit_edit(fixed)
-        lx = Lexicon(NUL_PATH, learned=s.profile.learned_terms)
-        self.assertIn("Samir", lx.terms())
+        self.assertIn("Samir", s.profile.learned_terms())
 
 
 class TestTypingAFixTeachesInLiteToo(unittest.TestCase):

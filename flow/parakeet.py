@@ -1,5 +1,4 @@
-"""NVIDIA Parakeet TDT 0.6B v3, through onnx-asr or parakeet.cpp, as a `Transcriber` Flow can use
-instead of Whisper.
+"""NVIDIA Parakeet TDT English v2 and multilingual v3 through onnx-asr or parakeet.cpp.
 
 **Why this exists.** It is the most accurate speech model Flow has measured, and it runs on
 a CPU. 300 EdAcc clips of accented English, errors per 100 words, 2026-10-05, same scorer
@@ -70,22 +69,15 @@ it takes is the Mac's unified memory rather than a card's.
 
 **What it costs, stated rather than discovered.**
 
-- *The runtime is ~7 MB* (`onnx-asr`) plus `onnxruntime` — no torch. That is why this is an
-  extra (`[parakeet]`, R16) and an explicit choice, and why `--engine auto` never picks it.
+- The CPU build uses onnx-asr and onnxruntime from the base installation.
 - *The model comes from Hugging Face*, `istupakov/parakeet-tdt-0.6b-v3-onnx` (the GPU build's,
   `mudler/parakeet-cpp-gguf`), pinned to one commit (`REVISION`) so a re-upload cannot change
   what a user gets, and every large file is checked against its published SHA-256. The GPU
-  build's helper comes from a pinned `github.com` release, zip and executable both hashed. **This build therefore does not avoid
-  huggingface.co** — the first Parakeet shipped from GitHub releases and did; the native
-  engine (`native.py`) remains the answer for a network that blocks it.
-- *One tier.* Whisper has a fast model for partials and a strong one for finals; here the same
-  model does both, because at 14x real time there is no speed to buy by splitting. `final`
-  is accepted and ignored.
-- *No hotword biasing.* `hotwords` is accepted and ignored — as `native.py` does — so the
-  constrained re-decode of a suspected mis-heard command comes back unbiased. The user's
-  declared corrections (`lexicon`) are still applied after the decode.
-- *The silence guard is different, not absent.* Whisper's `no_speech_prob` does not exist
-  here, and `small.en` invented text on all 8 silence and noise clips. Measured on onnx-asr,
+  build's helper comes from a pinned GitHub release, with hashes for both archive and executable.
+- Partials and finals use the same model.
+- Parakeet ignores `hotwords`. Flow applies declared corrections after decoding
+  and skips the second command pass.
+- The model has no silence probability. In measurements on onnx-asr,
   fp32 returned nothing on every one of the 8. int8 invented twice: "Okay." (mean token
   log-probability -0.60, which the filler list catches) and "Ha ha" (-0.90, which
   `clean.TOKEN_LOGPROB_MIN` does); the sherpa int8 build invented "It is." at -1.10. Real
@@ -102,8 +94,7 @@ into place), cancellably, and with the size and checksum of every file verified.
 `default_threads()` — 8 or every core on a smaller machine — rather than left to onnxruntime's
 own default.
 
-`import onnx_asr` happens inside `load()` and nowhere else, so importing this module costs
-nothing and a default install — which has no `[parakeet]` extra — never breaks on it.
+The CPU runtime is imported lazily on load.
 """
 
 from __future__ import annotations
@@ -146,9 +137,10 @@ ONNX_ASR_NAME = "nemo-parakeet-tdt-0.6b-v3"
 
 #: Where the files come from, and **which commit of it**. A branch name would let a
 #: re-upload change what every user gets; a commit hash cannot. Sizes and checksums below
-#: were read from the hub's API at exactly this revision on 2026-10-05.
+#: match this revision. The old pin (8f23f0c) disappeared upstream on
+#: 2026-12-17. All eight files match the original sizes and SHA-256 digests.
 REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
-REVISION = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+REVISION = "96a516af41686ac16739edcdf3f3292d8cab5789"
 
 
 @dataclass(frozen=True)
@@ -165,7 +157,7 @@ _SHARED = (
     File("nemo128.onnx", 139_764,
          "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
     # The hub publishes no SHA-256 for files small enough to skip LFS, so these two were
-    # downloaded at REVISION on 2026-11-08 and hashed here; each file's git blob id was
+    # downloaded at the original pin on 2026-11-08 and hashed here; each file's git blob id was
     # checked against the hub's tree listing for that commit first. They used to be
     # blank, which let a swapped vocabulary through - it is read as model input.
     File("vocab.txt", 93_939,
@@ -179,7 +171,7 @@ _SHARED = (
 class Variant:
     """One downloadable build of the model."""
 
-    #: What the profile stores and the API says: "fp32" or "int8".
+    #: Stable build key used by the profile and API.
     key: str
     #: The catalog name and the directory under `MODELS_DIR`.
     name: str
@@ -193,8 +185,12 @@ class Variant:
     #: What runs it: "onnx" (onnx-asr, in this process) or "gpu" (parakeet.cpp's server,
     #: a helper process on the GPU).
     runtime: str = "onnx"
-    language: str = "Multilingual v3"
+    english_only: bool = False
     precision: str = "int8"
+
+    @property
+    def language(self) -> str:
+        return "English v2" if self.english_only else "Multilingual v3"
 
     @property
     def bytes(self) -> int:
@@ -239,9 +235,15 @@ VARIANTS: dict[str, Variant] = {
                           "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
         ),
         repo="istupakov/parakeet-tdt-0.6b-v2-onnx",
-        revision="0bbb45a3365852604aef28b538a8f066f4ccaa85",
-        language="English v2",
+        revision="adf8a747f5575a5305f17542fba5c695b2adea18",
+        english_only=True,
     ),
+    "v2-gpu": Variant("v2-gpu", "parakeet-tdt-0.6b-v2-gpu", None, (
+        File("tdt-0.6b-v2-q8_0.gguf", 903_835_936,
+             "2027e2e1a4dc60ccdd8558f93b15e7c0db4ef8895b4e82e889f3a6275d8119c6"),),
+        repo="mudler/parakeet-cpp-gguf",
+        revision="07a08a3a405d20c5434b9a1442f6e6cf571f57ad", runtime="gpu",
+        english_only=True, precision="Q8_0"),
 }
 
 #: About how long `load()` takes, in seconds, for the page to say "(about 3 s)". Measured
@@ -251,9 +253,13 @@ VARIANTS: dict[str, Variant] = {
 LOAD_SEC = {"fp32": 5, "int8": 3, "v2-int8": 3}
 
 
+def is_gpu(key: str | None) -> bool:
+    return key in VARIANTS and VARIANTS[key].runtime == "gpu"
+
+
 def load_seconds(key: str) -> int | None:
     """About how long variant `key` takes to load here, for the page; None when unknown."""
-    if key == "gpu":
+    if is_gpu(key):
         backend = gpu_backend()[0]
         if backend in GPU_FIRST_LOAD_SEC and not (runtime_dir(backend) / LOADED_MARKER).exists():
             return GPU_FIRST_LOAD_SEC[backend]
@@ -287,8 +293,7 @@ def default_threads() -> int:
 class NotAvailable(RuntimeError):
     """This machine cannot run the Parakeet engine, with the reason in the message.
 
-    One exception for every way of not having it — no runtime, no model, a download that
-    failed — because each means the same to the caller: use Whisper, and say this sentence.
+    Report the reason in setup so the user can repair or retry the requested build.
     """
 
 
@@ -303,15 +308,14 @@ class Cancelled(Exception):
 # -- is it here? ---------------------------------------------------------------
 
 #: What to say when the runtime is missing, in one place so the probe and the import agree.
-INSTALL_HINT = ("the Parakeet runtime is not installed - run: "
-                'uv pip install "onnx-asr[cpu]>=0.12"  (or the [parakeet] extra)')
+INSTALL_HINT = ("the Parakeet runtime is missing - reinstall Flow or run uv sync "
+                "from the source checkout to restore onnx-asr")
 
 
 def runtime_installed() -> tuple[bool, str]:
     """`(usable, why not)` for `onnx-asr` and `onnxruntime`, without importing either.
 
-    `find_spec` rather than an import: the import loads a native library, and `--engine
-    auto` must not pay for an engine it will not choose.
+    The probe avoids loading native libraries before the selected model needs them.
     """
     for module in ("onnx_asr", "onnxruntime"):
         if sys.modules.get(module) is not None:
@@ -600,37 +604,29 @@ def verify_runtime(backend: str) -> Path:
 def variant_runtime(key: str | None) -> tuple[bool, str]:
     """`(usable, why not)` for what variant `key` runs on: onnx-asr for fp32 and int8, a GPU
     backend for the GPU build. No key means the ONNX runtime, as `runtime_installed`."""
-    if key == "gpu":
+    if is_gpu(key):
         backend, why = gpu_backend()
+        if backend and key not in QUALIFIED_BUILDS.get(backend, ()):
+            return False, f"Use the CPU build for English on {backend}."
         return bool(backend), why
-    if key == "v2-int8" and sys.platform != "win32":
-        return False, "English v2 is qualified on Windows CPU"
     return runtime_installed()
 
 
-#: What to say when the ONNX builds' add-on is missing, in the words every surface uses.
-ADDON_HINT = "needs the Parakeet add-on: " + 'uv pip install -e ".[parakeet]"'
-
-
 def missing_runtime(key: str | None) -> str:
-    """The sentence for why variant `key` cannot run here, or "" when its runtime is there.
-
-    The add-on hint for the ONNX builds, and the backend's own reason for the GPU build -
-    which needs no add-on at all, only a GPU with a Vulkan or CUDA driver.
-    """
+    """Explain why the selected build cannot run here, or return an empty string."""
     ok, why = variant_runtime(key)
     if ok:
         return ""
-    if key == "gpu" or (key == "v2-int8" and sys.platform != "win32"):
+    if is_gpu(key):
         return why
-    return ADDON_HINT
+    return INSTALL_HINT
 
 
 def download_size(key: str) -> int:
     """Bytes a fresh download of variant `key` would fetch here: the model, plus the GPU
     build's helper when the backend's is not installed."""
     total = VARIANTS[key].bytes
-    if key == "gpu":
+    if is_gpu(key):
         backend = gpu_backend()[0]
         if backend in RUNTIMES and not runtime_present(backend):
             total += RUNTIMES[backend].zip.size
@@ -639,7 +635,7 @@ def download_size(key: str) -> int:
 
 def sources(key: str) -> str:
     """Where a download of variant `key` comes from, for the line that says so first."""
-    return "huggingface.co and github.com" if key == "gpu" else "huggingface.co"
+    return "huggingface.co and github.com" if is_gpu(key) else "huggingface.co"
 
 
 def variant_dir(key: str) -> Path:
@@ -659,7 +655,7 @@ def model_present(key: str, model_dir: Path | None = None) -> bool:
                     for f in VARIANTS[key].files)
     except OSError:
         return False
-    if not files or key != "gpu" or model_dir is not None:
+    if not files or not is_gpu(key) or model_dir is not None:
         return files
     # The GPU build is the model *and* the helper for the backend this PC would use.
     backend = gpu_backend()[0]
@@ -669,25 +665,56 @@ def model_present(key: str, model_dir: Path | None = None) -> bool:
 # A build enters these lists after qualifying on that hardware path. The shipped
 # GPU weights remain the control on each GPU backend.
 QUALIFIED_BUILDS = {
-    "cpu": ("int8",),
-    "cuda": ("gpu",),
+    "cpu": ("int8", "v2-int8"),
+    "cuda": ("gpu", "v2-gpu"),
     "vulkan": ("gpu",),
-    "metal": ("gpu",),
+    "metal": ("gpu", "v2-gpu"),
 }
+
+
+def language_choices(backend: str, saved: str = "", *, use_cache: bool = True) -> tuple[str, tuple[str, ...]]:
+    """Resolve one qualified build per language for startup and GPU recovery."""
+    accelerated = qualified_builds(backend) if backend else ()
+    cpu = qualified_builds("cpu")
+    saved_variant = VARIANTS.get(saved)
+
+    def choose(english: bool) -> str:
+        candidates = [key for key in (*accelerated, *cpu)
+                      if VARIANTS[key].english_only == english]
+        if use_cache and saved_variant:
+            if saved in candidates:
+                return saved
+            # A failed helper can leave GPU weights on disk. Prefer cached
+            # builds on the hardware that last worked, then any other cache.
+            for key in sorted(candidates, key=lambda k: is_gpu(k) != is_gpu(saved)):
+                if model_present(key):
+                    return key
+        return candidates[0] if candidates else preferred_build(english, cpu=True)
+
+    english, multilingual = choose(True), choose(False)
+    selected = multilingual if saved_variant and not saved_variant.english_only else english
+    return selected, tuple(key for key in (english, multilingual) if key in accelerated or key in cpu)
+
+
+def preferred_build(english: bool, *, cpu: bool = False) -> str:
+    """Select hardware within one language choice, even before its weights are cached."""
+    accelerated = () if cpu else QUALIFIED_BUILDS.get(gpu_backend()[0], ())
+    return next(key for key in (*accelerated, *QUALIFIED_BUILDS["cpu"])
+                if VARIANTS[key].english_only == english)
 
 
 def qualified_builds(backend: str) -> tuple[str, ...]:
     """Prefer the smallest multilingual build and collapse equivalent weight choices."""
     choices = QUALIFIED_BUILDS.get(backend, ())
     if backend == "cpu" and sys.platform == "win32":
-        choices += ("fp32", "v2-int8")
+        choices += ("fp32",)
     keys = sorted(choices,
-                  key=lambda key: (VARIANTS[key].language != "Multilingual v3", VARIANTS[key].bytes))
+                  key=lambda key: (VARIANTS[key].english_only, VARIANTS[key].bytes))
     seen = set()
     result = []
     for key in keys:
         variant = VARIANTS[key]
-        choice = (variant.language, variant.precision)
+        choice = (variant.english_only, variant.precision)
         if choice not in seen and not missing_runtime(key):
             seen.add(choice)
             result.append(key)
@@ -699,23 +726,8 @@ def installed_variants() -> list[str]:
 
 
 def resolve_variant(asked: str | None) -> str:
-    """Which variant to use for a profile's `parakeet_model`.
-
-    An explicit "gpu", "fp32" or "int8" is honoured whether or not it is downloaded — the
-    caller decides whether to fetch it. "auto" (or nothing) is the best one that is here:
-    the GPU build when it is downloaded and a backend exists, then fp32, then int8. With
-    none downloaded it is fp32 when the ONNX runtime is installed, else the GPU build when
-    a backend exists (so a machine that never installed the add-on is offered what it can
-    run), else fp32.
-    """
-    if asked in VARIANTS:
-        return asked
-    for key in ("gpu", "fp32", "int8"):
-        if model_present(key):
-            return key
-    if runtime_installed()[0]:
-        return "fp32"
-    return "gpu" if gpu_backend()[0] else "fp32"
+    """Auto means English on qualified hardware, regardless of cached weights."""
+    return asked if asked in VARIANTS else preferred_build(True)
 
 
 def installed_bytes(key: str, model_dir: Path | None = None) -> int:
@@ -725,7 +737,7 @@ def installed_bytes(key: str, model_dir: Path | None = None) -> int:
         total = sum((root / f.name).stat().st_size for f in VARIANTS[key].files)
     except OSError:
         return 0
-    if key == "gpu" and model_dir is None:
+    if is_gpu(key) and model_dir is None:
         backend = gpu_backend()[0]
         if backend and runtime_present(backend):
             total += RUNTIMES[backend].exe_bytes
@@ -1118,7 +1130,7 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
             need_runtime = True
     # Only what is missing: a model already here is not fetched again for the sake of a
     # helper (a second backend, or a deleted one), nor a helper for the sake of a model.
-    need_model = not weights_match if repair else not model_present("gpu", dest)
+    need_model = not weights_match if repair else not model_present(key, dest)
     total = (variant.bytes if need_model else 0) + (runtime.zip.size if need_runtime else 0)
     done = 0
     if need_runtime:
@@ -1150,14 +1162,15 @@ def load_model(key: str, model_dir: Path | None = None, threads: int | None = No
     per-token log-probabilities, or - for the GPU build - a started helper process on
     `backend`. Shared by the transcriber and the benchmark, so the benchmark measures the
     build Flow runs."""
-    if key == "gpu":
-        return start_helper(backend or gpu_backend()[0], model_dir)
+    if is_gpu(key):
+        return start_helper(backend or gpu_backend()[0], model_dir, key=key)
     onnx_asr, onnxruntime = _import_runtime()
     root = Path(model_dir) if model_dir else variant_dir(key)
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = threads if threads else default_threads()
     model = onnx_asr.load_model(
-        ONNX_ASR_NAME, path=root, quantization=VARIANTS[key].quantization,
+        "nemo-parakeet-tdt-0.6b-v2" if key == "v2-int8" else ONNX_ASR_NAME,
+        path=root, quantization=VARIANTS[key].quantization,
         sess_options=options, providers=["CPUExecutionProvider"])
     return model.with_timestamps()
 
@@ -1216,8 +1229,8 @@ class ParakeetTranscriber:
 
     Lazy: constructing it costs nothing, and `load()` — which `Session._warm` calls at a
     moment of its choosing — pays the 2 s (int8) or 5 s (fp32). `take_drops()` is what makes
-    the hallucination gate attributable the way Whisper's is. There is deliberately no
-    `take_confidence`: the session reads that on Whisper's `avg_logprob` scale and this
+    the hallucination gate attributable. There is deliberately no
+    `take_confidence`: the session reads that on a segment `avg_logprob` scale and this
     engine's numbers are not on it, so absent is the honest answer, as for `native.py`.
     """
 
@@ -1230,11 +1243,11 @@ class ParakeetTranscriber:
                  threads: int | None = None, lexicon: Lexicon | None = None) -> None:
         if variant not in VARIANTS:
             raise ValueError(f"unknown Parakeet variant {variant!r}")
-        #: "fp32", "int8" or "gpu". Read by `Session` to tell a variant switch from a no-op.
+        #: Read by `Session` to tell a variant switch from a no-op.
         self.variant = variant
         self._dir = Path(model_dir) if model_dir else None
         self._threads = threads if threads else default_threads()
-        #: The user's declared corrections, applied after the decode as for Whisper (P4).
+        #: The user's declared corrections, applied after the decode (P4).
         #: Its terms cannot bias this engine, so only the `wrong -> right` half is used.
         self.lexicon = lexicon if lexicon is not None else Lexicon()
         self._model = None
@@ -1258,7 +1271,7 @@ class ParakeetTranscriber:
         return self._loading
 
     def load(self, final=None) -> None:
-        """Build the model. Idempotent; the signature matches Whisper's tier load."""
+        """Load the model once for both partials and finals."""
         with self._lock:
             if self._model is not None:
                 return
@@ -1277,7 +1290,7 @@ class ParakeetTranscriber:
             self._model = None
 
     def take_drops(self) -> list[Drop]:
-        """Return and clear the recorded rejections, as `WhisperTranscriber` does."""
+        """Return and clear the recorded rejections."""
         with self._drops_lock:
             out, self._drops = self._drops, []
             return out
@@ -1290,8 +1303,6 @@ class ParakeetTranscriber:
         """What decides this build's numbers, as (component, version) for the trace.
 
         The engine and build, the model at its pinned commit, and the runtime that ran it.
-        `diag.identity` records Whisper's model revisions; without this a Parakeet decode
-        in the trace would not say which of three builds produced it.
         """
         import importlib.metadata as md
 
@@ -1715,7 +1726,7 @@ class _Helper:
         self._log = ""
 
 
-def start_helper(backend: str, model_dir: Path | None = None) -> _Helper:
+def start_helper(backend: str, model_dir: Path | None = None, *, key: str = "gpu") -> _Helper:
     """A running, warmed helper for `backend`: verified, started, and one decode in.
 
     The executable's hash is checked first. The warm-up decode is what pays the first-run
@@ -1723,9 +1734,9 @@ def start_helper(backend: str, model_dir: Path | None = None) -> _Helper:
     the Models page says "loading", rather than inside somebody's first sentence.
     """
     exe = verify_runtime(backend)
-    root = Path(model_dir) if model_dir else variant_dir("gpu")
-    model = root / VARIANTS["gpu"].files[0].name
-    if not model_present("gpu", root):
+    root = Path(model_dir) if model_dir else variant_dir(key)
+    model = root / VARIANTS[key].files[0].name
+    if not model_present(key, root):
         raise NotAvailable(f"model not downloaded yet ({root})")
     dirs = cuda_dirs() if backend == "cuda" else []
     if backend == "cuda" and not dirs:
@@ -1737,7 +1748,7 @@ def start_helper(backend: str, model_dir: Path | None = None) -> _Helper:
         helper.recognise(np.zeros(SAMPLE_RATE, dtype=np.float32))
     except NotAvailable as exc:
         helper.stop()
-        if not _weights_match(VARIANTS["gpu"], root):
+        if not _weights_match(VARIANTS[key], root):
             raise NotAvailable("the GPU weights failed verification - retry to repair them") from exc
         raise GpuStartFailed(str(exc)) from exc
     except BaseException:
@@ -1772,11 +1783,12 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
     """
 
     def __init__(self, backend: str | None = None, model_dir: Path | None = None,
-                 lexicon: Lexicon | None = None, starter=None) -> None:
-        super().__init__("gpu", model_dir, None, lexicon)
+                 lexicon: Lexicon | None = None, starter=None, *,
+                 variant: str = "gpu") -> None:
+        super().__init__(variant, model_dir, None, lexicon)
         self._backend = backend
         #: Overridable so tests need no real executable: `starter(backend, model_dir)`.
-        self._starter = starter or start_helper
+        self._starter = starter or (lambda backend, root: start_helper(backend, root, key=variant))
 
     def identity(self) -> list[tuple[str, str]]:
         """The ONNX components replaced by the helper: its release, backend and exact
@@ -1843,9 +1855,15 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
         return answer["text"].strip(), None, mean_word_conf(words)
 
 
+def default_transcriber() -> ParakeetTranscriber:
+    """The qualified English recognizer for a session without a saved preference."""
+    build, _ = language_choices(gpu_backend()[0])
+    return make_transcriber(build)
+
+
 def make_transcriber(variant: str | None, lexicon: Lexicon | None = None) -> ParakeetTranscriber:
     """The transcriber for a profile's `parakeet_model`, resolved to a build."""
     key = resolve_variant(variant)
-    if key == "gpu":
-        return ParakeetGpuTranscriber(lexicon=lexicon)
+    if is_gpu(key):
+        return ParakeetGpuTranscriber(lexicon=lexicon, variant=key)
     return ParakeetTranscriber(key, lexicon=lexicon)

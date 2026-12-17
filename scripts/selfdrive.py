@@ -6,7 +6,7 @@ them answers the question a user asks, which is *does the thing work*: speak, wa
 draft change, speak again, send.
 
 This does. A Windows SAPI voice speaks each utterance to a WAV; the WAV is fed to the
-real `Session` as microphone blocks, through the real gate, the real two-tier decoder,
+real `Session` as microphone blocks, through the real gate, the default Parakeet recognizer,
 the real router and the real apply. The assertions are on the draft text afterwards.
 
 SAPI is not an accented speaker and this proves nothing about P1 or P3 — those need the
@@ -135,30 +135,6 @@ class ScriptedMic:
 #: Every session built this run and not yet released, so `main` can reclaim them between
 #: scenarios.
 #:
-#: **This is a leak fix, and the symptom it fixes looked like something else entirely.**
-#: Each `Driver` loads the decoder onto the GPU and nothing ever released it, so a full
-#: run accumulated models until CUDA ran out — measured 2026-08-05, sixth scenario in.
-#: What that *looked* like was a flaky agent CLI: `speak()` raised `RuntimeError: CUDA
-#: failed with error out of memory`, the draft was therefore never set, `send()` found
-#: nothing to send, and the report read "the CLI answered: ✗" with an empty detail.
-#: Three CLI-shaped failures with no CLI involved, and every one of those scenarios
-#: passed alone — which is exactly what makes a leak read as load-related flake.
-#:
-#: **`close()` alone does not do it, and the first version of this fix wrongly assumed it
-#: would.** `Session.close` gives back what `start()` took — the microphone, the worker,
-#: the speaker, the preload — and deliberately not the models, because on the path it was
-#: written for (quit) the process is about to end, and on the path that *does* release
-#: them (R8's idle unload) the session is still alive. Dropping the last reference does
-#: not help either: CTranslate2 hands nothing back to the driver on `__del__`. Measured
-#: over four create/close cycles, `close()` + `gc.collect()` read **+3870, +5179, +5195,
-#: +5219 MiB** — a plateau rather than a release, which is why the suite went green
-#: without anything having been freed. Adding `asr.unload()` reads **+104, +371, +341,
-#: +357 MiB** over the same four cycles: ~3.8 GB actually returned each time.
-#:
-#: So the harness calls the R8 release path itself, which is the harness's business
-#: rather than the product's: nothing in Flow runs a dozen sessions in one process, and
-#: this does.
-#:
 #: Reclaimed between scenarios rather than at the end of each one: `Session.close` is
 #: idempotent and total (round nine, item 57), and a scenario that asserts on its driver
 #: after speaking must not have had it torn down underneath.
@@ -256,7 +232,7 @@ def scenario_dictate(report) -> None:
 
 #: A draft with the defects the case commands exist to fix.
 #:
-#: Seeded rather than dictated, and the first run of this harness is why: Whisper
+#: Seeded rather than dictated, and the first run of this harness is why: the decoder
 #: writes well-formed English, so a *dictated* opening comes back with "Samir" already
 #: capitalised and "release notes" already lowercase. "capitalize Sameer" against it is
 #: a correct no-op, and a test that calls that a failure is testing the transcriber's
@@ -278,7 +254,7 @@ MALFORMED = ("hi priya, the deploy is scheduled for Tuesday afternoon. sameer is
 #: So this one submits the cached WAV as one final utterance and the other four keep the
 #: acoustic loop, which is what this harness exists for. Owner-decided: fix, not quarantine.
 #: `scenario_learning` also says "sameer" and is deliberately **not** included — it is a
-#: different check, about a correction said twice becoming a decode bias, and speech
+#: different check, about a correction said twice becoming a Dictionary suggestion, and speech
 #: arriving repeatedly is its whole subject.
 _DECODES_DIRECTLY = {"cap"}
 
@@ -308,8 +284,8 @@ def scenario_corrections(report) -> None:
 def scenario_undo(report) -> None:
     """Undo takes back the last change rather than the whole draft.
 
-    **"delete the last two words" rather than "the last sentence", and that is a
-    measurement rather than a preference** (2026-08-04). The opening decodes as one
+    Historical reason for the word-level command in this test. The original decoder's
+    2026-08-04 measurement showed the opening could decode as one
     sentence or two depending on whether the decoder is given *any* hotword bias at all:
     with an empty prompt it produces "Tuesday afternoon. Samir …", and with one word in
     the prompt — a lexicon term, a trigger word, it makes no difference which — it
@@ -337,7 +313,7 @@ def scenario_rescue(report) -> None:
     d.speak(OPENING, "opening")
     # Something that will be heard as dictation, then reclassified. A word-level delete
     # for the reason `scenario_undo` records: a sentence-level one empties the draft
-    # under any hotword bias, and a rescue on an empty draft is an append.
+    # if the opening is one sentence. A rescue on an empty draft is an append.
     d.speak("delete the last two words", "cmd_del_last_two")
     d.speak("was a command", "cmd_rescue")
     report("'was a command' is not appended as text",
@@ -558,10 +534,10 @@ def scenario_calibrate(report) -> None:
             out, self._b = self._b, []
             return out
 
-    from flow.asr import WhisperTranscriber
+    from flow.parakeet import default_transcriber
 
     mic = WholeReading(blocks(synth(PASSAGE, "passage")))
-    result = measure(mic, asr=WhisperTranscriber(), seconds=0.0)
+    result = measure(mic, asr=default_transcriber(), seconds=0.0)
     report("the reading is usable", result.usable, result.describe())
     report("room and voice are separated by a real margin",
            result.speech_db - result.floor_db > 15.0,
@@ -580,12 +556,10 @@ def scenario_calibrate(report) -> None:
 
 
 def scenario_learning(report) -> None:
-    """A correction said twice becomes a decode bias (P8/P4).
+    """A repeated spoken correction only changes future text after approval."""
+    from tempfile import TemporaryDirectory
 
-    Once is deliberately not enough, so this has to say it twice — and the whole point
-    is that the second time is what promotes it.
-    """
-    from flow.lexicon import NUL_PATH, Lexicon
+    from flow.lexicon import Lexicon, append_pair
     from flow.profile import Profile
 
     prof = Profile(CACHE / "selfdrive-learn.json")
@@ -596,9 +570,21 @@ def scenario_learning(report) -> None:
         d.session.draft.set(MALFORMED)
         d.speak("change sameer to Samir", f"cmd_learn{i}")
     report("the pair was recorded from speech", bool(prof.pairs), dict(prof.pairs))
-    report("saying it twice promotes it", prof.learned_terms(), prof.learned_terms())
-    lex = Lexicon(NUL_PATH, learned=prof.learned_terms)
-    report("it reaches the decoder as a hotword", bool(lex.hotwords()), lex.hotwords())
+    offers = prof.offered_pairs()
+    report("the repeated correction is offered", bool(offers), offers)
+    if not offers:
+        return
+    wrong, right = offers[0]
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "dictionary.txt"
+        decoded = f"Call {wrong} today."
+        lex = Lexicon(path)
+        report("pending suggestions leave decoded text alone", lex.apply(decoded) == decoded)
+        reason = append_pair(path, wrong, right)
+        report("approve the correction", not reason, reason)
+        corrected = lex.apply(decoded)
+        report("approval changes decoded text", corrected == f"Call {right} today.", corrected)
+        report("approved corrections leave the suggestions", not prof.offered_pairs(lex.pairs()))
 
 
 def scenario_window(report) -> None:

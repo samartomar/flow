@@ -159,14 +159,11 @@
     }).join("")}</div>`;
   const bars = (n = 12, cls = "") => `<span class="meter ${cls}" data-meter="${n}">${"<i></i>".repeat(n)}</span>`;
   const human = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
-  const ENGINE_WORD = {parakeet: "Parakeet", native: "Apple speech", whisper: "Whisper"};
+  const ENGINE_WORD = {parakeet: "Parakeet", native: "Apple speech"};
   const AGENT_WORD = {
     claude: "Claude Code", codex: "Codex", kimi: "Kimi Code",
     opencode: "OpenCode", copilot: "Copilot", "kiro-cli": "Kiro CLI", agy: "Antigravity",
   };
-  // Only Whisper takes a word list as a bias; Parakeet and Apple speech accept and ignore
-  // it (parakeet.py, native.py), so a plain word helps only while Whisper writes the words.
-  const wordsSteer = () => !live || live.engine === "whisper";
   // ------------------------------------------------------------------ the rail
   const NAV = [
     { id: "home", label: "Home", icon: "home" },
@@ -370,7 +367,7 @@
     recoveryMode = true;
     live = {
       health: "stopped", mode: "dictate", capturing: false, level_db: -90,
-      mic: {name: "", level: 0}, models: null, engine: "whisper", cli: "",
+      mic: {name: "", level: 0}, models: null, engine: "parakeet", cli: "",
       activity: "", lent: "", failures: [{
         code: "core_crashed", level: 4,
         sentence: "Dictation has stopped. Restart it before your next hold.",
@@ -539,22 +536,20 @@
 
   // ------------------------------------------------------------------ Models
   // What a switch is switching to, in the words the page uses for it.
-  const PK_LABEL = { fp32: "Accurate", int8: "Light", gpu: "GPU" };
-  const switchName = (s) => s.engine === "parakeet"
-    ? `Parakeet ${PK_LABEL[s.variant] || "Accurate"}` : "Whisper";
+  const PK_LABEL = { fp32: "Accurate", int8: "Light", gpu: "GPU", "v2-int8": "English v2", "v2-gpu": "English v2 GPU" };
+  const switchName = (s) => `Parakeet ${PK_LABEL[s.variant] || ""}`;
 
-  function modelActions(m, busy, sw, manageOnly = false) {
+  function modelActions(m, busy, sw) {
     if (!m.catalog) return "";
     // Under Parakeet the rows ARE the choice: a Parakeet row picks its own version, and
     // one that is not on this PC downloads first and then takes over.
-    const picks = m.engine === "parakeet" && !manageOnly;
     const queued = sw && (sw.state === "waiting" || sw.state === "loading")
       && sw.engine === m.engine && sw.variant === m.variant;
     const dl = m.download;
     if (dl && dl.state === "running") {
       const total = dl.total || 0;
       const pct = total ? Math.min(100, Math.round((dl.done / total) * 100))
-        : dl.files_total ? Math.round((dl.files_done / dl.files_total) * 100) : 0;
+        : 0;
       const said = total ? `${human(dl.done)} of ${human(total)}` : "starting";
       return `<div class="col"><div class="progress ${pct ? "" : "busy"}"><div data-w="${pct}"></div></div>
         <div class="row"><span class="note">Downloading - ${esc(said)}</span><button type="button" class="btn ghost sm" data-act="cancel" data-name="${esc(m.name)}">Cancel</button></div></div>`;
@@ -563,7 +558,7 @@
       ? `<span class="note warn ellipsis" title="${esc(dl.error)}">${esc(dl.error)}</span>` : "";
     if (m.installed) {
       const using = m.in_use.length > 0;
-      const use = picks && !using
+      const use = !using
         ? `<button type="button" class="btn sm primary" data-act="pk-use" data-value="${esc(m.variant)}" ${queued ? "disabled" : ""}>${queued ? "Switching&hellip;" : "Use this"}</button>` : "";
       return `${failed}${use}<span class="note">on ${HERE}</span>
         <button type="button" class="icon-btn" aria-label="Delete ${esc(m.name)}" title="${using ? "In use - choose another model first" : "Delete"}" data-act="delete" data-name="${esc(m.name)}" ${using || busy ? "disabled" : ""}>${icon("trash", using ? C.dim : C.soft, 16)}</button>`;
@@ -658,55 +653,24 @@
     </section>`;
   }
 
-  let browsingEngine = "";
   function renderModels(d) {
     const sp = d.speech;
     const ag = d.agent;
     const vo = d.voice;
     const gpu = sp.gpu;
-    // Whisper reports "cuda"; the Parakeet GPU build reports the backend it runs on.
-    const onGpu = sp.device === "cuda" || sp.device === "vulkan";
-    // The tier dropdowns are Whisper's: Parakeet is an engine, chosen by the control above.
-    const catalog = sp.models.filter((m) => m.catalog && m.engine === "whisper");
-    const activeEngine = sp.engine || "whisper";
-    const engine = browsingEngine || activeEngine;
-    const engines = sp.engines || [];
-    const parakeet = engines.find((e) => e.id === "parakeet") || {};
-    const engineControl = sp.engine_switchable && engines.length > 1 ? `
-        <div class="row wrap"><span class="note">Browse models</span>
-          <div class="seg" role="group" aria-label="Speech engine">${engines.map((e) =>
-            `<button type="button" aria-pressed="${e.id === engine ? "true" : "false"}" data-act="engine" data-value="${esc(e.id)}" ${e.available ? "" : "disabled"} ${e.why ? `title="${esc(e.why)}"` : ""}>${esc(e.label)} &middot; ${esc(e.maker)}</button>`).join("")}</div></div>
-        ${engines.filter((e) => !e.available).map((e) => `<p class="note warn">${esc(e.why.charAt(0).toUpperCase() + e.why.slice(1))}</p>`).join("")}` : "";
-    // A model the profile or a flag names that is not in the list (one Flow stopped listing)
-    // is still the choice, so it is shown as chosen instead of the select claiming Automatic.
-    const outside = (chosen) => chosen && !catalog.some((m) => m.name === chosen)
-      ? [`<option value="${esc(chosen)}" selected>${esc(chosen)} - no longer listed</option>`] : [];
-    const option = (tier, chosen, auto) => [`<option value="" ${chosen ? "" : "selected"}>Automatic (${esc(auto)})</option>`]
-      .concat(catalog.map((m) => `<option value="${esc(m.name)}" ${m.name === chosen ? "selected" : ""}>${esc(m.name)}${m.installed ? "" : " - download required"}</option>`))
-      .concat(outside(chosen))
-      .join("");
+    const onGpu = sp.device === "cuda" || sp.device === "vulkan" || sp.device === "metal";
     const sstate = sp.switch || null;
-    // The engine control filters the table: Whisper shows Whisper's rows, Parakeet its two.
-    const shown = sp.models.filter((m) => (m.engine || "whisper") === (engine === "parakeet" ? "parakeet" : "whisper"));
-    const otherModels = sp.models.filter((m) => m.catalog && !shown.includes(m));
-    const now = sp.models.filter((m) => m.in_use.length);
-    const finalNow = (now.find((m) => m.in_use.includes("final")) || {}).name || sp.automatic.final;
-    const partialNow = (now.find((m) => m.in_use.includes("partial")) || {}).name || sp.automatic.partial;
-    // The figure worth pointing at is the lowest in the table on screen, so each tab marks
-    // its own best rather than Whisper's never being marked beside Parakeet's.
+    const shown = sp.models;
     const measured = shown.filter((m) => m.errors != null).map((m) => m.errors);
     const bestErrors = measured.length ? Math.min(...measured) : null;
     const rows = shown.map((m) => {
       const tags = [];
       if (m.in_use.includes("final")) tags.push('<span class="badge green"><span class="dot green"></span>in use: pasted words</span>');
       if (m.in_use.includes("partial")) tags.push('<span class="badge green"><span class="dot green"></span>in use: live preview</span>');
-      if (m.name === sp.automatic.final && !m.in_use.includes("final")) tags.push('<span class="badge">recommended here</span>');
-      // Where the speed was measured when it is not the GTX 1070 the Whisper rows were: the
-      // two ONNX builds on a CPU. The GPU build is on that same card, and says which backend.
       const basis = m.speed_basis ? `<span class="fine">on ${esc(m.speed_basis)}</span>`
         : m.backend ? `<span class="fine">via ${esc(m.backend)}</span>` : "";
       return `<div class="tr ${m.in_use.length ? "using" : ""}" role="row">
-        <div class="col" role="cell"><div class="name"><span class="mono">${esc(m.name)}</span>${tags.join("")}</div>${m.maker ? `<span class="fine">${esc(m.family || "Whisper")}, by ${esc(m.maker)}</span>` : ""}${m.note ? `<span class="fine">${esc(m.note)}</span>` : ""}</div>
+        <div class="col" role="cell"><div class="name"><span class="mono">${esc(m.name)}</span>${tags.join("")}</div>${m.maker ? `<span class="fine">${esc(m.family)}, by ${esc(m.maker)}</span>` : ""}${m.note ? `<span class="fine">${esc(m.note)}</span>` : ""}</div>
         <div role="cell" class="note">${esc(m.size_text)}</div>
         <div role="cell">${m.errors != null ? `<span class="${m.errors === bestErrors ? "good" : ""}">${m.errors.toFixed(1)}</span>` : '<span class="fine">&ndash;</span>'}</div>
         <div role="cell" class="note">${m.speed != null ? `<div class="col"><span>${m.speed}&times;</span>${basis}</div>` : "&ndash;"}</div>
@@ -779,46 +743,22 @@
         <div class="col grow">
           <div class="row wrap"><b>${esc(gpu ? gpu.name : (MAC ? "No GPU found" : "No NVIDIA GPU found"))}</b>${gpu && gpu.memory_mb ? `<span class="note">${Math.round(gpu.memory_mb / 1024)} GB video memory</span>` : ""}
             <span class="badge ${onGpu ? "green" : ""}">${onGpu ? '<span class="dot green"></span>speech runs on the GPU' : "speech runs on the CPU"}</span>
-            ${engine !== "parakeet" && sp.compute_types.includes("int8") && onGpu && !sp.compute_types.includes("float16") ? '<span class="badge">int8</span>' : ""}</div>
-          <p class="note">${activeEngine === "parakeet" ? (parakeet.variant === "gpu" ? `Parakeet is running on this GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}.` : `The Accurate and Light versions of Parakeet run on the CPU whatever graphics card ${HERE} has; the card matters only to Whisper and the GPU version.`) : onGpu ? (sp.compute_types.includes("float16") ? "This card has fast half-precision; Flow runs int8 on it." : "This card has no fast half-precision, so int8 is its fast path. Flow picks it for you.")
-            : esc(sp.why_cpu || "The CPU runs the smaller models in time; the large ones need a GPU.")}</p>
+          </div>
+          ${onGpu ? '<p class="note">Parakeet is running on this GPU through parakeet.cpp.</p>' : ""}
         </div>
       </div></section>
       <section class="card">
         <div class="row wrap"><h2 class="grow">Speech recognition</h2>${sp.loading ? '<span class="badge"><span class="dot blue"></span>loading a model</span>' : ""}
-          <span class="note">${esc(sp.cache.text)} on ${HERE}</span><button type="button" class="btn sm" data-act="open" data-what="${engine === "parakeet" ? "parakeet" : "models"}">${icon("folder", C.text, 14)}Open folder</button></div>
-        <p class="note">Parakeet from NVIDIA is the engine Flow uses on a PC with a GPU: the most accurate model measured here, and the fastest. Whisper from OpenAI is the engine for Hindi, for a PC without a GPU, and for the rest of what Parakeet does not hear. Both are downloaded from Hugging Face (the Parakeet GPU helper, parakeet.cpp, from GitHub) and run on ${HERE}; nothing you say is sent to either.</p>
-        ${engineControl}
-        <p class="note">Active engine: <b>${esc(activeEngine)}</b></p>
+          <span class="note">${esc(sp.cache.text)} on ${HERE}</span><button type="button" class="btn sm" data-act="open" data-what="parakeet">${icon("folder", C.text, 14)}Open folder</button></div>
+        <p class="note">Active engine: <b>${esc(ENGINE_WORD[sp.engine])}</b></p>
         ${switchStrip(sstate)}
-        ${engine !== activeEngine
-          ? (engine === "whisper"
-            ? `<p class="note">${sp.whisper_downloads_needed.length ? `Download ${esc(sp.whisper_downloads_needed.join(", "))}, then select Whisper · OpenAI to use it.` : "Select Whisper · OpenAI to use your models."}</p>`
-            : '<p class="note">Download a build below, then choose Use this.</p>')
-          : engine === "parakeet"
-          ? `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> does both the live preview and the words that get pasted &mdash; one model, so there is nothing to choose between. ${parakeet.variant === "gpu" ? `It runs on the GPU through parakeet.cpp${parakeet.backend ? ` (${esc(parakeet.backend)})` : ""}` : `It runs on the CPU, ${esc(parakeet.threads || "")} threads`}, and it cannot be steered toward command words, so a mis-heard command is not retried with a hint. ${parakeet.variant === "v2-int8" ? "This build recognizes English only." : `${parakeet.variant === "int8" ? "The light version is a little behind Whisper on Japanese-accented English; the accurate one is not." : parakeet.variant === "gpu" ? "The GPU version is as accurate as the accurate one, and several times faster." : "The accurate version is the most accurate model measured here, Japanese-accented English included."} Parakeet hears 25 European languages and not Hindi: for Hindi or Hinglish, choose Whisper, which writes them as English.`}</p>`
-          : `<p class="note">Now: <span class="mono">${esc(finalNow)}</span> for the words that get pasted, <span class="mono">${esc(partialNow)}</span> for the live preview.</p>`}
-        ${engine === "whisper" && activeEngine === engine && sp.swappable ? `<div class="choose">
-          <label>Words that get pasted<select id="final-model">${option("final", sp.chosen.final, sp.automatic.final)}</select></label>
-          <label>Live preview<select id="partial-model">${option("partial", sp.chosen.partial, sp.automatic.partial)}</select></label>
-          <label>Run speech on<select id="decode-device">${[["", "Automatic"], ["cuda", "The GPU"], ["cpu", "The CPU"]].map(([v, t]) =>
-            `<option value="${v}" ${(sp.device_asked === v || (!v && sp.device_asked === "auto")) ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-        </div>
-        <div class="row"><button type="button" class="btn primary" data-act="use-models">Use these</button><p class="note">Choose Download below for any missing model.</p></div>`
-        : engine !== activeEngine || engine === "parakeet" ? "" : '<p class="note">This speech engine has no models to choose between.</p>'}
-        ${engine === "parakeet" && sp.cache.legacy_bytes ? `<div class="row wrap"><p class="note grow">An earlier Flow left Parakeet files here that this version does not use (${esc(sp.cache.legacy_text)}).</p><button type="button" class="btn sm" data-act="legacy-delete">Remove them</button></div>` : ""}
-        <h3 class="table-head">${engine === "parakeet" ? "Parakeet versions" : "Whisper models"}</h3>
-        <div class="table" role="table" aria-label="${engine === "parakeet" ? "Parakeet versions" : "Whisper models"}">
+        ${sp.cache.legacy_bytes ? `<div class="row wrap"><p class="note grow">An earlier Flow left Parakeet files here that this version does not use (${esc(sp.cache.legacy_text)}).</p><button type="button" class="btn sm" data-act="legacy-delete">Remove them</button></div>` : ""}
+        <h3 class="table-head">Parakeet versions</h3>
+        <div class="table" role="table" aria-label="Parakeet versions">
           <div class="tr head" role="row"><span class="label" role="columnheader">Model</span><span class="label" role="columnheader">Size</span><span class="label" role="columnheader">Errors / 100 words</span><span class="label" role="columnheader">Speed</span><span role="columnheader"></span></div>
           ${rows}
         </div>
-        ${otherModels.length ? `<h3>${engine === "parakeet" ? "Whisper" : "Parakeet"} models</h3>
-          ${otherModels.map((m) => `<div class="row"><span class="mono grow">${esc(m.name)}</span>
-            <span class="note">${esc(m.size_text)}</span>${modelActions(m, sp.loading, sstate, true)}</div>`).join("")}` : ""}
-        ${engine !== "parakeet" && sp.unlisted && sp.unlisted.names.length ? `<div class="row wrap"><p class="note grow">Flow no longer lists ${sp.unlisted.names.length === 1 ? "this Whisper model" : `these ${sp.unlisted.names.length} Whisper models`}, still on ${HERE}: <span class="mono">${sp.unlisted.names.map(esc).join(", ")}</span> (${esc(sp.unlisted.text)}). They keep working if a flag names them; removing them frees the space.</p><button type="button" class="btn sm" data-act="unlisted-delete" data-names="${esc(sp.unlisted.names.join(", "))}" data-text="${esc(sp.unlisted.text)}">Remove ${sp.unlisted.names.length} model${sp.unlisted.names.length === 1 ? "" : "s"} (${esc(sp.unlisted.text)})</button></div>` : ""}
-        <p class="fine">${engine === "parakeet"
-          ? "Errors per 100 words were measured on 300 clips of accented English (EdAcc), the same clips as the Whisper models; speed is how many times faster than you talk. The Accurate and Light versions were measured on a CPU with 8 threads, so they are not comparable to the Whisper speeds; the GPU version was measured on the same GTX 1070 as the Whisper speeds, through CUDA or Vulkan as marked. They compare the models - your own voice is its own measurement. Parakeet is NVIDIA's model (CC-BY-4.0), run through onnx-asr and parakeet.cpp (MIT)."
-          : `Errors per 100 words and speed were measured on ${esc(sp.measured_on)}; speed is how many times faster than you talk. They compare the models - your own voice is its own measurement.`}</p>
+        <p class="fine">The Accurate and Light versions were measured on a CPU with 8 threads. GPU speeds were measured on a GTX 1070 for CUDA and Vulkan, and on an M5 Pro for Metal. Flow runs NVIDIA Parakeet (CC-BY-4.0) through onnx-asr and parakeet.cpp (MIT).</p>
       </section>
 `}
       <div class="split">
@@ -1083,15 +1023,15 @@
         <span class="note grow">you fixed this ${l.times} times</span>
         ${l.status === "offer" ? `<button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("check", C.text, 14)}Always fix</button>
           <button type="button" class="btn ghost sm" data-act="learned" data-action="never" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">Never</button>`
-          : l.status === "fixed" ? '<span class="badge green">fixed every time</span>' : `<span class="badge">${wordsSteer() ? "listened for, not fixed" : "not fixed"}</span>`}
-        <button type="button" class="icon-btn" aria-label="Forget ${esc(l.wrong)} to ${esc(l.right)}" title="Forget it: Flow stops fixing it${wordsSteer() ? " and listening for it" : ""}" data-act="learned" data-action="forget" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("x", C.soft, 14)}</button>
+          : l.status === "fixed" ? '<span class="badge green">fixed every time</span>' : `<span class="badge">not fixed</span>`}
+        <button type="button" class="icon-btn" aria-label="Forget ${esc(l.wrong)} to ${esc(l.right)}" title="Forget this learned correction" data-act="learned" data-action="forget" data-wrong="${esc(l.wrong)}" data-right="${esc(l.right)}">${icon("x", C.soft, 14)}</button>
       </div>`).join("");
     const corrections = d.corrections.map((c) => `
       <div class="pair"><span class="mono wrong">${esc(c.wrong)}</span>${icon("arrow", C.soft, 14)}<span class="mono right">${esc(c.right)}</span><span class="grow"></span>
         <button type="button" class="icon-btn" aria-label="Remove the correction for ${esc(c.wrong)}" data-act="correction-remove" data-wrong="${esc(c.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
     return `
       <section class="card">
-        <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} of ${d.cap} lines</span>
+        <div class="row"><h2 class="grow">Dictionary</h2><span class="note">${d.used} corrections</span>
           <button type="button" class="btn ghost sm" data-act="open" data-what="lexicon">${icon("folder", C.muted, 14)}The file</button></div>
         <div class="col">
           <div class="row"><span class="dot amber"></span><span class="label amber">Learned from your fixes</span></div>
@@ -1331,292 +1271,6 @@
       </div>`;
   }
 
-  // ------------------------------------------------------------------ the first run
-  const START_LABELS = ["Welcome", "Permissions", "Keys", "Microphone", "Languages", "Style", "Practice", "History"];
-  let startStep = 0;
-  let startStyle = "prompt";
-  let startKeysLit = false;
-  let startKeyPresses = new Set();
-  let startAccess = null;
-  let startAccessHelp = false;
-  let startCapture = null;
-  let startMicState = "";
-  let startPracticeState = "";
-  const accessAllOn = (a) => !!a && a.mic === "on" && a.listen === "on" && a.ax === "on";
-  const ACCESS_ROWS = [
-    ["mic", "Microphone", "To hear you"],
-    ["listen", "Input Monitoring", "To notice when you hold the keys"],
-    ["ax", "Accessibility", "To paste where you were typing"],
-  ];
-  const holdKeys = (k) => (k.dictate ? keys(k.dictate) : "<b>the pill</b>");
-
-  function startFailure(d, step) {
-    const last = d.first_run && d.first_run.last;
-    if (!last || last.step !== step || last.outcome !== "failed") return "";
-    const messages = {
-      permission_off: "A permission is still off. Open it above, then check again.",
-      key_mismatch: "Those are not your talk keys. Hold the keys shown above.",
-      mic_gone: "No microphone was found. Connect one, then try again.",
-      mic_busy: "This microphone is busy in another app. Close that call or pick another mic.",
-      mic_open_failed: "This microphone did not open. Pick another one or reconnect it.",
-      mic_silent: "Nothing heard from this mic. Is it muted? Speak closer, or pick another one.",
-      practice_not_landed: "The practice words did not land. Check the target and try again.",
-    };
-    return `<p class="note warn" role="status">${esc(messages[last.failure] || last.failure)}</p>`;
-  }
-
-  function stepWelcome(d) {
-    return `<h1 class="fr-title">Talk, and Flow writes it</h1>
-      <div class="fr-modes">
-        ${[["type", "mic", "Dictate", "Talk, and your words land where you were typing."],
-           ["note", "note", "Notes", "Type or dictate. Notes save automatically."],
-           ["ask", "ask", "Ask", "Type or dictate a draft. Click Send to ask."]].map(([mode, glyph, name, copy]) =>
-          `<div class="fr-mode">${icon(glyph, C[mode], 22)}<b>${name}</b><p class="note">${copy}</p></div>`).join("")}
-      </div><label class="fr-name">What should Flow call you?
-      <input id="fr-name" class="input" maxlength="60" autocomplete="given-name" placeholder="First name (optional)" value="${esc(d.display_name || "")}"></label>
-      <p class="fine">${icon("shield", C.soft, 14)} Your voice is turned into text on ${HERE}. No account.</p>`;
-  }
-
-  function stepAccess(d) {
-    if (!MAC && !startAccess) return `<h1 class="fr-title">Permissions</h1><p class="sub">In Windows Settings, open Microphone privacy settings and allow desktop apps to access your microphone. You’ll test it after the talk keys.</p>`;
-    const a = startAccess || d.mac_access || {};
-    const rows = ACCESS_ROWS.map(([key, name, why]) => {
-      const on = a[key] === "on";
-      return `<div class="fr-permission ${on ? "done" : ""}"><span class="fr-tick">${on ? icon("check", C.primary, 14) : icon("working", C.soft, 14)}</span>
-        <span class="grow"><b>${name}</b><span class="note">${why}</span></span>${on ? '<span class="good">On</span>'
-          : `<button type="button" class="btn sm" data-act="fr-access" data-value="${key}">${a[key] === "ask" ? "Allow" : "Open settings"}</button>`}</div>`;
-    }).join("");
-    return `<h1 class="fr-title">Three switches on this Mac</h1><p class="sub">Each one ticks as you turn it on.</p>
-      <div class="fr-list">${rows}</div>
-      <button type="button" class="btn sm fr-help" data-act="fr-access-help">Flow isn’t in the list?</button>
-      ${startAccessHelp ? `<div class="banner info">${icon("info", C.soft, 17)}<div><b>Flow isn’t in the list?</b><p>Click + under the list and choose Flow in Applications. Then quit and reopen Flow.</p>
-        <button type="button" class="btn sm" data-act="fr-access" data-value="relaunch">Reopen Flow</button></div></div>` : ""}
-      ${startFailure(d, "permissions")}`;
-  }
-
-  function stepKeys(d) {
-    const expected = (d.keys && d.keys.dictate) || "";
-    return `<h1 class="fr-title">Your talk keys</h1><div class="fr-bigkeys">${expected
-      ? expected.split("+").map((part) => `<span class="${startKeysLit || startKeyPresses.has(part) ? "lit" : ""}">${keys(part)}</span>`).join("")
-      : "<b>the pill</b>"}</div>
-      ${startKeysLit ? `<p class="good fr-centre">${icon("circlecheck", C.green, 16)} That’s your talk hold. It works in any app.</p>`
-        : `<p class="sub fr-centre">${expected ? "Hold the keys now. Each one lights as you press it." : "Hold the pill now."}</p>`}
-      ${startFailure(d, "keys")}<div class="fr-centre"><button type="button" class="btn sm" data-act="fr-other-keys">Use other keys</button></div>`;
-  }
-
-  function stepMic(d) {
-    const m = d.mic, l = m.listen;
-    const options = [["", `${OS} default${!m.chosen && m.current ? ": " + m.current : ""}`]]
-      .concat(m.devices.map((dev) => [dev.name, dev.name]));
-    const chosen = m.chosen || "";
-    const fixture = startMicState;
-    const heard = fixture === "heard" || (!fixture && l.heard);
-    const busy = fixture === "busy" || (!fixture && /busy|in use|another app/i.test(l.error || ""));
-    const silent = fixture === "silent" || (!fixture && d.first_run.last?.step === "mic" && d.first_run.last?.failure === "mic_silent");
-    const none = (!m.devices.length && !m.current) || (!fixture && d.first_run.last?.failure === "mic_gone");
-    return `<h1 class="fr-title">Say something</h1><p class="sub">Speak as you normally would. The bars show what Flow hears.</p>
-      <div class="fr-list" role="radiogroup" aria-label="Microphone">${options.map(([value, label]) => `
-        <label class="fr-option ${value === chosen ? "on" : ""}"><input type="radio" name="fr-mic" value="${esc(value)}" data-change="fr-mic" ${value === chosen ? "checked" : ""}>
-          <span class="grow ellipsis">${esc(label)}</span>${value === chosen ? bars(14, l.state === "listening" || fixture === "heard" ? "live" : "") : ""}</label>`).join("")}</div>
-      ${heard ? `<div class="fr-bigmeter" aria-label="Live microphone level">${bars(22, "live")}</div><p class="good fr-centre">${icon("circlecheck", C.green, 16)} Flow can hear you.</p>` : ""}
-      ${busy ? '<p class="note warn">This mic is busy in another app. Close the call, or keep the built-in mic.</p>' : ""}
-      ${silent ? '<p class="note warn">Nothing heard from this mic. Is it muted? Try speaking closer, or pick another one.</p>' : ""}
-      ${none ? '<p class="note warn">No microphone found. Connect one and try again.</p>' : startFailure(d, "mic")}
-      ${l.state !== "listening" && !heard ? '<button type="button" class="btn sm" data-act="fr-listen">Listen again</button>' : ""}`;
-  }
-
-  function stepLanguages(d) {
-    const selected = new Set(d.languages.selected);
-    return `<h1 class="fr-title">Which languages do you speak?</h1><p class="sub">Flow writes the language you spoke. It doesn’t translate.</p>
-      <div class="fr-languages">${d.languages.choices.map((l) => `<label class="fr-language"><input type="checkbox" data-change="fr-language" value="${l.code}" ${selected.has(l.code) ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div>
-      <p class="note">${esc(d.languages.note)}</p><p class="note">${icon("info", C.soft, 14)} ${esc(d.languages.unsupported)}</p>`;
-  }
-
-  function stepStyle(d) {
-    const w = d.writing;
-    return `<h1 class="fr-title">How should Refine write?</h1><div class="said"><span class="label">You said, once</span>${esc(w.sample)}</div>
-      <p class="note">Choose by seeing the same sentence written each way.</p>
-      <div class="fr-style-grid">${w.styles.map((s) => `<button type="button" class="fr-style ${startStyle === s.key ? "on" : ""}" data-act="fr-style" data-key="${esc(s.key)}"><b>${esc(s.label)}</b><span>${esc(s.result)}</span></button>`).join("")}</div>
-      <p class="fine">${icon("refine", C.soft, 14)} Other apps can get their own style in Writing styles.</p>`;
-  }
-
-  function practiceText(d) {
-    if (startPracticeState === "landed") return "can you add a test for the hold that breaks when a third key comes in";
-    if (startPracticeState === "refined") return "Add a test for the hold that breaks when a third key is pressed.";
-    return d.practice.fixed || "";
-  }
-
-  function practiceIsRefined(d) {
-    return startPracticeState === "refined" || d.first_run.last?.step === "practice" && d.first_run.last?.outcome === "passed";
-  }
-
-  function stepPractice(d) {
-    const k = d.keys || {};
-    const p = d.practice, text = practiceText(d);
-    const landed = startPracticeState === "landed" || startPracticeState === "refined" || p.state === "done";
-    const refined = practiceIsRefined(d);
-    return `<h1 class="fr-title">Try it on an agent</h1><div class="fr-practice"><span class="prompt">~/practice</span> $ claude<br><br>&gt; <textarea id="fr-practice" aria-label="Agent prompt practice" placeholder="Your dictated prompt lands here">${esc(text)}</textarea><span class="caret"></span></div>
-      ${refined ? `<p class="good">${icon("circlecheck", C.green, 16)} Rewritten as a prompt, where it landed.</p>`
-        : landed ? `<p class="good">${icon("circlecheck", C.green, 16)} It landed.</p><p class="note">Now Refine it in your chosen style.</p>`
-        : `<p class="note">${icon("mic", C.soft, 14)} Click the box, hold ${holdKeys(d.keys || {})}, say what you’d ask your agent, and let go.</p>`}
-      ${d.lite && !k.dictate ? `<p class="note">Lite copies your practice words; press ${MOD}V in the box to land them.</p>` : ""}
-      ${p.error ? `<p class="note warn">${esc(p.error)}</p>` : startFailure(d, "practice")}${handsFreeLine(k, d)}`;
-  }
-
-  function stepHistory(d) {
-    const h = d.history;
-    const choice = (value, title, note) => `<button type="button" class="choice ${h.choice === value ? "picked" : ""}" data-act="fr-history" data-value="${value}">
-      <b>${title}</b><span class="note">${note}</span></button>`;
-    return `<h1 class="fr-title">Keep what you say?</h1><div class="choice-grid">
-      ${choice("keep", `Keep ${h.days || 30} days`, "Find and paste text again. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.")}
-      ${choice("off", "Don’t keep", "Nothing is written down. Paste last still works until you quit.")}</div>
-      <p class="fine">${icon("shield", C.soft, 14)} Either way, your voice never leaves ${HERE}.</p>`;
-  }
-
-  function modelLine(t, role) {
-    const dl = t.download;
-    if (t.installed) return `<p class="good">${icon("circlecheck", C.green, 16)} ${esc(t.name)} is on ${HERE}${role ? `, ${role}` : ""}.</p>`;
-    if (!dl) return `<button type="button" class="btn sm" data-act="fr-models" data-value="download">${icon("download", C.text, 15)}Download ${esc(t.name)}</button>`;
-    const pct = dl.total ? Math.min(100, Math.round(dl.done / dl.total * 100)) : 0;
-    const actions = (dl.actions || []).map((action) => {
-      const labels = {keep_going: "Keep going", pause: "Pause", resume: "Resume", smaller: "Use a smaller validated build"};
-      const values = {keep_going: "keep", pause: "pause", resume: "resume", smaller: "smaller"};
-      return `<button type="button" class="btn sm" data-act="fr-models" data-value="${values[action]}" data-name="${esc(t.name)}">${labels[action]}</button>`;
-    }).join("");
-    return `<div class="fr-download"><div class="row"><span class="grow">${esc(t.name)}</span><span class="note">${dl.total ? `${human(dl.done)} of ${human(dl.total)}` : "starting"}</span></div>
-      <div class="progress ${pct ? "" : "busy"}"><div data-w="${pct}"></div></div>
-      ${dl.slow ? `<p class="note warn">This download is slow${dl.projected_seconds ? ` — about ${Math.ceil(dl.projected_seconds / 60)} more minutes at this rate` : " — no bytes have arrived yet"}. You have a way on.</p>` : ""}
-      ${dl.state === "paused" ? '<p class="note">Paused. Resume continues where it stopped.</p>' : ""}<div class="row wrap">${actions}</div></div>`;
-  }
-
-  function stepDone(d) {
-    const m = d.model;
-    return `<h1 class="fr-title">You’re set</h1><div class="fr-sendoff">
-      <p>${icon("terminal", C.soft, 17)} Open your terminal or editor and click where you’d type.</p>
-      <p>${icon("mic", C.soft, 17)} Hold ${holdKeys(d.keys || {})} and talk. Let go, and the words land.</p>
-      <p>${icon("voice", C.soft, 17)} Point at the pill to choose Dictate, Notes or Ask.</p>
-      <p>${icon("warning", C.soft, 17)} If something stops working, the health light names the fix.</p></div>
-      <section class="fr-model-card"><h2>Your speech model</h2>${m.single ? modelLine(m.final, "writes the words that get pasted and draws the live preview")
-        : `${modelLine(m.partial, "draws the live preview")}${modelLine(m.final, "writes the words that get pasted")}`}
-        ${m.alternative && !m.ready && !m.final.download ? `<button type="button" class="btn sm" data-act="fr-models" data-value="smaller">Use the smaller validated build</button>` : ""}</section>`;
-  }
-
-  function handsFreeLine(k, d) {
-    const chord = holdKeys(k);
-    if (!chord) return "";
-    const verb = k.dictate ? `tap ${chord}` : "tap the pill";
-    const word = (d.send && d.send.word) || "send";
-    return `<p class="note"><b>Prefer not to hold anything?</b> ${verb} quickly instead, and Flow
-      keeps listening after you let go - talk for as long as you like, then say
-      <b>${esc(word)}</b> to paste. The same keys, held a beat longer, dictate as they
-      always have.</p>`;
-  }
-
-  const START_VIEWS = [stepWelcome, stepAccess, stepKeys, stepMic, stepLanguages, stepStyle, stepPractice, stepHistory, stepDone];
-  function renderStart(d) {
-    const body = START_VIEWS[startStep](d);
-    const progress = START_LABELS.map((label, i) => `<span class="fr-step ${i < startStep ? "done" : i === startStep ? "on" : ""}">${i < startStep ? icon("check", C.green, 12) : ""}${label}</span>`).join("");
-    const primary = [
-      "Set it up · 2 minutes", !MAC || accessAllOn(startAccess || d.mac_access) ? "Continue" : "Check permissions",
-      "Continue", d.mic.listen.heard || startMicState === "heard" ? "Continue" : "I spoke — check the mic",
-      `Use these ${d.languages.selected.length}`, `Use ${d.writing.styles.find((s) => s.key === startStyle)?.label || "Prompt"}`,
-      practiceIsRefined(d) ? "Continue" : d.practice.state === "done" || startPracticeState === "landed" ? "Refine it" : d.practice.state === "refining" ? "Refining…" : "Start practice", "Continue", "Start using Flow",
-    ][startStep];
-    return `<div class="fr"><div class="fr-head"><span class="fr-brand"><span class="brand-mark" aria-hidden="true"></span>Flow</span>
-      <div class="fr-steps" aria-label="First-run progress">${progress}</div>
-      ${startStep < 8 ? '<button type="button" class="btn sm" data-act="fr-skip">Skip setup</button>' : ""}</div>
-      <section class="fr-body">${body}</section>
-      <div class="fr-foot">${startStep > 0 && startStep < 8 ? '<button type="button" class="btn" data-act="fr-back">Back</button>' : "<span></span>"}
-        <div class="row">${startStep === 6 && !(d.practice.state === "done" || ["landed", "refined"].includes(startPracticeState)) ? '<button type="button" class="btn" data-act="fr-skip-practice">Skip practice</button>' : ""}
-        ${startStep === 7 ? "" : `<button type="button" class="btn primary" data-act="fr-next" ${startStep === 2 && !startKeysLit ? "disabled" : ""}>${primary}</button>`}</div></div></div>`;
-  }
-
-  async function sendStart(body) {
-    try {
-      data = await api("start/step", body);
-      redraw();
-      return data.first_run.last;
-    } catch (e) {
-      if (e instanceof Gone) { gone(e.message); return null; }
-      toast(e.message, true);
-      return null;
-    }
-  }
-
-  async function goStep(n) {
-    const from = startStep;
-    startStep = Math.max(0, Math.min(8, n));
-    startCapture = null;
-    if (startStep !== 2) startKeyPresses.clear();
-    startMicState = "";
-    startPracticeState = "";
-    if (from === 3 && startStep !== 3) { try { await api("start/listen", {action: "stop"}); } catch (_) { /* gone */ } }
-    if (startStep === 3) { try { data = await api("start/listen", {action: "start"}); } catch (e) { toast(e.message, true); } }
-    show(true);
-  }
-
-  async function advanceStart() {
-    if (startStep === 8) { await finishStart(false); return; }
-    if (startStep === 0) {
-      const last = await sendStart({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""});
-      if (last?.outcome === "passed") await goStep(1);
-    } else if (startStep === 1) {
-      const last = await sendStart({step: "permissions", action: "verify"});
-      if (last?.outcome === "passed") await goStep(2);
-    } else if (startStep === 3) {
-      const last = await sendStart({step: "mic", action: "verify"});
-      if (last?.outcome === "passed") await goStep(4);
-    } else if (startStep === 4) {
-      const last = await sendStart({step: "languages", action: "save", selected: data.languages.selected});
-      if (last?.outcome === "passed") await goStep(5);
-    } else if (startStep === 5) {
-      const body = {step: "style", action: "choose", key: startStyle};
-      if (data.target_app) body.app = data.target_app;
-      const last = await sendStart(body);
-      if (last?.outcome === "passed") await goStep(6);
-    } else if (startStep === 6) {
-      if (practiceIsRefined(data) && data.practice.state === "done") { await goStep(7); return; }
-      if (data.practice.state === "refining") return;
-      if (!(data.practice.state === "done" || startPracticeState === "landed")) {
-        await run(() => here(api("dictate/chain", {action: "start", practice: true})));
-        return;
-      }
-      const landed = await sendStart({step: "practice", action: "land"});
-      if (landed?.outcome !== "landed") return;
-      const refined = await sendStart({step: "practice", action: "refine", key: startStyle});
-      if (refined?.outcome === "passed") await goStep(7);
-    }
-  }
-
-  async function finishStart(skipped) {
-    try { await api("start/done", {skipped}); }
-    catch (e) {
-      if (e instanceof Gone) { gone(e.message); return; }
-      toast(e.message, true); return;
-    }
-    location.hash = "#/home";
-  }
-
-  window.flowFirstRunCapture = (state) => {
-    startCapture = state;
-    startAccess = ["2-permissions-asking", "3-permissions-not-in-list"].includes(state)
-      ? {mic: "on", listen: state === "3-permissions-not-in-list" ? "on" : "off", ax: "off"} : null;
-    startAccessHelp = state === "3-permissions-not-in-list";
-    startKeysLit = state === "6-keys-lit";
-    startMicState = {"7-mic-heard": "heard", "8-mic-busy": "busy", "9-mic-silent": "silent"}[state] || "";
-    startPracticeState = {"12-practice-landed": "landed", "13-practice-refined": "refined"}[state] || "";
-    data.mic.listen.state = startMicState === "heard" ? "listening" : "idle";
-    data.mic.listen.level_db = startMicState === "heard" ? -25 : -90;
-    if (state === "4-permissions-done") startAccess = {mic: "on", listen: "on", ax: "on"};
-    const indexes = {"1-welcome": 0, "2-permissions-asking": 1, "3-permissions-not-in-list": 1,
-      "4-permissions-done": 1, "5-keys-waiting": 2, "6-keys-lit": 2, "7-mic-heard": 3,
-      "8-mic-busy": 3, "9-mic-silent": 3, "10-languages": 4, "10b-style": 5,
-      "11-practice-empty": 6, "12-practice-landed": 6, "13-practice-refined": 6,
-      "14-history": 7, "15-done": 8};
-    startStep = indexes[state];
-    redraw();
-  };
-
   // ------------------------------------------------------- redesigned pages and Settings
   let dictateTab = "corrections";
   let settingsSection = "everyday";
@@ -1635,7 +1289,7 @@
     const c = d.corrections;
     const pairs = c.pairs.map((p) => `<div class="correction-pair"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">${esc(p.source)}</span><span class="note">${p.used ? `${p.used} times` : "Not yet"}</span><button type="button" class="icon-btn" aria-label="Remove ${esc(p.wrong)}" data-act="correction-remove" data-wrong="${esc(p.wrong)}">${icon("trash", C.soft, 14)}</button></div>`).join("");
     const learned = c.learned.filter((p) => p.status === "offer").map((p) => `<div class="correction-pair offer"><span>${esc(p.wrong)}</span>${icon("arrow", C.soft, 15)}<strong>${esc(p.right)}</strong><span class="note">Fixed ${p.times} times</span><button type="button" class="btn sm" data-act="learned" data-action="never" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Not this one</button><button type="button" class="btn sm" data-act="learned" data-action="fix" data-wrong="${esc(p.wrong)}" data-right="${esc(p.right)}">Keep</button></div>`).join("");
-    const corrections = `<div class="toolbar"><span class="note grow">${c.used} of ${c.cap} lines${c.legacy_lines ? `, including ${c.legacy_lines} kept for Whisper` : ""}</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
+    const corrections = `<div class="toolbar"><span class="note grow">${c.used} corrections</span><button type="button" class="btn primary sm" data-act="correction-focus">${icon("plus", C.primary, 14)}Add a correction</button></div>
       <section class="card correction-form"><div class="row wrap"><input id="fix-wrong" class="input grow" placeholder="When Flow writes this" aria-label="When Flow writes this" maxlength="40">${icon("arrow", C.soft, 15)}<input id="fix-right" class="input grow" placeholder="Write this instead" aria-label="Write this instead" maxlength="40"><button type="button" class="btn sm" data-act="correction-add">Add by example</button></div></section>
       <section class="card flush">${pairs || '<p class="note pad">No corrections yet. Add one by example.</p>'}${learned}</section>`;
     const say = `<section class="card"><h2>Things you can say</h2><div class="commands-grid">${d.commands.map((row) => `<div class="command"><strong>&ldquo;${esc(row.say)}&rdquo;</strong><span class="note">${esc(row.does)}</span></div>`).join("")}</div></section>`;
@@ -1676,9 +1330,6 @@
     if (settingsSection === "microphone") {
       return `<h3>Microphone</h3><p class="sub">Say something. The meter beside the microphone in use moves live.</p><div class="device-list">${d.mic.devices.map((dev, i) => `<div class="device-row"><label><input type="radio" name="settings-mic" value="${esc(dev.name)}" data-change="mic" ${d.mic.current === dev.name ? "checked" : ""}>${esc(dev.name)}</label>${bars(8, dev.listening ? "live" : "")}<span class="row"><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} up" data-act="mic-order" data-index="${i}" data-direction="-1">↑</button><button type="button" class="icon-btn" aria-label="Move ${esc(dev.name)} down" data-act="mic-order" data-index="${i}" data-direction="1">↓</button></span></div>`).join("") || '<p class="note">No microphones found.</p>'}</div><div class="row"><button type="button" class="btn sm" data-act="mic-check">${settingsMicTest ? "Stop test" : "Test microphone"}</button><span id="mic-check-status" class="note"></span></div>`;
     }
-    if (settingsSection === "languages") {
-      return `<h3>Which languages do you speak?</h3><div class="language-grid">${d.languages.choices.map((l) => `<label class="language-row"><input type="checkbox" data-change="language" value="${l.code}" ${l.selected ? "checked" : ""}>${esc(l.name)}</label>`).join("")}</div><p class="note">${esc(d.languages.note)}</p><p class="note">${esc(d.languages.unsupported)}</p><button type="button" class="btn sm" data-act="languages-all">Choose all 25</button>`;
-    }
     if (settingsSection === "shortcuts") {
       const recorder = recorderState ? `<section class="recorder-box ${recorderState.result && !recorderState.result.accepted ? "warn" : ""}"><h4>Recording ${esc(recorderState.action)}</h4><p class="note">Press the keys, mouse side or middle button, or headset call button now. Esc cancels.</p>${recorderState.result ? `<p class="note">${esc(recorderState.result.reason || recorderState.result.binding || "Recorded")}</p>` : ""}<button type="button" class="btn ghost sm" data-act="recorder-cancel">Cancel</button></section>` : "";
       const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, shortcut]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
@@ -1686,9 +1337,8 @@
       const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Refine as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
       return `<h3>Shortcuts</h3>${recorder}<div class="rows">${holds}${fixed}${styles}</div>${d.recorder.undo ? '<button type="button" class="btn sm" data-act="recorder-undo">Undo the last recording</button>' : ""}`;
     }
-    if (settingsSection === "speech") {
-      const m = d.speech_model;
-      return `<h3>Speech</h3><section class="build-card"><div class="row"><h4 class="grow">${esc(m.active)}</h4><span class="badge">${esc(m.state)}</span></div><p class="note">${esc(m.size_text || "On this computer")}</p>${m.show_selector ? `<div class="row"><select id="settings-build" aria-label="Speech build">${m.choices.map((b) => `<option value="${b}" ${m.active === b ? "selected" : ""}>${b}</option>`).join("")}</select><button type="button" class="btn sm" data-act="settings-build">Change build</button></div>` : ""}</section><p class="note">Hindi and Hinglish speech isn’t supported. English with an Indian accent is.</p>`;
+    if (["speech", "languages"].includes(settingsSection)) {
+      return window.FlowSettings.render(settingsSection, d, pageContext());
     }
     if (settingsSection === "agent") {
       return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : esc(AGENT_WORD[a] || a)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
@@ -1705,7 +1355,7 @@
     if (settingsSection === "updates") {
       return `<h3>Updates</h3><div class="rows"><div class="row setting-row"><span class="name">Flow</span><span class="value">${esc(d.updates.version)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>${d.updates.ready ? `<div class="row setting-row"><span class="name">Update ready</span><span class="value">${esc(d.updates.ready)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>` : ""}</div><p id="update-line" class="note"></p>`;
     }
-    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", `${d.languages.selected.length} of 25`, "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
+    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", esc(d.speech_model.label), "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
   }
 
   function settingsDialog(d) {
@@ -1719,7 +1369,7 @@
 
   // ------------------------------------------------------------------ showing a page
   const LOAD = { home: "home", history: "history", notes: "ask", dictate: "dictate", refine: "refine", transforms: "transforms", voice: "voice", styles: "settings", ask: "ask", "answer-styles": "settings", perspectives: "settings", models: "models", settings: "settings", start: "start" };
-  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, "answer-styles": renderAskChoices, perspectives: renderAskChoices, models: renderModels, settings: renderSettingsDialog, start: renderStart };
+  const DRAW = { history: renderHistory, notes: renderAsk, dictate: renderDictatePage, refine: renderRefinePage, voice: renderVoice, styles: renderStyles, ask: renderAskHome, "answer-styles": renderAskChoices, perspectives: renderAskChoices, models: renderModels, settings: renderSettingsDialog, start: () => '<p role="alert">Setup could not load. Reopen Flow Home to try again.</p>' };
   let data = null;
   let shown = "";
 
@@ -2085,7 +1735,6 @@
     "style-default-change": () => { settingsSection = "shortcuts"; location.hash = "#/settings"; },
     "project-change": () => { const select = document.querySelector('[data-change="ws"]'); if (select) select.focus(); },
     "agent-change": () => { const select = document.querySelector('[data-change="settings-agent"]'); if (select) select.focus(); },
-    "settings-build": () => run(() => api("settings/build", {build: value("settings-build")}), "Build changed"),
     "ignored-apps": () => run(() => api("settings/this-mac", {ignored_apps: (value("ignored-apps") || "").split(",").map((s) => s.trim()).filter(Boolean)}), "Saved"),
     "pause-media": () => run(() => api("settings/this-mac", {pause_media: !data.this_mac.pause_media}), "Saved"),
     sounds: () => run(() => api("settings/this-mac", {sounds: !data.this_mac.sounds}), "Saved"),
@@ -2094,7 +1743,6 @@
       catch (e) { toast(e.message, true); }
     },
     "report-copy": () => { if (reportPreview) copy(reportPreview, "Previewed report copied"); },
-    "languages-all": () => run(() => api("settings/languages", {selected: data.languages.choices.map((l) => l.code)}), "All 25 saved"),
     "mic-order": (el) => {
       const names = data.mic.devices.map((d) => d.name);
       const from = Number(el.dataset.index), to = from + Number(el.dataset.direction);
@@ -2109,14 +1757,6 @@
     cancel: (el) => run(() => api("models/cancel", { name: el.dataset.name }), "Cancelled"),
     delete: (el) => askConfirm(`Delete ${el.dataset.name} from ${HERE}? You can download it again.`,
       () => run(() => api("models/delete", { name: el.dataset.name }), `Deleted ${el.dataset.name}`)),
-    engine: (el) => {
-      browsingEngine = el.dataset.value;
-      const sp = data.speech;
-      if (browsingEngine === "whisper" && sp.engine !== "whisper" && !sp.whisper_downloads_needed.length) {
-        return run(() => api("models/engine", {engine: "whisper"}), "Choosing Whisper");
-      }
-      redraw();
-    },
     "build-use": () => {
       const chosen = selectedSpeechBuild(data.speech.builds);
       if (!chosen) return toast("Choose weights available for that language", true);
@@ -2127,15 +1767,8 @@
     "pk-use": (el) => run(() => api("models/engine", { engine: "parakeet", variant: el.dataset.value, installed_only: true }),
       "Choosing that Parakeet"),
     "engine-cancel": () => run(() => api("models/engine/cancel", {}), "Cancelled"),
-    "unlisted-delete": (el) => askConfirm(`Remove ${el.dataset.names} (${el.dataset.text}) from ${HERE}? You can download any of them again.`,
-      () => run(() => api("models/delete", { name: "unlisted-whisper" }), "Removed")),
     "legacy-delete": () => askConfirm("Remove the old Parakeet files? This version does not use them.",
       () => run(() => api("models/delete", { name: "sherpa-onnx-legacy" }), "Removed")),
-    "use-models": () => run(() => api("models/use", {
-      installed_only: true,
-      final: value("final-model") || null, partial: value("partial-model") || null,
-      device: value("decode-device") || "auto",
-    }), "Switching models - the pill shows the load"),
     "cli-model": () => run(() => api("agent", { model: value("cli-model") || "" }), "Saved"),
     "cli-timeout": () => run(() => api("agent", { timeout: Number(value("cli-timeout")) }), "Saved"),
     effort: (el) => run(() => api("agent", { effort: el.dataset.value }), `Effort: ${el.dataset.value}`),
@@ -2150,20 +1783,6 @@
     "tune-start": () => run(() => here(api("voice/tune", { action: "start" }))),
     "tune-finish": () => run(() => here(api("voice/tune", { action: "finish" }))),
     "tune-cancel": () => run(() => here(api("voice/tune", { action: "cancel" })), "Cancelled - nothing was saved"),
-    "fr-next": () => advanceStart(),
-    "fr-back": () => goStep(startStep - 1),
-    "fr-skip": () => finishStart(true),
-    "fr-skip-practice": async () => {
-      const last = await sendStart({step: "practice", action: "skip"});
-      if (last?.outcome === "skipped") await goStep(7);
-    },
-    "fr-other-keys": () => {
-      recorderState = {action: "dictate", result: null};
-      settingsSection = "shortcuts";
-      location.hash = "#/settings";
-    },
-    "fr-access-help": () => { startAccessHelp = !startAccessHelp; redraw(); },
-    "fr-style": (el) => { startStyle = el.dataset.key; redraw(); },
     "mic-check": (el) => run(async () => {
       const start = !settingsMicTest;
       el.disabled = true;
@@ -2177,18 +1796,6 @@
         }
       } finally { el.disabled = false; }
     }, "", false),
-    "fr-listen": () => run(() => api("start/listen", { action: "start" })),
-    "fr-access": (el) => run(() => api("start/access", { which: el.dataset.value }),
-      el.dataset.value === "relaunch" ? "Relaunching Flow" : "Follow macOS's window, then come back here"),
-    "fr-models": (el) => run(() => api("start/models", {
-      action: el.dataset.value, name: el.dataset.name || data.model.final.name,
-    }), el.dataset.value === "download" ? "Downloading - you can keep going"
-      : el.dataset.value === "smaller" ? "Switching to the smaller models"
-        : el.dataset.value === "pause" ? "Paused" : el.dataset.value === "resume" ? "Resuming" : ""),
-    "fr-history": async (el) => {
-      const last = await sendStart({step: "history", action: "choose", choice: el.dataset.value});
-      if (last?.outcome === "passed") await goStep(8);
-    },
     "check-start": () => run(() => here(api("voice/check", { action: "start" }))),
     "check-record": () => run(() => here(api("voice/check", { action: "record" }))),
     "check-stop": () => run(() => here(api("voice/check", { action: "stop" }))),
@@ -2397,24 +2004,12 @@
     }, "Microphone changed"),
     send: (el) => run(() => api("settings/send", { word: el.value }), `Say "${el.value}" to send`),
     ws: (el) => run(async () => { await api("settings/workspace", { path: el.value || null }); return fetchPage(current()); }, "Workspace changed"),
-    language: (el) => {
-      const selected = data.languages.selected.filter((code) => code !== el.value);
-      if (el.checked) selected.push(el.value);
-      if (!selected.length) { el.checked = true; return toast("Choose at least one language", true); }
-      run(() => api("settings/languages", {selected}), "Languages saved");
-    },
     "settings-agent": (el) => run(async () => { await api("agent", {cli: el.value}); return api("settings"); }, "Agent changed"),
     "refine-kind": (el) => run(() => api("settings/writing", { default: el.value }), "Saved"),
     "ask-choice-pick": (el) => run(() => api(choiceEndpoint(), { key: el.value, select: true }), "Saved"),
     "app-kind": (el) => run(async () => { await api("settings/apps", { exe: el.dataset.exe, kind: el.value }); return fetchPage(current()); }, "Saved"),
     "history-days": (el) => run(() => api("history/days", { days: Number(el.value), ...historyView }), `Kept for ${el.value} days`),
-    "fr-language": (el) => {
-      const selected = new Set(data.languages.selected);
-      if (el.checked) selected.add(el.value); else selected.delete(el.value);
-      data.languages.selected = data.languages.choices.filter((l) => selected.has(l.code)).map((l) => l.code);
-      redraw();
-    },
-    "fr-mic": (el) => run(() => api("start/mic", { name: el.value || null }), "Microphone changed"),
+
   };
 
   async function recordShortcut(shortcut) {
@@ -2485,24 +2080,6 @@
     if (fn) fn(el);
   });
   document.addEventListener("keydown", (ev) => {
-    if (current() === "start" && startStep === 2 && !startKeysLit && data?.keys?.dictate) {
-      const captured = recorderKey(ev);
-      const mods = captured.mods.map((name) => name === "win" && MAC ? "cmd" : name);
-      if (!captured.modifier) mods.push(captured.key);
-      startKeyPresses = new Set(mods);
-      redraw();
-      const shortcut = mods.join("+");
-      if (shortcut === data.keys.dictate) {
-        ev.preventDefault();
-        startKeysLit = true;
-        redraw();
-        sendStart({step: "keys", action: "pressed", shortcut}).then((last) => {
-          if (last?.outcome === "passed") setTimeout(() => goStep(3), 250);
-          else startKeysLit = false;
-        });
-      }
-      return;
-    }
     if (ev.key === "Escape") {
       if (recorderState) { recorderState = null; redraw(); }
       else if (pendingConfirm) { pendingConfirm = null; redraw(); }

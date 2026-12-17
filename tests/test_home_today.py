@@ -13,15 +13,14 @@ class TestTodayApi(unittest.TestCase):
         expected = time.strftime("%A %d %B").replace(" 0", " ")
         self.assertEqual(page["date"], expected)
 
-    def test_day_one_setup_has_the_drawn_seven_steps_in_order(self):
+    def test_day_one_setup_has_the_six_steps_in_order(self):
         h = Pumped(self)
         page = h.call("GET", "/api/home")[1]
         self.assertEqual([step["id"] for step in page["setup"]],
-                         ["mic", "permissions", "agent", "languages", "model", "workspace", "history"])
-        self.assertEqual(len(page["setup"]), 7)
-        self.assertEqual(page["setup"][3]["action"], "Choose languages")
-        self.assertEqual(page["setup"][5]["action"], "Choose folder")
-        self.assertEqual(page["setup"][6]["action"], "Keep 30 days")
+                         ["mic", "permissions", "agent", "model", "workspace", "history"])
+        self.assertEqual(len(page["setup"]), 6)
+        self.assertEqual(page["setup"][4]["action"], "Choose folder")
+        self.assertEqual(page["setup"][5]["action"], "Keep 30 days")
 
     def test_day_one_comes_from_setup_not_an_empty_recent_history(self):
         established = Pumped(self)
