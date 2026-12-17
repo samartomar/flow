@@ -20,6 +20,8 @@ jobs:
           enable-cache: false
       - run: uv sync --frozen --extra parakeet
       - name: Clean startup and Settings download
+        env:
+          PYTHONHASHSEED: "0"
         run: .\.venv\Scripts\python.exe -u -m scripts.english_windows_smoke fresh
       - name: Offline restart and cached Settings switch
         env:

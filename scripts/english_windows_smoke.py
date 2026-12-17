@@ -143,6 +143,12 @@ def settings(session, key=None):
         task = pool.submit(session.home.api.handle, *args)
         pump(session, task.done, 30)
         status, data = task.result()
+    print("Settings HTTP result", args[0], key, status)
+    if status == 503 and key:
+        # The posted action can still complete. Do not issue it twice. Check
+        # activation, persistence and the Settings GET before reporting success.
+        print("::warning::Settings POST timed out:", data.get("error"))
+        return {"requested": session.home.requested_build}
     if status != 200:
         raise RuntimeError(data.get("error"))
     return data["speech"]["builds"]
@@ -165,7 +171,7 @@ class ReplaySurface:
             if key != initial:
                 print("Settings request", key, settings(session, key)["requested"])
             pump(session, lambda: session.engine_variant == key and session.asr.loaded
-                 and session.profile.speech_build == key)
+                 and session.profile.speech_build == key and not session._switching_engine)
             builds = settings(session)
             print("Settings", builds)
             assert builds["active"] == key and builds["backend"] == "cpu"
