@@ -494,6 +494,30 @@ blocks, including 256 retained while the microphone lingered. This meets the
 the next press pays the device-open cost. A hold over an already armed microphone
 leaves capture active. Windows retains its existing stream-reuse policy.
 
+### 2026-12-10 — One speech recognizer for Dictate, Refine, and Ask
+
+We chose Parakeet for local Dictate, Refine and Ask so people could choose
+language coverage without configuring a recognition engine or hardware.
+Live remained independent.
+
+The [original migration](https://github.com/samartomar/flow/issues/42)
+defaulted to multilingual TDT v3. Flow offered a build selector when at
+least two builds qualified on the device. It kept the working recognizer
+available during downloads and switched builds between utterances.
+Retiring the previous recognition paths depended on
+[platform checks](https://github.com/samartomar/flow/issues/43).
+
+At the time, adopting English v2 required paired runs on the same hardware
+against the pre-migration baseline. We wanted a repeatable improvement in
+word errors per 100 words or time from key release to text insertion, with
+the other measure holding steady. Decoder timing alone could not establish
+how long a user waited for text.
+
+The [December 17 decision](#2026-12-17--english-first-for-local-recognition-79-81)
+superseded the default, migration plan and qualification criteria. New
+profiles use English TDT v2. People can select multilingual TDT v3 in
+Settings. Flow selects a compatible build for the chosen language mode.
+
 ### 2026-12-09 — First-run speech recognition selects Parakeet v3
 
 The [migration spec](https://github.com/samartomar/flow/issues/42) supersedes the

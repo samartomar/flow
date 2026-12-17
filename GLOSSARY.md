@@ -16,6 +16,11 @@ _Avoid_: Polish (as a name for the job), rewrite mode
 Putting a question to the agent CLI and getting an answer in a conversation in the Flow window, which remembers earlier turns.
 _Avoid_: Converse, chat, query
 
+## Speech recognition
+
+**Parakeet build**:
+A version of the speech model for a particular language mode and hardware. Flow selects a compatible build for local **Dictate**, **Refine** and **Ask**.
+
 ## Keys
 
 **Chord**:
