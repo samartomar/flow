@@ -67,6 +67,10 @@
           history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
       actionRow({name: `What leaves ${context.HERE}`, value: `Text for Refine and Ask goes to ${agent}. Your voice never leaves.`,
         action: "data-egress", label: "View details"}) +
+      actionRow({name: "Export settings", value: "Choose preferences and dictionary entries to save in Downloads",
+        action: "data-export", label: "Review"}) +
+      actionRow({name: "Import settings", value: "Compare a Flow file with your current choices",
+        action: "data-import", label: "Choose file"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
         action: "data-report-preview", label: "Preview report"}) +
       actionRow({name: "Start over", value: "Forget history, corrections, snippets, learned words and voice tuning",
@@ -156,7 +160,77 @@
 
   window.FlowSettings.registerSection("mac", {render: renderMac, actions: macActions});
   window.FlowSettings.registerSection("updates", {render: renderMac, actions: macActions});
+  const exclusions = "<p>Chords, Shortcuts, microphones, calibration, app overrides, custom instructions, " +
+    "agent settings, accounts, history, Notes and recordings stay local.</p>";
+  const choice = (key, label, checked = false) =>
+    `<label class="transfer-choice"><input type="checkbox" name="choice" value="${esc(key)}"${checked ? " checked" : ""}>` +
+    `<span>${esc(label)}</span></label>`;
+  const labels = {theme: "Theme", cleanup_level: "Cleanup", languages: "Languages",
+    refine_kind: "Writing style", answer_style: "Answer style"};
+  const describe = (key, value) => Array.isArray(value) ? value.join(key === "languages" ? ", " : " → ") : value ?? "Absent";
+  const sample = (entries) => entries.slice(0, 3).map(entry => describe("", entry)).join(", ");
+  const transfer = (context, action, body = {}) => context.api("settings/transfer", {action, ...body});
+
+  function reviewExport(context) {
+    return context.run(async () => {
+      const {preferences, terms, pairs} = await transfer(context, "review");
+      const summary = Object.entries(preferences).map(([key, value]) =>
+        labels[key] + " · " + describe(key, value)).join(" / ");
+      window.FlowSettings.modal({
+        title: "Export settings",
+        body: "<p>The JSON file is readable by anyone who has it. Dictionary samples appear below.</p>" +
+          choice("preferences", `Preferences (${Object.keys(preferences).length}) · ${summary}`, true) +
+          (!preferences.refine_kind || !preferences.answer_style ? "<p>Custom style selections stay local.</p>" : "") +
+          choice("terms", `Terms (${terms.length}) ${sample(terms)}`) +
+          choice("pairs", `Corrections (${pairs.length}) ${sample(pairs)}`) + exclusions,
+        confirmLabel: "Save in Downloads",
+        onConfirm: categories => context.run(async () => {
+          if (!categories.length) throw new Error("Choose at least one category.");
+          const reviewed = {preferences, terms, pairs};
+          const result = await transfer(context, "download", {categories, reviewed});
+          window.FlowSettings.toast("Saved " + result.name + " in Downloads");
+        }, null, false),
+      });
+    }, null, false);
+  }
+
+  function reviewImport(context, selected) {
+    return context.run(async () => {
+      if (selected.size > 48 * 1024) throw new Error("Choose a Flow settings file under 48 KB.");
+      const file = new TextDecoder("utf-8", {fatal: true}).decode(await selected.arrayBuffer());
+      const {changes, skipped} = await transfer(context, "preview", {file});
+      const groups = [["Preferences", key => Object.hasOwn(labels, key)],
+        ["Terms", key => key.startsWith("term:")], ["Corrections", key => key.startsWith("pair:")]];
+      const rows = groups.map(([title, belongs]) => {
+        const entries = changes.filter(row => belongs(row.key));
+        return `<h3>${title} (${entries.length})</h3>` + entries.map(({key, local, incoming}) =>
+          choice(key, (labels[key] ? labels[key] + " · " : "") +
+            describe(key, local) + " → " + describe(key, incoming), local === null)).join("");
+      }).join("");
+      window.FlowSettings.modal({
+        title: "Import settings",
+        body: "<p>Current → file. Check changes to apply. Unchecked values stay as they are.</p>" + rows +
+          skipped.map(reason => `<p>${esc(reason)}</p>`).join("") + exclusions,
+        confirmLabel: changes.length ? "Apply selected" : "Done",
+        onConfirm: choices => choices.length && context.run(async () => {
+          await transfer(context, "apply", {file, choices, reviewed: changes});
+          return context.fetchPage(context.current());
+        }, "Settings imported"),
+      });
+    }, null, false);
+  }
+
   const dataActions = {
+    "data-export": (_element, context) => reviewExport(context),
+    "data-import": (_element, context) => {
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = ".json";
+      picker.onchange = () => {
+        if (picker.files.length) reviewImport(context, picker.files[0]);
+      };
+      picker.click();
+    },
     "data-name": (element, context) => {
       dialogDraft["data-name"] = element.dataset.value || "";
       window.FlowSettings.modal({

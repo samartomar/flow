@@ -66,6 +66,7 @@ MAX_BODY = 64 * 1024
 # An editor save carries both the original and edited document. Allow for
 # multi-byte text and JSON escaping without widening unrelated settings routes.
 WRITING_BODY_LIMITS = {
+    "/api/settings/transfer": 256 * 1024,  # JSON plus both sides of the review
     "/api/flow-window/editor": 2 * 1024 * 1024,
     "/api/transforms/preview": 640 * 1024,
     "/api/transforms/replace": 640 * 1024,

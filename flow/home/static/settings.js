@@ -208,9 +208,12 @@
       },
       "settings-modal-confirm": (_el, context) => {
         const accept = layer?.onConfirm;
+        const dialog = document.querySelector("[data-settings-modal]");
+        const choices = Array.from(dialog?.querySelectorAll("input[name=choice]:checked") || [],
+          input => input.value);
         layer = null;
         context.redraw();
-        accept?.();
+        accept?.(choices);
       },
     },
   };

@@ -24,10 +24,52 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'settings_ask_live', 'report_preview', 'set_this_mac', 'set_mic_order', '_languages', 'set_languages', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
+
+    def transfer(self, body):
+        import json
+        from flow import portable
+        from flow.exports import save_download
+
+        profile = self.api._need_profile()
+        path = self.api.home.lexicon_path
+
+        def run():
+            action = body.get("action")
+            categories = body.get("categories")
+            if action == "review":
+                return portable.export(profile, path, portable.CATEGORIES)
+            if action in ("export", "download") and isinstance(categories, list):
+                data = portable.export(profile, path, categories)
+                text = json.dumps(data, ensure_ascii=False, indent=2)
+                if action == "download":
+                    reviewed = body.get("reviewed")
+                    if not isinstance(reviewed, dict):
+                        raise ValueError("Review before exporting.")
+                    if any(data[c] != reviewed.get(c) for c in categories):
+                        raise _api.ApiError("Your settings changed. Review them again.")
+                    return {"name": save_download("Flow-settings", ".json", text.encode())}
+                return {"file": text}
+            if action in ("preview", "apply") and isinstance(body.get("file"), str):
+                data = portable.loads(body["file"])
+                if action == "preview":
+                    return portable.preview(profile, path, data)
+                current = portable.preview(profile, path, data)
+                if current["changes"] != body.get("reviewed"):
+                    raise _api.ApiError("Your settings changed. Review the file again.")
+                portable.apply(profile, path, data, body.get("choices"))
+                return {"applied": True}
+            raise ValueError("Choose a transfer action.")
+
+        try:
+            return self.api._call(run)
+        except OSError as exc:
+            raise _api.ApiError("Check access to your settings and Downloads folders.") from exc
+        except (ValueError, RecursionError) as exc:
+            raise _api.ApiError("Check the settings file and selected categories.") from exc
 
     def settings(self, _body: dict) -> dict:
         from ..audio import input_devices
@@ -462,7 +504,8 @@ class SettingsService:
 
     def set_theme(self, body: dict) -> dict:
         theme = body.get("theme")
-        if theme not in ("light", "dark", "system"):
+        from flow.profile import THEMES
+        if theme not in THEMES:
             raise ApiError("the theme is light, dark or system")
         profile = self.api._need_profile()
         self.api._call(lambda: setattr(profile, "theme", theme))

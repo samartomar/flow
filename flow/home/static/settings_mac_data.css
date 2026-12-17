@@ -108,3 +108,12 @@ body.flow-text-size-200 { zoom: 200%; }
 }
 
 .settings-modal .btn-danger:hover { background: var(--wrong-mark); }
+
+.settings-modal .transfer-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
