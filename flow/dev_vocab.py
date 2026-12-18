@@ -88,6 +88,7 @@ class _AliasRule:
     domain: str
     target: str
     min_anchors: int
+    require_low_conf: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,10 +239,11 @@ class DevVocabCorrector:
                     if not isinstance(wrong, str):
                         continue
                     if isinstance(spec, str):
-                        target, min_anchors = spec, 1
+                        target, min_anchors, require_low_conf = spec, 1, False
                     elif isinstance(spec, Mapping):
                         target = str(spec.get("to", "")).strip()
                         min_anchors = int(spec.get("min_anchors", 1))
+                        require_low_conf = bool(spec.get("require_low_conf", False))
                     else:
                         continue
                     if not target:
@@ -251,7 +253,12 @@ class DevVocabCorrector:
                         continue
                     self._max_alias_len = max(self._max_alias_len, len(key))
                     alias_map.setdefault(key, []).append(
-                        _AliasRule(domain=domain, target=target, min_anchors=min_anchors)
+                        _AliasRule(
+                            domain=domain,
+                            target=target,
+                            min_anchors=min_anchors,
+                            require_low_conf=require_low_conf,
+                        )
                     )
 
             no_phonetic = {
@@ -461,6 +468,7 @@ class DevVocabCorrector:
 
         replacements: list[tuple[int, int, str]] = []
         taken_spans: list[tuple[int, int]] = list(protected)
+        aligned = _align_word_scores(tokens, word_scores) if word_scores else None
 
         # Stage A: Explicit known misrecognition phrases (longest match first).
         max_len = min(self._max_alias_len, n)
@@ -475,6 +483,11 @@ class DevVocabCorrector:
                 # Pick first satisfied rule; require independent anchors outside [i, i+length).
                 chosen: str | None = None
                 for rule in rules:
+                    if rule.require_low_conf:
+                        if aligned is None or not any(
+                            self._is_low_confidence(aligned[k]) for k in range(i, i + length)
+                        ):
+                            continue
                     if rule.min_anchors <= 0 or (
                         self._independent_anchor_count(anchor_hits, rule.domain, i, i + length)
                         >= rule.min_anchors
@@ -487,8 +500,7 @@ class DevVocabCorrector:
 
         # Stage B: Confidence-gated phonetic fallback (only when domains are active and
         # per-word ASR scores are available).
-        if anchor_hits and word_scores:
-            aligned = _align_word_scores(tokens, word_scores)
+        if anchor_hits and aligned is not None:
             for i, tok in enumerate(tokens):
                 c0, c1 = tok.start, tok.end
                 if _overlaps((c0, c1), taken_spans):
