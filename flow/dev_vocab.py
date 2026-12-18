@@ -30,14 +30,13 @@ from .phonetic import double_metaphone, similarity
 VOCAB_PATH = Path(__file__).resolve().parent / "dev_vocab.json"
 
 #: Default thresholds swept against stock Parakeet v2-gpu (Metal) and v2-int8 (ONNX CPU)
-#: on the developer-dictation + ambiguous-negative + 300-clip EDACC benchmark:
-#:   - v2-gpu word conf (min over subwords): misses p50=0.631, negatives min=0.761
-#:     -> word_conf_max=0.62: 76.6% audio term error reduction, 100% prec, 0/300 EDACC changed.
-#:   - v2-int8 token logprob (mean over subwords): misses p50=-0.166 / p25=-0.332,
-#:     negatives p10=-0.015 / p50=-0.0001
-#:     -> token_logprob_max=-0.25: 63.5% audio term error reduction, 100% prec, 0/300 EDACC changed.
+#: on the developer-dictation + ambiguous-negative + held-out + 300-clip EDACC benchmarks:
+#:   - v2-gpu word conf (min token prob): misses p50=0.631, negatives min=0.761
+#:     -> word_conf_max=0.62
+#:   - v2-int8 token min_score (min token log-prob, matching parakeet.cpp's min-over-tokens
+#:     aggregation): ln(0.62) ≈ -0.48 puts CPU and GPU on the same mathematical scale.
 DEFAULT_WORD_CONF_MAX = 0.62
-DEFAULT_TOKEN_LOGPROB_MAX = -0.25
+DEFAULT_TOKEN_LOGPROB_MAX = -0.48
 DEFAULT_PHONETIC_MIN_SIM = 0.75
 
 #: Token pattern keeping dotted/hyphenated tech identifiers (`pyproject.toml`, `next.js`,
@@ -125,6 +124,7 @@ def _align_word_scores(
             break
         # Look ahead up to 3 word_scores entries for a matching normalized token.
         found = -1
+        consumed = True
         limit = min(n_ws, ws_idx + 4)
         for j in range(ws_idx, limit):
             raw_w = str(word_scores[j].get("word", ""))
@@ -132,13 +132,23 @@ def _align_word_scores(
             if w_norm == tok.norm or (w_norm and tok.norm in w_norm.split()):
                 found = j
                 break
+            # Handle merged SentencePiece tokens where a subword lacked a leading space
+            # (e.g. `Trifigingress` while text has `Trifig ingress`).
+            if w_norm and len(tok.norm) >= 3 and w_norm.startswith(tok.norm):
+                found = j
+                consumed = False
+                break
+            if w_norm and len(tok.norm) >= 3 and w_norm.endswith(tok.norm):
+                found = j
+                break
         if found >= 0:
             entry = word_scores[found]
-            score = entry.get("score")
             scale = str(entry.get("scale", "word"))
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                aligned[t_idx] = (float(score), scale)
-            ws_idx = found + 1
+            raw_score = entry.get("score")
+            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+                aligned[t_idx] = (float(raw_score), scale)
+            if consumed:
+                ws_idx = found + 1
     return aligned
 
 
@@ -320,14 +330,27 @@ class DevVocabCorrector:
         tok_start: int,
         tok_end: int,
     ) -> int:
-        """Count distinct anchor spans in `domain` that do not overlap `[tok_start, tok_end)`."""
+        """Count maximum non-overlapping anchor spans in `domain` outside `[tok_start, tok_end)`.
+
+        Prevents overlapping multi-word and single-word anchors (e.g. `helm` inside
+        `helm chart`) from double-counting a single phrase as two independent anchors.
+        """
         spans = anchor_hits.get(domain)
         if not spans:
             return 0
+        outside = [
+            (s0, e0) for s0, e0 in spans
+            if e0 <= tok_start or s0 >= tok_end
+        ]
+        if not outside:
+            return 0
+        outside.sort(key=lambda span: (span[1], span[0]))
         count = 0
-        for s0, e0 in spans:
-            if e0 <= tok_start or s0 >= tok_end:
+        last_end = -1
+        for s0, e0 in outside:
+            if s0 >= last_end:
                 count += 1
+                last_end = e0
         return count
 
     def _is_low_confidence(self, score_entry: tuple[float, str] | None) -> bool:

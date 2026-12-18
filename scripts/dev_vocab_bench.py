@@ -775,7 +775,7 @@ def sweep(variant: str = "v2-gpu") -> None:
                 )
     else:
         print(f"{'tlp':>6} {'sim':>5} {'aud_red%':>8} {'txt_ok':>7} {'neg_fp':>6} {'edacc_d':>8} {'prec%':>7} {'p95ms':>7}")
-        for tlp in (-0.70, -0.55, -0.48, -0.35, -0.25):
+        for tlp in (-0.80, -0.65, -0.55, -0.48, -0.40):
             for ps in (0.74, 0.75, 0.78, 0.82):
                 m = evaluate(phonetic_min_sim=ps, variant=variant, token_logprob_max=tlp, verbose=False)
                 neg_fp = m["audio_neg_changed"] + m["text_neg_changed"] + m["edacc_clips_changed"]

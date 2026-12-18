@@ -120,6 +120,47 @@ class DevVocabCorrectorTests(unittest.TestCase):
         self.assertIn("kubectl", self.corrector.apply(heard, word_scores=low_lp))
         self.assertEqual(self.corrector.apply(heard, word_scores=high_lp), heard)
 
+    def test_onnx_min_token_score_recovers_pkce_matching_gpu(self) -> None:
+        # Regression for #89: multi-subword misrecognitions like EKCE have a low min
+        # subword log-prob (-0.767 <= -0.48), matching GPU's min-over-tokens confidence.
+        heard = "Refactor the OAuth middleware to use EKCE instead of the implicit grant."
+        ws = [{"word": "EKCE", "score": -0.767, "scale": "token"}]
+        self.assertIn("PKCE", self.corrector.apply(heard, word_scores=ws))
+
+        # High confidence stays preserved.
+        ws_confident = [{"word": "EKCE", "score": -0.12, "scale": "token"}]
+        self.assertEqual(self.corrector.apply(heard, word_scores=ws_confident), heard)
+
+        # Ordinary English sentence with no auth domain stays untouched even with low score.
+        ordinary = "Please check EKCE tomorrow morning."
+        self.assertEqual(self.corrector.apply(ordinary, word_scores=ws), ordinary)
+
+    def test_overlapping_anchors_do_not_double_count_in_mixed_speech(self) -> None:
+        # "Helm" inside "Helm chart" is one phrase, not two independent anchors;
+        # `communities -> Kubernetes` (min_anchors=2) must NOT fire in mixed speech.
+        mixed = "Check the Helm chart and thank the local communities for their support."
+        self.assertEqual(self.corrector.apply(mixed), mixed)
+
+    def test_merged_sentencepiece_token_alignment(self) -> None:
+        heard = "Check kubectl logs for the Trifig ingress pod and reload the YAML config."
+        ws = [
+            {"word": "Trifigingress", "score": -0.841, "scale": "token"},
+        ]
+        out = self.corrector.apply(heard, word_scores=ws)
+        self.assertIn("Traefik ingress", out)
+
+    def test_token_word_scores_uses_min_subword_logprob(self) -> None:
+        result = SimpleNamespace(
+            text="use EKCE",
+            tokens=["▁use", "▁E", "K", "C", "E"],
+            logprobs=[-0.01, -0.77, -0.05, -0.06, -0.07],
+        )
+        scores = parakeet.token_word_scores(result)
+        self.assertEqual(scores, [
+            {"word": "use", "score": -0.01, "scale": "token"},
+            {"word": "EKCE", "score": -0.77, "scale": "token"},
+        ])
+
     def test_user_lexicon_precedence_and_span_protection(self) -> None:
         # User explicitly wants `pytest -> pie test` and `communities -> my-team`.
         text = "Run pytest on the FastAPI endpoints for communities cluster Helm deployment."

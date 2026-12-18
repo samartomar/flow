@@ -1189,7 +1189,8 @@ def mean_logprob(result) -> float | None:
 
 
 def token_word_scores(result) -> list[dict]:
-    """Group SentencePiece tokens into the displayed words, retaining their log-probs."""
+    """Group SentencePiece tokens into displayed words, taking min subword log-prob
+    (matching parakeet.cpp's min-over-tokens word confidence)."""
     tokens = getattr(result, "tokens", None)
     probs = getattr(result, "logprobs", None)
     text = (getattr(result, "text", "") or "").strip()
@@ -1215,7 +1216,7 @@ def token_word_scores(result) -> list[dict]:
             word, scores = grouped[-1]
             grouped[-1] = (word + piece, scores)
         grouped[-1][1].append(float(score))
-    return [{"word": word, "score": float(np.mean(scores)), "scale": "token"}
+    return [{"word": word, "score": float(np.min(scores)), "scale": "token"}
             for word, scores in grouped if scores]
 
 
