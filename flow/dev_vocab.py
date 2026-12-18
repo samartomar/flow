@@ -81,6 +81,7 @@ class _Token:
     end: int
     raw: str
     norm: str
+    sent_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -103,11 +104,19 @@ def _norm_token(word: str) -> str:
     return word.strip(".,!?;:\"'()[]{}").lower()
 
 
+_SENT_BREAK_RE = re.compile(r"[.!?\n\r]")
+
+
 def _tokenize(text: str) -> list[_Token]:
-    return [
-        _Token(m.start(), m.end(), m.group(0), m.group(0).lower())
-        for m in _TOKEN_RE.finditer(text)
-    ]
+    tokens: list[_Token] = []
+    sent_id = 0
+    prev_end = 0
+    for m in _TOKEN_RE.finditer(text):
+        if tokens and _SENT_BREAK_RE.search(text[prev_end:m.start()]):
+            sent_id += 1
+        tokens.append(_Token(m.start(), m.end(), m.group(0), m.group(0).lower(), sent_id))
+        prev_end = m.end()
+    return tokens
 
 
 def _align_word_scores(
@@ -337,11 +346,13 @@ class DevVocabCorrector:
             phonetic_min_sim=phonetic_min_sim,
         )
 
-    def _detect_anchors(self, text: str, tokens: Sequence[_Token]) -> dict[str, list[tuple[int, int]]]:
-        """Return `{domain: [(tok_start, tok_end), ...]}` for all anchor occurrences."""
+    def _detect_anchors(
+        self, text: str, tokens: Sequence[_Token]
+    ) -> dict[str, list[tuple[int, int, int]]]:
+        """Return `{domain: [(tok_start, tok_end, sent_id), ...]}` for all anchor occurrences."""
         n = len(tokens)
         norms = [t.norm for t in tokens]
-        hits: dict[str, list[tuple[int, int]]] = {}
+        hits: dict[str, list[tuple[int, int, int]]] = {}
         max_len = min(self._max_anchor_len, n)
         for length in range(1, max_len + 1):
             for i in range(n - length + 1):
@@ -349,29 +360,31 @@ class DevVocabCorrector:
                     continue
                 domains = self._anchor_index.get(tuple(norms[i:i + length]))
                 if domains:
-                    span = (i, i + length)
+                    span = (i, i + length, tokens[i].sent_id)
                     for d in domains:
                         hits.setdefault(d, []).append(span)
         return hits
 
     @staticmethod
     def _independent_anchor_count(
-        anchor_hits: Mapping[str, Sequence[tuple[int, int]]],
+        anchor_hits: Mapping[str, Sequence[tuple[int, int, int]]],
         domain: str,
         tok_start: int,
         tok_end: int,
+        sent_id: int,
     ) -> int:
-        """Count maximum non-overlapping anchor spans in `domain` outside `[tok_start, tok_end)`.
+        """Count maximum non-overlapping anchor spans in `domain` within the same sentence
+        outside `[tok_start, tok_end)`.
 
-        Prevents overlapping multi-word and single-word anchors (e.g. `helm` inside
-        `helm chart`) from double-counting a single phrase as two independent anchors.
+        Prevents both overlapping anchors (`helm` inside `helm chart`) from double-counting
+        and anchors in one sentence from leaking into an unrelated sentence.
         """
         spans = anchor_hits.get(domain)
         if not spans:
             return 0
         outside = [
-            (s0, e0) for s0, e0 in spans
-            if e0 <= tok_start or s0 >= tok_end
+            (s0, e0) for s0, e0, sid in spans
+            if sid == sent_id and (e0 <= tok_start or s0 >= tok_end)
         ]
         if not outside:
             return 0
@@ -472,19 +485,20 @@ class DevVocabCorrector:
             return None
         return best_term
 
-    def apply(
+    def apply_with_edits(
         self,
         text: str,
         *,
         word_scores: Sequence[Mapping[str, object]] = (),
         protected: Sequence[tuple[int, int]] = (),
-    ) -> str:
-        """Apply contextual developer vocabulary corrections to `text`."""
+    ) -> tuple[str, list[tuple[int, int, str, str]]]:
+        """Apply contextual developer vocabulary corrections and return
+        `(corrected_text, [(char_start, char_end, original, replacement), ...])`."""
         if not text:
-            return text
+            return text, []
         tokens = _tokenize(text)
         if not tokens:
-            return text
+            return text, []
 
         anchor_hits = self._detect_anchors(text, tokens)
         norms = [t.norm for t in tokens]
@@ -506,7 +520,8 @@ class DevVocabCorrector:
                 c0, c1 = tokens[i].start, tokens[i + length - 1].end
                 if _overlaps((c0, c1), taken_spans):
                     continue
-                # Pick first satisfied rule; require independent anchors outside [i, i+length).
+                sent_id = tokens[i].sent_id
+                # Pick first satisfied rule; require independent anchors in the same sentence.
                 chosen: str | None = None
                 for rule in rules:
                     if rule.require_low_conf:
@@ -515,7 +530,9 @@ class DevVocabCorrector:
                         ):
                             continue
                     if rule.min_anchors <= 0 or (
-                        self._independent_anchor_count(anchor_hits, rule.domain, i, i + length)
+                        self._independent_anchor_count(
+                            anchor_hits, rule.domain, i, i + length, sent_id
+                        )
                         >= rule.min_anchors
                     ):
                         chosen = _preserve_lead_case(text[c0:c1], rule.target)
@@ -535,7 +552,7 @@ class DevVocabCorrector:
                     continue
                 active = [
                     d for d in anchor_hits
-                    if self._independent_anchor_count(anchor_hits, d, i, i + 1) >= 1
+                    if self._independent_anchor_count(anchor_hits, d, i, i + 1, tok.sent_id) >= 1
                 ]
                 if not active:
                     continue
@@ -545,9 +562,10 @@ class DevVocabCorrector:
                     taken_spans.append((c0, c1))
 
         if not replacements:
-            return text
+            return text, []
 
         replacements.sort(key=lambda r: r[0])
+        edits = [(c0, c1, text[c0:c1], repl) for c0, c1, repl in replacements]
         parts: list[str] = []
         cursor = 0
         for c0, c1, repl in replacements:
@@ -555,7 +573,17 @@ class DevVocabCorrector:
             parts.append(repl)
             cursor = c1
         parts.append(text[cursor:])
-        return "".join(parts)
+        return "".join(parts), edits
+
+    def apply(
+        self,
+        text: str,
+        *,
+        word_scores: Sequence[Mapping[str, object]] = (),
+        protected: Sequence[tuple[int, int]] = (),
+    ) -> str:
+        """Apply contextual developer vocabulary corrections to `text`."""
+        return self.apply_with_edits(text, word_scores=word_scores, protected=protected)[0]
 
 
 _DEFAULT_LOCK = threading.Lock()

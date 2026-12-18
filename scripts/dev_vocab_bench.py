@@ -573,36 +573,33 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
             model.stop()
 
 
-def _score_edits_positionally(
-    ref: str, before: str, after: str
+def _score_replacements_positionally(
+    ref: str,
+    before: str,
+    edits: list[tuple[int, int, str, str]],
 ) -> list[tuple[str, str, bool]]:
-    """Score each individual edit positionally against `ref` (no substring blind spot).
+    """Score each individual corrector replacement record in isolation against `ref`.
 
-    An edit is a true positive iff applying it in isolation strictly reduces `wer_counts`
-    against `ref`, or preserves WER while improving exact case alignment against `ref`.
+    Operating directly on `DevVocabCorrector.apply_with_edits()` records prevents
+    adjacent edits (e.g. one valid fix next to one false positive) from merging into
+    a single SequenceMatcher opcode and masking the false positive.
     """
-    a, b = before.split(), after.split()
-    sm = difflib.SequenceMatcher(None, a, b)
     eb, _ = wer_counts(ref, before)
     ref_words = ref.split()
-    case_before = difflib.SequenceMatcher(None, ref_words, a).ratio()
+    before_words = before.split()
+    case_before = difflib.SequenceMatcher(None, ref_words, before_words).ratio()
     scored: list[tuple[str, str, bool]] = []
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            continue
-        old = " ".join(a[i1:i2])
-        new = " ".join(b[j1:j2])
-        single_words = a[:i1] + b[j1:j2] + a[i2:]
-        single_text = " ".join(single_words)
+    for c0, c1, orig, repl in edits:
+        single_text = before[:c0] + repl + before[c1:]
         ea, _ = wer_counts(ref, single_text)
         if ea < eb:
             ok = True
         elif ea > eb:
             ok = False
         else:
-            case_after = difflib.SequenceMatcher(None, ref_words, single_words).ratio()
+            case_after = difflib.SequenceMatcher(None, ref_words, single_text.split()).ratio()
             ok = case_after > case_before
-        scored.append((old, new, ok))
+        scored.append((orig, repl, ok))
     return scored
 
 
@@ -655,7 +652,7 @@ def evaluate(
 
     for c in pos_clips:
         t0 = time.perf_counter()
-        out = corrector.apply(c["cleaned"], word_scores=c["word_scores"])
+        out, edits = corrector.apply_with_edits(c["cleaned"], word_scores=c["word_scores"])
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
         audio_total_terms += len(c["terms"])
@@ -670,7 +667,7 @@ def evaluate(
         audio_pos_err_after += ea
         audio_pos_words += wb
 
-        for old, new, ok in _score_edits_positionally(c["ref"], c["cleaned"], out):
+        for old, new, ok in _score_replacements_positionally(c["ref"], c["cleaned"], edits):
             if ok:
                 audio_edit_tp += 1
             else:
@@ -693,12 +690,12 @@ def evaluate(
 
     for c in neg_clips:
         t0 = time.perf_counter()
-        out = corrector.apply(c["cleaned"], word_scores=c["word_scores"])
+        out, edits = corrector.apply_with_edits(c["cleaned"], word_scores=c["word_scores"])
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         if out != c["cleaned"]:
             audio_neg_changed += 1
             audio_fp += 1
-            audio_edit_fp += max(1, len(_score_edits_positionally(c["ref"], c["cleaned"], out)))
+            audio_edit_fp += max(1, len(edits))
             if verbose:
                 print(f"  [AUDIO NEG FP] {c['id']}: {c['cleaned']!r} -> {out!r}")
 
