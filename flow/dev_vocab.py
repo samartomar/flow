@@ -178,6 +178,28 @@ def _metaphone_close(a: str, b: str) -> bool:
     return True
 
 
+def _is_contiguous_phrase(text: str, tokens: Sequence[_Token], start: int, end: int) -> bool:
+    """True when adjacent tokens in `[start, end)` are separated only by whitespace.
+
+    Prevents multi-word aliases and anchors from crossing sentence or clause boundaries
+    such as periods, commas, semicolons, or newlines.
+    """
+    for k in range(start, end - 1):
+        gap = text[tokens[k].end:tokens[k + 1].start]
+        if not gap or not gap.isspace() or "\n" in gap or "\r" in gap:
+            return False
+    return True
+
+
+def _preserve_lead_case(original: str, replacement: str) -> str:
+    """Preserve sentence-initial capitalization on an unchanged leading word."""
+    if not original or not replacement or not original[0].isupper() or not replacement[0].islower():
+        return replacement
+    orig_first = original.split(None, 1)[0]
+    repl_first = replacement.split(None, 1)[0]
+    if orig_first.lower() == repl_first.lower():
+        return replacement[0].upper() + replacement[1:]
+    return replacement
 def _overlaps(a: tuple[int, int], spans: Sequence[tuple[int, int]]) -> bool:
     s0, e0 = a
     return any(s0 < e1 and s1 < e0 for s1, e1 in spans)
@@ -315,7 +337,7 @@ class DevVocabCorrector:
             phonetic_min_sim=phonetic_min_sim,
         )
 
-    def _detect_anchors(self, tokens: Sequence[_Token]) -> dict[str, list[tuple[int, int]]]:
+    def _detect_anchors(self, text: str, tokens: Sequence[_Token]) -> dict[str, list[tuple[int, int]]]:
         """Return `{domain: [(tok_start, tok_end), ...]}` for all anchor occurrences."""
         n = len(tokens)
         norms = [t.norm for t in tokens]
@@ -323,6 +345,8 @@ class DevVocabCorrector:
         max_len = min(self._max_anchor_len, n)
         for length in range(1, max_len + 1):
             for i in range(n - length + 1):
+                if length > 1 and not _is_contiguous_phrase(text, tokens, i, i + length):
+                    continue
                 domains = self._anchor_index.get(tuple(norms[i:i + length]))
                 if domains:
                     span = (i, i + length)
@@ -462,7 +486,7 @@ class DevVocabCorrector:
         if not tokens:
             return text
 
-        anchor_hits = self._detect_anchors(tokens)
+        anchor_hits = self._detect_anchors(text, tokens)
         norms = [t.norm for t in tokens]
         n = len(tokens)
 
@@ -476,6 +500,8 @@ class DevVocabCorrector:
             for i in range(n - length + 1):
                 rules = self._alias_index.get(tuple(norms[i:i + length]))
                 if not rules:
+                    continue
+                if length > 1 and not _is_contiguous_phrase(text, tokens, i, i + length):
                     continue
                 c0, c1 = tokens[i].start, tokens[i + length - 1].end
                 if _overlaps((c0, c1), taken_spans):
@@ -492,7 +518,7 @@ class DevVocabCorrector:
                         self._independent_anchor_count(anchor_hits, rule.domain, i, i + length)
                         >= rule.min_anchors
                     ):
-                        chosen = rule.target
+                        chosen = _preserve_lead_case(text[c0:c1], rule.target)
                         break
                 if chosen is not None and chosen != text[c0:c1]:
                     replacements.append((c0, c1, chosen))

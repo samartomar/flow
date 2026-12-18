@@ -58,8 +58,8 @@ class DevVocabCorrectorTests(unittest.TestCase):
                 "Run pytest on the FastAPI endpoints and check mypy errors.",
             ),
             (
-                "Migrate the my sequel tables to post gress and cache reads in red is.",
-                "Migrate the MySQL tables to Postgres and cache reads in Redis.",
+                "Migrate the post gress tables and verify the sequel light cache.",
+                "Migrate the Postgres tables and verify the SQLite cache.",
             ),
             (
                 "Configure type script with web pack and e s lint in the React app.",
@@ -157,11 +157,41 @@ class DevVocabCorrectorTests(unittest.TestCase):
             "Scale the Kubernetes cluster while the local communities host the festival.",
             "Compile the Rust binary before we book the hotel in Tokyo.",
             "Ask Sergei to review the Rust crate in Cargo.toml.",
+            "The cargo flight connects Seattle with Tokyo.",
+            "After the GitHub review, have Jason file a report.",
+            "The Rust team met with Tokyo officials.",
+            "After the GitHub review, thank Jason. File the report tomorrow.",
         ]
         for sentence in protected_cases:
             with self.subTest(sentence=sentence):
                 ws = [{"word": w, "score": 0.99, "scale": "word"} for w in sentence.split()]
                 self.assertEqual(self.corrector.apply(sentence, word_scores=ws), sentence)
+
+    def test_multi_word_aliases_never_cross_punctuation_or_lose_lead_case(self) -> None:
+        # Sentence boundary must never be crossed by a multi-word alias.
+        cross = "Check the Helm chart for communities. Operator logs are clean."
+        self.assertEqual(self.corrector.apply(cross), cross)
+
+        # Sentence-initial capitalization is preserved on unchanged leading words.
+        lead = "Bump tokyo in Cargo.toml before running clippy."
+        self.assertEqual(self.corrector.apply(lead), "Bump Tokio in Cargo.toml before running clippy.")
+
+    def test_shipped_require_low_conf_aliases_protect_confident_ordinary_speech(self) -> None:
+        # "red is" in databases domain requires low ASR confidence.
+        mixed = "Check the Postgres theme because the red is too bright."
+        high_ws = [{"word": w, "score": 0.99, "scale": "word"} for w in mixed.split()]
+        self.assertEqual(self.corrector.apply(mixed, word_scores=high_ws), mixed)
+
+        # Same alias fires when ASR confidence is low on "red"/"is".
+        misheard = "Check the Postgres index and cache reads in red is."
+        low_ws = [
+            {"word": w, "score": 0.45 if w.strip(".").lower() in {"red", "is"} else 0.99, "scale": "word"}
+            for w in misheard.split()
+        ]
+        self.assertEqual(
+            self.corrector.apply(misheard, word_scores=low_ws),
+            "Check the Postgres index and cache reads in Redis.",
+        )
 
     def test_require_low_conf_alias_gate(self) -> None:
         custom = DevVocabCorrector({

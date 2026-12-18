@@ -573,14 +573,37 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
             model.stop()
 
 
-def _word_edits(before: str, after: str) -> list[tuple[str, str]]:
+def _score_edits_positionally(
+    ref: str, before: str, after: str
+) -> list[tuple[str, str, bool]]:
+    """Score each individual edit positionally against `ref` (no substring blind spot).
+
+    An edit is a true positive iff applying it in isolation strictly reduces `wer_counts`
+    against `ref`, or preserves WER while improving exact case alignment against `ref`.
+    """
     a, b = before.split(), after.split()
     sm = difflib.SequenceMatcher(None, a, b)
-    return [
-        (" ".join(a[i1:i2]), " ".join(b[j1:j2]))
-        for tag, i1, i2, j1, j2 in sm.get_opcodes()
-        if tag != "equal"
-    ]
+    eb, _ = wer_counts(ref, before)
+    ref_words = ref.split()
+    case_before = difflib.SequenceMatcher(None, ref_words, a).ratio()
+    scored: list[tuple[str, str, bool]] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        old = " ".join(a[i1:i2])
+        new = " ".join(b[j1:j2])
+        single_words = a[:i1] + b[j1:j2] + a[i2:]
+        single_text = " ".join(single_words)
+        ea, _ = wer_counts(ref, single_text)
+        if ea < eb:
+            ok = True
+        elif ea > eb:
+            ok = False
+        else:
+            case_after = difflib.SequenceMatcher(None, ref_words, single_words).ratio()
+            ok = case_after > case_before
+        scored.append((old, new, ok))
+    return scored
 
 
 def evaluate(
@@ -647,9 +670,8 @@ def evaluate(
         audio_pos_err_after += ea
         audio_pos_words += wb
 
-        ref_low = c["ref"].lower()
-        for old, new in _word_edits(c["cleaned"], out):
-            if new.strip(".,!?;:").lower() in ref_low:
+        for old, new, ok in _score_edits_positionally(c["ref"], c["cleaned"], out):
+            if ok:
                 audio_edit_tp += 1
             else:
                 audio_edit_fp += 1
@@ -676,7 +698,7 @@ def evaluate(
         if out != c["cleaned"]:
             audio_neg_changed += 1
             audio_fp += 1
-            audio_edit_fp += max(1, len(_word_edits(c["cleaned"], out)))
+            audio_edit_fp += max(1, len(_score_edits_positionally(c["ref"], c["cleaned"], out)))
             if verbose:
                 print(f"  [AUDIO NEG FP] {c['id']}: {c['cleaned']!r} -> {out!r}")
 
