@@ -173,7 +173,7 @@
         "seaorm", "rayon", "crossbeam", "parking_lot", "anyhow", "thiserror", "tracing",
         "clap", "rustup", "rustfmt", "rustc", "rust-analyzer", "crate", "crates",
         "borrow checker", "lifetime", "trait", "traits", "impl", "struct", "enum",
-        "async", "runtime", "toolchain", "derive", "serialize", "deserialize", "wasm",
+        "async", "runtime", "toolchain", "tool chain", "derive", "serialize", "deserialize", "wasm",
         "bindgen", "maturin", "pyo3", "tauri", "bevy", "leptos", "yew", "dioxus", "egui"
       ],
       "aliases": {
@@ -356,7 +356,7 @@
       ],
       "no_phonetic": [
         "Prisma", "Drizzle", "Snowflake", "Iceberg", "Pulsar", "NATS", "Pinecone",
-        "Parquet", "TiDB", "Neo4j", "Kafka"
+        "TiDB", "Neo4j", "Kafka"
       ]
     },
     "git_cicd": {
