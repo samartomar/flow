@@ -156,11 +156,11 @@ class NotesInteraction(unittest.TestCase):
             expect(p.locator('[data-provider="agy"] .agent-status')).to_have_text("Connected")
             self.assertEqual(calls, [("agy", ["login"])])
             model = p.get_by_label("Antigravity model", exact=True)
-            expect(model.locator("option")).to_have_count(3)
+            expect(model.locator("option")).to_have_count(4)
             expect(model.locator("option:checked")).to_have_text("CLI default")
             kiro = p.get_by_label("Kiro CLI model", exact=True)
             expect(kiro.locator("option:checked")).to_have_text("CLI default")
-            expect(kiro.locator("option")).to_have_count(2)
+            expect(kiro.locator("option")).to_have_count(3)
             with p.expect_response("**/api/agents/preferences"):
                 model.select_option(label="Gemini Example")
             p.get_by_role("button", name="Use Antigravity", exact=True).click()
@@ -172,6 +172,41 @@ class NotesInteraction(unittest.TestCase):
             self.visit("ask&section=editor")
             expect(p.locator(".chat-provider")).to_have_text("Antigravity")
             expect(p.locator(".chat-workspace select")).to_have_count(1)
+
+    def test_provider_cards_edit_custom_models_independently(self):
+        from unittest.mock import patch
+        from flow.agent_catalog import Catalog
+
+        catalog = {name: {"status": "connected", "models": {"example": levels}}
+                   for name, levels in [("codex", ["low", "high"]), ("claude", ["low", "high"]),
+                                        ("agy", []), ("kiro-cli", [])]}
+        with patch.object(Catalog, "read", return_value=catalog):
+            self.visit("settings&section=agent")
+            p = self.p
+            cards = p.locator(".agent-card")
+            expect(cards.locator('[data-settings-change="agent-model"] option:last-child')).to_have_text(
+                ["Custom…"] * 4)
+            codex = p.locator('[data-provider="codex"]')
+            model = codex.get_by_label("Codex model", exact=True)
+            editor = codex.get_by_label("Custom Codex model")
+            model.select_option(label="Custom…")
+            expect(editor).to_be_focused()
+            expect(cards.locator(".agent-editor:visible")).to_have_count(1)
+            editor.fill("discard-this")
+            codex.get_by_role("button", name="Cancel").click()
+            expect(editor).to_be_hidden()
+            expect(model).to_have_value("")
+            model.select_option(label="Custom…")
+            editor.fill("  my-custom-model  ")
+            codex.get_by_role("button", name="Save").click()
+            expect(model).to_have_value("my-custom-model")
+            expect(editor).to_be_hidden()
+            self.assertEqual(self.h.profile.agents["models"]["codex"], "my-custom-model")
+            p.get_by_role("button", name="About Antigravity").click()
+            expect(p.locator('[data-provider="agy"] .agent-hint')).to_be_visible()
+            for width in (1120, 640):
+                p.set_viewport_size({"width": width, "height": 720})
+                self.assertTrue(cards.evaluate_all("rows => rows.every(r => r.scrollWidth <= r.clientWidth)"))
 
     def test_workspace_switch_is_explicit_and_moves_only_the_draft(self):
         from unittest.mock import patch

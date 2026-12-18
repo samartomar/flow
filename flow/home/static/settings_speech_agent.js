@@ -168,6 +168,7 @@
   const login = {codex:"ChatGPT",claude:"Claude",agy:"Google","kiro-cli":"AWS Builder ID"};
   const statuses = {checking:"Checking…", connected:"Connected", "signed-out":"Sign in needed",
     "signing-in":"Finish in your browser…", missing:"Not installed", unknown:"Couldn’t verify"};
+  const customDrafts = new Map();
   let catalog = {}, poll, generation=0;
   function discover(context, body={}, signIn=false) {
     clearTimeout(poll);
@@ -178,18 +179,13 @@
       catalog=result;
       if(changed) {
         const field=document.activeElement;
-        const editing=field?.closest?.(".agent-card details");
-        const provider=editing?.closest(".agent-card")?.dataset.provider;
-        const draft=field?.value;
+        const provider=field?.dataset?.customProvider;
+        const caret=provider ? [field.selectionStart, field.selectionEnd] : null;
         context.redraw();
-        if(provider && field.tagName==="INPUT"){
-          const details=document.querySelector(`.agent-card[data-provider="${provider}"] details`);
-          if(details){
-            details.open=true;
-            const input=details.querySelector("input");
-            input.value=draft;
-            input.focus({preventScroll:true});
-          }
+        if(provider){
+          const input=document.querySelector(`[data-custom-provider="${provider}"]`);
+          input?.focus({preventScroll:true});
+          input?.setSelectionRange(...caret);
         }
       }
       if(Object.values(result).some(row=>["signing-in","checking"].includes(row.status)))
@@ -208,6 +204,7 @@
     `<option value="${esc(v)}" ${v===current?"selected":""}>${esc(names[v]||v)}</option>`).join("");
   const saveAgent=(context,body)=>context.run(async()=>{
     await context.api("agents/preferences",body);
+    if("model" in body) customDrafts.delete(body.provider);
     return context.api("settings");
   },"Saved");
   function cards(data,context){
@@ -220,25 +217,46 @@
       const levels=row.models?.[model]||Object.values(row.models||{})[0]||[];
       const ready=row.status==="connected", pending=["checking","signing-in"].includes(row.status);
       const cmd=name==="claude"?"claude auth login":name+" login";
-      return `<section class="agent-card ${active?"chosen":""}" data-provider="${name}">
-        <div class="agent-heading"><strong>${titles[name]}</strong>
-          <button class="icon-btn" data-act="agent-refresh" data-name="${name}" aria-label="Refresh ${titles[name]}" title="Refresh models and sign-in" ${pending?"disabled":""}>${context.icon("refresh",context.C.soft,16)}</button></div>
-        <span class="agent-status ${ready?"ready":""}" role="status">${statuses[row.status]}</span>
-        ${ready||active?`<label>Model<select data-settings-change="agent-model" data-name="${name}" aria-label="${titles[name]} model">
-          ${options(choices,model,{...row.labels,"":"CLI default"})}</select></label>
-          ${levels.length?`<label>Reasoning<select data-name="${name}" data-settings-change="agent-effort" aria-label="${titles[name]} reasoning">${options([...new Set(["default",...levels,effort])],effort,{default:"CLI default"})}</select></label>`:""}
-          ${row.aliases?'<small>Claude aliases · Access depends on your plan.</small>':""}
-          ${ready&&!Object.keys(row.models||{}).length?'<small>No list available. Enter a model ID below.</small>':""}
-          <details><summary>Custom model</summary><div class="agent-heading"><input aria-label="Custom ${titles[name]} model" maxlength="120" placeholder="Model ID" value="${esc(model)}"><button class="btn sm" data-name="${name}" data-act="agent-custom">Save</button></div></details>`:""}
-        ${name==="agy"?'<small>Text only · Antigravity may save conversations.</small>':""}
+      const editing=customDrafts.has(name);
+      const info=[
+        row.aliases && "Claude aliases depend on your plan.",
+        name==="agy" && "Text only. Antigravity may save conversations.",
+        ready && !Object.keys(row.models||{}).length && "Model list unavailable. Choose Custom… to enter a model ID.",
+      ].filter(Boolean).join(" ");
+      return `<section class="agent-card ${active?"chosen":""}" data-provider="${name}" aria-label="${titles[name]}">
+        <div class="agent-row">
+          <div class="agent-identity">
+            <button type="button" class="agent-choice" data-name="${name}" data-act="agent-pin"
+              aria-pressed="${active}" aria-label="Use ${titles[name]}" title="${active?"Default agent":"Set as default"}" ${active||!ready?"disabled":""}>
+              <span class="agent-radio">${active?context.icon("check","currentColor",12):""}</span>
+              ${ready?'<span class="agent-dot" title="Connected" aria-hidden="true"></span>':""}
+              <strong>${titles[name]}</strong>
+            </button>
+            ${info?`<button class="icon-btn agent-info" data-act="agent-info" aria-expanded="false" title="${info}" aria-label="About ${titles[name]}">${context.icon("info",context.C.soft,15)}</button>`:""}
+          </div>
+          <span class="agent-status ${ready?"ready":""}" role="status">${statuses[row.status]}</span>
+          ${ready||active?`<div class="agent-controls">
+            <select data-settings-change="agent-model" data-name="${name}" aria-label="${titles[name]} model" title="Model">
+              ${options(choices,editing?null:model,{...row.labels,"":"CLI default"})}
+              <option data-custom ${editing?"selected":""}>Custom…</option>
+            </select>
+            ${levels.length?`<select data-name="${name}" data-settings-change="agent-effort" aria-label="${titles[name]} reasoning" title="Reasoning · Inherit uses the CLI setting">${options([...new Set(["default",...levels,effort])],effort,{default:"Inherit"})}</select>`:""}
+          </div>`:""}
+          <button class="icon-btn sm agent-refresh" data-act="agent-refresh" data-name="${name}" aria-label="Refresh ${titles[name]}" title="Refresh models and sign-in" ${pending?"disabled":""}>${context.icon("refresh",context.C.soft,16)}</button>
+        </div>
+        ${info?`<small class="agent-hint" hidden>${info}</small>`:""}
+        ${ready||active?`<div class="agent-editor" ${editing?"":"hidden"}>
+          <input data-custom-provider="${name}" aria-label="Custom ${titles[name]} model" maxlength="120" placeholder="Custom model ID" value="${esc(customDrafts.get(name)??model)}">
+          <button class="btn sm" data-name="${name}" data-act="agent-custom">Save</button>
+          <button class="btn ghost sm" data-name="${name}" data-act="agent-cancel">Cancel</button>
+        </div>`:""}
         ${row.status==="missing"?`<small>Install ${name} and refresh.</small>`:
-          ready?`<button class="btn sm ${active?"":"btn-secondary"}" data-name="${name}" data-act="agent-pin" aria-pressed="${active}" ${active?"disabled":""}>${active?"✓ Selected":"Use "+titles[name]}</button>`:
-          pending? "":`<button class="btn btn-secondary sm" data-name="${name}" data-act="agent-login">Sign in with ${login[name]}</button><small>Or run <code>${cmd}</code> and refresh.</small>`}
+          ready||pending?"":`<div class="agent-heading"><button class="btn btn-secondary sm" data-name="${name}" data-act="agent-login">Sign in with ${login[name]}</button><small>Or run <code>${cmd}</code> and refresh.</small></div>`}
       </section>`;
     };
-    return `<div class="settings-group"><div class="agent-heading"><strong class="settings-agent-current">Default · ${titles[selected]||esc(selected)}</strong>
+    return `<div class="settings-group"><div class="agent-heading"><strong class="settings-agent-current">${selected==="auto"?"Default · Automatic":"New conversations"}</strong>
       <button class="btn sm btn-secondary" data-name="auto" data-act="agent-pin" ${selected==="auto"?"hidden":""}>Use Automatic</button></div>
-      <p class="note">Automatic can retry with another installed agent. Antigravity is opt-in. Existing conversations keep their agent. New conversations use your default.</p>
+      <p class="note">Existing chats keep their agent. Automatic can retry with another installed agent. Antigravity is opt-in.</p>
       <div class="agent-grid">${providers.map(card).join("")}</div>
       </div>`;
   }
@@ -247,7 +265,7 @@
 
   const agent = {
     title: "Agents & Models",
-    leave() { clearTimeout(poll); poll=0; generation++; catalog={}; projectPicker = false; projectQuery = ""; },
+    leave() { clearTimeout(poll); poll=0; generation++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -285,7 +303,22 @@
     },
     actions: {
       "agent-pin": (el,c)=>saveAgent(c,{cli:el.dataset.name}),
-      "agent-custom": (el,c)=>saveAgent(c,{provider:el.dataset.name, model:el.parentElement.querySelector("input").value.trim()}),
+      "agent-info": (el)=>{
+        const hint=el.closest(".agent-card").querySelector(".agent-hint");
+        hint.hidden=!hint.hidden;
+        el.setAttribute("aria-expanded",String(!hint.hidden));
+      },
+      "agent-cancel": (el,c)=>{
+        customDrafts.delete(el.dataset.name);
+        c.redraw();
+        document.querySelector(`[data-provider="${el.dataset.name}"] [data-settings-change="agent-model"]`)?.focus();
+      },
+      "agent-custom": (el,c)=>{
+        const input=el.parentElement.querySelector("input");
+        const model=input.value.trim();
+        if(!model) return input.focus();
+        return saveAgent(c,{provider:el.dataset.name,model});
+      },
       "agent-refresh": (el,c)=>discover(c,{refresh:el.dataset.name}),
       "agent-login": (el,c)=>discover(c,{provider:el.dataset.name},true),
       "read-answers": (element, context) => {
@@ -313,12 +346,24 @@
       },
     },
     changes: {
-      "agent-model": (el,c)=>saveAgent(c,{provider:el.dataset.name,model:el.value}),
+      "agent-model": (el,c)=>{
+        const provider=el.dataset.name;
+        if(!el.selectedOptions[0].hasAttribute("data-custom")){
+          return saveAgent(c,{provider,model:el.value});
+        }
+        const editor=el.closest(".agent-card").querySelector(".agent-editor");
+        const input=editor.querySelector("input");
+        customDrafts.set(provider,input.value);
+        editor.hidden=false;
+        input.select();
+      },
       "agent-effort": (el,c)=>saveAgent(c,{provider:el.dataset.name,effort:el.value}),
     },
   };
 
   document.addEventListener("input", (event) => {
+    const provider=event.target.dataset?.customProvider;
+    if(provider) customDrafts.set(provider,event.target.value);
     if (!event.target.matches?.("[data-project-search]")) return;
     projectQuery = event.target.value;
     projectPicker = true;
