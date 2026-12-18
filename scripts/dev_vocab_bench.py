@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import re
 import subprocess
@@ -572,6 +573,16 @@ def run_baseline(variant: str = "v2-gpu", include_edacc: bool = True) -> None:
             model.stop()
 
 
+def _word_edits(before: str, after: str) -> list[tuple[str, str]]:
+    a, b = before.split(), after.split()
+    sm = difflib.SequenceMatcher(None, a, b)
+    return [
+        (" ".join(a[i1:i2]), " ".join(b[j1:j2]))
+        for tag, i1, i2, j1, j2 in sm.get_opcodes()
+        if tag != "equal"
+    ]
+
+
 def evaluate(
     word_conf_max: float | None = None,
     phonetic_min_sim: float | None = None,
@@ -616,6 +627,8 @@ def evaluate(
     audio_neg_changed = 0
     audio_tp = 0
     audio_fp = 0
+    audio_edit_tp = 0
+    audio_edit_fp = 0
 
     for c in pos_clips:
         t0 = time.perf_counter()
@@ -633,6 +646,15 @@ def evaluate(
         audio_pos_err_before += eb
         audio_pos_err_after += ea
         audio_pos_words += wb
+
+        ref_low = c["ref"].lower()
+        for old, new in _word_edits(c["cleaned"], out):
+            if new.strip(".,!?;:").lower() in ref_low:
+                audio_edit_tp += 1
+            else:
+                audio_edit_fp += 1
+                if verbose:
+                    print(f"  [AUDIO EDIT FP] {c['id']}: {old!r} -> {new!r}")
 
         if out != c["cleaned"]:
             # Count whether the edit improved or degraded the clip
@@ -654,6 +676,7 @@ def evaluate(
         if out != c["cleaned"]:
             audio_neg_changed += 1
             audio_fp += 1
+            audio_edit_fp += max(1, len(_word_edits(c["cleaned"], out)))
             if verbose:
                 print(f"  [AUDIO NEG FP] {c['id']}: {c['cleaned']!r} -> {out!r}")
 
@@ -729,6 +752,8 @@ def evaluate(
     total_tp = audio_tp + text_tp
     total_fp = audio_fp + text_fp + edacc_fp
     precision = total_tp / (total_tp + total_fp) if (total_tp + total_fp) else 1.0
+    edit_denom = audio_edit_tp + audio_edit_fp
+    edit_precision = audio_edit_tp / edit_denom if edit_denom else 1.0
     audio_err_red = (
         (audio_missed_before - audio_missed_after) / audio_missed_before
         if audio_missed_before else 0.0
@@ -744,6 +769,9 @@ def evaluate(
         "audio_term_error_reduction_pct": round(100.0 * audio_err_red, 2),
         "audio_pos_wer_before": round(100.0 * audio_pos_err_before / max(1, audio_pos_words), 2),
         "audio_pos_wer_after": round(100.0 * audio_pos_err_after / max(1, audio_pos_words), 2),
+        "audio_edit_tp": audio_edit_tp,
+        "audio_edit_fp": audio_edit_fp,
+        "audio_edit_precision_pct": round(100.0 * edit_precision, 2),
         "audio_neg_changed": audio_neg_changed,
         "text_pos_exact": f"{text_pos_exact}/{text_pos_total}",
         "text_neg_changed": text_neg_changed,

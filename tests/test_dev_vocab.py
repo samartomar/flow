@@ -150,6 +150,45 @@ class DevVocabCorrectorTests(unittest.TestCase):
         ws = [{"word": "Postgaz", "score": -0.90, "scale": "token"}]
         self.assertEqual(self.corrector.apply(heard, word_scores=ws), heard)
 
+    def test_ambiguous_ordinary_words_and_names_protected_in_mixed_speech(self) -> None:
+        protected_cases = [
+            "The telephone operator helped local communities during the rollout.",
+            "Review the GitHub pull request after you talk to Jason about dinner.",
+            "Scale the Kubernetes cluster while the local communities host the festival.",
+            "Compile the Rust binary before we book the hotel in Tokyo.",
+            "Ask Sergei to review the Rust crate in Cargo.toml.",
+        ]
+        for sentence in protected_cases:
+            with self.subTest(sentence=sentence):
+                ws = [{"word": w, "score": 0.99, "scale": "word"} for w in sentence.split()]
+                self.assertEqual(self.corrector.apply(sentence, word_scores=ws), sentence)
+
+    def test_require_low_conf_alias_gate(self) -> None:
+        custom = DevVocabCorrector({
+            "version": 1,
+            "domains": {
+                "demo": {
+                    "anchors": ["kubectl"],
+                    "aliases": {
+                        "ambig": {"to": "AmbigTech", "min_anchors": 1, "require_low_conf": True},
+                    },
+                    "terms": [],
+                }
+            },
+        })
+        text = "Run kubectl on ambig."
+        # No scores or high confidence -> preserved
+        self.assertEqual(custom.apply(text), text)
+        self.assertEqual(
+            custom.apply(text, word_scores=[{"word": "ambig", "score": 0.95, "scale": "word"}]),
+            text,
+        )
+        # Low confidence + active anchor -> corrected
+        self.assertEqual(
+            custom.apply(text, word_scores=[{"word": "ambig", "score": 0.45, "scale": "word"}]),
+            "Run kubectl on AmbigTech.",
+        )
+
     def test_merged_sentencepiece_token_alignment(self) -> None:
         heard = "Check kubectl logs for the Trifig ingress pod and reload the YAML config."
         ws = [
