@@ -50,8 +50,8 @@ class DevVocabCorrectorTests(unittest.TestCase):
                 "Update the OAuth token validation to check JWKS and OIDC claims.",
             ),
             (
-                "Deploy the Helm chart to the communities cluster using cube cuttle.",
-                "Deploy the Helm chart to the Kubernetes cluster using kubectl.",
+                "Deploy the Helm chart to the communities operator using cube cuttle.",
+                "Deploy the Helm chart to the Kubernetes operator using kubectl.",
             ),
             (
                 "Run pie test on the Fast API endpoints and check my pie errors.",
@@ -175,6 +175,61 @@ class DevVocabCorrectorTests(unittest.TestCase):
         # Sentence-initial capitalization is preserved on unchanged leading words.
         lead = "Bump tokyo in Cargo.toml before running clippy."
         self.assertEqual(self.corrector.apply(lead), "Bump Tokio in Cargo.toml before running clippy.")
+
+    def test_anchors_do_not_leak_across_sentences(self) -> None:
+        # Rust anchor in sentence 1 must not activate Tokyo server in sentence 2,
+        # even when sentence 2 has low simulated confidence.
+        s1 = "Check the Rust build. The Tokyo server is offline."
+        low_s1 = [{"word": w, "score": 0.40, "scale": "word"} for w in s1.split()]
+        self.assertEqual(self.corrector.apply(s1, word_scores=low_s1), s1)
+
+        # Kubernetes anchor in sentence 1 fixes ConfigMap in sentence 1 only;
+        # sentence 2 stays untouched.
+        s2 = "Update the Kubernetes config map. Local communities cluster around the river."
+        low_s2 = [{"word": w, "score": 0.40, "scale": "word"} for w in s2.split()]
+        self.assertEqual(
+            self.corrector.apply(s2, word_scores=low_s2),
+            "Update the Kubernetes ConfigMap. Local communities cluster around the river.",
+        )
+
+    def test_ambiguous_collocations_require_low_confidence_even_in_same_sentence(self) -> None:
+        # High-confidence "Tokyo server" stays untouched even inside a Rust sentence.
+        s = "Check the Kubernetes config map Tokyo server settings for Rust."
+        high_ws = [{"word": w, "score": 0.99, "scale": "word"} for w in s.split()]
+        out, edits = self.corrector.apply_with_edits(s, word_scores=high_ws)
+        self.assertEqual(out, "Check the Kubernetes ConfigMap Tokyo server settings for Rust.")
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0][2:], ("config map", "ConfigMap"))
+
+        # Low-confidence "communities cluster" still corrects inside a K8s sentence.
+        k8s = "Deploy the Helm chart to the communities cluster using cube cuttle."
+        low_ws = [
+            {"word": w, "score": 0.45 if w.lower() == "communities" else 0.99, "scale": "word"}
+            for w in k8s.split()
+        ]
+        self.assertEqual(
+            self.corrector.apply(k8s, word_scores=low_ws),
+            "Deploy the Helm chart to the Kubernetes cluster using kubectl.",
+        )
+
+    def test_replacement_level_scorer_catches_adjacent_false_positive(self) -> None:
+        import sys
+        scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from dev_vocab_bench import _score_replacements_positionally
+
+        before = "Check the Kubernetes config map Tokyo server settings for Rust."
+        ref = "Check the Kubernetes ConfigMap Tokyo server settings for Rust."
+        edits = [
+            (21, 31, "config map", "ConfigMap"),
+            (32, 44, "Tokyo server", "Tokio server"),
+        ]
+        scored = _score_replacements_positionally(ref, before, edits)
+        self.assertEqual(scored, [
+            ("config map", "ConfigMap", True),
+            ("Tokyo server", "Tokio server", False),
+        ])
 
     def test_shipped_require_low_conf_aliases_protect_confident_ordinary_speech(self) -> None:
         # "red is" in databases domain requires low ASR confidence.
