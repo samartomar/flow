@@ -141,6 +141,15 @@ class DevVocabCorrectorTests(unittest.TestCase):
         mixed = "Check the Helm chart and thank the local communities for their support."
         self.assertEqual(self.corrector.apply(mixed), mixed)
 
+        # With two truly independent anchors ("operator" + "Helm chart"), it still fires.
+        k8s_setup = "The communities operator for Postgres needs an updated Helm chart."
+        self.assertIn("Kubernetes operator", self.corrector.apply(k8s_setup))
+
+    def test_postgis_excluded_from_phonetic_fallback(self) -> None:
+        heard = "Check the Postgaz index and remind Jason to bring the lunch boxes."
+        ws = [{"word": "Postgaz", "score": -0.90, "scale": "token"}]
+        self.assertEqual(self.corrector.apply(heard, word_scores=ws), heard)
+
     def test_merged_sentencepiece_token_alignment(self) -> None:
         heard = "Check kubectl logs for the Trifig ingress pod and reload the YAML config."
         ws = [
