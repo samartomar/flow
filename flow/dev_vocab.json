@@ -8,7 +8,7 @@
         "deployment", "cluster", "container", "containerd", "docker", "dockerfile",
         "buildkit", "terraform", "prometheus", "grafana", "istio", "argocd", "fluxcd",
         "sidecar", "yaml", "nginx", "envoy", "cilium", "ansible", "systemd", "systemctl",
-        "staging", "redeploy", "manifest", "registry", "k8s", "etcd", "kustomize",
+        "staging", "redeploy", "manifest", "registry", "k8s", "etcd", "kustomize", "operator",
         "linkerd", "traefik", "haproxy", "podman", "iptables", "wireguard", "tailscale",
         "load balancer", "autoscaling", "node", "nodes", "rollback", "rollout", "helmfile",
         "kubectx", "kubens", "minikube", "kind", "k3s", "rancher", "openshift", "nomad",
@@ -356,7 +356,7 @@
       ],
       "no_phonetic": [
         "Prisma", "Drizzle", "Snowflake", "Iceberg", "Pulsar", "NATS", "Pinecone",
-        "TiDB", "Neo4j", "Kafka"
+        "TiDB", "Neo4j", "Kafka", "PostGIS"
       ]
     },
     "git_cicd": {
