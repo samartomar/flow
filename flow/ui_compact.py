@@ -3493,6 +3493,18 @@ class CompactPill(tk.Tk):
         return (ox + PRIMARY_MARK_X, self._capsule_off,
                 ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
 
+    def _desktop_surface(self):
+        return vars(self.session).get("desktop_eye") if self._mac_workspace() else None
+
+    def _split_rects(self):
+        if eye := self._desktop_surface():
+            groups = ((DICTATE, (0, 0, 50, PILL_H), None),
+                      (CONVERSE, (56, 0, 150, PILL_H), (89, 0, 117, PILL_H)))
+            if eye.ready and getattr(eye, "enabled", eye.available) and eye.binary and eye.native_enabled:
+                return groups + (("desktop", (156, 0, 192, PILL_H), None),)
+            return groups
+        return SPLIT_RECTS
+
     def _on_hover(self, e=None) -> None:
         if e is None:
             return
@@ -3506,12 +3518,13 @@ class CompactPill(tk.Tk):
             elif self.pinned or self._hovering or self._recording():
                 self._hover_part = "pin"
         if not self._hover_part and not self._recording():
-            for mode, rect, chevron in SPLIT_RECTS:
+            for mode, rect, chevron in self._split_rects():
                 if chevron is not None and _hit(chevron, x, y):
                     self._hover_part = f"{mode}-menu"
                     break
                 if _hit(rect, x, y):
-                    self._hover_part = mode
+                    self._hover_part = ("notes" if mode == CONVERSE and self._desktop_surface()
+                                        and x >= 117 else mode)
                     break
             # Keep the last label across the narrow gaps. Clicks continue
             # to use the individual capsule rectangles in _split_hit.
@@ -3533,6 +3546,12 @@ class CompactPill(tk.Tk):
             return ()
         app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
         name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
+        if part == "desktop":
+            return ("Open DeskDive",)
+        if part == "notes":
+            return ("Open Notes",)
+        if part == f"{CONVERSE}-menu" and self._desktop_surface():
+            return ("Flow menu",)
         if part == "draft":
             return (f"{name} holds a draft until you send it",)
         if part == "pin":
@@ -3574,7 +3593,7 @@ class CompactPill(tk.Tk):
                                   self.design(e.x), self.design(e.y)):
             if self._drafting is not None:
                 return "draft"
-            if self._recording() or self.pinned or self._hover_part in (DICTATE, "pin"):
+            if self._desktop_surface() or self._recording() or self.pinned or self._hover_part in (DICTATE, "pin"):
                 return "pin"
         x = self.design(e.x) - self._row_x()
         y = self.design(e.y) - self._capsule_off
@@ -3584,15 +3603,17 @@ class CompactPill(tk.Tk):
                 return "recording" if _hit((mx, my, mx + METER_W, my + METER_H),
                                             self.design(e.x), self.design(e.y)) else ""
             return "recording" if _hit((0, 0, SPLIT_W, PILL_H), x, y) else ""
-        for mode, rect, chevron in SPLIT_RECTS:
+        for mode, rect, chevron in self._split_rects():
             if chevron is not None and _hit(chevron, x, y):
                 return f"{mode}-menu"
             if _hit(rect, x, y):
+                if mode == CONVERSE and self._desktop_surface() and x >= 117:
+                    return "notes"
                 return mode
         return ""
 
     def _capsule_menu_origin(self, mode: str, menu_w: int, menu_h: int) -> tuple[int, int]:
-        _mode, _rect, chevron = next(row for row in SPLIT_RECTS if row[0] == mode)
+        _mode, _rect, chevron = next(row for row in self._split_rects() if row[0] == mode)
         ox = self._row_x()
         centre = ox + (chevron[0] + chevron[2]) / 2
         left, top, right, bottom = self.work
@@ -3622,6 +3643,11 @@ class CompactPill(tk.Tk):
         self._set_split(False)
         menu = self._pill_menu()
         self._capsule_menu = menu
+        if mode == CONVERSE and (eye := self._desktop_surface()):
+            menu.add_command(label="DeskDive and local AI…", command=eye.settings_dialog)
+            menu.add_command(label="Writing styles…", command=lambda: self._open_home("refine"))
+            menu.add_command(label="Settings…", command=lambda: self._open_home("settings"))
+            menu.add_separator()
         if mode == REFINE:
             self._add_style_rows(menu, landing=True)
         else:
@@ -4324,6 +4350,14 @@ class CompactPill(tk.Tk):
                     self._talk_end(send=True)
             elif hit.endswith("-menu"):
                 self._open_capsule_menu(hit[:-5])
+            elif hit == "desktop":
+                eye = self._desktop_surface()
+                if eye:
+                    eye.open_desktop(self._say)
+            elif hit == CONVERSE and self._desktop_surface():
+                self._open_library("conversation")
+            elif hit == "notes":
+                self._open_notes()
             elif hit == "pin":
                 self._toggle_pin()
             elif hit == "draft":
@@ -5854,12 +5888,12 @@ class CompactPill(tk.Tk):
             pieces.append((ox, band_h, SPLIT_W, PILL_H, PILL_H / 2, "all"))
         else:
             pieces.extend((ox + x1, band_h + y1, x2 - x1, y2 - y1, PILL_H / 2, "all")
-                          for _mode, (x1, y1, x2, y2), _chevron in SPLIT_RECTS)
+                          for _mode, (x1, y1, x2, y2), _chevron in self._split_rects())
         tip_w, tip_h = self._split_tooltip_size()
         if tip_h:
-            hovered = next((rect for mode, rect, _chevron in SPLIT_RECTS
-                            if self._hover_part in (mode, f"{mode}-menu")),
-                           SPLIT_RECTS[0][1])
+            hovered = next((rect for mode, rect, _chevron in self._split_rects()
+                            if self._hover_part in (mode, f"{mode}-menu") or (mode == CONVERSE and self._hover_part == "notes")),
+                           self._split_rects()[0][1])
             centre = ox + (hovered[0] + hovered[2]) / 2
             tx = max(0, min(centre - tip_w / 2, w - tip_w))
             pieces.append((tx, 0, tip_w, tip_h, tip_h / 2, "all"))
@@ -6672,6 +6706,25 @@ class CompactPill(tk.Tk):
         colour = tint if self.pinned else TEXT if hovered else MUTED
         glyphs.pin(c, x + 26, y + 9, colour, slash=not self.pinned, size=16)
 
+    def _draw_desktop_groups(self, c, x, y):
+        for mode, (left, _, right, bottom), _ in self._split_rects():
+            _capsule(c, x + left, y, x + right, y + bottom, fill=SHELL, outline="")
+            ring = self._ring_colour() if self.session.mode == mode else ""
+            _capsule_ring(c, x + left, y, x + right, y + bottom, ring or RING_OUTER)
+            if mode == DICTATE:
+                glyphs.mic(c, x + 5, y + 8, MODE_TINT[DICTATE], slash=self._mic_gone)
+                if self._drafting is not None:
+                    glyphs.draft(c, x + 27, y + 9, MUTED, size=14)
+                elif not self.lite:
+                    self._draw_pin(c, x, y, self._glyph_tint())
+            elif mode == CONVERSE:
+                glyphs.mode(c, x + 64, y + 8, MODE_TINT[CONVERSE], CONVERSE, size=18)
+                for dy in (13, 17, 21):
+                    c.create_line(x + 97, y + dy, x + 109, y + dy, width=1.5, fill=TEXT)
+                glyphs.notebook(c, x + 124, y + 8, "#92C8FF", size=18)
+            else:
+                glyphs.eye(c, x + 165, y + 8, "#80DEC4", size=18)
+
     def _draw_split(self, c) -> None:
         self._sync_shell()
         if self._idle_bar():
@@ -6686,8 +6739,8 @@ class CompactPill(tk.Tk):
         lines = self._split_tooltip()
         if lines:
             tip_w, tip_h = self._split_tooltip_size()
-            hovered = next((rect for mode, rect, chevron in SPLIT_RECTS
-                            if self._hover_part in (mode, f"{mode}-menu")), SPLIT_RECTS[0][1])
+            hovered = next((rect for mode, rect, chevron in self._split_rects()
+                            if self._hover_part in (mode, f"{mode}-menu") or (mode == CONVERSE and self._hover_part == "notes")), self._split_rects()[0][1])
             centre = ox + (hovered[0] + hovered[2]) / 2
             tx = max(0, min(centre - tip_w / 2, self._shell_w - tip_w))
             _round_rect(c, tx, 0, tx + tip_w, tip_h, tip_h / 2,
@@ -6701,7 +6754,10 @@ class CompactPill(tk.Tk):
         if self._recording():
             self._draw_recording(c, ox, oy)
             return
-        for mode, rect, chevron in SPLIT_RECTS:
+        if self._desktop_surface():
+            self._draw_desktop_groups(c, ox, oy)
+            return
+        for mode, rect, chevron in self._split_rects():
             x1, y1, x2, y2 = rect
             x1, x2, y1, y2 = ox + x1, ox + x2, oy + y1, oy + y2
             _capsule(c, x1, y1, x2, y2, fill=SHELL, outline="")
@@ -7492,6 +7548,11 @@ class CompactPill(tk.Tk):
         if mode not in ("click", "always") or not callable(
                 getattr(session, "want_screen", None)):
             return None
+        desktop = vars(session).get("desktop_eye")
+        if desktop and desktop.installed:
+            if not desktop.available:
+                return None
+            return ("on" if desktop.pending or desktop.active else "off"), desktop.label
         shot = getattr(session, "screen_shot", None)
         if getattr(session, "screen_taking", False) is True:
             return "taking", "picturing..."
@@ -7534,6 +7595,10 @@ class CompactPill(tk.Tk):
         """The eye's click: picture the window you were in for the next question, or
         leave it out. "saw" is a past fact, and clicking it asks for a new picture."""
         session = self.session
+        desktop = vars(session).get("desktop_eye")
+        if desktop and desktop.installed:
+            desktop.open()
+            return
         on = (isinstance(getattr(session, "screen_shot", None), screen_mod.Shot)
               or getattr(session, "screen_taking", False) is True)
         want = getattr(session, "want_screen", None)

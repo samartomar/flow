@@ -1284,6 +1284,8 @@ class FlowWindow:
         self._refresh()
 
     def close(self) -> None:
+        if eye := vars(self.session).get("desktop_eye"):
+            eye.stop()
         self.visible = False
         self.activated = False
         self.minimised = False
@@ -1612,6 +1614,13 @@ def attach_tk(window: FlowWindow, root) -> None:
     """Attach the real Tk view in the process that owns ``root``."""
     from .flow_window_tk import TkFlowWindow
 
+    if sys.platform == "darwin":
+        from .desktop_eye import DesktopEye
+        if previous := vars(window.session).get("desktop_eye"):
+            previous.stop()
+        window.session.desktop_eye = DesktopEye(window.session, root)
+        if hasattr(type(root), "after"):
+            root.after(500, window.session.desktop_eye.refresh)
     window.view = TkFlowWindow(window, root)
     window._sync = window.view.refresh
     window._refresh()

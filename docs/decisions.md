@@ -4520,3 +4520,29 @@ Grill Me fallback only when requested and absent from the workspace.
 Flow History retention remains independent of native CLI session storage.
 The active conversation retains its turns until closed so scrollback and
 explicit Markdown export include the full retained discussion.
+
+### 2026-12-18 — One Ask eye when DeskDive is installed on Mac
+
+Samar chose the separate DeskDive installation as the only eye backend where
+it is installed, with explicit display consent and full desktop control after
+starting a visible session. The December 4 window choice still applies without
+the integration. Neither a spoken phrase nor Every question authorizes an
+entire display. Never still disables sharing. An unavailable configured
+executable requires repair or reconnection. Do not fall back to a window
+capture or send the image to a different agent.
+
+The first implementation scopes authority to one Ask request, which can have
+many actions. A fresh ephemeral Codex thread gets typed tools for that request.
+This keeps desktop authority out of resumed workspace threads and avoids
+persistent MCP configuration. DeskDive's local review, physical takeover and
+Stop remain in the path. A display bounds the image, not the effect of input.
+Revisit cross-turn authority only after validating deliberate renewal and
+revocation. See the [Mac setup guide](guide.md#mac-with-deskdive).
+
+### 2026-12-18 — Local vision alongside Codex
+
+Samar requested local AI for DeskDive. The eye selects the vision provider
+for one request. Local AI sends the current image directly to a loopback
+Ollama service and uses the same DeskDive control checks as Codex. It has no
+cloud retry. Keep local exchanges visible under the usual history policy
+and out of later automatic CLI context. Ordinary Ask keeps its provider.

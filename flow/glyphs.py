@@ -624,3 +624,11 @@ def terminal(c, x: float, y: float, colour: str, *, size: float = UNIT,
 def plus(canvas, x, y, colour, *, size):
     canvas.create_line(x, y + 7, x + size, y + 7, fill=colour, width=1.5)
     canvas.create_line(x + 7, y, x + 7, y + size, fill=colour, width=1.5)
+def notebook(c, x: float, y: float, colour: str, *, size: float = UNIT,
+             width: float = STROKE, tags=()) -> None:
+    b = _Box(x, y, size)
+    _rrect(c, b, 2.8, 1.5, 13.6, 14.5, 1.8, colour, width, tags)
+    for level in (4.5, 8, 11.5):
+        _line(c, b, (1.4, level, 4.2, level), colour, width, tags)
+    _line(c, b, (6.8, 5, 10.8, 5), colour, width, tags)
+    _line(c, b, (6.8, 8, 9.6, 8), colour, width, tags)

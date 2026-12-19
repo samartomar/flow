@@ -1601,6 +1601,105 @@ the thing that should stop working.
 
 ### Showing it your screen
 
+#### Mac with DeskDive
+
+Open **DeskDive and local AI…** from the Mac menu or **DeskDive settings**
+in Flow Home. **Enable DeskDive in Flow** turns the third pill and Ask’s
+Display eye on or off together. Turning it off stops Flow-launched DeskDive
+and keeps your installation, provider and voice choices. Ask’s **Never**
+preference applies to Ask alone.
+
+On a new Mac, choose **Install DeskDive 0.4.0**. Choose **Check for updates** to query [official releases](https://github.com/lymvista/deskdive/releases/latest).
+On Apple silicon, **Install 0.4.0** installs or replaces the verified executable
+at `~/.local/bin/deskdive`. Flow checks the archive, executable and MCP
+handshake before replacement. Newer unreviewed releases and custom or
+package-managed paths link to GitHub. After an external upgrade, use
+**Check connection** to verify a supported build. Both 0.3.0 and 0.4.0
+are supported. Choose **Set up local AI…** to connect Splash or Ollama.
+
+On Mac, hover over the compact bar for **Dictation + Pin** and **Chat · Menu · Notes**.
+The Desktop pill appears separately once the selected local server and model, trusted DeskDive
+binary and display are detected. Allow up to 30 seconds after starting the server.
+Click the third pill to start the separately installed **DeskDive**.
+The pill briefly shows which local service is answering and whether the microphone
+route is enabled. With **Mic on · Flow Parakeet**, speak once DeskDive’s HUD is
+ready. No Flow dictation key is needed. DeskDive listens during the session.
+Click the HUD’s top bar to type instead. With **Mic off**, use the top bar only.
+
+The third pill runs `deskdive run` with the last local model selected in Settings.
+DeskDive manages the display, actions and confirmations. Commands and screen
+captures go to the configured model. Ask keeps its own MCP session and history.
+Clicking the pill again shows the current route. Use DeskDive’s Stop button or
+press Escape twice to end the session.
+
+In **DeskDive settings**, select **Listen with Flow Parakeet while DeskDive is open**
+to reuse Flow’s local speech recognizer. On Macs with the Metal helper,
+DeskDive sends speech directly to Parakeet. The selected Splash server receives
+DeskDive’s native model requests directly. Flow adds no task prompt or model
+retry. **Talkback** reads replies in Flow’s selected voice. If the microphone
+picks up spoken replies, use headphones or turn Talkback off. Check the HUD for
+Listening or Paused and use DeskDive’s Resume control after a takeover.
+
+**Use another transcription server…** selects a trusted local Whisper-compatible
+port instead. That route handles its own echo suppression. Enter 0 to disable it.
+Restart DeskDive after changing the model or microphone. Voice settings are saved
+once and opening Flow alone does not start a DeskDive session.
+
+Use **Menu → DeskDive and local AI…** even when the eye is absent.
+
+Choose **Set up local AI…**. If you already run a trusted local vision server,
+choose **Yes**, enter its port (for example, 18870 for on-demand Splash on Samar’s Mac),
+select a model and click **Test and use this model**. Flow uses an unauthenticated
+OpenAI-compatible API on 127.0.0.1 with /v1/models, image input and JSON schema
+responses. It tests a synthetic blue square before sharing. A local server can
+forward requests elsewhere. Verify its offline settings before sharing a display.
+Choose **No** for memory-based guidance and an optional download link.
+Switching back to the Ollama preset keeps the last tested API in the picker.
+Choosing Codex for Ask retains your last native local model. The read-only
+preview preference applies only to Ask.
+
+For the built-in local preset, install Ollama and pull `qwen3-vl:30b` (about 20 GB).
+On a Mac with Homebrew, run `brew install ollama`, `brew services start ollama`
+and `ollama pull qwen3-vl:30b`. Check `ollama list` before use. See
+[Ollama's local-only setting](https://docs.ollama.com/faq) to disable
+cloud models and web search for the whole Ollama installation.
+
+The following steps apply only to **Ask**, which uses DeskDive over MCP.
+
+1. Click **Display** in Ask. With one display, Flow
+   shows it alongside your saved provider. With several, choose a display.
+2. Review the task copied from Ask, or enter one.
+   Pick an open app to bring it forward, or leave **Switch apps myself**
+   selected and switch during the countdown. The chosen app sets initial focus. Tasks can continue
+   across applications. Screenshots cover the entire chosen display.
+3. Click **Start control**. This submits the task immediately with no
+   separate Send step. Control permits repeated screenshots and desktop
+   actions. With read-only enabled in settings, click **Preview image**,
+   then **Send once** or **Discard**.
+4. Wait for the answer or use **Stop**. Confirm requests
+   locally in DeskDive. During control, **Pause** suspends subsequent
+   actions. It cannot undo input already sent. Use **Stop** for an urgent
+   interruption. Pointer movement may show **You have control** and then
+   **Paused**. If it does not, press **Pause**. Check the target before
+   clicking **Resume Flow** beside **Stop**. If DeskDive resumes first,
+   Flow still waits for **Resume Flow**. Flow tries to return focus to the
+   previous app and requires a fresh image before further input. If the
+   display layout changes, choose the display again. If a session stops
+   after a save or submission, check the destination before trying again.
+   The action may already have succeeded. Flow blocks consecutive identical
+   text insertions in the same focused window until a click or Tab indicates
+   a possible field change. This does not protect against every repeated action.
+
+One question can involve several steps. The next question requires a new
+choice. Include the task in the question. Neither route inherits the saved
+workspace thread. Local questions and replies follow Flow’s history preference
+and are excluded from ordinary Ask’s automatic follow-up context. The local
+choice applies only to the armed display request. Ordinary Ask and audio
+features keep their own providers. The old automatic window setting and voice triggers never authorize
+display capture. **Never** disables the eye.
+
+#### Without DeskDive
+
 **Say it.** Hold `ctrl+alt+win` and ask about your screen in so many words — *"what's on
 my screen?"*, *"look at this error"*, *"what do you see?"*, *"what's in this window?"* — and
 the window you were in goes with that question. With the live voice on it works the same

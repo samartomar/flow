@@ -1376,6 +1376,13 @@ class ParakeetTranscriber:
         self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
         return corrected
 
+    def desktop_text(self, audio: np.ndarray) -> str:
+        """Decode a native DeskDive clip without writing draft or correction data."""
+        self.load()
+        with self._lock:
+            raw, _, _ = self._recognise(audio)
+        return raw.strip()
+
     def _quiet_replay_empty(self, block: np.ndarray) -> bool:
         """Confirm silence at -20 dBFS peak, under the same model lock as the first pass."""
         peak = float(np.max(np.abs(block)))
@@ -1833,6 +1840,14 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
     def loaded(self) -> bool:
         helper = self._model
         return helper is not None and helper.alive
+
+    def transcription_port(self) -> int:
+        """Current loopback server for native transcription clients."""
+        self.load()
+        with self._lock:
+            if not self._model or not self._model.alive:
+                raise NotAvailable("Parakeet server unavailable")
+            return self._model.port
 
     def load(self, final=None) -> None:
         with self._lock:

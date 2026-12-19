@@ -19,6 +19,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from enum import Enum
@@ -613,6 +614,7 @@ class DecodeWorker:
         #: (audio, utterance). The record rides with the work rather than being looked up
         #: when the result lands, which is the whole of CAP-01: a lookup at delivery time
         #: reads a slot that a later utterance may already have overwritten.
+        self._desktop: deque[tuple[np.ndarray, Future[str]]] = deque()
         self._finals: deque[tuple[np.ndarray, Utterance | None]] = deque()
         #: (audio, hotwords, utterance) re-decodes of an utterance the router suspects was
         #: a mis-heard command. Queued like finals, because losing one means paying the
@@ -642,6 +644,7 @@ class DecodeWorker:
                 self._busy
                 or self._partial is not None
                 or bool(self._finals)
+                or bool(self._desktop)
                 or bool(self._rescues)
             )
 
@@ -653,10 +656,20 @@ class DecodeWorker:
         old transcriber after this returns, nor be handed one that has been unloaded.
         """
         with self._cv:
-            if self._busy or self._partial is not None or self._finals or self._rescues:
+            if self._busy or self._partial is not None or self._finals or self._rescues or self._desktop:
                 return False
             self._asr = asr
             return True
+
+    def desktop_text(self, audio: np.ndarray) -> str:
+        """Serialize CPU DeskDive speech with dictation, returning only to the caller."""
+        result = Future()
+        with self._cv:
+            if not self._alive:
+                raise RuntimeError("Decoder stopped")
+            self._desktop.append((audio, result))
+            self._cv.notify()
+        return result.result(timeout=30)
 
     def submit_partial(self, audio: np.ndarray) -> None:
         with self._cv:
@@ -720,6 +733,8 @@ class DecodeWorker:
         """
         with self._cv:
             self._alive = False
+            while self._desktop:
+                self._desktop.popleft()[1].cancel()
             self._cv.notify()
         if self._thread is not threading.current_thread():
             self._thread.join(timeout)
@@ -731,6 +746,7 @@ class DecodeWorker:
                     self._alive
                     and self._partial is None
                     and not self._finals
+                    and not self._desktop
                     and not self._rescues
                 ):
                     self._cv.wait()
@@ -740,6 +756,9 @@ class DecodeWorker:
                 utterance: Utterance | None = None
                 if self._finals:
                     (audio, utterance), kind = self._finals.popleft(), "final"
+                elif self._desktop:
+                    audio, result = self._desktop.popleft()
+                    kind = "desktop"
                 elif self._rescues:
                     (audio, hotwords, utterance), kind = self._rescues.popleft(), "rescue"
                 else:
@@ -747,6 +766,15 @@ class DecodeWorker:
                     self._partial = None
                     self._partial_stale = False
                 self._busy = True
+            if kind == "desktop":
+                try:
+                    result.set_result(self._asr.desktop_text(audio))
+                except Exception as exc:
+                    result.set_exception(exc)
+                finally:
+                    with self._cv:
+                        self._busy = False
+                continue
             started = time.perf_counter()
             try:
                 # `hotwords` is passed only when there is a bias to apply, so a
@@ -1371,6 +1399,7 @@ class Session:
         #: 2026-12-04). Taken when the user clicks the eye (or holds Ask, with the
         #: setting on "always"), sent with the next Ask from the pill or the page, and
         #: deleted once that answer is back. Never more than one, never kept.
+        self.desktop_eye = None  # attached by the Mac surface, never by headless sessions
         self.screen_shot = None
         #: Bumped by every arm and drop, so a capture that finishes after the user has
         #: changed their mind is thrown away rather than armed.
@@ -1989,6 +2018,9 @@ class Session:
         self.free_talk = False
         self._cancel.set()
         self._ask_stop.set()
+        self.stop_desktop()
+        if self.desktop_eye:
+            self.desktop_eye.native.stop()
         # The warm agents end with Flow: nothing it started outlives it. Nor do the
         # hand-off jobs: an agent left editing a project with nobody to ask is worse
         # than one stopped.
@@ -2496,6 +2528,8 @@ class Session:
             and not self.draft.text
             and not self.gate.speaking
             and not self.worker.busy
+            # The native HUD holds the current Parakeet port until exit.
+            and not (self.desktop_eye and self.desktop_eye.native.running())
             and getattr(self.asr, "loaded", False)
         ):
             self.asr.unload()
@@ -4676,6 +4710,7 @@ class Session:
         costs the full wait before the second is even tried. Someone who already knows
         which one is answering should not have to pay that on every call.
         """
+        self.stop_desktop()
         self._cli = cli
         self._emit("note", f"agent CLI: {cli.name}" if cli is not None
                    else "agent CLI: automatic, in preference order")
@@ -5524,11 +5559,24 @@ class Session:
             self.profile.screen = mode
             self.profile.save()
         if mode == "never":
+            self.stop_desktop()
             self.want_screen(False)
         self._emit("note", SCREEN_MODE_NOTE[mode])
 
+    def _local_display_pending(self):
+        pending = getattr(self.desktop_eye, "pending", None)
+        return getattr(pending, "local", False) is True
+
+    def stop_desktop(self):
+        if eye := getattr(self, "desktop_eye", None):
+            eye.stop()
+
     def arm_screen(self) -> None:
         """Toggle the picture for the next question: the eye's click."""
+        if self.desktop_eye and self.desktop_eye.installed:
+            if self.desktop_eye.available:
+                self.desktop_eye.open()
+            return
         self.want_screen(not (self.screen_shot is not None or self._screen_taking))
 
     def want_screen(self, on: bool) -> None:
@@ -5559,6 +5607,9 @@ class Session:
             return
         if self.screen_mode == "never":
             self._emit("note", "pictures of your window are off - Flow Home, Ask and Refine")
+            return
+        if self.desktop_eye and self.desktop_eye.installed:
+            # Window auto-capture and spoken triggers never consent to an entire display.
             return
         probe = self.window_probe
         if not callable(probe):
@@ -5665,6 +5716,7 @@ class Session:
         self._ask_op = None
         self._voice_conversation = None
         self._ask_stop.set()
+        self.stop_desktop()
         self._emit("note", "answer stopped")
         self._settle_state()
         return True
@@ -5685,7 +5737,7 @@ class Session:
             return "type a question first"
         if self._ask_op is not None:
             return "still waiting on the last answer"
-        if not self._provider():
+        if not self._provider() and not self._local_display_pending():
             return "no agent CLI found - install claude or codex and sign in to it"
         if implement:
             last = self.exchanges[-1] if self.exchanges else {}
@@ -5695,7 +5747,8 @@ class Session:
                     or (getattr(vars(self).get("ask_live"), "hands_free", False) is True
                         and getattr(self.profile, "hands_free_excerpts", True) is False)):
                 return "Reopen the plan in its original workspace."
-        self.thread.add(question)
+        if implement or not self._local_display_pending():
+            self.thread.add(question)
         if implement:
             self._start_ask(question, typed=True, implement=True)
         elif spoken:
@@ -5727,6 +5780,8 @@ class Session:
             return "Choose the original workspace to resume this conversation, or start a new chat."
         self.thread.clear()
         for e in turns:
+            if e.get("cli") in ("ollama", "local-api"):
+                continue
             text = e["text"].strip()
             self.thread.add(text if e["kind"] == ASKED else f"(reply) {text}")
         self.conversation = conv
@@ -5746,6 +5801,7 @@ class Session:
         """A fresh conversation id and an empty page for it, wherever the thread is
         cleared as a topic switch. The id is what keeps the history file's turns of
         one conversation together, and the page's "Now" in step with the CLI's."""
+        self.stop_desktop()
         self.conversation = new_id()
         self.exchanges.clear()
         self._ask_typed = False
@@ -6000,7 +6056,7 @@ class Session:
         # Naming a style out loud is dictation (decisions.md 2026-11-24): there is no
         # spoken restyle, so a second hold is always more of the same piece.
         restyle = None
-        if restyle is None:
+        if restyle is None and not (self.mode == CONVERSE and self._local_display_pending()):
             # A spoken "make it an email" is a command about the result, not a turn of
             # the thread: recalled later it would be a prompt that reads "make it an
             # email".
@@ -6063,8 +6119,11 @@ class Session:
         artifact = self._ask_artifact = is_artifact_request(question)
         hands_free = getattr(vars(self).get("ask_live"), "hands_free", False) is True
         excerpts = not hands_free or getattr(self.profile, "hands_free_excerpts", True) is not False
-        native = bool(self._refine_cwd or hands_free) and not live_task
-        if native:
+        desktop = (self.desktop_eye.take() if self.desktop_eye and not live_task
+                   and not implement and self.screen_mode != "never" else None)
+        native = bool(self._refine_cwd or hands_free) and not live_task and not desktop
+
+        if native or desktop:
             framed = kept = question
             style_text = perspective_text = ""
         else:
@@ -6112,12 +6171,13 @@ class Session:
             screen.discard(shot)
             shot = None
             self._emit("note", f"{cli.name} takes no picture - asking without it")
-        seen = self._screen_name(shot) if shot is not None else ""
-        self.screen_seen = seen
+        local_display = getattr(desktop, "local", False) is True
+        seen = "display" if desktop else self._screen_name(shot) if shot is not None else ""
+        self.screen_seen = "" if desktop else seen
         entry = make_entry(ASKED, question, conv=self.conversation,
                            ws=self._refine_cwd,
                            via="live" if live_task else "typed" if typed and not spoken else "voice",
-                           cli=self._provider() or "", outcome="asked",
+                           cli=getattr(desktop, "engine", "ollama") if local_display else self._provider() or "", outcome="asked",
                            screen=getattr(shot, "app", "") or ("window" if shot else ""))
         self.exchanges.append(entry)
         self.egress.append(entry)
@@ -6135,7 +6195,7 @@ class Session:
         # moment the name is worth reading. No workspace → the note is unchanged, not
         # suffixed: the absence of a name is itself legible, and "· (not set)" would
         # be noise on the common case.
-        who = self._provider() or "nobody — no CLI on PATH"
+        who = "local vision" if local_display else self._provider() or "nobody — no CLI on PATH"
         where = self._workspace_leaf()
         if style_text:
             who += f" · {style_name}"
@@ -6209,8 +6269,14 @@ class Session:
             image = shot.path if shot is not None else None
             image_app = getattr(shot, "app", "") if shot is not None else ""
             try:
-                target = None if voice_options else self._open_session(halt, say)
+                target = None if voice_options or desktop else self._open_session(halt, say)
                 result = None
+                if desktop:
+                    result = desktop.answer(question, route, self.ask_timeout, halt, piece)
+                    if getattr(desktop, "failure", ""):
+                        self.diag.write("ask_stage", op=op, effect="desktop_failed", reason=desktop.failure)
+                    if not result:
+                        result = None, "No desktop answer. Check the target before retrying."
                 if target is not None:
                     result = ask(framed, cwd=self._refine_cwd, context=[], cancel=halt,
                                  artifact=artifact, cli=named(target.agent),
@@ -6241,7 +6307,8 @@ class Session:
             with self._ask_lock:
                 # Written after `ask` returns and read under this lock, which is what
                 # makes the list safe to hand across: the worker owns it until here.
-                self._ask_result = (op, result, tuple(passed_over))
+                if not halt.is_set():
+                    self._ask_result = (op, result, tuple(passed_over))
 
         threading.Thread(target=work, daemon=True, name="ask").start()
 
@@ -6631,7 +6698,8 @@ class Session:
             self._remember_recent(RECENT_ANSWERED, answer)
             # Recorded as a turn so the next question inherits it — this is what makes
             # "and what about the other one?" mean anything.
-            self.thread.add(f"(reply) {answer}")
+            if note not in ("ollama", "local-api"):
+                self.thread.add(f"(reply) {answer}")
             native = getattr(self, "_voice_conversation", None)
             entry = make_entry(ANSWERED, answer, conv=self.conversation, cli=note, secs=secs,
                                ws=native.workspace if native else None,
