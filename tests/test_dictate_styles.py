@@ -104,7 +104,10 @@ class DictateStyles(unittest.TestCase):
         first["Ask options"]()
         p._add_answer_style_rows.assert_called_once()
         p._add_perspective_rows.assert_called_once()
+        p.hotkeys = SimpleNamespace(chosen={"open_notes": "Ctrl+1"})
         first["Pill options"]()
+        p._capsule_menu.add_command.assert_any_call(
+            label="Open notes", accelerator="Ctrl+1", command=p._open_notes)
         self.assertIn("Microphone", commands(p._capsule_menu))
         self.assertIn("Hide the pill", commands(p._capsule_menu))
 

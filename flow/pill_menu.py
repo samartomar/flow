@@ -11,6 +11,12 @@ from .ui import (CHIP, FONT_BODY, FONT_CHIP, MUTED, RING_OUTER, SHELL, TEXT,
                  _objc_send, _round_rect, _shell_window, mac_panel, mac_shape)
 
 
+ASK_OPTIONS = "Ask options"
+PILL_OPTIONS = "Pill options"
+NEXT_STYLE = "Style for next dictation…"
+DESKDIVE_SETUP = "DeskDive and local AI…"
+
+
 def key_hint(shortcut):
     modifiers = {"ctrl": "⌃", "alt": "⌥", "option": "⌥", "opt": "⌥",
                  "shift": "⇧", "win": "⌘", "cmd": "⌘", "command": "⌘"}
@@ -32,13 +38,13 @@ def _mark(canvas, label, y, selected):
     if selected:
         canvas.create_line(17, y, 21, y + 4, 29, y - 5, width=1.5, fill=TEXT)
         return
-    if label == "DeskDive and local AI…":
+    if label == DESKDIVE_SETUP:
         deskdive_mark(canvas, 23, y, small=True)
         return
-    if label == "Ask options":
+    if label == ASK_OPTIONS:
         glyphs.mode(canvas, 15, y - 8, MUTED, "converse", size=16)
         return
-    if label == "Pill options":
+    if label == PILL_OPTIONS:
         _round_rect(canvas, 16, y - 4, 30, y + 4, 4, fill="", outline=MUTED)
         return
     for prefix, icon in (("Style for next dictation", glyphs.edit), ("Transforms…", glyphs.refine),
@@ -147,7 +153,7 @@ class PillMenu(tk.Menu):
                 value = self.getvar(self.entrycget(i, "variable"))
                 selected = str(value) == str(self.entrycget(i, "value" if kind == "radiobutton" else "onvalue"))
             hint = key_hint(self.entrycget(i, "accelerator"))
-            if label in ("Ask options", "Pill options", "Style for next dictation…") or label.startswith("Project:"):
+            if label in (ASK_OPTIONS, PILL_OPTIONS, NEXT_STYLE) or label.startswith("Project:"):
                 hint = "›"
             if hint:
                 canvas.create_text(w - 16, cy, text=hint, anchor="e", font=FONT_BODY, fill=MUTED)

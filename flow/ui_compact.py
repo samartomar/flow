@@ -3556,14 +3556,7 @@ class CompactPill(tk.Tk):
             elif self.pinned or self._hovering or self._recording():
                 self._hover_part = "pin"
         if not self._hover_part and not self._recording():
-            for mode, rect, chevron in self._split_rects():
-                if chevron is not None and _hit(chevron, x, y):
-                    self._hover_part = f"{mode}-menu"
-                    break
-                if _hit(rect, x, y):
-                    self._hover_part = ("notes" if mode == CONVERSE and self._desktop_surface()
-                                        and x >= chevron[2] else mode)
-                    break
+            self._hover_part = self._group_hit(x, y)
             # Keep the last label across the narrow gaps. Clicks continue
             # to use the individual capsule rectangles in _split_hit.
             if (not self._hover_part and self._capture_workspace() and self._split_tooltip_visible
@@ -3657,6 +3650,10 @@ class CompactPill(tk.Tk):
                 return "recording" if _hit((mx, my, mx + METER_W, my + METER_H),
                                             self.design(e.x), self.design(e.y)) else ""
             return "recording" if _hit((0, 0, SPLIT_W, PILL_H), x, y) else ""
+        return self._group_hit(x, y)
+
+    def _group_hit(self, x, y) -> str:
+        """Match the same row-relative target for hover and activation."""
         for mode, rect, chevron in self._split_rects():
             if chevron is not None and _hit(chevron, x, y):
                 return f"{mode}-menu"
@@ -3711,6 +3708,9 @@ class CompactPill(tk.Tk):
         if root:
             self._populate_menu(menu)
         elif section == "pill":
+            menu.add_command(label="Open notes", accelerator=self._shortcut_hint("open_notes"),
+                             command=self._open_notes)
+            menu.add_separator()
             self._add_pill_options(menu)
             menu.add_command(label="Hide the pill", command=self.hide_to_tray)
         elif mode in (DICTATE, REFINE):
@@ -4682,14 +4682,15 @@ class CompactPill(tk.Tk):
                       command=lambda: self.after(60, self._paste_last),
                       state="normal" if isinstance(last, str) and last else "disabled")
         if self._desktop_surface():
-            m.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
+            from . import pill_menu
+            m.add_command(label=pill_menu.NEXT_STYLE, command=lambda: self._open_capsule_menu(DICTATE))
             m.add_command(label="Transforms…", command=self._open_transforms)
             m.add_separator()
-            m.add_command(label="Ask options", command=lambda: self._open_capsule_menu(CONVERSE, section="ask"))
-            m.add_command(label="Pill options", command=lambda: self._open_capsule_menu(CONVERSE, section="pill"))
+            m.add_command(label=pill_menu.ASK_OPTIONS, command=lambda: self._open_capsule_menu(CONVERSE, section="ask"))
+            m.add_command(label=pill_menu.PILL_OPTIONS, command=lambda: self._open_capsule_menu(CONVERSE, section="pill"))
             m.add_separator()
             m.add_command(label="Open Flow", command=self._open_home)
-            m.add_command(label="DeskDive and local AI…", command=lambda: self._open_home("settings/agent"))
+            m.add_command(label=pill_menu.DESKDIVE_SETUP, command=lambda: self._open_home("settings/agent"))
             m.add_command(label="Settings…", command=lambda: self._open_home("settings"))
             m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
                           command=lambda: self.after_idle(self.quit_app))
@@ -6886,7 +6887,7 @@ class CompactPill(tk.Tk):
 
         ink = MAC_PILL_INK
         glyphs.mic(c, origin + MAC_CONTROL_X[DICTATE] - 7, y + 8,
-                   ERROR if self._mic_gone else ink, slash=self._mic_gone, width=1.7)
+                   ERROR if self._mic_gone else ink, slash=self._mic_gone)
         if self._drafting is not None:
             glyphs.draft(c, origin + MAC_CONTROL_X["draft"] - 8, y + 9, ink, size=16)
         elif not self.lite:
