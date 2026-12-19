@@ -652,7 +652,7 @@ def evaluate(
 
     for c in pos_clips:
         t0 = time.perf_counter()
-        out, edits = corrector.apply_with_edits(c["cleaned"], word_scores=c["word_scores"])
+        out, edits = corrector.apply_with_edits(c["cleaned"], word_scores=c["word_scores"], variant=variant)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
         audio_total_terms += len(c["terms"])
@@ -690,7 +690,7 @@ def evaluate(
 
     for c in neg_clips:
         t0 = time.perf_counter()
-        out, edits = corrector.apply_with_edits(c["cleaned"], word_scores=c["word_scores"])
+        out, edits = corrector.apply_with_edits(c["cleaned"], word_scores=c["word_scores"], variant=variant)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         if out != c["cleaned"]:
             audio_neg_changed += 1
@@ -715,7 +715,7 @@ def evaluate(
             for w in r["heard"].split()
         ]
         t0 = time.perf_counter()
-        out = corrector.apply(r["heard"], word_scores=ws)
+        out = corrector.apply(r["heard"], word_scores=ws, variant=variant)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         if r["kind"] == "positive":
             text_pos_total += 1
@@ -752,7 +752,7 @@ def evaluate(
         eb_sum = ea_sum = w_sum = 0
         for c in edacc["clips"]:
             t0 = time.perf_counter()
-            out = corrector.apply(c["cleaned"], word_scores=c["word_scores"])
+            out = corrector.apply(c["cleaned"], word_scores=c["word_scores"], variant=variant)
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)
             eb = c["wer_errors"]
             ea, w = wer_counts(c["ref"], out)

@@ -1372,7 +1372,9 @@ class ParakeetTranscriber:
             corrected, user_spans = self.lexicon.apply(cleaned), ()
         if self.dev_vocab:
             corrector = self._dev_corrector or default_dev_corrector()
-            corrected = corrector.apply(corrected, word_scores=scores, protected=user_spans)
+            corrected = corrector.apply(
+                corrected, word_scores=scores, protected=user_spans, variant=self.variant,
+            )
         self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
         return corrected
 

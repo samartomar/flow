@@ -232,6 +232,62 @@ class DevVocabCorrectorTests(unittest.TestCase):
                     self.assertEqual(out, expected or text)
                     self.assertEqual(len(edits), 1 if expected else 0)
 
+    def test_v2_int8_repairs_only_the_uncertain_technical_span(self) -> None:
+        cases = [
+            ("Check Ginks ingress with Helm.", "Ginks", "Ginks", "Nginx"),
+            ("Check the Ice Chio sidecar in Grafana.", "Chio", "Ice Chio", "Istio"),
+            ("Monitor the IceGeo sidecar with Prometheus.", "IceGeo", "IceGeo", "Istio"),
+            ("Build the Daker file with BuildKit.", "Daker", "Daker file", "Dockerfile"),
+            ("Start FastAPI with yogicorn workers.", "yogicorn", "yogicorn", "uvicorn"),
+            ("Check the gRPC Frotobov schema.", "Frotobov", "Frotobov", "protobuf"),
+            ("Update the Angular on Rx store with RxJS.", "on", "on Rx", "NgRx"),
+        ]
+        for text, uncertain, source, target in cases:
+            with self.subTest(source=source):
+                scores = [{"word": w, "scale": "token", "score": -0.9 if w == uncertain else -0.01}
+                          for w in text.split()]
+                start = text.index(source)
+                span = (start, start + len(source))
+                out, edits = self.corrector.apply_with_edits(text, variant="v2-int8", word_scores=scores)
+                self.assertEqual(out, text.replace(source, target))
+                self.assertEqual(edits, [(*span, source, target)])
+                self.assertEqual(self.corrector.apply(
+                    text, variant="v2-int8", word_scores=scores, protected=[span],
+                ), text)
+                self.assertEqual(self.corrector.apply(text, variant="v2-gpu", word_scores=scores), text)
+                self.assertEqual(self.corrector.apply(text, variant="v2-int8"), text)
+                for entry in scores:
+                    entry["score"] = -0.01
+                self.assertEqual(self.corrector.apply(text, variant="v2-int8", word_scores=scores), text)
+
+    def test_v2_int8_normalizes_compounds_only_in_framework_context(self) -> None:
+        for text, expected in [
+            ("Pass the PyTorch data loader to training.", "Pass the PyTorch DataLoader to training."),
+            ("Use rustup to switch the tool chain.", "Use rustup to switch the toolchain."),
+            ("Pin the Rust tool chain with rustc.", "Pin the Rust toolchain with rustc."),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(self.corrector.apply(text, variant="v2-int8"), expected)
+                self.assertEqual(self.corrector.apply(text, variant="v2-gpu"), text)
+                self.assertEqual(self.corrector.apply(text), text)
+
+    def test_v2_int8_rejects_weak_context_and_sentence_or_clause_boundaries(self) -> None:
+        for text in [
+            "Helm is installed. Restart the Minx ingress.",
+            "Check Ginks, ingress is managed by Helm.",
+            "Check the Ice Geo. Sidecar metrics are in Prometheus.",
+            "We put the Daker file in the container image.",
+            "The Angular team relies on Rx store data for RxJS.",
+            "Use rustup before checking the tool chain on the bench.",
+            "Use rustup to switch. The tool chain broke.",
+            "The PyTorch demo needs a data loader.",
+            "Can Sherry pick the GitHub commit for tomorrow?",
+            "Check the virtual length of the Python simulation.",
+        ]:
+            with self.subTest(text=text):
+                scores = [{"word": w, "scale": "token", "score": -0.9} for w in text.split()]
+                self.assertEqual(self.corrector.apply(text, variant="v2-int8", word_scores=scores), text)
+
     def test_replacement_level_scorer_catches_adjacent_false_positive(self) -> None:
         import sys
         scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
@@ -385,6 +441,25 @@ class ParakeetIntegrationTests(unittest.TestCase):
             self.assertIn("EKCE", decode["heard"])
             self.assertEqual(decode["corrected"], out)
             self.assertTrue(decode["word_scores"])
+
+    def test_cpu_phrase_corrections_are_specific_to_v2_int8(self) -> None:
+        raw = "Restart the Minx ingress with Helm."
+        for variant, enabled, expected in (
+            ("v2-int8", True, "Restart the Nginx ingress with Helm."),
+            ("v2-int8", False, raw),
+            ("int8", True, raw),
+        ):
+            with self.subTest(variant=variant, enabled=enabled):
+                t = parakeet.ParakeetTranscriber(
+                    variant, lexicon=Lexicon(Path("/nonexistent/lex")), dev_vocab=enabled,
+                )
+                t._model = SimpleNamespace(
+                    recognize=lambda block, sample_rate=16000: SimpleNamespace(
+                        text=raw, tokens=["▁" + w for w in raw.split()],
+                        logprobs=[-0.01, -0.01, -0.85, -0.01, -0.01, -0.01],
+                    )
+                )
+                self.assertEqual(t.text(self._fake_audio(), final=True), expected)
 
     def test_transcriber_dev_vocab_toggle_off(self) -> None:
         t = parakeet.ParakeetTranscriber("v2-int8", lexicon=Lexicon(Path("/nonexistent/lex")), dev_vocab=False)
