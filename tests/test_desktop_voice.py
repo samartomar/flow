@@ -17,7 +17,8 @@ def clip(rate=16000):
     with wave.open(stream, "wb") as f:
         f.setparams((1, 2, rate, 0, "NONE", ""))
         f.writeframes(b"\x00\x40" * 1600)
-    return (b'--xyz\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+    return (b'--xyz\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n'
+            b'--xyz\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
             b'Content-Type: audio/wav\r\n\r\n' + stream.getvalue() + b"\r\n--xyz--\r\n")
 
 
@@ -42,7 +43,8 @@ class Voice(unittest.TestCase):
     def post(self, data, path=None):
         conn = http.client.HTTPConnection(*self.voice.server_address, timeout=2)
         try:
-            conn.request("POST", path or self.voice.route, data)
+            conn.request("POST", path or self.voice.route, data,
+                         {"Content-Type": "multipart/form-data; boundary=xyz"})
             response = conn.getresponse()
             return response.status, response.read()
         finally:
@@ -61,6 +63,7 @@ class Voice(unittest.TestCase):
         self.session.speaker.speaking = True
         self.assertEqual(json.loads(self.post(clip())[1]), {"text": "hello"})
         self.assertEqual(self.session.asr.desktop_text.call_count, 2)
+        self.assertEqual(self.session.worker.results(), [])
 
     def test_saved_choice_and_shutdown(self):
         self.eye._save()

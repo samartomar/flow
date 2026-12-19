@@ -40,6 +40,9 @@ MANIFESTS = ("fetch_accent_data.py", "ingest_recordings.py", "reference_shots.py
 #: finds the repository (docs/mac-app-plan.md). Configuration, with no number in it.
 CONFIGS = ("build_mac_app.py",)
 
+# These checks serialize loopback HTTP requests and print their results to stdout.
+HTTP_PROBES = ("check_desktop_cross_app.py", "check_desktop_voice.py")
+
 
 class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
     def test_each_writer_puts_an_identity_block_in_its_payload(self):
@@ -68,15 +71,15 @@ class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):
 
     def test_a_new_json_writer_cannot_slip_in_without_one(self):
         # The check that catches the *next* person: any script writing a json result
-        # is either on the list above or is a data manifest, and nothing else.
+        # must be accounted for, including non-result uses of json.dumps.
         writes = {
             p.name for p in SCRIPTS.glob("*.py")
             if re.search(r"write_text\(\s*\n?\s*(json\.dumps|$)|json\.dumps\(",
                          p.read_text(encoding="utf-8"))
         }
-        unexplained = writes - set(WRITERS) - set(MANIFESTS) - set(CONFIGS)
+        unexplained = writes - set(WRITERS) - set(MANIFESTS) - set(CONFIGS) - set(HTTP_PROBES)
         self.assertEqual(unexplained, set(),
-                         "a script writes json and is neither a bench nor a manifest")
+                         "a script serializes JSON without a known purpose")
 
 
 class TestTheBlockItself(unittest.TestCase):

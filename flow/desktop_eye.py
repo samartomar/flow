@@ -89,7 +89,7 @@ class DesktopEye:
                         if data.get("use_api", True) is True:
                             self.endpoint = self.saved_api
                             self.managed_splash = (data.get("managed_splash") is True
-                                                   and self.endpoint == (8000, desktop_splash.MODEL))
+                                                   and self.endpoint == desktop_splash.MANAGED_ENDPOINT)
                     else:
                         self.local = False
         except (ValueError, OSError, TypeError, KeyError):
@@ -276,7 +276,7 @@ class DesktopEye:
                 return False
             if endpoint:
                 # Setup already tested vision. Native DeskDive does not use Ask's JSON schema.
-                if self.managed_splash and endpoint == (8000, desktop_splash.MODEL):
+                if self.managed_splash and endpoint == desktop_splash.MANAGED_ENDPOINT:
                     return await self.inline.restore_splash()
                 return endpoint[1] in await desktop_local.discover(endpoint[0])
             await desktop_local.check_ollama()
@@ -303,13 +303,13 @@ class DesktopEye:
     def provider_label(self):
         if not self.endpoint or self.endpoint[0] == 11434:
             return "Ollama"
-        if self.endpoint[0] in (18869, 18870, 8000):
+        if self.endpoint[0] in (18869, 18870, desktop_splash.PORT):
             return "Splash"
         return f"Local API {self.endpoint[0]}"
 
     def use_verified_model(self, endpoint):
         self.saved_api = self.endpoint = endpoint
-        self.managed_splash = endpoint == (8000, desktop_splash.MODEL) and self.inline.splash.running()
+        self.managed_splash = endpoint == desktop_splash.MANAGED_ENDPOINT and self.inline.splash.running()
         self.native_enabled = self.local = True
         self.ready = False
         self.notice = "Vision check passed."
