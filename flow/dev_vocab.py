@@ -23,7 +23,7 @@ import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 from .phonetic import double_metaphone, similarity
 
@@ -103,6 +103,8 @@ class _PhoneticTerm:
 def _norm_token(word: str) -> str:
     return word.strip(".,!?;:\"'()[]{}").lower()
 
+
+_ISTIO_CONTEXT = frozenset({"kubernetes", "prometheus", "grafana"})
 
 _SENT_BREAK_RE = re.compile(r"[.!?\n\r]")
 
@@ -495,12 +497,76 @@ class DevVocabCorrector:
             return None
         return best_term
 
+    def _v2_int8_phrases(
+        self, text: str, tokens: Sequence[_Token], norms: Sequence[str],
+        aligned: Sequence[tuple[float, str] | None] | None,
+    ) -> Iterator[tuple[int, int, str]]:
+        """Yield token ranges for v2-int8 confusions, using only same-sentence context."""
+        context: set[str] = set()
+        for i, tok in enumerate(tokens):
+            if i == 0 or tok.sent_id != tokens[i - 1].sent_id:
+                context = set()
+                for j in range(i, len(tokens)):
+                    if tokens[j].sent_id != tok.sent_id:
+                        break
+                    context.add(norms[j])
+                    if j > i and _is_contiguous_phrase(text, tokens, j - 1, j + 1):
+                        context.add(norms[j - 1] + " " + norms[j])
+
+            word = tok.norm
+            following = (norms[i + 1] if i + 1 < len(tokens)
+                         and _is_contiguous_phrase(text, tokens, i, i + 2) else "")
+            previous = (norms[i - 1] if i and _is_contiguous_phrase(text, tokens, i - 1, i + 1)
+                        else "")
+            third = (norms[i + 2] if following and i + 2 < len(tokens)
+                     and _is_contiguous_phrase(text, tokens, i + 1, i + 3) else "")
+
+            # These two compound spellings preserve the recognized words.
+            if previous == "pytorch" and word == "data" and following == "loader":
+                yield i, i + 2, "DataLoader"
+            if (word == "tool" and following == "chain"
+                    and context.intersection(("rustup", "rust up", "rustfmt", "rustc", "cargo clippy"))):
+                if previous == "rust" or (
+                    previous == "the" and i >= 2
+                    and norms[i - 2] in ("switch", "install", "upgrade", "pin", "update")
+                    and _is_contiguous_phrase(text, tokens, i - 2, i)
+                ):
+                    yield i, i + 2, "toolchain"
+
+            # In "ice chio" the uncertain sound is the second token.
+            if (word == "ice" and following in ("geo", "chio") and third == "sidecar"
+                    and not context.isdisjoint(_ISTIO_CONTEXT)
+                    and aligned and self._is_low_confidence(aligned[i + 1])):
+                yield i, i + 2, "Istio"
+
+            if not aligned or not self._is_low_confidence(aligned[i]):
+                continue
+            if (word in ("minx", "ginks") and following == "ingress"
+                    and context.intersection(("helm", "kubernetes", "kubectl", "k8s"))):
+                yield i, i + 1, "Nginx"
+            elif (word in ("daker", "decur", "decre") and following == "file"
+                  and context.intersection(("container image", "buildkit", "build kit"))
+                  and context.intersection(("build", "rebuild", "built", "layers", "docker"))):
+                yield i, i + 2, "Dockerfile"
+            elif (word in ("icegeo", "icechio") and following == "sidecar"
+                  and not context.isdisjoint(_ISTIO_CONTEXT)):
+                yield i, i + 1, "Istio"
+            elif (word in ("yogicorn", "uticorn") and following in ("worker", "workers")
+                  and context.intersection(("fastapi", "celery", "asyncio", "asgi"))):
+                yield i, i + 1, "uvicorn"
+            elif word == "frotobov" and previous == "grpc":
+                yield i, i + 1, "protobuf"
+            elif (previous == "angular" and word == "on" and following == "rx"
+                  and third == "store" and "rxjs" in context):
+                yield i, i + 2, "NgRx"
+
     def apply_with_edits(
         self,
         text: str,
         *,
         word_scores: Sequence[Mapping[str, object]] = (),
         protected: Sequence[tuple[int, int]] = (),
+        variant: str = "",
     ) -> tuple[str, list[tuple[int, int, str, str]]]:
         """Apply contextual developer vocabulary corrections and return
         `(corrected_text, [(char_start, char_end, original, replacement), ...])`."""
@@ -572,6 +638,14 @@ class DevVocabCorrector:
                     replacements.append((c0, c1, match))
                     taken_spans.append((c0, c1))
 
+        # Existing corrections and protected Dictionary spans take precedence.
+        if variant == "v2-int8":
+            for start, end, target in self._v2_int8_phrases(text, tokens, norms, aligned):
+                span = (tokens[start].start, tokens[end - 1].end)
+                if not _overlaps(span, taken_spans):
+                    replacements.append((*span, target))
+                    taken_spans.append(span)
+
         if not replacements:
             return text, []
 
@@ -592,9 +666,12 @@ class DevVocabCorrector:
         *,
         word_scores: Sequence[Mapping[str, object]] = (),
         protected: Sequence[tuple[int, int]] = (),
+        variant: str = "",
     ) -> str:
         """Apply contextual developer vocabulary corrections to `text`."""
-        return self.apply_with_edits(text, word_scores=word_scores, protected=protected)[0]
+        return self.apply_with_edits(
+            text, word_scores=word_scores, protected=protected, variant=variant,
+        )[0]
 
 
 _DEFAULT_LOCK = threading.Lock()
