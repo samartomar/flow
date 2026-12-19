@@ -34,7 +34,7 @@ class Voice(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "prefs"
         self.eye = DesktopEye(self.session, None, settings=self.path)
-        self.eye.binary = Binary(Path("/example/DeskDive"), _MAC_DIGEST)
+        self.eye.binary = Binary(Path(folder.name) / "DeskDive", _MAC_DIGEST)
         self.eye.candidate = self.eye.binary.path
         self.eye.native_enabled = self.eye.ready = True
         self.eye.flow_voice = self.eye.talkback = True
