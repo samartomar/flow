@@ -1,5 +1,8 @@
+import asyncio
 from pathlib import Path
 from queue import Queue
+import socket
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -68,12 +71,12 @@ class InlineSetup(unittest.TestCase):
 
     def test_install_only_on_explicit_action_and_recheck_server_first(self):
         with patch.object(desktop_splash, "find", side_effect=[None, None, (8000, ["Swift"])]), \
-                patch.object(desktop_splash, "install") as install, \
+                patch.object(desktop_splash, "install", return_value=True) as install, \
                 patch.object(desktop_splash, "BREW") as brew, patch.object(desktop_splash, "CLI") as cli:
             brew.is_file.return_value = True
             cli.is_file.return_value = False
             self.change("splash")
-            self.change("install-splash")
+            self.assertIn("Splash installed", self.change("install-splash")["notice"])
             install.assert_called_once_with()
             cli.is_file.return_value = True
             with patch.object(self.eye.inline.splash, "start") as start:
@@ -94,16 +97,62 @@ class InlineSetup(unittest.TestCase):
                 str(Path("/opt/homebrew/bin/brew")), "install", "incoai/tap/splash",
             ])
 
+    def test_start_reports_an_occupied_port_before_launching_a_download(self):
+        with socket.socket() as listener, patch.object(desktop_splash, "find", return_value=None), \
+                patch.object(desktop_splash, "CLI") as cli, patch("subprocess.Popen") as launch:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with patch.object(desktop_splash, "PORT", listener.getsockname()[1]):
+                cli.is_file.return_value = True
+                self.change("splash")
+                state = self.change("start-splash")
+            launch.assert_not_called()
+            self.assertTrue(state["missing"])
+            self.assertIn("already in use", state["notice"])
+
+    def test_start_waits_for_its_own_model_on_the_managed_port(self):
+        with patch.object(desktop_splash, "find", side_effect=[None, None, (18870, ["Other"])]), \
+                patch.object(desktop_splash, "CLI") as cli, patch("asyncio.sleep"), \
+                patch.object(self.eye.inline.splash, "start") as start, \
+                patch.object(desktop_local, "discover", side_effect=[[], [desktop_splash.MODEL]]) as discover:
+            cli.is_file.return_value = True
+            start.return_value.poll.return_value = None
+            self.change("splash")
+            state = self.change("start-splash")
+        self.assertEqual((state["port"], state["models"]), (8000, [desktop_splash.MODEL]))
+        self.assertEqual(discover.await_count, 2)
+
+    def test_long_download_releases_settings_and_can_be_rediscovered(self):
+        with patch.object(desktop_splash, "find", side_effect=[None, None, None, (8000, [desktop_splash.MODEL])]), \
+                patch.object(desktop_splash, "CLI") as cli, patch("asyncio.sleep"), \
+                patch.object(self.eye.inline.splash, "start") as start, \
+                patch.object(desktop_local, "discover", return_value=[]):
+            cli.is_file.return_value = True
+            self.change("splash")
+            child = self.eye.inline.splash.process = start.return_value
+            child.poll.return_value = None
+            for action in ("start-splash", "splash"):
+                state = self.change(action)
+                self.assertFalse(state["busy"])
+                self.assertFalse(state["missing"])
+                self.assertIn("background", state["notice"])
+            self.assertEqual(self.change("splash")["models"], [desktop_splash.MODEL])
+            start.assert_called_once()
+            child.terminate.assert_not_called()
+
     def test_only_stop_the_server_started_by_flow(self):
-        with patch("subprocess.Popen") as launch:
+        with patch("subprocess.Popen") as launch, patch("socket.socket"):
             child = launch.return_value
             child.poll.return_value = None
+            child.wait.side_effect = [subprocess.TimeoutExpired("splash", 6), 0]
             server = desktop_splash.Server()
             self.assertIs(server.start(), server.start())
             launch.assert_called_once()
             self.assertIn("127.0.0.1", launch.call_args.args[0])
             server.stop()
             child.terminate.assert_called_once()
+            child.kill.assert_called_once()
+            self.assertEqual(child.wait.call_count, 2)
             with self.assertRaises(RuntimeError):
                 server.start()
 
@@ -125,7 +174,6 @@ class InlineSetup(unittest.TestCase):
         self.assertEqual(config["profiles"]["local"]["adapter"], "ollama")
 
     def test_only_flow_managed_splash_restarts_offline(self):
-        import asyncio
         endpoint = (8000, desktop_splash.MODEL)
         for managed in (False, True):
             with patch.object(self.eye.inline.splash, "running", return_value=managed):
@@ -137,3 +185,12 @@ class InlineSetup(unittest.TestCase):
                 patch.object(desktop_local, "discover", side_effect=[desktop_local.LocalError(), [endpoint[1]]]):
             self.assertTrue(asyncio.run(saved.inline.restore_splash()))
             start.assert_called_once_with(offline=True)
+
+    def test_managed_splash_can_restart_again_after_a_successful_restart(self):
+        self.eye.managed_splash = True
+        for _ in range(2):
+            with patch.object(self.eye.inline.splash, "start") as start, patch("asyncio.sleep"), \
+                    patch.object(desktop_local, "discover",
+                                 side_effect=[desktop_local.LocalError(), [desktop_splash.MODEL]]):
+                self.assertTrue(asyncio.run(self.eye.inline.restore_splash()))
+                start.assert_called_once_with(offline=True)

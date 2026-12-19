@@ -1,6 +1,7 @@
 """Display coordinates shared by the Mac Ask eye and DeskDive."""
 import ctypes as c
 from functools import lru_cache
+from math import modf
 
 from .deskdive import Display, DeskDiveError
 
@@ -50,20 +51,25 @@ def displays():
 def layout(rows):
     # Preserve adjacent edges across Retina and non-Retina displays. DeskDive
     # shifts only by the extra physical pixels of screens preceding each edge.
+    def pixels(value):
+        # Match DeskDive's Rust rounding at a half pixel.
+        fraction, whole = modf(value)
+        return int(whole) + (fraction >= .5) - (fraction <= -.5)
+
     def offsets(axis, size):
         ends, values = [], {}
         origin = 0
         for i, main, bounds, scale in sorted(rows, key=lambda r: getattr(r[2], axis)):
             start, length = getattr(bounds, axis), getattr(bounds, size)
-            shift = max((extra for edge, extra in ends if edge <= start), default=0)
-            values[i] = round(start + shift)
+            shift = max(0, max((extra for edge, extra in ends if edge <= start), default=0))
+            values[i] = pixels(start + shift)
             if main:
                 origin = values[i]
             ends.append((start + length, shift + length * (scale - 1)))
         return {i: n - origin for i, n in values.items()}
 
     x, y = offsets("x", "width"), offsets("y", "height")
-    return [Display(i, x[i], y[i], round(rect.width * scale), round(rect.height * scale))
+    return [Display(i, x[i], y[i], pixels(rect.width * scale), pixels(rect.height * scale))
             for i, _, rect, scale in rows]
 
 

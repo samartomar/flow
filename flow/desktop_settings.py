@@ -107,16 +107,23 @@ class DesktopSettings:
         """Restart only a server Flow started, using already downloaded weights."""
         for _ in range(30):
             try:
-                return desktop_splash.MODEL in await desktop_local.discover(8000, owner="splash")
+                ready = desktop_splash.MODEL in await desktop_local.discover(desktop_splash.PORT, owner="splash")
             except desktop_local.LocalError:
-                if not self.eye.enabled or not self.eye.managed_splash:
+                ready = False
+            if ready:
+                self.restore_attempted = False
+                return True
+            if not self.eye.enabled or not self.eye.managed_splash:
+                return False
+            if not self.splash.running():
+                if self.restore_attempted:
                     return False
-                if not self.splash.running():
-                    if self.restore_attempted:
-                        return False
-                    self.restore_attempted = True
+                try:
                     self.splash.start(offline=True)
-                await asyncio.sleep(1)
+                except desktop_splash.PortInUse:
+                    return False
+                self.restore_attempted = True
+            await asyncio.sleep(1)
         return False
 
     def _find_splash(self, *, install=False, start=False):
@@ -131,14 +138,21 @@ class DesktopSettings:
 
         def finish(result):
             self.testing = False
+            if isinstance(result, str):
+                self.missing = True
+                eye.notice = result
+                return
             if result:
                 self.port, self.models = result
                 eye.notice = f"Found local models on port {self.port}. Select a model to test."
                 return
-            self.missing = True
-            if install:
-                eye.notice = ("Splash installed. Start a model below." if desktop_splash.CLI.is_file()
-                              else "Splash installation failed. Check Homebrew and macOS compatibility.")
+            preparing = self.splash.running()
+            self.missing = not preparing
+            if preparing:
+                eye.notice = ("Splash is running in the background. Choose Find Splash models "
+                              "again after the download finishes. Quit Flow to stop it.")
+            elif install:
+                eye.notice = "Splash installation failed. Check Homebrew and macOS compatibility."
             elif start:
                 eye.notice = "Splash is not ready. Check disk space and the network, then find models again."
             else:
@@ -149,16 +163,26 @@ class DesktopSettings:
             if result:
                 return result
             if install:
-                desktop_splash.install()
+                if desktop_splash.install():
+                    return "Splash installed. Start a model below."
+                return None
             if start:
-                child = self.splash.start()
-                for _ in range(450):
+                try:
+                    child = self.splash.start()
+                except desktop_splash.PortInUse:
+                    return (f"Port {desktop_splash.PORT} is already in use. "
+                            "Connect to an existing server or free the port to start Splash.")
+                # Keep Settings usable during large first-run downloads.
+                for _ in range(10):
                     if child.poll() is not None:
                         break
                     await asyncio.sleep(2)
-                    result = await desktop_splash.find()
-                    if result:
-                        return result
+                    try:
+                        models = await desktop_local.discover(desktop_splash.PORT, owner="splash")
+                    except (desktop_local.LocalError, TimeoutError, ValueError, TypeError):
+                        continue
+                    if desktop_splash.MODEL in models and child.poll() is None:
+                        return desktop_splash.PORT, models
             return None
 
         self._background(find, finish)

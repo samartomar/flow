@@ -161,6 +161,17 @@ assert.doesNotMatch(window.FlowSettings.render("agent", {...data, desktop}, cont
 assert.match(renderDesktop(), /Install DeskDive 0.4.0/);
 desktop.version="0.4.0";
 desktop.found=true;
+assert.doesNotMatch(renderDesktop(), /data-command="install-splash"/);
+desktop.missing=true;
+assert.match(renderDesktop(), /Install Homebrew/);
+assert.doesNotMatch(renderDesktop(), /data-command="(?:install|start)-splash"/);
+desktop.brew=true;
+assert.match(renderDesktop(), /data-command="install-splash"/);
+assert.doesNotMatch(renderDesktop(), /data-command="start-splash"/);
+desktop.splash=true;
+assert.match(renderDesktop(), /data-command="start-splash"/);
+assert.doesNotMatch(renderDesktop(), /data-command="install-splash"/);
+desktop.missing=false;
 desktop.models=["<model>"];
 assert.match(renderDesktop(), /Find Splash models/);
 assert.match(renderDesktop(), /&lt;model&gt;/);
