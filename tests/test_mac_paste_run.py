@@ -17,7 +17,7 @@ from unittest import mock
 import flow.inject_mac as inject_mac
 import flow.keys_mac as keys_mac
 from flow import takeback
-from flow.keys_mac import Helper, MacHook, MacHotkeys
+from flow.keys_mac import Helper, MacHook, MacHotkeys, MacShortcuts
 
 SWIFT = Path(__file__).resolve().parent.parent / "native" / "flow_keys.swift"
 
@@ -60,6 +60,13 @@ class TheHook(unittest.TestCase):
         hook.feed("k", None)
         self.assertTrue(hook.touched)
 
+    def test_a_late_toggle_cannot_reclaim_a_released_key(self):
+        hook = MacHook()
+        hook.feed("k", None)
+        hook.feed("K", None)
+        hook.feed("h", "toggle")
+        self.assertTrue(hook.touched)
+
     def test_a_modifier_coming_up_also_ends_the_shortcut(self):
         hook = MacHook()
         hook.own_key = True
@@ -81,6 +88,25 @@ class TheHook(unittest.TestCase):
 
 
 class TheHotkeys(unittest.TestCase):
+    def test_hands_free_does_not_break_contiguous_pastes(self):
+        helper = Helper("/nonexistent", own_pid=999)
+        hotkeys = MacHotkeys(helper)
+        helper._line("keys ready\n")
+        hotkeys.shortcuts = MacShortcuts(helper, hotkeys.presses)
+        hotkeys.shortcuts._ids = {7: "toggle", 8: "notes"}
+        for prior, shortcut, touched in [
+            ([], 7, False), (["k", "K"], 7, True), (["k"], 7, True),
+            ([], 8, True), ([], 99, True),
+        ]:
+            with self.subTest(prior=prior, shortcut=shortcut):
+                hotkeys.hook.touched = False
+                for event in ["c 77", *prior, "k", f"h {shortcut}", "K"]:
+                    helper._line(event + "\n")
+                self.assertEqual(hotkeys.hook.touched, touched)
+                self.assertEqual(hotkeys.hook.clicked, 77)
+                helper._line("k\n")
+                self.assertTrue(hotkeys.hook.touched)
+
     def test_there_is_a_hook_only_while_the_tap_runs(self):
         helper = Helper("/nonexistent", own_pid=999)
         hotkeys = MacHotkeys(helper)
