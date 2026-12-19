@@ -340,6 +340,7 @@ class PickerLifecycle(unittest.TestCase):
         from flow.desktop_eye import DesktopEye
         eye = DesktopEye.__new__(DesktopEye)
         eye.enabled = True
+        eye.binary = Mock()
         eye.installing = False
         eye.dialog = eye.pending = eye.active = eye.root = None
         eye._render = Mock()

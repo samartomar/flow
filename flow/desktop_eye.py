@@ -9,10 +9,11 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from . import desktop_local, desktop_mac, desktop_release, refine
+from . import desktop_local, desktop_mac, desktop_release, desktop_splash, refine
 from .deskdive import Binary, DeskDiveError
 from .desktop_ask import DesktopTurn
 from .desktop_native import NativeSession
+from .desktop_settings import DesktopSettings
 from .ui import mac_activate, mac_front_pid
 
 
@@ -34,7 +35,7 @@ class DesktopEye:
             (p for p in (Path.home() / ".local/bin/deskdive", Path("/opt/homebrew/bin/deskdive"),
                          Path("/usr/local/bin/deskdive")) if p.is_file()), Path.home() / ".local/bin/deskdive")
         self.endpoint = self.saved_api = None
-        self.setup_generation = 0
+        self.managed_splash = False
         self.ready = False
         self.probing = False
         self.native = NativeSession()
@@ -56,6 +57,7 @@ class DesktopEye:
         self.configured = False
         self.latest_version = None
         self.checking = False
+        self.inline = DesktopSettings(self)
         try:
             if self.settings.is_symlink() or not self.settings.is_file() or self.settings.stat().st_size > 8192:
                 return
@@ -86,6 +88,8 @@ class DesktopEye:
                         self.saved_api = port, model
                         if data.get("use_api", True) is True:
                             self.endpoint = self.saved_api
+                            self.managed_splash = (data.get("managed_splash") is True
+                                                   and self.endpoint == (8000, desktop_splash.MODEL))
                     else:
                         self.local = False
         except (ValueError, OSError, TypeError, KeyError):
@@ -124,7 +128,7 @@ class DesktopEye:
                 temp = Path(f.name)
                 json.dump(dict(path=str(self.candidate), enabled=self.enabled, local=self.local, read_only=self.read_only,
                                configured=self.configured, native_enabled=self.native_enabled or self.local,
-                               flow_voice=self.flow_voice,
+                               flow_voice=self.flow_voice, managed_splash=self.managed_splash,
                                speech_port=self.speech_port, talkback=self.talkback,
                                api=self.endpoint or self.saved_api, use_api=self.endpoint is not None,
                                sha256=self.binary.sha256 if self.binary else ""), f)
@@ -141,6 +145,7 @@ class DesktopEye:
         self.ready = False
         if not enabled:
             self.warming = None
+            self._dismiss()
             self.stop()
             self.native.stop()
         self._save()
@@ -177,8 +182,6 @@ class DesktopEye:
             else:
                 self.notice = ("Update failed. Check the installation path and connection."
                                if install else "Could not check GitHub. Try again later.")
-            if self.show_settings:
-                self._render()
 
         def work():
             try:
@@ -208,9 +211,10 @@ class DesktopEye:
 
     def _checked(self, path, binary):
         self.checking = False
-        if self.candidate != path or not self.dialog:
+        if self.candidate != path:
             return
         self.binary = binary
+        self.ready = False
         self.notice = (f"Connected · DeskDive {desktop_release.BUILDS[binary.sha256]}" if binary else
                        "Connection failed or the executable changed. Review its source and version before trusting it.")
         if binary:
@@ -220,10 +224,11 @@ class DesktopEye:
         self._render()
 
     def _locate(self):
-        path = filedialog.askopenfilename(parent=self.dialog, title="Select the DeskDive executable")
+        path = filedialog.askopenfilename(parent=self.root, title="Select the DeskDive executable")
         if path:
             self.stop()
             self.binary = None
+            self.ready = False
             self.candidate = Path(path)
             self.notice = "Select the official Apple silicon DeskDive executable."
             self._render()
@@ -271,12 +276,17 @@ class DesktopEye:
                 return False
             if endpoint:
                 # Setup already tested vision. Native DeskDive does not use Ask's JSON schema.
+                if self.managed_splash and endpoint == (8000, desktop_splash.MODEL):
+                    return await self.inline.restore_splash()
                 return endpoint[1] in await desktop_local.discover(endpoint[0])
             await desktop_local.check_ollama()
             return True
 
         def finish(ok):
             self.probing = False
+            if self.endpoint != endpoint:
+                self.probe()
+                return
             self.ready = bool(ok and self.binary == binary and self.endpoint == endpoint
                               and self.enabled and self.native_enabled)
 
@@ -288,6 +298,23 @@ class DesktopEye:
             self.session.post(lambda: finish(ok))
 
         threading.Thread(target=run, daemon=True, name="local-readiness").start()
+
+    @property
+    def provider_label(self):
+        if not self.endpoint or self.endpoint[0] == 11434:
+            return "Ollama"
+        if self.endpoint[0] in (18869, 18870, 8000):
+            return "Splash"
+        return f"Local API {self.endpoint[0]}"
+
+    def use_verified_model(self, endpoint):
+        self.saved_api = self.endpoint = endpoint
+        self.managed_splash = endpoint == (8000, desktop_splash.MODEL) and self.inline.splash.running()
+        self.native_enabled = self.local = True
+        self.ready = False
+        self.notice = "Vision check passed."
+        self._save()
+        self.probe()
 
     def select_provider(self, index):
         if index == 2 and not self.saved_api:
@@ -301,100 +328,6 @@ class DesktopEye:
         self._save()
         self.probe()
         self._render()
-
-    def setup(self):
-        from tkinter import messagebox, simpledialog
-        import subprocess
-        import webbrowser
-        parent = self.dialog
-        existing = messagebox.askyesnocancel("Local AI", "Already running a local vision model?\n"
-            "Yes connects an OpenAI-compatible API such as Splash. No helps set up Ollama.",
-            parent=parent)
-        if existing is None:
-            return
-        if not existing:
-            try:
-                ram = int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"])) >> 30
-            except (OSError, ValueError, subprocess.SubprocessError):
-                ram = 0
-            advice = ("For this Mac try ollama pull qwen3-vl:30b (about 19 GB)."
-                      if ram >= 32 else "Try a smaller model such as qwen3-vl:4b via a local vision API.")
-            if messagebox.askyesno("Ollama", f"Memory in GiB: {ram or 'unknown'}. {advice}\n"
-                    "Start the server, then select Ollama for 30B or connect port 11434 for another model. "
-                    "Open the Ollama download page?", parent=parent):
-                webbrowser.open("https://ollama.com/download/mac")
-            return
-        port = simpledialog.askinteger("Local API", "127.0.0.1 port for /v1 (Splash on demand uses 18870). "
-            "Only use a trusted offline server. A proxy may forward your screen.",
-            initialvalue=self.saved_api[0] if self.saved_api else 18870,
-            minvalue=1024, maxvalue=65535, parent=parent)
-        if port is None:
-            return
-
-        self.notice = "Looking for local models…"
-        self._render()
-        generation = self.setup_generation
-
-        def current():
-            return (parent is self.dialog and generation == self.setup_generation
-                    and not self.active and not self.pending and self.binary)
-
-        def checked(endpoint):
-            if not current():
-                return
-            if endpoint:
-                self.native_enabled = True
-                self.saved_api = endpoint
-                self.endpoint, self.local, self.ready = endpoint, True, False
-                self.notice = "Vision check passed. Your local model is ready."
-                self._save()
-                self.probe()
-            else:
-                self.notice = "Could not verify local vision. Check the server, model and port."
-            self._render()
-
-        def verify(endpoint):
-            try:
-                asyncio.run(desktop_local.verify_api(endpoint))
-            except Exception:
-                endpoint = None
-            self.session.post(lambda: checked(endpoint))
-
-        def choose(models):
-            if not current():
-                return
-            if not models:
-                checked(None)
-                return
-            nonlocal generation
-            self.notice = "Choose a model below to test it before sharing."
-            self._render()
-            generation = self.setup_generation
-            box = ttk.Combobox(parent, values=models, width=48, state="readonly")
-            box.current(0)
-            box.pack(pady=4)
-            def connect():
-                nonlocal generation
-                endpoint = port, box.get()
-                self.notice = "Testing with a synthetic image…"
-                self._render()
-                generation = self.setup_generation
-                threading.Thread(target=verify, args=(endpoint,), daemon=True).start()
-            ttk.Button(parent, text="Test and use this model", command=connect).pack(pady=6)
-
-        def fetch():
-            try:
-                models = asyncio.run(desktop_local.discover(port))
-            except Exception:
-                models = []
-            self.session.post(lambda: choose(models))
-
-        threading.Thread(target=fetch, daemon=True).start()
-
-    def settings_dialog(self):
-        if self.dialog:
-            self._dismiss()
-        self.open(settings=True)
 
     def open_desktop(self, notify):
         """Launch the real interactive app. Only Ask uses DesktopTurn and MCP."""
@@ -484,8 +417,7 @@ class DesktopEye:
 
         try:
             binary = verified_binary(self.candidate, self.binary)
-            model = "Ollama" if not self.endpoint else (
-                "Splash" if self.endpoint[0] in (18869, 18870) else f"Local API {self.endpoint[0]}")
+            model = self.provider_label
             mic = "Voice enabled" if self.speech_port else "Mic off"
             speech = self.speech_port
             if mic_unavailable:
@@ -522,40 +454,26 @@ class DesktopEye:
             self.ready = False
             notify("Cannot launch DeskDive. Check the connection in Settings.")
 
-    def configure_voice(self):
-        from tkinter import simpledialog
-        port = simpledialog.askinteger("DeskDive voice", "Local Whisper-compatible /v1 port "
-            "for microphone input (0 for off). Use a trusted local transcription server.",
-            initialvalue=self.speech_port or 0, minvalue=0, maxvalue=65535, parent=self.dialog)
-        if port is None:
+    def open(self):
+        if not self.enabled or self.installing:
             return
-        if 0 < port < 1024:
-            self.notice = "Choose a port between 1024 and 65535."
-        else:
-            self.flow_voice = False
-            self.speech_port = port or None
-            self.notice = ""
-            self._save()
-        self._render()
-
-    def open(self, *, settings=False):
-        if not settings and (not self.enabled or self.installing):
-            return
-        if not settings and (self.active or self.pending):
+        if self.active or self.pending:
             self.stop()
+            return
+        if not self.binary:
+            self.session.home.open("settings/agent")
             return
         if self.dialog:
             self._dismiss()
             return
         session = vars(self).get("session")
-        window = None if settings else getattr(session, "flow_window", None)
+        window = getattr(session, "flow_window", None)
         self.original = (window.view.capture_input() if window and window.view
                          and window.library_mode == "ask" and not window.capture_mode else "")
         self.task = tk.StringVar(master=self.root, value=self.original) if self.root else None
-        self.show_settings = settings or not getattr(self, "binary", None)
         self.notice = ""
         self.dialog = tk.Toplevel(self.root)
-        self.dialog.title("DeskDive settings" if settings else "Ask · DeskDive")
+        self.dialog.title("Ask · DeskDive")
         self.dialog.resizable(False, False)
         self.dialog.protocol("WM_DELETE_WINDOW", self._dismiss)
         self.dialog.bind("<Escape>", lambda _: self._dismiss())
@@ -564,7 +482,6 @@ class DesktopEye:
         self.dialog.focus_force()
 
     def _render(self):
-        self.setup_generation += 1
         if not self.dialog:
             return
         for child in self.dialog.winfo_children():
@@ -573,106 +490,11 @@ class DesktopEye:
         body.pack(fill="both")
         def line(text, **kw):
             ttk.Label(body, text=text, wraplength=430, justify="left", **kw).pack(anchor="w", pady=4)
-        heading = "DeskDive settings" if self.show_settings else (
-            "Preview display" if self.read_only else "Desktop control")
-        line(heading, font=("Helvetica", 17, "bold"))
-        if self.show_settings:
-            if self.checking:
-                line("Checking DeskDive…")
-                return
-            enabled = tk.BooleanVar(master=body, value=self.enabled)
-            ttk.Checkbutton(body, text="Enable DeskDive in Flow", variable=enabled,
-                            command=lambda: self.set_enabled(enabled.get())).pack(anchor="w")
-            if not self.enabled:
-                line("Desktop and the Ask eye are off. Your setup is saved.")
-                return
-            if self.active or self.pending:
-                line("Ask is using DeskDive. Turn it off to end sharing or finish the request to change setup.")
-                return
-            version = self.installed_version
-            found = self.candidate.is_file()
-            if not found:
-                line("DeskDive is not installed", font=("Helvetica", 13, "bold"))
-                line("Install the separate app to use desktop control and share a display in Ask. "
-                     "Then connect a local vision model to show the Desktop pill.")
-            else:
-                line(f"{version or 'Not connected'} · {self.candidate}")
-            row = ttk.Frame(body)
-            row.pack(anchor="w")
-            local_path = self.candidate == desktop_release.TARGET and not self.candidate.is_symlink()
-            if not found and local_path:
-                ttk.Button(row, text=f"Install DeskDive {desktop_release.VERSION}",
-                           command=lambda: self._release(True)).pack(side="left")
-            ttk.Button(row, text="Locate…", command=self._locate).pack(side="left")
-            if found:
-                ttk.Button(row, text="Check connection" if self.binary else "Trust and connect",
-                           command=self._connect).pack(side="left")
-            if version:
-                ttk.Button(row, text="Disconnect", command=self._disconnect).pack(side="left")
-            updates = ttk.Frame(body)
-            updates.pack(anchor="w")
-            ttk.Button(updates, text="Check for updates", command=self._release).pack(side="left")
-            if self.latest_version and self.latest_version != version:
-                if self.latest_version == desktop_release.VERSION and local_path:
-                    if found:
-                        ttk.Button(updates, text=f"Install {self.latest_version}",
-                                   command=lambda: self._release(True)).pack(side="left")
-                else:
-                    import webbrowser
-                    ttk.Button(updates, text="View release…", command=lambda: webbrowser.open(
-                        desktop_release.RELEASES + "/latest")).pack(side="left")
+        line("Preview display" if self.read_only else "Desktop control", font=("Helvetica", 17, "bold"))
         if self.notice:
             line(self.notice)
-        if not self.installed_version:
-            if self.candidate.is_file():
-                line("Connect to verify the Apple silicon build before setup.")
-            else:
-                line("For Apple silicon Macs. Already installed? Choose Locate to select the executable.")
-            ttk.Button(body, text="Done", command=self._dismiss).pack(anchor="e")
-            return
-        if not self.show_settings and self.session.screen_mode == "never":
+        if self.session.screen_mode == "never":
             line("Screen sharing is off. Change Never in Settings to use the eye.")
-            return
-        if self.show_settings:
-            ttk.Button(body, text="Set up local AI…", command=self.setup).pack(anchor="w")
-            providers = ["Local AI · Ollama · Qwen3-VL 30B", "Codex · cloud"]
-            if self.saved_api:
-                port, model = self.saved_api
-                providers.append(f"Local API · {model} · {port}")
-            provider = ttk.Combobox(body, values=providers,
-                                    state="readonly", width=34)
-            provider.current((2 if self.endpoint else 0) if self.local else 1)
-            provider.pack(anchor="w", pady=5)
-            provider.bind("<<ComboboxSelected>>", lambda _: self.select_provider(provider.current()))
-            if self.native.running():
-                line(self.native_status)
-                line("Stop DeskDive before reopening it to apply model or microphone changes.")
-            line("Third pill · DeskDive opens directly with " + self.destination
-                 if self.native_enabled else "Select a local model to enable the third pill.")
-            microphone = tk.BooleanVar(master=body, value=self.flow_voice)
-            def save_microphone():
-                self.flow_voice = microphone.get()
-                self.speech_port = None
-                self._save()
-                self._render()
-            ttk.Checkbutton(body, text="Listen with Flow Parakeet while DeskDive is open",
-                            variable=microphone, command=save_microphone).pack(anchor="w")
-            voice = f"Voice · port {self.speech_port}" if self.speech_port else "Use another transcription server…"
-            ttk.Button(body, text=voice, command=self.configure_voice).pack(anchor="w")
-            talkback = tk.BooleanVar(master=body, value=self.talkback)
-            def save_talkback():
-                self.talkback = talkback.get()
-                self._save()
-            ttk.Checkbutton(body, text="Talkback · read DeskDive replies with Flow’s voice",
-                            variable=talkback, command=save_talkback).pack(anchor="w", pady=4)
-            preview = tk.BooleanVar(master=body, value=self.read_only)
-            def save_mode():
-                self.read_only = preview.get()
-                self._save()
-            ttk.Checkbutton(body, text="Ask only · preview before sharing (read only)", variable=preview,
-                            command=save_mode).pack(anchor="w", pady=6)
-            line("Ask uses MCP. The third pill uses DeskDive’s own controls. Changes apply on the next launch.")
-            ttk.Button(body, text="Done", command=self._dismiss).pack(anchor="e")
             return
         if self.session.asking or (not self.local and (
                 self.session._provider() != "codex" or not refine.resolve(refine.named("codex")))):

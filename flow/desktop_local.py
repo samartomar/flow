@@ -104,11 +104,12 @@ def _tool(step):
     raise LocalError("Invalid local tool.")
 
 
-async def discover(port):
+async def discover(port, *, owner=None):
     if type(port) is not int or not 1024 <= port <= 65535:
         raise LocalError("Use a local API port from 1024 to 65535.")
     data = await _request("models", None, port=port, prefix="/v1/", timeout=5)
     return [m["id"] for m in data.get("data", []) if isinstance(m, dict)
+            and (owner is None or m.get("owned_by") == owner)
             and isinstance(m.get("id"), str) and 0 < len(m["id"]) <= 180
             and m["id"].isprintable() and not m.get("remote_host")
             and not m.get("remote_model") and m.get("vision") is not False]

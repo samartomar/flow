@@ -1,0 +1,202 @@
+"""Inline DeskDive setup. All state transitions run on the session thread."""
+import asyncio
+import threading
+
+from . import desktop_local, desktop_release, desktop_splash
+
+
+class DesktopSettings:
+    def __init__(self, eye):
+        self.eye = eye
+        self.splash = desktop_splash.Server()
+        self.restore_attempted = False
+        self.missing = False
+        self.port = None
+        self.models = []
+        self.testing = False
+
+    def snapshot(self):
+        eye = self.eye
+        running = bool(eye.native.running() or eye.active or eye.pending or eye.dialog)
+        return dict(enabled=eye.enabled, version=eye.installed_version,
+                    found=eye.candidate.is_file(), release=desktop_release.VERSION,
+                    managed=eye.candidate == desktop_release.TARGET and not eye.candidate.is_symlink(),
+                    latest=eye.latest_version, notice=eye.notice, running=running,
+                    busy=eye.checking or self.testing, probing=eye.probing,
+                    ready=eye.ready, endpoint=eye.endpoint, local=eye.local, speech_port=eye.speech_port,
+                    native=eye.native_enabled, installing=eye.installing,
+                    destination=eye.destination, provider=eye.provider_label, missing=self.missing,
+                    brew=desktop_splash.BREW.is_file(), splash=desktop_splash.CLI.is_file(),
+                    port=self.port, models=self.models, voice=eye.flow_voice,
+                    talkback=eye.talkback, preview=eye.read_only)
+
+    def change(self, body):
+        eye = self.eye
+        action = body.get("action")
+        state = self.snapshot()
+        if action == "status":
+            return state
+        if state["busy"]:
+            raise ValueError("A DeskDive check is already running.")
+        if action == "enabled" and type(body.get("on")) is bool:
+            eye.set_enabled(body["on"])
+        elif not eye.enabled or state["running"]:
+            raise ValueError("Enable DeskDive and finish any active session before changing setup.")
+        elif action == "install" and state["managed"]:
+            eye._release(True)
+        elif action == "updates":
+            eye._release()
+        elif action == "connect" and state["found"]:
+            eye.notice = "Checking connection…"
+            eye._connect()
+        elif action == "locate":
+            eye.checking = True
+
+            def locate():
+                try:
+                    eye._locate()
+                finally:
+                    eye.checking = False
+            eye.session.post(locate)
+        elif not eye.installed_version:
+            raise ValueError("Install or connect DeskDive first.")
+        elif action == "splash":
+            self._find_splash()
+        elif action == "install-splash" and self.missing and state["brew"] and not state["splash"]:
+            self._find_splash(install=True)
+        elif action == "start-splash" and self.missing and state["splash"]:
+            self._find_splash(start=True)
+        elif action == "ask_local" and eye.native_enabled and type(body.get("on")) is bool:
+            eye.select_provider((2 if eye.endpoint else 0) if body["on"] else 1)
+        elif action == "speech":
+            port = body.get("port")
+            if type(port) is not int or (port != 0 and not 1024 <= port <= 65535):
+                raise ValueError("Enter a local speech port from 1024 to 65535, or 0 for off.")
+            eye.flow_voice = False
+            eye.speech_port = port or None
+            eye._save()
+        elif action == "disconnect":
+            eye._disconnect()
+        elif action in ("voice", "talkback", "preview") and type(body.get("on")) is bool:
+            if action == "voice":
+                eye.flow_voice = body["on"]
+                eye.speech_port = None
+            elif action == "talkback":
+                eye.talkback = body["on"]
+            else:
+                eye.read_only = body["on"]
+            eye._save()
+        elif action in ("discover", "test"):
+            port, model = body.get("port"), body.get("model")
+            if type(port) is not int or not 1024 <= port <= 65535:
+                raise ValueError("Enter a local port from 1024 to 65535.")
+            if action == "test":
+                if port != self.port or model not in self.models:
+                    raise ValueError("Find models and select one from this server first.")
+            else:
+                self.missing = False
+                self.models = []
+                self.port = port
+                model = None
+            self._check(port, model)
+        else:
+            raise ValueError("Unknown DeskDive setting.")
+        return self.snapshot()
+
+    async def restore_splash(self):
+        """Restart only a server Flow started, using already downloaded weights."""
+        for _ in range(30):
+            try:
+                return desktop_splash.MODEL in await desktop_local.discover(8000, owner="splash")
+            except desktop_local.LocalError:
+                if not self.eye.enabled or not self.eye.managed_splash:
+                    return False
+                if not self.splash.running():
+                    if self.restore_attempted:
+                        return False
+                    self.restore_attempted = True
+                    self.splash.start(offline=True)
+                await asyncio.sleep(1)
+        return False
+
+    def _find_splash(self, *, install=False, start=False):
+        eye = self.eye
+        self.testing = True
+        self.missing = False
+        self.models = []
+        self.port = None
+        eye.notice = ("Installing Splash with Homebrew…" if install else
+                      "Preparing Swift-Qwen4. The first download may take several minutes." if start else
+                      "Looking for Splash…")
+
+        def finish(result):
+            self.testing = False
+            if result:
+                self.port, self.models = result
+                eye.notice = f"Found local models on port {self.port}. Select a model to test."
+                return
+            self.missing = True
+            if install:
+                eye.notice = ("Splash installed. Start a model below." if desktop_splash.CLI.is_file()
+                              else "Splash installation failed. Check Homebrew and macOS compatibility.")
+            elif start:
+                eye.notice = "Splash is not ready. Check disk space and the network, then find models again."
+            else:
+                eye.notice = "No models on ports 18870 or 8000. Start Splash or enter another port."
+
+        async def find():
+            result = await desktop_splash.find()
+            if result:
+                return result
+            if install:
+                desktop_splash.install()
+            if start:
+                child = self.splash.start()
+                for _ in range(450):
+                    if child.poll() is not None:
+                        break
+                    await asyncio.sleep(2)
+                    result = await desktop_splash.find()
+                    if result:
+                        return result
+            return None
+
+        self._background(find, finish)
+
+    def _check(self, port, model):
+        eye = self.eye
+        self.testing = True
+        binary = eye.binary
+        eye.notice = "Testing with a sample image…" if model else "Looking for local models…"
+
+        def finish(result):
+            self.testing = False
+            if not eye.enabled or binary != eye.binary:
+                eye.notice = ""
+                return
+            if not result:
+                eye.notice = ("Vision test failed. Try another vision model." if model else
+                              f"No models found. Start the local server on port {port} and try again.")
+            elif model:
+                eye.use_verified_model((port, model))
+            else:
+                self.models = result
+                eye.notice = "Choose a model to test with a sample image."
+
+        async def check():
+            if not model:
+                return await desktop_local.discover(port)
+            await desktop_local.verify_api((port, model))
+            return True
+
+        self._background(check, finish)
+
+    def _background(self, task, finish):
+        def work():
+            try:
+                result = asyncio.run(task())
+            except Exception:
+                result = None
+            self.eye.session.post(lambda: finish(result))
+
+        threading.Thread(target=work, name="deskdive-setup", daemon=True).start()

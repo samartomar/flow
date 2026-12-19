@@ -2021,6 +2021,8 @@ class Session:
         self.stop_desktop()
         if self.desktop_eye:
             self.desktop_eye.native.stop()
+            if inline := getattr(self.desktop_eye, "inline", None):
+                inline.splash.stop()
         # The warm agents end with Flow: nothing it started outlives it. Nor do the
         # hand-off jobs: an agent left editing a project with nobody to ask is worse
         # than one stopped.

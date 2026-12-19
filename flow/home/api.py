@@ -488,6 +488,7 @@ class Api:
             ("POST", "/api/start/done"): self.start_done,
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
+            ("POST", "/api/settings/deskdive"): self.desktop_settings,
             ("POST", "/api/settings/mic"): self.set_mic,
             ("POST", "/api/settings/mic-order"): self.set_mic_order,
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
@@ -993,13 +994,19 @@ class Api:
         except ValueError as exc:
             raise ApiError(str(exc)) from exc
 
+    def desktop_settings(self, body):
+        def change():
+            eye = vars(self.session).get("desktop_eye")
+            if not eye:
+                raise ApiError("DeskDive is unavailable on this device.")
+            try:
+                return eye.inline.change(body)
+            except ValueError as exc:
+                raise ApiError(str(exc)) from exc
+        return self._call(change)
+
     def agent(self, body: dict) -> dict:
         s = self.session
-        if body.get("deskdive") == "settings":
-            def show():
-                if eye := vars(s).get("desktop_eye"):
-                    eye.settings_dialog()
-            self._call(show)
         if "cli" in body:
             want = body["cli"]
             if want in (None, "auto"):

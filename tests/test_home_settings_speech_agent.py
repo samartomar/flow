@@ -155,9 +155,18 @@ const data = {
   projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site']},
 };
 let html = window.FlowSettings.render('agent', data, context);
-assert.doesNotMatch(html, /data-act="deskdive"/);
-const mac = window.FlowSettings.render('agent', data, {...context, MAC:true});
-assert.match(mac, /data-act="deskdive">DeskDive settings…/);
+const desktop = {enabled:true, release:"0.4.0", managed:true, models:[]};
+const renderDesktop = () => window.FlowSettings.render('agent', {...data, desktop}, {...context, MAC:true});
+assert.doesNotMatch(window.FlowSettings.render("agent", {...data, desktop}, context), /DeskDive/);
+assert.match(renderDesktop(), /Install DeskDive 0.4.0/);
+desktop.version="0.4.0";
+desktop.found=true;
+desktop.models=["<model>"];
+assert.match(renderDesktop(), /Find Splash models/);
+assert.match(renderDesktop(), /&lt;model&gt;/);
+assert.match(renderDesktop(), /Test and use model/);
+desktop.enabled=false;
+assert.doesNotMatch(renderDesktop(), /Find Splash models/);
 assert.match(html, /Default · Automatic/);
 assert.match(html, /Read answers aloud/);
 assert.match(html, /role="switch" aria-checked="false"/);
