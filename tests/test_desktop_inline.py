@@ -1,0 +1,137 @@
+from pathlib import Path
+from queue import Queue
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from flow import desktop_local, desktop_release, desktop_splash
+from flow.desktop_eye import DesktopEye
+from flow.deskdive import Binary
+
+
+class InlineSetup(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        folder = Path(root.name)
+        self.queue = Queue()
+        self.session = SimpleNamespace(post=self.queue.put)
+        self.eye = DesktopEye(self.session, None, folder / "prefs", folder / "deskdive")
+        self.eye.candidate.touch()
+        self.eye.binary = Binary(self.eye.candidate, desktop_release.DIGEST)
+        self.eye.probe = lambda: None
+
+    def change(self, action, **values):
+        result = self.eye.inline.change(dict(action=action, **values))
+        if result["busy"]:
+            self.queue.get(timeout=3)()
+        return self.eye.inline.snapshot()
+
+    def test_inline_connection_persists_without_opening_a_dialog(self):
+        self.eye.binary = None
+        with patch("flow.desktop_eye.verified_binary", return_value=Binary(
+                self.eye.candidate, desktop_release.DIGEST)), patch.object(Binary, "check"):
+            self.assertEqual(self.change("connect")["version"], desktop_release.VERSION)
+        with patch.object(desktop_local, "discover", side_effect=[[], ["Swift"]]), \
+                patch.object(desktop_local, "verify_api") as verify:
+            self.assertEqual(self.change("splash")["port"], 8000)
+            with self.assertRaises(ValueError):
+                self.change("test", port=8000, model="unlisted")
+            self.change("test", port=8000, model="Swift")
+            verify.assert_awaited_once_with((8000, "Swift"))
+        self.change("voice", on=True)
+        self.change("talkback", on=True)
+        self.change("ask_local", on=False)
+        saved = DesktopEye(self.session, None, self.eye.settings)
+        self.assertEqual(saved.endpoint, (8000, "Swift"))
+        self.assertFalse(saved.local)
+        self.assertTrue(saved.native_enabled and saved.talkback and saved.flow_voice)
+        self.assertIsNone(saved.dialog)
+
+    def test_failed_test_does_not_replace_existing_model(self):
+        self.eye.endpoint = (18870, "Swift")
+        with patch.object(desktop_local, "discover", return_value=["tiny"]), \
+                patch.object(desktop_local, "verify_api", side_effect=ValueError):
+            self.change("discover", port=11434)
+            result = self.change("test", port=11434, model="tiny")
+        self.assertIn("failed", result["notice"])
+        self.assertEqual(result["endpoint"], (18870, "Swift"))
+        self.assertFalse(self.eye.settings.exists())
+
+    def test_splash_discovery_does_not_install_or_contact_unrelated_models(self):
+        other = {"data": [{"id": "other", "owned_by": "other"}]}
+        with patch.object(desktop_local, "_request", return_value=other), \
+                patch.object(desktop_splash, "install") as install:
+            self.assertTrue(self.change("splash")["missing"])
+            install.assert_not_called()
+
+    def test_install_only_on_explicit_action_and_recheck_server_first(self):
+        with patch.object(desktop_splash, "find", side_effect=[None, None, (8000, ["Swift"])]), \
+                patch.object(desktop_splash, "install") as install, \
+                patch.object(desktop_splash, "BREW") as brew, patch.object(desktop_splash, "CLI") as cli:
+            brew.is_file.return_value = True
+            cli.is_file.return_value = False
+            self.change("splash")
+            self.change("install-splash")
+            install.assert_called_once_with()
+            cli.is_file.return_value = True
+            with patch.object(self.eye.inline.splash, "start") as start:
+                self.assertEqual(self.change("start-splash")["models"], ["Swift"])
+                start.assert_not_called()
+
+    def test_off_prevents_setup(self):
+        self.change("enabled", on=False)
+        with self.assertRaises(ValueError):
+            self.change("discover", port=11434)
+
+    def test_homebrew_install_uses_only_the_splash_formula(self):
+        with patch.object(desktop_splash, "CLI") as cli, patch("subprocess.run") as run:
+            cli.is_file.side_effect = [False, True]
+            run.return_value.returncode = 0
+            self.assertTrue(desktop_splash.install())
+            self.assertEqual(run.call_args.args[0], ["/opt/homebrew/bin/brew", "install", "incoai/tap/splash"])
+
+    def test_only_stop_the_server_started_by_flow(self):
+        with patch("subprocess.Popen") as launch:
+            child = launch.return_value
+            child.poll.return_value = None
+            server = desktop_splash.Server()
+            self.assertIs(server.start(), server.start())
+            launch.assert_called_once()
+            self.assertIn("127.0.0.1", launch.call_args.args[0])
+            server.stop()
+            child.terminate.assert_called_once()
+            with self.assertRaises(RuntimeError):
+                server.start()
+
+    def test_ollama_2b_reaches_native_launcher(self):
+        from unittest.mock import Mock
+        from flow.desktop_native import profile
+        import tomllib
+        model = "qwen3-vl:2b"
+        with patch.object(desktop_local, "discover", return_value=[model]), patch.object(desktop_local, "verify_api"):
+            self.change("discover", port=11434)
+            state = self.change("test", port=11434, model=model)
+        self.assertEqual(state["provider"], "Ollama")
+        saved = DesktopEye(self.session, None, self.eye.settings)
+        saved.ready = True
+        with patch("flow.desktop_eye.verified_binary"), patch.object(saved.native, "launch") as launch:
+            saved.open_desktop(Mock())
+            config = tomllib.loads(profile(launch.call_args.args[1]))
+        self.assertEqual(config["profiles"]["local"]["model"], model)
+        self.assertEqual(config["profiles"]["local"]["adapter"], "ollama")
+
+    def test_only_flow_managed_splash_restarts_offline(self):
+        import asyncio
+        endpoint = (8000, desktop_splash.MODEL)
+        for managed in (False, True):
+            with patch.object(self.eye.inline.splash, "running", return_value=managed):
+                self.eye.use_verified_model(endpoint)
+            saved = DesktopEye(self.session, None, self.eye.settings)
+            self.assertEqual(saved.managed_splash, managed)
+            self.assertEqual(saved.provider_label, "Splash")
+        with patch.object(saved.inline.splash, "start") as start, patch("asyncio.sleep"), \
+                patch.object(desktop_local, "discover", side_effect=[desktop_local.LocalError(), [endpoint[1]]]):
+            self.assertTrue(asyncio.run(saved.inline.restore_splash()))
+            start.assert_called_once_with(offline=True)

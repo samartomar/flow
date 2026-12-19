@@ -766,7 +766,6 @@
           <div class="row"><h2 class="grow">Ask and Refine</h2><span class="note">${ag.available.length ? "found on " + HERE + "" : ""}</span></div>
           <p class="note">The agent CLI you already use does the answering. Flow never holds a key.</p>
           <a class="btn sm" href="#/settings/agent">Agents &amp; Models</a>
-          ${MAC ? '<button class="btn sm" data-act="deskdive">DeskDive settings…</button>' : ""}
           ${ag.available.length ? `
           ${(ag.down || []).map((c) => `<p class="note warn"><b>${esc(c.name)} did not answer</b>${(ag.down || []).length < ag.available.length ? ", so Flow is trying it last for now" : ""}: ${esc(c.why)}. ${(ag.down || []).length < ag.available.length ? "Fix it or pick another above - Flow tries it first again as soon as it answers." : "It is still asked each time."}</p>`).join("")}
           ${ag.desktop ? `<div class="row"><span class="note">DeskDive display</span>${seg([["click","Ask each time"],["never","Never"]],ag.screen==="never"?"never":"click","screen","Share display with Local AI or Codex")}</div>
@@ -1775,7 +1774,6 @@
     "cli-model": () => run(() => api("agent", { model: value("cli-model") || "" }), "Saved"),
     "cli-timeout": () => run(() => api("agent", { timeout: Number(value("cli-timeout")) }), "Saved"),
     effort: (el) => run(() => api("agent", { effort: el.dataset.value }), `Effort: ${el.dataset.value}`),
-    deskdive: () => run(() => api("agent", {deskdive:"settings"}), null, false),
     screen: (el) => run(() => api("agent", { screen: el.dataset.value }), "Saved"),
     mute: (el) => run(() => api("replies", { muted: el.getAttribute("aria-checked") === "true" })),
     preview: () => run(() => api("replies/preview", {}), null, false),

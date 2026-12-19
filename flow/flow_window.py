@@ -1618,6 +1618,8 @@ def attach_tk(window: FlowWindow, root) -> None:
         from .desktop_eye import DesktopEye
         if previous := vars(window.session).get("desktop_eye"):
             previous.stop()
+            if inline := getattr(previous, "inline", None):
+                inline.splash.stop()
         window.session.desktop_eye = DesktopEye(window.session, root)
         if hasattr(type(root), "after"):
             root.after(500, window.session.desktop_eye.refresh)

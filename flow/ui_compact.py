@@ -3643,8 +3643,8 @@ class CompactPill(tk.Tk):
         self._set_split(False)
         menu = self._pill_menu()
         self._capsule_menu = menu
-        if mode == CONVERSE and (eye := self._desktop_surface()):
-            menu.add_command(label="DeskDive and local AI…", command=eye.settings_dialog)
+        if mode == CONVERSE and self._desktop_surface():
+            menu.add_command(label="DeskDive and local AI…", command=lambda: self._open_home("settings/agent"))
             menu.add_command(label="Writing styles…", command=lambda: self._open_home("refine"))
             menu.add_command(label="Settings…", command=lambda: self._open_home("settings"))
             menu.add_separator()

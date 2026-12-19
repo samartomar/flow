@@ -121,16 +121,14 @@ class ReleaseTests(unittest.TestCase):
             launch.assert_not_called()
         self.assertIsNone(eye.pending)
 
-    def test_first_open_offers_install_without_contacting_github(self):
+    def test_first_open_offers_inline_install_without_contacting_github(self):
         with tempfile.TemporaryDirectory() as root, patch.object(release, "urlopen") as network, \
-                patch.object(release, "TARGET", Path(root) / "deskdive"), \
-                patch("flow.desktop_eye.tk") as tk, patch("flow.desktop_eye.ttk") as ttk:
-            tk.Toplevel.return_value.winfo_children.return_value = []
+                patch.object(release, "TARGET", Path(root) / "deskdive"):
             eye = DesktopEye(Mock(screen_mode="click"), None, Path(root) / "prefs", release.TARGET)
-            eye.settings_dialog()
-            buttons = [call.kwargs["text"] for call in ttk.Button.call_args_list]
-            self.assertIn(f"Install DeskDive {release.VERSION}", buttons)
-            self.assertIn("Locate…", buttons)
-            self.assertNotIn("Trust and connect", buttons)
-            self.assertFalse(eye.ready)
+            state = eye.inline.snapshot()
+            self.assertFalse(state["found"])
+            self.assertTrue(state["managed"])
+            self.assertEqual(state["release"], release.VERSION)
+            eye.open()
+            eye.session.home.open.assert_called_once_with("settings/agent")
             network.assert_not_called()
