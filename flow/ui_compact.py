@@ -156,6 +156,11 @@ PILL_ALPHA = 0.94
 SPLIT_OPEN_SEC = 0.150
 SPLIT_CLOSE_SEC = 0.300
 SPLIT_W = PILL_W
+# Centres relative to the first visible capsule, shared by the icons and tooltip.
+MAC_CONTROL_X = {DICTATE: 15, "pin": 35, "draft": 35, CONVERSE: 73,
+                 f"{CONVERSE}-menu": 103, "notes": 133, "desktop": 174}
+MAC_PILL_FILL = "#080808"
+MAC_PILL_INK = "#FAFAFA"
 IDLE_W, IDLE_H = 40, 8
 METER_W, METER_H = 112, 30
 HANDSFREE_QUIET_BLOCKS = 5  # 320 ms at 64 ms per audio block.
@@ -1108,6 +1113,7 @@ class CompactPill(tk.Tk):
     _row_offset = None
     _recording_shape = False
     _tooltip_shape = None
+    _last_group_inset = 0
     #: The monitor this window is placed against, as the two rectangles the
     #: shipped design places against — `full` to centre on, `work` to stand on.
     #: Class defaults so a `__new__`-built fixture can read them without a Tk.
@@ -3512,20 +3518,29 @@ class CompactPill(tk.Tk):
         if self._capture_workspace() and self._recording():
             x, y = self._meter_origin()
             return (x, y, x + 28, y + METER_H)
-        ox = self._row_x()
+        ox = self._row_x() + self._group_inset()
         return (ox + PRIMARY_MARK_X, self._capsule_off,
                 ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
 
     def _desktop_surface(self):
         return vars(self.session).get("desktop_eye") if self._mac_workspace() else None
 
+    def _group_inset(self):
+        # Centre the two remaining groups when Desktop is unavailable.
+        eye = self._desktop_surface()
+        if not eye or (eye.ready and getattr(eye, "enabled", eye.available)
+                       and eye.binary and eye.native_enabled):
+            return 0
+        return (SPLIT_W - 150) // 2
+
     def _split_rects(self):
-        if eye := self._desktop_surface():
-            groups = ((DICTATE, (0, 0, 50, PILL_H), None),
-                      (CONVERSE, (56, 0, 150, PILL_H), (89, 0, 117, PILL_H)))
-            if eye.ready and getattr(eye, "enabled", eye.available) and eye.binary and eye.native_enabled:
-                return groups + (("desktop", (156, 0, 192, PILL_H), None),)
-            return groups
+        if self._desktop_surface():
+            dx = self._group_inset()
+            groups = ((DICTATE, (dx, 0, dx + 50, PILL_H), None),
+                      (CONVERSE, (dx + 56, 0, dx + 150, PILL_H), (dx + 89, 0, dx + 117, PILL_H)))
+            if dx:
+                return groups
+            return groups + (("desktop", (156, 0, 192, PILL_H), None),)
         return MAC_SPLIT_RECTS if self._mac_workspace() else SPLIT_RECTS
 
     def _on_hover(self, e=None) -> None:
@@ -3547,7 +3562,7 @@ class CompactPill(tk.Tk):
                     break
                 if _hit(rect, x, y):
                     self._hover_part = ("notes" if mode == CONVERSE and self._desktop_surface()
-                                        and x >= 117 else mode)
+                                        and x >= chevron[2] else mode)
                     break
             # Keep the last label across the narrow gaps. Clicks continue
             # to use the individual capsule rectangles in _split_hit.
@@ -3574,7 +3589,7 @@ class CompactPill(tk.Tk):
         if part == "notes":
             return ("Open Notes",)
         if part == f"{CONVERSE}-menu" and self._desktop_surface():
-            return ("Flow menu",)
+            return ("Menu",)
         if part == "draft":
             return (f"{name} holds a draft until you send it",)
         if part == "pin":
@@ -3600,6 +3615,20 @@ class CompactPill(tk.Tk):
             keys = self._shortcut_hint(action) or keys
         text = names.get(mode, "") + (f" {keys}" if keys else "")
         return (text, "Drag to move") if self._split_hint else (text,)
+
+    def _tooltip_left(self, tip_w):
+        # The drawing and the native window mask must agree on every hover.
+        rects = self._split_rects()
+        part = self._hover_part
+        centre = (rects[0][1][0] + rects[0][1][2]) / 2
+        if self._desktop_surface():
+            centre = rects[0][1][0] + MAC_CONTROL_X.get(part, 25)
+        else:
+            for mode, rect, _ in rects:
+                if part in (mode, f"{mode}-menu"):
+                    centre = (rect[0] + rect[2]) / 2
+                    break
+        return max(0, min(self._row_x() + centre - tip_w / 2, self._shell_w - tip_w))
 
     def _split_tooltip_size(self) -> tuple[int, int]:
         lines = self._split_tooltip()
@@ -3632,7 +3661,7 @@ class CompactPill(tk.Tk):
             if chevron is not None and _hit(chevron, x, y):
                 return f"{mode}-menu"
             if _hit(rect, x, y):
-                if mode == CONVERSE and self._desktop_surface() and x >= 117:
+                if mode == CONVERSE and self._desktop_surface() and x >= chevron[2]:
                     return "notes"
                 return mode
         return ""
@@ -3646,7 +3675,11 @@ class CompactPill(tk.Tk):
         left, top, right, bottom = self.work
         dw, dh = self.dev(menu_w), self.dev(menu_h)
         x = round(self._shell_xy[0] + self.dev(centre))
+        if self._desktop_surface():
+            x -= dw // 2
         y = round(self._capsule_y - dh - self.dev(12))
+        if self._desktop_surface() and y < top:
+            y = self._capsule_y + self.dev(PILL_H + 12)
         return (max(left, min(x, right - dw)), max(top, min(y, bottom - dh)))
 
     def _dismiss_pill_menu(self) -> None:
@@ -3664,19 +3697,23 @@ class CompactPill(tk.Tk):
         chosen = getattr(self.hotkeys, "chosen", None)
         return chosen.get(action, "") if isinstance(chosen, dict) else ""
 
-    def _open_capsule_menu(self, mode: str) -> None:
+    def _open_capsule_menu(self, mode: str, *, section: str = "") -> None:
         # The menu takes the place of the chevron tooltip.
         self._split_open_at = None
         self._set_split(False)
-        menu = self._pill_menu()
+        root = mode == CONVERSE and self._desktop_surface() and not section
+        menu = vars(self).get("_menu") if root else None
+        if menu is None:
+            menu = self._pill_menu()
+        else:
+            menu.delete(0, "end")
         self._capsule_menu = menu
-        if mode == CONVERSE and self._desktop_surface():
-            menu.add_command(label="DeskDive and local AI…", command=lambda: self._open_home("settings/agent"))
-            menu.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
-            menu.add_command(label="Writing styles…", command=lambda: self._open_home("refine"))
-            menu.add_command(label="Settings…", command=lambda: self._open_home("settings"))
-            menu.add_separator()
-        if mode in (DICTATE, REFINE):
+        if root:
+            self._populate_menu(menu)
+        elif section == "pill":
+            self._add_pill_options(menu)
+            menu.add_command(label="Hide the pill", command=self.hide_to_tray)
+        elif mode in (DICTATE, REFINE):
             if self._mac_workspace():
                 menu.add_command(label="Next dictation only", state="disabled")
                 for key in (*kinds.LOCAL_STYLES, *kinds.keys()):
@@ -4644,6 +4681,32 @@ class CompactPill(tk.Tk):
         m.add_command(label="Paste last", accelerator=self._shortcut_hint("paste_last"),
                       command=lambda: self.after(60, self._paste_last),
                       state="normal" if isinstance(last, str) and last else "disabled")
+        if self._desktop_surface():
+            m.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
+            m.add_command(label="Transforms…", command=self._open_transforms)
+            m.add_separator()
+            m.add_command(label="Ask options", command=lambda: self._open_capsule_menu(CONVERSE, section="ask"))
+            m.add_command(label="Pill options", command=lambda: self._open_capsule_menu(CONVERSE, section="pill"))
+            m.add_separator()
+            m.add_command(label="Open Flow", command=self._open_home)
+            m.add_command(label="DeskDive and local AI…", command=lambda: self._open_home("settings/agent"))
+            m.add_command(label="Settings…", command=lambda: self._open_home("settings"))
+            m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
+                          command=lambda: self.after_idle(self.quit_app))
+            return
+        self._add_pill_options(m)
+        m.add_separator()
+        if self._mac_workspace():
+            m.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
+        m.add_command(label="Transforms…", command=self._open_transforms)
+        m.add_command(label="Open Flow", command=self._open_home)
+        m.add_command(label="Open notes", accelerator=self._shortcut_hint("open_notes"), command=self._open_notes)
+        m.add_separator()
+        m.add_command(label="Hide the pill", command=self.hide_to_tray)
+        m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
+                      command=lambda: self.after_idle(self.quit_app))
+
+    def _add_pill_options(self, m) -> None:
         app = getattr(self.session, "target_app", "")
         name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "this app"
         pin_label = (f"Unpin {self.pinned_name or name}" if self.pinned
@@ -4661,16 +4724,6 @@ class CompactPill(tk.Tk):
         m.add_separator()
         m.add_command(label="Microphone", command=lambda: self._open_home("settings/microphone"))
         m.add_command(label="Hide the pill for an hour", command=self._hide_for_hour)
-        m.add_separator()
-        if self._mac_workspace():
-            m.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
-        m.add_command(label="Transforms…", command=self._open_transforms)
-        m.add_command(label="Open Flow", command=self._open_home)
-        m.add_command(label="Open notes", accelerator=self._shortcut_hint("open_notes"), command=self._open_notes)
-        m.add_separator()
-        m.add_command(label="Hide the pill", command=self.hide_to_tray)
-        m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
-                      command=lambda: self.after_idle(self.quit_app))
 
     def _open_library(self, tab) -> None:
         window = self.session.flow_window
@@ -4823,6 +4876,9 @@ class CompactPill(tk.Tk):
         there, so the guard is about clarity, not safety.
         """
         if self._menu is None or e is None:
+            return
+        if self._desktop_surface():
+            self._open_capsule_menu(CONVERSE)
             return
         # Rebuilt rather than refreshed: the mode check and the workspace
         # line are the values of now, not of when the menu was first made.
@@ -5907,7 +5963,10 @@ class CompactPill(tk.Tk):
         # A tooltip can move between controls without resizing the shell.
         # Its Mac mask must move with the text.
         tip = (self._hover_part, tip_w) if tip_h else None
-        changed = recording != self._recording_shape or tip != self._tooltip_shape
+        inset = self._group_inset()
+        changed = (recording != self._recording_shape or tip != self._tooltip_shape
+                   or inset != self._last_group_inset)
+        self._last_group_inset = inset
         self._recording_shape = recording
         self._tooltip_shape = tip
         if not reposition and (w, h) == (self._shell_w, self._shell_h):
@@ -5995,11 +6054,7 @@ class CompactPill(tk.Tk):
                           for _mode, (x1, y1, x2, y2), _chevron in self._split_rects())
         tip_w, tip_h = self._split_tooltip_size()
         if tip_h:
-            hovered = next((rect for mode, rect, _chevron in self._split_rects()
-                            if self._hover_part in (mode, f"{mode}-menu") or (mode == CONVERSE and self._hover_part == "notes")),
-                           self._split_rects()[0][1])
-            centre = ox + (hovered[0] + hovered[2]) / 2
-            tx = max(0, min(centre - tip_w / 2, w - tip_w))
+            tx = self._tooltip_left(tip_w)
             pieces.append((tx, 0, tip_w, tip_h, tip_h / 2, "all"))
         if self._notice_visible():
             notice_h = self._notice_height()
@@ -6814,44 +6869,59 @@ class CompactPill(tk.Tk):
         glyphs.pin(c, x + 26, y + 9, colour, slash=not self.pinned, size=16)
 
     def _draw_desktop_groups(self, c, x, y):
-        for mode, (left, _, right, bottom), _ in self._split_rects():
-            _capsule(c, x + left, y, x + right, y + bottom, fill=SHELL, outline="")
+        part = self._hover_part
+        groups = self._split_rects()
+        origin = x + groups[0][1][0]
+        for mode, (left, _, right, bottom), _ in groups:
             ring = self._ring_colour() if self.session.mode == mode else ""
-            _capsule_ring(c, x + left, y, x + right, y + bottom, ring or RING_OUTER)
-            if mode == DICTATE:
-                glyphs.mic(c, x + 5, y + 8, MODE_TINT[DICTATE], slash=self._mic_gone)
-                if self._drafting is not None:
-                    glyphs.draft(c, x + 27, y + 9, MUTED, size=14)
-                elif not self.lite:
-                    self._draw_pin(c, x, y, self._glyph_tint())
-            elif mode == CONVERSE:
-                glyphs.mode(c, x + 64, y + 8, MODE_TINT[CONVERSE], CONVERSE, size=18)
-                for dy in (13, 17, 21):
-                    c.create_line(x + 97, y + dy, x + 109, y + dy, width=1.5, fill=TEXT)
-                glyphs.notebook(c, x + 124, y + 8, "#92C8FF", size=18)
-            else:
-                glyphs.eye(c, x + 165, y + 8, "#80DEC4", size=18)
+            _capsule(c, x + left, y, x + right, y + bottom, fill=MAC_PILL_FILL, outline="")
+            _capsule_ring(c, x + left, y, x + right, y + bottom, ring or "#444444")
+
+        desktop = groups[-1][0] == "desktop"
+        if part in MAC_CONTROL_X and (part != "desktop" or desktop):
+            centre = origin + MAC_CONTROL_X[part]
+            radius = 11 if part in ("pin", "draft") else 14
+            _capsule(c, centre - radius, y + 17 - radius, centre + radius, y + 17 + radius,
+                     fill="#292929", outline="")
+
+        ink = MAC_PILL_INK
+        glyphs.mic(c, origin + MAC_CONTROL_X[DICTATE] - 7, y + 8,
+                   ERROR if self._mic_gone else ink, slash=self._mic_gone, width=1.7)
+        if self._drafting is not None:
+            glyphs.draft(c, origin + MAC_CONTROL_X["draft"] - 8, y + 9, ink, size=16)
+        elif not self.lite:
+            tint = self._glyph_tint() if self.pinned else ink if part == "pin" else "#B5B5B8"
+            glyphs.pin(c, origin + MAC_CONTROL_X["pin"] - 7, y + 10, tint, size=14)
+        glyphs.mode(c, origin + MAC_CONTROL_X[CONVERSE] - 9, y + 8, ink, CONVERSE, size=18)
+        mid = origin + MAC_CONTROL_X[f"{CONVERSE}-menu"]
+        c.create_line(mid - 4, y + 19, mid, y + 15, mid + 4, y + 19, width=1.5, fill=ink)
+        glyphs.draft(c, origin + MAC_CONTROL_X["notes"] - 9, y + 8, ink, size=18)
+        if desktop:
+            from .pill_menu import deskdive_mark
+            deskdive_mark(c, origin + MAC_CONTROL_X["desktop"], y + 17)
 
     def _draw_split(self, c) -> None:
         self._sync_shell()
         if self._idle_bar():
-            _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2, fill="#292932", outline="#555560")
+            grouped = bool(self._desktop_surface())
+            _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2,
+                        fill=MAC_PILL_FILL if grouped else "#292932", outline="#555560")
             # Four strokes echo the app icon while keeping the idle hit area tiny.
             for x, height in ((14, 2), (18, 4), (22, 3), (26, 6)):
                 c.create_line(x, (IDLE_H - height) / 2, x, (IDLE_H + height) / 2,
-                              width=1.5, fill="#bb94ff" if x == 26 else "#efeff4")
+                              width=1.5, fill="#bb94ff" if x == 26 and not grouped else "#efeff4")
             return
         ox = self._row_x()
         oy = self._capsule_off
         lines = self._split_tooltip()
         if lines:
             tip_w, tip_h = self._split_tooltip_size()
-            hovered = next((rect for mode, rect, chevron in self._split_rects()
-                            if self._hover_part in (mode, f"{mode}-menu") or (mode == CONVERSE and self._hover_part == "notes")), self._split_rects()[0][1])
-            centre = ox + (hovered[0] + hovered[2]) / 2
-            tx = max(0, min(centre - tip_w / 2, self._shell_w - tip_w))
-            _round_rect(c, tx, 0, tx + tip_w, tip_h, tip_h / 2,
-                        fill=SHELL, outline=RING_OUTER)
+            tx = self._tooltip_left(tip_w)
+            if self._desktop_surface():
+                _capsule(c, tx, 0, tx + tip_w, tip_h, fill=MAC_PILL_FILL, outline="")
+            else:
+                _round_rect(c, tx, 0, tx + tip_w, tip_h, tip_h / 2,
+                            fill=SHELL, outline=RING_OUTER)
             for i, line in enumerate(lines):
                 c.create_text(tx + tip_w / 2, 15 + i * 14, text=line,
                               font=FONT_BODY, fill=TEXT if i == 0 else MUTED)

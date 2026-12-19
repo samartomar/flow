@@ -51,13 +51,23 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         eye = p.session.desktop_eye = SimpleNamespace(ready=False, binary=True, native_enabled=True, local=False, available=True)
         def hit(x):
             return p._split_hit(SimpleNamespace(x=p.dev(p._row_x()+x), y=p.dev(p._capsule_off+16)))
-        self.assertEqual([hit(x) for x in (12, 34, 70, 103, 130, 174)],
+        p._shell_w = 192
+        p._hover_part = "notes"
+        self.assertEqual(p._tooltip_left(60), 124)
+        self.assertEqual(p._group_inset(), 21)
+        self.assertEqual([hit(x + 21) for x in (12, 34, 70, 103, 130, 174)],
                          [DICTATE, "pin", CONVERSE, CONVERSE+"-menu", "notes", ""])
         eye.ready = True
+        self.assertEqual(p._tooltip_left(60), 103)
+        self.assertEqual(p._group_inset(), 0)
         self.assertEqual(hit(174), "desktop")
-        p._draw_desktop_groups(p.paint, 0, 0)
-        eye.available = False
-        self.assertEqual(hit(174), "")
+        with patch("flow.pill_menu.deskdive_mark") as mark:
+            p._draw_desktop_groups(p.paint, 0, 0)
+            mark.assert_called_once_with(p.paint, 174, 17)
+            eye.available = False
+            self.assertEqual(hit(174), "")
+            p._draw_desktop_groups(p.paint, 0, 0)
+            mark.assert_called_once()
 
     async def test_api_answer_and_control_use_distinct_schemas(self):
         from unittest.mock import Mock
