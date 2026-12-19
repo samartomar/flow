@@ -90,7 +90,9 @@ class InlineSetup(unittest.TestCase):
             cli.is_file.side_effect = [False, True]
             run.return_value.returncode = 0
             self.assertTrue(desktop_splash.install())
-            self.assertEqual(run.call_args.args[0], ["/opt/homebrew/bin/brew", "install", "incoai/tap/splash"])
+            self.assertEqual(run.call_args.args[0], [
+                str(Path("/opt/homebrew/bin/brew")), "install", "incoai/tap/splash",
+            ])
 
     def test_only_stop_the_server_started_by_flow(self):
         with patch("subprocess.Popen") as launch:
