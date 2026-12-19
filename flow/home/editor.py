@@ -23,7 +23,9 @@ def snapshot(w):
     live = w.ask_live if mode == "ask" else None
     hands_free = bool(live and live.enabled and live.hands_free)
     plan = w.plan_answer if mode == "ask" else ""
+    eye = vars(w.session).get("desktop_eye")
     return {
+        "desktopEye": eye.label if eye and eye.available else "",
         "plan": plan,
         "canCopySession": bool(mode == "ask" and w.native_session_id and not w.session.asking),
         "planReady": bool(plan and w.current_exchanges[-1].get("plan_ready")),
@@ -126,6 +128,13 @@ def editor_action(w, body):
     elif action == "copy":
         w.view._copy(w.current_note.text if w.library_mode == "notes" else w.current_answer)
     elif w.library_mode == "ask":
+        if action in ("desktop-eye", "desktop-stop"):
+            eye = vars(w.session).get("desktop_eye")
+            if eye and action == "desktop-stop":
+                eye.stop()
+            elif eye and eye.available:
+                eye.open()
+            return snapshot(w)
         if action == "export-session":
             return {"name": w.export_session()}
         if action == "copy-session":

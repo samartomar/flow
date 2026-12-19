@@ -223,6 +223,11 @@ class Daemon:
             self._replies[msg["id"]] = msg
             return None
         if "method" in msg and "id" in msg:
+            handler = getattr(self, "tool_handler", None)
+            if handler and msg["method"] == "item/tool/call":
+                result = handler(msg.get("params") or {})
+                self._send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+                return None
             # The daemon asking Flow something (an approval): a read-only copy never
             # needs one, so the answer is no.
             self._send({"jsonrpc": "2.0", "id": msg["id"],
@@ -287,15 +292,19 @@ def _interrupt(d: Daemon, fid: str, tid: str) -> None:
     except DaemonError:
         pass
 
-def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversation=None):
+def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversation=None, *, desktop=None):
     given: list[dict] = [{"type": "text", "text": prompt}]
     if image:
         given.append({"type": "localImage", "path": image})
+    if desktop:
+        given.append({"type": "image", "url": desktop.input_image()})
     params = {"threadId": fid, "input": given}
     if mode:
         params["collaborationMode"] = mode
     turn = d.call("turn/start", params, timeout=30)
     tid = (turn.get("turn") or {}).get("id", "")
+    if desktop:
+        desktop.turn = tid
     text, end = "", time.monotonic() + timeout
     while True:
         if cancel is not None and cancel.is_set():
@@ -311,6 +320,8 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
         if params.get("threadId") not in (fid, None):
             continue
         method = note.get("method")
+        if desktop and method == "item/started" and params.get("item", {}).get("type") == "agentMessage":
+            text = ""
         if conversation and method == "item/started":
             kind = params.get("item", {}).get("type")
             conversation.progress = {
@@ -332,7 +343,7 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
                     pass
         elif method == "turn/completed":
             status = (params.get("turn") or {}).get("status")
-            if conversation and status != "completed":
+            if (conversation or desktop) and status != "completed":
                 return None, f"codex turn {status}"
             if text.strip():
                 return text.strip(), ""

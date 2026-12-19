@@ -786,6 +786,8 @@ class TkFlowWindow:
                 reserve(bounds)
 
     def hide(self):
+        if eye := vars(self.session).get("desktop_eye"):
+            eye.stop()
         self.window.stop_live()
         self._flush_editor()
         self.window.visible = False
@@ -2039,6 +2041,11 @@ class TkFlowWindow:
         else:
             controls = box
         if is_ask:
+            eye = vars(self.session).get("desktop_eye")
+            if eye and eye.available and not hands_free:
+                self._register("desktop-eye", self._button(
+                    controls, "Display", eye.open, chip=True, icon=glyphs.eye,
+                )).pack(side="left", padx=2)
             if controller and (hands_free or not controller.enabled):
                 self._register("hands-free", self._button(
                     controls, "End hands-free" if hands_free else "Hands-free",

@@ -403,6 +403,7 @@ window.FlowEditor = (() => {
         (state.busy ? button("stop-answer","Stop answer") : button("ask","Send",!state.canAsk)) :
         state.busy ? button("stop-answer","Stop") :
         `<button data-cmd="transforms" title="Transform draft or selection">${icon("spark","currentColor",15)} Transform</button>` +
+        (state.desktopEye ? button("desktop-eye",icon("eye","currentColor",15) + " " + esc(state.desktopEye)) : "") +
         handsFree + button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       updateSend();
       if (state.planReady && state.plan !== reviewedPlan && !state.busy) confirmPlan();
@@ -615,7 +616,7 @@ window.FlowEditor = (() => {
       window.removeEventListener("focus", focusChanged);
       window.removeEventListener("blur", focusChanged);
       if (state?.mode === "ask") queue.then(() =>
-        request(state.handsFree ? "stop-hands-free" : "read")).catch(() => {});
+        request(state.handsFree ? "stop-hands-free" : state.desktopEye ? "desktop-stop" : "read")).catch(() => {});
       if (dirty) queue.then(save).catch(err=>toast(err.message,true));
     };
     run("read");

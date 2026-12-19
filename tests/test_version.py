@@ -360,7 +360,8 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
         # `flow/edge.py` reaches Microsoft's speech service through `edge-tts`, which is
         # an extra you have to install and a voice you have to choose; it is enumerated
         # in the same document. Beyond `version.py`, the Google Drive integration uses a
-        # redirect-blocking opener after opt-in. The remaining opener belongs to
+        # redirect-blocking opener after opt-in. Desktop release checks and downloads
+        # require a click in DeskDive settings (test_desktop_release). The other opener is in
         # `flow/parakeet.py`, which fetches the Parakeet models from huggingface.co at pinned
         # commits and, for the GPU build, a helper from a pinned github.com release (each
         # file hash-checked, the executable again before every launch) — only when asked
@@ -370,7 +371,7 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
             path.name for path in (ROOT / "flow").glob("*.py")
             if any(name in path.read_text(encoding="utf-8") for name in ("urlopen", "build_opener"))
         }
-        self.assertEqual(openers, {"version.py", "parakeet.py", "google_drive.py"})
+        self.assertEqual(openers, {"version.py", "parakeet.py", "google_drive.py", "desktop_release.py"})
 
 
 class TestEveryLineSurvivesALegacyConsole(unittest.TestCase):

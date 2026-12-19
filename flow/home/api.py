@@ -757,6 +757,7 @@ class Api:
                 "model": agents.config(s)["model"],
                 "models": list(getattr(profile, "cli_models", ()) or ()),
                 "effort": getattr(s, "cli_effort", "") or "",
+                "desktop": bool(vars(s).get("desktop_eye") and s.desktop_eye.installed),
                 "screen": getattr(s, "screen_mode", "") or SCREEN_DEFAULT,
                 "timeout": float(getattr(s, "cli_timeout", 0) or 0),
                 "ask_timeout": float(getattr(s, "ask_timeout", 0) or 0),
@@ -796,6 +797,7 @@ class Api:
                 "models": live["models"],
                 "effort": live["effort"],
                 "efforts": list(EFFORTS),
+                "desktop": live["desktop"],
                 "screen": live["screen"],
                 "screens": list(SCREEN_MODES),
                 "ask_timeout": live["ask_timeout"],
@@ -993,6 +995,11 @@ class Api:
 
     def agent(self, body: dict) -> dict:
         s = self.session
+        if body.get("deskdive") == "settings":
+            def show():
+                if eye := vars(s).get("desktop_eye"):
+                    eye.settings_dialog()
+            self._call(show)
         if "cli" in body:
             want = body["cli"]
             if want in (None, "auto"):

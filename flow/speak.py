@@ -801,6 +801,7 @@ class Speaker:
     def __init__(
         self, rate: int = DEFAULT_RATE, enabled: bool = True, voice: str | None = None
     ) -> None:
+        self.playback_id = None
         self._rate = rate
         self._enabled = enabled
         #: The exact installed name, or None for whatever the engine defaults to. Not
@@ -1030,6 +1031,8 @@ class Speaker:
         # The one place the engine is chosen. Everything below it is SAPI's path, and
         # `Synth.say` carries the same contract: cut off whatever is speaking, gate the
         # microphone before the first sample, False if nothing will be heard.
+        # A closing desktop session must never interrupt a newer Ask reply.
+        self.playback_id = object()
         synth = self._backend()
         if synth is not None:
             return synth.say(text)

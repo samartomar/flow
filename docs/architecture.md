@@ -47,6 +47,17 @@ Refine and Ask invoke a local agent CLI. Cloud-backed agents send input to the
 selected provider. The pill identifies the agent, and the notes name it before
 a call goes out.
 
+- **Optional DeskDive on Mac.** In [DeskDive settings](guide.md#mac-with-deskdive),
+  Check for updates requests release metadata from GitHub. Install downloads
+  the pinned Apple silicon archive from GitHub. Neither request includes
+  user content. Opening Settings does neither. Model discovery and readiness
+  checks use loopback. Model setup tests vision with synthetic pixels.
+  Starting the native Desktop pill lets the separate app send commands and
+  display captures to the configured local endpoint and voice clips to the
+  selected transcription server. Choose trusted endpoints because a local
+  proxy can forward data. Ask can also share a display, including window
+  titles and notifications, with Codex after explicit consent. Talkback
+  uses the selected speech provider. DeskDive manages its own local logs.
 - **Optional settings sync.** After sign-in and approval, a worker in Flow
   contacts Google directly. [Drive sync](proposals/portable-settings/google-drive.md)
   can send theme, cleanup, languages, built-in writing and answer styles, user
