@@ -1421,6 +1421,7 @@ class Session:
         #: (`flow/kinds.py`). Public and read-only for a surface, `provider`'s bargain:
         #: the panel's tag over a result has to say what the result *is*, and that is
         #: decided here, at the moment the words leave.
+        self.dictate_style = "clean"
         self.refine_kind = kinds.PROMPT
         #: Whether the surface in front shows what a second Refine hold adds to, so
         #: that hold may *say more* (`_extending_refine`). True for the compact pill,
@@ -4200,7 +4201,8 @@ class Session:
         The router always sees the original command grammar. Neither a cleanup
         substitution nor a filler in a spoken command can change what executes.
         """
-        return draft_speech(text, decode, self.profile, self.asr) if self.mode == DICTATE else text
+        return draft_speech(text, decode, self.profile, self.asr,
+                            verbatim=self.dictate_style == "verbatim") if self.mode == DICTATE else text
 
     def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
         """Keep the last dictation, with **its own** audio, for a reinterpretation.
@@ -5991,7 +5993,7 @@ class Session:
             return heard, restyle
         return f"{heard} {text.strip()}".strip(), self.refine_kind
 
-    def send(self, dictate: bool = False) -> str:
+    def send(self, dictate: bool = False, *, writing_style: str = "") -> str:
         """Hand off the draft and reset.
 
         `dictate` hands the draft back to paste whatever the mode is: hands-free only
@@ -6035,7 +6037,8 @@ class Session:
             return ""
         self._playback_handoff = None
         text = self.draft.text
-        if dictate or self.mode == DICTATE:
+        styled = (self.mode == DICTATE and kinds.valid(writing_style))
+        if not styled and (dictate or self.mode == DICTATE):
             # Expand only on dictation handoff, after command routing. The saved
             # text cannot trigger a second command, Ask request or Refine prompt.
             from . import snippets
@@ -6072,6 +6075,9 @@ class Session:
         self.gate.reset()
         self._utter = []
         self._emit("draft", "")
+        if styled:
+            self._start_refine("", text=text, polish=True, reply=True, kind=writing_style)
+            return ""
         if dictate:
             self._set_state(State.IDLE)
             return text

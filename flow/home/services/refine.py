@@ -58,15 +58,15 @@ class RefineService:
                    "shortcut": shortcuts.get(row["key"]) or None,
                    "tune": tuning(row)} for row in writing["styles"]]
         pending = getattr(self.api.home, "refine_preview_pending", set())
+        apps = _app_rows(self.api.profile)
         if sys.platform == "darwin":
             from flow.home.mac_apps import suggestions
             writing["mac_apps"] = suggestions()
-            writing["delivery"] = getattr(self.api.profile, "refine_fallback", "notes")
         return {**writing, "styles": styles, "sample": SAMPLE,
                 "cleanup_level": getattr(self.api.profile, "cleanup_level", clean.DEFAULT_CLEANUP),
                 "cleanup_examples": clean.cleanup_examples(),
                 "shortcuts": self.api._shortcut_names(),
-                "apps": _app_rows(self.api.profile),
+                "apps": apps,
                 "preview_pending": [row["key"] for row in styles if row["key"] in pending],
                 "preview_errors": dict(getattr(self.api.home, "refine_preview_errors", {}))}
 

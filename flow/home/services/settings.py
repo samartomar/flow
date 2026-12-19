@@ -135,6 +135,9 @@ class SettingsService:
         for action in getattr(table, "voiceover", ()) or ():
             notes[action] = ("off while VoiceOver runs: it uses Control+Option, and Flow "
                              "gives those keys back until it stops")
+        style_keys = dict(getattr(profile, "style_shortcuts", {}) or {})
+        if sys.platform == "darwin":
+            style_keys.setdefault(tx.PALETTE, chosen.get("style:tx:palette", ""))
         rows = [{"action": action, "label": label, "shortcut": chosen.get(action, ""),
                  "override": overrides.get(action, "") if isinstance(overrides.get(action), str)
                  else "", "note": notes.get(action, "")}
@@ -222,7 +225,7 @@ class SettingsService:
             "transform_names": {tx.PALETTE: "Open palette",
                                 **({tx.VIEW_CHANGES: "See changes"} if sys.platform == "darwin" else {}),
                                 **{key: row["name"] for key, row in tx.catalog(profile).items()}},
-            "style_shortcuts": dict(getattr(profile, "style_shortcuts", {}) or {}) if profile else {},
+            "style_shortcuts": style_keys,
             "perspectives": _ask_choices(profile, perspectives),
             "answer_styles": _ask_choices(profile, answer_styles),
             "paths": paths,
@@ -413,16 +416,17 @@ class SettingsService:
         page["recorder"].update(result)
         return page
 
-    def _recorded_value(self, action: str) -> str:
+    def _recorded_value(self, action: str) -> str | None:
         if action == "dictate":
             return self.api.profile.chord
         if action == "ask":
             return self.api.profile.ask_chord
         if action in HOTKEY_LABELS:
             return _hotkey_overrides(self.api.profile).get(action, "")
-        return getattr(self.api.profile, "style_shortcuts", {}).get(action.split(":", 1)[1], "")
+        # Undo must distinguish an unbound palette ("") from the Mac default (absent).
+        return getattr(self.api.profile, "style_shortcuts", {}).get(action.split(":", 1)[1])
 
-    def _assign_recorded(self, action: str, shortcut: str) -> None:
+    def _assign_recorded(self, action: str, shortcut: str | None) -> None:
         if action == "dictate":
             self.api.profile.chord = shortcut
         elif action == "ask":
@@ -435,7 +439,7 @@ class SettingsService:
             if key not in (*self.api.profile.style_keys(), *controls, *tx.catalog(self.api.profile)):
                 raise ApiError("that is not one of your styles")
             table = dict(self.api.profile.style_shortcuts)
-            if shortcut:
+            if shortcut or (shortcut == "" and key == tx.PALETTE and sys.platform == "darwin"):
                 table[key] = shortcut
             else:
                 table.pop(key, None)
@@ -802,7 +806,8 @@ class SettingsService:
                            "name the program as its file is called, like code.exe")
         if text is not None and (not isinstance(text, str) or len(text) > 400):
             raise ApiError("keep the instruction to a sentence or two")
-        if kind is not None and kind not in ("", kinds.AUTO) and not kinds.valid(kind):
+        if (kind is not None and kind not in ("", kinds.AUTO) and not kinds.valid(kind)
+                and not (mac and kind in tuple(kinds.LOCAL_STYLES))):
             raise ApiError("that is not one of your styles")
 
         def apply() -> None:
@@ -814,6 +819,12 @@ class SettingsService:
                     table.pop(exe, None)
                 profile.apps = table
             if kind is not None:
+                if mac:
+                    if kind in ("", kinds.AUTO):
+                        profile.dictate_apps.pop(exe, None)
+                    else:
+                        profile.dictate_apps[exe] = kind
+                    return
                 chosen = dict(getattr(profile, "kinds", {}) or {})
                 if kinds.valid(kind):
                     chosen[exe] = kind
@@ -859,6 +870,9 @@ class SettingsService:
                 profile.styles = [e for e in profile.styles if e["key"] != key]
                 profile.kinds = {exe: k for exe, k in profile.kinds.items() if k != key}
                 profile.style_used.pop(key, None)
+                profile.dictate_apps = {app: k for app, k in profile.dictate_apps.items() if k != key}
+                if profile.dictate_default == key:
+                    profile.dictate_default = "clean"
                 if profile.refine_kind == key:
                     profile.refine_kind = kinds.PROMPT
                 return
@@ -997,14 +1011,19 @@ class SettingsService:
         if "fallback" in body and fallback not in REFINE_FALLBACKS:
             raise ApiError("Choose where Refine should put the result.")
         default, name = body.get("default"), body.get("name")
-        if default is not None and default not in profile.style_keys():
+        mac = sys.platform == "darwin"
+        if default is not None and default not in profile.style_keys() and not (
+                mac and default in tuple(kinds.LOCAL_STYLES)):
             raise ApiError("that is not one of your styles")
         if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
             raise ApiError(f"keep the name under {NAME_MAX} characters")
 
         def apply() -> None:
             if default is not None:
-                profile.refine_kind = default
+                if mac:
+                    profile.dictate_default = default
+                else:
+                    profile.refine_kind = default
             if fallback is not None:
                 profile.refine_fallback = fallback
             if name is not None:

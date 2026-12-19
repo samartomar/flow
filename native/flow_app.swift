@@ -243,7 +243,8 @@ func accessLine() -> String {
 /// Flow Home in a window of Flow.app's own (Mac parity slice 4): a Mac app's settings
 /// live in the app, not in a browser tab. Only Home's own origin loads here; any other
 /// link goes to the person's browser.
-final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private var expandedFrame: NSRect?
     let window: NSWindow
     let web: WKWebView
     var onAction: (String) -> Void = { _ in }
@@ -262,6 +263,7 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
         window.contentView = web
         web.navigationDelegate = self
         web.uiDelegate = self
+        web.configuration.userContentController.add(self, name: "notesSize")
         window.center()
         window.setFrameAutosaveName("FlowHome")
     }
@@ -269,12 +271,47 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Open at `url`, or bring the open window forward: the core moves the page itself
     /// (`take_navigate`), so a window on screen keeps what it shows.
     func show(_ url: String) {
+        if let target = URL(string: url), let current = web.url, !recovering,
+           current.fragment == "/notes/editor", target.fragment == current.fragment,
+           target.host == current.host, target.port == current.port {
+            bringForward()
+            return
+        }
         if !window.isVisible || web.url == nil || recovering || web.url?.absoluteString != url,
            let u = URL(string: url) {
             recovering = false
             web.load(URLRequest(url: u))
         }
         bringForward()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.webView === web,
+              HomeWindow.isHome(web.url), let compact = message.body as? Bool else { return }
+        resizeNotes(compact)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // A full page load skips the editor's normal unmount callback.
+        resizeNotes(false)
+    }
+
+    private func resizeNotes(_ compact: Bool) {
+        if compact {
+            guard expandedFrame == nil, !window.styleMask.contains(.fullScreen) else { return }
+            let frame = window.frame
+            expandedFrame = frame
+            window.setFrameAutosaveName("")
+            window.minSize = NSSize(width: 480, height: 520)
+            let height = min(frame.height, 680)
+            window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height,
+                                   width: 610, height: height), display: true)
+        } else if let frame = expandedFrame {
+            expandedFrame = nil
+            window.minSize = NSSize(width: 760, height: 520)
+            window.setFrameAutosaveName("FlowHome")
+            window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true)
+        }
     }
 
     func bringForward() {

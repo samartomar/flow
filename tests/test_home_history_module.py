@@ -36,7 +36,7 @@ setTimeout(() => {
   assert.ok(expanded.includes('What Flow heard'));
   assert.ok(expanded.includes('Flow fixed'));
   assert.ok(expanded.includes('cue <span aria-hidden="true">→</span> queue'));
-  assert.ok(expanded.includes('Refine wrote'));
+  assert.ok(expanded.includes('Rewritten text'));
   assert.ok(!expanded.includes('>Landed</span>'));
   assert.ok(expanded.includes('Always write “queue” for “cue”'));
   console.log('history module ok');

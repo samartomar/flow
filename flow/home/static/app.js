@@ -461,12 +461,12 @@
   const rowKey = (r) => r.id || r.text;
   const wordCount = (r) => r.words || String(r.text || "").trim().split(/\s+/).filter(Boolean).length;
   const OUTCOME_WORD = {
-    dictated: "Dictated", refined: "Refined", asked: "Asked", set_aside: "Not pasted",
+    dictated: "Dictated", refined: "Rewritten", asked: "Asked", set_aside: "Not pasted",
     not_pasted: "Not pasted", cancelled: "Cancelled", kept_as_said: "Kept as said",
   };
 
   function outcomeLabel(r) {
-    return r.outcome === "refined" ? `Refined as ${r.style || "a style"}` :
+    return r.outcome === "refined" ? `Rewritten as ${r.style || "a style"}` :
       OUTCOME_WORD[r.outcome] || "Dictated";
   }
 
@@ -500,7 +500,7 @@
       <div class="row"><h3 class="grow">What Flow heard</h3><button type="button" class="icon-btn" data-act="heard-close" aria-label="Close What Flow heard">${icon("x", C.soft, 14)}</button></div>
       <div class="heard-layer"><span class="note">Heard</span><p>${words}</p></div>
       <div class="heard-layer"><span class="note">Flow’s fixes</span><p>${fixed}</p></div>
-      <div class="heard-layer"><span class="note">${detail.outcome === "refined" || detail.kind === "refined" ? "Refine wrote" : "Landed"}</span><p>${esc(detail.landed)}</p></div>
+      <div class="heard-layer"><span class="note">${detail.outcome === "refined" || detail.kind === "refined" ? "Rewritten text" : "Landed"}</span><p>${esc(detail.landed)}</p></div>
       ${fixing && fixing.id === detail.id ? fixForm({id: detail.id}, detail.lexicon) : ""}
     </section>`;
   }
@@ -640,7 +640,7 @@
       <h2>Speech recognition</h2>
       ${active ? `<p><b>Parakeet TDT 0.6B · ${esc(active.language)} · ${esc(active.precision)}</b>
         <span class="note"> · ${esc(builds.backend.toUpperCase())} · ${esc(active.size_text)} download</span></p>`
-        : `<p>${builds.engine === "parakeet" ? "Set up Parakeet for Dictate, Refine and Ask."
+        : `<p>${builds.engine === "parakeet" ? "Set up Parakeet for Dictate, Notes and Ask."
           : "Your current recognizer stays available while Parakeet is set up."}</p>`}
       <div role="status">${progress}</div>
       ${busy ? `<button type="button" class="btn sm" data-act="build-cancel">Cancel</button>`
@@ -763,7 +763,7 @@
 `}
       <div class="split">
         <section class="card">
-          <div class="row"><h2 class="grow">Ask and Refine</h2><span class="note">${ag.available.length ? "found on " + HERE + "" : ""}</span></div>
+          <div class="row"><h2 class="grow">Ask and writing styles</h2><span class="note">${ag.available.length ? "found on " + HERE + "" : ""}</span></div>
           <p class="note">The agent CLI you already use does the answering. Flow never holds a key.</p>
           <a class="btn sm" href="#/settings/agent">Agents &amp; Models</a>
           ${ag.available.length ? `
@@ -839,7 +839,7 @@
         </div></section>`;
     }).join("");
     return `
-      <div class="page-head"><div class="grow"><h1>Writing styles</h1><p class="sub">How Refine writes. The style you select is used everywhere, unless a program has its own. Nothing is guessed from the window.</p></div></div>
+      <div class="page-head"><div class="grow"><h1>Writing styles</h1><p class="sub">How Flow writes. The style you select is used everywhere, unless a program has its own. Nothing is guessed from the window.</p></div></div>
       ${d.profile ? "" : '<section class="card tight"><p class="note warn">Flow was started with --no-profile: changes here last until it quits.</p></section>'}
       <div class="split">
         <div class="col">
@@ -1137,7 +1137,7 @@
           `<option value="${n}" ${n === d.days ? "selected" : ""}>Keep ${n} days</option>`).join("")}</select>
         <button type="button" class="btn" data-act="${d.paused ? "history-resume" : "history-pause"}">${icon(d.paused ? "play" : "pause", C.text, 14)}${d.paused ? "Resume" : "Pause"}</button>
       </div>`;
-    const filters = [["all", "All"], ["dictated", "Dictated"], ["refined", "Refined"], ["set_aside", "Unclear speech"]];
+    const filters = [["all", "All"], ["dictated", "Dictated"], ["refined", "Rewritten"], ["set_aside", "Unclear speech"]];
     let lastDay = "";
     const list = d.entries.map((e) => {
       const heading = e.day !== lastDay ? `<h3 class="day">${esc(e.day)}</h3>` : "";
@@ -1310,7 +1310,7 @@
   }
 
   function renderRefinePage(d) {
-    return `<div class="page-head"><div class="grow"><h1>Refine</h1><p class="sub">One thing you said, written each way. Choose by the result.</p></div><button type="button" class="btn" data-act="style-new-focus">${icon("plus", C.text, 14)}New style</button></div>
+    return `<div class="page-head"><div class="grow"><h1>Writing styles</h1><p class="sub">One thing you said, written each way. Choose by the result.</p></div><button type="button" class="btn" data-act="style-new-focus">${icon("plus", C.text, 14)}New style</button></div>
       ${styleComposer ? '<section class="card"><h2>A style of your own</h2><input id="style-new-name" class="input" placeholder="Name" aria-label="Name of the new style"><textarea id="style-new-text" class="input" rows="6" placeholder="Rewrite the dictated text as…" aria-label="Instructions for the new style"></textarea><button type="button" class="btn sm primary" data-act="style-new">Add style</button></section>' : ""}
       <div class="said"><span class="label">You said, once</span>${esc(d.sample)}</div>
       <div class="style-grid">${d.styles.map((s) => `<article class="style-card ${d.selected === s.key ? "on" : ""}"><div class="row"><h2 class="grow">${esc(s.label)}</h2>${d.selected === s.key ? '<span class="badge">Default</span>' : ""}<button type="button" class="btn ghost sm" data-act="style-select" data-key="${esc(s.key)}">Use</button></div><p class="style-result">${esc(s.result)}</p><div class="row"><span class="note grow">${s.shortcut ? keys(s.shortcut) : "No key"}</span><button type="button" class="btn ghost sm" data-act="style-key" data-key="${esc(s.key)}">${s.shortcut ? "Change key" : "Add a key"}</button><button type="button" class="btn ghost sm" data-act="style-open" data-key="${esc(s.key)}">Edit</button></div></article>`).join("")}</div>${refineStyleEditor(d.styles.find((s) => s.key === styleOpen))}
@@ -1336,7 +1336,7 @@
       const recorder = recorderState ? `<section class="recorder-box ${recorderState.result && !recorderState.result.accepted ? "warn" : ""}"><h4>Recording ${esc(recorderState.action)}</h4><p class="note">Press the keys, mouse side or middle button, or headset call button now. Esc cancels.</p>${recorderState.result ? `<p class="note">${esc(recorderState.result.reason || recorderState.result.binding || "Recorded")}</p>` : ""}<button type="button" class="btn ghost sm" data-act="recorder-cancel">Cancel</button></section>` : "";
       const holds = [["dictate", "Dictate hold", d.shortcuts.chord.keys || d.shortcuts.chord.describe], ["ask", "Ask hold", d.shortcuts.ask_chord.keys || d.shortcuts.ask_chord.describe]].map(([action, name, shortcut]) => `<div class="row setting-row"><span class="name">${name}</span><span class="value">${esc(shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${action}">Change</button></div>`).join("");
       const fixed = d.shortcuts.hotkeys.map((h) => `<div class="row setting-row"><span class="name">${esc(h.label)}</span><span class="value">${esc(h.shortcut || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="${h.action}">Change</button></div>`).join("");
-      const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Refine as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
+      const styles = d.writing.styles.map((s) => `<div class="row setting-row"><span class="name">Rewrite as ${esc(s.label)}</span><span class="value">${esc(d.style_shortcuts?.[s.key] || "Unbound")}</span><button type="button" class="btn sm" data-act="recorder-start" data-action="style:${esc(s.key)}">Change</button></div>`).join("");
       return `<h3>Shortcuts</h3>${recorder}<div class="rows">${holds}${fixed}${styles}</div>${d.recorder.undo ? '<button type="button" class="btn sm" data-act="recorder-undo">Undo the last recording</button>' : ""}`;
     }
     if (["speech", "languages"].includes(settingsSection)) {

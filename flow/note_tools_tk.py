@@ -332,7 +332,7 @@ class NoteTools:
                 draft = self.request.get()
                 if key is None and draft.strip() == item["instructions"]:
                     draft = ""
-                window._update_note(result, "Refine as " + item["name"])
+                window._update_note(result, "Rewrite as " + item["name"])
                 if self.view._editor:
                     self.view._editor.focus_set()
                     tools = getattr(self.view._editor, "_flow_note_tools", None)

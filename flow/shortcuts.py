@@ -149,7 +149,13 @@ MAC_CAPTURE = {
 
 
 def mac_bindings(style_keys: dict | None) -> dict:
-    return {**with_style_keys(DEFAULT_BINDINGS, style_keys), **MAC_CAPTURE}
+    bindings = with_style_keys(DEFAULT_BINDINGS, style_keys)
+    bindings.pop("mode", None)
+    # An explicitly cleared palette shortcut must stay unbound.
+    previous = bindings.pop("rewrite")
+    if "tx:palette" not in (style_keys or {}):
+        bindings["style:tx:palette"] = previous
+    return {**bindings, **MAC_CAPTURE}
 
 
 # -- rebinding: Home's recorder and the profile's `hotkeys` object ----------------------

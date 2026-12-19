@@ -69,7 +69,7 @@ def _valid_label(label) -> bool:
     # A custom style may be renamed or deleted after its version is saved.
     return label in LABELS or (
         isinstance(label, str) and len(label) <= 80 and label.isprintable()
-        and label.startswith(("Refine as ", "Refine in "))
+        and label.startswith(("Refine as ", "Refine in ", "Rewrite as ", "Rewrite in "))
     )
 
 

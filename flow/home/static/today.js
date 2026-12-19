@@ -26,7 +26,7 @@
   }
 
   function outcome(row) {
-    if (row.outcome === "refined") return `Refined as ${row.style || "a style"}`;
+    if (row.outcome === "refined") return `Rewritten as ${row.style || "a style"}`;
     if (row.outcome === "dictated" && row.language) return `Dictated in ${row.language}`;
     return OUTCOMES[row.outcome] || "Dictated";
   }
@@ -92,7 +92,7 @@
       const sentence = stopped ? quit ? `Flow’s background part ${quit[0]}.` : "Flow’s background part quit. Your recent words are still here." : permission ? "Your shortcut does nothing until it’s on." : failure.sentence;
       return `<section class="today-banner banner ${stopped ? "wrong" : "needs-you"}" data-failure="${esc(failure.code)}">${icon(stopped ? "stopped" : "warning", stopped ? C.red : C.amber, 18)}<div><strong>${esc(title)}</strong> ${esc(sentence)}</div><div class="today-banner-actions">${stopped ? '<button type="button" class="btn sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}<button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(failure.fix.action)}">${esc(failure.fix.label)}</button></div></section>`;
     }
-    if (!data.agent_available) return `<section class="today-banner banner info">${icon("terminal", C.muted, 18)}<div><strong>Refine and Ask are off.</strong> No Claude Code or Codex on ${esc(HERE)}.</div><a class="btn sm" href="#/settings/agent">Choose an agent</a></section>`;
+    if (!data.agent_available) return `<section class="today-banner banner info">${icon("terminal", C.muted, 18)}<div><strong>Agent writing styles and Ask are off.</strong> No Claude Code or Codex on ${esc(HERE)}.</div><a class="btn sm" href="#/settings/agent">Choose an agent</a></section>`;
     return "";
   }
 
@@ -123,7 +123,7 @@
     if (data.health === "needs_you") lines.push(`<div class="row line">${icon("keyboard", C.amber, 15)}<span>Input Monitoring is off</span></div>`);
     if (data.health === "stopped") lines.push(`<div class="row line">${icon("info", C.red, 15)}<span>${esc(data.failures?.[0]?.sentence || "Dictation has stopped")}</span></div>`);
     if (mic && data.health !== "stopped") lines.push(`<div class="row line">${icon("mic", C.muted, 15)}<span class="grow">${esc(mic)}</span>${meter}</div>`);
-    if (!data.day_one && data.health !== "stopped") lines.push(`<div class="row line">${icon("terminal", C.muted, 15)}<span>${data.agent_available ? `${esc(status.agent?.label || status.agent?.name || data.cli || "Agent")}, ${esc(status.agent?.state || "ready")}` : "No agent: Refine and Ask are off"}</span></div>`);
+    if (!data.day_one && data.health !== "stopped") lines.push(`<div class="row line">${icon("terminal", C.muted, 15)}<span>${data.agent_available ? `${esc(status.agent?.label || status.agent?.name || data.cli || "Agent")}, ${esc(status.agent?.state || "ready")}` : "No agent: agent writing styles and Ask are off"}</span></div>`);
     return `<div class="row health">${icon(healthIcon, colour, 15)}<strong class="grow">${esc(health)}</strong></div>${lines.join("")}`;
   }
 

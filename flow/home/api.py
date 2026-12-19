@@ -76,6 +76,9 @@ HOTKEY_LABELS = {
     "open_notes": "Open notes",
     "quit": "Quit Flow",
 }
+if sys.platform == "darwin":
+    HOTKEY_LABELS.pop("mode")
+    HOTKEY_LABELS.pop("rewrite")
 if sys.platform in ("darwin", "win32"):
     HOTKEY_LABELS.update(refine_once="Start or stop dictation in Notes", ask_once="Start or stop dictation in Ask")
 
@@ -320,13 +323,13 @@ def _app_rows(profile) -> list[dict]:
     if profile is None:
         return []
     notes = getattr(profile, "apps", {}) or {}
-    chosen = getattr(profile, "kinds", {}) or {}
+    chosen = getattr(profile, "dictate_apps" if sys.platform == "darwin" else "kinds", {}) or {}
     rows = []
     for exe in sorted({*notes, *chosen}, key=str):
         note, kind = notes.get(exe), chosen.get(exe)
         rows.append({"exe": exe,
                      "instruction": note if isinstance(note, str) else "",
-                     "kind": kind if kinds.valid(kind) else kinds.AUTO})
+                     "kind": kind if kinds.valid(kind) or (sys.platform == "darwin" and kind in tuple(kinds.LOCAL_STYLES)) else kinds.AUTO})
     return rows
 
 
@@ -350,6 +353,12 @@ def _writing(profile) -> dict:
     if selected not in keys:
         selected = kinds.PROMPT
 
+    local = []
+    if sys.platform == "darwin":
+        table = getattr(profile, "dictate_apps", {})
+        selected = kinds.dictate_style(profile, "")
+        local = [{"key": key, "label": label} for key, label in kinds.LOCAL_STYLES.items()]
+
     def programs(key: str) -> list[str]:
         return sorted(exe for exe, k in table.items() if k == key and isinstance(exe, str))
 
@@ -370,7 +379,8 @@ def _writing(profile) -> dict:
                        "shortcut": shortcuts.get(entry["key"]) or None})
     return {"selected": selected, "default": selected, "name": name, "styles": styles,
             "max": STYLES_MAX,
-            "kinds": [{"key": st["key"], "label": st["label"]} for st in styles]}
+            "local_styles": local,
+            "kinds": local + [{"key": st["key"], "label": st["label"]} for st in styles]}
 
 
 def _ask_choices(profile, catalog) -> dict:

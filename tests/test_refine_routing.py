@@ -118,7 +118,7 @@ class WindowRouting(unittest.TestCase):
         p.session.events.return_value = [Event("error", "refine failed (timeout)")]
         p._pump_events()
         p._deliver.assert_called_once_with("Meet tomorrow", typed=True)
-        self.assertIn("Refine failed", p._notice_text)
+        self.assertIn("Rewrite failed", p._notice_text)
         p._open_panel.assert_not_called()
 
     def test_insert_restores_the_captured_target_before_probing_it(self):

@@ -151,7 +151,7 @@
     ["medium", "Medium", "Also shorten common wordy phrases in English."],
   ];
   const cleanupMenu = (active) => `<div class="writing-modes" role="group" aria-label="Writing preferences">
-    <button type="button" data-act="writing-mode" id="writing-refine" aria-pressed="${!active}">Refine styles</button>
+    <button type="button" data-act="writing-mode" id="writing-refine" aria-pressed="${!active}">Styles</button>
     <button type="button" data-act="writing-mode" id="writing-cleanup" aria-pressed="${active}">Auto cleanup</button>
   </div>`;
 
@@ -230,6 +230,14 @@
       ${scopes.map(({exe,name}) => `<button class="btn sm ${exe === (scope?.exe || "") ? "btn-primary" : ""}" data-act="style-scope" data-exe="${esc(exe)}" aria-pressed="${exe === (scope?.exe || "")}">${esc(name)}</button>`).join("")}
       ${destinationPicker(appsByName,scope?.exe,esc)}
       <button class="btn ghost sm" data-act="app-add-focus">${appsByName.size ? "+ Enter app name" : "+ Add an app"}</button></div>`;
+    const localCards = (data.local_styles || []).map(({key,label}) => {
+      const selected = (scope?.kind || data.selected) === key;
+      const help = key === "clean" ? "Use your Auto cleanup level." : "Keep fillers and repeated words.";
+      return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(key)}">
+        <button type="button" class="stylecard-main" data-act="style-select" data-exe="${esc(scope?.exe || "")}" data-key="${esc(key)}" aria-pressed="${selected}">
+        <span class="top"><b>${esc(label)}</b><span class="tag">${selected ? "✓ " : ""}On device</span></span>
+        <span class="out">${help}</span></button></article>`;
+    }).join("");
     const cards = data.styles.map((style) => {
       const selected = (scope?.kind || data.selected) === style.key;
       const pending = (data.preview_pending || []).includes(style.key);
@@ -250,28 +258,21 @@
       <button type="button" class="btn btn-secondary sm" data-act="app-add">Add</button>
       <button type="button" class="btn btn-quiet sm" data-act="app-cancel">Cancel</button></div>
       ${state.appError ? `<p class="note warn" role="alert">${esc(state.appError)}</p>` : ""}` : "";
-    const delivery = {notes: "Open in Notes", direct: "Insert directly", clipboard: "Copy to clipboard"};
     const destination = scope
       ? assignedApp
-        ? `Refine in ${esc(labelFor(scope.exe))} · ${data.delivery ? delivery.direct : "App style"}`
-        : `${esc(labelFor(scope.exe))} uses the default. Choose a card to insert directly in this app.`
-      : `Default for other apps${data.delivery ? " · " + delivery[data.delivery] : ""}`;
+        ? `Writing style in ${esc(labelFor(scope.exe))}`
+        : `${esc(labelFor(scope.exe))} uses the default. Choose a card to set its style.`
+      : "Default for other apps";
     const browser = scope && /^(google chrome|firefox|safari|brave browser|microsoft edge|arc|vivaldi|opera)$/i.test(labelFor(scope.exe));
     const scopeHint = `<div class="scope-hint note"><span aria-live="polite">${destination}${browser ? " This applies to all sites in this browser." : ""}</span>
       ${assignedApp ? `<button type="button" class="btn ghost sm" data-act="app-remove" data-exe="${esc(scope.exe)}">Use default</button>` : ""}
-      ${!scope && data.delivery ? '<button type="button" class="btn ghost sm" data-act="default-change">Change destination</button>' : ""}
       </div>`;
-    const styleLabel = data.kinds.find(k => k.key === data.selected)?.label || "Prompt";
-    const summary = data.delivery === "notes" ? delivery.notes :
-      [delivery[data.delivery], styleLabel].filter(Boolean).join(" · ");
-    const routeSelect = data.delivery ? `<select id="refine-fallback" aria-label="When no app is configured">
-      ${Object.entries(delivery).map(([key, label]) =>
-        `<option value="${key}" ${key === data.delivery ? "selected" : ""}>${label}</option>`).join("")}</select>` : "";
+    const summary = data.kinds.find(k => k.key === data.selected)?.label || "Prompt";
     const everywhere = state.defaultOpen
-      ? `${routeSelect}<select id="refine-default" aria-label="Default style" ${data.delivery === "notes" ? "hidden" : ""}>${options(data, data.selected, esc)}</select>
+      ? `<select id="refine-default" aria-label="Default style">${options(data, data.selected, esc)}</select>
          <button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>`
       : `<span class="value">${esc(summary)}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
-    return `<div class="page-head"><div><h1>Writing styles</h1><div class="sub">Compare examples, then choose a card to set the writing style.</div></div><div class="right"><button type="button" class="btn btn-primary" data-act="style-new-focus">${icon("plus", C.primary, 16)} New style</button></div></div><div class="page-body refine-page">${data.cleanup_examples ? cleanupMenu(false) : ""}${styleComposer}${chooser}${scopeHint}${appComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}Example dictation${sampleSwitch(state)}</div><span aria-live="polite">“${esc(data.sample)}”</span></div><div class="stylegrid">${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">${data.delivery ? "When no app is configured" : "Everywhere else"}</span>${everywhere}</div></div></section></div>`;
+    return `<div class="page-head"><div><h1>Writing styles</h1><div class="sub">${data.local_styles?.length ? "Dictate uses Clean by default. Clean and Verbatim stay on this Mac. Other styles send your words to your configured agent." : "Compare examples, then choose a card to set the writing style."}</div></div><div class="right"><button type="button" class="btn btn-primary" data-act="style-new-focus">${icon("plus", C.primary, 16)} New style</button></div></div><div class="page-body refine-page">${data.cleanup_examples ? cleanupMenu(false) : ""}${styleComposer}${chooser}${scopeHint}${appComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}Example dictation${sampleSwitch(state)}</div><span aria-live="polite">“${esc(data.sample)}”</span></div><div class="stylegrid">${localCards}${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">Everywhere else</span>${everywhere}</div></div></section></div>`;
   }
 
   const refresh = (context) => context.fetchPage("refine");
@@ -494,16 +495,14 @@
     "default-change": (_element, context) => {
       context.state.refine = {...view(context), defaultOpen: true, scope: ""};
       context.redraw();
-      focus(latestData.delivery ? "refine-fallback" : "refine-default");
+      focus("refine-default");
     },
     "default-save": (_element, context) => context.run(async () => {
-      const fallback = value("refine-fallback");
-      const changes = fallback ? {fallback} : {};
-      if (fallback !== "notes") changes.default = value("refine-default");
+      const changes = {default: value("refine-default")};
       await context.api("settings/writing", changes);
       context.state.refine = {...view(context), defaultOpen: false};
       return refresh(context);
-    }, "Refine settings saved"),
+    }, "Writing settings saved"),
   };
 
   if (typeof document !== "undefined") document.addEventListener("change", (event) => {
@@ -511,7 +510,6 @@
       chooseDestination(latestContext, event.target.value);
       focus("style-destination");
     }
-    if (event.target.id === "refine-fallback") field("refine-default").hidden = event.target.value === "notes";
   });
 
   if (typeof document !== "undefined") document.addEventListener("input", (event) => {

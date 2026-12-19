@@ -481,7 +481,7 @@ class NotesInteraction(unittest.TestCase):
         expect(self.p.locator(".flow-editor [data-cmd=new]")).to_have_count(1)
         self.p.get_by_role("button", name="New note", exact=True).click()
         expect(field).to_have_value("")
-        self.p.locator(".note-tabs").get_by_text("Long note").click()
+        self.p.locator(".flow-editor .items").get_by_text("Long note").click()
         expect(field).to_have_value("Long note\n"+body)
         self.assertEqual(field.evaluate("el=>[el.selectionStart,el.selectionEnd]"), [3,6])
         self.p.locator("[data-cmd=transforms]").click()

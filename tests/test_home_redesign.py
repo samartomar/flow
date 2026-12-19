@@ -140,7 +140,7 @@ class TestRefineResultsAppsAndOneOffKeys(unittest.TestCase):
 
     def test_styles_show_results_and_a_style_key_runs_once_without_changing_the_default(self):
         h = Pumped(self)
-        h.profile.refine_kind = "prompt"
+        h.profile.refine_kind = h.profile.dictate_default = "prompt"
         h.home.refine_previews = {key: f"{key} preview" for key in h.profile.style_keys()}
         status, page = h.call("GET", "/api/refine")
         self.assertEqual(status, 200)

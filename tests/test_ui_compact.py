@@ -3100,7 +3100,7 @@ class TestNoCliSaysWhyNothingHappened(unittest.TestCase):
         p.session.toggle_mode.assert_not_called()
 
     def test_the_line_names_both_modes_and_where_to_go(self):
-        for word in ("Refine", "Ask", "claude", "codex", "Open Flow"):
+        for word in ("Writing tools", "Ask", "claude", "codex", "Open Flow"):
             self.assertIn(word, uc.NO_CLI_LINE)
 
 

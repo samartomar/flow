@@ -1483,7 +1483,7 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertNotIn(("conversation", "conv-live"), self.w.composer_drafts)
 
     @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
-    def test_compact_close_tab_keeps_note_and_ask_draft(self):
+    def test_compact_sidebar_keeps_note_and_ask_draft(self):
         self.w.compact = True
         first = self.w.new_note("First")
         self.w.open_notes_shortcut()
@@ -1493,14 +1493,15 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.view.widget("note-editor").insert("end", "Second")
         self.view._edit_entry()
         self.view.widget("composer-entry").insert(0, "Ask about second")
-        self.view.widget("close-note-tab").invoke()
+        self.assertIsNone(self.view.widget("close-note-tab"))
+        self.w.select_library_item(first.id)
         self.update()
         self.assertEqual(self.w.current.id, first.id)
         self.assertIsNone(self.view.widget("note-tab-" + second.id))
         self.assertEqual(self.store.get(second.id).text, "Second")
         self.w.open_note(second.id)
         self.update()
-        self.assertTrue(self.view.widget("note-tab-" + second.id).winfo_ismapped())
+        self.assertIsNone(self.view.widget("note-tab-" + second.id))
         self.assertEqual(self.view.widget("composer-entry").get(), "Ask about second")
 
     def test_compact_tools_keep_history_above_the_footer(self):
@@ -1531,14 +1532,14 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertGreater(history.winfo_rooty(), self.view.tk.winfo_rooty())
         self.assertLessEqual(history.winfo_rooty() + history.winfo_height(), widget("note-versions").winfo_rooty())
 
-    def test_note_tabs_find_and_return_from_compact_search(self):
+    def test_note_sidebar_find_and_return_from_compact_search(self):
         self.w.compact = True
         first = self.w.new_note("One")
         self.w.open_notes_shortcut()
         self.view.widget("new-library-item").invoke()
         self.update()
         self.view.widget("note-editor").insert("end", "Two")
-        self.view.widget("note-tab-" + first.id).invoke()
+        self.w.select_library_item(first.id)
         self.update()
         self.assertEqual(self.w.current_note.text, "One")
         self.view.widget("note-search").invoke()

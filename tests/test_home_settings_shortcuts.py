@@ -32,7 +32,7 @@ const data = {
   shortcuts: {chord: {keys: 'ctrl+win'}, ask_chord: {keys: 'ctrl+alt+win'}, hotkeys: [
     {action: 'ask_once', shortcut: '', override: 'alt+shift+2', note: 'Not active. Try again.'},
     {action: 'paste_last', label: 'Paste last', shortcut: 'alt+shift+z'},
-    {action: 'rewrite', label: 'Refine what landed', shortcut: 'alt+shift+x'},
+    {action: 'rewrite', label: 'Rewrite what landed', shortcut: 'alt+shift+x'},
     {action: 'open_notes', label: 'Open notes', shortcut: 'alt+shift+s'},
     {action: 'send', label: 'Send a held draft', shortcut: 'ctrl+alt+enter'},
   ]},
@@ -41,8 +41,8 @@ const data = {
   style_shortcuts: {prompt: 'alt+shift+1', email: 'alt+shift+2'},
 };
 const html = definition.render(data, {esc: (s) => String(s), icon: () => '', C: {}});
-for (const text of ['Talking', 'One press', 'Refine as a style', 'Dictate', 'Ask',
-  'Hold to talk, tap for hands-free', 'Hold to ask', 'Paste last', 'Refine what landed',
+for (const text of ['Talking', 'One press', 'Rewrite as a style', 'Dictate', 'Ask',
+  'Hold to talk, tap for hands-free', 'Hold to ask', 'Paste last', 'Rewrite what landed',
   'Open notes', 'Send a held draft', 'Prompt', 'Email', 'Chat message', 'No key', 'Set key'])
   assert.ok(html.includes(text), text);
 assert.equal((html.match(/data-act="shortcut-record"/g) || []).length, 11);
@@ -50,7 +50,7 @@ assert.ok(html.includes('data-action="refine_once"'));
 assert.ok(html.includes('data-action="ask_once"'));
 assert.ok(html.includes('Not active. Try again.'));
 assert.ok(html.includes('data-action="style:chat"'));
-assert.ok(!html.includes('Refine as Chat message'));
+assert.ok(!html.includes('Rewrite as Chat message'));
 """
         result = run_node(script, STATIC / "settings_shortcuts.js")
         self.assertEqual(result.returncode, 0, result.stderr)

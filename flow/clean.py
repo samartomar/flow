@@ -420,11 +420,11 @@ def route_speech(text, decode, asr):
     return routed, dict(decode, corrected=routed, numeric_speech=spoken)
 
 
-def draft_speech(text, decode, profile, asr):
+def draft_speech(text, decode, profile, asr, *, verbatim=False):
     """Apply the selected level to accepted speech only, after routing commands."""
     if not decode or decode.get("corrected") != text:
         return text
-    level = getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
+    level = "none" if verbatim else getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
     if decode.get("numeric_speech") or (level == "none" and decode.get("heard")):
         spoken = normalise(decode["heard"]) if level == "none" else decode["numeric_speech"]
         lexicon = getattr(asr, "lexicon", None)

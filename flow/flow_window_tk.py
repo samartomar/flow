@@ -630,7 +630,6 @@ class TkFlowWindow:
         self._note_capture = ""
         # Closing a tab only hides it from the strip. Preserve its paste target
         # and unsent Ask composer until reopened or explicitly deleted.
-        self._closed_note_tabs = set()
         self._drafts = window.composer_drafts
         self.chrome = WindowChrome(self)
         self.header = self.chrome.canvas
@@ -666,9 +665,7 @@ class TkFlowWindow:
         if self.window.library_mode != "notes" or self.window.capture_mode:
             return
         if event.keysym.lower() == "w":
-            if not self.widget("close-note-tab"):
-                return
-            self._close_note_tab()
+            self._close()
         elif event.keysym.lower() == "f":
             self._search_notes()
         else:
@@ -1144,7 +1141,7 @@ class TkFlowWindow:
             self._heading()
             if self.window.empty_notes:
                 self._label(self.body, "Your notes", size=24, bold=True).pack(anchor="w", pady=12)
-                self._label(self.body, "Use + to start a note or click Refine on the pill to speak.",
+                self._label(self.body, "Use + to start a note or click Notes on the pill to speak.",
                             role="ink-3", size=15, wrap=380).pack(anchor="w", pady=8)
                 return
         else:
@@ -1240,7 +1237,7 @@ class TkFlowWindow:
             self._focus_after = None
         tab = self.window.current
         problem = self.window.send_note()
-        tab.refine_notice = problem or "Inserted"
+        tab.refine_notice = problem or "Pasted"
         self.refresh()
 
     def _custom_style_menu(self):
@@ -1285,7 +1282,7 @@ class TkFlowWindow:
         self._register("refine-discard", self._button(
             actions, "Discard", self.window.discard_refinement, quiet=True,
         )).pack(side="right", padx=4)
-        label = preview.style + " preview" if preview.result else "Refining…"
+        label = preview.style + " preview" if preview.result else "Rewriting…"
         title = self._shorten(label, self._font(13, True), 196 if self.text_scale == 1 else 100)
         self._label(actions, title, bold=True).pack(side="left")
         if preview.result:
@@ -1301,7 +1298,7 @@ class TkFlowWindow:
         self.library.search.focus_force()
         self.library.search.selection_range(0, "end")
 
-    def _note_rail(self, tab):
+    def _note_rail(self):
         rail = self._register("note-rail", tk.Frame(self.content, bg=self.palette["sheet-sunken"]))
         rail.pack(side="left", fill="y", before=self.pane)
         for name, icon, action in (
@@ -1311,75 +1308,21 @@ class TkFlowWindow:
         ):
             self._register(name, self._button(rail, "", action, quiet=True, icon=icon)).pack(pady=5)
         self._register("note-insert", self._button(
-            rail, "Insert", self._insert_note, quiet=True,
+            rail, "Paste into app", self._insert_note, quiet=True,
         )).pack(side="bottom", pady=8)
         self._register("note-refine", self._button(
-            rail, "Refine", self.window.show_refine_styles, quiet=True,
+            rail, "Rewrite", self.window.show_refine_styles, quiet=True,
         )).pack(side="bottom", padx=2)
-        self.head.pack(before=self.composer, fill="x", pady=(4, 0))
-        self._note_tabs(tab, compact=True)
-        tk.Frame(self.head, bg=self.palette["line"], height=1).pack(fill="x", pady=(4, 0))
-
-    def _close_note_tab(self):
-        self._flush_editor()
-        current = self.window.current
-        notes = [t for t in self.window.tabs if t.kind == "note" and t.id not in self._closed_note_tabs]
-        if current not in notes or self.window.capture_mode:
-            return
-        if len(notes) == 1:
-            self._close()
-            return
-        index = notes.index(current)
-        self._closed_note_tabs.add(current.id)
-        self.window.select_tab(notes[index-1] if index else notes[1])
-        if self._editor:
-            self._editor.focus_set()
-
-    def _note_tabs(self, current, compact=False):
-        self._closed_note_tabs.discard(current.id)
-        notes = [t for t in self.window.tabs if t.kind == "note" and t.id not in self._closed_note_tabs]
-        if len(notes) < 2 and not compact:
-            return
-        visible = notes[-5:]
-        if current not in visible:
-            visible[0] = current
-        row = tk.Frame(self.head, bg=self.palette["sheet"])
-        row.pack(fill="x", padx=16, pady=(6, 0))
-        for i, tab in enumerate(visible):
-            row.columnconfigure(i, weight=1, uniform="notes")
-            def switch(selected=tab):
-                self._flush_editor()
-                self.window.select_tab(selected)
-                if self._editor:
-                    self._editor.focus_set()
-            width = (WINDOW_W - (130 if compact else 40)) // len(visible)
-            cell = tk.Frame(row, bg=row["bg"])
-            cell.grid(row=0, column=i)
-            if tab is current:
-                width -= 28
-                self._register("close-note-tab", self._button(
-                    cell, "", self._close_note_tab, quiet=True, icon=glyphs.close,
-                )).pack(side="right")
-            label = self._shorten(self._title(tab) or "Untitled note", self._font(13), width - 22)
-            button = self._register("note-tab-" + tab.id, self._button(
-                cell, label, switch, quiet=True, chip=tab is current, width=width,
-            ))
-            if tab is current:
-                button.fill = self.palette["selected"]
-                button.itemconfigure(button.face, fill=button.fill)
-            button.pack(side="left")
 
     def _show_note(self, tab: FlowTab):
         compact = (self.uses_library and self.text_scale == 1 and not self.window.sidebar_visible
                    and not self.window.previewing and not self.window.ask_drawer and not self.window.capture_mode)
         if compact:
-            self._note_rail(tab)
+            self._note_rail()
         else:
             heading, titles = self._heading()
-            if self.uses_library and self.text_scale == 1:
-                self._note_tabs(tab)
         current = self.window.version_rows()[0]
-        subtitle = tab.subtitle or (f"Insert into {tab.target_app}" if tab.target_app else "Choose where it lands")
+        subtitle = tab.subtitle
         if self.uses_library and self.text_scale == 1:
             if not compact:
                 # The title is the first editable line of a note. Keep the tools
@@ -1389,29 +1332,31 @@ class TkFlowWindow:
                     heading, version_label, self.window.show_versions, quiet=True,
                 )).pack(side="left")
                 refine = self._register("note-refine", self._button(
-                    heading, "Refine ▴" if tab.choose_style else "Refine ▾",
+                    heading, "Rewrite ▴" if tab.choose_style else "Rewrite ▾",
                     self.window.show_refine_styles, quiet=True, icon=glyphs.edit,
                 ))
                 refine.fill = self.palette["refine-tint-line"]
                 refine.itemconfigure(refine.face, fill=refine.fill)
                 refine.pack(side="right", padx=(8, 0))
                 self._register("note-insert", self._button(
-                    heading, "Insert", self._insert_note, quiet=True,
+                    heading, "Paste into app", self._insert_note, quiet=True,
                 )).pack(side="right")
                 self._register("note-copy", self._button(
                     heading, "Copy", self._copy_note, quiet=True, icon=glyphs.copy,
                 )).pack(side="right", padx=6)
             metadata = tk.Frame(self.body, bg=self.palette["sheet"])
             metadata.pack(fill="x", pady=(0, 12))
-            self._label(metadata, subtitle, size=12, role="ink-3").pack(side="right")
+            if subtitle:
+                self._label(metadata, subtitle, size=12, role="ink-3").pack(side="right")
             self._register("note-title", self._label(
                 metadata, current.label, size=12, role="ink-3",
             )).pack(side="left")
         else:
             self._register("note-title", self._heading_title(titles, tab))
-            self._label(titles, self._shorten(subtitle, self._font(12), 190), size=12, role="ink-3").pack(anchor="w")
+            if subtitle:
+                self._label(titles, self._shorten(subtitle, self._font(12), 190), size=12, role="ink-3").pack(anchor="w")
             self._register("note-insert", self._button(
-                heading, "Insert", self._insert_note, primary=True, icon=_arrow,
+                heading, "Paste into app", self._insert_note, primary=True, icon=_arrow,
             )).pack(side="right", padx=(6, 0))
             self._register("note-copy", self._button(
                 heading, "Copy", self._copy_note, icon=glyphs.copy,
@@ -1420,7 +1365,7 @@ class TkFlowWindow:
             tools = tk.Frame(self.body, bg=self.palette["sheet"])
             tools.pack(fill="x", pady=(0, 8))
             refine = self._register("note-refine", self._button(
-                tools, "Refine ▴" if tab.choose_style else "Refine ▾",
+                tools, "Rewrite ▴" if tab.choose_style else "Rewrite ▾",
                 self.window.show_refine_styles, quiet=True, icon=glyphs.edit,
             ))
             refine.pack(side="right")
@@ -1441,8 +1386,7 @@ class TkFlowWindow:
         if tab.refinement is not None and not self.window.ask_drawer:
             self._show_refinement(tab.refinement)
         if self.window.previewing:
-            app = tab.target_app or "the target window"
-            self._label(self.body, f"Preview: lands in {app} exactly like this",
+            self._label(self.body, "Paste preview",
                         size=12, role="ink-3", wrap=WINDOW_W - 32).pack(anchor="w")
             terminal = _panel(self.body, self.palette["preview-bg"], "", inset=7, fill="x", pady=10)
             preview = self._register("send-preview", self._text(terminal, disabled=True, dark=True, size=12))
@@ -2282,10 +2226,6 @@ class TkFlowWindow:
                 versions = self.widget("note-versions")
                 arrow = " ▴" if self.widget("note-rail") is not None else " ▾"
                 versions.itemconfigure(versions.caption, text="↶  " + version.time + arrow)
-            tab = self.widget("note-tab-" + note.id)
-            if tab:
-                tab.itemconfigure(tab.caption, text=self._shorten(
-                    self._title(self.window.current), self._font(13), tab.winfo_reqwidth() - 22))
             if self.library and self.window.sidebar_visible and not self._refreshing:
                 self.library.refresh()
 

@@ -114,16 +114,22 @@
       ${none ? '<p class="fr-warning">No microphone found. Connect one and try again.</p>' : lastFailure("mic")}`;
   }
 
+  const styleChoices = writing => [
+    ...(writing.local_styles || []).map(item => ({...item, result: "On device"})),
+    ...writing.styles,
+  ];
+
   function style() {
     const writing = state.data.writing, target = targetName(state.data.target_app);
     return `${heading("Choose a writing style")}<div class="said-fr"><span class="t-caption">You said, once</span>${esc(writing.sample)}</div>
-      <div class="t-caption fr-style-question">Which style should Flow use in ${esc(target)}?</div><div class="choice four">${writing.styles.map((item) =>
+      <div class="t-caption fr-style-question">Which style should Flow use in ${esc(target)}?</div><div class="choice four">${styleChoices(writing).map((item) =>
         `<button type="button" class="c ${state.style === item.key ? "on" : ""}" data-act="fr-style" data-key="${esc(item.key)}" aria-pressed="${state.style === item.key}"><b>${esc(item.label)}</b><p>${esc(item.result)}</p></button>`).join("")}</div>
-      <div class="hint">${icon("refine")}<span>Change your default or set a style for each app in Writing styles.</span></div>`;
+      <div class="hint">${icon("refine")}<span>${writing.local_styles?.length ? "Clean and Verbatim stay on this Mac. Other styles send dictation to your agent." : "Change your default or set a style for each app in Writing styles."}</span></div>`;
   }
 
   function practiceRefined() {
-    return state.practice === "refined" || state.data.first_run.last?.step === "practice" && state.data.first_run.last?.outcome === "passed";
+    return (state.data.writing?.local_styles?.some(item => item.key === state.style)
+      && state.data.practice.state === "done") || state.practice === "refined" || state.data.first_run.last?.step === "practice" && state.data.first_run.last?.outcome === "passed";
   }
 
   function practice() {
@@ -133,7 +139,7 @@
       : state.practice === "refined" ? "Add a test for the hold that breaks when a third key is pressed."
         : state.data.practice.fixed || "";
     return `${heading("Practice a prompt")}<div class="practice" id="fr-practice" role="textbox" aria-label="Agent prompt practice" aria-readonly="true" tabindex="0" data-act="fr-practice-start"><span class="p">~/practice</span> $ claude<br><br>&gt; <span class="landed">${esc(text)}</span><span class="c"></span></div>
-      ${refined ? `<div class="ok">${icon("check")} Rewritten in your selected style.</div>`
+      ${refined ? `<div class="ok">${icon("check")} ${state.data.writing?.local_styles?.some(item => item.key === state.style) ? "It landed on this Mac." : "Rewritten in your selected style."}</div>`
         : landed ? `<div class="ok">${icon("check")} It landed.</div><div class="hint">${icon("refine")}<span>Click <b>Rewrite</b> to try your selected style.</span></div>${state.practice ? "" : '<button type="button" class="btn sm fr-refine" data-act="fr-refine">Rewrite</button>'}`
           : `<div class="hint">${icon("mic")}<span>Click the box, speak your prompt, then pause. This is a practice box.</span></div>`}
       ${state.data.practice.error ? `<p class="fr-warning">${esc(state.data.practice.error)}</p>` : lastFailure("practice")}`;
@@ -208,7 +214,7 @@
       return {label: d.mic.listen.heard || state.mic === "heard" ? "Continue" : "I spoke — check the mic", action: "fr-next"};
     }
     if (state.step === 4) {
-      const selected = d.writing.styles.find((item) => item.key === state.style);
+      const selected = styleChoices(d.writing).find((item) => item.key === state.style);
       return {label: `Use ${selected?.label || "Prompt"} in ${targetName(d.target_app)}`, action: "fr-next"};
     }
     if (state.step === 5) return {label: practiceRefined() ? "Continue" : "Skip practice", action: practiceRefined() ? "fr-next" : "fr-skip-practice"};

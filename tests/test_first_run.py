@@ -182,7 +182,7 @@ class TestTheSevenSteps(unittest.TestCase):
         self.assertNotIn("languages", page)
         status, page = h.call("/api/start/step", {
             "step": "style", "action": "choose", "key": "email"})
-        self.assertEqual(h.profile.refine_kind, "email")
+        self.assertEqual(page["writing"]["selected"], "email")
         h.home.voice.chain.state = "done"
         h.home.voice.chain.practice = True
         h.home.voice.chain.fixed = "a practice prompt"
