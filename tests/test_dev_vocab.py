@@ -212,6 +212,26 @@ class DevVocabCorrectorTests(unittest.TestCase):
             "Deploy the Helm chart to the Kubernetes cluster using kubectl.",
         )
 
+    def test_uncertain_context_word_cannot_trigger_an_alias(self) -> None:
+        cases = [
+            ("Deploy the Rust binary to the Tokyo server.", "server", None),
+            ("During deployment, local communities cluster around the river.", "cluster", None),
+            ("Start the Tokyo server with Rust.", "Tokyo", "Start the Tokio server with Rust."),
+            ("Deploy to the communities cluster with Helm.", "communities",
+             "Deploy to the Kubernetes cluster with Helm."),
+        ]
+        for text, uncertain, expected in cases:
+            for scale, high, low in (("word", 0.99, 0.40), ("token", -0.01, -0.90)):
+                with self.subTest(scale=scale, uncertain=uncertain):
+                    scores = [
+                        {"word": w, "scale": scale,
+                         "score": low if w.rstrip(".") == uncertain else high}
+                        for w in text.split()
+                    ]
+                    out, edits = self.corrector.apply_with_edits(text, word_scores=scores)
+                    self.assertEqual(out, expected or text)
+                    self.assertEqual(len(edits), 1 if expected else 0)
+
     def test_replacement_level_scorer_catches_adjacent_false_positive(self) -> None:
         import sys
         scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")

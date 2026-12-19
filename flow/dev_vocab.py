@@ -89,7 +89,7 @@ class _AliasRule:
     domain: str
     target: str
     min_anchors: int
-    require_low_conf: bool = False
+    low_conf_offsets: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -282,13 +282,23 @@ class DevVocabCorrector:
                     key = tuple(t.norm for t in _tokenize(wrong))
                     if not key:
                         continue
+                    low_conf_offsets = None
+                    if require_low_conf:
+                        # Unchanged context (e.g. "server" in "Tokyo server") cannot
+                        # justify a correction. For merged words like "red is" → "Redis",
+                        # either source word can supply the low-confidence signal.
+                        replacement = tuple(t.norm for t in _tokenize(target))
+                        low_conf_offsets = tuple(
+                            i for i, word in enumerate(key)
+                            if len(key) != len(replacement) or word != replacement[i]
+                        )
                     self._max_alias_len = max(self._max_alias_len, len(key))
                     alias_map.setdefault(key, []).append(
                         _AliasRule(
                             domain=domain,
                             target=target,
                             min_anchors=min_anchors,
-                            require_low_conf=require_low_conf,
+                            low_conf_offsets=low_conf_offsets,
                         )
                     )
 
@@ -524,9 +534,10 @@ class DevVocabCorrector:
                 # Pick first satisfied rule; require independent anchors in the same sentence.
                 chosen: str | None = None
                 for rule in rules:
-                    if rule.require_low_conf:
+                    if rule.low_conf_offsets is not None:
                         if aligned is None or not any(
-                            self._is_low_confidence(aligned[k]) for k in range(i, i + length)
+                            self._is_low_confidence(aligned[i + offset])
+                            for offset in rule.low_conf_offsets
                         ):
                             continue
                     if rule.min_anchors <= 0 or (
