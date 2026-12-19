@@ -687,6 +687,7 @@ class MacHook:
 
     def __init__(self) -> None:
         self._touched = False
+        self._first_down = False
         self.own_key = False
         self.clicked: int | None = None
 
@@ -696,11 +697,17 @@ class MacHook:
 
     @touched.setter
     def touched(self, value: bool) -> None:
+        self._first_down = False
         self._touched = bool(value)
         if not value:
             self.clicked = None
 
     def feed(self, kind: str, value) -> None:
+        # The tap reports an anonymous down just before Carbon identifies a
+        # shortcut. Only reclaim that one down, never earlier edits or clicks.
+        if kind == "h" and value == "toggle" and self._first_down:
+            self._touched = False
+        self._first_down = kind == "k" and not self._touched and not self.own_key
         if kind == "k":
             if not self.own_key:
                 self._touched = True
@@ -823,10 +830,11 @@ class MacShortcuts:
         self.voiceover.clear()
         self.clashes = {}
 
-    def pressed(self, n: int) -> None:
+    def pressed(self, n: int) -> str | None:
         action = self._ids.get(n)
         if action:
             self.presses.put(action)
+        return action
 
     def lines(self) -> list[str]:
         """The startup block's `hotkey` lines, in Windows' shape."""
@@ -923,7 +931,7 @@ class MacHotkeys:
             return
         if kind == "h":
             if self.shortcuts is not None:
-                self.shortcuts.pressed(name)
+                self._hook.feed(kind, self.shortcuts.pressed(name))
             return
         if kind == "vo":
             self._voiceover_changed(bool(name))
