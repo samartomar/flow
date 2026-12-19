@@ -294,7 +294,10 @@
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
         `<input id="settings-project-search" type="search" data-project-search aria-label="Search projects" ` +
         `placeholder="Search projects" autocomplete="off" value="${esc(projectQuery)}"></label>` : "";
-      return cards(data.agent,context) + '<div class="settings-group"><div class="settings-rows">' +
+      const desktop = context.MAC ? '<div class="settings-group"><div class="settings-value-row">' +
+        '<span class="settings-name">DeskDive</span><span class="settings-value">Desktop control, local AI and display sharing in Ask</span>' +
+        '<button type="button" class="btn btn-secondary sm" data-act="deskdive">DeskDive settings…</button></div></div>' : "";
+      return desktop + cards(data.agent,context) + '<div class="settings-group"><div class="settings-rows">' +
         `${readAloud}</div></div><div class="settings-group"><h4>Project for Ask</h4>${search}` +
         `<div class="settings-rows settings-project-list">${projects.map(projectRow).join("")}${projectRow("")}</div>` +
         `<p class="note" data-project-empty hidden>No projects match.</p>` +

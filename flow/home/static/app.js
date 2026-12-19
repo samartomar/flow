@@ -1379,7 +1379,7 @@
   // A page's data as its view stands: History under its filter, Conversations on the
   // kept conversation that is open.
   function pageContext() {
-    return {api, profile, esc, rich, icon, C, HERE, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
+    return {api, profile, esc, rich, icon, C, HERE, MAC, openTransforms, playButton, state: homeState, todayRow, renderHeard, redraw, run, show,
       current, location, toast, fetchPage, openFlowWindow, askConfirm};
   }
 
@@ -1775,7 +1775,7 @@
     "cli-model": () => run(() => api("agent", { model: value("cli-model") || "" }), "Saved"),
     "cli-timeout": () => run(() => api("agent", { timeout: Number(value("cli-timeout")) }), "Saved"),
     effort: (el) => run(() => api("agent", { effort: el.dataset.value }), `Effort: ${el.dataset.value}`),
-    deskdive: () => run(() => api("agent", {deskdive:"settings"})),
+    deskdive: () => run(() => api("agent", {deskdive:"settings"}), null, false),
     screen: (el) => run(() => api("agent", { screen: el.dataset.value }), "Saved"),
     mute: (el) => run(() => api("replies", { muted: el.getAttribute("aria-checked") === "true" })),
     preview: () => run(() => api("replies/preview", {}), null, false),
