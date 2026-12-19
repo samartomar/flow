@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import ctypes
 import tkinter as tk
+from pathlib import Path
 
 from . import glyphs
 from .ui import (CHIP, FONT_BODY, FONT_CHIP, MUTED, RING_OUTER, SHELL, TEXT,
                  _objc_send, _round_rect, _shell_window, mac_panel, mac_shape)
+
+
+ASK_OPTIONS = "Ask options"
+PILL_OPTIONS = "Pill options"
+NEXT_STYLE = "Style for next dictation…"
+DESKDIVE_SETUP = "DeskDive and local AI…"
 
 
 def key_hint(shortcut):
@@ -16,11 +23,33 @@ def key_hint(shortcut):
     return "".join(modifiers.get(part.lower(), part.upper()) for part in shortcut.split("+"))
 
 
+def deskdive_mark(canvas, x, y, *, small=False):
+    """Show just the symbol from DeskDive's official dark wordmark."""
+    # Cache each size on its canvas. Tk drops an image when its last Python reference dies.
+    size = 16 if small else 20
+    images = vars(canvas).setdefault("_deskdive_marks", {})
+    if size not in images:
+        path = Path(__file__).parent / "assets" / "deskdive" / f"mark-{size}.png"
+        images[size] = tk.PhotoImage(master=canvas, file=str(path))
+    canvas.create_image(x, y, image=images[size])
+
+
 def _mark(canvas, label, y, selected):
     if selected:
         canvas.create_line(17, y, 21, y + 4, 29, y - 5, width=1.5, fill=TEXT)
         return
-    for prefix, icon in (("Paste last", glyphs.copy), ("Pin to ", glyphs.pin),
+    if label == DESKDIVE_SETUP:
+        deskdive_mark(canvas, 23, y, small=True)
+        return
+    if label == ASK_OPTIONS:
+        glyphs.mode(canvas, 15, y - 8, MUTED, "converse", size=16)
+        return
+    if label == PILL_OPTIONS:
+        _round_rect(canvas, 16, y - 4, 30, y + 4, 4, fill="", outline=MUTED)
+        return
+    for prefix, icon in (("Style for next dictation", glyphs.edit), ("Transforms…", glyphs.refine),
+                         ("Settings…", glyphs.gear),
+                         ("Paste last", glyphs.copy), ("Pin to ", glyphs.pin),
                          ("Unpin ", glyphs.pin), ("Microphone", glyphs.mic),
                          ("Project:", glyphs.folder), ("New conversation", glyphs.new),
                          ("Open notes", glyphs.draft), ("Hide the pill", glyphs.close)):
@@ -70,7 +99,7 @@ class PillMenu(tk.Menu):
         last = self.index("end")
         for i in range(0 if last is None else last + 1):
             kind = self.type(i)
-            height = 9 if kind == "separator" else 30
+            height = 7 if kind == "separator" else 26
             yield i, kind, top, top + height
             top += height
 
@@ -78,7 +107,7 @@ class PillMenu(tk.Menu):
         return max((bottom for _, _, _, bottom in self._rows()), default=6) + 6
 
     def winfo_reqwidth(self):
-        return 252
+        return 234
 
     def dismiss(self):
         if self.popup is not None:
@@ -124,7 +153,7 @@ class PillMenu(tk.Menu):
                 value = self.getvar(self.entrycget(i, "variable"))
                 selected = str(value) == str(self.entrycget(i, "value" if kind == "radiobutton" else "onvalue"))
             hint = key_hint(self.entrycget(i, "accelerator"))
-            if label == "Microphone" or label.startswith("Project:"):
+            if label in (ASK_OPTIONS, PILL_OPTIONS, NEXT_STYLE) or label.startswith("Project:"):
                 hint = "›"
             if hint:
                 canvas.create_text(w - 16, cy, text=hint, anchor="e", font=FONT_BODY, fill=MUTED)

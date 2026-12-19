@@ -76,6 +76,41 @@ class DictateStyles(unittest.TestCase):
         self.assertEqual(p._next_style, "verbatim")
         self.assertEqual(p.session.profile.dictate_default, "clean")
 
+    def test_right_click_and_chevron_share_a_short_menu(self):
+        p = self.p
+        p.session.desktop_eye = mock.Mock(ready=True, available=True, binary=True, native_enabled=True)
+        p._menu = mock.Mock()
+        p._set_split = mock.Mock()
+        p._pill_menu = mock.Mock(side_effect=lambda: mock.Mock())
+        p._add_answer_style_rows = mock.Mock()
+        p._add_perspective_rows = mock.Mock()
+        p._capsule_menu_origin = mock.Mock(return_value=(100, 100))
+        p.no_activate = False
+        p._open_capsule_menu(CONVERSE)
+
+        def commands(menu):
+            return {c.kwargs["label"]: c.kwargs.get("command")
+                    for c in menu.add_command.call_args_list}
+
+        first = commands(p._capsule_menu)
+        self.assertLessEqual(len(first), 9)
+        self.assertIn("Paste last", first)
+        self.assertIn("Transforms…", first)
+        p._menu.reset_mock()
+        p._on_menu(SimpleNamespace(x_root=100, y_root=100))
+        p._menu.tk_popup.assert_called_once()
+        self.assertEqual(list(first), list(commands(p._capsule_menu)))
+        p._add_answer_style_rows.assert_not_called()
+        first["Ask options"]()
+        p._add_answer_style_rows.assert_called_once()
+        p._add_perspective_rows.assert_called_once()
+        p.hotkeys = SimpleNamespace(chosen={"open_notes": "Ctrl+1"})
+        first["Pill options"]()
+        p._capsule_menu.add_command.assert_any_call(
+            label="Open notes", accelerator="Ctrl+1", command=p._open_notes)
+        self.assertIn("Microphone", commands(p._capsule_menu))
+        self.assertIn("Hide the pill", commands(p._capsule_menu))
+
     def capture(self):
         p = self.p
         p._talk_start()
