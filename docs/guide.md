@@ -19,6 +19,23 @@ spoken command, both modes, and what is stored where.
 
 ## What it does
 
+### Mac dictation
+
+Hold **Control+Command** to dictate into the current app. Release to paste.
+For hands-free dictation, tap the shortcut and tap again to finish. Pick a
+default and app-specific overrides in **Flow Home → Writing styles**.
+Use the menu between Chat and Notes → **Style for next dictation…** to
+override that choice once. Clean applies your local cleanup level. Verbatim
+keeps fillers and repetitions. Both run on your Mac. Other writing styles
+send the text to your selected agent after you finish speaking.
+
+**Control+1** starts or stops dictation into Notes. **Control+2** does the same
+in Ask, where you can review the question before sending. Select existing
+text and press **Option+Shift+X** for Transforms. The optional
+[Desktop pill](deskdive.md) opens DeskDive directly.
+
+### Windows controls and shared features
+
 | | |
 |---|---|
 | **Hold, talk, let go** | Hold `ctrl+win` or the pill; letting go pastes into the window you were in |

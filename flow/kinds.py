@@ -52,6 +52,21 @@ import re
 import sys
 from dataclasses import dataclass
 
+# Local Dictate choices never enter the agent style registry.
+LOCAL_STYLES = {"clean": "Clean", "verbatim": "Verbatim"}
+
+
+def dictate_style(profile, app: str) -> str:
+    table = getattr(profile, "dictate_apps", {})
+    default = getattr(profile, "dictate_default", "clean")
+    key = table.get(app.lower(), default) if isinstance(table, dict) else default
+    return key if isinstance(key, str) and (key in LOCAL_STYLES or valid(key)) else "clean"
+
+
+def dictate_label(key: str) -> str:
+    return LOCAL_STYLES.get(key) or get(key).label
+
+
 PROMPT = "prompt"
 EMAIL = "email"
 MESSAGE = "message"

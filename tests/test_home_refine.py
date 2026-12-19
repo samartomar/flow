@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -48,6 +49,12 @@ const styles = [
   {key: 'tidy', label: 'Tidy up', result: 'The release is slipping to Thursday because the decode bug isn’t fixed yet. Can you tell the team and ask who can pair on it tomorrow?', shortcut: null},
 ];
 const html = page.render({sample, styles, selected: 'prompt', kinds: styles, apps: []}, context);
+const local_styles = [{key: "clean", label: "Clean"}, {key: "verbatim", label: "Verbatim"}];
+const mac = page.render({sample, styles, local_styles, selected: "clean", kinds: [...local_styles, ...styles], apps: []}, context);
+assert.match(mac, /stylecard on" data-style="clean"/);
+assert.match(mac, /data-key="verbatim"/);
+assert.match(mac, /On device/);
+assert.doesNotMatch(mac, /refine-fallback|Change destination|Refine styles/);
 assert.match(html, /Example dictation/);
 assert.match(html, />Alt<.*>Shift<.*>1</);
 for (const style of styles) {
@@ -269,14 +276,14 @@ class RefineApiTest(unittest.TestCase):
         status, page = h.call("GET", "/api/refine")
         self.assertEqual(status, 200)
         self.assertTrue(all(not style["result"] for style in page["styles"]))
-        self.assertEqual(page["selected"], "prompt")
+        self.assertEqual(page["selected"], "clean" if sys.platform == "darwin" else "prompt")
 
         status, _ = h.call("POST", "/api/settings/writing", {"default": "email"})
         self.assertEqual(status, 200)
         status, _ = h.call("POST", "/api/refine/run", {"style": "message"})
         self.assertEqual(status, 200)
         self.assertEqual(h.session.one_off_styles[-1], "message")
-        self.assertEqual(h.profile.refine_kind, "email")
+        self.assertEqual(h.profile.dictate_default if sys.platform == "darwin" else h.profile.refine_kind, "email")
         self.assertEqual(h.call("GET", "/api/refine")[1]["selected"], "email")
 
         status, page = h.call("POST", "/api/refine/key", {
@@ -297,7 +304,7 @@ class RefineApiTest(unittest.TestCase):
         h = Pumped(self)
         status, _ = h.call("POST", "/api/settings/apps", {"exe": "Code.exe", "kind": "message"})
         self.assertEqual(status, 200)
-        self.assertEqual(h.profile.kinds["code.exe"], "message")
+        self.assertEqual((h.profile.dictate_apps if sys.platform == "darwin" else h.profile.kinds)["code.exe"], "message")
         apps = h.call("GET", "/api/refine")[1]["apps"]
         self.assertEqual(next(app for app in apps if app["exe"] == "code.exe")["kind"], "message")
 
@@ -382,7 +389,7 @@ class MacAppStyles(unittest.TestCase):
         for name in ("Mail.app", "Google Chrome", "Editor, Beta"):
             status, _ = h.call("POST", "/api/settings/apps", {"exe": name, "kind": "email"})
             self.assertEqual(status, 200)
-            self.assertEqual(kinds.resolve(name.removesuffix(".app"), "", h.profile.kinds), "email")
+            self.assertEqual(kinds.dictate_style(h.profile, name.removesuffix(".app")), "email")
         for name in ("", " ", ".app", "../Mail.app", "C:\\Mail", "A\nB", 123):
             status, _ = h.call("POST", "/api/settings/apps", {"exe": name, "kind": "email"})
             self.assertEqual(status, 400)
@@ -397,7 +404,7 @@ class MacAppStyles(unittest.TestCase):
         status, _ = h.call("POST", "/api/settings/apps", {
             "exe": "Visual Studio Code", "app_name": True, "kind": "prompt"})
         self.assertEqual(status, 200)
-        self.assertEqual(h.profile.kinds, {"code": "prompt"})
+        self.assertEqual(h.profile.dictate_apps, {"code": "prompt"})
 
     def test_invalid_delivery_rejected_without_mutating_the_default(self):
         h = Pumped(self)

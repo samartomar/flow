@@ -47,9 +47,9 @@ class RefineApps(unittest.TestCase):
         installed = {"Messages": "messages", "Microsoft Teams": "msteams", "Mail": "mail",
                      "Notes": "notes", "Safari": "safari"}
         p = self.page
-        original = self.h.profile.refine_kind
+        original = self.h.profile.dictate_default if sys.platform == "darwin" else self.h.profile.refine_kind
         self.h.profile.apps = {"msteams": "Keep the ticket number."}
-        self.h.profile.kinds = {"mail": "email"}
+        self.h.profile.dictate_apps = {"mail": "email"}
         with patch("flow.home.mac_apps.suggestions", return_value=installed):
             p.reload()
             picker = p.get_by_label("Choose an installed app")
@@ -61,11 +61,11 @@ class RefineApps(unittest.TestCase):
             expect(picker).to_be_focused()
             expect(p.locator(".scope-hint")).to_contain_text("Microsoft Teams uses the default")
             expect(p.locator("#sample-personal")).to_have_attribute("aria-pressed", "true")
-            self.assertEqual(self.h.profile.kinds, {"mail": "email"})
+            self.assertEqual(self.h.profile.dictate_apps, {"mail": "email"})
             p.locator('[data-act="style-select"][data-key="message"]').click()
-            expect(p.locator(".scope-hint")).to_contain_text("Refine in Microsoft Teams")
-            self.assertEqual(self.h.profile.kinds, {"mail": "email", "msteams": "message"})
-            self.assertEqual(self.h.profile.refine_kind, original)
+            expect(p.locator(".scope-hint")).to_contain_text("Writing style in Microsoft Teams")
+            self.assertEqual(self.h.profile.dictate_apps, {"mail": "email", "msteams": "message"})
+            self.assertEqual(self.h.profile.dictate_default if sys.platform == "darwin" else self.h.profile.refine_kind, original)
             p.reload()
             picker.select_option(label="Microsoft Teams")
             expect(p.locator(".stylecard.on")).to_have_attribute("data-style", "message")
@@ -75,9 +75,9 @@ class RefineApps(unittest.TestCase):
             expect(p.locator(".scope-hint")).to_contain_text("all sites")
             saved = Profile(self.h.folder / "profile.json")
             saved.load()
-            self.assertEqual(saved.kinds, {"mail":"email"})
+            self.assertEqual(saved.dictate_apps, {"mail":"email"})
             self.assertEqual(saved.apps, {"msteams": "Keep the ticket number."})
-            self.assertEqual(saved.refine_kind, original)
+            self.assertEqual(saved.dictate_default, original)
 
     def test_independent_changes_survive_reload(self):
         p = self.page
@@ -99,11 +99,11 @@ class RefineApps(unittest.TestCase):
         expected = {"messages": "tidy", "textedit": "message"}
         if sys.platform == "win32":
             expected = {key + ".exe": style for key, style in expected.items()}
-        self.assertEqual(saved.kinds, expected)
+        self.assertEqual(saved.dictate_apps if sys.platform == "darwin" else saved.kinds, expected)
 
     def test_adding_app_then_selecting_card_only_changes_that_app(self):
         p = self.page
-        original = self.h.profile.refine_kind
+        original = self.h.profile.dictate_default if sys.platform == "darwin" else self.h.profile.refine_kind
         self.add("Mail.app", "email")
         exe = "mail.exe" if sys.platform == "win32" else "mail"
         tab = p.locator(f'[data-act="style-scope"][data-exe="{exe}"]')
@@ -114,10 +114,9 @@ class RefineApps(unittest.TestCase):
         expect(p.locator(".stylecard.on")).to_have_attribute("data-style", original)
         tab.click()
         expect(p.locator(".stylecard.on")).to_have_attribute("data-style", "message")
-        self.assertEqual(self.h.profile.kinds[exe], "message")
-        self.assertEqual(self.h.profile.refine_kind, original)
+        self.assertEqual((self.h.profile.dictate_apps if sys.platform == "darwin" else self.h.profile.kinds)[exe], "message")
+        self.assertEqual(self.h.profile.dictate_default if sys.platform == "darwin" else self.h.profile.refine_kind, original)
 
-    @unittest.skipIf(sys.platform == "darwin", "Mac also offers a delivery destination")
     def test_default_style_changes_without_an_unsupported_delivery_control(self):
         p = self.page
         row = p.locator(".fallback-row")
@@ -130,24 +129,13 @@ class RefineApps(unittest.TestCase):
         p.reload()
         expect(row).to_contain_text("Tidy up")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Mac delivery destinations")
-    def test_fallback_can_change_without_losing_style_or_app_rules(self):
+    @unittest.skipUnless(sys.platform == "darwin", "Local writing styles")
+    def test_local_default_preserves_app_rules(self):
         self.add("Mail", "email")
         p = self.page
-        row = p.locator(".row").filter(has_text="When no app is configured")
-        expect(row).to_contain_text("Open in Notes")
-        for route, label in (("clipboard", "Copy to clipboard"), ("direct", "Insert directly"),
-                             ("notes", "Open in Notes")):
-            row.get_by_text("Change").click()
-            p.locator("#refine-fallback").select_option(route)
-            if route != "notes":
-                p.locator("#refine-default").select_option("tidy")
-            row.get_by_text("Save").click()
-            expect(row.get_by_text("Change")).to_be_visible()
-            p.reload()
-            expect(row).to_contain_text(label)
-            saved = Profile(self.h.folder / "profile.json")
-            saved.load()
-            self.assertEqual(saved.refine_fallback, route)
-            self.assertEqual(saved.refine_kind, "tidy")
-            self.assertEqual(saved.kinds, {"mail": "email"})
+        p.locator('[data-act="style-scope"][data-exe=""]').click()
+        p.locator('[data-act="style-select"][data-key="verbatim"]').click()
+        expect(p.locator(".fallback-row")).to_contain_text("Verbatim")
+        p.reload()
+        expect(p.locator(".stylecard.on")).to_have_attribute("data-style", "verbatim")
+        self.assertEqual(self.h.profile.dictate_apps, {"mail": "email"})

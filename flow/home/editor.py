@@ -26,6 +26,8 @@ def snapshot(w):
     eye = vars(w.session).get("desktop_eye")
     return {
         "desktopEye": eye.label if eye and eye.available else "",
+        "compactNotes": bool(w.native_notes and w.compact and mode == "notes"),
+        "noteAnswer": w.drawer_answer if note and w.ask_drawer else "",
         "plan": plan,
         "canCopySession": bool(mode == "ask" and w.native_session_id and not w.session.asking),
         "planReady": bool(plan and w.current_exchanges[-1].get("plan_ready")),
@@ -47,6 +49,8 @@ def snapshot(w):
         "canAsk": w.can_ask, "stream": w.streaming if mode == "ask" else "",
         "failed": bool(mode == "ask" and w.current_exchanges and w.current_exchanges[-1].get("failed")),
         **(_messages(w) if mode == "ask" else {"messages": []}),
+        "version": note.versions[-1].id if note else None,
+        "caret": w.home_note_caret(note) if note else None,
         "versions": [asdict(row) for row in w.version_rows()] if note else [],
         "styles": [{"key": key, "label": kinds.get(key).label} for key in kinds.keys()] if note else [],
         "preview": preview.result if preview else None,
@@ -62,6 +66,9 @@ def editor_action(w, body):
         return {"closed": True}
     action = body.get("action", "read")
     if action == "read":
+        if body.get("mode") == "notes" and "focused" in body:
+            w.home_note_focus(body.get("id"), body.get("version"),
+                              body.get("selection") if body["focused"] is True else None)
         if body.get("mode") == "ask" and "focused" in body:
             w.home_ask_focus(body.get("id"), body["focused"] is True)
             if (w.current and w.current.id == body.get("id") and w.ask_live
@@ -169,6 +176,12 @@ def editor_action(w, body):
             w.to_note(w.current_answer)
         else:
             raise ValueError("Choose an Ask action")
+    elif action == "ask-note" and w.current_note and value.strip():
+        if why := w.ask_about_note(value.strip()):
+            raise ValueError(why)
+    elif action == "append-answer" and w.current_note and w.ask_drawer:
+        w.add_drawer_answer_to_note()
+        w.close_ask_drawer()
     elif action == "restore":
         w.restore_version(value)
     elif action == "refine" and kinds.valid(value):

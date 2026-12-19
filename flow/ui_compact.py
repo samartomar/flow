@@ -167,6 +167,14 @@ SPLIT_RECTS = (
     (CONVERSE, (124, 0, 192, PILL_H), (168, 3, 192, 31)),
 )
 
+# REFINE is the existing Notes capture action in the attached workspace.
+MAC_SPLIT_RECTS = (
+    (DICTATE, (0, 0, 68, PILL_H), (44, 3, 68, 31)),
+    (REFINE, (74, 0, 118, PILL_H), None),
+    SPLIT_RECTS[2],
+)
+NOTES_TINT = "#92C8FF"
+
 REFINE_GOLD = REFINE_TINT
 
 #: Mic glyph tint per mode (README: "white Type … violet Ask") — all three,
@@ -386,7 +394,7 @@ SAY_MAX = 74
 #: with no agent CLI is "grey, not red: no flash, no error" - and it had become "no
 #: anything", which on a pill is indistinguishable from a tap that was not registered.
 #: Still grey, still no flash; one line saying what the other two modes need.
-NO_CLI_LINE = "Refine and Ask need claude or codex - right-click, Open Flow"
+NO_CLI_LINE = "Writing tools and Ask need claude or codex - right-click, Open Flow"
 
 
 def _reason(error: str) -> str:
@@ -422,7 +430,7 @@ PANEL_H = 200
 #: mono, 10 px, grey. Tk has no letterspacing; the size carries the read.
 FONT_TAG = (FONT_MONO, -10)
 
-#: The panel's vertical rhythm, measured off gen.py's Refine and Ask
+#: The panel's vertical rhythm, measured off gen.py's Writing tools and Ask
 #: artboards. These are *spacings*, not rows: the rows themselves are computed
 #: per frame by `_panel_layout`, because the band grows with its text.
 #:
@@ -1189,7 +1197,7 @@ class CompactPill(tk.Tk):
     #: The outline round a pictured window (`flow/outline.py`), made on first use.
     _outline = None
     _outline_tick = 0
-    #: Whether Refine and Ask raise the panel while you talk, as they did until
+    #: Whether Writing tools and Ask raise the panel while you talk, as they did until
     #: 2026-11-22 (`Profile.panel_flows`, and decisions.md of that date, "The pill is an
     #: indicator"). False is the product: a Refine lands where you were typing, an
     #: answer shows on a card that needs nothing, and a tap does not change the mode.
@@ -1201,6 +1209,8 @@ class CompactPill(tk.Tk):
     _landing = None
     _refine_clipboard = False
     _refine_target = None
+    _next_style = ""
+    _dictation_target = None
     #: Whether the strip is carrying the waiting line, so it can be let go of.
     _waiting_said = False
     #: The newest words heard in the hold that is down, for the strip. "" between holds.
@@ -1977,7 +1987,10 @@ class CompactPill(tk.Tk):
         """
         if self.hotkeys is None:
             return True
+        previous = None
         for name in self.hotkeys.drain():
+            after_release = previous == "talk-end"
+            previous = name
             # A one-shot owns its microphone until the final decode settles.
             # A tap chord is a sequence of talk, talk-end and toggle events.
             if self._ask_hold and name in ("ask-end", "ask-break"):
@@ -1991,6 +2004,9 @@ class CompactPill(tk.Tk):
                     self._say("Finish the current recording first")
                 continue
             if name == "toggle":
+                if after_release and self._mac_workspace() and not self._handsfree:
+                    # A tap emits talk, talk-end and toggle for one capture.
+                    self._next_style = self.session.dictate_style
                 self._toggle()
             elif name in ("refine_once", "ask_once"):
                 self._activate_capsule(REFINE if name == "refine_once" else CONVERSE)
@@ -2140,7 +2156,7 @@ class CompactPill(tk.Tk):
             self._recover = RECOVER_FRAMES
 
     def _cli_offered(self) -> bool:
-        """Whether Refine and Ask exist on this machine right now
+        """Whether Writing tools and Ask exist on this machine right now
         (States.dc.html: with no agent CLI on PATH they are simply not
         offered). The same answer Flow Home's Models page gives —
         `Session.provider`'s own cache pays the PATH lookup, and it is the
@@ -2162,7 +2178,9 @@ class CompactPill(tk.Tk):
         send is dropped — this method used to carry that rule alone, and the
         menu's radios, which change the mode just as completely, did not.
         """
-        if self._cli_offered():
+        if self._mac_workspace():
+            self._open_capsule_menu(DICTATE)
+        elif self._cli_offered():
             self._pick_mode(None)
         elif self.session.mode != DICTATE:
             self._pick_mode(DICTATE)
@@ -2856,6 +2874,8 @@ class CompactPill(tk.Tk):
         if window is not None and self.session.mode == CONVERSE:
             self._draft_question(window)
             return
+        if self._send_styled():
+            return
         text = self.session.send()
         if text:
             self._deliver(text, submit=submit, typed=True)
@@ -2897,7 +2917,10 @@ class CompactPill(tk.Tk):
         inserted = False
         window = vars(self.session).get("flow_window")
         if surface == "home" and window is not None:
-            inserted = window.insert_home_ask(text) is True
+            if window.library_mode == "notes":
+                inserted = window.insert_home_note(text) is True
+            else:
+                inserted = window.insert_home_ask(text) is True
         elif surface == "core":
             if window is None or not window.visible:
                 # A pill click can briefly activate Tk. Restore the captured
@@ -3503,7 +3526,7 @@ class CompactPill(tk.Tk):
             if eye.ready and getattr(eye, "enabled", eye.available) and eye.binary and eye.native_enabled:
                 return groups + (("desktop", (156, 0, 192, PILL_H), None),)
             return groups
-        return SPLIT_RECTS
+        return MAC_SPLIT_RECTS if self._mac_workspace() else SPLIT_RECTS
 
     def _on_hover(self, e=None) -> None:
         if e is None:
@@ -3558,6 +3581,8 @@ class CompactPill(tk.Tk):
             return ((f"Pinned: everything lands in {name}",) if self.pinned
                     else (f"Pin to {name}",))
         if part.endswith("-menu"):
+            if self._mac_workspace() and part == f"{DICTATE}-menu":
+                return ("Style for next dictation",)
             return ("How Refine writes" if part == f"{REFINE}-menu"
                     else "How Ask answers",)
         mode = part
@@ -3569,7 +3594,7 @@ class CompactPill(tk.Tk):
         keys = chord.describe() if chord is not None else ""
         keys = keys if isinstance(keys, str) else ""
         if mode == REFINE and self._capture_workspace():
-            names[REFINE] = "Dictate into Notes"
+            names[REFINE] = "Notes" if self._mac_workspace() else "Dictate into Notes"
         if mode in (REFINE, CONVERSE):
             action = "refine_once" if mode == REFINE else "ask_once"
             keys = self._shortcut_hint(action) or keys
@@ -3613,9 +3638,11 @@ class CompactPill(tk.Tk):
         return ""
 
     def _capsule_menu_origin(self, mode: str, menu_w: int, menu_h: int) -> tuple[int, int]:
-        _mode, _rect, chevron = next(row for row in self._split_rects() if row[0] == mode)
-        ox = self._row_x()
-        centre = ox + (chevron[0] + chevron[2]) / 2
+        # The grouped Mac pill opens the style chooser from the central menu.
+        anchor = CONVERSE if mode == DICTATE and self._desktop_surface() else mode
+        _, rect, chevron = next(row for row in self._split_rects() if row[0] == anchor)
+        left_edge, _, right_edge, _ = chevron or rect
+        centre = self._row_x() + (left_edge + right_edge) / 2
         left, top, right, bottom = self.work
         dw, dh = self.dev(menu_w), self.dev(menu_h)
         x = round(self._shell_xy[0] + self.dev(centre))
@@ -3645,11 +3672,21 @@ class CompactPill(tk.Tk):
         self._capsule_menu = menu
         if mode == CONVERSE and self._desktop_surface():
             menu.add_command(label="DeskDive and local AI…", command=lambda: self._open_home("settings/agent"))
+            menu.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
             menu.add_command(label="Writing styles…", command=lambda: self._open_home("refine"))
             menu.add_command(label="Settings…", command=lambda: self._open_home("settings"))
             menu.add_separator()
-        if mode == REFINE:
-            self._add_style_rows(menu, landing=True)
+        if mode in (DICTATE, REFINE):
+            if self._mac_workspace():
+                menu.add_command(label="Next dictation only", state="disabled")
+                for key in (*kinds.LOCAL_STYLES, *kinds.keys()):
+                    menu.add_command(label=kinds.dictate_label(key),
+                                     command=lambda k=key: self._override_style(k))
+                menu.add_separator()
+                menu.add_command(label="Use saved style", command=lambda: self._override_style(""))
+                menu.add_command(label="Writing styles…", command=lambda: self._open_home("refine"))
+            else:
+                self._add_style_rows(menu, landing=True)
         else:
             if vars(self.session).get("ask_live") is not None:
                 menu.add_command(label="Open Ask", command=lambda: self._open_library("conversation"))
@@ -3679,6 +3716,54 @@ class CompactPill(tk.Tk):
             menu.grab_release()
             if previous:
                 _user32.SetForegroundWindow(previous)
+
+    def _override_style(self, key):
+        self._next_style = key
+        self._say("Next dictation · " + (kinds.dictate_label(key) if key else "Saved style"))
+
+    def _begin_dictation_style(self):
+        if not self._mac_workspace():
+            return
+        self._dictation_target = None
+        self.session.dictate_style = "clean"
+        if self._click_return_mode is not None or self.session.mode != DICTATE:
+            return
+        app = self._landing_app()
+        key = self._next_style or kinds.dictate_style(self.session.profile, app)
+        self._next_style = ""
+        self.session.dictate_style = key
+        if kinds.valid(key):
+            self._dictation_target = (self.paste_target, app)
+
+    def _send_styled(self):
+        """Only a fresh external capture may dispatch to the configured agent."""
+        if self._dictation_target is None or self.session.mode != DICTATE:
+            return False
+        target, app = self._dictation_target
+        self._dictation_target = None
+        key = self.session.dictate_style
+        if target and (target, app) != (self.paste_target, self._landing_app()):
+            words = self.session.send()
+            if words:
+                self._handed_over(words, "not pasted: you moved to another window")
+                self._say("Window changed · Use Paste last")
+            return True
+        if (not target or not self._cli_offered() or not kinds.valid(key)
+                or self._holds_here() or self._draft_at_hold):
+            self._say("Writing style skipped · Keeping your words")
+            return False
+        from .windows_mac import front_surface
+        if not self.pinned and front_surface():
+            return False
+        if self._capture_blocked():
+            return True
+        said = self.session.draft.text
+        if not said.strip():
+            return False
+        self.session.send(writing_style=key)
+        if self.session.agent_busy:
+            self._landing = (target, said)
+        return True
 
     def _activate_capsule(self, mode: str) -> None:
         if mode == DICTATE:
@@ -3778,6 +3863,7 @@ class CompactPill(tk.Tk):
             from .transform_panel import cancel
             cancel(self)
             return
+        self._dictation_target = None
         if not self._press_talking and not self._click_utterance:
             self._close_panel()
             return
@@ -3914,6 +4000,8 @@ class CompactPill(tk.Tk):
         self._mic_gone = False
         from . import sounds
 
+        if not self._handsfree:
+            self._begin_dictation_style()
         sounds.capture("start", self.session.profile)
         # **Armed here, and this is the whole of "push to talk does nothing".**
         # `_frame` pumps the session only while armed — `session.tick()` is
@@ -3933,7 +4021,8 @@ class CompactPill(tk.Tk):
         self._hold_since = time.perf_counter()
         # And the hold's own baseline, for the release to measure the draft
         # against: what is in there *now* was not said into this hold.
-        self._draft_at_hold = self.session.draft.text
+        if not self._handsfree or self._dictation_target is None:
+            self._draft_at_hold = self.session.draft.text
         self._recover = 0  # a hold ends the launch notice: seen, and moved on
         self._hold_words = ""
         window_ask = self.session.mode == CONVERSE and vars(self.session).get("flow_window") is not None
@@ -4086,7 +4175,7 @@ class CompactPill(tk.Tk):
         if self._handsfree:
             self._handsfree_off()
         else:
-            if self._mic_reserved():
+            if self._mic_reserved() or (self._mac_workspace() and self._capture_blocked()):
                 return
             try:
                 self.session.start()
@@ -4096,6 +4185,9 @@ class CompactPill(tk.Tk):
                 return
             self._mic_gone = False
             self._handsfree = True
+            if self._mac_workspace():
+                self._draft_at_hold = self.session.draft.text
+                self._begin_dictation_style()
             self._pin_lost_during_capture = False
             self._handsfree_run = object()
             self._handsfree_result = ""
@@ -4164,6 +4256,9 @@ class CompactPill(tk.Tk):
             self._land_in_editor()
             self._hold_words = ""
             return
+        if self._send_styled():
+            self._hold_words = ""
+            return
         text = self.session.send(dictate=True)
         self._hold_words = ""
         if text:
@@ -4194,6 +4289,11 @@ class CompactPill(tk.Tk):
         held = getattr(getattr(session, "draft", None), "text", "")
         if (isinstance(held, str) and held.strip() and not getattr(session, "busy", False)
                 and getattr(session, "state", None) is State.DRAFT):
+            # An agent style needs the entire thought, including pauses.
+            if self._dictation_target is not None:
+                if now - self._handsfree_heard_at >= HANDSFREE_IDLE_SEC:
+                    self._handsfree_off()
+                return
             self._land_handsfree()
             self._handsfree_heard_at = now
             return
@@ -4527,7 +4627,7 @@ class CompactPill(tk.Tk):
             "mic_gone": (f"{mic_name} disconnected" if card.get("level", 2) == 2
                          else "No microphone"),
             "key_helper_exited": "Your shortcut stopped working",
-            "cli_missing": "Refine and Ask are off",
+            "cli_missing": "Writing tools and Ask are off",
         }
         return titles.get(code, "Flow needs you")
 
@@ -4562,6 +4662,8 @@ class CompactPill(tk.Tk):
         m.add_command(label="Microphone", command=lambda: self._open_home("settings/microphone"))
         m.add_command(label="Hide the pill for an hour", command=self._hide_for_hour)
         m.add_separator()
+        if self._mac_workspace():
+            m.add_command(label="Style for next dictation…", command=lambda: self._open_capsule_menu(DICTATE))
         m.add_command(label="Transforms…", command=self._open_transforms)
         m.add_command(label="Open Flow", command=self._open_home)
         m.add_command(label="Open notes", accelerator=self._shortcut_hint("open_notes"), command=self._open_notes)
@@ -5262,6 +5364,8 @@ class CompactPill(tk.Tk):
         if self._finishing():
             return "Finishing what you said"
         if self._handsfree and not self._press_talking:
+            if self._dictation_target is not None:
+                return f"{kinds.dictate_label(self.session.dictate_style)} · Rewrite on stop"
             return "Hands-free"
         if self._free_talking() and not self._press_talking:
             return self._free_talk_text()
@@ -5545,7 +5649,7 @@ class CompactPill(tk.Tk):
             self._refine_clipboard = False
             problem = _copy_to_clipboard(self, words)
             self._handed_over(words, problem or "", copied=True)
-            self._say(problem or ("Refine failed · Original copied" if failed else COPIED_TEXT))
+            self._say(problem or ("Rewrite failed · Original copied" if failed else COPIED_TEXT))
             return
         if not self._mac_workspace() and not failed and words.strip() == said.strip():
             self._say("Already reads well")
@@ -5565,7 +5669,7 @@ class CompactPill(tk.Tk):
         if self._mac_workspace():
             run = self.session.paste_run
             if failed:
-                self._say("Refine failed · Kept your original words", ERROR_FRAMES)
+                self._say("Rewrite failed · Kept your original words", ERROR_FRAMES)
             elif isinstance(run, PasteRun) and run.pastes and run.top.heard:
                 self._say(kind.tag, action="my_words_back", action_label="Undo")
             return
@@ -6647,11 +6751,14 @@ class CompactPill(tk.Tk):
             c.create_text(x + METER_W / 2, mid, text="Finishing…", font=FONT_CHIP, fill=TEXT)
             return
         mode = self._meter_mode()
-        tint = HEARING if mode == DICTATE else MODE_TINT[mode]
+        notes = mode == REFINE and self._mac_workspace()
+        tint = NOTES_TINT if notes else HEARING if mode == DICTATE else MODE_TINT[mode]
         if self._drafting is not None:
             glyphs.draft(c, x + 8, mid - 7, TEXT, size=14)
         elif self.pinned or self._hover_part == "pin":
             glyphs.pin(c, x + 8, mid - 7, TEXT, size=14)
+        elif notes:
+            glyphs.notebook(c, x + 8, mid - 7, tint, size=14)
         elif mode == REFINE:
             glyphs.edit(c, x + 8, mid - 7, tint, size=14)
         elif mode == CONVERSE:
@@ -6761,7 +6868,7 @@ class CompactPill(tk.Tk):
             x1, y1, x2, y2 = rect
             x1, x2, y1, y2 = ox + x1, ox + x2, oy + y1, oy + y2
             _capsule(c, x1, y1, x2, y2, fill=SHELL, outline="")
-            if mode == REFINE and chevron is not None:
+            if mode in (DICTATE, REFINE) and chevron is not None:
                 sx1, sy1, sx2, sy2 = chevron
                 _round_rect(c, ox + sx1, oy + sy1, ox + sx2, oy + sy2, 13,
                             fill=BG, outline="")
@@ -6808,7 +6915,10 @@ class CompactPill(tk.Tk):
                 elif mark == "pin":
                     self._draw_pin(c, x1, y1, self._glyph_tint())
             elif mode == REFINE:
-                glyphs.edit(c, x1 + 13, y1 + 8, tint, size=18)
+                if self._mac_workspace():
+                    glyphs.notebook(c, x1 + 13, y1 + 8, NOTES_TINT, size=18)
+                else:
+                    glyphs.edit(c, x1 + 13, y1 + 8, tint, size=18)
             else:
                 glyphs.mode(c, x1 + 13, y1 + 8, tint, CONVERSE, size=18)
             if chevron is not None:
@@ -7059,12 +7169,15 @@ class CompactPill(tk.Tk):
     def _select_app_style(self, key: str) -> None:
         app = self._landing_app()
         profile = getattr(self.session, "profile", None)
-        table = getattr(profile, "kinds", None)
+        table = getattr(profile, "dictate_apps" if self._mac_workspace() else "kinds", None)
         if not app or not isinstance(table, dict):
             self._say("Flow is running without a profile - nothing to remember it in")
             return
         table[app] = key
         profile.save()
+        if self._mac_workspace():
+            self._say(f"{app} · {kinds.dictate_label(key)}")
+            return
         self._say(f"{app.rsplit('.', 1)[0]}: Refine writes {kinds.written(key)}")
 
     def _open_app_style_menu(self) -> None:
@@ -7075,9 +7188,13 @@ class CompactPill(tk.Tk):
         menu = self._pill_menu()
         here = getattr(self.session, "kind_here", None)
         chosen = here() if callable(here) else kinds.PROMPT
+        keys = kinds.keys()
+        if self._mac_workspace():
+            chosen = kinds.dictate_style(profile, self._landing_app())
+            keys = (*kinds.LOCAL_STYLES, *keys)
         self._app_style_var = tk.StringVar(value=chosen)
-        for key in kinds.keys():
-            menu.add_radiobutton(label=kinds.get(key).label, value=key,
+        for key in keys:
+            menu.add_radiobutton(label=kinds.dictate_label(key), value=key,
                                  variable=self._app_style_var,
                                  command=lambda k=key: self._select_app_style(k))
         x = self._shell_xy[0]
@@ -7149,7 +7266,7 @@ class CompactPill(tk.Tk):
         if action == "again_as":
             self._close_panel()
             if "tk" in self.__dict__:
-                self.after(60, lambda: self._open_capsule_menu(REFINE))
+                self.after(60, lambda: self._open_capsule_menu(DICTATE if self._mac_workspace() else REFINE))
             return
         if action == "try_refine":
             outcome = self._refine_outcome or {}
@@ -7275,8 +7392,10 @@ class CompactPill(tk.Tk):
     def _draw_app_settings(self, c) -> None:
         here = getattr(self.session, "kind_here", None)
         selected = here() if callable(here) else getattr(self.session, "refine_kind", kinds.PROMPT)
+        label = (kinds.dictate_label(kinds.dictate_style(self.session.profile, self._landing_app()))
+                 if self._mac_workspace() else kinds.get(selected).noun.capitalize())
         rows = (
-            ("Refine writes", kinds.get(selected).noun.capitalize()),
+            ("Writing style", label),
             ("Hold a draft", "Yes" if self._holds_here() else "No, paste at once"),
             ("Pinned", "Yes" if self.pinned else "No"),
         )

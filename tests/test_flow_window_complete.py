@@ -152,7 +152,7 @@ class CompleteWindowTest(unittest.TestCase):
         s.draft.text = "Look at the skipped final batch"
         w = self.window(s)
         w.expand_draft()
-        self.assertEqual(w.current.title, "Draft for Terminal")
+        self.assertEqual(w.current.title, "Held draft")
         self.assertEqual(w.current.subtitle, "From the held draft")
         self.assertEqual(w.current_note.versions[-1].label, YOU_SAID)
 

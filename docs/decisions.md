@@ -4546,3 +4546,13 @@ for one request. Local AI sends the current image directly to a loopback
 Ollama service and uses the same DeskDive control checks as Codex. It has no
 cloud retry. Keep local exchanges visible under the usual history policy
 and out of later automatic CLI context. Ordinary Ask keeps its provider.
+
+## 2026-12-18 — One Dictate shortcut on Mac
+
+Dictate chooses the one-time override, then the app assignment, then the global
+style. Clean is the initial default. The separate Refine mode and its delivery
+picker are retired on Mac. Previous explicit rewrite settings do not grant
+permission to send ordinary speech to an agent, so automatic rewriting has
+separate preferences. Notes and Ask capture directly into their editors.
+Transforms operate on existing text and leave capture preferences unchanged.
+Windows retains its mode controls.

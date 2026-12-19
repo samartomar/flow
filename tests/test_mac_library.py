@@ -16,6 +16,35 @@ class Library(unittest.TestCase):
         self.s = session()
         self.w = FlowWindow(self.s, self.store)
 
+    def test_native_notes_shortcut_and_capture_use_home(self):
+        self.s.home = Mock(flow_window=self.w)
+        self.s.home.open.return_value = ""
+        self.w.native_notes = True
+        self.store.create("Selected")
+        self.w.open_notes_shortcut()
+        self.assertTrue(self.w.in_home)
+        self.s.home.open.assert_called_once_with("notes", section="editor")
+        self.s.home.open.reset_mock()
+        self.w.in_home = False
+        self.w.begin_capture("notes")
+        self.assertTrue(self.w.in_home)
+        self.assertEqual(self.w.capture_mode, "notes")
+        self.s.home.open.assert_called_once_with("notes", section="editor")
+
+    def test_shared_note_question_and_append(self):
+        from flow.home.editor import editor_action
+        self.w.in_home = True
+        note = self.store.create("Original")
+        self.w.open("notes", note.id)
+        body = dict(id=note.id, mode="notes", capture="")
+        editor_action(self.w, dict(body, action="ask-note", value="Summarize"))
+        self.assertIn("Original", self.s.ask.call_args.args[0])
+        self.w.current.drawer_answer = "Summary"
+        self.assertEqual(editor_action(self.w, body)["noteAnswer"], "Summary")
+        result = editor_action(self.w, dict(body, action="append-answer"))
+        self.assertEqual(result["text"], "Original\nSummary")
+        self.assertEqual(result["noteAnswer"], "")
+
     def test_edit_order_and_selected_note_survive_a_trip_to_ask(self):
         first = self.store.create("First")
         second = self.store.create("Second")

@@ -203,7 +203,37 @@ class WritingPages(unittest.TestCase):
         expect(p.locator(".flow-editor textarea")).to_have_value(keep.text)
         self.assertEqual([row.id for row in self.store.list()], [keep.id])
 
-    def test_note_tabs_save_before_switching_and_rewrite_inline(self):
+    def test_notes_resize_keeps_editor_selection_and_tools(self):
+        from unittest.mock import Mock
+        from flow.flow_window import FlowWindow
+        note = self.store.create("Original note")
+        w = self.h.home.flow_window = FlowWindow(self.h.session, self.store)
+        w.native_notes = w.in_home = True
+        w.view = Mock()
+        w.open("notes", note.id)
+        p = self.page
+        p.add_init_script("""window.sizes = [];
+            window.webkit = {messageHandlers:{notesSize:{postMessage:v=>sizes.push(v)}}}""")
+        self.visit("notes&section=editor")
+        field = p.locator(".flow-editor textarea")
+        expect(field).to_be_focused()
+        p.locator('[data-cmd="format"]').click()
+        field.fill("Unsaved words")
+        field.evaluate("el => {window.original = el; el.setSelectionRange(2, 7)}")
+        for label, width in [("Compact", 610), ("Expand", 1120)]:
+            p.get_by_role("button", name=label, exact=True).click()
+            p.set_viewport_size({"width": width, "height": 650})
+            expect(field).to_be_visible()
+            expect(field).to_be_focused()
+            expect(field).to_have_value("Unsaved words")
+            expect(p.locator(".note-format")).to_be_visible()
+            self.assertEqual(field.evaluate("el=>[el===original,el.selectionStart,el.selectionEnd]"),
+                             [True, 2, 7])
+        self.assertEqual(p.evaluate("sizes"), [True, False])
+        expect(p.locator(".flow-editor footer")).to_contain_text("Saved")
+        self.assertEqual(self.store.get(note.id).text, "Unsaved words")
+
+    def test_note_sidebar_save_before_switching_and_rewrite_inline(self):
         from unittest.mock import Mock, patch
         from flow.flow_window import FlowWindow
         note = self.store.create("Original note")
@@ -219,9 +249,9 @@ class WritingPages(unittest.TestCase):
         expect(field).to_have_value("")
         expect(field).to_be_focused()
         p.keyboard.type("Bring lunch")
-        p.locator(".note-tabs").get_by_text("Original note").click()
+        p.locator(".flow-editor .items").get_by_text("Original note").click()
         expect(field).to_have_value(note.text)
-        p.locator(".note-tabs").get_by_text("Bring lunch").click()
+        p.locator(".flow-editor .items").get_by_text("Bring lunch").click()
         expect(field).to_have_value("Bring lunch")
         p.locator('[data-cmd="transforms"]').click()
         with patch("flow.refine.refine", return_value=("- Bring lunch", "")):
@@ -235,7 +265,8 @@ class WritingPages(unittest.TestCase):
         versions.select_option(index=1)
         expect(field).to_have_value("Bring lunch")
         expect(field).to_be_focused()
-        p.locator('.note-tabs [aria-current=true] [data-cmd=close-tab]').click()
+        expect(p.locator(".note-tabs, [data-cmd=close-tab]")).to_have_count(0)
+        p.locator(".flow-editor .items").get_by_text("Original note").click()
         expect(field).to_have_value(note.text)
         self.assertEqual(len(self.store.list()), 2)
 
@@ -323,7 +354,7 @@ class WritingPages(unittest.TestCase):
         expect(p.locator("#cleanup-medium")).to_have_attribute("aria-pressed", "true")
         self.assertEqual(self.h.profile.cleanup_level, "medium")
         self.assertEqual(self.h.profile.refine_kind, original)
-        p.get_by_role("button", name="Refine styles", exact=True).click()
+        p.get_by_role("button", name="Styles", exact=True).click()
         expect(p.locator("#style-text")).to_have_value("Keep every date.")
         p.locator("#writing-cleanup").click()
         expect(p.locator("#cleanup-medium")).to_have_attribute("aria-pressed", "true")

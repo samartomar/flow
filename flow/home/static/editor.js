@@ -14,7 +14,7 @@ window.FlowEditor = (() => {
       <div class="note-actions"><button data-cmd="transforms" title="Transforms" aria-label="Transforms">${icon("spark","currentColor")}<span>Transforms</span></button>
       <button data-cmd="format" title="Formatting" aria-label="Formatting">Aa<span>Formatting</span></button></div></aside>
       <article><header><button data-cmd="sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">◫</button>
-      <b></b><div class="note-tabs"></div>
+      <b></b>
       <label class="chat-workspace" hidden>${icon("folder","currentColor",16)}
         <select aria-label="Workspace"></select><span class="chat-provider"></span></label>
       <div class="tools"></div><button data-cmd="compact">Compact</button></header>
@@ -25,6 +25,10 @@ window.FlowEditor = (() => {
         <strong role="status"></strong><span class="voice-hint"></span>
       </div>
       <div class="compose"><textarea aria-label="Draft" rows="1"></textarea><div class="send"></div></div>
+      <form class="note-question" hidden>
+        <div><input aria-label="Ask about this note" placeholder="Ask about this note…" required><button>Ask</button></div>
+        <p aria-live="polite"></p><button type="button" data-cmd="append-answer">Add to note</button>
+      </form>
       <div class="note-format" hidden></div>
       <div class="note-transform" hidden>
         <div class="suggestions"></div>
@@ -55,10 +59,28 @@ window.FlowEditor = (() => {
       if (el._markup !== value) { el.innerHTML = value; el._markup = value; return true; }
     }
     const formatter = window.FlowNoteFormat.attach(field,find(".note-format"));
-    let tabs = [], suggestions = [], priorities = [], offset = 0, previousAction;
+    let suggestions = [], priorities = [], offset = 0, previousAction;
     let lastContext;
     const positions = new Map();
     const drawer = find(".note-transform");
+    const question = find(".note-question");
+    question.onsubmit = e => {
+      e.preventDefault();
+      const text = question.querySelector("input").value.trim();
+      if (text && !state.busy) run("ask-note", text);
+    };
+    const sizeBridge = window.webkit?.messageHandlers?.notesSize;
+    const sizeButton = find('[data-cmd="compact"]');
+    let compact = false;
+    function resizeNotes(small) {
+      if (!sizeBridge || compact === small) return;
+      sizeBridge.postMessage(small);
+      compact = small;
+      sizeButton.textContent = small ? "Expand" : "Compact";
+    }
+    sizeButton.onmousedown = e => {
+      if (sizeBridge && state?.mode === "notes") e.preventDefault();
+    };
     const prompt = drawer.querySelector("input");
     const workspace = find(".chat-workspace select");
     function showWorkspace(ask, recording) {
@@ -177,24 +199,21 @@ window.FlowEditor = (() => {
       }}});
     }
     function notesUI(recording, versions) {
-      tabs = tabs.filter(id=>state.rows.some(r=>r.id===id));
-      if (state.id && !recording && !tabs.includes(state.id)) tabs.push(state.id);
-      html(find(".note-tabs"), tabs.map(id=>{
-        const title = esc(state.rows.find(r=>r.id===id)?.title || "New note");
-        return `<div aria-current="${id===state.id}"><button data-cmd="select" data-id="${esc(id)}" title="${title}">${title}</button>
-          <button data-cmd="close-tab" data-id="${esc(id)}" aria-label="Close tab ${title}">${icon("close","currentColor",12)}</button></div>`;
-      }).join(""));
       if (recording || !state.id) {
         drawer.hidden = find(".note-format").hidden = true;
         html(find(".note-buttons"),"");
         return;
       }
       const history = versions.length ? `<label title="Restore version">${icon("history","currentColor")}${select("restore","Restore version",versions)}</label>` : "";
-      html(find(".note-buttons"),history + ctl("delete-note","Delete note","trash") + button("copy","Copy"));
+      question.querySelector("p").textContent = state.noteAnswer || (state.busy ? "Working…" : "");
+      find('[data-cmd="append-answer"]').hidden = !state.noteAnswer || state.busy;
+      question.querySelector("button").disabled = state.busy;
+      html(find(".note-buttons"),button("question","Ask",!state.canAsk) + history + ctl("delete-note","Delete note","trash") + button("copy","Copy"));
     }
     async function togglePanel(name) {
       const panel = find(".note-"+name), opening = panel.hidden;
       drawer.hidden = find(".note-format").hidden = true;
+      question.hidden = true;
       panel.hidden = !opening;
       updateSend();
       field.focus({preventScroll:true});
@@ -295,9 +314,10 @@ window.FlowEditor = (() => {
     function paint(next) {
       if (left) return;
       if (next.closed) { location.hash = "#/" + (state?.mode || location.hash.split("/")[1]); return; }
+      if (!state || state.mode !== next.mode) resizeNotes(!!next.compactNotes);
       const started = next.capture && next.capture !== state?.capture;
       const changed = !state || state.mode !== next.mode || state.id !== next.id;
-      if (changed && state?.mode==="notes" && tabs.includes(state.id) && !state.capture)
+      if (changed && state?.mode==="notes" && state.id && !state.capture)
         positions.set(state.id,[field.selectionStart,field.selectionEnd,field.scrollTop]);
       // Poll only the latest page. Keep pages already read in this view.
       if (!changed && next.mode === "ask" && next.start > state.start) {
@@ -312,6 +332,10 @@ window.FlowEditor = (() => {
           m.kind === state.messages[i].kind && m.text === state.messages[i].text);
       state = next;
       const ask = state.mode === "ask", recording = !!state.capture;
+      if (changed || recording) {
+        question.hidden = true;
+        question.reset();
+      }
       if (changed) filter.value = "";
       if (location.hash !== "#/" + state.mode + "/editor") {
         location.hash = "#/" + state.mode + "/editor";
@@ -365,7 +389,7 @@ window.FlowEditor = (() => {
         (state.plan ? button("change","Make code change…") : "") +
         (state.id && (state.messages.length || state.text) ? button("delete-chat","Delete conversation",state.busy) : "") +
         "</div></details>" :
-        state.id ? button("insert","Insert") + select("refine","Refine",state.styles) : "");
+        state.id ? '<button data-cmd="insert" title="Paste this note into the app you were using when you opened it">Paste into app</button>' + select("refine","Rewrite",state.styles) : "");
       if (keepOpen && toolsChanged && ask && !recording) {
         find(".chat-options").open=true;
         if (focusChoice) find(`.chat-options [data-choice="${focusChoice}"]`)?.focus({preventScroll:true});
@@ -376,8 +400,12 @@ window.FlowEditor = (() => {
       field.disabled = !ask && !state.id && !recording;
       const updated = !dirty && field.value !== state.text;
       if (updated) {
+        const top = field.scrollTop;
         field.value = state.text;
-        field.scrollTop = recording ? field.scrollHeight : 0;
+        if (!changed && !ask && Number.isInteger(state.caret)) {
+          field.setSelectionRange(state.caret, state.caret);
+          field.scrollTop = top;
+        } else field.scrollTop = recording ? field.scrollHeight : 0;
       }
       if (changed && !ask && !recording) {
         const [start,end,top] = positions.get(state.id) || [field.value.length,field.value.length,0];
@@ -392,7 +420,6 @@ window.FlowEditor = (() => {
       if (changed || recording || updated) fit();
       if (ask && updated) field.scrollTop = field.scrollHeight;
       formatter.refresh();
-      if (changed && !ask) find(".note-tabs [aria-current=true]")?.scrollIntoView({block:"nearest",inline:"nearest"});
       if (started || (changed && !field.disabled)) field.focus({preventScroll:true});
       const handsFree = state.handsFreeAvailable && !state.busy ?
         button("start-hands-free","Hands-free",!state.canAsk) : "";
@@ -409,8 +436,8 @@ window.FlowEditor = (() => {
       if (state.planReady && state.plan !== reviewedPlan && !state.busy) confirmPlan();
       const preview = find(".preview");
       preview.hidden = state.preview == null;
-      if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Refining…")}</p>` +
-        button("discard","Discard") + button("accept","Use edit",!state.preview));
+      if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Rewriting…")}</p>` +
+        button("discard","Discard") + button("accept","Use version",!state.preview));
       find("footer").hidden = !!state.handsFree && !dirty && !state.notice && !state.checkStatus;
       find("footer").textContent = dirty ? "Saving…" : state.handsFree ? state.notice || state.checkStatus || "" : state.voiceStatus || state.notice ||
         (recording ? "Words appear as you speak and may change as you continue" : ask ? "Return adds a new line · Click Send to ask" :
@@ -424,6 +451,9 @@ window.FlowEditor = (() => {
     const request = (action, value, base) => api("flow-window/editor", {
       action, value, base, id:state?.id, mode:state?.mode, capture:state?.capture,
       listening: !left && !document.hidden && !!state?.handsFree,
+      version: state?.version,
+      selection: state?.mode === "notes" && !dirty && !field.readOnly && !field.disabled
+        ? [field.selectionStart, field.selectionEnd] : null,
       focused: !left && document.hasFocus() && document.activeElement === field
     });
     async function save() {
@@ -445,7 +475,6 @@ window.FlowEditor = (() => {
           toast("Saved " + file.name + " in Downloads");
           return;
         }
-        if (action === "exit") { if(!dirty) location.hash="#/notes"; return; }
         if (action === "delete-note" || action === "delete-chat") {
           const chat = action === "delete-chat";
           if (state.mode !== (chat ? "ask" : "notes") || state.id !== value || state.capture || dirty)
@@ -475,16 +504,17 @@ window.FlowEditor = (() => {
         if (action !== "read" || !dirty) paint(result);
         if (["restore","select","workspace"].includes(action)) field.focus({preventScroll:true});
         if (action === "copy") toast("Copied");
+        if (action === "insert") toast("Pasted");
         if (action === "copy-session") toast("Session ID copied");
       }).catch(err => { if (!left) toast(err.message,true); }).finally(() => {
         clearTimeout(timer);
-        const typingAsk = state?.mode === "ask" && document.activeElement === field;
-        if (!left) timer = setTimeout(()=>run("read"), typingAsk || state?.handsFree || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
+        const typing = document.activeElement === field;
+        if (!left) timer = setTimeout(()=>run("read"), typing || state?.handsFree || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
       });
     }
     // Refresh on focus edges as well as the normal editor poll. A read
     // never submits a question or changes the selected conversation.
-    const focusChanged = () => { if (!left && state?.mode === "ask") run("read"); };
+    const focusChanged = () => { if (!left && state) run("read"); };
     field.onfocus = field.onblur = focusChanged;
     window.addEventListener("focus", focusChanged);
     window.addEventListener("blur", focusChanged);
@@ -505,6 +535,18 @@ window.FlowEditor = (() => {
       if (menu && (!menu.contains(e.target) || b)) menu.open=false;
       if (!b || !state) return;
       const cmd = b.dataset.cmd;
+      if (cmd==="compact" && sizeBridge && state.mode==="notes") {
+        resizeNotes(!compact);
+        return;
+      }
+      if (cmd==="question") {
+        question.hidden = !question.hidden;
+        if (!question.hidden) {
+          drawer.hidden = find(".note-format").hidden = true;
+          question.querySelector("input").focus();
+        } else field.focus();
+        return;
+      }
       if (cmd==="latest") { jumpToLatest(); return; }
       if(cmd==="change"){
         confirmPlan();
@@ -544,16 +586,6 @@ window.FlowEditor = (() => {
       if(cmd==="search"){ root.classList.remove("fold"); filter.focus(); return; }
       if(cmd==="transforms" || cmd==="format") {
         if(!state.capture && (state.id || state.mode==="ask")) togglePanel(cmd==="format"?"format":"transform");
-        return;
-      }
-      if(cmd==="close-tab"){
-        if(state.capture) return;
-        const i = tabs.indexOf(b.dataset.id);
-        tabs.splice(i,1);
-        positions.delete(b.dataset.id);
-        if(b.dataset.id!==state.id) b.parentElement.remove();
-        else if(tabs.length) run("select",tabs[Math.min(i,tabs.length-1)]);
-        else run("exit");
         return;
       }
       if (b.dataset.cmd === "delete-note" || b.dataset.cmd === "delete-chat") {
@@ -603,19 +635,26 @@ window.FlowEditor = (() => {
       if(e.code==="KeyT" || e.code==="KeyN") { e.preventDefault(); if(!e.repeat) run("new"); }
       if(e.code==="KeyF") { e.preventDefault(); root.classList.remove("fold"); filter.focus(); }
     };
-    let narrow = false;
+    let narrow = false, wideFold = false;
     const observer = new ResizeObserver(() => {
       const next = root.clientWidth <= 680;
-      if (next && !narrow && state?.mode === "ask") root.classList.add("fold");
+      if (next && !narrow) {
+        wideFold = root.classList.contains("fold");
+        root.classList.add("fold");
+      } else if (!next && narrow && state?.mode === "notes") {
+        root.classList.toggle("fold", wideFold);
+      }
+      root.classList.toggle("narrow", next);
       narrow = next;
       fit();
     });
     observer.observe(root);
     close = () => {
+      resizeNotes(false);
       left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); resizeMessages.disconnect(); formatter.destroy();
       window.removeEventListener("focus", focusChanged);
       window.removeEventListener("blur", focusChanged);
-      if (state?.mode === "ask") queue.then(() =>
+      if (state) queue.then(() =>
         request(state.handsFree ? "stop-hands-free" : state.desktopEye ? "desktop-stop" : "read")).catch(() => {});
       if (dirty) queue.then(save).catch(err=>toast(err.message,true));
     };

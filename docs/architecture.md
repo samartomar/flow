@@ -43,7 +43,9 @@ that offer makes it a correction.
 
 ### What leaves the machine
 
-Refine and Ask invoke a local agent CLI. Cloud-backed agents send input to the
+On Mac, Clean and Verbatim process dictation locally. An agent writing style,
+a Transform, a Notes rewrite or Ask invokes a local agent CLI. The Mac
+dictation default and per-app assignments stay on that Mac. Cloud-backed agents send input to the
 selected provider. The pill identifies the agent, and the notes name it before
 a call goes out.
 
@@ -65,15 +67,10 @@ a call goes out.
   Dictionary categories require separate selection. Sync runs manually or,
   when enabled, daily. Offline file transfer uses the same allowlist.
 - **Always local.** Microphone audio, utterance buffers, raw profile and lexicon
-  files, local edit processing, SAPI speech and Piper speech. **The front window's title is
-  in this band too**, and it is the newest thing in it (2026-11-22): Refine reads the
-  program name and the title of the window a paste would go to, to decide which kind of
-  writing to produce (`flow/kinds.py`). It is read at that moment, matched against a short
-  list of site names, and dropped — `Session.target_title` is overwritten on the next
-  read, `diag.NEVER` refuses `title` and `window` as trace fields by name, history
-  records the process alone, and the brief a kind selects is a constant in `refine.py`
-  that carries nothing of the window. A title names what somebody is reading, so it is
-  treated as their words are. `flow --stats` is in this band
+  files, local edit processing, SAPI speech and Piper speech. Mac Dictate resolves a
+  style from the explicit one-time choice, the application process name and
+  the saved default, in that order. Window titles play no part in style
+  selection. `flow --stats` is in this band
   too: it reads `~/.flow/diag.jsonl` and `~/.flow/profile.json`, prints a few lines and
   exits, and `flow/stats.py` has no opener in it to do anything else with them.
 - **Sent to Microsoft's speech service, if and only if you installed `[edge]` and chose

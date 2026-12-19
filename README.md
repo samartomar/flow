@@ -5,7 +5,7 @@
 <h1 align="center">Flow</h1>
 
 <p align="center">
-  Local dictation with a talk-to-it refine loop
+  Local dictation with optional writing styles
 </p>
 
 <p align="center">
@@ -134,7 +134,7 @@ and Send copies the text. [More about Lite](docs/product.md#flow-lite--the-porta
 
 ### The agent CLI (optional)
 
-Refine and Ask need `codex` or `claude` on your PATH, already signed in. Dictation and
+Agent writing styles and Ask need `codex` or `claude` on your PATH, already signed in. Dictation and
 spoken corrections work without either. [The guide](docs/guide.md#install) has the details.
 
 ## Using it
@@ -146,14 +146,14 @@ spoken corrections work without either. [The guide](docs/guide.md#install) has t
    Flow can fix its last paste until you type or click there. If a hold produces no words,
    click **Check microphone** on the pill’s message. Flow Home shows whether audio arrived
    during that hold. Choose a microphone and click **Test microphone** to watch its level.
-4. To rewrite the last paste in your selected style, say *"polish that"* or press
+4. On Windows, to rewrite the last paste in your selected style, say *"polish that"* or press
    <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd>. To shorten it, say *"make it shorter"*.
 5. Pasted into the wrong window? Click the right one and press
    <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>.
 6. For hands-free dictation, tap <kbd>Ctrl</kbd>+<kbd>Win</kbd> once. Speak and pause
    to paste each phrase. Tap again to stop.
 
-Flow cleans up common hesitation sounds and repeated starts locally. Use Refine
+Flow cleans up common hesitation sounds and repeated starts locally. Use a writing style
 for a broader rewrite. If you keep History, pauses in a hands-free recording
 share an entry. Open **What Flow heard** to check the original wording or
 **Unclear speech** to recover speech that Flow set aside.
@@ -165,47 +165,52 @@ dictation appends to the draft. Press **Send** when ready.
 Setup checks permissions, keys and the microphone, then offers writing styles,
 practice and History. The English model downloads automatically. You can skip setup.
 
-## Type, Refine, Ask
+## Dictate, Notes and Ask on Mac
 
-The pill has three modes, and its colour tells you which one it's in. It starts in Type,
-and most of the time that is where it stays, because a rewrite can be asked for after the
-words are in. Change mode from the pill's right-click menu or with
-<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>.
+**Dictate** inserts your words in the current app. Choose **Flow Home → Writing styles**
+to set a default or select an app and give it a different style.
 
-| Mode | Pill | When you let go |
-|:---|:---|:---|
-| Type | white | The words are pasted. |
-| Refine | gold | On Mac, a configured app gets its assigned style. Otherwise, Flow opens a note by default. |
-| Ask | violet | On Mac, the answer and follow-ups stay in the same conversation window. |
+- **Clean** is the initial default and uses your local Auto cleanup level.
+- **Verbatim** keeps hesitations and repetitions. Dictionary corrections still apply.
+- **Prompt**, **Email**, **Chat message**, **Tidy up** and your own styles send
+  dictation to the configured agent. In hands-free recording, press Stop to
+  rewrite the whole thought. A failed rewrite keeps your original words.
 
-**Refine on Mac.** Press **Control+1** to start recording and again to finish.
-Open **Flow Home → Writing styles** to assign a style to an app.
-For other apps, **When no app is configured** lets you open Notes, insert directly
-or copy to the clipboard. The last two options use your default style.
+Open the menu between **Chat** and **Notes** and choose **Style for next dictation…**
+to override the saved style once. The notebook opens **Notes**. To protect local dictation, older Refine app assignments are kept
+separately. Choose them again in Writing styles to enable automatic rewriting.
 
-In Notes, choose a style to preview a rewrite alongside your original.
-**Use version** saves the rewrite. **Discard** keeps the note as it was.
-Use the version menu to restore earlier wording, **Copy** for the clipboard,
-or **Insert** to send the current text back to the captured destination.
-Press **Control+1** while editing a note to choose a style for that note.
-Use **Control+2** to ask a question in the conversation window.
+**Notes** keeps writing you want to revisit. Press **Control+1** to start
+dictating into Notes and press it again to stop. Choose **Rewrite** to preview
+a version alongside the original. **Use version** saves the rewrite and
+**Discard** keeps the original. Use the version menu to restore previous text.
+Switch notes in the sidebar in either layout. **Paste into app** returns the
+note text to the window captured when you opened it. Use **Copy** to choose
+where to paste it yourself.
+
+**Ask** keeps questions and answers in a conversation. **Control+2** starts
+or stops dictating a question. Review it and press Send.
+
+**Transforms** work on existing text. Select text and press **Option+Shift+X**
+to open the palette. A custom palette shortcut takes precedence. Change it in
+**Flow Home → Transforms**.
 
 Choose **Delete** in the library or the trash button in Flow Home. Confirming
 removes that note and its saved versions or that Ask conversation and its
 messages. Copies you pasted elsewhere remain there.
 
-**Choose how Refine writes.** Open **Flow Home → Writing styles** or use the pill’s right-click
+**On Windows**, choose how Refine writes. Open **Flow Home → Writing styles** or use the pill’s right-click
 menu. Choose Prompt, Email, Chat message, or Tidy up. In Flow Home you can edit any
 style, add your own, or set one for a particular program. Select Email before dictating
 an email. Saying *"make it an email"* types those words.
 
-**Build a piece across holds.** Dictate the start of an email in Refine, then hold again
+**Build a piece across holds on Windows.** Dictate the start of an email in Refine, then hold again
 and say *"add that it’s due Friday"*. Flow replaces the email in place. Say *"done"* to
 start a new piece. Editing the text yourself or changing windows or styles also starts
 a new piece.
 
-**Transform text once.** Open **Flow Home → Transforms** to try Polish, Refine
-prompt, Make concise, Make a list, Professional or Simplify. Edit a card to
+**Transform text once.** Open **Flow Home → Transforms** to try Polish, Write
+a prompt, Make concise, Make a list, Professional or Simplify. Edit a card to
 change its rules and preview your own text, or create a custom transform.
 Choosing a transform sends the text to your configured agent and applies
 the rewrite in place. Select **See changes** to compare, copy, retry or undo.
@@ -234,7 +239,7 @@ and **No perspective** to leave both open. Each selection stays in effect until
 you change it. Use **Manage** to edit instructions or turn on **Read answers
 aloud**, which is off by default.
 
-Point Refine and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
+Point writing tools and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
 and the answers are about your code.
 
 ### Ask Live on Mac (prototype)

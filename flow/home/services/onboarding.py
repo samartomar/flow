@@ -266,8 +266,9 @@ class OnboardingService:
             records.record(step, "passed")
         elif step == "style" and action == "choose":
             key = body.get("key")
-            self.api.set_writing({"default": key})
             app = body.get("app")
+            if sys.platform != "darwin" or app is None:
+                self.api.set_writing({"default": key})
             if app is not None:
                 if not isinstance(app, str) or not app.strip():
                     raise ApiError("name the app this style is for")

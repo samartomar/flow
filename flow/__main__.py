@@ -1058,6 +1058,8 @@ def _run_app(args, desktop_launch=None) -> int:
             does = ("tap the pill to cycle Type / Refine / Ask"
                     if chord is None or panel
                     else 'say "polish that" to rewrite what you just said')
+            if sys.platform == "darwin":
+                does = "choose a writing style from the pill menu"
             say(f"hold {held} to talk{asks}{hands_free} | {does} "
                 f"| right-click for the menu | {quits}")
         else:
@@ -1168,6 +1170,7 @@ def _run_app(args, desktop_launch=None) -> int:
                 session.ask_live = AskLive(session, flow_window)
             attach_tk(flow_window, surface)
             home.flow_window = flow_window
+            flow_window.native_notes = app_link is not None and sys.platform == "darwin"
         if app_link is not None:
             app_link.attach(surface)
             mac_app.hide_from_dock()

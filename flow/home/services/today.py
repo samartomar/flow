@@ -73,7 +73,7 @@ class TodayService:
             if permissions_done:
                 permissions += " are on"
         history_done = proved("history") or older_profile and getattr(profile, "history", None) is not None
-        agent_name = AGENT_NAMES.get(live["cli"], live["cli"]) if live["cli"] else "Ask and Refine"
+        agent_name = AGENT_NAMES.get(live["cli"], live["cli"]) if live["cli"] else "Ask and writing styles"
         downloading = (live["downloaded_bytes"] is not None and live["total_bytes"])
         download_detail = (f"Downloading, {round(live['downloaded_bytes'] / 1e6)} of "
                            f"{round(live['total_bytes'] / 1e6)} MB") if downloading else "Downloading"

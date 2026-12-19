@@ -1248,13 +1248,18 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         with mock.patch.object(audio, "input_devices", return_value=[]):
             return h.call("POST", path, body)
 
-    def test_a_fresh_profile_selects_prompt_and_signs_with_nothing(self):
+    def app_styles(self, profile):
+        return profile.dictate_apps if sys.platform == "darwin" else profile.kinds
+
+    def test_fresh_profile_uses_platform_default_and_no_signature(self):
         # decisions.md 2026-11-24: the user chooses and Flow does not guess.
         page = self.page(Pumped(self))
-        self.assertEqual(page["writing"]["default"], "prompt")
-        self.assertEqual(page["writing"]["selected"], "prompt")
+        default = "clean" if sys.platform == "darwin" else "prompt"
+        self.assertEqual(page["writing"]["default"], default)
+        self.assertEqual(page["writing"]["selected"], default)
         self.assertEqual(page["writing"]["name"], "")
         self.assertEqual([k["key"] for k in page["writing"]["kinds"]],
+                         (["clean", "verbatim"] if sys.platform == "darwin" else []) +
                          ["prompt", "email", "message", "tidy"])
 
     def test_the_default_is_saved(self):
@@ -1291,14 +1296,14 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         self.post(h, "/api/settings/writing", {"name": "Samar"})
         self.post(h, "/api/settings/writing", {"default": "tidy"})
         saved = Profile(h.profile.path)
-        self.assertEqual((saved.name, saved.refine_kind), ("Samar", "tidy"))
+        self.assertEqual((saved.name, saved.dictate_default if sys.platform == "darwin" else saved.refine_kind), ("Samar", "tidy"))
 
     def test_a_program_can_be_given_a_kind(self):
         h = Pumped(self)
         status, page = self.post(h, "/api/settings/apps",
                                  {"exe": "Notepad.exe", "kind": "email"})
         self.assertEqual(status, 200)
-        self.assertEqual(Profile(h.profile.path).kinds, {"notepad.exe": "email"})
+        self.assertEqual(self.app_styles(Profile(h.profile.path)), {"notepad.exe": "email"})
         self.assertEqual(page["apps"], [{"exe": "notepad.exe", "instruction": "",
                                          "kind": "email"}])
 
@@ -1307,7 +1312,7 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         status, _ = self.post(h, "/api/settings/apps",
                               {"exe": "notepad.exe", "kind": "memo"})
         self.assertEqual(status, 400)
-        self.assertEqual(h.profile.kinds, {})
+        self.assertEqual(self.app_styles(h.profile), {})
 
     def test_changing_the_kind_does_not_wipe_the_instruction(self):
         # The page's kind picker posts a kind and nothing else.
@@ -1317,7 +1322,7 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         self.post(h, "/api/settings/apps", {"exe": "slack.exe", "kind": "message"})
         saved = Profile(h.profile.path)
         self.assertEqual(saved.apps, {"slack.exe": "keep it to one line"})
-        self.assertEqual(saved.kinds, {"slack.exe": "message"})
+        self.assertEqual(self.app_styles(saved), {"slack.exe": "message"})
 
     def test_letting_flow_decide_again_removes_only_the_kind(self):
         h = Pumped(self)
@@ -1325,7 +1330,7 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
                   {"exe": "slack.exe", "instruction": "one line", "kind": "message"})
         self.post(h, "/api/settings/apps", {"exe": "slack.exe", "kind": "auto"})
         saved = Profile(h.profile.path)
-        self.assertEqual(saved.kinds, {})
+        self.assertEqual(self.app_styles(saved), {})
         self.assertEqual(saved.apps, {"slack.exe": "one line"})
 
     def test_removing_a_program_removes_both(self):
@@ -1335,7 +1340,7 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         _status, page = self.post(h, "/api/settings/apps",
                                   {"exe": "slack.exe", "instruction": "", "kind": ""})
         saved = Profile(h.profile.path)
-        self.assertEqual((saved.apps, saved.kinds), ({}, {}))
+        self.assertEqual((saved.apps, self.app_styles(saved)), ({}, {}))
         self.assertEqual(page["apps"], [])
 
     def test_a_program_with_either_setting_gets_one_row(self):
@@ -1348,7 +1353,7 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
 
     def test_a_hand_edited_kind_that_is_not_one_reads_as_flow_decides(self):
         h = Pumped(self)
-        h.profile.kinds = {"notepad.exe": "memo"}
+        self.app_styles(h.profile)["notepad.exe"] = "memo"
         self.assertEqual(self.page(h)["apps"][0]["kind"], "auto")
 
 
@@ -1532,6 +1537,11 @@ class TestTheRewriteShortcutIsNamedWhereTheOthersAre(unittest.TestCase):
         self.assertEqual(status, 200)
         listed = page["shortcuts"]["hotkeys"]
         rows = {row["action"]: row for row in listed}
+        if sys.platform == "darwin":
+            self.assertNotIn("mode", rows)
+            self.assertNotIn("rewrite", rows)
+            self.assertIn("tx:palette", page["transform_names"])
+            return
         self.assertEqual(rows["rewrite"]["label"], "Rewrite what I just said")
         self.assertEqual(rows["rewrite"]["shortcut"], "alt+shift+X")
         order = [row["action"] for row in listed]
@@ -1542,6 +1552,10 @@ class TestTheRewriteShortcutIsNamedWhereTheOthersAre(unittest.TestCase):
         with mock.patch.object(audio, "input_devices", return_value=[]):
             status, _page = h.call("POST", "/api/settings/hotkey",
                                    {"action": "rewrite", "shortcut": "alt+shift+r"})
+        if sys.platform == "darwin":
+            self.assertEqual(status, 400)
+            self.assertNotIn("rewrite", Profile(h.profile.path).hotkeys)
+            return
         self.assertEqual(status, 200)
         self.assertEqual(Profile(h.profile.path).hotkeys.get("rewrite"), "alt+shift+r")
 

@@ -234,8 +234,11 @@ class FlowWindow:
         self.composer_drafts: dict[tuple[str, str], str] = {}
         self.current: FlowTab | None = None
         self.empty_notes = False
+        self.native_notes = False
         self.in_home = False
         self._home_ask_focus = None
+        self._home_note_focus = None
+        self._home_note_caret = None
         self.compact = sys.platform == "win32"
         self._compact_library = False
         self._expanded_library = True
@@ -293,6 +296,47 @@ class FlowWindow:
     @property
     def sidebar_visible(self) -> bool:
         return self._compact_library if self.compact else self._expanded_library
+
+    def home_note_focus(self, item, version, selection):
+        self._home_note_focus = None
+        if (self.in_home and self.current and self.current.kind == "note"
+                and self.current.id == item and not self.capture_mode
+                and isinstance(selection, list) and len(selection) == 2
+                and all(type(i) is int for i in selection)):
+            self._home_note_focus = (item, version, *selection, time.monotonic())
+
+    def home_note_caret(self, note):
+        caret = self._home_note_caret
+        if caret and caret[:2] == (note.id, note.versions[-1].id):
+            return caret[2]
+
+    def insert_home_note(self, text: str) -> bool:
+        if not self._home_note_focus or not self.in_home or not self.visible or self.capture_mode:
+            return False
+        item, version, start, end, seen = self._home_note_focus
+        note = self.current_note
+        if (time.monotonic() - seen > 2 or not note or note.id != item
+                or note.versions[-1].id != version or self.current.refinement):
+            return False
+        # WebKit textarea offsets count UTF-16 code units, including emoji.
+        raw = note.text.encode("utf-16-le")
+        if not 0 <= start <= end <= len(raw) // 2:
+            return False
+        try:
+            before = raw[:2 * start].decode("utf-16-le")
+            after = raw[2 * end:].decode("utf-16-le")
+        except UnicodeDecodeError:
+            return False
+        if before and not before[-1].isspace() and text[:1].isalnum():
+            before += " "
+        if after[:1].isalnum() and text and not text[-1].isspace():
+            after = " " + after
+        updated = self.dictate_note(before + text + after)
+        caret = len((before + text).encode("utf-16-le")) // 2
+        version = updated.versions[-1].id
+        self._home_note_caret = (item, version, caret)
+        self._home_note_focus = (item, version, caret, caret, seen)
+        return True
 
     def home_ask_focus(self, item, focused: bool) -> None:
         # A withdrawn Tk editor is also the backing store for Home. Its own
@@ -683,7 +727,7 @@ class FlowWindow:
             self._refresh()
             return False
         preview = Refinement(note.versions[-1].id, kinds.get(style).label,
-                             "Refine " + kinds.written(style))
+                             "Rewrite " + kinds.written(style))
         tab.refinement = preview
         tab.choose_style = False
         tab.refine_notice = ""
@@ -702,7 +746,7 @@ class FlowWindow:
 
         refine = getattr(self.session, "refine_writing", None)
         if not callable(refine) or not refine(note.text, style, complete=complete):
-            complete(None, "Refine is unavailable. Try again shortly.")
+            complete(None, "Rewrite is unavailable. Try again shortly.")
             return False
         self._refresh()
         return True
@@ -824,8 +868,7 @@ class FlowWindow:
                 minutes = int((time.monotonic() - since) // 60)
                 if minutes > 0:
                     self.current.subtitle = f"From the draft held {minutes} min ago"
-            if self.current.target_app:
-                self.current.title = f"Draft for {self.current.target_app}"
+            self.current.title = "Held draft"
         clear = getattr(draft, "clear", None)
         if callable(clear):
             clear()
@@ -879,13 +922,9 @@ class FlowWindow:
     def preview_send(self) -> str:
         if self.current_note is None:
             return ""
-        app = self.current.target_app
-        preview = getattr(self.landing, "preview", None)
-        if callable(preview):
-            app = preview(self.current.target) or app
         self.previewing = True
         self._refresh()
-        return f"Preview: lands in {app or 'the target window'} exactly like this"
+        return "Paste preview"
 
     def back_to_editing(self) -> None:
         self.previewing = False
@@ -908,7 +947,7 @@ class FlowWindow:
         self._flush_note()
         note = self.current_note
         if note is not None and not self.current.target:
-            return "No insert · no target window available. Use Copy instead."
+            return "No app is available to paste into. Use Copy instead."
         return self._land(note.text) if note is not None else "not pasted: choose a note first"
 
     def use_as_prompt(self, text: str) -> str:
@@ -1218,11 +1257,13 @@ class FlowWindow:
         # editor can still have an autosave pending, so leave it in Home.
         if sys.platform == "darwin" and not self.in_home:
             self.compact = True
+        already_home = self.in_home
         self.open("notes")
         if self.current is None:
             self.new_note()
         if self.in_home:
-            self.dock_in_home()
+            if already_home:
+                self.dock_in_home()
         else:
             self.activate()
 
@@ -1524,8 +1565,7 @@ class FlowWindow:
         if self.current.kind == "note":
             note = self.notes.get(self.current.id)
             if self.previewing:
-                app = self.current.target_app or "the target window"
-                canvas.create_text(16, 96, text=f"Preview: lands in {app} exactly like this",
+                canvas.create_text(16, 96, text="Paste preview",
                                    anchor="w", fill=colors["ink-3"],
                                    font=("IBM Plex Sans", 12))
                 canvas.create_text(16, 126, text="Back to editing", anchor="w",
@@ -1598,6 +1638,11 @@ class FlowWindow:
                         x += 86
 
     def _refresh(self) -> None:
+        # External Notes entry points share Home's editor. Keep Tk available
+        # for capture input and as a fallback if Home cannot start.
+        if self.native_notes and self.visible and not self.in_home and self.library_mode == "notes":
+            self.notice = self.session.home.open("notes", section="editor")
+            self.in_home = not self.notice
         if self.current is not None:
             self.empty_notes = False
             if self.current.kind == "note":

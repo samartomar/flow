@@ -9,9 +9,9 @@
   let correction = null;
   let pendingCorrection = null;
 
-  const FILTERS = [["all", "All"], ["dictated", "Dictated"], ["refined", "Refined"],
+  const FILTERS = [["all", "All"], ["dictated", "Dictated"], ["refined", "Rewritten"],
     ["asked", "Asked"], ["set_aside", "Unclear speech"]];
-  const OUTCOMES = {dictated: "Dictated", refined: "Refined", asked: "Asked",
+  const OUTCOMES = {dictated: "Dictated", refined: "Rewritten", asked: "Asked",
     set_aside: "Not pasted", not_pasted: "Not pasted", cancelled: "Cancelled",
     kept_as_said: "Kept as said"};
 
@@ -40,7 +40,7 @@
   }
 
   function outcome(row) {
-    return row.outcome === "refined" ? `Refined as ${row.style || "a style"}` :
+    return row.outcome === "refined" ? `Rewritten as ${row.style || "a style"}` :
       OUTCOMES[row.outcome] || "Dictated";
   }
 
@@ -136,7 +136,7 @@
     return `<section class="history-heard" aria-label="What Flow heard">
       <div class="history-layer"><span class="history-layer-name">What Flow heard</span><span>${heardWords(heardView, context)}</span></div>
       <div class="history-layer"><span class="history-layer-name">Flow fixed</span><span>${fixedWords(heardView, context)}</span></div>
-      <div class="history-layer"><span class="history-layer-name">${heardView.outcome === "refined" || heardView.kind === "refined" ? "Refine wrote" : "Landed"}</span><span>${context.esc(heardView.landed)}</span></div>
+      <div class="history-layer"><span class="history-layer-name">${heardView.outcome === "refined" || heardView.kind === "refined" ? "Rewritten text" : "Landed"}</span><span>${context.esc(heardView.landed)}</span></div>
       ${heardView.heard && heardView.heard !== heardView.landed ?
         `<button type="button" class="btn sm" data-act="history-copy" data-source="heard" data-id="${context.esc(heardView.id)}">Copy original words</button>` : ""}
       <div class="history-suggestions">${correctionSuggestions(heardView, context)}</div>

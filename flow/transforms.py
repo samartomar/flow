@@ -20,7 +20,7 @@ RULES = {
 PRESETS = {
     "polish": ("Polish", "Smooth out awkward phrasing while keeping your voice.",
                "Improve clarity, grammar and flow. Preserve the author's tone.", ["clean"]),
-    "prompt": ("Refine prompt", "Turn rough ideas into clear instructions for AI.",
+    "prompt": ("Write a prompt", "Turn rough ideas into clear instructions for AI.",
                style_text(kinds.PROMPT), ["lines", "headings"]),
     "concise": ("Make concise", "Cut wordiness while keeping the details.",
                 "Rewrite as the shortest natural version that retains every requirement.", ["clean", "short"]),

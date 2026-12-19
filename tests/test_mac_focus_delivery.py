@@ -96,6 +96,38 @@ class FocusDelivery(TestCase):
         self.send.assert_not_called()
         self.assertIn("other chat", history.entries()[0]["text"])
 
+    def test_home_note_dictation_at_caret_only_while_focused(self):
+        from flow.home.editor import editor_action
+        from flow.flow_notes import NoteStore, YOU_SAID
+        s, history = session(self)
+        self.p.session = s
+        w = s.flow_window = FlowWindow(s, NoteStore(history.path.parent / "notes"))
+        w.view = mock.Mock()
+        w.in_home = True
+        w.open("notes")
+        w.new_note()
+        def focus(start, end, focused=True):
+            return editor_action(w, dict(action="read", mode="notes", id=w.current.id,
+                                         focused=focused, selection=[start, end],
+                                         version=w.current_note.versions[-1].id))
+        focus(0, 0)
+        self.p._deliver("blue folder", typed=True)
+        self.assertEqual(w.current_note.text, "blue folder")
+        self.assertEqual(w.current_note.versions[-1].label, YOU_SAID)
+        w.type_note("📘 blue folder")
+        focus(3, 7)
+        self.p._deliver("green", typed=True)
+        self.assertEqual(w.current_note.text, "📘 green folder")
+        self.assertEqual(editor_action(w, {"action":"read"})["caret"], 8)
+        focus(8, 8, False)
+        self.p._deliver("search", typed=True)
+        self.assertEqual(w.current_note.text, "📘 green folder")
+        focus(8, 8)
+        w.new_note()
+        self.p._deliver("stale", typed=True)
+        self.assertEqual(w.current_note.text, "")
+        self.send.assert_not_called()
+
     def test_activated_note_gets_the_phrase_directly(self):
         self.front.return_value = wm.os.getpid()
         view = mock.Mock()

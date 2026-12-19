@@ -9,7 +9,7 @@
     mouse5: "Mouse side button (forward)", headset_call: "Headset call button"};
   const fixed = [
     ["refine_once", "Start or stop dictation in Notes"], ["ask_once", "Start or stop dictation in Ask"],
-    ["paste_last", "Paste last"], ["rewrite", "Refine what landed"],
+    ["paste_last", "Paste last"], ...(mac ? [] : [["rewrite", "Rewrite what landed"]]),
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];
   let recorder = null, shared = null, timer = null, polling = false, sequence = 0, currentData = {};
@@ -99,7 +99,7 @@
     const styles = (data.writing?.styles || []).map((style) =>
       row(`style:${style.key}`, style.label || style.name, styleKeys[style.key] || "")).join("");
     return recorderHtml() + group("Talking", holds) + group("One press", presses) +
-      group("Refine as a style", styles) + (data.transform_names ? group("Transforms",
+      group("Rewrite as a style", styles) + (data.transform_names ? group("Transforms",
         Object.entries(data.transform_names).map(([key,name]) =>
           row(`style:${key}`,name,styleKeys[key] || "")).join("")) : "");
   };

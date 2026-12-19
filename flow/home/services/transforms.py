@@ -1,6 +1,7 @@
 """Home API for one-shot previews and explicit, target-checked replacement."""
 
 import secrets
+import sys
 import threading
 
 from ... import transforms as tx
@@ -26,6 +27,8 @@ class TransformService:
     def transforms_page(self, body):
         profile = self.api.profile
         keys = getattr(profile, "style_shortcuts", {})
+        chosen = getattr(self.api.home.hotkeys, "chosen", {}) or {}
+        palette = keys.get(tx.PALETTE, chosen.get("style:tx:palette", ""))
         defaults = tx.builtins()
         failed = getattr(self.api.home.hotkeys, "failed", ()) or ()
         unavailable = [key[6:] for key in failed if key.startswith("style:tx:")]
@@ -34,7 +37,7 @@ class TransformService:
                 "note_priorities": tx.NOTE_PRIORITIES,
                 "note_actions": tx.NOTE_ACTIONS,
                 "rules": {k: label for k, (label, _) in tx.RULES.items()},
-                "unavailable": unavailable, "palette": keys.get(tx.PALETTE, ""), "max_chars": MAX_CHARS}
+                "unavailable": unavailable, "palette": palette, "max_chars": MAX_CHARS}
 
     def save_transform(self, body):
         profile = self.api._need_profile()
@@ -69,7 +72,7 @@ class TransformService:
                 if not result["accepted"]:
                     raise ApiError(result["reason"])
                 shortcut = result["binding"]
-            if shortcut:
+            if shortcut or (key == tx.PALETTE and sys.platform == "darwin"):
                 shortcuts[key] = shortcut
             else:
                 shortcuts.pop(key, None)

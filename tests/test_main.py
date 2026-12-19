@@ -925,7 +925,8 @@ class TestTheDesignSwitch(unittest.TestCase):
         # is the report the menu press does not make for itself.
         self.assertIn("design: compact", out)
         # And the gesture line for the surface that is now in front of them.
-        self.assertIn("tap the pill to cycle", out)
+        self.assertIn("choose a writing style from the pill menu", out)
+        self.assertNotIn("tap the pill to cycle", out)
 
     def test_the_compact_surface_asks_for_the_shipped_one_and_gets_it(self):
         code, out, pill, compact = self.launch(asks={"compact": "current"})

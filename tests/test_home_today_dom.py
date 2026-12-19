@@ -438,9 +438,9 @@ class TestTodayRealDom(unittest.TestCase):
     def test_no_agent_keeps_dictation_ready_and_opens_agent_settings(self):
         self.load(change=lambda data: data.update(agent_available=False))
         banner = self.page.locator(".today-banner.info")
-        self.assertIn("Refine and Ask are off.", banner.inner_text())
+        self.assertIn("Agent writing styles and Ask are off.", banner.inner_text())
         self.assertIn("Ready for dictation", self.page.locator("#status").inner_text())
-        self.assertIn("No agent: Refine and Ask are off", self.page.locator("#status").inner_text())
+        self.assertIn("No agent: agent writing styles and Ask are off", self.page.locator("#status").inner_text())
         banner.locator("a").click()
         expect(self.page.locator(".settings-agent-current")).to_be_visible()
 

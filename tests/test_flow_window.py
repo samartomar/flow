@@ -138,7 +138,7 @@ class TestWindowStates(unittest.TestCase):
         w = self.window(landing=landing)
         w.open_refine_note("keep this", target=0)
         self.assertFalse(w.current.target_app)
-        self.assertIn("no target", w.send_note())
+        self.assertEqual(w.send_note(), "No app is available to paste into. Use Copy instead.")
         self.assertFalse(landing.calls)
 
     def test_refine_from_capture_preserves_original_until_acceptance(self):
@@ -155,7 +155,7 @@ class TestWindowStates(unittest.TestCase):
         self.assertFalse(landing.calls)
         w.accept_refinement()
         note = w.current_note
-        self.assertEqual([v.label for v in note.versions], [YOU_SAID, "Refine as an email"])
+        self.assertEqual([v.label for v in note.versions], [YOU_SAID, "Rewrite as an email"])
         self.assertEqual(note.text, "Hi team, here is the plan.")
         self.assertEqual(w.send_note(), "")
         self.assertEqual(landing.calls, [(note.text, 99)])
@@ -192,7 +192,7 @@ class TestWindowStates(unittest.TestCase):
             w.preview_refinement("my:standup")
             s.refine_writing.call_args.kwargs["complete"]("Today’s plan", "")
             w.accept_refinement()
-        self.assertEqual(w.current_note.versions[-1].label, "Refine in the Standup style")
+        self.assertEqual(w.current_note.versions[-1].label, "Rewrite in the Standup style")
 
     def test_manual_style_failure_keeps_original(self):
         s = session(refine_writing=mock.Mock(return_value=True))
@@ -437,7 +437,7 @@ class TestWindowStates(unittest.TestCase):
         self.assertEqual(w.current.target, 99)
         self.assertEqual(w.current.target_app, "Terminal")
 
-        self.assertEqual(w.preview_send(), "Preview: lands in Terminal exactly like this")
+        self.assertEqual(w.preview_send(), "Paste preview")
         canvas = Canvas()
         w.draw(canvas)
         self.assertIn("Note to land", str(canvas.texts))

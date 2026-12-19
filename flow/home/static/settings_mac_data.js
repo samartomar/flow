@@ -80,7 +80,7 @@
       toggle({name: "Playback", disabled: !history.keeping, on: !!history.keeping && data.playback !== false, action: "data-playback",
         value: history.keeping ? "Keep up to 10 minutes of new dictations in memory until you quit. Turning this off clears recordings." :
           history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
-      actionRow({name: `What leaves ${context.HERE}`, value: `Text for Refine and Ask goes to ${agent}. Your voice stays here.`,
+      actionRow({name: `What leaves ${context.HERE}`, value: `Text for agent writing styles and Ask goes to ${agent}. Your voice stays here.`,
         action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
         action: "data-report-preview", label: "Preview report"}) +

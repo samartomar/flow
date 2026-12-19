@@ -5,11 +5,14 @@ Flow is push-to-talk voice input for the desktop: what you say becomes text in t
 ## Jobs
 
 **Dictate**:
-Saying words and having them land as you said them, tidied only by Flow's own spoken edits.
+Speaking into the current app. On Mac, a Writing style controls local cleanup or an optional agent rewrite.
 _Avoid_: Type mode (as a name for the job), transcribe
 
-**Refine**:
-Saying words and having them land rewritten in a chosen style by the agent CLI.
+**Notes**:
+A workspace for capturing, revisiting and rewriting saved text with version history.
+
+**Refine** (Windows):
+A separate mode for speaking words and having them rewritten by the agent CLI.
 _Avoid_: Polish (as a name for the job), rewrite mode
 
 **Ask**:
@@ -45,14 +48,14 @@ _Avoid_: Pinned screen, locked window
 Flow putting text into the target window, as a paste with no Enter.
 _Avoid_: Send, insert, deliver
 
-## How Refine writes
+## How Flow writes
 
 **Piece**:
 The one text a Refine builds over one or more holds, rewritten as a whole each time and replacing what it landed before, until you edit it yourself, change window or style, or say "done".
 _Avoid_: Draft (the words held before they land), session, thread
 
 **Writing style**:
-A named way Refine writes, with instructions you can read and change, such as Prompt for a coding agent, Email to send, Chat message, Tidy up, or one you made.
+A named way Flow writes, with instructions you can read and change, such as Prompt for a coding agent, Email to send, Chat message, Tidy up, or one you made.
 _Avoid_: Kind, refinement prompt, template, mode
 
 **Transform**:
@@ -74,7 +77,7 @@ The small dark capsule that floats over every app, shows what Flow is doing, and
 _Avoid_: Bar, overlay, widget, HUD
 
 **Capsule**:
-One mode's part of the pill when you point at it: Dictate, Refine or Ask, icon only, with Refine's and Ask's menu chevron inside their own capsule.
+One part of the pill when you point at it. On Mac the three destinations are Dictate, Notes and Ask.
 _Avoid_: Segment, tab, button group
 
 **Strip**:

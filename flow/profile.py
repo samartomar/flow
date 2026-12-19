@@ -559,6 +559,9 @@ class Profile:
         #: `kinds.resolve` where it is used, and an entry it does not recognise is passed
         #: over rather than obeyed.
         self.kinds: dict[str, str] = {}
+        # An old explicit rewrite preference is not consent to send every hold.
+        self.dictate_default = "clean"
+        self.dictate_apps: dict[str, str] = {}
         #: The selected style (decisions.md 2026-11-24): what Refine writes when no
         #: program's own entry above decides it. It stays selected until changed, in
         #: Flow Home or the pill's menu.
@@ -828,6 +831,12 @@ class Profile:
         self.styles = take("styles", lambda v, _d: _styles(v), [])
         self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
         self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
+        allowed = (*kinds.LOCAL_STYLES, *self.style_keys())
+        default = take("dictate_default", _text, "clean")
+        self.dictate_default = default if default in allowed else "clean"
+        self.dictate_apps = {app.lower(): key for app, key in
+                             take("dictate_apps", lambda v, _d: _apps(v), {}).items()
+                             if isinstance(app, str) and key in allowed}
         self.transforms = take("transforms", lambda v, _d: transforms.saved(v), {})
         self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
         self.cleanup_level = take("cleanup_level", lambda value, fallback:
@@ -1016,6 +1025,8 @@ class Profile:
             # advertisement this feature gets in a project with no settings dialog.
             "apps": dict(self.apps),
             "kinds": dict(self.kinds),
+            "dictate_default": self.dictate_default,
+            "dictate_apps": dict(self.dictate_apps),
             "refine_kind": self.refine_kind,
             "cleanup_level": self.cleanup_level,
             "refine_fallback": self.refine_fallback,
