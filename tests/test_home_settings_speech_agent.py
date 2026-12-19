@@ -155,6 +155,9 @@ const data = {
   projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site']},
 };
 let html = window.FlowSettings.render('agent', data, context);
+assert.doesNotMatch(html, /data-act="deskdive"/);
+const mac = window.FlowSettings.render('agent', data, {...context, MAC:true});
+assert.match(mac, /data-act="deskdive">DeskDive settings…/);
 assert.match(html, /Default · Automatic/);
 assert.match(html, /Read answers aloud/);
 assert.match(html, /role="switch" aria-checked="false"/);
