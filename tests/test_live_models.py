@@ -8,7 +8,10 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from flow import live_models as models
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from cli_env import fake_exe  # noqa: E402
+from flow import live_models as models  # noqa: E402
 
 
 class LiveModels(unittest.TestCase):
@@ -239,7 +242,7 @@ class LiveRuntimeHardening(unittest.TestCase):
             with patch.object(rt, "_root", return_value=root), \
                  patch.object(rt.sys, "platform", "darwin"), \
                  patch("flow.live_runtime.platform.machine", return_value="arm64"), \
-                 patch("flow.live_runtime.shutil.which", return_value="/opt/homebrew/bin/uv"), \
+                 patch("flow.live_runtime.shutil.which", return_value=fake_exe("uv")), \
                  patch("flow.live_runtime.subprocess.run", side_effect=fake_run):
                 rt.ensure_runtime()
 
