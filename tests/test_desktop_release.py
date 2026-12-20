@@ -65,6 +65,21 @@ class ReleaseTests(unittest.TestCase):
                     release.install()
             self.assertEqual(target.read_bytes(), b"old")
 
+    @patch.object(release.platform, "system", return_value="Darwin")
+    @patch.object(release.platform, "machine", return_value="arm64")
+    def test_stock_update_preserves_enhanced_build(self, *_):
+        self.assertFalse(release.PATCHED.keys() & release.UPSTREAM.keys())
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "deskdive"
+            target.write_bytes(b"custom")
+            with patch.object(release, "TARGET", target), patch.object(
+                    release, "urlopen") as download, patch.object(
+                    Binary, "approve", return_value=Binary(target, next(iter(release.TALKBACK_BUILDS)))):
+                with self.assertRaises(DeskDiveError):
+                    release.install()
+                download.assert_not_called()
+            self.assertEqual(target.read_bytes(), b"custom")
+
     def test_native_readiness_does_not_require_ask_schema(self):
         from unittest.mock import AsyncMock
         from threading import Event

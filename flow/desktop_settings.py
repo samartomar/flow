@@ -20,6 +20,7 @@ class DesktopSettings:
         running = bool(eye.native.running() or eye.active or eye.pending or eye.dialog)
         return dict(enabled=eye.enabled, version=eye.installed_version,
                     found=eye.candidate.is_file(), release=desktop_release.VERSION,
+                    patched=bool(eye.binary and eye.binary.sha256 in desktop_release.PATCHED),
                     managed=eye.candidate == desktop_release.TARGET and not eye.candidate.is_symlink(),
                     latest=eye.latest_version, notice=eye.notice, running=running,
                     busy=eye.checking or self.testing, probing=eye.probing,

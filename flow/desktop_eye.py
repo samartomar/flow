@@ -382,7 +382,13 @@ class DesktopEye:
                     notify(text)
             self.session.post(display)
 
-        def respond(text):
+        def playback_finished(speaker, identity, done):
+            while not ended.wait(0.05):
+                if speaker.playback_id is not identity or not speaker.speaking:
+                    done()
+                    break
+
+        def respond(text, done=None):
             nonlocal playback
             if ended.is_set():
                 return
@@ -391,8 +397,13 @@ class DesktopEye:
             if self.talkback:
                 if speaker and speaker.say(text):
                     playback = speaker, speaker.playback_id
-                else:
-                    notify("DeskDive · Talkback unavailable. Check Flow’s voice settings.")
+                    if done:
+                        threading.Thread(target=playback_finished, args=(*playback, done),
+                                         daemon=True, name="deskdive-playback").start()
+                    return
+                notify("DeskDive · Talkback unavailable. Check Flow’s voice settings.")
+            if done:
+                done()
 
         def stop_playback():
             nonlocal playback
@@ -441,8 +452,8 @@ class DesktopEye:
                     speech = voice.endpoint
                     mic = "Mic on · Flow Parakeet"
             if self.native.launch(binary, self.endpoint, speech,
-                                  lambda text: self.session.post(lambda: respond(text)), finished,
-                                  warning=notice, interrupt=interrupt):
+                                  lambda text, done=None: self.session.post(lambda: respond(text, done)),
+                                  finished, warning=notice, interrupt=interrupt, talkback=self.talkback):
                 hint = "Speak or type in the top bar" if speech else "Type in the top bar"
                 self.native_status = f"DeskDive · {model} · {mic} · {hint}"
                 notify(self.native_status)

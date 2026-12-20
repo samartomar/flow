@@ -20,7 +20,8 @@ import tempfile
 from urllib.parse import urlsplit
 import zlib
 
-_VERSIONS = ("0.3.0", "0.4.0")
+_V4 = ("0.4.0", "0.4.1")
+_VERSIONS = ("0.3.0", *_V4)
 _PROTOCOL = "2025-06-18"
 _LIMIT = 16 * 1024 * 1024
 _TOOLS = {
@@ -151,7 +152,7 @@ class DeskDive:
                     _require(schema["type"] == "object" and isinstance(schema["properties"], dict))
                     contract[tool["name"]] = {key: prop["type"] for key, prop in schema["properties"].items()}
                 expected = _TOOLS
-                if self.version == "0.4.0":
+                if self.version in _V4:
                     expected = {**_TOOLS, "desktop_observe": {
                         **_TOOLS["desktop_observe"], "roi": "object", "since_observation_id": "integer"}}
                 _require(contract == expected)
@@ -469,7 +470,7 @@ def _decode(result, display, session, version="0.3.0"):
         for key in ("generation_id", "seq", "scene_revision", "observation_id"):
             _require(type(env[key]) is int and env[key] >= 0)
         png = base64.b64decode(image["data"], validate=True)
-        if version == "0.4.0" and image["mimeType"] == "image/jpeg":
+        if version in _V4 and image["mimeType"] == "image/jpeg":
             from .desktop_mac import jpeg_png
             png = jpeg_png(png, w, h)
         else:

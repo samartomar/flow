@@ -294,8 +294,12 @@
     if (!d.enabled) return html + "</div></div>";
     const row = (name, content) =>
       `<div class="desktop-line"><strong>${esc(name)}</strong><div>${content}</div></div>`;
-    const update = d.latest && d.latest === d.release && d.version !== d.release;
+    const update = !d.patched && d.latest && d.latest === d.release && d.version !== d.release;
     const install = !d.found || update ? button("Install DeskDive " + d.release, "install", true) : "";
+    if (d.patched && d.latest && d.version !== d.latest) {
+      html += row("Update", "<span>Upstream " + esc(d.latest) +
+        " is available. This Mac uses a custom DeskDive build. Update it from its original source to keep its features.</span>");
+    }
     if (!d.version || expanded || update) {
       html += row("Installation", (d.managed ? install : "") +
         (d.found ? button(d.version ? "Check connection" : "Connect DeskDive", "connect") : "") +

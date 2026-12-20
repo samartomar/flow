@@ -41,7 +41,7 @@ def observe(args):
 
 
 types = dict(monitor_id="string", max_size="array", shapes="array", base_revision="integer")
-if MODE == "v4":
+if MODE in ("v4", "v41"):
     schemas["desktop_observe"] += " roi since_observation_id"
     types["since_observation_id"] = "integer"
 state = "ready"
@@ -51,7 +51,7 @@ for line in sys.stdin:
         continue
     if q["method"] == "initialize":
         result = dict(protocolVersion="2025-06-18", capabilities={"tools": {}},
-                      serverInfo=dict(name="deskdive", version="0.4.0" if MODE == "v4" else "0.3.0"))
+                      serverInfo=dict(name="deskdive", version={"v4": "0.4.0", "v41": "0.4.1"}.get(MODE, "0.3.0")))
     elif q["method"] == "tools/list":
         result = dict(tools=[dict(name=k, inputSchema=dict(type="object",
                             properties={key: dict(type=types.get(key, "object")) for key in v.split()})) for k, v in schemas.items()])
