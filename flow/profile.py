@@ -29,9 +29,11 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Sequence
 
 from .clean import CLEANUP_LEVELS, DEFAULT_CLEANUP
@@ -39,6 +41,7 @@ from . import transforms, answer_styles, ask_choices, edits, kinds, perspectives
 from .history import CHOICES as HISTORY_CHOICES
 from .history import DAYS as HISTORY_DAYS
 from .history import DAYS_DEFAULT as HISTORY_DAYS_DEFAULT
+from .history import retry_sharing
 from .languages import CODES as LANGUAGE_CODES
 from . import agents
 from .refine import EFFORT_DEFAULT, EFFORTS, MAX_TIMEOUT_SEC
@@ -135,10 +138,12 @@ def _pair(value) -> list[int] | None:
     """
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         return None
-    try:
-        return [int(value[0]), int(value[1])]
-    except (TypeError, ValueError, OverflowError):
+    a, b = value
+    if (isinstance(a, bool) or isinstance(b, bool)
+            or not isinstance(a, (int, float)) or not isinstance(b, (int, float))
+            or not (math.isfinite(a) and math.isfinite(b))):
         return None
+    return [int(a), int(b)]
 
 
 def _text_set(value) -> set[str]:
@@ -236,7 +241,28 @@ def _style_used(value) -> dict[str, float]:
         return {}
     return {k: float(v) for k, v in value.items()
             if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)
-            and v > 0}
+            and math.isfinite(v) and v > 0}
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as handle:
+            tmp = Path(handle.name)
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
+            handle.write(text)
+        retry_sharing(lambda: tmp.replace(path))
+    except BaseException:
+        if tmp is not None:
+            try:
+                retry_sharing(lambda: tmp.unlink(missing_ok=True))
+            except OSError:
+                pass
+        raise
 
 
 def _counter(value) -> Counter:
@@ -711,245 +737,284 @@ class Profile:
         #: rather than leaving the user to notice their setting reverted. Empty on a first
         #: run and on any valid file.
         self.faults: list[str] = []
-        self.load()
+        self._io_lock = threading.RLock()
+        self.loaded: bool = self.load()
 
     # -- persistence -------------------------------------------------------
 
     def begin_transfer(self, staged_dictionary: Path) -> None:
         """The dictionary rename commits a two-file transfer."""
-        from tempfile import NamedTemporaryFile
-
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        previous = self.path.read_text(encoding="utf8") if self.path.exists() else None
-        with NamedTemporaryFile(dir=self.path.parent, delete=False) as file:
-            file.write(json.dumps([str(staged_dictionary.absolute()), previous]).encode())
-        Path(file.name).replace(self.path.with_suffix(".transfer"))
+        with self._io_lock:
+            previous = self.path.read_text(encoding="utf8") if self.path.exists() else None
+            payload = json.dumps([str(staged_dictionary.absolute()), previous], allow_nan=False)
+            _atomic_write_text(self.path.with_suffix(".transfer"), payload)
 
     def finish_transfer(self) -> None:
-        journal = self.path.with_suffix(".transfer")
-        try:
-            staged, previous = json.loads(journal.read_text(encoding="utf8"))
-        except FileNotFoundError:
-            return
-        # Before the dictionary rename, restore only the known profile path.
-        # Never write to a path from the journal.
-        if Path(staged).exists():
-            if previous is None:
-                self.path.unlink(missing_ok=True)
-            else:
-                tmp = self.path.with_suffix(".tmp")
-                tmp.write_text(previous, encoding="utf8")
-                tmp.replace(self.path)
-        journal.unlink()
+        with self._io_lock:
+            journal = self.path.with_suffix(".transfer")
+            try:
+                raw_journal = journal.read_text(encoding="utf8")
+            except FileNotFoundError:
+                return
+            try:
+                entry = json.loads(raw_journal)
+                if not isinstance(entry, list) or len(entry) != 2:
+                    raise ValueError("Invalid transfer journal")
+                staged, previous = entry
+                if not isinstance(staged, str) or (previous is not None and not isinstance(previous, str)):
+                    raise TypeError("Invalid transfer journal types")
+            except (ValueError, TypeError):
+                quarantine = self.path.with_suffix(".transfer.bad")
+                try:
+                    retry_sharing(lambda: journal.replace(quarantine))
+                except OSError:
+                    try:
+                        retry_sharing(lambda: journal.unlink(missing_ok=True))
+                    except OSError:
+                        pass
+                return
+            # Before the dictionary rename, restore only the known profile path.
+            # Never write to a path from the journal.
+            if Path(staged).exists():
+                if previous is None:
+                    retry_sharing(lambda: self.path.unlink(missing_ok=True))
+                else:
+                    _atomic_write_text(self.path, previous)
+            retry_sharing(lambda: journal.unlink(missing_ok=True))
 
     def load(self) -> bool:
-        try:
-            self.finish_transfer()
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
-            return False
+        with self._io_lock:
+            self.loaded = False
+            try:
+                self.finish_transfer()
+            except (OSError, ValueError, TypeError):
+                pass
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
+                return False
         # Per field, and per field is the whole design. A calibration is the expensive
         # thing in here and the one nobody can re-create by typing, so a nonsense
         # `send_word` must cost the send word and nothing else. `faults` names what
         # degraded, because a setting that silently reverts is indistinguishable from one
         # that never saved.
-        self.faults = []
+            self.faults = []
 
-        def take(key, validate, default=None, stored=None):
-            present = key in raw and raw[key] is not None
-            value = validate(raw.get(key), default)
-            if present and value != default:
+            def take(key, validate, default=None, stored=None):
+                present = key in raw and raw[key] is not None
+                value = validate(raw.get(key), default)
+                if present and value != default:
+                    return value
+                # `stored` is the default as the *file* spells it, for a field whose Python
+                # default JSON cannot hold: an empty set is written back as [], and
+                # [] != set() read every saved profile as confessing a `dismissed` fault it
+                # did not have — noise in a channel that exists to be believed.
+                baseline = default if stored is None else stored
+                if present and value == default and raw[key] != baseline:
+                    self.faults.append(key)
                 return value
-            # `stored` is the default as the *file* spells it, for a field whose Python
-            # default JSON cannot hold: an empty set is written back as [], and
-            # [] != set() read every saved profile as confessing a `dismissed` fault it
-            # did not have — noise in a channel that exists to be believed.
-            baseline = default if stored is None else stored
-            if present and value == default and raw[key] != baseline:
-                self.faults.append(key)
-            return value
 
-        self.floor_db = take("floor_db", _number)
-        self.speech_db = take("speech_db", _number)
-        self.confidence = take("confidence", _number)
-        self.calibrated_at = take("calibrated_at", _number)
-        self.calibrated_device = take("calibrated_device", _text)
-        # Absent is False: an undecided profile does not speak unasked.
-        self.read_answers = take("read_answers", _flag, False)
-        # Absent is False here, and that is the whole safety argument in one line: the
-        # setting decides whether Flow opens a connection nobody asked it to open, so an
-        # undecided profile has to read as "decided no". `_flag` means a file carrying
-        # `"yes"` takes the default rather than being interpreted — `bool("false")` is
-        # True, which is the trap that would otherwise turn a bad hand-edit into a
-        # launch that phones home.
-        self.check_update = take("check_update", _flag, False)
-        # Absent means False: the default is "has not been told", so an upgrade shows
-        # the notice once.
-        self.converse_seen = take("converse_seen", _flag, False)
-        self.split_hint_seen = take("split_hint_seen", _flag, False)
-        self.welcomed = take("welcomed", _flag, False)
-        self.voice = take("voice", _text)
-        # Absent, null and blank all mean "use the shipped word", because none of them is
-        # somebody choosing silence. A *wrong type* is different and is reported.
-        self.send_word = take("send_word", _text, edits.SEND_WORD)
-        self.send_enter_word = take("send_enter_word", _text, edits.enter_word(self.send_word))
-        if (self.send_word in edits.SEND_WORD_PRESETS and
-                self.send_enter_word.casefold() == f"enter {self.send_word}"):
-            self.send_enter_word = edits.enter_word(self.send_word)
-        self.workspace = take("workspace", _text)
-        # Bounded on load, not only on save: the cap is a menu-stall budget, and a
-        # hand-grown file must not buy a longer menu than the flag can.
-        self.workspaces = take(
-            "workspaces", lambda v, _d: _text_list(v, MAX_WORKSPACES), []
-        )
-        # Zero is the default *and* a legitimate value, so `take`'s "present but degraded"
-        # rule does the right thing here for free: a file carrying `0` reports no fault,
-        # and one carrying `-3` or `"lots"` names the field so `--stats` can say the total
-        # is unusable instead of printing a zero it made up.
-        self.words_dictated = take("words_dictated", _count, 0)
-        self.dictated_ms = take("dictated_ms", _count, 0)
-        # A `hotkeys` that is not a table degrades to none and is named, like any other
-        # wrong type. What is *in* the table is judged at registration, where the key
-        # names live — see `_hotkeys`, and `hotkey.overridden` for what it says about
-        # each entry it refuses.
-        self.hotkeys = take("hotkeys", lambda v, _d: _hotkeys(v), {})
-        # Absent means the shipped chord, and the empty string means "off" — somebody
-        # who does not want a global keyboard hook needs a way to say so that is not
-        # deleting the key, because the next save would write it straight back.
-        self.chord = take("chord", _keys, CHORD_DEFAULT)
-        # Absent is the shipped chord for a profile written before Ask had one: the keys
-        # arrive with the release, and "" is still the way to say no.
-        self.ask_chord = take("ask_chord", _keys, ASK_CHORD_DEFAULT)
-        # Same bargain as `hotkeys`: a value that is not a table degrades to none and is
-        # named, and what is *in* the table is judged where it is used.
-        self.apps = take("apps", lambda v, _d: _apps(v), {})
-        # The same table shape and the same bargain. `refine_kind` is judged here
-        # because, unlike a program's name, it has exactly five right answers.
-        self.kinds = take("kinds", lambda v, _d: _apps(v), {})
-        self.styles = take("styles", lambda v, _d: _styles(v), [])
-        self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
-        self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
-        allowed = (*kinds.LOCAL_STYLES, *self.style_keys())
-        default = take("dictate_default", _text, "clean")
-        self.dictate_default = default if default in allowed else "clean"
-        self.dictate_apps = {app.lower(): key for app, key in
-                             take("dictate_apps", lambda v, _d: _apps(v), {}).items()
-                             if isinstance(app, str) and key in allowed}
-        self.transforms = take("transforms", lambda v, _d: transforms.saved(v), {})
-        self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
-        self.cleanup_level = take("cleanup_level", lambda value, fallback:
-                                  value if value in CLEANUP_LEVELS else fallback, DEFAULT_CLEANUP)
-        route = take("refine_fallback", _text, "notes")
-        self.refine_fallback = route if route in REFINE_FALLBACKS else "notes"
-        self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
-        if self.refine_kind not in self.style_keys():
-            self.refine_kind = REFINE_KIND_DEFAULT
-        # Read older profiles once. New fields win and only the new names are saved.
-        for old, new in (("lens", "perspective"), ("lenses", "perspectives"),
-                         ("lens_edits", "perspective_edits"), ("lens_used", "perspective_used")):
-            if old in raw and new not in raw:
-                raw[new] = raw[old]
-        self.answer_styles = take("answer_styles", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
-                                                         ask_choices.NAME_MAX), [])
-        self.answer_style_edits = take("answer_style_edits", lambda v, _d: _edits(
-            v, tuple(k for k in answer_styles.ORDER if k != answer_styles.NONE)), {})
-        self.answer_style_used = take("answer_style_used", lambda v, _d: _style_used(v), {})
-        self.answer_style = take("answer_style", _text, answer_styles.NONE)
-        if self.answer_style not in self.answer_style_keys():
-            self.answer_style = answer_styles.NONE
-        self.perspectives = take("perspectives", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
-                                                         ask_choices.NAME_MAX), [])
-        self.perspective_edits = take("perspective_edits", lambda v, _d: _edits(
-            v, tuple(k for k in perspectives.ORDER if k != perspectives.NONE)), {})
-        self.perspective_used = take("perspective_used", lambda v, _d: _style_used(v), {})
-        self.perspective = take("perspective", _text, perspectives.NONE)
-        if self.perspective not in self.perspective_keys():
-            self.perspective = perspectives.NONE
-        self.name = take("name", _text, "")
-        self.panel_flows = take("panel_flows", _flag, False)
-        self.panel = take("panel", _text, PANEL_DEFAULT)
-        self.place = take("place", _text, PLACE_DEFAULT)
-        self.mic = take("mic", lambda v, _d: bool(v), False)
-        self.mic_at = take("mic_at", lambda v, _d: _pair(v), None)
-        self.gesture = take("gesture", _text, GESTURE_DEFAULT)
-        self.design = take("design", _text, DESIGN_DEFAULT)
-        if self.design not in DESIGNS:
-            self.design = DESIGN_DEFAULT
-        self.theme = take("theme", _text, THEME_DEFAULT)
-        if self.theme not in THEMES:
-            self.faults.append("theme")
-            self.theme = THEME_DEFAULT
-        self.agents = take("agents", agents.clean, {})
-        self.cli_model = take("cli_model", _text, "")
-        self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
-        self.acp = take("acp", _flag, False)
-        self.live_voice = take("live_voice", _flag, False)
-        self.ask_live_voice = take("ask_live_voice", _text)
-        self.hands_free_excerpts = take("hands_free_excerpts", _flag, True)
-        self.ask_live_enabled = take("ask_live_enabled", _flag, False)
-        self.ask_live_auto_reflect = take("ask_live_auto_reflect", _flag, True)
-        landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
-        self.landing = {k.lower(): v for k, v in landing.items()
-                        if isinstance(k, str) and v in ("draft", "paste")}
-        if self.cli_effort not in EFFORTS:
-            self.cli_effort = EFFORT_DEFAULT
-        self.screen = take("screen", _text, SCREEN_DEFAULT)
-        if self.screen not in SCREEN_MODES:
-            self.screen = SCREEN_DEFAULT
-        self.cli_models = tuple(
-            take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
-        )
-        self.engine = take("engine", _text, "")
-        if self.engine and self.engine not in ENGINES:
-            self.faults.append("engine")
-            self.engine = ""
-        self.speech_build = take("speech_build", _text, "")
-        self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
-        self.parakeet_model = take("parakeet_model", _text, "auto")
-        if self.parakeet_model not in PARAKEET_MODELS:
-            self.faults.append("parakeet_model")
-            self.parakeet_model = "auto"
-        self.mic_device = take("mic_device", _text)
-        selected = take("languages", lambda v, _d: _text_list(v, len(LANGUAGE_CODES)),
-                        list(LANGUAGE_CODES))
-        self.languages = ([code for code in LANGUAGE_CODES if code in selected]
-                          if selected else list(LANGUAGE_CODES))
-        self.mic_order = take("mic_order", lambda v, _d: _text_list(v, 32), [])
-        self.pill_shown = take("pill_shown", _flag, True)
-        self.sounds = take("sounds", _flag, False)
-        self.pause_media = take("pause_media", _flag, False)
-        self.ignored_apps = take("ignored_apps", lambda v, _d: _text_list(v, 64), [])
-        # A wait is a positive number of seconds no longer than the flag would accept;
-        # anything else degrades to the shipped wait and is named, like any wrong type.
-        timeout = take("cli_timeout", _number)
-        if timeout is not None and not 0 < timeout <= MAX_TIMEOUT_SEC:
-            self.faults.append("cli_timeout")
-            timeout = None
-        self.cli_timeout = timeout
-        self.warm = take("warm", _flag, True)
-        # A choice that is neither answer is no choice, and is named: reading a stray
-        # "yes" as "keep" would be Flow deciding to store somebody's words for them.
-        history = take("history", _text)
-        if history is not None and history not in HISTORY_CHOICES:
-            self.faults.append("history")
-            history = None
-        self.history = history
-        self.keep_audio_session = take("playback", _flag, True)
-        self.dev_vocab = take("dev_vocab", _flag, True)
-        self.display_name = take("display_name", _text, "")[:60]
-        days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
-        if days not in HISTORY_DAYS:
-            self.faults.append("history_days")
-            days = HISTORY_DAYS_DEFAULT
-        self.history_days = days
-        self.pairs = take("pairs", lambda v, _d: _counter(v), Counter())
-        self.misroutes = take("misroutes", lambda v, _d: _counter(v), Counter())
-        # `stored=[]` because JSON has no set: `save` writes this one as a sorted list,
-        # so the file's spelling of "nothing dismissed" is [] and must read as clean.
-        self.dismissed = take("dismissed", lambda v, _d: _text_set(v), set(), stored=[])
-        return True
+            self.floor_db = take("floor_db", _number)
+            self.speech_db = take("speech_db", _number)
+            self.confidence = take("confidence", _number)
+            self.calibrated_at = take("calibrated_at", _number)
+            self.calibrated_device = take("calibrated_device", _text)
+            # Absent is False: an undecided profile does not speak unasked.
+            self.read_answers = take("read_answers", _flag, False)
+            # Absent is False here, and that is the whole safety argument in one line: the
+            # setting decides whether Flow opens a connection nobody asked it to open, so an
+            # undecided profile has to read as "decided no". `_flag` means a file carrying
+            # `"yes"` takes the default rather than being interpreted — `bool("false")` is
+            # True, which is the trap that would otherwise turn a bad hand-edit into a
+            # launch that phones home.
+            self.check_update = take("check_update", _flag, False)
+            # Absent means False: the default is "has not been told", so an upgrade shows
+            # the notice once.
+            self.converse_seen = take("converse_seen", _flag, False)
+            self.split_hint_seen = take("split_hint_seen", _flag, False)
+            self.welcomed = take("welcomed", _flag, False)
+            self.voice = take("voice", _text)
+            # Absent, null and blank all mean "use the shipped word", because none of them is
+            # somebody choosing silence. A *wrong type* is different and is reported.
+            self.send_word = take("send_word", _text, edits.SEND_WORD)
+            self.send_enter_word = take("send_enter_word", _text, edits.enter_word(self.send_word))
+            if (self.send_word in edits.SEND_WORD_PRESETS and
+                    self.send_enter_word.casefold() == f"enter {self.send_word}"):
+                self.send_enter_word = edits.enter_word(self.send_word)
+            self.workspace = take("workspace", _text)
+            # Bounded on load, not only on save: the cap is a menu-stall budget, and a
+            # hand-grown file must not buy a longer menu than the flag can.
+            self.workspaces = take(
+                "workspaces", lambda v, _d: _text_list(v, MAX_WORKSPACES), []
+            )
+            # Zero is the default *and* a legitimate value, so `take`'s "present but degraded"
+            # rule does the right thing here for free: a file carrying `0` reports no fault,
+            # and one carrying `-3` or `"lots"` names the field so `--stats` can say the total
+            # is unusable instead of printing a zero it made up.
+            self.words_dictated = take("words_dictated", _count, 0)
+            self.dictated_ms = take("dictated_ms", _count, 0)
+            # A `hotkeys` that is not a table degrades to none and is named, like any other
+            # wrong type. What is *in* the table is judged at registration, where the key
+            # names live — see `_hotkeys`, and `hotkey.overridden` for what it says about
+            # each entry it refuses.
+            self.hotkeys = take("hotkeys", lambda v, _d: _hotkeys(v), {})
+            # Absent means the shipped chord, and the empty string means "off" — somebody
+            # who does not want a global keyboard hook needs a way to say so that is not
+            # deleting the key, because the next save would write it straight back.
+            self.chord = take("chord", _keys, CHORD_DEFAULT)
+            # Absent is the shipped chord for a profile written before Ask had one: the keys
+            # arrive with the release, and "" is still the way to say no.
+            self.ask_chord = take("ask_chord", _keys, ASK_CHORD_DEFAULT)
+            # Same bargain as `hotkeys`: a value that is not a table degrades to none and is
+            # named, and what is *in* the table is judged where it is used.
+            self.apps = take("apps", lambda v, _d: _apps(v), {})
+            # The same table shape and the same bargain. `refine_kind` is judged here
+            # because, unlike a program's name, it has exactly five right answers.
+            self.kinds = take("kinds", lambda v, _d: _apps(v), {})
+            self.styles = take("styles", lambda v, _d: _styles(v), [])
+            self.style_edits = take("style_edits", lambda v, _d: _style_edits(v), {})
+            self.style_used = take("style_used", lambda v, _d: _style_used(v), {})
+            allowed = (*kinds.LOCAL_STYLES, *self.style_keys())
+            default = take("dictate_default", _text, "clean")
+            if default not in allowed:
+                self.faults.append("dictate_default")
+                default = "clean"
+            self.dictate_default = default
+            self.dictate_apps = {app.lower(): key for app, key in
+                                 take("dictate_apps", lambda v, _d: _apps(v), {}).items()
+                                 if isinstance(app, str) and key in allowed}
+            self.transforms = take("transforms", lambda v, _d: transforms.saved(v), {})
+            self.style_shortcuts = take("style_shortcuts", lambda v, _d: _apps(v), {})
+            self.cleanup_level = take("cleanup_level", lambda value, fallback:
+                                      value if value in CLEANUP_LEVELS else fallback, DEFAULT_CLEANUP)
+            route = take("refine_fallback", _text, "notes")
+            if route not in REFINE_FALLBACKS:
+                self.faults.append("refine_fallback")
+                route = "notes"
+            self.refine_fallback = route
+            self.refine_kind = take("refine_kind", _text, REFINE_KIND_DEFAULT)
+            if self.refine_kind not in self.style_keys():
+                self.faults.append("refine_kind")
+                self.refine_kind = REFINE_KIND_DEFAULT
+            # Read older profiles once. New fields win and only the new names are saved.
+            for old, new in (("lens", "perspective"), ("lenses", "perspectives"),
+                             ("lens_edits", "perspective_edits"), ("lens_used", "perspective_used")):
+                if old in raw and new not in raw:
+                    raw[new] = raw[old]
+            self.answer_styles = take("answer_styles", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
+                                                             ask_choices.NAME_MAX), [])
+            self.answer_style_edits = take("answer_style_edits", lambda v, _d: _edits(
+                v, tuple(k for k in answer_styles.ORDER if k != answer_styles.NONE)), {})
+            self.answer_style_used = take("answer_style_used", lambda v, _d: _style_used(v), {})
+            self.answer_style = take("answer_style", _text, answer_styles.NONE)
+            if self.answer_style not in self.answer_style_keys():
+                self.faults.append("answer_style")
+                self.answer_style = answer_styles.NONE
+            self.perspectives = take("perspectives", lambda v, _d: _own(v, ask_choices.CUSTOM_PREFIX,
+                                                             ask_choices.NAME_MAX), [])
+            self.perspective_edits = take("perspective_edits", lambda v, _d: _edits(
+                v, tuple(k for k in perspectives.ORDER if k != perspectives.NONE)), {})
+            self.perspective_used = take("perspective_used", lambda v, _d: _style_used(v), {})
+            self.perspective = take("perspective", _text, perspectives.NONE)
+            if self.perspective not in self.perspective_keys():
+                self.faults.append("perspective")
+                self.perspective = perspectives.NONE
+            self.name = take("name", _text, "")
+            self.panel_flows = take("panel_flows", _flag, False)
+            self.panel = take("panel", _text, PANEL_DEFAULT)
+            self.place = take("place", _text, PLACE_DEFAULT)
+            self.mic = take("mic", _flag, False)
+            self.mic_at = take("mic_at", lambda v, _d: _pair(v), None)
+            self.gesture = take("gesture", _text, GESTURE_DEFAULT)
+            self.design = take("design", _text, DESIGN_DEFAULT)
+            if self.design not in DESIGNS:
+                self.faults.append("design")
+                self.design = DESIGN_DEFAULT
+            self.theme = take("theme", _text, THEME_DEFAULT)
+            if self.theme not in THEMES:
+                self.faults.append("theme")
+                self.theme = THEME_DEFAULT
+            self.agents = take("agents", agents.clean, {})
+            self.cli_model = take("cli_model", _text, "")
+            self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
+            self.acp = take("acp", _flag, False)
+            self.live_voice = take("live_voice", _flag, False)
+            self.ask_live_voice = take("ask_live_voice", _text)
+            self.hands_free_excerpts = take("hands_free_excerpts", _flag, True)
+            self.ask_live_enabled = take("ask_live_enabled", _flag, False)
+            self.ask_live_auto_reflect = take("ask_live_auto_reflect", _flag, True)
+            landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
+            self.landing = {k.lower(): v for k, v in landing.items()
+                            if isinstance(k, str) and v in ("draft", "paste")}
+            if self.cli_effort not in EFFORTS:
+                self.faults.append("cli_effort")
+                self.cli_effort = EFFORT_DEFAULT
+            self.screen = take("screen", _text, SCREEN_DEFAULT)
+            if self.screen not in SCREEN_MODES:
+                self.faults.append("screen")
+                self.screen = SCREEN_DEFAULT
+            self.cli_models = tuple(
+                take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
+            )
+            self.engine = take("engine", _text, "")
+            if self.engine and self.engine not in ENGINES:
+                self.faults.append("engine")
+                self.engine = ""
+            self.speech_build = take("speech_build", _text, "")
+            self.speech_cleanup_decided = take("speech_cleanup_decided", _flag, False)
+            self.parakeet_model = take("parakeet_model", _text, "auto")
+            if self.parakeet_model not in PARAKEET_MODELS:
+                self.faults.append("parakeet_model")
+                self.parakeet_model = "auto"
+            self.mic_device = take("mic_device", _text)
+            selected = take("languages", lambda v, _d: _text_list(v, len(LANGUAGE_CODES)),
+                            list(LANGUAGE_CODES))
+            self.languages = ([code for code in LANGUAGE_CODES if code in selected]
+                              if selected else list(LANGUAGE_CODES))
+            self.mic_order = take("mic_order", lambda v, _d: _text_list(v, 32), [])
+            self.pill_shown = take("pill_shown", _flag, True)
+            self.sounds = take("sounds", _flag, False)
+            self.pause_media = take("pause_media", _flag, False)
+            self.ignored_apps = take("ignored_apps", lambda v, _d: _text_list(v, 64), [])
+            # A wait is a positive number of seconds no longer than the flag would accept;
+            # anything else degrades to the shipped wait and is named, like any wrong type.
+            timeout = take("cli_timeout", _number)
+            if timeout is not None and not 0 < timeout <= MAX_TIMEOUT_SEC:
+                self.faults.append("cli_timeout")
+                timeout = None
+            self.cli_timeout = timeout
+            self.warm = take("warm", _flag, True)
+            # A choice that is neither answer is no choice, and is named: reading a stray
+            # "yes" as "keep" would be Flow deciding to store somebody's words for them.
+            history = take("history", _text)
+            if history is not None and history not in HISTORY_CHOICES:
+                self.faults.append("history")
+                history = None
+            self.history = history
+            playback = raw.get("playback")
+            if playback is None:
+                self.keep_audio_session = True
+            elif isinstance(playback, bool):
+                self.keep_audio_session = playback
+            else:
+                self.keep_audio_session = False
+                self.faults.append("playback")
+            self.dev_vocab = take("dev_vocab", _flag, True)
+            self.display_name = take("display_name", _text, "")[:60]
+            days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
+            if days not in HISTORY_DAYS:
+                self.faults.append("history_days")
+                days = HISTORY_DAYS_DEFAULT
+            self.history_days = days
+            self.pairs = take("pairs", lambda v, _d: _counter(v), Counter())
+            self.misroutes = take("misroutes", lambda v, _d: _counter(v), Counter())
+            # `stored=[]` because JSON has no set: `save` writes this one as a sorted list,
+            # so the file's spelling of "nothing dismissed" is [] and must read as clean.
+            self.dismissed = take("dismissed", lambda v, _d: _text_set(v), set(), stored=[])
+            self.loaded = True
+            return True
 
     def style_keys(self) -> tuple[str, ...]:
         """Every style this profile can select: the built-ins, then the user's own."""
@@ -1092,16 +1157,13 @@ class Profile:
             # itself differently every launch is one nobody can diff.
             "dismissed": sorted(self.dismissed)[:MAX_PAIRS],
         }
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            # Written whole then moved, so a crash mid-write cannot leave a profile
-            # that loads as garbage and silently resets someone's calibration.
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-            tmp.replace(self.path)
-            return True
-        except OSError:
-            return False
+        with self._io_lock:
+            try:
+                text = json.dumps(payload, indent=1, allow_nan=False)
+                _atomic_write_text(self.path, text)
+                return True
+            except (OSError, ValueError):
+                return False
 
     # -- what was measured -------------------------------------------------
 

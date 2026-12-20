@@ -50,14 +50,18 @@ def _authorize(client_id, browser, cancel):
         def do_GET(self):
             url = urlsplit(self.path)
             fields = parse_qs(url.query)
-            valid = url.path == "/" and fields.get("state") == [state]
+            states = fields.get("state", [])
+            codes = fields.get("code", [])
+            valid = url.path == "/" and len(states) == 1 and states[0] == state
+            has_error = "error" in fields
+            accept = valid and (has_error or len(codes) == 1)
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(b"Return to Flow." if valid else b"Invalid request.")
-            if valid:
-                result.append(None if "error" in fields else fields.get("code", [None])[0])
+            self.wfile.write(b"Return to Flow." if accept else b"Invalid request.")
+            if accept:
+                result.append(None if has_error else codes[0])
 
     class Listener(HTTPServer):
         def handle_error(self, *args):
@@ -101,7 +105,9 @@ class GoogleDrive:
             if exc.code in (400, 401):
                 raise SignInError("Access expired. Reconnect to Google.") from None
             raise
-        if tokens.get("scope", SCOPE).split() != [SCOPE]:
+        scope = (tokens.get("scope") if params.get("grant_type") == "authorization_code"
+                 else tokens.get("scope", SCOPE))
+        if not isinstance(scope, str) or scope.split() != [SCOPE]:
             raise SignInError("Drive app data access is required. Reconnect to Google.")
         drive = Drive(self.request, tokens["access_token"])
         user = drive.get("about", fields="user(permissionId,emailAddress,displayName,photoLink)")["user"]
@@ -131,8 +137,17 @@ class GoogleDrive:
     def photo(self, identity, refresh):
         _, user = self._refresh(identity, refresh)
         link = user.get("photoLink") or ""
-        url = urlsplit(link)
-        if url.scheme != "https" or not url.netloc.endswith(".googleusercontent.com"):
+        if not isinstance(link, str):
+            return ""
+        try:
+            url = urlsplit(link)
+            port = url.port
+        except ValueError:
+            return ""
+        host = (url.hostname or "").lower()
+        if (url.scheme != "https" or url.username or url.password
+                or port is not None
+                or not (host and not host.startswith(".") and host.endswith(".googleusercontent.com"))):
             return ""
         # The public thumbnail must never receive the Drive Authorization header.
         limit = 256 * 1024

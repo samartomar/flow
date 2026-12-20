@@ -148,3 +148,86 @@ class TestOfflineSettings(unittest.TestCase):
         device.profile.theme = "system"
         self.request(device, "apply", 400, file=file, choices=["theme"], reviewed=preview["changes"])
         self.assertEqual(device.profile.theme, "system")
+
+    def test_merge_removes_inline_comment_and_handles_duplicates(self):
+        from flow import portable
+
+        text = "semir -> Samir # keep note\nSEMIR -> Other # duplicate\nKeepTerm # comment\n"
+        merged = portable._merge(text, {"pair:semir": None, "term:keepterm": "KeepTerm"})
+        self.assertNotIn("# keep note", merged)
+        self.assertNotIn("Other", merged)
+        self.assertEqual(merged.strip(), "KeepTerm # comment")
+
+        merged_dup = portable._merge(
+            "semir -> Old1 # note\nSEMIR -> Old2\n",
+            {"pair:semir": ["semir", "Samir"]},
+        )
+        self.assertEqual(merged_dup.strip(), "semir -> Samir # note")
+
+    def test_apply_raises_distinct_error_for_unrepresentable_entry_and_cleans_staged(self):
+        import tempfile
+        from pathlib import Path
+        from flow import portable
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            p = Profile(root / "profile.json")
+            lex = root / "lexicon.txt"
+            doc = {"version": 1, "preferences": {"theme": "dark"}, "terms": ["Valid"]}
+            # Inject an unrepresentable entry into choices/preview to exercise error path
+            with patch.object(
+                portable, "preview",
+                return_value={"changes": [{"key": "term:bad", "local": None, "incoming": "a # b"}], "skipped": []},
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    portable.apply(p, lex, doc, ["term:bad"])
+                self.assertNotIn("Dictionary full", str(ctx.exception))
+
+            # finish_transfer failure must still unlink staged without masking original error
+            doc2 = {"version": 1, "preferences": {"theme": "dark"}, "terms": ["Valid"]}
+            preview = portable.preview(p, lex, doc2)
+            orig_replace = Path.replace
+
+            def fail_lex_replace(self_path, target):
+                if target == lex:
+                    raise OSError("disk full")
+                return orig_replace(self_path, target)
+
+            with patch.object(Path, "replace", fail_lex_replace), \
+                    patch.object(p, "finish_transfer", side_effect=OSError("journal locked")):
+                with self.assertRaises(OSError) as ctx:
+                    portable.apply(p, lex, doc2, [r["key"] for r in preview["changes"]])
+                self.assertIn("disk full", str(ctx.exception))
+            self.assertEqual([f for f in root.iterdir() if f.name.startswith("tmp")], [])
+
+    def test_exports_rejects_traversal_creates_folder_and_unlinks_partial(self):
+        import tempfile
+        from pathlib import Path
+        from flow.exports import save_download
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch("flow.exports.Path.home", return_value=root):
+                for bad_stem, bad_suffix in (
+                    ("../escape", ".txt"),
+                    ("sub/file", ".txt"),
+                    ("sub\\file", ".txt"),
+                    ("a\0b", ".txt"),
+                    ("", ".txt"),
+                    ("good", "/evil"),
+                    ("good", "..txt"),
+                ):
+                    with self.assertRaises(ValueError):
+                        save_download(bad_stem, bad_suffix, b"data")
+
+                # Creates missing Downloads directory automatically.
+                name = save_download("export", ".json", b"{}")
+                self.assertTrue((root / "Downloads" / name).exists())
+
+                # Unlinks partial file when write fails.
+                class FailingBytes:
+                    def __len__(self):
+                        return 1
+                with self.assertRaises(TypeError):
+                    save_download("partial", ".json", FailingBytes())
+                self.assertFalse((root / "Downloads" / "partial.json").exists())

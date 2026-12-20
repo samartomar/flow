@@ -1369,6 +1369,117 @@ class TestTheClassicSurface(unittest.TestCase):
         p._paste_last.assert_called_once_with()
 
 
+class TestHistoryHardeningAndPerf(unittest.TestCase):
+    def test_pause_race_inside_append_and_off_race_inside_revise(self):
+        h = kept(self)
+        h.set_playback(True)
+        h.flush()
+        gate = threading.Event()
+        h._ops.put((gate.wait, (), None))
+        entry = h.add(DICTATED, "secret paused", playback=(h.playback_epoch, b"ab"))
+        h.set_paused(True)
+        gate.set()
+        h.flush()
+        self.assertEqual(h.entries(), [])
+        self.assertIsNone(h.audio(entry["id"]))
+
+        h.set_paused(False)
+        kept_entry = h.add(DICTATED, "before off")
+        h.flush()
+        gate2 = threading.Event()
+        h._ops.put((gate2.wait, (), None))
+        h.revise(kept_entry["id"], text="revised after off")
+        h.profile.history = OFF
+        gate2.set()
+        h.flush()
+        self.assertEqual(h.entries(), [])
+
+    def test_update_and_revise_validate_fields_and_truncate(self):
+        h = kept(self)
+        entry = h.add(DICTATED, "initial")
+        updated = h.update(
+            entry["id"],
+            text="updated",
+            words=True,
+            secs=float("nan"),
+            outcome="bogus",
+            word_scores=[
+                {"word": "ok", "score": -0.5, "scale": "token"},
+                {"word": "bad", "score": float("nan"), "scale": "token"},
+                {"word": "bad2", "score": 0.1, "scale": "other"},
+            ],
+            note="x" * (history.MAX_TEXT + 50),
+        )
+        self.assertNotIn("words", updated)
+        self.assertNotIn("secs", updated)
+        self.assertNotIn("outcome", updated)
+        self.assertEqual(updated["word_scores"], [{"word": "ok", "score": -0.5, "scale": "token"}])
+        self.assertEqual(len(updated["note"]), history.MAX_TEXT)
+
+        h.revise(entry["id"], outcome="bogus", words="many", secs=float("inf"))
+        got = h.get(entry["id"])
+        self.assertNotIn("words", got)
+        self.assertNotIn("secs", got)
+        self.assertNotIn("outcome", got)
+
+    def test_permissions_and_symlink_refusal(self):
+        import os
+
+        where = folder(self) / ".flow"
+        profile = Profile(where / "profile.json")
+        profile.history = KEEP
+        h = History(where / "history.jsonl", profile)
+        self.addCleanup(h.flush)
+        h.add(DICTATED, "private")
+        h.flush()
+        if os.name == "posix":
+            self.assertEqual(where.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(h.path.stat().st_mode & 0o777, 0o600)
+            h.update(h.entries()[0]["id"], text="rewritten")
+            self.assertEqual(h.path.stat().st_mode & 0o777, 0o600)
+
+            victim = where / "victim.txt"
+            victim.write_text("keep", encoding="utf-8")
+            link = where / "link.jsonl"
+            link.symlink_to(victim)
+            h2 = History(link, profile)
+            self.addCleanup(h2.flush)
+            h2.add(DICTATED, "blocked")
+            h2.flush()
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep")
+            self.assertTrue(h2.error)
+
+    def test_forget_and_sweep_retry_windows_sharing_violation(self):
+        where = folder(self)
+        path = where / "history.jsonl"
+        path.write_text(json.dumps(make_entry(DICTATED, "old")) + "\n", encoding="utf-8")
+        profile = Profile(where / "profile.json")
+        profile.history = OFF
+        locked = PermissionError("locked")
+        locked.winerror = 32
+        unlink = Path.unlink
+        calls = []
+
+        def retry_unlink(self_path, missing_ok=False):
+            if self_path == path and not calls:
+                calls.append(self_path)
+                raise locked
+            return unlink(self_path, missing_ok=missing_ok)
+
+        with mock.patch.object(Path, "unlink", retry_unlink):
+            h = History(path, profile)
+        self.assertEqual(calls, [path])
+        self.assertFalse(path.exists())
+        self.assertEqual(h.error, "")
+
+    def test_entries_limit_early_stop(self):
+        h = kept(self)
+        for i in range(5):
+            h.add(DICTATED, f"item {i}")
+        self.assertEqual([e["text"] for e in h.entries(limit=2)], ["item 4", "item 3"])
+        self.assertEqual(h.entries(limit=0), [])
+
+
 class TestContinueInFlow(unittest.TestCase):
     def test_asks_footer_carries_the_conversation_to_the_page(self):
         p = panel_pill(mode=CONVERSE)

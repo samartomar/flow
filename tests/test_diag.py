@@ -469,3 +469,54 @@ class TestVersionProbesRunAResolvedPath(unittest.TestCase):
         from flow import diag as diag_mod
 
         self.assertIsNone(diag_mod._resolved_cli("definitely-not-a-cli"))
+
+
+class TestDiagHardeningAndPerf(Temp):
+    def test_safe_rejects_non_finite_floats_and_trailing_newlines(self):
+        d = Diag(self.path)
+        d.write("test\n", ms=float("nan"), confidence=float("inf"), reason="ok\n")
+        row = self.lines()[0]
+        self.assertEqual(row["kind"], REFUSED)
+        self.assertEqual(row["ms"], REFUSED)
+        self.assertEqual(row["confidence"], REFUSED)
+        self.assertEqual(row["reason"], REFUSED)
+
+    def test_close_prevents_late_writes_from_touching_disk(self):
+        d = Diag(self.path, background=True)
+        d.write("test", ms=1)
+        d.close()
+        before = self.path.read_text(encoding="utf-8") if self.path.exists() else ""
+        with mock.patch.object(d, "_append_batch") as append:
+            d.write("test", ms=2)
+        append.assert_not_called()
+        after = self.path.read_text(encoding="utf-8") if self.path.exists() else ""
+        self.assertEqual(before, after)
+
+    def test_permissions_and_symlink_refusal(self):
+        import os
+
+        private_dir = self.dir / ".flow"
+        trace = private_dir / "diag.jsonl"
+        Diag(trace).write("test", ms=1)
+        if os.name == "posix":
+            self.assertEqual(private_dir.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(trace.stat().st_mode & 0o777, 0o600)
+            target = self.dir / "victim.txt"
+            target.write_text("keep", encoding="utf-8")
+            link = self.dir / "link.jsonl"
+            link.symlink_to(target)
+            d = Diag(link)
+            d.write("test", ms=1)
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+            self.assertTrue(d.error)
+
+    def test_chip_is_cached_on_mac(self):
+        from flow import diag as diag_mod
+
+        diag_mod._CHIP_CACHE = None
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch("subprocess.run", return_value=mock.Mock(stdout="Apple M5 Pro\n")) as run:
+            self.assertEqual(diag_mod.chip(), "Apple-M5-Pro")
+            self.assertEqual(diag_mod.chip(), "Apple-M5-Pro")
+        run.assert_called_once()
+        diag_mod._CHIP_CACHE = None

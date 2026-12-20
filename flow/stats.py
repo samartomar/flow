@@ -36,6 +36,8 @@ the one place someone would check it.
 from __future__ import annotations
 
 import json
+import math
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,10 +110,25 @@ def _midnight(now: float) -> float:
     having, not about a meridian. `tm_isdst=-1` hands the question of which side of a
     clock change this is back to the C library, which is the only thing that knows.
     """
-    local = time.localtime(now)
-    return time.mktime(
-        (local.tm_year, local.tm_mon, local.tm_mday, 0, 0, 0, 0, 0, -1)
-    )
+    try:
+        local = time.localtime(now)
+        return time.mktime(
+            (local.tm_year, local.tm_mon, local.tm_mday, 0, 0, 0, 0, 0, -1)
+        )
+    except (OSError, OverflowError, ValueError):
+        local = time.localtime()
+        return time.mktime(
+            (local.tm_year, local.tm_mon, local.tm_mday, 0, 0, 0, 0, 0, -1)
+        )
+
+
+def _clock_str(ts: float | None) -> str | None:
+    if ts is None or isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+        return None
+    try:
+        return time.strftime("%H:%M", time.localtime(ts))
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -171,6 +188,96 @@ class Reading:
         return self.today.found or self.life.found
 
 
+def _parse_line(
+    raw: bytes,
+    start: float,
+    words: int,
+    ms: int,
+    oldest: float | None,
+    unreadable: int,
+) -> tuple[int, int, float | None, int]:
+    if not raw.strip():
+        return words, ms, oldest, unreadable
+    try:
+        record = json.loads(raw)
+    except UnicodeDecodeError:
+        try:
+            record = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            return words, ms, oldest, unreadable + 1
+    except ValueError:
+        return words, ms, oldest, unreadable + 1
+    if not isinstance(record, dict):
+        return words, ms, oldest, unreadable + 1
+    when = record.get("t")
+    if isinstance(when, (int, float)) and not isinstance(when, bool) and math.isfinite(when):
+        if oldest is None or when < oldest:
+            oldest = when
+    else:
+        if record.get("kind") == RECORD:
+            unreadable += 1
+        return words, ms, oldest, unreadable
+    if record.get("kind") != RECORD or when < start:
+        return words, ms, oldest, unreadable
+    n, span = record.get("words"), record.get("ms")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        return words, ms, oldest, unreadable + 1
+    words += n
+    if (
+        isinstance(span, (int, float))
+        and not isinstance(span, bool)
+        and math.isfinite(span)
+        and span > 0
+    ):
+        ms += int(span)
+    return words, ms, oldest, unreadable
+
+
+def _scan_file(
+    file: Path,
+    start: float,
+    words: int,
+    ms: int,
+    oldest: float | None,
+    unreadable: int,
+    offset: int = 0,
+) -> tuple[bool, int, int, float | None, int, int, int, int, float | None, int]:
+    """Stream `file` from `offset`, tracking committed state up to the last complete line."""
+    try:
+        fh = file.open("rb")
+    except OSError:
+        return False, words, ms, oldest, unreadable, offset, words, ms, oldest, unreadable
+    committed = (offset, words, ms, oldest, unreadable)
+    try:
+        with fh:
+            if offset:
+                fh.seek(offset)
+            while True:
+                raw = fh.readline()
+                if not raw:
+                    break
+                words, ms, oldest, unreadable = _parse_line(
+                    raw, start, words, ms, oldest, unreadable
+                )
+                if raw.endswith(b"\n"):
+                    committed = (fh.tell(), words, ms, oldest, unreadable)
+    except OSError:
+        pass
+    return (True, words, ms, oldest, unreadable, *committed)
+
+
+def _stat_stamp(file: Path) -> tuple[int, int, int] | None:
+    try:
+        st = file.stat()
+    except OSError:
+        return None
+    return (getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000)), st.st_size, getattr(st, "st_ino", 0))
+
+
+_TODAY_CACHE_LOCK = threading.Lock()
+_TODAY_CACHE: dict[str, dict] = {}
+
+
 def read_today(path: Path | str | None = None, now: float | None = None) -> Today:
     """Count today's dictation out of the trace, and know when it cannot see all of it.
 
@@ -192,70 +299,22 @@ def read_today(path: Path | str | None = None, now: float | None = None) -> Toda
     Never raises. Every failure narrows what can be said rather than ending the command:
     a trace is a diagnostic, and one that can take `--stats` down with it has stopped
     being one.
-
-    Every line is parsed rather than pre-filtered on the record name, and that choice has
-    a price worth stating: measured 2026-08-15 on this machine, both generations full —
-    2.0 MB, ~18,000 records, which is the ceiling `diag.MAX_BYTES` sets — this costs
-    **67 ms**. A substring test before `json.loads` would cut most of it and would also
-    walk silently past the one line most likely to be broken, the half-written last one,
-    which is precisely the line P2 says to report. `flow --stats` is a one-shot and the
-    Help sheet opens on a click, so 67 ms buys the honesty at a price nobody is waiting
-    on; the version row beside it already costs ~55 ms at every launch.
     """
     path = Path(path) if path is not None else diag.DEFAULT_PATH
-    now = time.time() if now is None else now
+    if now is None or isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        now = time.time()
     start = _midnight(now)
-    # `.jsonl` -> `.jsonl.1`, spelled the way `Diag._rotate_if_needed` spells it. Asked
-    # of the same expression rather than hardcoded, so a rename there moves both.
     rotated = path.with_suffix(path.suffix + ".1")
 
     words = ms = unreadable = 0
     found = False
     oldest: float | None = None
     for file in (rotated, path):
-        try:
-            text = file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        found = True
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                # A half-written last line is the ordinary way to get here: the trace is
-                # appended to by a process that may be killed mid-write.
-                #
-                # Counted whatever day it came from, because a line that will not parse
-                # has no timestamp to place it in one. The warning it produces is
-                # therefore conservative — it may be about yesterday — and that is the
-                # right way round: "the count may be low" over-warns, and silence about
-                # evidence that was skipped is the failure P2 exists to prevent.
-                unreadable += 1
-                continue
-            if not isinstance(record, dict):
-                unreadable += 1
-                continue
-            when = record.get("t")
-            if isinstance(when, (int, float)) and not isinstance(when, bool):
-                if oldest is None or when < oldest:
-                    oldest = when
-            else:
-                # A record with no usable clock cannot be placed in a day, so it is
-                # counted as unreadable rather than folded into today or dropped.
-                if record.get("kind") == RECORD:
-                    unreadable += 1
-                continue
-            if record.get("kind") != RECORD or when < start:
-                continue
-            n, span = record.get("words"), record.get("ms")
-            if isinstance(n, bool) or not isinstance(n, int) or n < 0:
-                unreadable += 1
-                continue
-            words += n
-            if isinstance(span, (int, float)) and not isinstance(span, bool) and span > 0:
-                ms += int(span)
+        ok, words, ms, oldest, unreadable, *_ = _scan_file(
+            file, start, words, ms, oldest, unreadable
+        )
+        if ok:
+            found = True
 
     try:
         was_rotated = rotated.exists()
@@ -263,6 +322,84 @@ def read_today(path: Path | str | None = None, now: float | None = None) -> Toda
         was_rotated = False
     since = oldest if (was_rotated and oldest is not None and oldest > start) else None
     return Today(words=words, ms=ms, since=since, found=found, unreadable=unreadable)
+
+
+def _read_today_cached(path: Path | str | None = None, now: float | None = None) -> Today:
+    path = Path(path) if path is not None else diag.DEFAULT_PATH
+    if now is None or isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        now = time.time()
+    start = _midnight(now)
+    rotated = path.with_suffix(path.suffix + ".1")
+    rot_stamp = _stat_stamp(rotated)
+    live_stamp = _stat_stamp(path)
+    cache_key = str(path)
+
+    with _TODAY_CACHE_LOCK:
+        cached = _TODAY_CACHE.get(cache_key)
+        if cached and cached["start"] == start and cached["rot_stamp"] == rot_stamp:
+            if cached["live_stamp"] == live_stamp:
+                return cached["today"]
+            if (
+                live_stamp is not None
+                and cached["live_stamp"] is not None
+                and live_stamp[2] == cached["live_stamp"][2]
+                and live_stamp[1] >= cached["live_offset"]
+            ):
+                base_words, base_ms, base_oldest, base_unreadable = cached["committed_state"]
+                ok, words, ms, oldest, unreadable, off, cw, cms, col, cunr = _scan_file(
+                    path,
+                    start,
+                    base_words,
+                    base_ms,
+                    base_oldest,
+                    base_unreadable,
+                    offset=cached["live_offset"],
+                )
+                found = cached["found"] or ok
+                was_rotated = rot_stamp is not None
+                since = oldest if (was_rotated and oldest is not None and oldest > start) else None
+                today = Today(words=words, ms=ms, since=since, found=found, unreadable=unreadable)
+                _TODAY_CACHE[cache_key] = {
+                    "start": start,
+                    "rot_stamp": rot_stamp,
+                    "live_stamp": live_stamp,
+                    "live_offset": off,
+                    "committed_state": (cw, cms, col, cunr),
+                    "found": found,
+                    "today": today,
+                }
+                return today
+
+    words = ms = unreadable = 0
+    found = False
+    oldest: float | None = None
+    ok, words, ms, oldest, unreadable, *_ = _scan_file(
+        rotated, start, words, ms, oldest, unreadable
+    )
+    if ok:
+        found = True
+    ok, words, ms, oldest, unreadable, off, cw, cms, col, cunr = _scan_file(
+        path, start, words, ms, oldest, unreadable
+    )
+    if ok:
+        found = True
+    was_rotated = rot_stamp is not None
+    since = oldest if (was_rotated and oldest is not None and oldest > start) else None
+    today = Today(words=words, ms=ms, since=since, found=found, unreadable=unreadable)
+
+    with _TODAY_CACHE_LOCK:
+        if len(_TODAY_CACHE) >= 8:
+            _TODAY_CACHE.clear()
+        _TODAY_CACHE[cache_key] = {
+            "start": start,
+            "rot_stamp": rot_stamp,
+            "live_stamp": live_stamp,
+            "live_offset": off,
+            "committed_state": (cw, cms, col, cunr),
+            "found": found,
+            "today": today,
+        }
+    return today
 
 
 def read_lifetime(path: Path | str | None = None) -> Lifetime:
@@ -286,7 +423,7 @@ def read_lifetime(path: Path | str | None = None) -> Lifetime:
     if not there:
         return Lifetime()
     profile = profile_mod.Profile(path)
-    loaded = profile.load()
+    loaded = bool(getattr(profile, "loaded", False))
     words, ms = profile.words_dictated, profile.dictated_ms
     return Lifetime(
         words=words,
@@ -332,8 +469,8 @@ def lines(reading: Reading) -> list[str]:
     # and one that owns the count in the typing sentence. A part-day has no possessive
     # that reads as English — "since 09:14's 320 words" — so it gets a demonstrative.
     when, mine = "today", "today's"
-    if not today.whole_day:
-        clock = time.strftime("%H:%M", time.localtime(today.since))
+    clock = _clock_str(today.since) if not today.whole_day else None
+    if clock is not None:
         when, mine = f"since {clock}", "those"
         out.append(
             f"the trace has rotated, so it reaches back only to {clock} - what follows "
@@ -417,10 +554,10 @@ def today_note(trace: Path | str | None = None, now: float | None = None) -> str
     regenerated every time so that what it says is true now rather than true when Flow
     started, and a word count is the row on it that changes fastest.
     """
-    today = read_today(trace, now)
+    today = _read_today_cached(trace, now)
     if not today.found or not today.words:
         return None
-    when = ("today" if today.whole_day
-            else "since " + time.strftime("%H:%M", time.localtime(today.since)))
+    clock = None if today.whole_day else _clock_str(today.since)
+    when = "today" if clock is None else f"since {clock}"
     return (f"Dictated {when}: {today.words:,} words - about "
             f"{_typing(today.words)} of typing at {TYPING_WPM} wpm")

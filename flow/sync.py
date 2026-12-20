@@ -1,9 +1,12 @@
 """One account per running core. Only local capture and apply cross the Home bridge."""
 import hashlib
 import json
+import math
+import os
 import secrets
 import threading
 import time
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import portable, reconcile
@@ -15,10 +18,18 @@ LOCAL_ACTIONS = {"reset", "resume", "recover", "restore", "forget"}
 
 def _write(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        temp = path.parent / file.name
-        file.write(json.dumps(data).encode())
-    temp.replace(path)
+    temp = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temp = Path(file.name)
+            if os.name == "posix":
+                os.fchmod(file.fileno(), 0o600)
+            file.write(json.dumps(data, allow_nan=False).encode())
+        temp.replace(path)
+    except BaseException:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+        raise
 
 
 def _read(path):
@@ -40,15 +51,33 @@ class Sync:
         self.stop = threading.Event()
         self.error = ""
         self.review = None
-        self.account = _read(self.active)
-        if self.account.get("client") != google.client_id:
-            self.account = {}
-        self.state = _read(self.path) if self.account else {}
-        if self.state.get("daily") and (
-                self.state["daily"] is not True or not self.state.get("categories")
-                or not isinstance(self.state.get("attempt"), (float, int))
-                or not isinstance(self.state.get("base"), dict)):
-            raise ValueError("Invalid sync schedule")
+        account = _read(self.active)
+        if (not isinstance(account, dict) or account.get("client") != google.client_id
+                or not isinstance(account.get("id"), str)):
+            account = {}
+        self.account = account
+        if self.account:
+            try:
+                state = _read(self.path)
+            except (OSError, ValueError):
+                state = {}
+                self.error = "Could not read saved sync state. Check settings and try Sync Now."
+            else:
+                if not isinstance(state, dict):
+                    state = {}
+                    self.error = "Could not read saved sync state. Check settings and try Sync Now."
+                elif state.get("daily"):
+                    attempt = state.get("attempt")
+                    if (state["daily"] is not True or not state.get("categories")
+                            or isinstance(attempt, bool)
+                            or not isinstance(attempt, (float, int))
+                            or not math.isfinite(attempt)
+                            or not isinstance(state.get("base"), dict)):
+                        state = {}
+                        self.error = "Invalid sync schedule. Check settings and try Sync Now."
+            self.state = state
+        else:
+            self.state = {}
 
         self.tick()
         threading.Thread(target=self._schedule, daemon=True).start()
@@ -59,7 +88,8 @@ class Sync:
 
     def tick(self):
         with self.lock:
-            if (self.stop.is_set() or self.busy or self.review or not self.state.get("daily")
+            if (self.stop.is_set() or self.busy or self.disconnecting or self.review
+                    or not self.state.get("daily")
                     or self.clock() < self.state["attempt"] + 86400):
                 return
             try:
@@ -67,7 +97,7 @@ class Sync:
             except OSError:
                 self.error = "Cannot save the schedule. Check disk access."
                 return
-            self.command({"action": "sync"})
+        self.command({"action": "sync"})
 
     def _save(self, **changes):
         state = self.state | changes
@@ -84,8 +114,9 @@ class Sync:
         return self.folder / (self.key + ".json")
 
     def close(self):
-        self.cancel.set()
-        self.stop.set()
+        with self.lock:
+            self.cancel.set()
+            self.stop.set()
 
     def check(self):
         if self.cancel.is_set():
@@ -141,10 +172,12 @@ class Sync:
                 self.error = ""
                 if self.account:
                     self.disconnecting = True
-                    self.state = {}
                     try:
+                        try:
+                            self.vault.delete(self.key)
+                        except (KeyError, FileNotFoundError):
+                            pass
                         _write(self.active, {})
-                        self.vault.delete(self.key)
                         self.account = self.state = {}
                         self.disconnecting = False
                     except Exception:
@@ -169,7 +202,8 @@ class Sync:
             result = self._status()
             base = self.state.get("base")
             resets = self.state.get("resets", [])
-        if result["categories"] and not result["busy"]:
+            stopped = self.stop.is_set()
+        if result["categories"] and not result["busy"] and not stopped:
             try:
                 local = self.home.api._call(lambda: self.capture(result["categories"]))
                 saved = portable.flatten(base)
@@ -262,7 +296,7 @@ class Sync:
                 else:
                     raise SignInError("Settings changed. Preview recovery again.")
                 return
-            categories = self.state["categories"]
+            categories = self.state.get("categories", [])
             current = self.capture(categories)
             values = portable.flatten(current)
             keys = set(body["keys"])
@@ -332,7 +366,7 @@ class Sync:
         approving = body["action"] == "approve"
         if approving and (not review or review.get("recovery") or body.get("preview") != review["id"]):
             raise SignInError("Preview expired. Review again with Sync Now.")
-        categories = review["categories"] if approving else body.get("categories", state["categories"])
+        categories = review["categories"] if approving else body.get("categories", state.get("categories", []))
         if not isinstance(categories, list) or not categories:
             raise SignInError("Choose categories first.")
         choices = body.get("choices", []) if approving else []
@@ -382,7 +416,7 @@ class Sync:
                     raise SignInError("Settings changed. Review again with Sync Now.")
                 if not isinstance(choices, list) or set(choices) - {row["choice"] for row in changes}:
                     raise ValueError("Invalid choices")
-            elif categories != state["categories"] or changes:
+            elif categories != state.get("categories", []) or changes:
                 with self.lock:
                     self.check()
                     self.review = dict(id=secrets.token_hex(16), files=fingerprint, resets=resets, categories=categories,

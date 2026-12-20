@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from . import answer_styles, clean, kinds, languages, lexicon
+from .history import retry_sharing
 from .profile import REFINE_KIND_DEFAULT, THEME_DEFAULT, THEMES
 
 DEFAULTS = dict(theme=THEME_DEFAULT, cleanup_level=clean.DEFAULT_CLEANUP,
@@ -146,22 +148,27 @@ def preview(profile, path, document):
 
 def _merge(text, selected):
     # Keep local comments, line endings, ordering, and unrelated lines intact.
+    pending = {key: value for key, value in selected.items() if value is not None}
     removed = {key for key, value in selected.items() if value is None}
+    handled = set()
     lines = text.splitlines(keepends=True)
     for index, line in enumerate(lines):
         for key in _entries(*lexicon.entries(line)):
-            if key in selected:
+            if key in removed:
+                lines[index] = ""
+            elif key in pending:
                 comment = line.partition("#")[2].rstrip("\r\n")
                 ending = line[len(line.rstrip("\r\n")):]
-                replacement = "" if key in removed else _line(selected.pop(key))
-                lines[index] = replacement + (" # " + comment.strip() if "#" in line else "") + ending
-    for key in removed:
-        selected.pop(key, None)
+                lines[index] = (_line(pending.pop(key))
+                                + (" # " + comment.strip() if "#" in line else "") + ending)
+                handled.add(key)
+            elif key in handled:
+                lines[index] = ""
     merged = "".join(lines)
-    if selected:
-        if merged and not merged.endswith("\n"):
+    if pending:
+        if merged and not merged.endswith(("\n", "\r")):
             merged += "\n"
-        merged += "".join(_line(v) + "\n" for v in selected.values())
+        merged += "".join(_line(v) + "\n" for v in pending.values())
     return merged
 
 
@@ -186,29 +193,55 @@ def apply(profile, path, document, choices, *, remove=()):
             expected.pop(key, None)
         merged = _merge(text, entries)
         if _entries(*lexicon.entries(merged)) != expected:
-            raise ValueError("Dictionary full. Select fewer entries.")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-            staged = Path(handle.name)
-            handle.write(merged.encode())
-    if staged and settings:
-        profile.begin_transfer(staged)
+            raise ValueError("Dictionary contains invalid or conflicting entries.")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                staged = Path(handle.name)
+                if os.name == "posix":
+                    os.fchmod(handle.fileno(), 0o600)
+                handle.write(merged.encode())
+        except BaseException:
+            if staged is not None:
+                try:
+                    retry_sharing(lambda: staged.unlink(missing_ok=True))
+                except OSError:
+                    pass
+            raise
+    begun = False
+    active_exc = None
     try:
+        if staged and settings:
+            profile.begin_transfer(staged)
+            begun = True
         for key, value in settings.items():
             setattr(profile, key, value)
         if settings and not profile.save():
             raise OSError("Cannot save preferences.")
         if staged:
-            staged.replace(path)
-    except OSError:
-        for key, value in old.items():
-            setattr(profile, key, value)
+            retry_sharing(lambda: staged.replace(path))
+    except BaseException as exc:
+        active_exc = exc
+        if isinstance(exc, OSError):
+            for key, value in old.items():
+                setattr(profile, key, value)
         raise
     finally:
-        if staged and settings:
-            profile.finish_transfer()
+        cleanup_exc = active_exc
+        if begun:
+            try:
+                profile.finish_transfer()
+            except Exception as exc:
+                if cleanup_exc is None:
+                    cleanup_exc = exc
         if staged:
-            staged.unlink(missing_ok=True)
+            try:
+                retry_sharing(lambda: staged.unlink(missing_ok=True))
+            except OSError as exc:
+                if cleanup_exc is None:
+                    cleanup_exc = exc
+        if active_exc is None and cleanup_exc is not None:
+            raise cleanup_exc
 
 
 def flatten(document):

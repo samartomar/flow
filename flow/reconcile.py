@@ -6,6 +6,8 @@ import secrets
 from . import portable
 from .google_drive import SignInError
 
+MAX_TOMBSTONES = 512
+
 
 def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -73,10 +75,12 @@ def merge(state, local, remote, clocks, categories, choices):
         options = remote.get(key, [])
         revision = clocks.get(key, {})
         if key in previous and _join([previous[key], revision]) != revision:
-            raise SignInError("Drive is missing a previous revision. Try Sync Now again.")
+            raise SignInError(
+                "Drive is missing an older sync revision. Disconnect and reconnect to Google to resync."
+            )
         if (portable.category(key) not in categories or key in state.get("excluded", [])
                 or key in portable.FIELDS and key not in local):
-            if len(options) > 1:
+            if portable.category(key) not in categories and len(options) > 1:
                 raise SignInError("Include the conflicting category to review all Drive copies.")
             if options:
                 values[key] = options[0]
@@ -100,4 +104,16 @@ def merge(state, local, remote, clocks, categories, choices):
         values[key] = value
         if remote.get(key) != [value]:
             clocks[key] = revision | {device: revision.get(device, 0) + 1}
+    # Bound tombstone retention so deleted dictionary entries do not grow unbounded.
+    resets = set(state.get("resets", []))
+    tombstones = [k for k, v in values.items() if v is None]
+    if len(tombstones) > MAX_TOMBSTONES:
+        evictable = sorted(
+            (k for k in tombstones if k not in resets and k not in local),
+            key=lambda k: (sum(clocks.get(k, {}).values()), k),
+        )
+        excess = len(tombstones) - MAX_TOMBSTONES
+        for doomed in evictable[:excess]:
+            values.pop(doomed, None)
+            clocks.pop(doomed, None)
     return publication(values, clocks), conflicts, device
