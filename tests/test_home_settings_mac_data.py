@@ -419,7 +419,12 @@ class TestThisMacApi(unittest.TestCase):
             status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": True})
             self.assertEqual(status, 200)
             self.assertTrue(page["this_mac"]["open_at_login"])
-            expected = subprocess.list2cmdline([sys.executable, "-m", "flow"])
+            exe = Path(sys.executable)
+            pythonw = exe.with_name("pythonw.exe")
+            expected_exe = (str(pythonw)
+                            if exe.name.lower() == "python.exe" and pythonw.is_file()
+                            else sys.executable)
+            expected = subprocess.list2cmdline([expected_exe, "-m", "flow"])
             self.assertEqual(values, {"com.samartomar.flow": expected})
             winreg.CreateKey.assert_called_with(
                 winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run")

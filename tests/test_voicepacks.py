@@ -132,17 +132,24 @@ class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):
 
     def test_a_mac_started_from_finder_looks_where_uv_installs_itself(self):
         # launchd's PATH has no ~/.local/bin or /opt/homebrew/bin, which is where uv is.
+        import contextlib
+        import os
+
         seen = {}
 
         def which(name, *a, path=None, **k):
             seen["path"] = path
             return "/Users/me/.local/bin/uv" if path and "/wide" in path else None
 
+        # On Windows hosts, ntpath rejects POSIX paths lacking a drive letter.
+        trusted_patch = (mock.patch("flow.refine.trusted", side_effect=lambda p: p)
+                         if os.name == "nt" else contextlib.nullcontext())
         with mock.patch.dict("os.environ", {"PATH": "/usr/bin:/bin"}, clear=True), \
                 mock.patch.object(vp.sys, "platform", "darwin"), \
                 mock.patch.object(vp.sys, "frozen", False, create=True), \
                 mock.patch.object(vp.shutil, "which", which), \
-                mock.patch("flow.refine.search_path", return_value="/usr/bin:/bin:/wide"):
+                mock.patch("flow.refine.search_path", return_value="/usr/bin:/bin:/wide"), \
+                trusted_patch:
             cmd, _why = vp.installer("edge-tts>=7.2")
         self.assertEqual(cmd[0], "/Users/me/.local/bin/uv")
         self.assertEqual(seen["path"], "/usr/bin:/bin:/wide")
