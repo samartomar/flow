@@ -63,6 +63,20 @@ def _choice_rows(profile, catalog) -> list[AskChoiceRow]:
     return rows
 
 
+def _first_diff(a: str, b: str) -> int:
+    limit = min(len(a), len(b))
+    if a[:limit] == b[:limit]:
+        return limit
+    lo, hi = 0, limit
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[:mid] == b[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def version_rows(note) -> list[VersionRow]:
     current = note.versions[-1].id
     rows = []
@@ -70,8 +84,7 @@ def version_rows(note) -> list[VersionRow]:
         version = note.versions[index]
         previous = note.versions[index - 1].text if index else ""
         # Show the changed passage even when every snapshot has the same title.
-        offset = next((i for i, (a, b) in enumerate(zip(previous, version.text)) if a != b),
-                      min(len(previous), len(version.text)))
+        offset = _first_diff(previous, version.text)
         start = version.text.rfind("\n", 0, offset + 1) + 1
         if offset - start > 12:
             start = version.text.rfind(" ", start, offset + 1) + 1

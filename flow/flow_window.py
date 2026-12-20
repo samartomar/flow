@@ -12,10 +12,13 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Callable
+from urllib.parse import urlparse
 
 from . import kinds, theme
 from .exports import save_download
@@ -24,24 +27,48 @@ from .flow_window_model import JobView, answer_style_rows, job_view, perspective
 
 WINDOW_W, WINDOW_H, STRIP_H = 460, 640, 44
 _SYSTEM_THEME = [0.0, False]
+_THEME_LOCK = threading.Lock()
+_THEME_PENDING = False
 _LINK = re.compile(r"\[([^]]+)]\((https?://[^)]+)\)")
+_DOMAIN_LIKE = re.compile(r"(?:https?://)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.I)
 _INLINE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*)")
-_NOTE_INLINE = re.compile(r"`[^`]+`|\*\*[^*]+\*\*|(?<!\*)\*[^*]+\*(?!\*)|<u>[^<]+</u>")
+_NOTE_INLINE = re.compile(
+    r"`[^`]+`|\*\*\*[^*]+\*\*\*|\*\*(?:(?!\*\*).)+\*\*|(?<!\*)\*(?:(?!\*).)+\*(?!\*)|<u>(?:(?!</u>).)+</u>"
+)
+
+
+def _probe_macos_theme() -> None:
+    global _THEME_PENDING
+    dark = False
+    try:
+        answer = subprocess.run(
+            ["defaults", "read", "-g", "AppleInterfaceStyle"],
+            capture_output=True, text=True, timeout=1, check=False,
+        )
+        dark = answer.returncode == 0 and answer.stdout.strip() == "Dark"
+    except OSError:
+        dark = False
+    with _THEME_LOCK:
+        _SYSTEM_THEME[:] = [time.monotonic(), dark]
+        _THEME_PENDING = False
 
 
 def _system_dark() -> bool:
+    global _THEME_PENDING
     now = time.monotonic()
-    if now - _SYSTEM_THEME[0] < 1:
-        return _SYSTEM_THEME[1]
+    with _THEME_LOCK:
+        cached_at, cached_dark = _SYSTEM_THEME
+    if now - cached_at < 2.0:
+        return cached_dark
+    if sys.platform == "darwin":
+        with _THEME_LOCK:
+            if not _THEME_PENDING:
+                _THEME_PENDING = True
+                threading.Thread(target=_probe_macos_theme, daemon=True).start()
+            return _SYSTEM_THEME[1]
     dark = False
     try:
-        if sys.platform == "darwin":
-            answer = subprocess.run(
-                ["defaults", "read", "-g", "AppleInterfaceStyle"],
-                capture_output=True, text=True, timeout=1, check=False,
-            )
-            dark = answer.returncode == 0 and answer.stdout.strip() == "Dark"
-        elif sys.platform == "win32":
+        if sys.platform == "win32":
             import winreg
             with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
@@ -50,16 +77,48 @@ def _system_dark() -> bool:
                 dark = winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
     except OSError:
         dark = False
-    _SYSTEM_THEME[:] = [now, dark]
+    with _THEME_LOCK:
+        _SYSTEM_THEME[:] = [now, dark]
     return dark
 
 
+def _spoofed_link_host(label: str, url: str) -> str:
+    dest = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    if not dest:
+        return ""
+    for match in _DOMAIN_LIKE.finditer(label):
+        shown = match.group(1).lower().removeprefix("www.")
+        if shown != dest and not dest.endswith("." + shown) and not shown.endswith("." + dest):
+            return dest
+    return ""
+
+
+def _confirm_external_link(widget, label: str, url: str, dest_host: str) -> bool:
+    if hasattr(widget, "winfo_toplevel"):
+        from tkinter import messagebox
+        return bool(messagebox.askyesno(
+            "Open external link?",
+            f"The link text “{label}” points to {dest_host}:\n\n{url}\n\nOpen it?",
+            default="no",
+            parent=widget.winfo_toplevel(),
+        ))
+    return False
+
+
 def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
-                  palette=None, *, editable=False) -> None:
+                  palette=None, *, editable=False, insert_at: str = "end",
+                  trailing_newline: bool = True, on_link_hover=None,
+                  confirm_link=None) -> None:
     """Render a Markdown answer as Tk text, with semantic tags and real links."""
     opener = open_link or webbrowser.open
+    old_links = getattr(widget, "_flow_links", None)
     if clear:
         widget.delete("1.0", "end")
+        if old_links and hasattr(widget, "tag_delete"):
+            try:
+                widget.tag_delete(*old_links.keys())
+            except Exception:
+                pass
     colors = palette or theme.LIGHT
     widget.tag_config("heading", font=("IBM Plex Sans", 16, "bold"),
                       foreground=colors["ink"], spacing1=8, spacing3=6)
@@ -68,12 +127,17 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
                       foreground=colors["ink-2"], background=colors["sheet-sunken"])
     widget.tag_config("bold", font=("IBM Plex Sans", 14, "bold"))
     widget.tag_config("link", foreground=colors["waiting-text"], underline=True)
-    link_count = 0
+    links = old_links if (not clear and old_links is not None) else {}
+    widget._flow_links = links
+    link_count = len(links)
     link_prefix = secrets.token_hex(6)
-    links = getattr(widget, "_flow_links", None)
-    if clear or links is None:
-        links = {}
-        widget._flow_links = links
+    dest_pos = insert_at
+    mark_name = None
+    if insert_at != "end":
+        mark_name = f"_ins_{secrets.token_hex(4)}"
+        widget.mark_set(mark_name, insert_at)
+        widget.mark_gravity(mark_name, "right")
+        dest_pos = mark_name
 
     def inline(text: str, tags=()) -> None:
         nonlocal link_count
@@ -82,11 +146,32 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
             _plain(text[pos:match.start()], tags)
             link_count += 1
             unique = f"link-{link_prefix}-{link_count}"
+            label = match.group(1)
             url = match.group(2)
             links[unique] = url
-            callback = lambda _event=None, dest=url: opener(dest)
-            widget.insert("end", match.group(1), (*tags, "link", unique))
-            widget.tag_bind(unique, "<Button-1>", callback)
+            spoofed = _spoofed_link_host(label, url)
+
+            def callback(_event=None, dest=url, text_label=label, host=spoofed):
+                if host:
+                    confirmed = (
+                        confirm_link(text_label, dest, host)
+                        if callable(confirm_link)
+                        else _confirm_external_link(widget, text_label, dest, host)
+                    )
+                    if not confirmed:
+                        return "break" if editable else None
+                opener(dest)
+                return "break" if editable else None
+
+            widget.insert(dest_pos, label, (*tags, "link", unique))
+            event_name = (
+                ("<Command-Button-1>" if sys.platform == "darwin" else "<Control-Button-1>")
+                if editable else "<Button-1>"
+            )
+            widget.tag_bind(unique, event_name, callback)
+            if callable(on_link_hover):
+                widget.tag_bind(unique, "<Enter>", lambda _e, u=url, h=spoofed: on_link_hover(u, h))
+                widget.tag_bind(unique, "<Leave>", lambda _e: on_link_hover("", ""))
             pos = match.end()
         _plain(text[pos:], tags)
 
@@ -94,45 +179,89 @@ def render_answer(widget, markdown: str, open_link=None, clear: bool = True,
         pos = 0
         for match in (_NOTE_INLINE if editable else _INLINE).finditer(text):
             if match.start() > pos:
-                widget.insert("end", text[pos:match.start()], tags)
+                widget.insert(dest_pos, text[pos:match.start()], tags)
             token = match.group(0)
             if token.startswith("`"):
-                widget.insert("end", token[1:-1], (*tags, "code"))
+                widget.insert(dest_pos, token[1:-1], (*tags, "code"))
+            elif editable and token.startswith("***") and token.endswith("***") and len(token) > 6:
+                widget.insert(dest_pos, token[3:-3], (*tags, "bold", "italic"))
             elif token.startswith("**"):
-                widget.insert("end", token[2:-2], (*tags, "bold"))
+                inner = token[2:-2]
+                if editable:
+                    _plain(inner, (*tags, "bold"))
+                else:
+                    widget.insert(dest_pos, inner, (*tags, "bold"))
             elif token.startswith("<u>"):
-                widget.insert("end", token[3:-4], (*tags, "underline"))
+                inner = token[3:-4]
+                if editable:
+                    _plain(inner, (*tags, "underline"))
+                else:
+                    widget.insert(dest_pos, inner, (*tags, "underline"))
             else:
-                widget.insert("end", token[1:-1], (*tags, "italic"))
+                inner = token[1:-1]
+                if editable:
+                    _plain(inner, (*tags, "italic"))
+                else:
+                    widget.insert(dest_pos, inner, (*tags, "italic"))
             pos = match.end()
         if pos < len(text):
-            widget.insert("end", text[pos:], tags)
+            widget.insert(dest_pos, text[pos:], tags)
 
+    lines = (markdown or "").splitlines()
+    last_idx = len(lines) - 1
     in_code = False
-    for raw in (markdown or "").splitlines():
-        if raw.strip().startswith("```"):
-            in_code = not in_code
-            continue
-        if in_code:
-            widget.insert("end", raw + "\n", ("code", "code-block"))
-        elif raw.startswith("#"):
-            heading = raw.lstrip("#").strip()
-            inline(heading, ("heading",))
-            widget.insert("end", "\n", ("heading",))
-        elif re.match(r"^\s*([-+*]|\d+[.)])\s+", raw):
-            item = re.sub(r"^\s*([-+*]|\d+[.)])\s+", "", raw)
-            if editable and re.match(r"^\[([ xX])\] ", item):
-                inline(("☐ " if item[1] == " " else "☑ ") + item[4:], ("list",))
-            elif editable and re.match(r"^\d+[.)] ", raw):
-                inline(raw, ("list",))
+    code_tags: tuple[str, ...] = ("code", "code-block")
+    try:
+        for idx, raw in enumerate(lines):
+            eol = "\n" if (idx < last_idx or trailing_newline) else ""
+            stripped = raw.strip()
+            if stripped.startswith("```"):
+                if not in_code:
+                    in_code = True
+                    lang = stripped[3:].strip()
+                    if lang and re.match(r"^[A-Za-z0-9_.+-]+$", lang):
+                        code_tags = ("code", "code-block", f"code-lang-{lang}")
+                    else:
+                        code_tags = ("code", "code-block")
+                else:
+                    in_code = False
+                    code_tags = ("code", "code-block")
+                continue
+            if in_code:
+                widget.insert(dest_pos, raw + eol, code_tags)
+            elif raw.startswith("#"):
+                level = min(6, len(raw) - len(raw.lstrip("#")))
+                heading = raw.lstrip("#").strip()
+                heading_tags = ("heading",) if level == 1 else ("heading", f"heading-{level}")
+                inline(heading, heading_tags)
+                if eol:
+                    widget.insert(dest_pos, eol, heading_tags)
+            elif re.match(r"^\s*([-+*]|\d+[.)])\s+", raw):
+                item = re.sub(r"^\s*([-+*]|\d+[.)])\s+", "", raw)
+                if editable and re.match(r"^\[([ xX])\] ", item):
+                    inline(("☐ " if item[1] == " " else "☑ ") + item[4:], ("list",))
+                elif editable and re.match(r"^\d+[.)] ", raw):
+                    inline(raw, ("list",))
+                else:
+                    inline("• " + item, ("list",))
+                if eol:
+                    widget.insert(dest_pos, eol, ("list",))
+            elif not stripped:
+                if eol:
+                    widget.insert(dest_pos, eol)
             else:
-                inline("• " + item, ("list",))
-            widget.insert("end", "\n", ("list",))
-        elif not raw.strip():
-            widget.insert("end", "\n")
-        else:
-            inline(raw)
-            widget.insert("end", "\n")
+                line_tags = ()
+                if insert_at != "end" and len(lines) == 1 and hasattr(widget, "tag_names"):
+                    line_tags = tuple(
+                        t for t in widget.tag_names(insert_at)
+                        if t == "list" or t == "heading" or t.startswith("heading-")
+                    )
+                inline(raw, line_tags)
+                if eol:
+                    widget.insert(dest_pos, eol, line_tags)
+    finally:
+        if mark_name is not None:
+            widget.mark_unset(mark_name)
 
 
 class ConversationStore:
@@ -264,11 +393,14 @@ class FlowWindow:
         self.view = None
         self._sync: Callable[[], None] = lambda: None
         self._events: queue.SimpleQueue = queue.SimpleQueue()
-        self._refining_note = ""
+        self._ui_thread = threading.get_ident()
+        self._refine_generation = 0
+        self._refining_note: tuple[str, str, int] | None = None
         self._dictating_note = ""
         self._dictation_stopping = False
         self._live_tab: FlowTab | None = None
         self._streaming_stopped = False
+        self._partial_refresh = False
 
     @property
     def palette(self):
@@ -285,7 +417,14 @@ class FlowWindow:
         if not profile.save():
             profile.theme = previous
             self.notice = "Could not save the theme."
+        else:
+            self.notice = ""
         self._sync()
+
+    def dismiss_notice(self) -> None:
+        if self.notice:
+            self.notice = ""
+            self._refresh()
 
     @property
     def library_mode(self) -> str:
@@ -313,9 +452,9 @@ class FlowWindow:
     def insert_home_note(self, text: str) -> bool:
         if not self._home_note_focus or not self.in_home or not self.visible or self.capture_mode:
             return False
-        item, version, start, end, seen = self._home_note_focus
+        item, version, start, end, _seen = self._home_note_focus
         note = self.current_note
-        if (time.monotonic() - seen > 2 or not note or note.id != item
+        if (not note or note.id != item
                 or note.versions[-1].id != version or self.current.refinement):
             return False
         # WebKit textarea offsets count UTF-16 code units, including emoji.
@@ -335,7 +474,7 @@ class FlowWindow:
         caret = len((before + text).encode("utf-16-le")) // 2
         version = updated.versions[-1].id
         self._home_note_caret = (item, version, caret)
-        self._home_note_focus = (item, version, caret, caret, seen)
+        self._home_note_focus = (item, version, caret, caret, time.monotonic())
         return True
 
     def home_ask_focus(self, item, focused: bool) -> None:
@@ -350,13 +489,14 @@ class FlowWindow:
     def insert_home_ask(self, text: str) -> bool:
         if not self._home_ask_focus or not self.in_home or not self.visible or not self.view:
             return False
-        item, seen = self._home_ask_focus
-        if (time.monotonic() - seen > 2 or self.capture_mode or not self.current
+        item, _seen = self._home_ask_focus
+        if (self.capture_mode or not self.current
                 or self.current.kind != "conversation" or self.current.id != item):
             return False
         before = self.view.capture_input()
         gap = " " if before and not before[-1].isspace() and text[:1].isalnum() else ""
         self.view.set_capture_input(before + gap + text)
+        self._home_ask_focus = (item, time.monotonic())
         return True
 
     def dock_in_home(self) -> bool:
@@ -368,6 +508,7 @@ class FlowWindow:
         if why:
             self.notice = why
             return False
+        self.notice = ""
         self.in_home = True
         self.compact = self.activated = self._compact_library = False
         self._refresh()
@@ -378,6 +519,8 @@ class FlowWindow:
             return
         returning_to_note = self.in_home and self.library_mode == "notes" and not self.capture_mode
         self.in_home = False
+        self._home_note_focus = None
+        self._home_ask_focus = None
         self._flush_note()
         self.compact = not self.compact
         self._compact_library = False
@@ -442,6 +585,7 @@ class FlowWindow:
         self._flush_note()
         self._compact_library = False
         self._close_transients()
+        self.notice = ""
         self.visible, self.minimised = True, False
         if mode == "ask":
             self.open_conversation()
@@ -456,6 +600,7 @@ class FlowWindow:
         self._flush_note()
         self._compact_library = False
         self._close_transients()
+        self.notice = ""
         if self.library_mode == "notes":
             self.open_note(item_id)
         elif self.current is None or self.current.id != item_id:
@@ -477,6 +622,9 @@ class FlowWindow:
         selected = self.current and (self.current.kind, self.current.id) == (kind, item_id)
         if kind == "note":
             self.notes.delete(item_id)
+            if self._refining_note and self._refining_note[0] == item_id:
+                self._refining_note = None
+            self._refine_generation += 1
             if self._last_note and self._last_note.id == item_id:
                 self._last_note = None
         else:
@@ -486,6 +634,9 @@ class FlowWindow:
                 self.session.new_conversation()
             elif not removed and not self.composer_drafts.get((kind, item_id)):
                 raise ValueError("This conversation is already gone")
+        self.notice = ""
+        self._home_note_focus = None
+        self._home_ask_focus = None
         self.composer_drafts.pop((kind, item_id), None)
         self.tabs[:] = [t for t in self.tabs if (t.kind, t.id) != (kind, item_id)]
         if selected:
@@ -678,10 +829,15 @@ class FlowWindow:
                  target=None, target_app: str = "", *, choose_style=False):
         self._flush_note()
         self._compact_library = False
-        if target is None or (not target_app and not choose_style):
+        self._home_note_focus = None
+        self.notice = ""
+        if target is None:
             captured, app = self._capture_target()
-            target = captured if target is None else target
+            target = captured
             target_app = target_app or app
+        elif target and not target_app and not choose_style:
+            _captured, app = self._capture_target()
+            target_app = app
         note = self.notes.create(text, label)
         tab = FlowTab(note.id, "note", note.title, target, target_app, choose_style=choose_style)
         self.tabs.append(tab)
@@ -726,13 +882,13 @@ class FlowWindow:
             tab.refine_notice = "Add some words before refining."
             self._refresh()
             return False
-        preview = Refinement(note.versions[-1].id, kinds.get(style).label,
-                             "Rewrite " + kinds.written(style))
+        label = ("Rewrite " + kinds.written(style))[:80]
+        preview = Refinement(note.versions[-1].id, kinds.get(style).label, label)
         tab.refinement = preview
         tab.choose_style = False
         tab.refine_notice = ""
 
-        def complete(text, error):
+        def apply_preview(text, error):
             if tab.refinement is not preview:
                 return
             if text:
@@ -743,6 +899,15 @@ class FlowWindow:
                 tab.refine_notice = error or "No refinement returned. Try again."
             if self.current is tab:
                 self._refresh()
+
+        def complete(text, error):
+            if threading.get_ident() != self._ui_thread:
+                self.offer_event(SimpleNamespace(
+                    kind="_refine_preview", text=text or "", error=error or "",
+                    tab=tab, preview=preview,
+                ))
+                return
+            apply_preview(text, error)
 
         refine = getattr(self.session, "refine_writing", None)
         if not callable(refine) or not refine(note.text, style, complete=complete):
@@ -881,12 +1046,27 @@ class FlowWindow:
     def current_note(self):
         if self.current is None or self.current.kind != "note":
             return None
-        return self.notes.get(self.current.id)
+        try:
+            return self.notes.get(self.current.id)
+        except (FileNotFoundError, KeyError, OSError):
+            missing = self.current
+            self.tabs[:] = [t for t in self.tabs if t is not missing]
+            if self._last_note is missing:
+                self._last_note = None
+            if self._refining_note and self._refining_note[0] == missing.id:
+                self._refining_note = None
+            self.current = None
+            self.empty_notes = not self.tabs
+            self.notice = "That note is no longer on disk."
+            return None
 
     def _update_note(self, text: str, label: str):
         note = self.current_note
         if note is None:
             raise ValueError("choose a note first")
+        if self._refining_note and self._refining_note[0] == note.id:
+            self._refining_note = None
+        self._refine_generation += 1
         changed = self.notes.update(note.id, text, label)
         self.current.title = changed.title
         self.current.refine_notice = ""
@@ -909,7 +1089,8 @@ class FlowWindow:
             return False
         if not refine(note.text, "prompt"):
             return False
-        self._refining_note = note.id
+        self._refine_generation += 1
+        self._refining_note = (note.id, note.versions[-1].id, self._refine_generation)
         return True
 
     def add_line_to_note(self, text: str):
@@ -932,12 +1113,20 @@ class FlowWindow:
 
     def _land(self, text: str) -> str:
         if self.current is None or self.landing is None:
-            return "not pasted: no target window is available"
+            msg = "not pasted: no target window is available"
+            self.notice = msg
+            self._refresh()
+            return msg
         land = getattr(self.landing, "land", None)
         if not callable(land):
-            return "not pasted: no landing is available"
+            msg = "not pasted: no landing is available"
+            self.notice = msg
+            self._refresh()
+            return msg
         problem = land(text, self.current.target) or ""
         self.notice = problem
+        if self.current.kind == "note":
+            self.current.refine_notice = problem or "Pasted"
         if not problem:
             self.previewing = False
         self._refresh()
@@ -946,11 +1135,30 @@ class FlowWindow:
     def send_note(self) -> str:
         self._flush_note()
         note = self.current_note
-        if note is not None and not self.current.target:
-            return "No app is available to paste into. Use Copy instead."
-        return self._land(note.text) if note is not None else "not pasted: choose a note first"
+        if note is None:
+            msg = "not pasted: choose a note first"
+            self.notice = msg
+            self._refresh()
+            return msg
+        if not self.current.target:
+            msg = "No app is available to paste into. Use Copy instead."
+            self.notice = msg
+            self.current.refine_notice = msg
+            self._refresh()
+            return msg
+        return self._land(note.text)
 
     def use_as_prompt(self, text: str) -> str:
+        if self.current is None:
+            msg = "not pasted: choose a conversation first"
+            self.notice = msg
+            self._refresh()
+            return msg
+        if not self.current.target:
+            msg = "No app is available to paste into. Use Copy instead."
+            self.notice = msg
+            self._refresh()
+            return msg
         return self._land(text)
 
     def to_note(self, text: str):
@@ -997,8 +1205,9 @@ class FlowWindow:
             return "choose a note first"
         self.current.choose_style = False
         self.ask_drawer = True
+        boundary = f"note_{secrets.token_hex(6)}"
         prompt = (f"{question}\n\nAnswer about this Markdown note:\n"
-                  f"<note>\n{note.text}\n</note>")
+                  f"<{boundary}>\n{note.text}\n</{boundary}>")
         return self.ask(prompt)
 
     @property
@@ -1058,7 +1267,15 @@ class FlowWindow:
     def suggestions(self) -> list[str]:
         if self.streaming or not self.current_answer:
             return []
-        return ["What breaks if the worker crashes?", "Write the test first"]
+        exchanges = self.current_exchanges
+        recent = " ".join(e.get("text", "") for e in exchanges[-2:] if isinstance(e, dict)).lower()
+        if any(word in recent for word in ("worker", "scheduler", "retry")):
+            return ["What breaks if the worker crashes?", "Write the test first"]
+        if (getattr(self.session, "workspace", None)
+                or "```" in self.current_answer
+                or any(word in recent for word in ("function", "class", "module", "test", "bug", "error", "api", "code"))):
+            return ["What are the edge cases?", "Write a test for this"]
+        return ["Make this shorter", "What could I be missing?"]
 
     def update_composer(self, text: str) -> None:
         self.composer_text = text
@@ -1191,9 +1408,13 @@ class FlowWindow:
         note = self.current_note
         if note is None:
             raise ValueError("choose a note first")
+        if self._refining_note and self._refining_note[0] == note.id:
+            self._refining_note = None
+        self._refine_generation += 1
         restored = self.notes.restore(note.id, version_id)
         self.current.title = restored.title
         self.versions_open = False
+        self.notice = ""
         self._refresh()
         return restored
 
@@ -1305,6 +1526,8 @@ class FlowWindow:
 
     def open_note(self, note_id: str) -> FlowTab:
         note = self.notes.get(note_id)
+        self._home_note_focus = None
+        self.notice = ""
         tab = next((t for t in self.tabs if t.kind == "note" and t.id == note_id), None)
         if tab is None:
             target, target_app = self._capture_target()
@@ -1330,6 +1553,8 @@ class FlowWindow:
         self.visible = False
         self.activated = False
         self.minimised = False
+        self._home_note_focus = None
+        self._home_ask_focus = None
         if self.view is not None:
             self.view.hide()
         else:
@@ -1362,19 +1587,26 @@ class FlowWindow:
         if tab not in self.tabs:
             raise ValueError("that tab is not open")
         self._close_transients()
+        self.notice = ""
+        self._home_note_focus = None
+        self._home_ask_focus = None
         if tab is self.current:
             self._refresh()
             return
-        self._keep_current_conversation()
         if tab.kind == "conversation" and tab.id != getattr(self.session, "conversation", ""):
+            if getattr(self.session, "asking", False) or getattr(self.session, "agent_busy", False) is True:
+                raise ValueError("Wait for the current answer before changing conversations")
+            self._keep_current_conversation()
+            history_choice = getattr(getattr(self.conversations, "history", None), "choice", None)
+            history_off = self.conversations is None or (
+                isinstance(history_choice, str) and history_choice != "keep"
+            )
             if not tab.exchanges and self.composer_drafts.get((tab.kind, tab.id)):
-                if self.session.asking or getattr(self.session, "agent_busy", False) is True:
-                    raise ValueError("Wait for the current answer before changing conversations")
                 # A never-sent question has no history to resume. Start with a
                 # clean thread and restore the original in-memory composer.
                 self.session.new_conversation()
                 self.session.conversation = tab.id
-            elif self.conversations is not None:
+            elif not history_off:
                 why = self.conversations.resume(self.session, tab.id)
                 if why:
                     raise ValueError(why)
@@ -1386,6 +1618,8 @@ class FlowWindow:
             if not tab.answer:
                 tab.answer = next((e.get("text", "") for e in reversed(tab.exchanges)
                                    if e.get("kind") == "answered" and e.get("text")), "")
+        else:
+            self._keep_current_conversation()
         self.current = tab
         self.answer = tab.answer
         self.streaming = tab.streaming
@@ -1435,38 +1669,62 @@ class FlowWindow:
 
     def pump_events(self) -> None:
         pending = []
-        attached = getattr(self.session, "flow_window", None) is self
-        if attached:
+        event_queue = getattr(self, "_events", None)
+        if event_queue is not None:
             while True:
                 try:
-                    pending.append(self._events.get_nowait())
+                    pending.append(event_queue.get_nowait())
                 except queue.Empty:
                     break
-        else:
+        attached = getattr(self.session, "flow_window", None) is self
+        if not attached:
             events = getattr(self.session, "events", None)
             if callable(events):
-                pending = events()
+                pending.extend(events())
         # Deltas are cumulative. Draw only the newest one per UI frame.
         partial = False
         for event in pending:
             kind, text = event.kind, event.text
-            if kind == "draft" and self._dictating_note and text.strip():
+            if kind == "_refine_preview":
+                tab, preview = event.tab, event.preview
+                if tab.refinement is not preview:
+                    continue
+                if text:
+                    preview.result = text
+                else:
+                    tab.refinement = None
+                    tab.choose_style = True
+                    tab.refine_notice = getattr(event, "error", "") or "No refinement returned. Try again."
+                if self.current is not tab:
+                    continue
+            elif kind == "draft" and self._dictating_note and text.strip():
                 note_id = self._dictating_note
-                note = self.notes.get(note_id)
-                changed = self.notes.update(
-                    note_id,
-                    note.text + ("\n" if note.text and not note.text.endswith("\n") else "") + text,
-                    YOU_SAID,
-                )
-                tab = next((t for t in self.tabs if t.id == note_id), None)
-                if tab is not None:
-                    tab.title = changed.title
-            elif kind == "reply" and self._refining_note:
-                note_id, self._refining_note = self._refining_note, ""
-                changed = self.notes.update(note_id, text, REFINE_PROMPT)
-                tab = next((t for t in self.tabs if t.id == note_id), None)
-                if tab is not None:
-                    tab.title = changed.title
+                try:
+                    note = self.notes.get(note_id)
+                    changed = self.notes.update(
+                        note_id,
+                        note.text + ("\n" if note.text and not note.text.endswith("\n") else "") + text,
+                        YOU_SAID,
+                    )
+                    tab = next((t for t in self.tabs if t.id == note_id), None)
+                    if tab is not None:
+                        tab.title = changed.title
+                except (FileNotFoundError, KeyError, OSError):
+                    self._dictating_note = ""
+            elif kind == "reply" and getattr(self, "_refining_note", None):
+                note_id, expected_ver, gen = self._refining_note
+                self._refining_note = None
+                try:
+                    current_note = self.notes.get(note_id)
+                except (FileNotFoundError, KeyError, OSError):
+                    current_note = None
+                if (current_note is not None
+                        and current_note.versions[-1].id == expected_ver
+                        and gen == getattr(self, "_refine_generation", 0)):
+                    changed = self.notes.update(note_id, text, REFINE_PROMPT)
+                    tab = next((t for t in self.tabs if t.kind == "note" and t.id == note_id), None)
+                    if tab is not None:
+                        tab.title = changed.title
             elif attached and kind in ("reply", "reply_partial"):
                 # Attached Ask uses answer/window_partial. A pill result
                 # must never replace the text used by conversation actions.
@@ -1485,6 +1743,7 @@ class FlowWindow:
                 partial = False
                 self.streaming = ""
                 self.answer = text
+                self.notice = ""
                 if self.ask_drawer and self.current is not None:
                     self.current.drawer_answer = text
             elif kind == "error":
@@ -1495,6 +1754,7 @@ class FlowWindow:
             elif kind == "conversation":
                 self.answer = ""
                 self.streaming = ""
+                self.notice = ""
             elif kind == "mode" and self.ask_recording:
                 # Rebuilding the mic under a held press loses its release on Aqua.
                 continue
@@ -1504,7 +1764,11 @@ class FlowWindow:
                 continue
             self._refresh()
         if partial:
-            self._refresh()
+            self._partial_refresh = True
+            try:
+                self._refresh()
+            finally:
+                self._partial_refresh = False
         if self._dictation_stopping and not getattr(self.session, "busy", False):
             clear = getattr(getattr(self.session, "draft", None), "clear", None)
             if callable(clear):
@@ -1546,6 +1810,10 @@ class FlowWindow:
                                fill=colors["ink-2"], font=("IBM Plex Sans", 12))
         if self.minimised:
             return
+        if self.notice:
+            canvas.create_text(16, STRIP_H + 6, text=self.notice, anchor="nw",
+                               width=WINDOW_W - 32, fill=colors["ink-2"],
+                               font=("IBM Plex Sans", 11))
         if self.current is None:
             canvas.create_text(20, 82, text="Nothing open", anchor="w",
                                fill=colors["ink"], font=("IBM Plex Sans", 17, "bold"))
@@ -1560,10 +1828,12 @@ class FlowWindow:
                                    fill=colors["ink-2"], font=("IBM Plex Sans", 12))
                 y += 30
             return
-        canvas.create_text(16, 66, text=self.current.title, anchor="w",
-                           fill=colors["ink"], font=("IBM Plex Sans", 15, "bold"))
         if self.current.kind == "note":
-            note = self.notes.get(self.current.id)
+            note = self.current_note
+            if note is None:
+                return
+            canvas.create_text(16, 66, text=self.current.title, anchor="w",
+                               fill=colors["ink"], font=("IBM Plex Sans", 15, "bold"))
             if self.previewing:
                 canvas.create_text(16, 96, text="Paste preview",
                                    anchor="w", fill=colors["ink-3"],
@@ -1582,6 +1852,8 @@ class FlowWindow:
                 canvas.create_text(24, y + 8, text="Restore", anchor="w",
                                    fill=colors["ink"], font=("IBM Plex Sans", 12, "bold"))
         elif not self.can_ask:
+            canvas.create_text(16, 66, text=self.current.title, anchor="w",
+                               fill=colors["ink"], font=("IBM Plex Sans", 15, "bold"))
             canvas.create_text(16, 108, text="No agent to answer.", anchor="w",
                                fill=colors["needs-you-text"],
                                font=("IBM Plex Sans", 14, "bold"))
@@ -1591,6 +1863,8 @@ class FlowWindow:
                                text="Ask again once an agent is chosen", anchor="w",
                                fill=colors["ink-3"], font=("IBM Plex Sans", 12))
         else:
+            canvas.create_text(16, 66, text=self.current.title, anchor="w",
+                               fill=colors["ink"], font=("IBM Plex Sans", 15, "bold"))
             y = 100
             for entry in self.current_exchanges:
                 text = entry.get("text", "")

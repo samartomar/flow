@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import tkinter as tk
 from tkinter import messagebox
@@ -63,6 +64,10 @@ class LibrarySidebar:
         self._items = []
         self._selected = None
         self._rows = []
+        self._row_bottoms = []
+        self._bg_items = {}
+        self._text_cache = {}
+        self._text_cache_meta = None
         self._cursor = self._hovered = -1
 
     def refresh(self):
@@ -164,10 +169,11 @@ class LibrarySidebar:
         self.scrollbar.bind("<Configure>", lambda _: self._paint_thumb())
         self.scrollbar.bind("<Button-1>", self._grab_thumb)
         self.scrollbar.bind("<B1-Motion>", self._drag_thumb)
-        self.scrollbar.bind("<MouseWheel>", self._wheel)
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.scrollbar.bind(event, self._wheel)
+            self.canvas.bind(event, self._wheel)
         self.canvas.configure(yscrollcommand=self._scroll)
         self.canvas.bind("<Configure>", lambda _: self._draw(reveal=True))
-        self.canvas.bind("<MouseWheel>", self._wheel)
         self.canvas.bind("<Button-1>", self._click)
         self.canvas.bind("<Delete>", lambda _: self._delete(self._cursor))
         self.canvas.bind("<Motion>", self._hover)
@@ -194,11 +200,17 @@ class LibrarySidebar:
 
     def _draw(self, *, reveal=False):
         self._rows = []
+        self._row_bottoms = []
         self._cursor = self._hovered = -1
         group = None
         today = dt.date.today()
-        query = self._query.get().strip().casefold()
+        raw_query = self._query.get().strip()
+        query = raw_query.casefold()
         scale = self.view.text_scale
+        meta = (self.ask, query, scale, id(self._items))
+        if meta != self._text_cache_meta:
+            self._text_cache.clear()
+            self._text_cache_meta = meta
         y = 0
         for item in self._items:
             if query and not _matches(item, query):
@@ -209,8 +221,10 @@ class LibrarySidebar:
                 heading = group = when
                 y += 33 * scale
             height = 44 if self.ask and not item["text"] and not stamp else 86
-            self._rows.append(_Row(item, y, y + height * scale, heading, stamp))
-            y += height * scale
+            bottom = y + height * scale
+            self._rows.append(_Row(item, y, bottom, heading, stamp))
+            self._row_bottoms.append(bottom)
+            y = bottom
         self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(), y))
         if reveal:
             for row in self._rows:
@@ -264,11 +278,14 @@ class LibrarySidebar:
         colors, scale = view.palette, view.text_scale
         width, start = c.winfo_width(), c.canvasy(0)
         end = start + c.winfo_height()
+        raw_query = self._query.get().strip()
+        self._bg_items = {}
         c.delete("all")
         if not self._rows:
-            label = "No matches" if self._query.get().strip() else (
+            label = "No matches" if raw_query else (
                 "No conversations yet" if self.ask else "No notes yet")
             c.create_text(14, 22, text=label, anchor="w", font=view._font(13), fill=colors["ink-3"])
+        stamp_pad = max(96, round(86 * scale))
         for index, row in enumerate(self._rows):
             if row.bottom < start:
                 continue
@@ -281,22 +298,32 @@ class LibrarySidebar:
             fill = colors["selected"] if index == self._hovered else ""
             if item["id"] == self._selected:
                 fill = colors["ask-tint-line" if self.ask else "refine-tint-line"]
-            _rounded(c, 2, y + 2, width - 2, row.bottom - 2, 11, fill=fill,
-                     outline=colors["focus"] if index == self._cursor else "")
+            self._bg_items[index] = _rounded(
+                c, 2, y + 2, width - 2, row.bottom - 2, 11, fill=fill,
+                outline=colors["focus"] if index == self._cursor else "",
+            )
             if not self.ask or item["text"] or row.stamp:
                 c.create_text(width - 15, y + 65 * scale, anchor="e", text="Delete",
                               font=view._font(12), fill=colors["wrong-text"])
-            title = " ".join(item["title"].split())
-            excerpt = _excerpt(title, item["text"] or "", self._query.get().strip())
-            for line, size, offset, role in ((title, 14, 21, "ink"),
-                                              (excerpt, 13, 43, "ink-2"),
-                                              (row.stamp, 12, 65, "ink-3")):
+            cache_key = (item["id"], item["at"], item["title"], item["text"], width, scale, raw_query)
+            cached = self._text_cache.get(cache_key)
+            if cached is None:
+                title = " ".join(item["title"].split())
+                excerpt = _excerpt(title, item["text"] or "", raw_query)
+                cached = (
+                    view._shorten(title, view._font(14, True), width - 30) if title else "",
+                    view._shorten(excerpt, view._font(13), width - 30) if excerpt else "",
+                    view._shorten(row.stamp, view._font(12), width - stamp_pad) if row.stamp else "",
+                )
+                self._text_cache[cache_key] = cached
+            for line, size, offset, role in ((cached[0], 14, 21, "ink"),
+                                              (cached[1], 13, 43, "ink-2"),
+                                              (cached[2], 12, 65, "ink-3")):
                 if not line:
                     continue
                 font = view._font(size, offset == 21)
                 c.create_text(15, y + offset * scale, anchor="w",
-                              text=view._shorten(line, font, width - (96 if offset == 65 else 30)),
-                              font=font, fill=colors[role])
+                              text=line, font=font, fill=colors[role])
 
     def _reveal(self, row):
         c = self.canvas
@@ -305,29 +332,51 @@ class LibrarySidebar:
             c.yview_moveto(max(0, row.top - 33 * self.view.text_scale) / self._rows[-1].bottom)
 
     def _wheel(self, event):
-        self.canvas.yview_scroll(-event.delta, "units")
+        num = getattr(event, "num", 0)
+        delta = getattr(event, "delta", 0)
+        if num == 4:
+            step = -1
+        elif num == 5:
+            step = 1
+        elif abs(delta) >= 120:
+            step = -int(delta / 120)
+        elif delta:
+            step = -1 if delta > 0 else 1
+        else:
+            return "break"
+        self.canvas.yview_scroll(step, "units")
         return "break"
 
     def _hit(self, event):
         y = self.canvas.canvasy(event.y)
-        return next((i for i, row in enumerate(self._rows)
-                     if row.top <= y < row.bottom), -1)
+        index = bisect.bisect_right(self._row_bottoms, y)
+        if 0 <= index < len(self._rows) and self._rows[index].top <= y < self._rows[index].bottom:
+            return index
+        return -1
 
     def _hover(self, event):
         index = -1 if event.type == tk.EventType.Leave else self._hit(event)
         if index == self._hovered:
             return
         self.canvas.configure(cursor="hand2" if index >= 0 else "")
-        self._hovered = index
-        self._paint_rows()
+        previous, self._hovered = self._hovered, index
+        colors = self.view.palette
+        for idx, hovered in ((previous, False), (index, True)):
+            item_id = self._bg_items.get(idx)
+            if item_id is None or idx < 0 or idx >= len(self._rows):
+                continue
+            if self._rows[idx].item["id"] == self._selected:
+                continue
+            self.canvas.itemconfigure(item_id, fill=colors["selected"] if hovered else "")
 
     def _click(self, event):
         index = self._hit(event)
         if index >= 0:
             row = self._rows[index]
+            scale = self.view.text_scale
             if ((not self.ask or row.item["text"] or row.stamp)
-                    and event.x >= self.canvas.winfo_width() - 66
-                    and abs(self.canvas.canvasy(event.y) - row.top - 65 * self.view.text_scale) <= 13):
+                    and event.x >= self.canvas.winfo_width() - round(66 * scale)
+                    and abs(self.canvas.canvasy(event.y) - row.top - 65 * scale) <= round(13 * scale)):
                 self._delete(index)
             else:
                 self._open(index)

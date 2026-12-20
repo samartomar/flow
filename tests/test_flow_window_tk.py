@@ -1116,13 +1116,20 @@ class RealTkFlowWindowTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac capture takes focus")
     def test_live_capture_focus_corrections_and_typed_suffix(self):
+        def wait_focus(key_name):
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                self.view.tk.after(25, self.view.tk.quit)
+                self.view.tk.mainloop()
+                if self.view.tk.focus_get() is self.view.widget(key_name):
+                    return
+            self.assertIs(self.view.tk.focus_get(), self.view.widget(key_name))
+
         for mode, key in (("notes", "capture-input"), ("ask", "composer-entry")):
             self.w.begin_capture(mode)
             self.update()
-            self.view.tk.after(50, self.view.tk.quit)
-            self.view.tk.mainloop()
+            wait_focus(key)
             field = self.view.widget(key)
-            self.assertIs(self.view.tk.focus_get(), field)
             self.view.refresh()
             self.update()
             field = self.view.widget(key)
@@ -1141,10 +1148,8 @@ class RealTkFlowWindowTest(unittest.TestCase):
                 self.w.finish_note_dictation()
             self.w.end_capture()
             self.update()
-            self.view.tk.after(50, self.view.tk.quit)
-            self.view.tk.mainloop()
             target = "note-editor" if mode == "notes" else key
-            self.assertIs(self.view.tk.focus_get(), self.view.widget(target))
+            wait_focus(target)
         self.s.ask.assert_not_called()
 
     @unittest.skipUnless(sys.platform in ("darwin", "win32"), "Desktop library")
@@ -1602,6 +1607,162 @@ class RealTkFlowWindowTest(unittest.TestCase):
         self.assertEqual(self.view.text_scale, 2.0)
         self.assertEqual(self.view.tk.winfo_width(), width)
         self.assertGreater(self.view.widget("note-editor").winfo_reqheight(), 24)
+
+    def test_non_activating_actions_never_steal_focus_and_insert_note_single_rebuild(self):
+        self.s.exchanges = [make_entry(ASKED, "Q"), make_entry(ANSWERED, "Use this")]
+        self.s.reply = "Use this"
+        self.w.open("conversation")
+        self.update()
+        self.assertFalse(self.w.activated)
+        with mock.patch.object(self.w, "activate") as act:
+            self.view.widget("use-as-prompt").invoke()
+            act.assert_not_called()
+        self.assertFalse(self.w.activated)
+        self.assertIsNone(self.view._focus_after)
+
+        self.w.new_note("Send me")
+        self.w.open("notes")
+        self.update()
+        self.w.activated = False
+        with mock.patch.object(self.w, "activate") as act, \
+                mock.patch.object(self.w, "_sync", wraps=self.w._sync) as sync, \
+                mock.patch.object(self.view, "refresh", wraps=self.view.refresh) as extra_refresh:
+            self.view.widget("note-insert").invoke()
+            act.assert_not_called()
+            self.assertEqual(sync.call_count, 1)
+            self.assertEqual(extra_refresh.call_count, 0)
+        self.assertFalse(self.w.activated)
+        self.assertIsNone(self.view._focus_after)
+
+    def test_markdown_headings_code_lang_overlapping_spans_and_note_tools_transforms(self):
+        source = ("## Heading two\n### Heading three\n\n"
+                  "```python\nx = 1\n```\n\n"
+                  "**<u>both</u> bold**")
+        note = self.w.new_note(source)
+        self.w.open("notes", note.id)
+        self.update()
+        self.assertEqual(self.view.note_markdown(), source)
+
+        # Preserve non-conflicting inline tags (bold + underline) via NoteTools.
+        self.s.home = SimpleNamespace(api=mock.Mock())
+        self.w.compact = True
+        self.w.open_notes_shortcut()
+        self.update()
+        editor = self.view.widget("note-editor")
+        editor.replace("1.0", "end", "Hello world")
+        editor.tag_remove("sel", "1.0", "end")
+        editor.tag_add("sel", "1.0", "1.8")
+        self.view.widget("format-bold").invoke()
+        editor.tag_remove("sel", "1.0", "end")
+        editor.tag_add("sel", "1.4", "1.11")
+        self.view.widget("format-underline").invoke()
+        self.assertIn("bold", editor.tag_names("1.5"))
+        self.assertIn("underline", editor.tag_names("1.5"))
+        self.view.flush_note()
+        self.assertEqual(self.store.get(note.id).text, "**Hell<u>o wo</u>**<u>rld</u>")
+
+        # Selection replace renders Markdown and custom label is truncated to <= 80 chars.
+        self.s.home.api.preview_transform.return_value = {"text": "- [ ] Item one\n- [ ] Item two"}
+        editor.tag_remove("sel", "1.0", "end")
+        editor.tag_add("sel", "1.0", "1.end")
+        self.view.widget("note-transforms").invoke()
+        self.update()
+        tools = editor._flow_note_tools
+        long_name = "Very " * 20 + "Long Transform Name"
+        tools.transform({"name": long_name, "instructions": "Checklist", "rules": []}, "checklist")
+        self.view.tk.after(180, self.view.tk.quit)
+        self.view.tk.mainloop()
+        self.assertIn("☐ Item one", editor.get("1.0", "end-1c"))
+        self.assertEqual(self.store.get(note.id).text, "- [ ] Item one\n- [ ] Item two")
+
+        editor.tag_remove("sel", "1.0", "end")
+        self.s.home.api.preview_transform.return_value = {"text": "Final body"}
+        tools.transform({"name": long_name, "instructions": "Rewrite", "rules": []})
+        self.view.tk.after(180, self.view.tk.quit)
+        self.view.tk.mainloop()
+        latest_label = self.store.get(note.id).versions[-1].label
+        self.assertLessEqual(len(latest_label), 80)
+        self.assertEqual(self.store.get(note.id).text, "Final body")
+
+    def test_notice_bar_flush_error_dictation_undo_and_destroy_cancels_afters(self):
+        self.w.new_note("Initial")
+        self.w.open("notes")
+        self.update()
+        self.w.notice = "Something needs attention"
+        self.view.refresh()
+        self.update()
+        self.assertEqual(self.view.widget("notice-text").cget("text"), "Something needs attention")
+        self.view.widget("notice-dismiss").invoke()
+        self.update()
+        self.assertEqual(self.w.notice, "")
+        self.assertIsNone(self.view.widget("notice-text"))
+
+        # Dictated flush preserves _editor widget identity and undo stack.
+        editor = self.view.widget("note-editor")
+        editor.focus_force()
+        self.update()
+        self.assertTrue(self.view.insert_dictation("spoken"))
+        self.assertIs(self.view.widget("note-editor"), editor)
+        editor.edit_undo()
+        self.assertEqual(editor.get("1.0", "end-1c"), "Initial")
+
+        # Save failure sets Save failed status instead of leaving Saving…
+        editor.insert("end", " broken")
+        editor.edit_modified(True)
+        with mock.patch.object(self.w, "type_note", side_effect=OSError("disk full")):
+            self.view._flush_editor()
+        if self.view.widget("note-saved") is not None:
+            self.assertEqual(self.view.widget("note-saved").cget("text"), "Save failed")
+        self.assertIn("disk full", self.w.notice)
+
+        # Destroy cancels all tracked after handles.
+        self.view._restore_focus_after = self.view.tk.after(5000, lambda: None)
+        self.view._plan_after = self.view.tk.after_idle(lambda: None)
+        self.view.tk.destroy()
+        self.assertIsNone(self.view._tick_after)
+        self.assertIsNone(self.view._restore_focus_after)
+        self.assertIsNone(self.view._plan_after)
+
+    def test_streaming_partial_updates_in_place_without_rebuilding_tree_or_library(self):
+        self.s.exchanges = [make_entry(ASKED, "Explain")]
+        self.w.open("conversation")
+        self.update()
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="First chunk")]
+        self.w.pump_events()
+        self.update()
+        stream_widget = self.view.transcript.streaming_widget
+        self.assertIsNotNone(stream_widget)
+        lib_mock = mock.Mock()
+        if self.view.library is not None:
+            self.enterContext(mock.patch.object(self.view.library, "refresh", lib_mock))
+        self.s.events.return_value = [SimpleNamespace(kind="window_partial", text="First chunk second chunk")]
+        self.w.pump_events()
+        self.update()
+        self.assertIs(self.view.transcript.streaming_widget, stream_widget)
+        self.assertIn("First chunk second chunk", stream_widget.get("1.0", "end-1c"))
+        lib_mock.assert_not_called()
+
+    def test_in_home_skips_tk_rebuild_and_versions_popover_pages_large_history(self):
+        self.w.new_note("v0")
+        for i in range(1, 36):
+            self.store.update(self.w.current.id, f"v{i}", "You said")
+        self.w.compact = False
+        self.w.open("notes")
+        self.w.show_versions()
+        self.update()
+        pop = self.view.widget("versions-popover")
+        # Initial batch caps at 30 rows + 1 "Show older versions" button.
+        inner_children = pop.winfo_children()[0].winfo_children()[0].winfo_children()[0].winfo_children()
+        # More cleanly: check count of version rows via canvas inner frame.
+        frames = [w for w in self.view.widget("version-current").master.master.winfo_children()
+                  if isinstance(w, tk.Frame)]
+        self.assertEqual(len(frames), 30)
+        self.w.show_versions()
+
+        self.w.in_home = True
+        with mock.patch.object(self.view, "_show_note") as show_note:
+            self.w.type_note("Edited in Home")
+            show_note.assert_not_called()
 
 
 def _real_tk_in_subprocess(method):

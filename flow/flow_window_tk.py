@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import tkinter as tk
 
@@ -124,10 +125,11 @@ class ChromeAction:
 class WindowAction(tk.Canvas):
     """A keyboard-operable control with the same colors on Aqua and Windows."""
 
-    def __init__(self, parent, owner, text, command, primary, quiet, enabled, chip, icon, width=None):
+    def __init__(self, parent, owner, text, command, primary, quiet, enabled, chip, icon, width=None, *, activate=True):
         self.owner = owner
         self.command = command
         self.enabled = enabled
+        self.activate = activate
         self.text = text
         colors = owner.palette
         self.foreground = colors["on-primary" if primary else "ink-2" if quiet else "ink"]
@@ -171,7 +173,7 @@ class WindowAction(tk.Canvas):
 
     def invoke(self):
         if self.enabled:
-            if not self.owner.window.activated:
+            if self.activate and not self.owner.window.activated:
                 self.owner.window.activate()
             return self.command()
 
@@ -440,6 +442,8 @@ class ConversationTranscript:
         self.inner.bind("<Configure>", self._region)
         self.canvas.bind("<Configure>", self._width)
         self.plain = []
+        self.streaming_widget = None
+        self.streaming_fit = None
 
     def _region(self, _event=None):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
@@ -522,13 +526,38 @@ class ConversationTranscript:
         text.configure(state="disabled")
         self.plain.append(text.get("1.0", "end-1c"))
 
-        def fit(_event):
+        def fit(_event=None):
+            if not text.winfo_exists():
+                return
             end = "end-2c" if text.get("end-2c", "end-1c") == "\n" else "end-1c"
             lines = text.count("1.0", end, "displaylines")
             height = max(1, (lines[0] if lines else 0) + 1)
-            if text.cget("height") != height:
+            if int(text.cget("height")) != height:
                 text.configure(height=height)
         text.bind("<Configure>", fit)
+        if streaming:
+            self.streaming_widget = text
+            self.streaming_fit = fit
+
+    def update_streaming(self, markdown):
+        text = self.streaming_widget
+        if text is None or not text.winfo_exists():
+            return False
+        text.configure(state="normal")
+        self.owner._render(text, markdown)
+        text.insert("end-2c", "▏", ("stream-cursor",))
+        text.tag_config("stream-cursor", foreground=self.palette["ink"])
+        text.configure(state="disabled")
+        if self.streaming_fit is not None:
+            self.streaming_fit()
+        if self.plain:
+            self.plain[-1] = text.get("1.0", "end-1c")
+        else:
+            self.plain.append(text.get("1.0", "end-1c"))
+        self._region()
+        if self._position is None:
+            self.canvas.yview_moveto(1.0)
+        return True
 
     def _draw_entries(self, window, entries, *, older=False):
         for entry in entries:
@@ -554,20 +583,22 @@ class ConversationTranscript:
                 if streaming:
                     self.owner._register("answer-elapsed", caption)
                     self.owner._register("stop-streaming", self.owner._button(
-                        meta, "■  Stop", window.stop_streaming,
+                        meta, "■  Stop", window.stop_streaming, activate=False,
                     ))
                     self.owner.widgets["stop-streaming"].pack(side="right")
                     self.owner._update_elapsed()
                 caption.pack(side="left", fill="x", expand=True)
                 if not older:
                     self.owner._register("answer-meta", meta)
-                if entry.get("text"):
-                    self._answer_text(entry["text"], streaming)
+                if streaming or entry.get("text"):
+                    self._answer_text(entry.get("text", ""), streaming)
 
     def render(self, window):
         for child in self.inner.winfo_children():
             child.destroy()
         self.plain = []
+        self.streaming_widget = None
+        self.streaming_fit = None
         self._anchor = None
         tab, position, start = getattr(self.owner, "_reading_position", (None, None, 0))
         self._position = position if tab is window.current else None
@@ -619,6 +650,8 @@ class TkFlowWindow:
         self._save_after = None
         self._entry = None
         self._focus_after = None
+        self._restore_focus_after = None
+        self._plan_after = None
         self._tick_after = None
         self._placed = False
         self._refreshing = False
@@ -628,6 +661,13 @@ class TkFlowWindow:
         self.width = WINDOW_W
         self._entry_tab = None
         self._note_capture = ""
+        self._ask_capture = ""
+        self._in_home_dirty = False
+        self._rendered_stream_state = None
+        self._cached_voices = None
+        self._voices_loading = False
+        self._edited_at = 0.0
+        self._link_tip = None
         # Closing a tab only hides it from the strip. Preserve its paste target
         # and unsent Ask composer until reopened or explicitly deleted.
         self._drafts = window.composer_drafts
@@ -641,6 +681,10 @@ class TkFlowWindow:
         self.pane = tk.Frame(self.content, bg=self.palette["sheet"])
         self.pane.pack(side="left", fill="both", expand=True)
         self.banner = tk.Frame(self.pane, bg=self.palette["sheet"], height=1)
+        self.notice_bar = tk.Frame(
+            self.pane, bg=self.palette["sheet-sunken"],
+            highlightthickness=1, highlightbackground=self.palette["line"],
+        )
         self.head = tk.Frame(self.pane, bg=self.palette["sheet"])
         self.head.pack(fill="x", padx=16, pady=(12, 10))
         self.body = tk.Frame(self.pane, bg=self.palette["sheet"])
@@ -676,6 +720,12 @@ class TkFlowWindow:
     def uses_library(self):
         return sys.platform in ("win32", "darwin")
 
+    @property
+    def _pane_width(self):
+        sidebar = 304 if (self.uses_library and self.window.sidebar_visible and not self.window.compact) else 0
+        rail = 72 if self.widget("note-rail") is not None else 0
+        return max(320, self.width - sidebar - rail)
+
     def _palette(self):
         return self.window.palette
 
@@ -702,6 +752,7 @@ class TkFlowWindow:
         self.tk.configure(bg=palette["sheet"])
         for frame in (self.content, self.pane, self.head, self.body, self.composer):
             frame.configure(bg=palette["sheet"])
+        self.notice_bar.configure(bg=palette["sheet-sunken"], highlightbackground=palette["line"])
         return True
 
     def _unmapped(self, event):
@@ -712,8 +763,8 @@ class TkFlowWindow:
         if event.widget is not self.tk:
             return
         self.window.stop_live()
-        for name in ("_tick_after", "_save_after", "_focus_after"):
-            callback = getattr(self, name)
+        for name in ("_tick_after", "_save_after", "_focus_after", "_restore_focus_after", "_plan_after"):
+            callback = getattr(self, name, None)
             if callback is not None:
                 try:
                     self.tk.after_cancel(callback)
@@ -723,13 +774,14 @@ class TkFlowWindow:
 
     def _update_elapsed(self):
         label = self.widget("answer-elapsed")
-        if label is None or not label.winfo_exists() or not self.window.ask_progress:
+        stop = self.widget("stop-streaming")
+        if label is None or not label.winfo_exists() or stop is None or not self.window.ask_progress:
             return
         waited = getattr(self.session, "waited", 0)
         if isinstance(waited, (float, int)):
             suffix = " · " + self.window.ask_progress.lower()
             font = self._font(12)
-            room = WINDOW_W - 64 - self.widgets["stop-streaming"].winfo_reqwidth()
+            room = self._pane_width - 64 - stop.winfo_reqwidth()
             provider = self._shorten(self._provider(), font, room - self.tk.tk.call("font", "measure", font, suffix))
             text = provider + suffix
             if label.cget("text") != text:
@@ -756,6 +808,8 @@ class TkFlowWindow:
             available = self.window.live_available
             if live.enabled and not available:
                 self.window.stop_live()
+            if available and self._cached_voices is None and not self._voices_loading:
+                self._warm_voices()
             was_hands_free = getattr(live, "hands_free", False)
             live.tick()
             if was_hands_free and not live.enabled:
@@ -814,6 +868,8 @@ class TkFlowWindow:
 
     def _take_focus(self, target):
         self._focus_after = None
+        if not self.tk.winfo_exists():
+            return
         if self.window.in_home or not self.window.visible or not self.window.activated:
             return
         try:
@@ -852,14 +908,22 @@ class TkFlowWindow:
         self.window.close()
 
     def _new_note(self):
-        self._flush_editor()
-        self.window.new_note()
+        try:
+            self._flush_editor()
+            self.window.new_note()
+        except (ValueError, OSError) as exc:
+            self.window.notice = str(exc)
+            self.refresh()
 
     def _select_tab(self, index):
         if index < len(self.window.tabs):
-            self._flush_editor()
-            self.window.select_tab(self.window.tabs[index])
-            self.window.activate()
+            try:
+                self._flush_editor()
+                self.window.select_tab(self.window.tabs[index])
+                self.window.activate()
+            except (ValueError, OSError, KeyError) as exc:
+                self.window.notice = str(exc)
+                self.refresh()
 
     def _windows_min(self):
         self.tk.iconify()
@@ -876,11 +940,101 @@ class TkFlowWindow:
         text = "" if self._entry_placeholder else self._entry.get()
         return text, self.tk.focus_get() is self._entry
 
+    def _update_streaming_in_place(self):
+        w = self.window
+        if not (w.visible and not w.minimised and not w.in_home and not w.capture_mode):
+            return False
+        if w.current is None or w.current.kind != "conversation" or w.ask_drawer or w.job_rows or not w.can_ask:
+            return False
+        expected = (w.current, len(w.current_exchanges), w.can_ask, bool(w.streaming or self.session.asking))
+        if self._rendered_stream_state != expected:
+            return False
+        transcript = getattr(self, "transcript", None)
+        if transcript is None or not transcript.update_streaming(w.streaming):
+            return False
+        self._update_elapsed()
+        return True
+
+    def _sync_home_state(self):
+        current = self.window.current
+        if self.uses_library:
+            if self._entry is not None and self._entry_tab is not None and not self._in_home_dirty:
+                composer_text = self._composer_snapshot()[0]
+                if composer_text and any((t.kind, t.id) == self._entry_tab for t in self.window.tabs):
+                    self._drafts[self._entry_tab] = composer_text
+                    self._ask_capture = composer_text
+                else:
+                    self._drafts.pop(self._entry_tab, None)
+            tab_key = (current.kind, current.id) if current else None
+            if tab_key != self._entry_tab:
+                if self._entry_tab is not None and self._ask_capture:
+                    if any((t.kind, t.id) == self._entry_tab for t in self.window.tabs):
+                        self._drafts[self._entry_tab] = self._ask_capture
+                    else:
+                        self._drafts.pop(self._entry_tab, None)
+                self._ask_capture = self._drafts.get(tab_key, "")
+                self._entry_tab = tab_key
+            elif not self._in_home_dirty and self._entry is not None:
+                self._ask_capture = self._composer_snapshot()[0]
+        elif self._entry is not None and not self._in_home_dirty:
+            self._ask_capture = self._composer_snapshot()[0]
+        self._in_home_dirty = True
+
+    def _on_link_hover(self, url, spoofed_host):
+        if self._link_tip is not None:
+            try:
+                self._link_tip.destroy()
+            except tk.TclError:
+                pass
+            self._link_tip = None
+        if not url or not self.tk.winfo_exists():
+            return
+        prefix = "Cmd+Click" if sys.platform == "darwin" else "Ctrl+Click"
+        tip_text = f"⚠ Points to {spoofed_host}: {url}" if spoofed_host else f"{prefix} to open: {url}"
+        tip = tk.Label(
+            self.tk, text=tip_text, font=self._font(11),
+            fg=self.palette["ink-2"], bg=self.palette["raised"],
+            padx=8, pady=3, highlightthickness=1, highlightbackground=self.palette["line-strong"],
+        )
+        tip._flow_overlay = True
+        tip.place(relx=0, rely=1, x=12, y=-8, anchor="sw")
+        self._link_tip = tip
+
+    def _dismiss_notice(self):
+        self.window.dismiss_notice()
+
+    def _draw_notice_bar(self):
+        if not self.tk.winfo_exists():
+            return
+        for child in self.notice_bar.winfo_children():
+            child.destroy()
+        current = self.window.current
+        text = self.window.notice
+        if current and current.kind == "note" and current.refine_notice == text:
+            text = ""
+        if not text or self.window.capture_mode or self.window.minimised:
+            self.notice_bar.pack_forget()
+            return
+        self.notice_bar.configure(bg=self.palette["sheet-sunken"], highlightbackground=self.palette["line"])
+        slaves = [s for s in self.pane.pack_slaves() if s is not self.notice_bar]
+        if slaves:
+            self.notice_bar.pack(before=slaves[0], fill="x", padx=16, pady=(8, 0))
+        else:
+            self.notice_bar.pack(fill="x", padx=16, pady=(8, 0))
+        self._register("notice-dismiss", self._button(
+            self.notice_bar, "✕", self._dismiss_notice, quiet=True, activate=False,
+        )).pack(side="right", padx=(6, 6), pady=4)
+        self._register("notice-text", self._label(
+            self.notice_bar, text, size=12, role="ink-2", wrap=max(160, self._pane_width - 76),
+        )).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=4)
+
     def refresh(self):
         if self._refreshing or self._saving_editor or not self.tk.winfo_exists():
             return
         self._refreshing = True
         try:
+            if getattr(self.window, "_partial_refresh", False) and self._update_streaming_in_place():
+                return
             self._sync_palette()
             self._place()
             height = STRIP_H if self.window.minimised else self._expanded_height
@@ -889,22 +1043,28 @@ class TkFlowWindow:
             self._reserve_space((x, y, x + self.width, y + height)
                                 if self.window.visible and not self.window.in_home else None)
             if not self.window.visible:
+                self._rendered_stream_state = None
                 self.tk.withdraw()
                 self.chrome.draw()
                 return
             if self.window.in_home:
                 # Keep the same draft controls and capture callbacks alive while
                 # Home presents the document. Never raise the panel behind it.
+                self._rendered_stream_state = None
                 self.tk.withdraw()
-            elif not self.window.activated:
+                self._sync_home_state()
+                if self._editor is not None and self._editor.winfo_exists():
+                    self._editor.edit_modified(False)
+                return
+            if not self.window.activated:
                 if sys.platform == "win32" and not self.no_activate:
                     self.no_activate = _no_activate(self.tk)
                 elif sys.platform == "darwin" and not self.mac_panel:
                     self.mac_panel = mac_panel(self.tk, size=(self.width, height))
-            if not self.window.in_home:
-                self.tk.deiconify()
-                self.tk.attributes("-topmost", not self.uses_library or self.window.compact)
+            self.tk.deiconify()
+            self.tk.attributes("-topmost", not self.uses_library or self.window.compact)
             if self.window.minimised:
+                self._rendered_stream_state = None
                 self.content.pack_forget()
                 rail = self.widget("note-rail")
                 if rail is not None:
@@ -929,11 +1089,13 @@ class TkFlowWindow:
                 self._note_capture = self.capture_input()
             elif self.window.capture_mode != "notes":
                 self._note_capture = ""
-            composer_text, composer_focus = self._composer_snapshot()
+            composer_text, composer_focus = (
+                (self._ask_capture, False) if self._in_home_dirty else self._composer_snapshot()
+            )
             current = self.window.current
             editor_focus = self._editor is not None and self.tk.focus_get() is self._editor
             if self.uses_library:
-                if self._entry is not None and self._entry_tab is not None:
+                if not self._in_home_dirty and self._entry is not None and self._entry_tab is not None:
                     if composer_text and any((t.kind, t.id) == self._entry_tab for t in self.window.tabs):
                         self._drafts[self._entry_tab] = composer_text
                     else:
@@ -945,12 +1107,13 @@ class TkFlowWindow:
                     composer_text = self._drafts.get(tab_key, "")
                     composer_focus = False
                 self._entry_tab = tab_key
+            self._in_home_dirty = False
             scroll = self._editor.yview()[0] if editor_focus and self.uses_library else None
             caret = self._editor.index("insert") if editor_focus else None
             self._flush_editor()
             if not self.content.winfo_manager():
                 self.content.pack(fill="both", expand=True)
-            for frame in (self.banner, self.head, self.body, self.composer):
+            for frame in (self.banner, self.notice_bar, self.head, self.body, self.composer):
                 for child in frame.winfo_children():
                     child.destroy()
             for overlay in self.tk.winfo_children():
@@ -963,7 +1126,9 @@ class TkFlowWindow:
             self._live_available = self.window.live_available
             self._editor = None
             self._entry = None
+            self._rendered_stream_state = None
             if self._layout_library():
+                self._draw_notice_bar()
                 self.chrome.draw()
                 self._activate_children(self.pane)
                 if capture_focus and self.window.activated and not self.window.in_home:
@@ -978,6 +1143,12 @@ class TkFlowWindow:
                 self._show_note(current)
             else:
                 self._show_conversation(current)
+                if self.window.can_ask and not self.window.ask_drawer and not self.window.job_rows:
+                    self._rendered_stream_state = (
+                        current, len(self.window.current_exchanges), self.window.can_ask,
+                        bool(self.window.streaming or self.session.asking),
+                    )
+            self._draw_notice_bar()
             self.chrome.draw()
             self._activate_children(self.pane)
             if self._entry is not None and composer_text:
@@ -998,16 +1169,27 @@ class TkFlowWindow:
                     self._editor.yview_moveto(scroll)
             if ended and self.window.activated and not self.window.in_home:
                 # Stop can rebuild twice before Aqua maps the replacement field.
-                self.tk.after(20, self._restore_editor_focus)
+                if self._restore_focus_after is not None:
+                    try:
+                        self.tk.after_cancel(self._restore_focus_after)
+                    except tk.TclError:
+                        pass
+                self._restore_focus_after = self.tk.after(20, self._restore_editor_focus)
         finally:
             self._refreshing = False
 
     def _restore_editor_focus(self):
+        self._restore_focus_after = None
+        if not self.tk.winfo_exists():
+            return
         if (self.window.visible and not self.window.in_home and self.window.activated
-                and self.tk.focus_get() is self.tk):
+                and self.tk.focus_get() in (None, self.tk)):
             target = self._editor or self._entry
-            if target is not None:
-                target.focus_set()
+            if target is not None and target.winfo_exists():
+                if self.tk.focus_get() is None:
+                    target.focus_force()
+                else:
+                    target.focus_set()
 
     def _capture_banner(self):
         w = self.window
@@ -1021,7 +1203,7 @@ class TkFlowWindow:
         )).pack(side="left", padx=18, pady=10)
         if not w.capture_finishing:
             self._register("capture-stop", self._button(
-                self.banner, "Stop", w.stop_capture, quiet=True,
+                self.banner, "Stop", w.stop_capture, quiet=True, activate=False,
             )).pack(side="right", padx=12)
 
     def _layout_library(self):
@@ -1036,7 +1218,8 @@ class TkFlowWindow:
             return False
         self.banner.pack_forget()
         if w.sidebar_visible and not (w.compact and w.capture_mode):
-            self.library.refresh()
+            if not getattr(w, "_partial_refresh", False):
+                self.library.refresh()
             if w.compact:
                 self.pane.pack_forget()
                 self.library.frame.pack(fill="both", expand=True)
@@ -1101,9 +1284,9 @@ class TkFlowWindow:
             highlightthickness=0, bd=0, padx=0, pady=0,
         )
 
-    def _button(self, parent, text, command, *, primary=False, quiet=False, enabled=True, chip=False, icon=None, width=None):
+    def _button(self, parent, text, command, *, primary=False, quiet=False, enabled=True, chip=False, icon=None, width=None, activate=True):
         return WindowAction(parent, self, text, command, primary and self.window.activated,
-                            quiet, enabled, chip, icon, width)
+                            quiet, enabled, chip, icon, width, activate=activate)
 
     def _text(self, parent, *, disabled=False, dark=False, size=13):
         bg = self.palette["preview-bg"] if dark else self.palette["sheet"]
@@ -1118,9 +1301,15 @@ class TkFlowWindow:
             text.configure(state="disabled")
         return text
 
-    def _render(self, widget, markdown):
-        render_answer(widget, markdown, palette=self.palette, editable=widget is self._editor)
+    def _render(self, widget, markdown, *, clear=True, insert_at="end", trailing_newline=True):
+        render_answer(
+            widget, markdown, clear=clear, palette=self.palette,
+            editable=widget is self._editor, insert_at=insert_at,
+            trailing_newline=trailing_newline, on_link_hover=self._on_link_hover,
+        )
         widget.tag_config("heading", font=self._font(16, True), spacing1=0)
+        widget.tag_config("heading-2", font=self._font(15, True), spacing1=0)
+        widget.tag_config("heading-3", font=self._font(14, True), spacing1=0)
         widget.tag_config("bold", font=self._font(14, True))
         widget.tag_config("italic", font=(*self._font(15)[:2], "italic"))
         widget.tag_config("underline", underline=True)
@@ -1142,7 +1331,7 @@ class TkFlowWindow:
             if self.window.empty_notes:
                 self._label(self.body, "Your notes", size=24, bold=True).pack(anchor="w", pady=12)
                 self._label(self.body, "Use + to start a note or click Notes on the pill to speak.",
-                            role="ink-3", size=15, wrap=380).pack(anchor="w", pady=8)
+                            role="ink-3", size=15, wrap=max(200, self._pane_width - 80)).pack(anchor="w", pady=8)
                 return
         else:
             self.head.pack_forget()
@@ -1150,8 +1339,8 @@ class TkFlowWindow:
         empty.pack(fill="both", expand=True)
         self._label(empty, "Nothing open", size=17, bold=True).pack(anchor="w", pady=(0, 10))
         self._label(empty, "Dictate a question in Ask, or start a note.",
-                    role="ink-2", wrap=WINDOW_W - 64).pack(anchor="w", pady=(0, 14))
-        self._button(empty, "+  New note", self.window.new_note, primary=True).pack(anchor="w")
+                    role="ink-2", wrap=self._pane_width - 64).pack(anchor="w", pady=(0, 14))
+        self._button(empty, "+  New note", self._new_note, primary=True).pack(anchor="w")
         recent = self.window.recent_items()
         if recent:
             self._label(empty, "Recent", size=12, role="ink-3").pack(anchor="w", pady=(18, 4))
@@ -1163,10 +1352,17 @@ class TkFlowWindow:
             self._document_icon(row, conversation=kind == "conversations")
             when = self._label(row, self._recent_when(times[kind, item]), size=12, role="ink-3")
             when.pack(side="right", padx=(8, 0))
-            label = self._shorten(title, self._font(13), WINDOW_W - 100 - when.winfo_reqwidth())
-            button = self._button(row, label, lambda k=kind, i=item: self.window.open(k, i), quiet=True)
+            label = self._shorten(title, self._font(13), self._pane_width - 100 - when.winfo_reqwidth())
+            button = self._button(row, label, lambda k=kind, i=item: self._open_item(k, i), quiet=True)
             button.pack(side="left", padx=5)
         self._make_composer("Ask anything")
+
+    def _open_item(self, kind, item):
+        try:
+            self.window.open(kind, item)
+        except (ValueError, OSError, KeyError) as exc:
+            self.window.notice = str(exc) if isinstance(exc, ValueError) else "Couldn’t open that item."
+            self.refresh()
 
     def _recent_time(self, kind, item):
         if kind == "notes":
@@ -1189,8 +1385,9 @@ class TkFlowWindow:
     def _new_item(self):
         try:
             self.window.new_library_item()
-        except ValueError as exc:
-            self._label(self.head, str(exc), role="wrong-text", wrap=380).pack(anchor="w")
+        except (ValueError, OSError) as exc:
+            self.window.notice = str(exc) if isinstance(exc, ValueError) else "Couldn’t create a new item."
+            self.refresh()
             return
         target = self._editor or self._entry
         if target:
@@ -1226,28 +1423,41 @@ class TkFlowWindow:
 
     def _copy_note(self):
         self.flush_note()
-        self._copy(self.window.current_note.text)
+        note = self.window.current_note
+        if note is None:
+            self.refresh()
+            return
+        self._copy(note.text)
         self.window.current.refine_notice = "Copied"
         self.refresh()
 
     def _insert_note(self):
         # Insert returns focus to the destination even on a first click.
         if self._focus_after is not None:
-            self.tk.after_cancel(self._focus_after)
+            try:
+                self.tk.after_cancel(self._focus_after)
+            except tk.TclError:
+                pass
             self._focus_after = None
         tab = self.window.current
         problem = self.window.send_note()
-        tab.refine_notice = problem or "Pasted"
-        self.refresh()
+        if tab is not None and tab.refine_notice != (problem or "Pasted"):
+            tab.refine_notice = problem or "Pasted"
+            self.refresh()
 
     def _custom_style_menu(self):
         button = self.widget("style-custom")
+        if button is None or not button.winfo_exists():
+            return
         menu = tk.Menu(button, tearoff=False)
         for key in kinds.keys():
             if kinds.is_custom(key):
                 menu.add_command(label=kinds.get(key).label,
                                  command=lambda k=key: self.window.preview_refinement(k))
-        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.destroy()
 
     def _show_styles(self):
         # Bound the height even with many user-defined styles.
@@ -1262,7 +1472,7 @@ class TkFlowWindow:
                 row = tk.Frame(self.body, bg=self.palette["sheet"])
                 row.pack(fill="x", pady=(0, 6))
                 rail = self.widget("note-rail")
-                room = WINDOW_W - 32
+                room = self._pane_width - 32
                 if rail is not None:
                     room -= max(child.winfo_reqwidth() for child in rail.winfo_children()) + 4
             self._register("style-" + key, self._button(
@@ -1308,26 +1518,31 @@ class TkFlowWindow:
         ):
             self._register(name, self._button(rail, "", action, quiet=True, icon=icon)).pack(pady=5)
         self._register("note-insert", self._button(
-            rail, "Paste into app", self._insert_note, quiet=True,
+            rail, "Paste into app", self._insert_note, quiet=True, activate=False,
         )).pack(side="bottom", pady=8)
         self._register("note-refine", self._button(
             rail, "Rewrite", self.window.show_refine_styles, quiet=True,
         )).pack(side="bottom", padx=2)
 
     def _show_note(self, tab: FlowTab):
+        note = self.window.current_note
+        if note is None:
+            self._show_empty()
+            return
         compact = (self.uses_library and self.text_scale == 1 and not self.window.sidebar_visible
                    and not self.window.previewing and not self.window.ask_drawer and not self.window.capture_mode)
         if compact:
             self._note_rail()
         else:
             heading, titles = self._heading()
-        current = self.window.version_rows()[0]
+        latest = note.versions[-1]
+        latest_time = self._stamp(latest.at)
         subtitle = tab.subtitle
         if self.uses_library and self.text_scale == 1:
             if not compact:
                 # The title is the first editable line of a note. Keep the tools
                 # above the document so saved notes don't get a second title bar.
-                version_label = "↶  " + current.time + " ▾"
+                version_label = "↶  " + latest_time + " ▾"
                 self._register("note-versions", self._button(
                     heading, version_label, self.window.show_versions, quiet=True,
                 )).pack(side="left")
@@ -1339,7 +1554,7 @@ class TkFlowWindow:
                 refine.itemconfigure(refine.face, fill=refine.fill)
                 refine.pack(side="right", padx=(8, 0))
                 self._register("note-insert", self._button(
-                    heading, "Paste into app", self._insert_note, quiet=True,
+                    heading, "Paste into app", self._insert_note, quiet=True, activate=False,
                 )).pack(side="right")
                 self._register("note-copy", self._button(
                     heading, "Copy", self._copy_note, quiet=True, icon=glyphs.copy,
@@ -1349,14 +1564,14 @@ class TkFlowWindow:
             if subtitle:
                 self._label(metadata, subtitle, size=12, role="ink-3").pack(side="right")
             self._register("note-title", self._label(
-                metadata, current.label, size=12, role="ink-3",
+                metadata, latest.label, size=12, role="ink-3",
             )).pack(side="left")
         else:
             self._register("note-title", self._heading_title(titles, tab))
             if subtitle:
                 self._label(titles, self._shorten(subtitle, self._font(12), 190), size=12, role="ink-3").pack(anchor="w")
             self._register("note-insert", self._button(
-                heading, "Paste into app", self._insert_note, primary=True, icon=_arrow,
+                heading, "Paste into app", self._insert_note, primary=True, icon=_arrow, activate=False,
             )).pack(side="right", padx=(6, 0))
             self._register("note-copy", self._button(
                 heading, "Copy", self._copy_note, icon=glyphs.copy,
@@ -1370,16 +1585,16 @@ class TkFlowWindow:
             ))
             refine.pack(side="right")
             font = self._font(13)
-            suffix = f", {current.time} ▾"
-            room = WINDOW_W - 54 - refine.winfo_reqwidth()
+            suffix = f", {latest_time} ▾"
+            room = self._pane_width - 54 - refine.winfo_reqwidth()
             prefix = "↶  " if self.text_scale == 1 else ""
-            label = self._shorten(prefix + current.label, font,
+            label = self._shorten(prefix + latest.label, font,
                                   room - self.tk.tk.call("font", "measure", font, suffix))
             self._register("note-versions", self._button(
                 tools, label + suffix, self.window.show_versions, quiet=True,
             )).pack(side="left")
         if tab.refine_notice:
-            self._label(self.body, tab.refine_notice, role="ink-2", wrap=WINDOW_W - 44).pack(
+            self._label(self.body, tab.refine_notice, role="ink-2", wrap=self._pane_width - 44).pack(
                 anchor="w", pady=(0, 6))
         if tab.choose_style:
             self._show_styles()
@@ -1387,12 +1602,12 @@ class TkFlowWindow:
             self._show_refinement(tab.refinement)
         if self.window.previewing:
             self._label(self.body, "Paste preview",
-                        size=12, role="ink-3", wrap=WINDOW_W - 32).pack(anchor="w")
+                        size=12, role="ink-3", wrap=self._pane_width - 32).pack(anchor="w")
             terminal = _panel(self.body, self.palette["preview-bg"], "", inset=7, fill="x", pady=10)
             preview = self._register("send-preview", self._text(terminal, disabled=True, dark=True, size=12))
             preview.pack(fill="x")
             preview.configure(font=self._font(13, mono=True), state="normal", height=4 if self.text_scale > 1 else 9)
-            preview.insert("1.0", self.window.current_note.text)
+            preview.insert("1.0", note.text)
             preview.configure(state="disabled")
             self._register("back-to-editing", self._button(
                 self.body, "↶  Back to editing", self.window.back_to_editing, quiet=True,
@@ -1404,14 +1619,14 @@ class TkFlowWindow:
                 self._register("note-saved", self._label(
                     footer, "✓  Saved", size=12, role="ink-3",
                 )).pack(side="left")
-                words = note_tools_tk.words(self.window.current_note.text)
+                words = note_tools_tk.words(note.text)
                 self._register("note-delete", self._button(
                     footer, "" if compact else "Delete note", lambda: self.library.confirm_delete("note", tab.id, tab.title),
                     quiet=True, enabled=not self.window.capture_mode, icon=_trash if compact else None,
                 )).pack(side="right", padx=(8, 0))
                 if compact:
                     self._register("note-versions", self._button(
-                        footer, "↶  " + current.time + " ▴", self.window.show_versions, quiet=True,
+                        footer, "↶  " + latest_time + " ▴", self.window.show_versions, quiet=True,
                     )).pack(side="right")
                     self._register("note-copy", self._button(
                         footer, "Copy", self._copy_note, quiet=True, icon=glyphs.copy,
@@ -1422,7 +1637,7 @@ class TkFlowWindow:
             self._editor = self._register("note-editor", self._text(self.body, size=17 if self.wide else 15))
             self._editor.pack(fill="both", expand=True)
             self._editor.configure(state="normal", spacing2=4, insertbackground=self.palette["focus"])
-            source = self.window.current_note.text
+            source = note.text
             self._render(self._editor, source)
             # The transcript renderer terminates each paragraph. In the editor,
             # continue a plain final line at its actual end, preserving the
@@ -1431,6 +1646,8 @@ class TkFlowWindow:
                 self._editor.delete("end-2c", "end-1c")
             if self.uses_library and self.text_scale == 1:
                 self._editor.tag_config("heading", font=self._font(24, True), spacing3=9)
+                self._editor.tag_config("heading-2", font=self._font(20, True), spacing3=7)
+                self._editor.tag_config("heading-3", font=self._font(17, True), spacing3=5)
                 self._editor.configure(spacing2=6, spacing3=5)
             if not tab.subtitle and "\n\n" in source:
                 title_size = 15
@@ -1511,34 +1728,55 @@ class TkFlowWindow:
 
         pop.bind("<Configure>", fit, add="+")
         history.inner.bind("<Configure>", fit, add="+")
-        for row in self.window.version_rows():
-            frame = tk.Frame(history.inner, bg=self.palette["selected"] if row.current else self.palette["raised"])
-            frame.pack(fill="x", pady=1, ipady=7)
-            self._label(frame, row.time, size=12, role="ink-3").pack(side="left", padx=4, anchor="n")
-            text = tk.Frame(frame, bg=frame["bg"])
-            self._label(text, row.label, size=13, bold=True, wrap=220).pack(anchor="w")
-            snippet = self._shorten(row.snippet, self._font(12), 350 if self.text_scale == 1 else 440)
-            self._label(text, snippet, size=12, role="ink-2", wrap=180 if self.text_scale == 1 else 230).pack(anchor="w")
-            if row.current:
-                self._register("version-current", self._label(frame, "✓ Current", size=10, role="ink-2")).pack(
-                    side="right", anchor="n", padx=(0, 12))
-            else:
-                def choose(_event, i=row.id):
-                    self.window.select_version(i)
-                    return "break"
+        all_rows = self.window.version_rows()
+        page_size = 30
+        rendered = 0
+        more_button = None
 
-                frame.configure(takefocus=True, highlightthickness=1, highlightcolor=self.palette["focus"],
-                                highlightbackground=frame["bg"])
-                frame.bind("<FocusIn>", history._reveal)
-                frame.bind("<Return>", choose)
-                frame.bind("<space>", choose)
-                if row.id == self.window.selected_version:
-                    self._label(frame, "✓", size=12).pack(side="right", padx=(4, 12))
-                for child in (frame, *frame.winfo_children(), *text.winfo_children()):
-                    child.configure(cursor="hand2")
-                    child.bind("<Button-1>", choose)
-            text.pack(side="left", fill="x", expand=True, padx=4)
-        history.bind_scrolling(history.canvas)
+        def render_batch():
+            nonlocal rendered, more_button
+            if more_button is not None:
+                more_button.destroy()
+                more_button = None
+            batch = all_rows[rendered:rendered + page_size]
+            for row in batch:
+                frame = tk.Frame(history.inner, bg=self.palette["selected"] if row.current else self.palette["raised"])
+                frame.pack(fill="x", pady=1, ipady=7)
+                self._label(frame, row.time, size=12, role="ink-3").pack(side="left", padx=4, anchor="n")
+                text = tk.Frame(frame, bg=frame["bg"])
+                self._label(text, row.label, size=13, bold=True, wrap=220).pack(anchor="w")
+                snippet = self._shorten(row.snippet, self._font(12), 350 if self.text_scale == 1 else 440)
+                self._label(text, snippet, size=12, role="ink-2", wrap=180 if self.text_scale == 1 else 230).pack(anchor="w")
+                if row.current:
+                    self._register("version-current", self._label(frame, "✓ Current", size=10, role="ink-2")).pack(
+                        side="right", anchor="n", padx=(0, 12))
+                else:
+                    def choose(_event, i=row.id):
+                        self.window.select_version(i)
+                        return "break"
+
+                    frame.configure(takefocus=True, highlightthickness=1, highlightcolor=self.palette["focus"],
+                                    highlightbackground=frame["bg"])
+                    frame.bind("<FocusIn>", history._reveal)
+                    frame.bind("<Return>", choose)
+                    frame.bind("<space>", choose)
+                    if row.id == self.window.selected_version:
+                        self._label(frame, "✓", size=12).pack(side="right", padx=(4, 12))
+                    for child in (frame, *frame.winfo_children(), *text.winfo_children()):
+                        child.configure(cursor="hand2")
+                        child.bind("<Button-1>", choose)
+                text.pack(side="left", fill="x", expand=True, padx=4)
+            rendered += len(batch)
+            remaining = len(all_rows) - rendered
+            if remaining > 0:
+                more_button = self._button(
+                    history.inner, f"Show older versions ({remaining} more)",
+                    render_batch, quiet=True,
+                )
+                more_button.pack(anchor="w", padx=4, pady=4)
+            history.bind_scrolling(history.canvas)
+
+        render_batch()
         self._register("version-restore", self._button(
             pop, self.window.restore_label, self.window.restore_selected_version, enabled=bool(self.window.selected_version),
         )).pack(anchor="e", pady=(6, 0))
@@ -1622,7 +1860,7 @@ class TkFlowWindow:
             provider = self._provider()
             agent = "The agent" if provider == "Flow" else provider
             self._label(banner, f"{agent} isn’t available on this computer.", size=14,
-                        role="ink-2", wrap=WINDOW_W - 80).pack(anchor="w")
+                        role="ink-2", wrap=self._pane_width - 80).pack(anchor="w")
             self._register("choose-agent", self._button(
                 banner, "Choose an agent", self._choose_agent, primary=True,
             )).pack(anchor="w", pady=(8, 0))
@@ -1639,7 +1877,10 @@ class TkFlowWindow:
             labels = (("Use as prompt", _arrow), ("To a note", glyphs.draft), ("▱  Keep", None))
             for (label, icon), (name, action, primary) in zip(labels, self.window.answer_actions(answer)):
                 key = {"Use as prompt": "use-as-prompt", "To a note": "to-a-note", "Keep": "keep"}[name]
-                self._register(key, self._button(actions, label, action, primary=primary, icon=icon))
+                self._register(key, self._button(
+                    actions, label, action, primary=primary, icon=icon,
+                    activate=(name != "Use as prompt"),
+                ))
             self._register("answer-more", self._button(
                 actions, "⋯", self.window.toggle_more,
             ))
@@ -1661,14 +1902,14 @@ class TkFlowWindow:
         total = sum(self.tk.tk.call("font", "measure", self._font(12, mono=True), name) + 16
                     for name in view.files)
         for name in view.files:
-            chip = self._label(files, name, size=12, role="ink-2", wrap=WINDOW_W - 100)
+            chip = self._label(files, name, size=12, role="ink-2", wrap=self._pane_width - 100)
             chip.configure(bg=self.palette["sheet-sunken"], font=self._font(12, mono=True), padx=5, pady=2)
-            chip.pack(side="top" if total > WINDOW_W - 90 else "left", anchor="w", padx=3, pady=1)
+            chip.pack(side="top" if total > self._pane_width - 90 else "left", anchor="w", padx=3, pady=1)
         detail = re.sub(r"`[^`\n]+`", "", view.detail).strip(" ;,.")
-        self._label(card, detail, size=14, role="ink-2", wrap=WINDOW_W - 80).pack(anchor="w", pady=6)
+        self._label(card, detail, size=14, role="ink-2", wrap=self._pane_width - 80).pack(anchor="w", pady=6)
         if self.window.job_changes_open:
             self._register("job-changes", self._label(
-                card, view.detail, size=11, role="ink-2", wrap=WINDOW_W - 80,
+                card, view.detail, size=11, role="ink-2", wrap=self._pane_width - 80,
             )).pack(anchor="w", pady=(6, 0))
         actions = tk.Frame(card, bg=self.palette["sheet"])
         actions.pack(fill="x", pady=(6, 0))
@@ -1682,12 +1923,28 @@ class TkFlowWindow:
                          lambda option_id=option.id: self.window.answer_job(view.number, option_id),
                          primary=option.label == "Go ahead").pack(side="left", padx=3)
 
+    def _warm_voices(self):
+        if self._voices_loading:
+            return
+        self._voices_loading = True
+
+        def load():
+            from . import speak
+            try:
+                voices = list(speak.installed_voices())
+            except Exception:
+                voices = []
+            self._cached_voices = voices
+            self._voices_loading = False
+
+        threading.Thread(target=load, daemon=True).start()
+
     def _live_voice_menu(self):
-        from .speak import installed_voices
+        from . import speak
 
         live = self.window.ask_live
         button = self.widget("live-voice")
-        if not live or not live.enabled or button is None:
+        if not live or not live.enabled or button is None or not button.winfo_exists():
             return
         previous = getattr(button, "voice_menu", None)
         if previous:
@@ -1704,9 +1961,16 @@ class TkFlowWindow:
             for name in ("Ryan", "Aiden", "Serena", "Vivian"):
                 option(menu, f"{name} · Qwen", "qwen:" + name.lower())
         native = tk.Menu(menu, tearoff=False)
-        for voice in installed_voices():
-            if voice.engine == "say":
-                option(native, voice.name, "say:" + voice.name)
+        voices = self._cached_voices
+        if voices is None and speak._CACHE is not None:
+            voices = self._cached_voices = list(speak._CACHE)
+        if voices is None:
+            self._warm_voices()
+            native.add_command(label="Loading voices…", state="disabled")
+        else:
+            for voice in voices:
+                if voice.engine == "say":
+                    option(native, voice.name, "say:" + voice.name)
         menu.add_cascade(label="Mac voices", menu=native)
         menu.add_separator()
         if live.has_amphion:
@@ -1831,14 +2095,14 @@ class TkFlowWindow:
         if live.speaking and not stop.winfo_manager():
             if choice is not None:
                 choice.pack_forget()
-            label.configure(wraplength=WINDOW_W - 86 - stop.winfo_reqwidth())
+            label.configure(wraplength=self._pane_width - 86 - stop.winfo_reqwidth())
             stop.pack(side="right", before=label)
         elif not live.speaking and stop.winfo_manager():
             stop.pack_forget()
             if choice is not None:
                 choice.pack(side="right", before=label)
         if choice is not None and not live.speaking:
-            width = WINDOW_W - 86 - choice.winfo_reqwidth()
+            width = self._pane_width - 86 - choice.winfo_reqwidth()
             if int(label.cget("wraplength")) != width:
                 label.configure(wraplength=width)
 
@@ -1860,7 +2124,9 @@ class TkFlowWindow:
         actions = self.window.answer_actions(self.window.current_answer)[3:]
         for name, action, _primary in actions:
             key = "read-aloud" if name == "Read aloud" else "again-as"
-            self._register(key, self._button(overflow, name, action)).pack(fill="x", pady=1)
+            self._register(key, self._button(
+                overflow, name, action, activate=(name != "Read aloud"),
+            )).pack(fill="x", pady=1)
         if self.window.current_exchanges and not self.session.asking:
             self._register("export-session", self._button(
                 overflow, "Export session (.md)", self._export_session)).pack(fill="x", pady=1)
@@ -1886,6 +2152,9 @@ class TkFlowWindow:
             messagebox.showinfo("Export session", f"Saved {name} in Downloads.", parent=self.tk)
 
     def _confirm_plan(self, answer_id):
+        self._plan_after = None
+        if not self.tk.winfo_exists():
+            return
         from tkinter import messagebox
         if answer_id != self.window.plan_answer:
             return
@@ -1901,7 +2170,12 @@ class TkFlowWindow:
         if (plan and self.window.current_exchanges[-1].get("plan_ready")
                 and plan != getattr(self, "_reviewed_plan", "")):
             self._reviewed_plan = plan
-            self.tk.after_idle(lambda: self._confirm_plan(plan))
+            if self._plan_after is not None:
+                try:
+                    self.tk.after_cancel(self._plan_after)
+                except tk.TclError:
+                    pass
+            self._plan_after = self.tk.after_idle(lambda: self._confirm_plan(plan))
         if self.window.perspectives_open and not drawer:
             self._show_perspectives(parent)
         suggestions = self.window.suggestions() if not drawer and self.window.current is not None \
@@ -1911,7 +2185,7 @@ class TkFlowWindow:
         controller = self.window.ask_live if is_ask and enabled and self.window.can_ask and not self.window.capture_mode else None
         hands_free = bool(controller and getattr(controller, "hands_free", False))
         if controller and controller.status and not live:
-            self._label(parent, controller.status, role="wrong-mark", wrap=WINDOW_W - 44).pack()
+            self._label(parent, controller.status, role="wrong-mark", wrap=self._pane_width - 44).pack()
         if live is not None and (live.enabled or live.status):
             if live.enabled and not hands_free:
                 self._make_live_draft(parent)
@@ -1931,9 +2205,9 @@ class TkFlowWindow:
                 self._register("recover-answer", self._button(
                     row, "Replay", lambda: live.recover_answer(self.widget("recover-answer").text),
                     quiet=True))
-            self._register("stop-voice", self._button(row, "Stop voice", live.interrupt))
+            self._register("stop-voice", self._button(row, "Stop voice", live.interrupt, activate=False))
             self._register("live-status", self._label(
-                row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=WINDOW_W - 44,
+                row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=self._pane_width - 44,
             )).pack(side="left", fill="x", expand=True, padx=5)
             self._sync_live_status(live)
         elif suggestions and enabled and not self.window.perspectives_open and not self.window.job_rows:
@@ -1955,30 +2229,32 @@ class TkFlowWindow:
         if not drawer:
             self._register("composer", box)
         input_class = ChatInput if is_ask and self.uses_library else tk.Entry
-        self._entry = self._register("composer-entry", input_class(
-            box, width=1, highlightthickness=0, font=self._font(14), bg=box["bg"], fg=self.palette["ink-3"],
-            insertbackground=self.palette["ink"], relief="flat", bd=0,
-            disabledbackground=box["bg"], disabledforeground=self.palette["ink-3"],
-        ))
-        if not enabled and self.text_scale > 1:
-            self._label(box, placeholder, size=14, role="ink-3", wrap=312).pack(
-                side="left", fill="x", expand=True, padx=(0, 6))
-        elif isinstance(self._entry, ChatInput):
-            self._entry.pack(fill="x", pady=(0, 6))
-        else:
-            self._entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self._last_placeholder = placeholder
         self._entry_placeholder = placeholder
-        self._entry.insert(0, placeholder)
-        self._entry.configure(state="normal" if enabled else "disabled")
-        self._entry.bind("<FocusIn>", self._edit_entry)
-        self._entry.bind("<FocusOut>", self._restore_entry_placeholder)
-        self._entry.bind("<KeyRelease>", self._composer_changed)
-        def submit(_event):
-            self._ask_entry(placeholder)
-            return "break"
-        if not isinstance(self._entry, ChatInput):
-            self._entry.bind("<Return>", submit)
+        if not enabled and self.text_scale > 1:
+            self._entry = None
+            self._label(box, placeholder, size=14, role="ink-3", wrap=312).pack(
+                side="left", fill="x", expand=True, padx=(0, 6))
+        else:
+            self._entry = self._register("composer-entry", input_class(
+                box, width=1, highlightthickness=0, font=self._font(14), bg=box["bg"], fg=self.palette["ink-3"],
+                insertbackground=self.palette["ink"], relief="flat", bd=0,
+                disabledbackground=box["bg"], disabledforeground=self.palette["ink-3"],
+            ))
+            if isinstance(self._entry, ChatInput):
+                self._entry.pack(fill="x", pady=(0, 6))
+            else:
+                self._entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            self._entry.insert(0, placeholder)
+            self._entry.configure(state="normal" if enabled else "disabled")
+            self._entry.bind("<FocusIn>", self._edit_entry)
+            self._entry.bind("<FocusOut>", self._restore_entry_placeholder)
+            self._entry.bind("<KeyRelease>", self._composer_changed)
+            def submit(_event):
+                self._ask_entry(placeholder)
+                return "break"
+            if not isinstance(self._entry, ChatInput):
+                self._entry.bind("<Return>", submit)
         if isinstance(self._entry, ChatInput):
             controls = tk.Frame(box, bg=box["bg"])
             controls.pack(anchor="e")
@@ -2054,6 +2330,8 @@ class TkFlowWindow:
         if self.window.capture_mode == "notes":
             field = self.widget("capture-input")
             return field.get("1.0", "end-1c") if field is not None else self._note_capture
+        if self.window.in_home and getattr(self, "_in_home_dirty", False):
+            return self._ask_capture
         return self._composer_snapshot()[0]
 
     def set_capture_input(self, value):
@@ -2068,7 +2346,8 @@ class TkFlowWindow:
                 field.see("end")
             return
         self.window.composer_text = value
-        if self._entry is not None:
+        self._ask_capture = value
+        if self._entry is not None and self._entry.winfo_exists():
             self._edit_entry()
             self._entry.delete(0, "end")
             self._entry.insert(0, value)
@@ -2185,13 +2464,22 @@ class TkFlowWindow:
             self._entry.delete(0, "end")
         return why
 
-    def _edited(self, _event=None):
-        if self._editor is None or not self._editor.edit_modified():
+    def _edited(self, event=None):
+        if not self.tk.winfo_exists() or self._editor is None or not self._editor.edit_modified():
             return
-        if self.widget("note-saved") is not None and self._editor.edit_modified():
-            self.widget("note-saved").configure(text="Saving…")
+        now = time.monotonic()
+        if event is not None and getattr(event, "type", None) == tk.EventType.KeyRelease:
+            if now - self._edited_at < 0.02:
+                return
+        self._edited_at = now
+        saved = self.widget("note-saved")
+        if saved is not None and saved.cget("text") != "Saving…":
+            saved.configure(text="Saving…")
         if self._save_after is not None:
-            self.tk.after_cancel(self._save_after)
+            try:
+                self.tk.after_cancel(self._save_after)
+            except tk.TclError:
+                pass
         self._save_after = self.tk.after(500, self._flush_editor)
 
     def _flush_editor(self, _event=None, *, dictated=False):
@@ -2201,41 +2489,130 @@ class TkFlowWindow:
             except tk.TclError:
                 pass
             self._save_after = None
+        if not self.tk.winfo_exists():
+            return
         if self._editor is None or not self._editor.winfo_exists() or not self._editor.edit_modified():
             return
         note_tools_tk.decorate(self._editor)
         text = self.note_markdown()
-        if dictated:
-            self._editor.edit_modified(False)
-            self.window.dictate_note(text)
-        else:
-            # Recreating the editor on each autosave destroys selection and
-            # the native undo history. Only update the changing metadata.
-            self._saving_editor = True
-            try:
-                note = self.window.type_note(text)
-            finally:
-                self._saving_editor = False
-            self._editor.edit_modified(False)
-            if self.widget("note-saved") is not None:
-                self.widget("note-saved").configure(text="✓  Saved")
-                count = note_tools_tk.words(text)
-                self.widget("note-words").configure(text=f"{count} word" if count == 1 else f"{count} words")
-                version = self.window.version_rows()[0]
-                self.widget("note-title").configure(text=version.label)
+        # Recreating the editor on each autosave or dictation destroys selection
+        # and native undo history. Only update the changing metadata in place.
+        self._saving_editor = True
+        try:
+            note = self.window.dictate_note(text) if dictated else self.window.type_note(text)
+        except (OSError, ValueError) as exc:
+            if hasattr(self, "widgets") and self.widget("note-saved") is not None:
+                self.widget("note-saved").configure(text="Save failed")
+            self.window.notice = f"Could not save note: {exc}"
+            if hasattr(self, "notice_bar"):
+                self._draw_notice_bar()
+            return
+        finally:
+            self._saving_editor = False
+        self._editor.edit_modified(False)
+        if hasattr(self, "widgets") and self.widget("note-saved") is not None:
+            self.widget("note-saved").configure(text="✓  Saved")
+            count = note_tools_tk.words(text)
+            self.widget("note-words").configure(text=f"{count} word" if count == 1 else f"{count} words")
+            versions_list = getattr(note, "versions", ())
+            if versions_list and isinstance(getattr(versions_list[-1], "at", None), (int, float)):
+                latest = versions_list[-1]
+                self.widget("note-title").configure(text=latest.label)
                 versions = self.widget("note-versions")
                 arrow = " ▴" if self.widget("note-rail") is not None else " ▾"
-                versions.itemconfigure(versions.caption, text="↶  " + version.time + arrow)
-            if self.library and self.window.sidebar_visible and not self._refreshing:
-                self.library.refresh()
+                versions.itemconfigure(versions.caption, text="↶  " + self._stamp(latest.at) + arrow)
+        if getattr(self, "library", None) and self.window.sidebar_visible and not getattr(self, "_refreshing", False):
+            self.library.refresh()
+
+    @staticmethod
+    def _serialize_inline_spans(line, spans):
+        if not spans:
+            return line
+        links = [sp for sp in spans if sp[4] == "link"]
+        if links:
+            adjusted = []
+            for s, e, p, suf, kind in spans:
+                if kind == "link":
+                    adjusted.append((s, e, p, suf, kind))
+                    continue
+                pieces = [(s, e)]
+                for ls, le, _lp, _lsuf, _lk in links:
+                    next_pieces = []
+                    for ps, pe in pieces:
+                        if ps < ls < pe < le:
+                            next_pieces.extend(((ps, ls), (ls, pe)))
+                        elif ls < ps < le < pe:
+                            next_pieces.extend(((ps, le), (le, pe)))
+                        else:
+                            next_pieces.append((ps, pe))
+                    pieces = next_pieces
+                for ps, pe in pieces:
+                    if ps < pe:
+                        adjusted.append((ps, pe, p, suf, kind))
+            spans = adjusted
+        rank = {"link": 0, "bold": 1, "underline": 2, "italic": 3, "code": 4}
+        pts = sorted({0, len(line), *(s for s, _e, *_ in spans), *(e for _s, e, *_ in spans)})
+        out = []
+        stack = []
+        for idx in range(len(pts) - 1):
+            seg_s, seg_e = pts[idx], pts[idx + 1]
+            if seg_s >= seg_e:
+                continue
+            desired = sorted(
+                (sp for sp in spans if sp[0] <= seg_s and sp[1] >= seg_e),
+                key=lambda sp: (-sp[1], rank.get(sp[4], 9), sp[0]),
+            )
+            desired_set = set(desired)
+            keep = len(stack)
+            for k, open_sp in enumerate(stack):
+                if open_sp not in desired_set:
+                    keep = k
+                    break
+            for open_sp in reversed(stack[keep:]):
+                out.append(open_sp[3])
+            stack = stack[:keep]
+            for sp in desired:
+                if sp not in stack:
+                    out.append(sp[2])
+                    stack.append(sp)
+            out.append(line[seg_s:seg_e])
+        for open_sp in reversed(stack):
+            out.append(open_sp[3])
+        return "".join(out)
+
+    def _scan_inline_spans(self, editor, last):
+        per_line = {n: [] for n in range(1, last + 1)}
+        present = set(editor.tag_names())
+        specs = [("bold", "**", "**", "bold"), ("code", "`", "`", "code"),
+                 ("italic", "*", "*", "italic"), ("underline", "<u>", "</u>", "underline")]
+        for tag, url in getattr(editor, "_flow_links", {}).items():
+            specs.append((tag, "[", f"]({url})", "link"))
+        for tag, prefix, suffix, kind in specs:
+            if tag not in present:
+                continue
+            ranges = editor.tag_ranges(tag)
+            for i in range(0, len(ranges), 2):
+                sl, sc = map(int, str(ranges[i]).split("."))
+                el, ec = map(int, str(ranges[i + 1]).split("."))
+                for num in range(max(1, sl), min(last, el) + 1):
+                    line_len = int(editor.index(f"{num}.end").split(".")[1])
+                    s_col = sc if num == sl else 0
+                    e_col = ec if num == el else line_len
+                    s_col = max(0, min(s_col, line_len))
+                    e_col = max(0, min(e_col, line_len))
+                    if s_col < e_col:
+                        per_line[num].append((s_col, e_col, prefix, suffix, kind))
+        return per_line
 
     def note_markdown(self):
         editor = self._editor
         if editor is None:
             return ""
         last = int(editor.index("end-1c").split(".")[0])
+        line_spans = self._scan_inline_spans(editor, last)
         output = []
         in_code = False
+        code_lang = ""
         for number in range(1, last + 1):
             line = editor.get(f"{number}.0", f"{number}.end")
             tags = set(editor.tag_names(f"{number}.0"))
@@ -2248,46 +2625,57 @@ class TkFlowWindow:
             else:
                 whole = False
             if whole:
+                lang = next((t[10:] for t in tags if t.startswith("code-lang-")), "")
                 if not in_code:
-                    output.append("```")
+                    output.append(f"```{lang}")
                     in_code = True
+                    code_lang = lang
+                elif lang != code_lang:
+                    output.append("```")
+                    output.append(f"```{lang}")
+                    code_lang = lang
                 output.append(line)
                 continue
             if in_code:
                 output.append("```")
                 in_code = False
+                code_lang = ""
+            inline_text = self._serialize_inline_spans(line, line_spans.get(number, ()))
             if "heading" in tags:
-                output.append("# " + self._inline_markdown(editor, number, line))
+                level = next((int(t[8:]) for t in tags if t.startswith("heading-") and t[8:].isdigit()), 1)
+                output.append("#" * level + " " + inline_text)
             elif "list" in tags or line.startswith(("☑ ", "☐ ", "• ")):
-                item = self._inline_markdown(editor, number, line)
-                output.append(note_tools_tk.markdown_item(item))
+                output.append(note_tools_tk.markdown_item(inline_text))
             elif not line:
                 output.append("")
             else:
-                output.append(self._inline_markdown(editor, number, line))
+                output.append(inline_text)
         if in_code:
             output.append("```")
         return "\n".join(output).rstrip("\n")
 
     def _inline_markdown(self, editor, number, line):
-        ranges = []
-        for tag, marker in (("bold", "**"), ("code", "`"), ("italic", "*"), ("underline", "<u>")):
-            found = editor.tag_nextrange(tag, f"{number}.0", f"{number}.end")
-            while found:
-                start, end = found
-                suffix = "</u>" if tag == "underline" else marker
-                ranges.append((int(start.split(".")[1]), int(end.split(".")[1]), marker, suffix))
-                found = editor.tag_nextrange(tag, end, f"{number}.end")
+        spans = []
+        present = set(editor.tag_names())
+        specs = [("bold", "**", "**", "bold"), ("code", "`", "`", "code"),
+                 ("italic", "*", "*", "italic"), ("underline", "<u>", "</u>", "underline")]
         for tag, url in getattr(editor, "_flow_links", {}).items():
-            found = editor.tag_nextrange(tag, f"{number}.0", f"{number}.end")
-            while found:
-                start, end = found
-                ranges.append((int(start.split(".")[1]), int(end.split(".")[1]), "[", f"]({url})"))
-                found = editor.tag_nextrange(tag, end, f"{number}.end")
-        for start, end, prefix, suffix in sorted(ranges, reverse=True):
-            line = line[:end] + suffix + line[end:]
-            line = line[:start] + prefix + line[start:]
-        return line
+            specs.append((tag, "[", f"]({url})", "link"))
+        for tag, prefix, suffix, kind in specs:
+            if tag not in present:
+                continue
+            ranges = editor.tag_ranges(tag)
+            for i in range(0, len(ranges), 2):
+                sl, sc = map(int, str(ranges[i]).split("."))
+                el, ec = map(int, str(ranges[i + 1]).split("."))
+                if sl <= number <= el:
+                    s_col = sc if number == sl else 0
+                    e_col = ec if number == el else len(line)
+                    s_col = max(0, min(s_col, len(line)))
+                    e_col = max(0, min(e_col, len(line)))
+                    if s_col < e_col:
+                        spans.append((s_col, e_col, prefix, suffix, kind))
+        return self._serialize_inline_spans(line, spans)
 
     def _copy(self, text):
         self.tk.clipboard_clear()

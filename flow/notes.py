@@ -189,7 +189,8 @@ def _refuse_redirect(folder: Path, workspace: str) -> None:
     a link; only the step from it into `flow-notes` is checked. An `OSError`, because
     that is what the caller already says aloud and keeps the buffer on.
     """
-    if os.path.islink(folder) or folder.is_junction():
+    is_junction = getattr(folder, "is_junction", None)
+    if os.path.islink(folder) or (callable(is_junction) and is_junction()):
         raise OSError(f"{folder} is a link - not writing notes through it")
     root = Path(workspace).resolve()
     if not folder.resolve().is_relative_to(root):
@@ -203,19 +204,37 @@ def write(text: str, workspace: str, now: float | None = None) -> Path:
     swallowed one would leave somebody believing their notes are on disk when they are
     not. The caller keeps the buffer on a raise, so nothing is lost to a full disk.
     """
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise OSError("workspace must be a non-empty path")
     now = time.time() if now is None else now
     folder = Path(workspace) / NOTES_DIR
+    _refuse_redirect(folder, workspace)
     folder.mkdir(parents=True, exist_ok=True)
     _refuse_redirect(folder, workspace)
     base = _stamp(now, "%Y-%m-%d-%H%M")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     for n in range(1, MAX_FILENAME_TRIES + 1):
         path = folder / (f"{base}.md" if n == 1 else f"{base}-{n}.md")
         try:
             # Exclusive: two wrap-ups in one minute must not have the second silently
-            # replace the first. `x` makes the collision an error the loop handles
-            # rather than a race between a check and a write.
-            with path.open("x", encoding="utf-8", newline="\n") as f:
-                f.write(text)
+            # replace the first. `x` / `O_EXCL` makes the collision an error the loop
+            # handles rather than a race between a check and a write.
+            fd = os.open(path, flags, 0o600)
+            opened = False
+            try:
+                handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+                opened = True
+                with handle:
+                    handle.write(text)
+            except BaseException:
+                if not opened:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                raise
+            if os.name == "posix":
+                os.chmod(path, 0o600)
             return path
         except FileExistsError:
             continue

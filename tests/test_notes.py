@@ -227,6 +227,27 @@ class TestWrite(unittest.TestCase):
         self._refused_through(lambda link, target: _winapi.CreateJunction(
             str(target), str(link)))
 
+    def test_empty_workspace_is_refused(self):
+        for bad in ("", "   ", None):
+            with self.assertRaises(OSError):
+                write("note\n", bad, now=WHEN)
+
+    def test_dangling_symlink_checked_before_mkdir_and_file_mode_0600(self):
+        with tempfile.TemporaryDirectory() as ws:
+            target = Path(ws) / "nonexistent_target"
+            try:
+                os.symlink(target, Path(ws) / NOTES_DIR)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(OSError):
+                write("private\n", ws, now=WHEN)
+            self.assertFalse(target.exists())
+
+        if os.name == "posix":
+            with tempfile.TemporaryDirectory() as ws:
+                path = write("private\n", ws, now=WHEN)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
 
 class TestGrammar(unittest.TestCase):
     DRAFT = "Meeting on Tuesday with Sameer about the release notes."
