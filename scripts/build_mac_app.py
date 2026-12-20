@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import struct
 import subprocess
@@ -90,11 +91,13 @@ def version() -> str:
 
 
 def fingerprint(plist: bytes) -> str:
-    """What decides a rebuild: the launcher's source and its Info.plist. The version is
-    left out of the plist on purpose, so a Flow release does not cost the grants."""
+    """What decides a rebuild: the launcher's source, its Info.plist, and its icon.
+    The version is left out of the plist on purpose, so a Flow release does not cost the
+    grants."""
     h = hashlib.sha256()
     h.update(SOURCE.read_bytes())
     h.update(plist)
+    h.update(ICON.read_bytes())
     return h.hexdigest()[:16]
 
 
@@ -155,8 +158,9 @@ def _keychain() -> tuple[Path, str] | None:
     secret = SIGNING / "keychain-password"
     if chain.is_file() and secret.is_file():
         return chain, secret.read_text(encoding="utf-8").strip()
-    SIGNING.mkdir(parents=True, exist_ok=True)
-    SIGNING.chmod(0o700)
+    SIGNING.parent.mkdir(parents=True, exist_ok=True)
+    SIGNING.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(SIGNING, 0o700)
     password = secrets.token_hex(16)
     run = lambda *a: subprocess.run(list(a), check=True, capture_output=True)  # noqa: E731
     try:
@@ -180,8 +184,16 @@ def _keychain() -> tuple[Path, str] | None:
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"Could not make Flow's signing certificate ({exc}).", file=sys.stderr)
         return None
-    secret.write_text(password + "\n", encoding="utf-8")
-    secret.chmod(0o600)
+    tmp_secret = SIGNING / f".keychain-password.{os.getpid()}.tmp"
+    fd = os.open(tmp_secret, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(password + "\n")
+        os.chmod(tmp_secret, 0o600)
+        os.replace(tmp_secret, secret)
+    except BaseException:
+        tmp_secret.unlink(missing_ok=True)
+        raise
     print(f"Made Flow's signing certificate in {SIGNING}. Keep this folder: a new one "
           "means granting the permissions once more.")
     return chain, password
@@ -192,8 +204,9 @@ def sign_args() -> list[str]:
     made = _keychain()
     if made is not None:
         chain, password = made
-        unlocked = subprocess.run(["security", "unlock-keychain", "-p", password,
-                                   str(chain)], capture_output=True)
+        cmd = f"unlock-keychain -p {shlex.quote(password)} {shlex.quote(str(chain))}\n"
+        unlocked = subprocess.run(["security", "-i"], input=cmd, text=True,
+                                  capture_output=True)
         if unlocked.returncode == 0:
             return ["--sign", IDENTITY, "--keychain", str(chain)]
     print("Signing ad-hoc: macOS will treat this build as a new app, and Flow.app will "
@@ -203,16 +216,17 @@ def sign_args() -> list[str]:
 
 def build(dest: Path, force: bool) -> bool:
     """Build and install. True when a new launcher was installed."""
+    is_default_dest = dest == DEST
     plist = plistlib.dumps(info_plist("0"))
     want = fingerprint(plist)
     have = {}
-    if CONFIG.is_file():
+    if is_default_dest and CONFIG.is_file():
         try:
             have = json.loads(CONFIG.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             have = {}
     current = (dest / "Contents" / "MacOS" / "Flow").is_file()
-    rebuild = force or not current or have.get("built") != want
+    rebuild = force or not current or (is_default_dest and have.get("built") != want)
     if rebuild:
         if current:
             print("Rebuilding Flow.app.")
@@ -224,12 +238,19 @@ def build(dest: Path, force: bool) -> bool:
             subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-o",
                             str(app / "Contents" / "MacOS" / "Flow"), str(SOURCE)],
                            check=True)
+            keys_bin = app / "Contents" / "MacOS" / "flow-keys"
             keys = subprocess.run(
                 ["xcrun", "swiftc", "-O", "-parse-as-library", "-o",
-                 str(app / "Contents" / "MacOS" / "flow-keys"), str(KEYS_SOURCE)])
+                 str(keys_bin), str(KEYS_SOURCE)])
             if keys.returncode == 0:
+                subprocess.run(
+                    ["codesign", "--force", *sign_args(), "--identifier",
+                     f"{BUNDLE_ID}.keys", str(keys_bin)], check=True)
                 (app / "Contents" / "Resources" / "flow-keys.sha256").write_text(
                     hashlib.sha256(KEYS_SOURCE.read_bytes()).hexdigest() + "\n",
+                    encoding="utf-8")
+                (app / "Contents" / "Resources" / "flow-keys-bin.sha256").write_text(
+                    hashlib.sha256(keys_bin.read_bytes()).hexdigest() + "\n",
                     encoding="utf-8")
             else:
                 print("The key helper did not build into Flow.app; Flow will compile it "
@@ -242,15 +263,47 @@ def build(dest: Path, force: bool) -> bool:
             subprocess.run(["codesign", "--force", *sign_args(), "--identifier",
                             BUNDLE_ID, str(app)], check=True)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.exists():
-                shutil.rmtree(dest)
-            shutil.copytree(app, dest, symlinks=True)
+            stage_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}.new.", dir=dest.parent))
+            staged = stage_dir / dest.name
+            backup = dest.parent / f".{dest.name}.old.{os.getpid()}"
+            try:
+                shutil.copytree(app, staged, symlinks=True)
+                if backup.is_symlink():
+                    backup.unlink()
+                elif backup.exists():
+                    shutil.rmtree(backup)
+                moved_old = False
+                if dest.is_symlink():
+                    dest.unlink()
+                elif dest.exists():
+                    os.replace(dest, backup)
+                    moved_old = True
+                try:
+                    os.replace(staged, dest)
+                except BaseException:
+                    if moved_old and not dest.exists() and backup.exists():
+                        os.replace(backup, dest)
+                    raise
+                if moved_old and backup.exists():
+                    shutil.rmtree(backup, ignore_errors=True)
+            finally:
+                if stage_dir.exists():
+                    shutil.rmtree(stage_dir, ignore_errors=True)
         print(f"Installed {dest}")
     else:
         print(f"Flow.app is up to date at {dest} (permissions kept)")
-    CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps({"repo": str(REPO), "built": want}, indent=2) + "\n",
-                      encoding="utf-8")
+    if is_default_dest:
+        CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"repo": str(REPO), "built": want}, indent=2) + "\n"
+        tmp_cfg = CONFIG.with_name(f".{CONFIG.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp_cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+        except BaseException:
+            tmp_cfg.unlink(missing_ok=True)
+            raise
+        os.replace(tmp_cfg, CONFIG)
     return rebuild
 
 

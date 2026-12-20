@@ -174,6 +174,8 @@ class Link:
         self.commands: queue.Queue[str] = queue.Queue()
         self.surface = None
         self._said: dict[str, str] = {}
+        self._target_cache: tuple[int, str] | None = None
+        self._snap_key: tuple | None = None
         self._reader: threading.Thread | None = None
         #: The three permissions as Flow.app last said (`access`), or None before.
         self.access: dict[str, str] | None = None
@@ -187,19 +189,27 @@ class Link:
             self._reader.start()
 
     def _read(self) -> None:
+        saw_quit = False
         try:
             for line in self.stdin:
                 line = line.strip()
                 if line.startswith("access "):
                     self.heard_access(line)
                 elif line:
+                    if line.partition("#")[0].strip() == "quit":
+                        saw_quit = True
                     self.commands.put(line)
         except (OSError, ValueError):
             pass
+        finally:
+            if active() and not saw_quit:
+                self.commands.put("quit")
 
     def attach(self, surface) -> None:
         self.surface = surface
         self._said.clear()
+        self._target_cache = None
+        self._snap_key = None
         # Keep menu visibility controls attached when replacing the surface.
         if hasattr(surface, "menu_bar"):
             surface.menu_bar = True
@@ -248,6 +258,10 @@ class Link:
             return ok
 
         if s is None:
+            word, _, _arg = command.partition(" ")
+            if word == "open-home":
+                self.commands.put(line)
+                return True
             return reply(False, "no_surface")
         word, _, arg = command.partition(" ")
         try:
@@ -297,16 +311,31 @@ class Link:
             self._said["last-text"] = last_text
             self.emit("last-text", last_text)
         self._say("fn", "1" if fn_talks(getattr(self.surface, "hotkeys", None)) else "0")
-        self._say("state", state_of(session))
+        state = state_of(session)
+        self._say("state", state)
         self._say("pill", "1" if getattr(self.surface, "pill_wanted", False) is True else "0")
         self._say("pin", pinned_name(self.surface))
-        self._say("target", target_name(self.surface))
+        wid = getattr(self.surface, "paste_target", 0) or 0
+        if self._target_cache is None or self._target_cache[0] != wid:
+            self._target_cache = (wid, target_name(self.surface))
+        self._say("target", self._target_cache[1])
+        holds = getattr(self.surface, "_holds_here", None)
+        draft = "1" if callable(holds) and holds() is True else "0"
+        snap_key = self._snapshot_key(session)
+        idle = (
+            state == "idle"
+            and getattr(session, "asking", False) is not True
+            and getattr(session, "activity", None) is None
+        )
+        if idle and snap_key == self._snap_key:
+            self._say("draft", draft)
+            return
         from .snapshot import build_snapshot
 
         snap = build_snapshot(session, self.surface, access=self.access)
+        self._snap_key = snap_key
         self._say("status", encoded(status_line(snap)))
-        holds = getattr(self.surface, "_holds_here", None)
-        self._say("draft", "1" if callable(holds) and holds() is True else "0")
+        self._say("draft", draft)
         self._say("health", snap["health"])
         failures = ",".join(f["code"] for f in snap["failures"])
         if self._said.get("failures") != failures:
@@ -317,6 +346,39 @@ class Link:
             for code in sorted(previous - current):
                 self.emit("fixed", code)
             self._said["failures"] = failures
+
+    def _snapshot_key(self, session) -> tuple:
+        asr = getattr(session, "asr", None)
+        mic = getattr(session, "mic", None)
+        live = getattr(session, "ask_live", None)
+        hotkeys = getattr(self.surface, "hotkeys", None)
+        helper = getattr(hotkeys, "helper", None)
+        active = getattr(session, "failures", ())
+        failures = tuple(
+            tuple(sorted((k, repr(v)) for k, v in e.items()))
+            if isinstance(e, dict) else repr(e)
+            for e in (active if isinstance(active, (list, tuple)) else ())
+        )
+        access = tuple(sorted(self.access.items())) if self.access else None
+        return (
+            getattr(session, "capturing", False) is True,
+            getattr(session, "talking", False) is True,
+            getattr(session, "asking", False) is True,
+            getattr(session, "activity", None) is not None,
+            getattr(session, "stopped", False) is True,
+            getattr(live, "enabled", False) is True,
+            bool(getattr(live, "speaking", False)),
+            bool(getattr(asr, "loading", False)),
+            bool(getattr(asr, "loaded", False)),
+            getattr(mic, "device_name", None),
+            getattr(session, "provider", None),
+            failures,
+            access,
+            getattr(self.surface, "pill_wanted", False) is True,
+            helper is not None,
+            getattr(helper, "proc", None) is not None,
+            getattr(helper, "alive", True),
+        )
 
     def _say(self, key: str, value: str) -> None:
         if value and self._said.get(key) != value:

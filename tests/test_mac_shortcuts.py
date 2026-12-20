@@ -268,9 +268,10 @@ class TheHelperSource(unittest.TestCase):
 
 
 class TheBundledHelper(unittest.TestCase):
-    """Mac parity slice 3: Flow.app carries the helper, trusted only by source hash."""
+    """Mac parity slice 3: Flow.app carries the helper, trusted only under Flow.app by
+    source and binary hashes."""
 
-    def make(self, matches=True):
+    def make(self, matches=True, bin_matches=None):
         import hashlib
         import os
 
@@ -285,16 +286,39 @@ class TheBundledHelper(unittest.TestCase):
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
         (root / "Resources" / "flow-keys.sha256").write_text(
             (digest if matches else "0" * 64) + "\n")
+        if bin_matches is not None:
+            bin_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            (root / "Resources" / "flow-keys-bin.sha256").write_text(
+                (bin_digest if bin_matches else "f" * 64) + "\n")
         return binary, source
 
     def test_the_apps_copy_is_used_when_it_matches(self):
-        binary, source = self.make()
-        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary)}):
+        binary, source = self.make(bin_matches=True)
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary), "FLOW_APP": "1"}), \
+                mock.patch("flow.mac_app.sys.platform", "darwin"):
             self.assertEqual(keys_mac.bundled(source), binary)
+
+    def test_source_hash_only_bundle_stays_compatible(self):
+        binary, source = self.make(bin_matches=None)
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary), "FLOW_APP": "1"}), \
+                mock.patch("flow.mac_app.sys.platform", "darwin"):
+            self.assertEqual(keys_mac.bundled(source), binary)
+
+    def test_a_tampered_binary_digest_is_rejected(self):
+        binary, source = self.make(matches=True, bin_matches=False)
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary), "FLOW_APP": "1"}), \
+                mock.patch("flow.mac_app.sys.platform", "darwin"):
+            self.assertIsNone(keys_mac.bundled(source))
 
     def test_a_stale_copy_is_not(self):
         binary, source = self.make(matches=False)
-        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary)}):
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary), "FLOW_APP": "1"}), \
+                mock.patch("flow.mac_app.sys.platform", "darwin"):
+            self.assertIsNone(keys_mac.bundled(source))
+
+    def test_ignored_when_not_started_by_flow_app(self):
+        binary, source = self.make(bin_matches=True)
+        with mock.patch.dict("os.environ", {"FLOW_KEYS": str(binary)}, clear=True):
             self.assertIsNone(keys_mac.bundled(source))
 
     def test_outside_flow_app_there_is_none(self):

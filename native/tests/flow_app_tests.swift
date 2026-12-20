@@ -184,11 +184,86 @@ func testOpenFlowAppearsInDock() {
     expect(app.activationPolicy() == .regular, "Closing Home must keep the Dock shortcut")
 }
 
+func testCrashPolicy() {
+    expect(!CrashPolicy.mayRestart(runtime: 29.9, crashCount: 1),
+           "CrashPolicy should not restart before minRuntimeSeconds")
+    expect(CrashPolicy.mayRestart(runtime: 30.0, crashCount: 1),
+           "CrashPolicy should restart at minRuntimeSeconds on first crash")
+    expect(!CrashPolicy.mayRestart(runtime: 120.0, crashCount: 2),
+           "CrashPolicy should not restart on second crash in window")
+}
+
+func testHomeOriginIsolation() {
+    let expected: HomeWindow.Origin = ("http", "127.0.0.1", 51234)
+    expect(HomeWindow.isHome(URL(string: "http://127.0.0.1:51234/"), expected: expected),
+           "exact Home origin should be allowed")
+    expect(HomeWindow.isHome(URL(string: "http://127.0.0.1:51234/?w=1#token=t"), expected: expected),
+           "exact Home origin with query/fragment should be allowed")
+    expect(!HomeWindow.isHome(URL(string: "http://127.0.0.1:9999/"), expected: expected),
+           "different port on 127.0.0.1 must not be treated as Home")
+    expect(!HomeWindow.isHome(URL(string: "http://localhost:51234/"), expected: expected),
+           "different host localhost vs 127.0.0.1 must not be treated as Home")
+    expect(!HomeWindow.isHome(URL(string: "https://127.0.0.1:51234/"), expected: expected),
+           "different scheme must not be treated as Home")
+    expect(!HomeWindow.isHome(URL(string: "file:///etc/passwd"), expected: expected),
+           "file URL must not be treated as Home")
+    expect(HomeWindow.isHome(URL(string: "about:blank"), expected: expected),
+           "about:blank should be allowed")
+    expect(!HomeWindow.isHome(URL(string: "about:srcdoc"), expected: expected),
+           "other about URLs must not be treated as Home")
+    expect(HomeWindow.isExternalWebURL(URL(string: "https://example.com")),
+           "https URL should be allowed externally")
+    expect(HomeWindow.isExternalWebURL(URL(string: "http://example.com")),
+           "http URL should be allowed externally")
+    expect(!HomeWindow.isExternalWebURL(URL(string: "file:///etc/passwd")),
+           "file URL must not open via NSWorkspace")
+    expect(!HomeWindow.isExternalWebURL(URL(string: "javascript:alert(1)")),
+           "javascript URL must not open via NSWorkspace")
+
+    let home = HomeWindow()
+    expect(!home.isHome(URL(string: "http://127.0.0.1:8080/")),
+           "instance must reject localhost before show sets expected origin")
+    home.show("http://127.0.0.1:54321/?w=1#token=t")
+    expect(home.isHome(URL(string: "http://127.0.0.1:54321/settings")),
+           "instance must allow exact shown origin")
+    expect(!home.isHome(URL(string: "http://127.0.0.1:8080/")),
+           "instance must reject different port after show")
+    home.close()
+}
+
+func testMenuEmptyStatusFallsBackToMicrophone() {
+    let app = App()
+    app.notePermissions = {}
+    app.menuStatus = ""
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    app.menuNeedsUpdate(menu)
+    let sub = menu.item(withTitle: "Microphone")?.submenu
+    expect(sub?.items.first?.title == "Microphone",
+           "empty menuStatus should fall back to Microphone, got \(sub?.items.first?.title ?? "nil")")
+}
+
+func testCoreReadyState() {
+    let core = Core()
+    expect(!core.ready, "Core should not start ready")
+    core.markReady()
+    expect(core.ready, "markReady should set ready")
+    core.stop()
+    expect(!core.ready, "stop should clear ready")
+}
+
+let headless = CommandLine.arguments.contains("--headless")
+testCrashPolicy()
+testHomeOriginIsolation()
 testHealthIcons()
-testOpenFlowAppearsInDock()
+if !headless {
+    testOpenFlowAppearsInDock()
+}
 testReadyMenu()
 testNeedsYouAndStoppedMenus()
+testMenuEmptyStatusFallsBackToMicrophone()
 testMenuCommandsHaveRequestIDs()
+testCoreReadyState()
 testNotificationsAndPermissionFix()
 if failures.isEmpty {
     print("Flow.app native tests passed")
