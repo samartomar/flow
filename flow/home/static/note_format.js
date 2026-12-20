@@ -44,8 +44,11 @@ window.FlowNoteFormat = (() => {
     function replace(start, end, text) {
       field.focus({preventScroll:true});
       field.setSelectionRange(start, end);
-      // A native edit participates in undo. Fall back for hosts without insertText.
-      if (!document.execCommand?.("insertText", false, text)) {
+      // A native edit participates in undo. Fall back for hosts without insertText/delete.
+      const ok = text === ""
+        ? document.execCommand?.("delete", false)
+        : document.execCommand?.("insertText", false, text);
+      if (!ok) {
         field.setRangeText(text, start, end, "end");
         field.dispatchEvent(new Event("input", {bubbles:true}));
       }
@@ -233,6 +236,11 @@ window.FlowNoteFormat = (() => {
       buttons.forEach(button=>button.setAttribute("aria-pressed",String([tag,block].includes(button.dataset.style))));
     }
     field.addEventListener("selectionchange", reflectCaret, options);
+    field.addEventListener("keyup", reflectCaret, options);
+    field.addEventListener("mouseup", reflectCaret, options);
+    document.addEventListener("selectionchange", () => {
+      if (document.activeElement === field) reflectCaret();
+    }, options);
     field.addEventListener("focus", reflectCaret, options);
     field.addEventListener("blur", showSyntax, options);
     const visibility = new MutationObserver(()=>{
@@ -265,21 +273,32 @@ window.FlowNoteFormat = (() => {
 
     const scroll = ()=>{mirror.scrollTop=field.scrollTop;mirror.scrollLeft=field.scrollLeft;};
     field.addEventListener("scroll", scroll, options);
-    function layout(){
-      if(mirror.hidden)return;
+    let cachedCss = null, lastTop = "", lastLeft = "", lastWidth = "", lastHeight = "";
+    function syncTypography(){
       const css = getComputedStyle(field);
-      Object.assign(mirror.style,{
-        top:(field.offsetTop+field.clientTop)+"px",left:(field.offsetLeft+field.clientLeft)+"px",
-        width:field.clientWidth+"px",height:field.clientHeight+"px",padding:css.padding,
-        font:css.font,lineHeight:css.lineHeight,letterSpacing:css.letterSpacing,tabSize:css.tabSize,
-        whiteSpace:css.whiteSpace,overflowWrap:css.overflowWrap,
-      });
+      cachedCss = {
+        padding:css.padding,font:css.font,lineHeight:css.lineHeight,letterSpacing:css.letterSpacing,
+        tabSize:css.tabSize,whiteSpace:css.whiteSpace,overflowWrap:css.overflowWrap,
+      };
+      Object.assign(mirror.style, cachedCss);
+    }
+    function layout(recomputeStyle = false){
+      if(mirror.hidden)return;
+      if(recomputeStyle || !cachedCss) syncTypography();
+      const top = (field.offsetTop+field.clientTop)+"px";
+      const left = (field.offsetLeft+field.clientLeft)+"px";
+      const width = field.clientWidth+"px";
+      const height = field.clientHeight+"px";
+      if(top!==lastTop) mirror.style.top = lastTop = top;
+      if(left!==lastLeft) mirror.style.left = lastLeft = left;
+      if(width!==lastWidth) mirror.style.width = lastWidth = width;
+      if(height!==lastHeight) mirror.style.height = lastHeight = height;
       scroll();
     }
-    const observer = new ResizeObserver(layout);
+    const observer = new ResizeObserver(()=>layout(true));
     observer.observe(field);
 
-    function decorate(parent, line, copying=false, offset=0) {
+    function decorate(parent, line, copying=false, offset=0, lineDelims=null) {
       let start=0;
       for(const run of runs(line)) {
         parent.append(line.slice(start,run.start));
@@ -294,9 +313,10 @@ window.FlowNoteFormat = (() => {
           close.textContent=line.slice(run.last,run.end);
           // Keep link destinations visible and inspectable in the editor.
           if(!run.href) {
-            for(const [node,start,end] of [[open,run.start,run.first],[close,run.last,run.end]]) {
+            for(const [node,s,e] of [[open,run.start,run.first],[close,run.last,run.end]]) {
               node.className="note-delimiter";
-              delimiters.push({node,start:offset+start,end:offset+end});
+              if (lineDelims) lineDelims.push({node,relStart:offset+s,relEnd:offset+e});
+              else delimiters.push({node,start:offset+s,end:offset+e});
             }
           }
           parent.append(open,content,close);
@@ -353,18 +373,18 @@ window.FlowNoteFormat = (() => {
       event.preventDefault();
     },options);
 
-    function task(value,pos,label,checked) {
+    function task(entry,indentLen,label,checked) {
       const mark=document.createElement("span");
       mark.className="task-marker";
-      mark.textContent=value.slice(pos,pos+5);
+      mark.textContent=entry.line.slice(indentLen,indentLen+5);
       const box=document.createElement("input");
       box.type="checkbox";
       box.checked=checked;
       box.setAttribute("aria-label",formatted(label).textContent.trim().slice(0,100)||"Task");
       box.onchange=()=>{
-        if(!active() || field.value!==value)return refresh();
+        if(!active() || field.value!==entry.value)return refresh();
         const a=field.selectionStart,b=field.selectionEnd,top=field.scrollTop;
-        replace(pos+3,pos+4,box.checked?"x":" ");
+        replace(entry.offset+indentLen+3,entry.offset+indentLen+4,box.checked?"x":" ");
         field.setSelectionRange(a,b);
         field.scrollTop=top;
       };
@@ -372,42 +392,98 @@ window.FlowNoteFormat = (() => {
       return mark;
     }
 
-    let rendered;
+    let rendered, lineCache = [], tailNode = null;
+    function buildSlot(line, offset, inCode, hasNl, value) {
+      const fence=line.trim().startsWith("```");
+      const match=!inCode && line.match(/^([ \t]*)[-*+] \[([ xX])\] (.*)$/);
+      const checked=match && match[2]!==" ";
+      const lineDelims=[];
+      const slot=document.createElement("span");
+      slot.className="note-mirror-row";
+      const entry={line, inCodeBefore:inCode, inCodeAfter:fence?!inCode:inCode, hasNl, offset, value, slot, lineDelims};
+      if(match)slot.append(match[1],task(entry,match[1].length,match[3],checked)," ");
+      const body=document.createElement(checked?"s":"span");
+      body.className="note-line";
+      body.setAttribute("aria-hidden","true");
+      if(fence || inCode)body.textContent=line;
+      else {
+        if(/^#{1,6} /.test(line))body.classList.add("note-heading");
+        decorate(body,match?match[3]:line,false,match?line.length-match[3].length:0,lineDelims);
+      }
+      slot.append(body);
+      if(hasNl)slot.append("\n");
+      return entry;
+    }
+
     function refresh() {
       const enabled = active();
       if(draft && !current(draft)){form.hidden=true;draft=null;}
       reflectCaret();
       buttons.forEach(button=>button.disabled=!enabled);
       const value = enabled ? field.value : "";
-      if (value===rendered) {layout();return;}
+      if (value===rendered) {if(!mirror.hidden)scroll();return;}
       rendered=value;
-      delimiters.length=0;
-      mirror.replaceChildren();
-      mirror.hidden = !/^[ \t]*(?:[-*+] \[[ xX]\] |#{1,6} )|[*`]|<u>|\]\(https?:/m.test(value);
+      const shouldHide = !/^[ \t]*(?:[-*+] \[[ xX]\] |#{1,6} )|[*`]|<u>|\]\(https?:/m.test(value);
+      const wasHidden = mirror.hidden;
+      mirror.hidden = shouldHide;
       field.classList.toggle("note-painted",!mirror.hidden);
-      if(mirror.hidden)return;
-      let offset=0, inCode=false;
-      for(const line of value.split("\n")){
-        if(offset)mirror.append("\n");
-        const fence=line.trim().startsWith("```");
-        const match=!inCode && line.match(/^([ \t]*)[-*+] \[([ xX])\] (.*)$/);
-        const checked=match && match[2]!==" ";
-        if(match)mirror.append(match[1],task(value,offset+match[1].length,match[3],checked)," ");
-        const body=document.createElement(checked?"s":"span");
-        body.className="note-line";
-        body.setAttribute("aria-hidden","true");
-        if(fence || inCode)body.textContent=line;
-        else {
-          if(/^#{1,6} /.test(line))body.classList.add("note-heading");
-          decorate(body,match?match[3]:line,false,offset+(match?line.length-match[3].length:0));
-        }
-        if(fence)inCode=!inCode;
-        mirror.append(body);
+      if(mirror.hidden){
+        delimiters.length=0;
+        lineCache=[];
+        mirror.replaceChildren();
+        tailNode=null;
+        return;
+      }
+      const lines=value.split("\n");
+      const states=[];
+      let inCode=false, offset=0;
+      for(let i=0;i<lines.length;i++){
+        const line=lines[i], hasNl=i<lines.length-1;
+        states.push({line,inCodeBefore:inCode,hasNl,offset});
+        if(line.trim().startsWith("```")) inCode=!inCode;
         offset+=line.length+1;
       }
-      mirror.append("\u200b");
+      let head=0;
+      while(head<lineCache.length && head<states.length &&
+        lineCache[head].line===states[head].line &&
+        lineCache[head].inCodeBefore===states[head].inCodeBefore &&
+        lineCache[head].hasNl===states[head].hasNl){
+        lineCache[head].offset=states[head].offset;
+        lineCache[head].value=value;
+        head++;
+      }
+      let tail=0;
+      while(tail<lineCache.length-head && tail<states.length-head){
+        const prev=lineCache[lineCache.length-1-tail];
+        const next=states[states.length-1-tail];
+        if(prev.line!==next.line || prev.inCodeBefore!==next.inCodeBefore || prev.hasNl!==next.hasNl) break;
+        prev.offset=next.offset;
+        prev.value=value;
+        tail++;
+      }
+      if(!tailNode){
+        tailNode=document.createTextNode("\u200b");
+        mirror.append(tailNode);
+      }
+      const oldEnd=lineCache.length-tail;
+      const newEnd=states.length-tail;
+      const anchor=tail>0?lineCache[oldEnd].slot:tailNode;
+      for(let i=head;i<oldEnd;i++) lineCache[i].slot.remove();
+      const inserted=[];
+      for(let i=head;i<newEnd;i++){
+        const entry=buildSlot(states[i].line,states[i].offset,states[i].inCodeBefore,states[i].hasNl,value);
+        mirror.insertBefore(entry.slot,anchor);
+        inserted.push(entry);
+      }
+      lineCache=[...lineCache.slice(0,head),...inserted,...lineCache.slice(oldEnd)];
+      delimiters.length=0;
+      for(const entry of lineCache){
+        for(const d of entry.lineDelims){
+          delimiters.push({node:d.node,start:entry.offset+d.relStart,end:entry.offset+d.relEnd});
+        }
+      }
       showSyntax();
-      layout();
+      layout(wasHidden);
     }
     refresh();
     return {refresh,copyNote,destroy(){

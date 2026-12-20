@@ -15,7 +15,7 @@
 .today-row + .today-row { border-top: 1px solid var(--line); }
 .today-list .today-row.aside { background: var(--sheet); }
 .today-list .today-row:hover { background: var(--row-hover); }
-.today-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.today-row:focus-visible, .today-row:has(.transcript-preview:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
 .today-time { padding-top: 2px; color: var(--ink-3); font: var(--text-caption); font-variant-numeric: tabular-nums; }
 .today-row-body { min-width: 0; }
 .today-text { margin: 0; color: var(--ink); font: 400 calc(var(--size-body) + 1px)/22px var(--sans); white-space: pre-wrap; overflow-wrap: break-word; hyphens: manual; }

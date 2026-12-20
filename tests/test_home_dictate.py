@@ -255,3 +255,64 @@ const data = {
         self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1])
                          if result.stdout.startswith("{") else "dictate module ok",
                          "dictate module ok")
+
+    def test_tabpanel_arrow_navigation_search_preservation_and_modal_inert(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let page;
+const listeners = {};
+const sidebar = {inert: false}, header = {inert: false};
+const rows = [{dataset: {row: '0'}, hidden: false}, {dataset: {row: '1'}, hidden: false}];
+const noEntries = {hidden: true};
+const focusedTabs = [];
+const tabBtn = (val) => ({dataset: {value: val}, focus: () => focusedTabs.push(val)});
+const document = {
+  getElementById: (id) => id === 'sidebar' ? sidebar : id === 'app-header' ? header : id === 'no-entries' ? noEntries : null,
+  querySelector: (sel) => {
+    const m = sel.match(/data-value="([^"]+)"/);
+    return m ? tabBtn(m[1]) : null;
+  },
+  querySelectorAll: (sel) => sel === '.dictionary-entry' ? rows : [],
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+};
+const window = {FlowPages: {register: (_name, value) => { page = value; }}};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document});
+const state = {};
+const context = {
+  esc: (v) => String(v ?? ''), icon: () => '', C: {}, HERE: 'this Mac', state,
+  redraw: () => page.render(data, context), current: () => 'dictate', toast: () => {}, run: async (fn) => await fn(), api: async () => ({}),
+};
+const data = {
+  corrections: {pairs: [], learned: []},
+  snippets: [{phrase: 'sign off', text: 'Best'}, {phrase: 'greeting', text: 'Hello'}],
+  commands: [], voice: {accuracy: {}, tune: {state: 'idle'}, check: {state: 'idle'}, language: 'English'},
+  shortcuts: {},
+};
+let html = page.render(data, context);
+assert.match(html, /role="tabpanel"/);
+assert.match(html, /aria-labelledby="dictate-tab-corrections"/);
+// ArrowRight switches tab from corrections to snippets
+listeners.keydown[0]({key: 'ArrowRight', target: {closest: () => ({dataset: {value: 'corrections'}})}, preventDefault() {}});
+assert.equal(state.dictate.tab, 'snippets');
+assert.deepEqual(focusedTabs, ['snippets']);
+// #entry-search filter survives redraw
+listeners.input[0]({target: {id: 'entry-search', value: 'sign'}});
+assert.equal(rows[0].hidden, false);
+assert.equal(rows[1].hidden, true);
+html = page.render(data, context);
+assert.match(html, /value="sign"/);
+assert.match(html, /data-row="1" hidden/);
+// Opening modal marks chrome inert and unmount clears it
+state.dictate.adding = true;
+page.render(data, context);
+assert.equal(sidebar.inert, true);
+assert.equal(header.inert, true);
+page.unmount();
+assert.equal(sidebar.inert, false);
+assert.equal(header.inert, false);
+"""
+        result = subprocess.run(["node", "-e", script, str(STATIC / "dictate.js")],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

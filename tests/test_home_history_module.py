@@ -52,7 +52,79 @@ setTimeout(() => {
         self.assertIn("-webkit-line-clamp: 3", css)
         self.assertIn(":focus-visible", css)
         self.assertIn("@media", css)
-        self.assertNotIn("style=", (STATIC / "history.js").read_text(encoding="utf-8"))
+        js = (STATIC / "history.js").read_text(encoding="utf-8")
+        self.assertNotIn("style=", js)
+        self.assertNotIn("MutationObserver", js)
+
+    def test_stale_load_guard_search_debounce_and_route_leave_cleanup(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let page;
+const listeners = {};
+let activeElement = null;
+const window = {
+  FlowPages: {register: (_name, value) => { page = value; }},
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+};
+const document = {
+  get activeElement() { return activeElement; },
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+  getElementById: () => null,
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
+  window, document, navigator: {}, setTimeout, clearTimeout,
+});
+const resolvers = [];
+let route = 'history';
+let redraws = 0;
+const esc = (v) => String(v ?? '');
+const context = {
+  esc, icon: () => '', C: {}, HERE: 'this Mac',
+  current: () => route,
+  redraw: () => { redraws++; },
+  toast: () => {},
+  run: async (fn) => await fn(),
+  api: (path) => {
+    if (path === 'history/heard') {
+      return Promise.resolve({id: 'one', heard: 'cue', corrected: 'queue', landed: 'queue', words: []});
+    }
+    return new Promise((resolve) => resolvers.push(resolve));
+  },
+};
+(async () => {
+  const first = page.load(context);
+  const second = page.load(context);
+  resolvers[1]({choice: 'keep', kind: 'all', query: 'second', counts: {}, entries: [], groups: []});
+  resolvers[0]({choice: 'keep', kind: 'all', query: 'stale', counts: {}, entries: [], groups: []});
+  assert.equal(await first, null, 'stale response must be discarded');
+  assert.equal((await second).query, 'second');
+
+  // Typing in #history-q marks history busy and preserves view.query against stale render()
+  const searchField = {id: 'history-q', value: 'typing'};
+  activeElement = searchField;
+  listeners.input[0]({target: searchField});
+  assert.equal(page.busy(), true);
+  const html = page.render({choice: 'keep', kind: 'all', query: '', counts: {}, entries: [], groups: []}, context);
+  assert.ok(html.includes('value="typing"'));
+
+  // Keydown Escape is ignored outside history route
+  await page.actions['history-heard']({dataset: {id: 'one'}}, context);
+  const beforeEscape = redraws;
+  route = 'home';
+  listeners.keydown[0]({key: 'Escape', target: {}, preventDefault() {}});
+  assert.equal(redraws, beforeEscape, 'keydown ignored on another route');
+
+  // Unmount clears heard/correction state
+  page.unmount();
+  const afterLeave = page.render({choice: 'keep', kind: 'all', query: '', counts: {}, entries: [{id: 'one', text: 'queue', outcome: 'dictated'}], groups: [{day: 'Today', count: 1, entries: [{id: 'one', text: 'queue', outcome: 'dictated'}]}]}, context);
+  assert.ok(!afterLeave.includes('class="history-heard"'));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+        result = subprocess.run(["node", "-e", script, str(STATIC / "history.js")],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

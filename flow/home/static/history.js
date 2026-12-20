@@ -8,6 +8,9 @@
   let heardView = null;
   let correction = null;
   let pendingCorrection = null;
+  let loadSeq = 0;
+  let searchTimer = 0;
+  let searchPending = false;
 
   const FILTERS = [["all", "All"], ["dictated", "Dictated"], ["refined", "Rewritten"],
     ["asked", "Asked"], ["set_aside", "Unclear speech"]];
@@ -18,7 +21,9 @@
   function load(context) {
     latestContext = context;
     if (context.location?.hash === "#/history/search") Object.assign(view, {kind: "all", query: ""});
+    const seq = ++loadSeq;
     return context.api("history/list", {...view}).then((data) => {
+      if (seq !== loadSeq) return null;
       currentData = data;
       return data;
     });
@@ -178,8 +183,11 @@
   function render(data, context) {
     latestContext = context;
     currentData = data;
-    view.kind = data.kind || view.kind;
-    view.query = data.query || "";
+    const searching = searchPending || (typeof document !== "undefined" && document.activeElement?.id === "history-q");
+    if (!searching) {
+      view.kind = data.kind || view.kind;
+      if (typeof data.query === "string") view.query = data.query;
+    }
     if (data.choice === "") {
       return `${header({...data, total_count: 0}, context)}<section class="card history-choice"><h2>Keep what you said on ${context.HERE}?</h2><p class="note">Flow stores transcripts on this device for ${context.esc(data.days || 30)} days. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.</p><div class="history-choices"><button type="button" class="btn" data-act="history-keep">Keep history</button><button type="button" class="btn" data-act="history-decline">Don’t keep</button></div></section>`;
     }
@@ -244,11 +252,17 @@
 
   const actions = {
     "history-kind": (element, context) => {
+      clearTimeout(searchTimer);
+      searchTimer = 0;
+      searchPending = false;
       view.kind = element.dataset.value;
       heardView = correction = pendingCorrection = null;
       refresh(context);
     },
     "history-clear-search": (_element, context) => {
+      clearTimeout(searchTimer);
+      searchTimer = 0;
+      searchPending = false;
       view.query = "";
       refresh(context);
     },
@@ -321,12 +335,32 @@
     },
   };
 
+  function unmount() {
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    searchPending = false;
+    loadSeq++;
+    heardView = correction = pendingCorrection = null;
+  }
+
   document.addEventListener("input", (event) => {
     const element = event.target;
-    if (element.id === "history-q") view.query = element.value;
+    if (element.id === "history-q") {
+      view.query = element.value;
+      clearTimeout(searchTimer);
+      searchPending = true;
+      searchTimer = setTimeout(() => {
+        searchTimer = 0;
+        searchPending = false;
+        if (latestContext && (!latestContext.current || latestContext.current() === "history")) {
+          refresh(latestContext);
+        }
+      }, 250);
+    }
     if (element.dataset?.historyFix && correction) correction[element.dataset.historyFix] = element.value;
   });
   document.addEventListener("keydown", (event) => {
+    if (latestContext?.current && latestContext.current() !== "history") return;
     if (event.key === "Escape" && (pendingCorrection || heardView)) {
       pendingCorrection = correction = heardView = null;
       latestContext?.redraw();
@@ -336,8 +370,20 @@
       applyCorrection(latestContext, true);
     }
   });
+  if (typeof window !== "undefined") {
+    window.addEventListener?.("hashchange", () => {
+      if (latestContext?.current && latestContext.current() !== "history") unmount();
+    });
+  }
 
-  window.FlowPages.register("history", {load, render, actions});
+  window.FlowPages.register("history", {
+    load,
+    render,
+    loading,
+    unmount,
+    busy: () => searchPending || (typeof document !== "undefined" && document.activeElement?.id === "history-q"),
+    actions,
+  });
   window.FlowHistory = Object.freeze({
     loading: () => loading(latestContext),
     capture: (data) => {
@@ -346,12 +392,4 @@
       if (page && latestContext) page.innerHTML = render(data, latestContext);
     },
   });
-
-  const observer = new MutationObserver(() => {
-    const page = document.getElementById("page");
-    if (!page || !latestContext || page.querySelector(".history-loading") || !page.querySelector(".history-skeleton")) return;
-    const banners = page.querySelector(".failure-banners")?.outerHTML || "";
-    page.innerHTML = banners + loading(latestContext);
-  });
-  observer.observe(document, {childList: true, subtree: true});
 })();

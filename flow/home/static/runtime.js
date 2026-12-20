@@ -17,7 +17,11 @@
     script.dataset.page = name;
     loads[name] = new Promise((resolve, reject) => {
       script.onload = () => resolve(pages[name]);
-      script.onerror = () => reject(new Error(`Could not load ${name}`));
+      script.onerror = () => {
+        delete loads[name];
+        script.remove?.();
+        reject(new Error(`Could not load ${name}`));
+      };
     });
     document.head.appendChild(script);
     if (!document.querySelector(`link[data-page="${name}"]`)) {
@@ -30,6 +34,10 @@
     return loads[name];
   };
   const render = (name, data, context) => pages[name]?.render(data, context);
+  const loading = (name, context) => pages[name]?.loading?.(context);
+  const status = (name, data, context) => pages[name]?.status?.(data, context);
+  const unmount = (name, context) => pages[name]?.unmount?.(context);
+  const busy = (name) => !!pages[name]?.busy?.();
   const load = (name, context) => {
     const page = pages[name];
     if (page?.load) return typeof page.load === "function" ? page.load(context) : context.api(page.load);
@@ -41,11 +49,12 @@
     return true;
   };
   // Today and History share native disclosure menus inside scrolling lists.
-  const rowMenu = "details.row-more[data-row-menu], details.history-more";
+  const rowMenu = "details.row-more, details.history-more";
   window.document?.addEventListener("toggle", (event) => {
     const details = event.target;
-    if (!details.open || !details.matches(rowMenu)) return;
+    if (!details.open || !details.matches?.(rowMenu)) return;
     const popup = details.querySelector(".row-menu");
+    if (!popup) return;
     popup.style.removeProperty("top");
     popup.style.removeProperty("bottom");
     const bounds = popup.getBoundingClientRect();
@@ -53,6 +62,15 @@
       popup.style.top = "auto";
       popup.style.bottom = "30px";
     }
+  }, true);
+  window.document?.addEventListener("click", (event) => {
+    const target = event.target;
+    for (const details of window.document.querySelectorAll?.("details.row-more[open], details.history-more[open]") || []) {
+      if (!details.contains(target)) details.open = false;
+    }
+    const item = target?.closest?.("[role=menuitem]");
+    const menu = item?.closest?.(rowMenu);
+    if (menu) menu.open = false;
   }, true);
   window.document?.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -73,5 +91,5 @@
       return `<span class="kbd">${esc(name)}</span>`;
     }).join("");
   }
-  window.FlowPages = Object.freeze({register, ensure, load, render, action, keycaps});
+  window.FlowPages = Object.freeze({register, ensure, load, render, loading, status, unmount, busy, action, keycaps});
 })();

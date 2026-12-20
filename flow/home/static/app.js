@@ -56,7 +56,9 @@
     }
     let payload = {};
     try { payload = await res.json(); } catch (_) { payload = {}; }
-    if (res.status === 401) throw new Gone(payload.error || "This window belongs to a Flow that has quit.");
+    if (res.status === 401) throw new Gone(payload.error || (!TOKEN
+      ? "This window is missing its Flow session token. Open Flow Home again from the pill's menu."
+      : "This window belongs to a Flow that has quit."));
     if (!res.ok) throw new Error(payload.error || "That did not work.");
     return payload;
   }
@@ -313,6 +315,12 @@
       });
     }
   }
+  const baseApplyTheme = window.flowTheme.apply;
+  window.flowTheme.apply = (choice) => {
+    const theme = baseApplyTheme(choice);
+    refreshToolbar();
+    return theme;
+  };
   appearance.onclick = async () => {
     if (appearance.disabled) return;
     const previous = window.flowTheme.current();
@@ -357,7 +365,7 @@
         <div class="row wrap">${icon(f.code === "core_crashed" ? "stop" : "warn", f.code === "core_crashed" ? C.red : C.amber, 18)}
           <strong>${esc(HEALTH_WORD[live.health] || "Needs you")}</strong><span class="note grow">${esc(f.sentence)}</span>
           ${f.code === "core_crashed" ? '<button type="button" class="btn ghost sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}
-          <button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(f.fix.action)}">${esc(f.fix.label)}</button>
+          ${f.fix?.action ? `<button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(f.fix?.action)}">${esc(f.fix?.label || "Fix")}</button>` : ""}
         </div>
       </section>`).join("");
     return banners ? `<div class="failure-banners">${banners}</div>` : "";
@@ -365,6 +373,7 @@
 
   window.flowCoreStopped = function () {
     recoveryMode = true;
+    goneShown = false;
     live = {
       health: "stopped", mode: "dictate", capturing: false, level_db: -90,
       mic: {name: "", level: 0}, models: null, engine: "parakeet", cli: "",
@@ -378,12 +387,28 @@
     refreshToolbar();
     renderStatus();
     const pageEl = document.getElementById("page");
-    if (data) draw(current(), false, true);
-    else pageEl.innerHTML = failureBanners();
+    if (editorOpen()) {
+      window.FlowEditor?.unmount();
+      pageEl.innerHTML = failureBanners();
+    } else if (data) {
+      draw(current(), false, true);
+    } else {
+      pageEl.innerHTML = failureBanners();
+    }
   };
 
   function renderStatus() {
     const el = document.getElementById("status");
+    if (!el) return;
+    if (!recoveryMode && current() === "home" && data && !editorOpen()) {
+      const custom = window.FlowPages.status?.("home", data, pageContext());
+      if (custom) {
+        el.innerHTML = custom;
+        el.dataset.todayHealth = data.day_one ? "setting-up" : data.health;
+        return;
+      }
+    }
+    delete el.dataset.todayHealth;
     if (!live) { el.innerHTML = '<span class="fine">connecting to Flow</span>'; return; }
     const heard = live.capturing ? C.green : C.muted;
     const healthColor = live.health === "stopped" ? C.red : live.health === "needs_you" ? C.amber : heard;
@@ -406,18 +431,20 @@
   }
 
   // Heights for a meter from a level in dB: the same -60..-10 window the pill reads.
-  function level(root, db) {
+  function applyMeterDb(m, db) {
     const norm = Math.max(0, Math.min(1, (db + 60) / 50));
-    root.querySelectorAll("[data-meter]").forEach((m) => {
-      const n = m.children.length;
-      [...m.children].forEach((bar, i) => {
-        const shape = 0.45 + 0.55 * Math.sin(((i + 1) / (n + 1)) * Math.PI);
-        bar.style.height = `${Math.max(3, Math.round(3 + 15 * norm * shape))}px`;
-      });
+    const n = m.children.length;
+    [...m.children].forEach((bar, i) => {
+      const shape = 0.45 + 0.55 * Math.sin(((i + 1) / (n + 1)) * Math.PI);
+      bar.style.height = `${Math.max(3, Math.round(3 + 15 * norm * shape))}px`;
     });
+  }
+  function level(root, db) {
+    root.querySelectorAll("[data-meter]").forEach((m) => applyMeterDb(m, db));
   }
 
   function sizes(root) {
+    root.querySelectorAll("[data-meter-db]").forEach((m) => applyMeterDb(m, Number(m.dataset.meterDb ?? -90)));
     if (data && data.mic && data.mic.listen) {
       level(root, data.mic.listen.state === "listening" ? data.mic.listen.level_db
         : data.tune && data.tune.state === "listening" ? data.tune.level_db : -90);
@@ -450,7 +477,16 @@
     clearTimeout(toastTimer);
     if (!bad || !action) toastTimer = setTimeout(dismiss, 3000);
   }
+  let goneShown = false;
   function gone(why) {
+    goneShown = true;
+    clearTimeout(loadingTimer);
+    document.querySelectorAll("dialog[open]").forEach((dialog) => {
+      try { dialog.close(); } catch (_) {}
+    });
+    window.FlowEditor?.unmount();
+    window.FlowPages?.unmount?.(current(), pageContext());
+    window.FlowSettings?.close?.(null);
     document.getElementById("gone-why").textContent = why;
     document.getElementById("gone").hidden = false;
   }
@@ -718,7 +754,7 @@
             <p class="note">Natural voices that run here. Nothing leaves ${HERE}, and they work offline.</p>
             ${pk.piper.outdated ? updateEngine("piper", pk.piper, "Piper") : addEngine("piper", pk.piper, "Add Piper")}
             ${pk.piper.installed ? `<div class="pack-voices">${pk.piper.voices.map(piperRow).join("")}</div>
-            <p class="fine">Hear them first on <a href="${esc(pk.piper.samples)}" target="_blank" rel="noopener noreferrer">Piper's samples page</a>.</p>` : ""}
+            ${/^https?:\/\//i.test(pk.piper.samples || "") ? `<p class="fine">Hear them first on <a href="${esc(pk.piper.samples)}" target="_blank" rel="noopener noreferrer">Piper's samples page</a>.</p>` : ""}` : ""}
           </div>
           <div class="pack">
             <div class="row">${icon("speaker", C.ask, 16)}<b class="grow">Microsoft natural voices</b><span class="badge amber">online</span></div>
@@ -1134,7 +1170,7 @@
     const actions = `
       <div class="row">
         <select data-change="history-days" aria-label="How long history is kept">${d.day_choices.map((n) =>
-          `<option value="${n}" ${n === d.days ? "selected" : ""}>Keep ${n} days</option>`).join("")}</select>
+          `<option value="${Number(n)}" ${Number(n) === d.days ? "selected" : ""}>Keep ${Number(n)} days</option>`).join("")}</select>
         <button type="button" class="btn" data-act="${d.paused ? "history-resume" : "history-pause"}">${icon(d.paused ? "play" : "pause", C.text, 14)}${d.paused ? "Resume" : "Pause"}</button>
       </div>`;
     const filters = [["all", "All"], ["dictated", "Dictated"], ["refined", "Rewritten"], ["set_aside", "Unclear speech"]];
@@ -1326,7 +1362,7 @@
       <a class="btn" href="#/answer-styles">Answer styles</a> <a class="btn" href="#/perspectives">Perspectives</a>`;
   }
 
-  const settingRow = (name, value, section) => `<div class="row setting-row"><span class="name">${esc(name)}</span><span class="value">${value || "None"}</span><button type="button" class="btn sm" data-act="settings-section" data-value="${section}">Change</button></div>`;
+  const settingRow = (name, value, section) => `<div class="row setting-row"><span class="name">${esc(name)}</span><span class="value">${value ? esc(value) : "None"}</span><button type="button" class="btn sm" data-act="settings-section" data-value="${esc(section)}">Change</button></div>`;
 
   function settingsBody(d) {
     if (settingsSection === "microphone") {
@@ -1343,7 +1379,7 @@
       return window.FlowSettings.render(settingsSection, d, pageContext());
     }
     if (settingsSection === "agent") {
-      return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${a}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : esc(AGENT_WORD[a] || a)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
+      return `<h3>Agent and projects</h3><div class="rows"><div class="row setting-row"><span class="name">Agent</span><select data-change="settings-agent" aria-label="Agent">${d.agent.choices.map((a) => `<option value="${esc(a)}" ${d.agent.current === a ? "selected" : ""}>${a === "auto" ? "Automatic" : esc(AGENT_WORD[a] || a)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="agent-change">Change</button></div><div class="row setting-row"><span class="name">Project</span><select data-change="ws" aria-label="Project"><option value="">No project</option>${d.projects.recent.map((p) => `<option value="${esc(p)}" ${d.projects.current === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select><button type="button" class="btn sm" data-act="ws-add">Change</button></div></div>`;
     }
     if (settingsSection === "mac") {
       return `<h3>${DEVICE}</h3><div class="rows"><div class="row setting-row"><span class="name">Apps Flow ignores</span><span class="value">${esc(d.this_mac.ignored_apps.join(", ") || "None")}</span><button type="button" class="btn sm" data-act="ignored-apps">Change</button></div><div class="row setting-row"><span class="name">Pause media</span><span class="value">${d.this_mac.pause_media ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="pause-media" aria-checked="${d.this_mac.pause_media}">Change</button></div><div class="row setting-row"><span class="name">Sounds</span><span class="value">${d.this_mac.sounds ? "On" : "Off"}</span><button type="button" class="btn sm" data-act="sounds" aria-checked="${d.this_mac.sounds}">Change</button></div></div><input id="ignored-apps" class="input" value="${esc(d.this_mac.ignored_apps.join(", "))}" aria-label="Apps Flow ignores" placeholder="Music.exe, Browser.exe">`;
@@ -1357,7 +1393,7 @@
     if (settingsSection === "updates") {
       return `<h3>Updates</h3><div class="rows"><div class="row setting-row"><span class="name">Flow</span><span class="value">${esc(d.updates.version)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>${d.updates.ready ? `<div class="row setting-row"><span class="name">Update ready</span><span class="value">${esc(d.updates.ready)}</span><button type="button" class="btn sm" data-act="update">Change</button></div>` : ""}</div><p id="update-line" class="note"></p>`;
     }
-    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", esc(d.theme), "theme")}${settingRow("Microphone", esc(d.mic.current || "System default"), "microphone")}${settingRow("Languages", esc(d.speech_model.label), "languages")}${settingRow("Dictate hold", esc(d.shortcuts.chord.describe || d.shortcuts.chord.keys), "shortcuts")}${settingRow("Speech model", esc(d.speech_model.active), "speech")}${settingRow("Agent", esc(d.agent.label), "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${esc(d.updates.ready)} ready` : esc(d.updates.version), "updates")}</div>`;
+    return `<h3>Every day</h3><div class="rows">${settingRow("Theme", d.theme, "theme")}${settingRow("Microphone", d.mic.current || "System default", "microphone")}${settingRow("Languages", d.speech_model.label, "languages")}${settingRow("Dictate hold", d.shortcuts.chord.describe || d.shortcuts.chord.keys, "shortcuts")}${settingRow("Speech model", d.speech_model.active, "speech")}${settingRow("Agent", d.agent.label, "agent")}${settingRow(DEVICE, d.this_mac.sounds ? "Sounds on" : "Sounds off", "mac")}${settingRow("Your data", "Preview a setup report", "data")}${settingRow("Updates", d.updates.ready ? `${d.updates.ready} ready` : d.updates.version, "updates")}</div>`;
   }
 
   function settingsDialog(d) {
@@ -1424,9 +1460,16 @@
 
   const editorOpen = () => /^#\/(notes|ask)\/editor$/.test(location.hash);
   let loadingTimer = 0;
+  let ensureFailed = false;
   async function show(force = false) {
     const name = current();
+    const target = editorOpen() ? "" : name;
     clearTimeout(loadingTimer);
+    if (shown && shown !== target) {
+      window.FlowPages.unmount?.(shown, pageContext());
+      pendingConfirm = null;
+      correctionConfirm = null;
+    }
     if (editorOpen()) {
       document.body.classList.remove("first");
       renderNav();
@@ -1435,7 +1478,12 @@
       return;
     }
     window.FlowEditor?.unmount();
-    await window.FlowPages.ensure(name).catch(() => undefined);
+    ensureFailed = false;
+    try {
+      await window.FlowPages.ensure(name);
+    } catch (_) {
+      ensureFailed = !(name in DRAW);
+    }
     if (current() !== name) return;
     if (editorOpen()) return;
     if (name === "settings" && currentSettingsSection()) {
@@ -1445,7 +1493,11 @@
     clearTimeout(loadingTimer);
     if (name === "history" || name === "home") {
       loadingTimer = setTimeout(() => {
-        if (current() === name) document.getElementById("page").innerHTML = failureBanners() + (name === "history" ? historySkeleton() : homeSkeleton());
+        if (current() === name) {
+          const skeleton = window.FlowPages.loading?.(name, pageContext())
+            || (name === "history" ? historySkeleton() : homeSkeleton());
+          document.getElementById("page").innerHTML = failureBanners() + skeleton;
+        }
       }, 300);
     }
     if (name !== "settings" && settingsMicTest) {
@@ -1459,8 +1511,10 @@
       clearTimeout(loadingTimer);
       if (current() !== name) return;
       if (editorOpen()) return;
+      if (fresh === null) return;
       data = fresh;
       draw(name, force || shown !== name);
+      renderStatus();
       shown = name;
     } catch (e) {
       clearTimeout(loadingTimer);
@@ -1483,15 +1537,28 @@
   // The fields a re-draw may happen under: their words live in this script, not in the
   // page, so an answer arriving while somebody types the next question lands without
   // taking the question away.
-  const HELD = new Set(["ask-text", "history-q", "fix-was", "fix-said", "fr-try",
+  const HELD = new Set(["ask-text", "history-q", "entry-search", "fix-was", "fix-said",
     "style-text", "style-name", "style-new-name", "style-new-text",
     "ask-choice-text", "ask-choice-name", "ask-choice-new-name", "ask-choice-new-text"]);
 
+  function pollSignature(name) {
+    if (name === "home") {
+      return JSON.stringify([data, failureSignature, pendingConfirm?.text, correctionConfirm,
+        [...homeState.expandedRows], homeState.heardView?.id, homeState.receiptItems?.length, homeState.dismissedTip]);
+    }
+    if (name === "history") {
+      return JSON.stringify([data, failureSignature, pendingConfirm?.text, correctionConfirm]);
+    }
+    return null;
+  }
+
   // A poll never re-draws under somebody typing; an action they took always re-draws.
   function draw(name, fresh, force = false) {
-    if (editorOpen()) return;
+    if (editorOpen() || !data) return;
     const pageEl = document.getElementById("page");
     const active = document.activeElement;
+    if (!fresh && !force && name === "history" &&
+        (active?.id === "history-q" || window.FlowPages.busy?.("history"))) return;
     const typing = active && pageEl.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)
       && !HELD.has(active.id);
     // Nor under somebody selecting words: a poll that re-draws takes the selection with
@@ -1499,13 +1566,33 @@
     const sel = window.getSelection ? window.getSelection() : null;
     const selecting = sel && !sel.isCollapsed && sel.anchorNode && pageEl.contains(sel.anchorNode);
     if ((typing || selecting) && !fresh && !force) return;
+    const sig = !fresh && !force ? pollSignature(name) : null;
+    if (sig && sig === pageEl._pollSig && pageEl._pollRoute === name) {
+      renderStatus();
+      elapsed();
+      return;
+    }
     const key = pageEl.contains(active) ? focusKey(active) : "";
     const caret = active && HELD.has(active.id) ? [active.selectionStart, active.selectionEnd] : null;
     const top = pageEl.scrollTop;
     const bottom = pageEl.scrollHeight - pageEl.clientHeight - top < 40;
     const modular = window.FlowPages.render(name, data, pageContext());
-    pageEl.innerHTML = failureBanners() + (modular !== undefined ? modular : DRAW[name](data)) + confirmationCard();
+    const fallback = typeof DRAW[name] === "function"
+      ? DRAW[name](data)
+      : '<p role="alert">This page could not load. Reopen Flow Home to try again.</p>';
+    const nextHtml = failureBanners() + (modular !== undefined ? modular : fallback) + confirmationCard();
+    if (!fresh && !force && pageEl._renderedHtml === nextHtml && pageEl._pollRoute === name) {
+      if (sig) pageEl._pollSig = sig;
+      renderStatus();
+      elapsed();
+      return;
+    }
+    pageEl.innerHTML = nextHtml;
+    pageEl._renderedHtml = nextHtml;
+    pageEl._pollRoute = name;
+    pageEl._pollSig = sig || pollSignature(name);
     sizes(pageEl);
+    renderStatus();
     // A conversation reads downward: a page that was at its end stays at its end when an
     // answer lands, so the answer is what is on screen.
     pageEl.scrollTop = fresh ? 0
@@ -1548,12 +1635,23 @@
   // opening a folder, previewing the voice. Drawn as if it were the page, `{ok: true}`
   // is a page with no microphone and no models - "Cannot read properties of undefined
   // (reading 'chosen')" on Settings, Models and Voice alike.
+  let activeClickEl = null;
+  const inFlightRuns = new Set();
   async function run(fn, done, redraws = true, errorNotice) {
     // The page this was pressed on: its answer is that page's data. Drawn into whatever
     // page is showing when it lands, a voice change on Models followed by a click on
     // Settings drew Settings from Models' payload. A page left behind is re-read by its
     // own `show` anyway.
     const page = current();
+    const trigger = activeClickEl;
+    const actionKey = trigger ? `${trigger.dataset.act || ""}:${trigger.dataset.id || trigger.dataset.key || trigger.dataset.value || trigger.dataset.conv || trigger.dataset.item || ""}` : "";
+    if (trigger && (trigger.dataset.running === "1" || (redraws && actionKey && inFlightRuns.has(actionKey)))) return;
+    const wasDisabled = trigger ? !!trigger.disabled : false;
+    if (trigger) {
+      trigger.dataset.running = "1";
+      if (redraws && "disabled" in trigger) trigger.disabled = true;
+    }
+    if (redraws && actionKey) inFlightRuns.add(actionKey);
     try {
       const out = await fn();
       if (redraws && out && typeof out === "object" && !Array.isArray(out) && LOAD[page]
@@ -1562,6 +1660,12 @@
       return out;
     } catch (e) {
       if (e instanceof Gone) gone(e.message); else toast(e.message, true, errorNotice);
+    } finally {
+      if (actionKey) inFlightRuns.delete(actionKey);
+      if (trigger) {
+        delete trigger.dataset.running;
+        if (redraws && "disabled" in trigger && !wasDisabled) trigger.disabled = false;
+      }
     }
   }
   const redraw = () => { if (data) draw(current(), false, true); };
@@ -1675,7 +1779,14 @@
       syncClipButtons();
       const [, result] = await Promise.all([audio.resume(), api("history/audio", {id})]);
       if (clip !== request) return;
-      const bytes = Uint8Array.from(atob(result.wav), c => c.charCodeAt(0));
+      let bytes;
+      if (typeof Uint8Array.fromBase64 === "function") {
+        bytes = Uint8Array.fromBase64(result.wav);
+      } else {
+        const bin = atob(result.wav);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      }
       const buffer = await audio.decodeAudioData(bytes.buffer);
       if (clip !== request) return;
       const source = audio.createBufferSource();
@@ -2031,6 +2142,12 @@
     } catch (e) { recorderState.result = {accepted: false, reason: e.message}; redraw(); }
   }
 
+  function codeKey(ev) {
+    if (ev.code === "Space") return "space";
+    const match = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(ev.code || "");
+    return match ? (match[1] || match[2]).toLowerCase() : null;
+  }
+
   function recorderKey(ev) {
     const mods = [];
     if (ev.ctrlKey) mods.push("ctrl");
@@ -2038,29 +2155,21 @@
     if (ev.shiftKey) mods.push("shift");
     if (ev.metaKey) mods.push("win");
     const named = { " ": "space", Spacebar: "space", Enter: "enter", Escape: "esc", "\\": "backslash" };
-    const key = named[ev.key] || ev.key.toLowerCase();
+    const key = named[ev.key] || codeKey(ev) || ev.key.toLowerCase();
     return { mods, key, modifier: ["control", "alt", "shift", "meta", "os"].includes(key) };
   }
 
   // Words being typed into a field a re-draw can happen under are kept here as they
-  // are typed, and the search asks again a moment after the typing stops.
-  let searchTimer = 0;
+  // are typed.
   document.addEventListener("input", (ev) => {
     const el = ev.target;
-    if (el.id === "fr-try") {
-      const had = tryText.trim();
-      tryText = el.value;
-      if (!had !== !tryText.trim()) redraw();
-    } else if (el.id === "ask-text") askDraft = el.value;
+    if (el.id === "ask-text") askDraft = el.value;
     else if (el.dataset && el.dataset.fix && fixing) fixing[el.dataset.fix] = el.value;
-    else if (el.id === "history-q") {
-      historyView.query = el.value;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(refresh, 250);
-    }
   });
 
   document.addEventListener("click", (ev) => {
+    const link = ev.target.closest?.('a[href^="#/"]');
+    if (link && link.target === "_blank") link.removeAttribute("target");
     const el = ev.target.closest("[data-act]");
     if (!el || el.disabled) return;
     if (el.dataset.act === "tx-launch") {
@@ -2068,12 +2177,17 @@
       openTransforms({style: el.dataset.key});
       return;
     }
-    if (window.FlowPages.action(current(), el.dataset.act, el, pageContext())) {
-      ev.preventDefault();
-      return;
+    activeClickEl = el;
+    try {
+      if (window.FlowPages.action(current(), el.dataset.act, el, pageContext())) {
+        ev.preventDefault();
+        return;
+      }
+      const fn = ACT[el.dataset.act];
+      if (fn) { ev.preventDefault(); fn(el); }
+    } finally {
+      activeClickEl = null;
     }
-    const fn = ACT[el.dataset.act];
-    if (fn) { ev.preventDefault(); fn(el); }
   });
   document.addEventListener("change", (ev) => {
     const el = ev.target.closest("[data-change]");
@@ -2135,40 +2249,52 @@
   // ------------------------------------------------------------------ the poll
   let polls = 0;
   async function poll() {
-    if (recoveryMode) { setTimeout(poll, 1000); return; }
+    if (goneShown) return;
     try {
       const previousTheme = live?.theme;
-      live = await api("state");
-      if (live.capturing) stopClip();
-      if (!appearance.disabled && live.theme && live.theme !== previousTheme &&
+      const nextLive = await api("state");
+      if (recoveryMode) {
+        const crashed = nextLive?.health === "stopped" || nextLive?.failures?.some((f) => f.code === "core_crashed");
+        if (crashed) return;
+        recoveryMode = false;
+        live = nextLive;
+        if (editorOpen()) {
+          show(true);
+          return;
+        }
+      } else {
+        live = nextLive;
+      }
+      if (live?.capturing) stopClip();
+      if (!appearance.disabled && live?.theme && live.theme !== previousTheme &&
           live.theme !== window.flowTheme.current()) updateAppearance(live.theme);
-      if (recorderState && live.button_event) recordShortcut(live.button_event);
+      if (recorderState && live?.button_event) recordShortcut(live.button_event);
       renderNav();
       renderStatus();
-      const failuresNow = JSON.stringify(live.failures || []);
+      const failuresNow = JSON.stringify(live?.failures || []);
       if (!editorOpen() && failuresNow !== failureSignature) {
         failureSignature = failuresNow;
         const pageEl = document.getElementById("page");
         if (data) draw(current(), false);
         else pageEl.innerHTML = failureBanners();
       }
-      if (live.transform_request && live.transform_request !== seenTransform) {
+      if (live?.transform_request && live.transform_request !== seenTransform) {
         seenTransform = live.transform_request;
         openTransforms({id: seenTransform});
       }
-      if (live.navigate === "transforms" && live.transform_request) live.navigate = "";
-      if (live.navigate && location.hash !== "#/" + live.navigate) location.hash = "#/" + live.navigate;
-      if (editorOpen()) { setTimeout(poll, 650); return; }
+      if (live?.navigate === "transforms" && live.transform_request) live.navigate = "";
+      if (live?.navigate && location.hash !== "#/" + live.navigate) location.hash = "#/" + live.navigate;
+      if (editorOpen()) return;
       const name = current();
       if (name === "settings") {
         const hold = document.getElementById("silent-hold");
         if (hold) {
-          hold.hidden = live.last_silent_blocks == null;
-          hold.textContent = silentHoldMessage(live.last_silent_blocks);
+          hold.hidden = live?.last_silent_blocks == null;
+          hold.textContent = silentHoldMessage(live?.last_silent_blocks);
         }
-        const test = live.mic_check;
-        const listening = test.state === "listening";
-        level(document.getElementById("page"), listening ? test.level_db : live.capturing ? live.level_db : -90);
+        const test = live?.mic_check;
+        const listening = live?.mic_check?.state === "listening";
+        level(document.getElementById("page"), listening ? test.level_db : live?.capturing ? live.level_db : -90);
         const button = document.querySelector('[data-act="mic-check"]');
         const status = document.getElementById("mic-check-status");
         if (button && status) {
@@ -2177,9 +2303,9 @@
             finishedMicTest = true;
           }
           button.textContent = settingsMicTest ? "Stop test" : "Test microphone";
-          const message = test.error || (listening
+          const message = test?.error || (listening
             ? (test.heard ? "Audio detected." : "Say a short phrase and watch the meter.")
-            : finishedMicTest ? (test.heard ? "Audio detected." : "Test ended without detecting speech.") : "");
+            : finishedMicTest ? (test?.heard ? "Audio detected." : "Test ended without detecting speech.") : "");
           if (status.textContent !== message) status.textContent = message;
         }
       }
@@ -2192,13 +2318,16 @@
       const listening = voiceBusy(name);
       // Conversations re-reads when the live conversation moved under it: an answer on
       // its way, a question asked from the pill, a new conversation started there.
-      const cur = (name === "ask" || name === "notes") && data && data.current;
-      const talked = cur && (live.asking || cur.asking || live.conversation !== cur.conv
-        || live.exchanges !== cur.exchanges.length);
-      if (moving || listening || talked || ((name === "home" || name === "history") && polls % 5 === 0)) {
+      const cur = (name === "ask" || name === "notes") && data && (data.current || data.conversations?.current);
+      const curCount = cur?.exchanges ? cur.exchanges.length : (cur?.asked ?? cur?.turns ?? 0);
+      const talked = cur && (live?.asking || cur.asking || live?.conversation !== cur.conv
+        || live?.exchanges !== curCount);
+      const historyBusy = name === "history" && (document.activeElement?.id === "history-q" || window.FlowPages.busy?.("history"));
+      if (moving || listening || talked || (name === "home" && polls % 5 === 0) || (name === "history" && !historyBusy && polls % 5 === 0)) {
         const fresh = await fetchPage(name);
         // Keep the active menu and its keyboard focus intact across background polls.
-        if (current() === name && !document.querySelector(".row-more[open], .history-more[open]")) {
+        if (!fresh) { /* stale response discarded */ }
+        else if (current() === name && !document.querySelector(".row-more[open], .history-more[open]")) {
           data = fresh;
           draw(name, false);
         }
@@ -2218,10 +2347,17 @@
         }
       }
     } catch (e) {
-      if (e instanceof Gone) { gone(e.message); return; }
+      if (e instanceof Gone && !recoveryMode) gone(e.message);
+    } finally {
+      if (!goneShown) {
+        const settingsBusy = current() === "settings" && (settingsMicTest || live?.mic_check?.state === "listening"
+          || !!recorderState || !!window.FlowSettings?.isRecording?.());
+        const delay = recoveryMode ? 1000 : editorOpen() ? 650
+          : settingsBusy || voiceBusy(current()) || startBusy()
+            || live?.health === "listening" || live?.health === "working" ? 250 : 1000;
+        setTimeout(poll, delay);
+      }
     }
-    setTimeout(poll, current() === "settings" || voiceBusy(current()) || startBusy()
-      || live.health === "listening" || live.health === "working" ? 250 : 1000);
   }
 
   // An engine being added or a Piper voice downloading: Models re-reads until it lands.

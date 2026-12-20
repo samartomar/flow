@@ -245,3 +245,56 @@ const delay = () => new Promise((resolve) => setTimeout(resolve, 2));
         self.assertIn("width: 760px", css)
         self.assertIn("height: 600px", css)
         self.assertIn("overflow-y: auto", css)
+
+    def test_unmount_hashchange_and_gone_close_teardown_section_and_inert_chrome(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const winListeners = {};
+const sidebar = {inert: false}, header = {inert: false};
+const document = {
+  head: {appendChild() {}},
+  activeElement: null,
+  body: {tagName: 'BODY', isConnected: true},
+  querySelector: () => null,
+  getElementById: (id) => id === 'sidebar' ? sidebar : id === 'app-header' ? header : null,
+  createElement: (kind) => ({kind, dataset: {}}),
+  addEventListener() {},
+};
+let page;
+const window = {
+  FlowPages: {register: (_name, value) => { page = value; }},
+  addEventListener: (name, fn) => { (winListeners[name] ||= []).push(fn); },
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, console, setTimeout, clearTimeout});
+let left = 0;
+window.FlowSettings.registerSection('everyday', {render: () => 'ok', leave: () => { left++; }});
+let route = 'settings';
+const context = {
+  esc: String, icon: () => '', C: {}, location: {hash: '#/settings'},
+  current: () => route, redraw: () => {}, show: () => {}, toast: () => {}, api: async () => ({}),
+};
+page.render({}, context);
+assert.equal(sidebar.inert, true);
+assert.equal(header.inert, false);
+window.FlowSettings.modal({title: 'Confirm'});
+page.render({}, context);
+assert.equal(header.inert, true, 'confirmation modal marks header inert');
+route = 'home';
+winListeners.hashchange[0]();
+assert.equal(left, 1);
+assert.equal(sidebar.inert, false);
+assert.equal(header.inert, false);
+// Reopen with modal layer and close via gone(null)
+route = 'settings';
+page.render({}, context);
+window.FlowSettings.modal({title: 'Confirm'});
+window.FlowSettings.close(null);
+assert.equal(left, 2);
+assert.equal(sidebar.inert, false);
+assert.equal(header.inert, false);
+"""
+        result = subprocess.run(["node", "-e", script, str(STATIC / "settings.js")],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

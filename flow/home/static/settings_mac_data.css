@@ -100,8 +100,6 @@
   .settings-segment button { transition: none; }
 }
 
-body.flow-text-size-200 { zoom: 200%; }
-
 .settings-modal .btn-danger {
   background: var(--destructive);
   color: var(--on-primary);

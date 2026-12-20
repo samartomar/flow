@@ -70,7 +70,7 @@
     const bad = ["set_aside", "not_pasted", "cancelled"].includes(row.outcome);
     const kind = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "not_pasted" ? "error" : bad ? "warning" : "mic";
     const colour = row.outcome === "asked" ? C.ask : row.outcome === "refined" ? C.refine : C.muted;
-    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" tabindex="0" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}">
+    return `<article class="today-row ${bad ? `aside ${esc(row.outcome)}` : ""}" data-act="row-focus" data-id="${esc(key)}" data-row="${esc(key)}">
       <span class="today-time">${esc(clock(row.time))}</span>
       <div class="today-row-body">
         <button type="button" class="transcript-preview" data-act="row-expand" data-id="${esc(key)}"
@@ -90,7 +90,7 @@
       const title = stopped ? "Dictation has stopped." : permission ? "Input Monitoring is off." : "Flow needs you.";
       const quit = /quit at \d{1,2}:\d{2}/.exec(failure.sentence || "");
       const sentence = stopped ? quit ? `Flow’s background part ${quit[0]}.` : "Flow’s background part quit. Your recent words are still here." : permission ? "Your shortcut does nothing until it’s on." : failure.sentence;
-      return `<section class="today-banner banner ${stopped ? "wrong" : "needs-you"}" data-failure="${esc(failure.code)}">${icon(stopped ? "stopped" : "warning", stopped ? C.red : C.amber, 18)}<div><strong>${esc(title)}</strong> ${esc(sentence)}</div><div class="today-banner-actions">${stopped ? '<button type="button" class="btn sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}<button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(failure.fix.action)}">${esc(failure.fix.label)}</button></div></section>`;
+      return `<section class="today-banner banner ${stopped ? "wrong" : "needs-you"}" data-failure="${esc(failure.code)}">${icon(stopped ? "stopped" : "warning", stopped ? C.red : C.amber, 18)}<div><strong>${esc(title)}</strong> ${esc(sentence)}</div><div class="today-banner-actions">${stopped ? '<button type="button" class="btn sm" data-act="failure-fix" data-action="report_crash">Report the crash…</button>' : ""}${failure.fix?.action ? `<button type="button" class="btn sm primary" data-act="failure-fix" data-action="${esc(failure.fix?.action)}">${esc(failure.fix?.label || "Fix")}</button>` : ""}</div></section>`;
     }
     if (!data.agent_available) return `<section class="today-banner banner info">${icon("terminal", C.muted, 18)}<div><strong>Agent writing styles and Ask are off.</strong> No Claude Code or Codex on ${esc(HERE)}.</div><a class="btn sm" href="#/settings/agent">Choose an agent</a></section>`;
     return "";
@@ -131,7 +131,7 @@
     const {esc, icon, C} = context;
     const destinations = {permissions: "start", mic: "settings/microphone", agent: "settings/agent", model: "settings/speech"};
     return `<section class="card setup-today"><div class="setup-progress"><h2 class="grow">Finish setting up</h2><div class="progress green"><div data-w="${Math.round(done / steps.length * 100)}"></div></div><span class="note setup-count">${done} of ${steps.length}</span></div><div class="setup-checklist">
-      ${steps.map((item) => `<div class="check ${item.done ? "done" : ""} ${item.id === "model" && data.model.state === "loading" ? "setup-download" : ""}"><span class="tick">${item.done ? icon("check", "#FFFFFF", 14) : ""}</span><div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : item.id === "model" && data.model.state === "loading" ? `<div class="progress setup-download-bar"><div data-w="${Math.round((data.model.progress || 0) * 100)}"></div></div>` : item.id === "workspace" ? `<button type="button" class="btn sm" data-act="today-workspace">${esc(item.action)}</button>` : item.id === "history" ? `<button type="button" class="btn sm" data-act="today-history-keep">Keep ${esc(data.history?.days || 30)} days</button>` : `<a class="btn sm" href="#/${esc(destinations[item.id] || item.page)}" aria-label="Open ${esc(item.title)}">${item.id === "permissions" ? "Open setup" : esc(item.action || "Open")}</a>`}</div>`).join("")}</div></section>`;
+      ${steps.map((item) => `<div class="check ${item.done ? "done" : ""} ${item.id === "model" && data.model?.state === "loading" ? "setup-download" : ""}"><span class="tick">${item.done ? icon("check", "#FFFFFF", 14) : ""}</span><div class="text"><b>${esc(item.title)}</b><span class="note">${esc(item.detail)}</span></div>${item.done ? "" : item.id === "model" && data.model?.state === "loading" ? `<div class="progress setup-download-bar"><div data-w="${Math.round((data.model?.progress || 0) * 100)}"></div></div>` : item.id === "workspace" ? `<button type="button" class="btn sm" data-act="today-workspace">${esc(item.action)}</button>` : item.id === "history" ? `<button type="button" class="btn sm" data-act="today-history-keep">Keep ${esc(data.history?.days || 30)} days</button>` : `<a class="btn sm" href="#/${esc(destinations[item.id] || item.page)}" aria-label="Open ${esc(item.title)}">${item.id === "permissions" ? "Open setup" : esc(item.action || "Open")}</a>`}</div>`).join("")}</div></section>`;
   }
 
   function shortcut(value, context) {
@@ -144,10 +144,11 @@
       <p class="sub today-date">${esc(data.date || "")}</p></div></div>`;
   }
 
-  function loadingMarkup() {
+  function loadingMarkup(context = currentContext) {
     const date = new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
+    const safeContext = context || {esc: (value) => String(value ?? "")};
     return `<div class="today-loading" aria-label="Loading Home" aria-busy="true">
-      ${header({date}, currentContext)}
+      ${header({date}, safeContext)}
       <i class="today-skel h22 w45"></i>
       <div class="today-list">${'<article class="today-row"><i class="today-skel h12 w36"></i><i class="today-skel h15 w80"></i></article>'.repeat(7)}</div>
     </div>`;
@@ -276,16 +277,6 @@
   };
 
   if (typeof document !== "undefined") {
-    document.addEventListener("click", (event) => {
-      for (const details of document.querySelectorAll(".today-actions details[open]")) {
-        if (!details.contains(event.target)) details.open = false;
-      }
-      const menu = event.target.closest?.(".row-more[data-row-menu] [role=menuitem]")?.closest("details");
-      if (menu) {
-        openMenus.delete(menu.dataset.rowMenu);
-        menu.open = false;
-      }
-    }, true);
     document.addEventListener("toggle", (event) => {
       const menu = event.target.closest?.("details[data-row-menu]");
       if (menu) {
@@ -293,26 +284,6 @@
         else openMenus.delete(menu.dataset.rowMenu);
       }
     }, true);
-    const sync = () => {
-      const page = document.getElementById("page");
-      if (page.querySelector(".history-skeleton[aria-label='Loading Today']")) {
-        page.innerHTML = loadingMarkup();
-        return;
-      }
-      if (!currentData || !currentContext || !document.querySelector("#page > .today-page, #page > .today-loading")) return;
-      const status = document.getElementById("status");
-      if (!status) return;
-      const html = statusMarkup(currentData, currentContext);
-      if (status.dataset.todayDesired !== html || status.innerHTML !== status.dataset.todayNormalized) {
-        status.innerHTML = html;
-        status.dataset.todayDesired = html;
-        status.dataset.todayNormalized = status.innerHTML;
-      }
-      status.dataset.todayHealth = currentData.day_one ? "setting-up" : currentData.health;
-    };
-    const observer = new MutationObserver(sync);
-    observer.observe(document.getElementById("page"), {childList: true});
-    observer.observe(document.getElementById("status"), {childList: true});
   }
 
   window.FlowPages.register("home", {
@@ -322,6 +293,9 @@
       return context.api("home");
     },
     render,
+    loading: loadingMarkup,
+    status: statusMarkup,
+    unmount: () => { openMenus.clear(); },
     actions,
   });
 })();

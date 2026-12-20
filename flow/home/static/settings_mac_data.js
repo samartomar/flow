@@ -244,14 +244,19 @@
   const recoveryRows = changes => changes.map(({key, local, incoming}) =>
     `<p>${esc(labels[key] || key)} · ${esc(describe(key, local))} → ${esc(describe(key, incoming))}</p>`).join("") || "<p>Settings already match.</p>";
 
+  const inSettings = (context) => !context?.current || context.current() === "settings";
   let syncView = 0;
   function manage(context, action = "status", data = {}) {
+    if (!inSettings(context)) return;
     const view = ++syncView;
     const command = (action, body = {}) => context.api("settings/sync", {action, ...body});
-    const show = options => window.FlowSettings.modal({title: "Google Drive", ...options});
+    const show = options => {
+      if (!inSettings(context)) return;
+      window.FlowSettings.modal({title: "Google Drive", ...options});
+    };
     return context.run(async () => {
       let state = await command(action, data);
-      if (view !== syncView) return;
+      if (view !== syncView || !inSettings(context)) return;
       if (!state.available) {
         show({body: "<p>Google sign-in isn’t set up on this device. You can still transfer preferences and dictionary entries using a file.</p>", confirmLabel: "Done"});
         return;
@@ -261,14 +266,15 @@
         show({body: state.account ? "<p>Checking Drive…</p>" : "<p>Continue in your browser…</p>",
           confirmLabel: "Run in background", onConfirm: () => { background = true; },
           onCancel: () => { ++syncView; return context.run(() => command("cancel"), null, false); }});
-        while (state.busy && view === syncView) {
+        while (state.busy && view === syncView && inSettings(context)) {
           await new Promise(resolve => setTimeout(resolve, 500));
+          if (view !== syncView || !inSettings(context)) return;
           state = await command("status");
         }
-        if (view !== syncView) return;
+        if (view !== syncView || !inSettings(context)) return;
       }
       await context.profile.refresh();
-      if (view !== syncView) return;
+      if (view !== syncView || !inSettings(context)) return;
       if (background) {
         if (document.querySelector("[data-settings-body] .settings-account") &&
             !document.querySelector("[data-settings-modal]")) context.redraw();
@@ -313,7 +319,7 @@
         return;
       }
       const {terms, pairs} = await transfer(context, "review");
-      if (view !== syncView) return;
+      if (view !== syncView || !inSettings(context)) return;
       const enabled = name => state.categories.includes(name);
       show({body: status + (state.categories.length ? "" :
         "<p>Choose what to sync. Review both copies before uploading.</p>") +
