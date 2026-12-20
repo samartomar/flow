@@ -412,6 +412,49 @@ class DevVocabCorrectorTests(unittest.TestCase):
         p95 = float(np.percentile(times_ms, 95))
         self.assertLess(p95, 2.0, f"5k-term p95 latency {p95:.3f} ms exceeded 2.0 ms budget")
 
+    def test_underscore_anchor_activates_rust_domain(self) -> None:
+        heard = "Use parking_lot with the tokyo runtime."
+        self.assertEqual(self.corrector.apply(heard), "Use parking_lot with the Tokio runtime.")
+
+    def test_align_word_scores_handles_many_removed_words_and_split_compounds(self) -> None:
+        heard = "Check the cert-manager pod with Kubectel in Kubernetes."
+        ws = [
+            {"word": "Um", "score": 0.9, "scale": "word"},
+            {"word": "uh", "score": 0.9, "scale": "word"},
+            {"word": "erm", "score": 0.9, "scale": "word"},
+            {"word": "hmm", "score": 0.9, "scale": "word"},
+            {"word": "mmm", "score": 0.9, "scale": "word"},
+            {"word": "Check", "score": 0.95, "scale": "word"},
+            {"word": "the", "score": 0.95, "scale": "word"},
+            {"word": "cert", "score": 0.90, "scale": "word"},
+            {"word": "manager", "score": 0.91, "scale": "word"},
+            {"word": "pod", "score": 0.95, "scale": "word"},
+            {"word": "with", "score": 0.95, "scale": "word"},
+            {"word": "Kubectel", "score": 0.40, "scale": "word"},
+            {"word": "in", "score": 0.95, "scale": "word"},
+            {"word": "Kubernetes", "score": 0.95, "scale": "word"},
+        ]
+        out = self.corrector.apply(heard, word_scores=ws)
+        self.assertIn("kubectl", out)
+
+    def test_stage_b_preserves_sentence_initial_capitalization(self) -> None:
+        heard = "Kubectel failed on the Kubernetes pod. Kubectel timed out in Helm."
+        ws = [
+            {"word": "Kubectel", "score": 0.40, "scale": "word"},
+            {"word": "failed", "score": 0.95, "scale": "word"},
+            {"word": "on", "score": 0.95, "scale": "word"},
+            {"word": "the", "score": 0.95, "scale": "word"},
+            {"word": "Kubernetes", "score": 0.95, "scale": "word"},
+            {"word": "pod", "score": 0.95, "scale": "word"},
+            {"word": "Kubectel", "score": 0.40, "scale": "word"},
+            {"word": "timed", "score": 0.95, "scale": "word"},
+            {"word": "out", "score": 0.95, "scale": "word"},
+            {"word": "in", "score": 0.95, "scale": "word"},
+            {"word": "Helm", "score": 0.95, "scale": "word"},
+        ]
+        out = self.corrector.apply(heard, word_scores=ws)
+        self.assertEqual(out, "Kubectl failed on the Kubernetes pod. Kubectl timed out in Helm.")
+
 
 class ParakeetIntegrationTests(unittest.TestCase):
     def _fake_audio(self) -> np.ndarray:

@@ -110,11 +110,14 @@ class TestTheWireFormat(unittest.TestCase):
     """
 
     def transcriber(self, reply=b"hello there\n"):
+        from flow.lexicon import Lexicon
+
         proc = mock.Mock()
         proc.poll.return_value = None
         proc.stdout.readline.return_value = reply
         proc.stdin = mock.Mock()
-        a = native.NativeTranscriber(binary=Path("/fake/flow-stt"))
+        a = native.NativeTranscriber(binary=Path("/fake/flow-stt"),
+                                     lexicon=Lexicon(Path("/nonexistent/lex")))
         a._proc = proc
         return a, proc
 
@@ -177,18 +180,19 @@ class TestItLooksLikeATranscriberToTheSession(unittest.TestCase):
 
     def test_it_reports_nothing_it_cannot_measure(self):
         # `clean.py` documents the narrow path for an engine with no `no_speech_prob`,
-        # and `Session` reads `take_confidence`/`take_drops` through getattr. Absent is
-        # the honest answer; a fabricated 0.0 would feed the filters a lie.
+        # and `Session` reads `take_confidence` through getattr. Absent is the honest
+        # answer; a fabricated 0.0 would feed the filters a lie. `take_drops` records
+        # the narrow cleaner/filler drops.
         a = native.NativeTranscriber(binary=Path("/fake/flow-stt"))
         self.assertIsNone(getattr(a, "take_confidence", None))
-        self.assertIsNone(getattr(a, "take_drops", None))
+        self.assertEqual(a.take_drops(), [])
 
     def test_unload_closes_the_helper_by_asking_first(self):
         a = native.NativeTranscriber(binary=Path("/fake/flow-stt"))
         proc = mock.Mock()
         proc.poll.return_value = 0
         a._proc = proc
-        a.unload()
+        a.unload(wait=True)
         proc.stdin.close.assert_called_once()
         proc.kill.assert_not_called()
         self.assertFalse(a.loaded)
@@ -199,8 +203,24 @@ class TestItLooksLikeATranscriberToTheSession(unittest.TestCase):
         proc.poll.return_value = None
         proc.wait.side_effect = subprocess.TimeoutExpired("flow-stt", 2.0)
         a._proc = proc
-        a.unload()
+        a.unload(wait=True)
         proc.kill.assert_called_once()
+
+    def test_default_unload_does_not_block_on_a_stuck_helper(self):
+        import threading
+        import time
+
+        a = native.NativeTranscriber(binary=Path("/fake/flow-stt"))
+        gate = threading.Event()
+        proc = mock.Mock()
+        proc.poll.return_value = 0
+        proc.wait.side_effect = lambda timeout=None: gate.wait(2.0)
+        a._proc = proc
+        t0 = time.monotonic()
+        a.unload()
+        self.assertLess(time.monotonic() - t0, 0.5)
+        proc.stdin.close.assert_called_once()
+        gate.set()
 
     def test_unloading_twice_is_not_an_error(self):
         a = native.NativeTranscriber(binary=Path("/fake/flow-stt"))
@@ -329,6 +349,81 @@ class TestTheStatusIsAskedBeforeTheProbe(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Privacy & Security > Speech Recognition", why)
         self.assertEqual(calls, [["--status"]])
+
+    def test_stderr_ring_drains_and_decode_timeout_kills_helper(self):
+        import io
+        import time
+
+        a = native.NativeTranscriber(binary=Path("/fake/flow-stt"))
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.stdin = mock.Mock()
+        proc.stderr = io.BytesIO(b"flow-stt: warning 1\nflow-stt: timed out\n")
+        a._stderr_ring = native._StderrRing(proc.stderr)
+        proc.stdout.readline.side_effect = lambda: (time.sleep(0.3), b"")[1]
+        a._proc = proc
+        with mock.patch.object(native, "DECODE_TIMEOUT_SEC", 0.05):
+            with self.assertRaises(native.NotAvailable) as caught:
+                a.text(np.zeros(4, dtype=np.float32))
+        self.assertIn("timed out", str(caught.exception))
+        proc.kill.assert_called_once()
+        self.assertIsNone(a._proc)
+
+    def test_post_processing_applies_clean_drops_lexicon_and_dev_vocab(self):
+        import tempfile
+        from flow.lexicon import Lexicon
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lex_path = Path(tmp) / "lexicon.txt"
+            lex_path.write_text("staging -> prod-stage\n", encoding="utf-8")
+            proc = mock.Mock()
+            proc.poll.return_value = None
+            proc.stdin = mock.Mock()
+            proc.stdout.readline.side_effect = [
+                b"Thank you.\n",
+                b"Um, deploy the Helm chart to the communities operator in staging.\n",
+            ]
+            a = native.NativeTranscriber(binary=Path("/fake/flow-stt"), lexicon=Lexicon(lex_path))
+            a._proc = proc
+            self.assertEqual(a.text(np.zeros(4, dtype=np.float32), final=True), "")
+            drops = a.take_drops()
+            self.assertEqual(len(drops), 1)
+            self.assertEqual(drops[0].reason, "filler")
+            out = a.text(np.zeros(4, dtype=np.float32), final=True)
+            self.assertEqual(out, "Deploy the Helm chart to the Kubernetes operator in prod-stage.")
+            self.assertEqual(a.take_decode()["corrected"], out)
+
+    def test_build_compiles_to_temp_path_and_replaces_binary(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "flow_stt.swift"
+            plist = root / "flow_stt-Info.plist"
+            bin_dir = root / "bin"
+            binary = bin_dir / "flow-stt"
+            stamp = bin_dir / "stamp"
+            src.write_text("// src")
+            plist.write_text("<plist/>")
+
+            def fake_run(argv, timeout):
+                if argv[:2] == ["xcrun", "swiftc"]:
+                    out = Path(argv[argv.index("-o") + 1])
+                    self.assertNotEqual(out, binary)
+                    self.assertEqual(out.parent, bin_dir)
+                    out.write_text("compiled")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(native, "SOURCE", src), \
+                    mock.patch.object(native, "PLIST", plist), \
+                    mock.patch.object(native, "BUILD_DIR", bin_dir), \
+                    mock.patch.object(native, "BINARY", binary), \
+                    mock.patch.object(native, "STAMP", stamp), \
+                    mock.patch.object(native, "_run", fake_run):
+                built = native.build()
+            self.assertEqual(built, binary)
+            self.assertEqual(binary.read_text(), "compiled")
 
     def test_auto_never_raises_the_dialog(self):
         line = self.READY.replace("authorized", "undetermined")

@@ -426,10 +426,64 @@ class TestTheGpuTranscriber(_Case):
         self.assertTrue(t.loaded)
         self.assertEqual(len(made), 1)
         proc = made[0].proc
-        t.unload()
+        t.unload(wait=True)
         self.assertFalse(t.loaded)
         self.assertIsNotNone(proc.poll())  # the GPU's memory is what this gives back
+        t.unload(wait=True)
+
+    def test_default_unload_is_non_blocking_on_a_hung_helper(self):
+        helper = mock.Mock(alive=True)
+        stopped = []
+        helper.stop.side_effect = lambda **kw: stopped.append(kw)
+        t = parakeet.ParakeetGpuTranscriber("vulkan", starter=lambda _b, _d: helper)
+        t.load()
         t.unload()
+        self.assertFalse(t.loaded)
+        self.assertEqual(stopped, [{"wait": False}])
+
+    def test_retrying_once_on_free_port_bind_collision(self):
+        model_dir = self.install_model()
+        script = self.tmp / "collide_server.py"
+        script.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "flag = Path(sys.argv[sys.argv.index('--model') + 1]).parent / 'collided'\n"
+            "if not flag.exists():\n"
+            "    flag.write_text('1')\n"
+            "    print('bind failed: Address already in use', flush=True)\n"
+            "    sys.exit(1)\n"
+            + FAKE_SERVER,
+            encoding="utf-8",
+        )
+        helper = parakeet._Helper(script, model_dir / "m.gguf", prefix=[sys.executable])
+        self.addCleanup(helper.stop)
+        helper.start(timeout=20)
+        self.assertTrue(helper.alive)
+
+    def test_early_exit_cleans_up_temp_log_and_helper_record(self):
+        helper, _ = self.helper(mode="crash")
+        with mock.patch("tempfile.mkstemp", wraps=parakeet.tempfile.mkstemp) as mk:
+            with self.assertRaises(parakeet.NotAvailable):
+                helper.start(timeout=20)
+        self.assertEqual(helper._log, "")
+        self.assertIsNone(helper._record)
+        self.assertTrue(mk.called)
+
+    def test_atexit_unregistered_on_stop(self):
+        self.install_runtime()
+        model_dir = self.install_model()
+        (model_dir / "answer.json").write_text(json.dumps(_answer("x", [0.9])))
+        script, prefix = self.served()
+        real = parakeet._Helper
+        with mock.patch.object(
+            parakeet, "_Helper",
+            lambda exe, model, env_dirs=None, _p=None: real(script, model, env_dirs, prefix),
+        ), mock.patch.object(parakeet.atexit, "register") as reg, \
+                mock.patch.object(parakeet.atexit, "unregister") as unreg:
+            helper = parakeet.start_helper("vulkan", model_dir)
+            helper.stop()
+        reg.assert_called_once_with(helper.stop)
+        unreg.assert_called_with(helper.stop)
 
     def test_loading_is_true_only_while_the_process_is_starting(self):
         seen = []
@@ -634,13 +688,14 @@ class TestTheBackendChoice(unittest.TestCase):
                 mock.patch.object(parakeet.subprocess, "run", side_effect=OSError):
             self.assertFalse(parakeet._apple_silicon())
 
-    def test_the_answer_is_remembered(self):
+    def test_the_answer_is_remembered_and_can_be_refreshed(self):
         with mock.patch.object(parakeet, "_backend_cache", None), \
                 mock.patch.object(parakeet, "_detect_backend",
-                                  return_value=("vulkan", "")) as detect:
-            parakeet.gpu_backend()
-            parakeet.gpu_backend()
-        detect.assert_called_once()
+                                  side_effect=[("vulkan", ""), ("cuda", "")]) as detect:
+            self.assertEqual(parakeet.gpu_backend(), ("vulkan", ""))
+            self.assertEqual(parakeet.gpu_backend(), ("vulkan", ""))
+            self.assertEqual(parakeet.gpu_backend(refresh=True), ("cuda", ""))
+        self.assertEqual(detect.call_count, 2)
 
 
 class TestTheCudaRuntimeIsFoundInTheWheels(unittest.TestCase):
@@ -945,7 +1000,7 @@ class TestParakeetGpuReal(unittest.TestCase):
             self.assertEqual(t.text(np.zeros(16000, dtype=np.float32)), "")
         finally:
             proc = t._model.proc if t._model is not None else None
-            t.unload()
+            t.unload(wait=True)
         if proc is not None:
             self.assertIsNotNone(proc.poll())
 
@@ -1121,13 +1176,32 @@ class TestAHelperAHardKillLeftBehindIsStoppedNextTime(unittest.TestCase):
 
     def test_an_orphan_of_this_executable_is_stopped_and_its_record_cleared(self):
         record = self.record(4242, 999_999)  # an owner pid that is not running
-        with mock.patch.object(parakeet, "_alive", side_effect=lambda pid: pid == 4242), \
+        killed = set()
+
+        def fake_kill(pid, sig):
+            killed.add(pid)
+
+        with mock.patch.object(parakeet, "_alive", side_effect=lambda pid: pid == 4242 and pid not in killed), \
                 mock.patch.object(parakeet, "_command_of", return_value=str(self.exe)), \
-                mock.patch.object(parakeet.os, "kill") as kill:
+                mock.patch.object(parakeet.os, "kill", side_effect=fake_kill) as kill:
             self.assertEqual(parakeet._reap_orphans(self.exe), 1)
         kill.assert_called_once()
         self.assertEqual(kill.call_args[0][0], 4242)
         self.assertFalse(record.exists())
+
+    def test_an_orphan_that_ignores_sigterm_escalates_to_sigkill_and_keeps_record_if_alive(self):
+        import signal
+
+        record = self.record(4242, 999_999)
+        seen = []
+        with mock.patch.object(parakeet, "_alive", side_effect=lambda pid: pid == 4242), \
+                mock.patch.object(parakeet, "_wait_dead", return_value=False), \
+                mock.patch.object(parakeet, "_command_of", return_value=str(self.exe)), \
+                mock.patch.object(parakeet.os, "kill", side_effect=lambda pid, sig: seen.append((pid, sig))):
+            self.assertEqual(parakeet._reap_orphans(self.exe), 1)
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        self.assertEqual(seen, [(4242, signal.SIGTERM), (4242, sigkill)])
+        self.assertTrue(record.exists())
 
     def test_a_helper_whose_flow_is_still_running_is_left_alone(self):
         record = self.record(4242, os.getpid())

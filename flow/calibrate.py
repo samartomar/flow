@@ -18,6 +18,7 @@ Nothing here is sent anywhere (R9); the result is a JSON file the user owns.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
@@ -93,8 +94,14 @@ def _split(levels: list[float]) -> tuple[float, float, float]:
     one clipped plosive, which sits alone at an extreme, cannot be mistaken for the
     boundary between speech and silence.
     """
-    ordered = sorted(levels)
+    ordered = sorted(
+        float(v)
+        for v in levels
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    )
     n = len(ordered)
+    if n == 0:
+        return -55.0, -55.0, -55.0
     if n < 4:
         return ordered[0], ordered[-1], (ordered[0] + ordered[-1]) / 2.0
     lo, hi = max(1, n // 10), min(n - 1, n - n // 10)
@@ -139,15 +146,20 @@ def measure(
         # zeros; a muted or noise-gated microphone does the same thing.
         if not block.any():
             return
+        level = rms_db(block)
+        if not math.isfinite(level):
+            return
         blocks.append(block)
-        levels.append(rms_db(block))
+        levels.append(level)
         if on_level is not None and elapsed is not None:
-            on_level(levels[-1], elapsed)
+            on_level(level, elapsed)
 
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         for block in mic.drain():
             observe(block, time.monotonic() - (end - seconds))
+        if getattr(mic, "trouble", ""):
+            break
         if stop is not None and stop():
             break
         time.sleep(0.02)
@@ -169,10 +181,19 @@ def measure(
     if on_decode is not None:
         on_decode()
     if asr is not None and blocks and speech_sec >= MIN_SPEECH_SEC:
-        loud = [b for b, lv in zip(blocks, levels) if lv >= mid]
-        if loud:
+        loud_indices = [i for i, lv in enumerate(levels) if lv >= mid]
+        if loud_indices:
+            # Keep a short real-audio pause between non-contiguous speech runs instead of
+            # concatenating separated utterances with zero gap.
+            selected: list[np.ndarray] = []
+            prev_i: int | None = None
+            for i in loud_indices:
+                if prev_i is not None and i > prev_i + 1:
+                    selected.extend(blocks[prev_i + 1 : min(i, prev_i + 5)])
+                selected.append(blocks[i])
+                prev_i = i
             # Limit the calibration decode to the last 30 seconds of speech.
-            audio = np.concatenate(loud)[-30 * SAMPLE_RATE:]
+            audio = np.concatenate(selected)[-30 * SAMPLE_RATE:]
             text = asr.text(audio, final=True)
             take = getattr(asr, "take_confidence", None)
             confidence = take() if callable(take) else None
@@ -183,12 +204,17 @@ def measure(
 def heard(levels: list[float]) -> tuple[float, float]:
     """(speech seconds, quiet seconds) in the block levels heard so far, split the way
     `measure` will split them — so a page can say when stopping early is safe."""
-    if len(levels) < 4:
+    finite_levels = [
+        float(v)
+        for v in levels
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    ]
+    if len(finite_levels) < 4:
         return 0.0, 0.0
-    _floor, _speech, mid = _split(levels)
+    _floor, _speech, mid = _split(finite_levels)
     per_block = BLOCK / SAMPLE_RATE
-    return (sum(1 for x in levels if x >= mid) * per_block,
-            sum(1 for x in levels if x < mid) * per_block)
+    return (sum(1 for x in finite_levels if x >= mid) * per_block,
+            sum(1 for x in finite_levels if x < mid) * per_block)
 
 
 def enough(levels: list[float]) -> bool:

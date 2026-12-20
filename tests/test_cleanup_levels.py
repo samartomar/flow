@@ -230,3 +230,18 @@ class CleanupLevels(TestCase):
         self.decode()
         self.decode("Um, scratch that.", index=2)
         self.assertFalse(self.s.draft.text)
+
+    def test_dev_vocab_survives_numeric_routing_and_none_cleanup(self):
+        for level, raw, expected in (
+            ("none", "Um, deploy the Helm chart to the communities operator.",
+             "Um, deploy the Helm chart to the Kubernetes operator."),
+            ("light", "Um, deploy version one dot two to the Helm communities operator.",
+             "Deploy version 1.2 to the Helm Kubernetes operator."),
+            ("none", "Um, deploy version one dot two to the Helm communities operator.",
+             "Um, deploy version 1.2 to the Helm Kubernetes operator."),
+        ):
+            with self.subTest(level=level, raw=raw):
+                self.s.draft.clear()
+                self.set_level(level)
+                self.decode(raw)
+                self.assertEqual(self.s.draft.text, expected)

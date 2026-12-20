@@ -843,3 +843,105 @@ class TestADownloadedModelIsReadableByItsOwner(unittest.TestCase):
             control = models / "control"
             os.mkdir(control)
             self.assertEqual(acl(scratch), acl(control))
+
+
+class TestSecurityAndReliabilityHardening(_TempCase):
+    def test_install_restores_existing_destination_on_replace_failure(self):
+        dest = self.put("int8")
+        marker = dest / "keep.txt"
+        marker.write_text("previous", encoding="utf-8")
+        scratch = parakeet._scratch(self.models)
+        (scratch / "new.txt").write_text("new", encoding="utf-8")
+
+        real_replace = parakeet.os.replace
+        calls = {"n": 0}
+
+        def flaky_replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        with mock.patch.object(parakeet.os, "replace", side_effect=flaky_replace):
+            with self.assertRaises(parakeet.NotAvailable):
+                parakeet._install(scratch, dest, "model")
+        self.assertTrue(marker.exists())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "previous")
+
+    def test_paused_scratch_with_bad_digest_is_redownloaded(self):
+        root, url_for = self.source("int8")
+        scratch = parakeet._scratch(self.models)
+        # Put a file with the exact right size but wrong bytes into the paused scratch.
+        for f in self.variants["int8"].files:
+            (scratch / f.name).write_bytes(b"X" * f.size)
+        resume = {"scratch": scratch}
+        dest = parakeet.fetch("int8", url_for=url_for, resume=resume)
+        self.assertTrue(parakeet._weights_match(self.variants["int8"], dest))
+
+    def test_download_rejects_oversized_stream_before_writing(self):
+        out = self.tmp / "out.bin"
+        file = parakeet.File("weights.bin", 4, hashlib.sha256(b"abcd").hexdigest())
+
+        class OversizedResponse:
+            status = 200
+            headers = {}
+
+            def __init__(self):
+                self._chunks = [b"ab", b"cdef"]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, _n):
+                return self._chunks.pop(0) if self._chunks else b""
+
+        with mock.patch("urllib.request.urlopen", return_value=OversizedResponse()):
+            with self.assertRaisesRegex(parakeet.NotAvailable, "exceeded expected size"):
+                parakeet._download("https://example.com/weights.bin", out, file, 0, 4, None, None)
+        self.assertEqual(out.read_bytes(), b"ab")
+
+    def test_redirect_handler_blocks_insecure_downgrades(self):
+        import urllib.request
+
+        handler = parakeet._SafeRedirectHandler(allow_file=False)
+        req = urllib.request.Request("https://huggingface.co/file")
+        for bad in ("http://evil.example/file", "ftp://evil.example/file", "file:///etc/passwd"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(parakeet.NotAvailable, "insecure redirect"):
+                    handler.redirect_request(req, None, 302, "Found", {}, bad)
+
+        file_handler = parakeet._SafeRedirectHandler(allow_file=True)
+        with self.assertRaisesRegex(parakeet.NotAvailable, "insecure redirect"):
+            file_handler.redirect_request(req, None, 302, "Found", {}, "http://evil.example/file")
+
+    def test_mean_logprob_and_token_word_scores_ignore_bool_and_non_finite(self):
+        res = SimpleNamespace(
+            text="alpha beta",
+            tokens=["alpha", "beta"],
+            logprobs=[-0.2, float("nan")],
+        )
+        self.assertAlmostEqual(parakeet.mean_logprob(res), -0.2)
+        self.assertEqual(
+            parakeet.token_word_scores(res),
+            [{"word": "alpha", "score": -0.2, "scale": "token"}],
+        )
+        res_bool = SimpleNamespace(text="alpha", tokens=["alpha"], logprobs=[True])
+        self.assertIsNone(parakeet.mean_logprob(res_bool))
+        self.assertEqual(parakeet.token_word_scores(res_bool), [])
+        self.assertIsNone(parakeet.mean_word_conf([{"conf": True}, {"conf": float("inf")}]))
+        self.assertAlmostEqual(
+            parakeet.mean_word_conf([{"conf": True}, {"conf": float("nan")}, {"conf": 0.8}]),
+            0.8,
+        )
+
+    def test_text_serializes_load_and_unload_under_lock(self):
+        _FakeRuntime().patch(self)
+        root = self.put("fp32")
+        t = parakeet.ParakeetTranscriber("fp32", model_dir=root)
+        # If unload ran between load() and _recognise(), text() would raise NotAvailable.
+        # Holding the RLock around load()+_recognise() prevents that race.
+        self.assertIsInstance(t._lock, type(parakeet.threading.RLock()))
+        self.assertEqual(t.text(np.full(1600, 0.1, dtype=np.float32)), "hello world")

@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
-from .phonetic import double_metaphone, similarity
+from .phonetic import double_metaphone
 
 VOCAB_PATH = Path(__file__).resolve().parent / "dev_vocab.json"
 
@@ -39,9 +40,9 @@ DEFAULT_WORD_CONF_MAX = 0.62
 DEFAULT_TOKEN_LOGPROB_MAX = -0.48
 DEFAULT_PHONETIC_MIN_SIM = 0.75
 
-#: Token pattern keeping dotted/hyphenated tech identifiers (`pyproject.toml`, `next.js`,
-#: `cert-manager`) intact while stripping surrounding sentence punctuation.
-_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._'-]*[A-Za-z0-9]|[A-Za-z0-9]")
+#: Token pattern keeping dotted/hyphenated/underscored tech identifiers (`pyproject.toml`,
+#: `next.js`, `cert-manager`, `parking_lot`) intact while stripping surrounding punctuation.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._'-]*[A-Za-z0-9_]|[A-Za-z0-9_]")
 
 #: Common ordinary English words that must never be phonetically rewritten even if
 #: spoken with low ASR confidence inside a technical sentence.
@@ -121,6 +122,62 @@ def _tokenize(text: str) -> list[_Token]:
     return tokens
 
 
+_COMPACT_SEP_RE = re.compile(r"[._'-]")
+
+
+def _valid_score(entry: Mapping[str, object]) -> tuple[float, str] | None:
+    raw_score = entry.get("score")
+    if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+        val = float(raw_score)
+        if math.isfinite(val):
+            return val, str(entry.get("scale", "word"))
+    return None
+
+
+def _match_word_score(
+    tok_norm: str,
+    ws_norms: Sequence[str],
+    word_scores: Sequence[Mapping[str, object]],
+    j: int,
+) -> tuple[tuple[float, str] | None, int] | None:
+    """Try matching `tok_norm` at `word_scores[j]`. Returns `(score_entry, next_ws_idx)` or None."""
+    w_norm = ws_norms[j]
+    if w_norm == tok_norm or (w_norm and tok_norm in w_norm.split()):
+        return _valid_score(word_scores[j]), j + 1
+    # Handle merged SentencePiece tokens where a subword lacked a leading space
+    # (e.g. `Trifigingress` while text has `Trifig ingress`).
+    if w_norm and len(tok_norm) >= 3:
+        if w_norm.startswith(tok_norm):
+            return _valid_score(word_scores[j]), j
+        if w_norm.endswith(tok_norm):
+            return _valid_score(word_scores[j]), j + 1
+        if tok_norm in w_norm:
+            return _valid_score(word_scores[j]), j
+    # Handle split ASR tokens for a single compound identifier (`cert-manager` -> `cert` `manager`,
+    # `pyproject.toml` -> `pyproject` `.` `toml`).
+    compact_tok = _COMPACT_SEP_RE.sub("", tok_norm)
+    if w_norm and len(compact_tok) > len(w_norm) and compact_tok.startswith(_COMPACT_SEP_RE.sub("", w_norm)):
+        combined = _COMPACT_SEP_RE.sub("", w_norm)
+        parts = [j]
+        k = j + 1
+        limit = min(len(ws_norms), j + 6)
+        while k < limit and len(combined) < len(compact_tok):
+            piece = _COMPACT_SEP_RE.sub("", ws_norms[k])
+            if piece:
+                if not compact_tok.startswith(combined + piece):
+                    break
+                combined += piece
+                parts.append(k)
+            k += 1
+        if combined == compact_tok and len(parts) > 1:
+            entries = [s for idx in parts if (s := _valid_score(word_scores[idx])) is not None]
+            if entries:
+                min_entry = min(entries, key=lambda item: item[0])
+                return min_entry, k
+            return None, k
+    return None
+
+
 def _align_word_scores(
     tokens: Sequence[_Token], word_scores: Sequence[Mapping[str, object]]
 ) -> list[tuple[float, str] | None]:
@@ -129,38 +186,32 @@ def _align_word_scores(
     if not tokens or not word_scores:
         return aligned
 
+    ws_norms = [_norm_token(str(entry.get("word", ""))) for entry in word_scores]
     ws_idx = 0
     n_ws = len(word_scores)
+    n_tok = len(tokens)
     for t_idx, tok in enumerate(tokens):
         if ws_idx >= n_ws:
             break
-        # Look ahead up to 3 word_scores entries for a matching normalized token.
-        found = -1
-        consumed = True
-        limit = min(n_ws, ws_idx + 4)
-        for j in range(ws_idx, limit):
-            raw_w = str(word_scores[j].get("word", ""))
-            w_norm = _norm_token(raw_w)
-            if w_norm == tok.norm or (w_norm and tok.norm in w_norm.split()):
-                found = j
+        # Fast path: look ahead up to 4 entries for a match.
+        fast_limit = min(n_ws, ws_idx + 4)
+        matched = None
+        for j in range(ws_idx, fast_limit):
+            matched = _match_word_score(tok.norm, ws_norms, word_scores, j)
+            if matched is not None:
                 break
-            # Handle merged SentencePiece tokens where a subword lacked a leading space
-            # (e.g. `Trifigingress` while text has `Trifig ingress`).
-            if w_norm and len(tok.norm) >= 3 and w_norm.startswith(tok.norm):
-                found = j
-                consumed = False
-                break
-            if w_norm and len(tok.norm) >= 3 and w_norm.endswith(tok.norm):
-                found = j
-                break
-        if found >= 0:
-            entry = word_scores[found]
-            scale = str(entry.get("scale", "word"))
-            raw_score = entry.get("score")
-            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
-                aligned[t_idx] = (float(raw_score), scale)
-            if consumed:
-                ws_idx = found + 1
+        if matched is None and fast_limit < n_ws:
+            # Handle >4 removed/rewritten words without jumping over entries that match upcoming tokens.
+            upcoming = {t.norm for t in tokens[t_idx + 1 : min(n_tok, t_idx + 6)]}
+            for j in range(fast_limit, n_ws):
+                cand = _match_word_score(tok.norm, ws_norms, word_scores, j)
+                if cand is not None:
+                    skipped = ws_norms[ws_idx:j]
+                    if not any(w and w in upcoming for w in skipped):
+                        matched = cand
+                    break
+        if matched is not None:
+            aligned[t_idx], ws_idx = matched
     return aligned
 
 
@@ -469,7 +520,6 @@ class DevVocabCorrector:
                 return None
             # Blend phonetic similarity with orthographic ratio so accidental
             # metaphone collisions on unrelated spellings cannot fire.
-            sim = similarity(heard, term.canonical)
             orth = difflib.SequenceMatcher(None, norm, term.norm).ratio()
             # Exact metaphone match allows slightly lower orthography (e.g. Kubectel/kubectl),
             # while near-metaphone requires stronger orthographic match (e.g. EKCE/PKCE, Rustfant/rustfmt).
@@ -477,11 +527,12 @@ class DevVocabCorrector:
             if exact_meta:
                 if orth < 0.55:
                     continue
-                score = sim
+                keyed = difflib.SequenceMatcher(None, p_heard, term.primary).ratio()
+                score = max(orth, 0.5 + 0.5 * keyed * max(orth, 0.5))
             else:
                 if orth < 0.65:
                     continue
-                score = 0.5 * sim + 0.5 * orth
+                score = orth
 
             if score > best_score:
                 second_score = best_score
@@ -634,9 +685,16 @@ class DevVocabCorrector:
                 if not active:
                     continue
                 match = self._best_phonetic_match(tok, active)
-                if match is not None and match != tok.raw:
-                    replacements.append((c0, c1, match))
-                    taken_spans.append((c0, c1))
+                if match is not None:
+                    is_sent_start = i == 0 or tok.sent_id != tokens[i - 1].sent_id
+                    if (is_sent_start and tok.raw[0].isupper() and match[0].islower()
+                            and not (len(match) > 1 and match[1].isupper())):
+                        match = match[0].upper() + match[1:]
+                    else:
+                        match = _preserve_lead_case(tok.raw, match)
+                    if match != tok.raw:
+                        replacements.append((c0, c1, match))
+                        taken_spans.append((c0, c1))
 
         # Existing corrections and protected Dictionary spans take precedence.
         if variant == "v2-int8":

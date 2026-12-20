@@ -7,21 +7,30 @@ crash is an exit code instead of a dead interpreter.
 
 **What it costs, stated rather than discovered.** Apple's recogniser reports no
 `no_speech_prob`, so `clean.py` falls to the narrow whole-utterance filler check it
-documents for exactly this case. Flow skips the second command pass because this
-recogniser ignores `hotwords`. The permission prompt is attributed to the launching
-terminal, because this is not a signed bundle.
+documents for exactly this case, and `take_drops()` records what it discarded. Flow skips
+the second command pass because this recogniser ignores `hotwords`, and applies
+`clean_speech`, `lexicon`, and `dev_vocab` after decoding. The permission prompt is
+attributed to the launching terminal, because this is not a signed bundle.
 """
 
 from __future__ import annotations
 
+from collections import deque
 import hashlib
+import os
 import struct
 import subprocess
 import sys
 import threading
+import uuid
 from pathlib import Path
 
 import numpy as np
+
+from .asr import DROP_HISTORY, Drop
+from .clean import apply_vocabulary, clean_speech, invented_reason, normalise
+from .dev_vocab import DevVocabCorrector
+from .lexicon import Lexicon
 
 #: The helper's source, and where its build lands. Built into the user's cache rather
 #: than into the checkout: a repo on a read-only share still has to work, and a binary
@@ -78,9 +87,13 @@ def _up_to_date() -> bool:
         return False
 
 
-def _compile_argv() -> list[str]:
+_BUILD_LOCK = threading.Lock()
+
+
+def _compile_argv(output: Path | None = None) -> list[str]:
     """`swiftc`'s arguments: the plist is linked in as `__TEXT,__info_plist` when present."""
-    argv = ["xcrun", "swiftc", "-O", "-parse-as-library", "-o", str(BINARY), str(SOURCE)]
+    target = output or BINARY
+    argv = ["xcrun", "swiftc", "-O", "-parse-as-library", "-o", str(target), str(SOURCE)]
     if PLIST.exists():
         argv += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
                  "-Xlinker", str(PLIST)]
@@ -98,34 +111,44 @@ def build(force: bool = False) -> Path:
     """
     if sys.platform != "darwin":
         raise NotAvailable("the native engine is macOS only")
-    if BINARY.exists() and not force and _up_to_date():
+    with _BUILD_LOCK:
+        if BINARY.exists() and not force and _up_to_date():
+            return BINARY
+        if not SOURCE.exists():
+            raise NotAvailable(f"helper source missing: {SOURCE}")
+        try:
+            which = _run(["xcrun", "--find", "swiftc"], 20.0)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise NotAvailable(f"no Swift toolchain: {exc}") from exc
+        if which.returncode != 0:
+            raise NotAvailable("no Swift toolchain - run: xcode-select --install")
+        BUILD_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_binary = BUILD_DIR / f".flow-stt-{uuid.uuid4().hex}"
+        try:
+            # `-parse-as-library` is required, not tuning: a single-file executable is
+            # parsed as a script, and `@main` cannot coexist with script mode.
+            # 25 s measured on an M5 Pro (Swift 6.4.2, warm toolchain), inside the bound.
+            built = _run(_compile_argv(tmp_binary), BUILD_TIMEOUT_SEC)
+            if built.returncode != 0:
+                detail = (built.stderr or built.stdout or "").strip().splitlines()
+                raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
+            if tmp_binary.exists():
+                os.replace(tmp_binary, BINARY)
+            elif not BINARY.exists():
+                detail = (built.stderr or built.stdout or "").strip().splitlines()
+                raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise NotAvailable(f"build failed: {exc}") from exc
+        finally:
+            try:
+                tmp_binary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            STAMP.write_text(_source_digest() + "\n", encoding="utf-8")
+        except OSError:
+            pass  # the binary works; the next launch rebuilds it, which costs time, not words
         return BINARY
-    if not SOURCE.exists():
-        raise NotAvailable(f"helper source missing: {SOURCE}")
-    try:
-        which = _run(["xcrun", "--find", "swiftc"], 20.0)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise NotAvailable(f"no Swift toolchain: {exc}") from exc
-    if which.returncode != 0:
-        raise NotAvailable("no Swift toolchain - run: xcode-select --install")
-    BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        # `-parse-as-library` is required, not tuning: a single-file executable is
-        # parsed as a script, and `@main` cannot coexist with script mode.
-        # 25 s measured on an M5 Pro (Swift 6.4.2, warm toolchain), inside the bound.
-        built = _run(_compile_argv(), BUILD_TIMEOUT_SEC)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise NotAvailable(f"build failed: {exc}") from exc
-    if built.returncode != 0 or not BINARY.exists():
-        # The compiler's own words, trimmed. A build error the user cannot see is a
-        # feature that is missing for no stated reason.
-        detail = (built.stderr or built.stdout or "").strip().splitlines()
-        raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
-    try:
-        STAMP.write_text(_source_digest() + "\n", encoding="utf-8")
-    except OSError:
-        pass  # the binary works; the next launch rebuilds it, which costs time, not words
-    return BINARY
 
 
 def status(binary: Path | None = None, timeout: float = 10.0) -> dict[str, str]:
@@ -204,6 +227,74 @@ def available(compile_if_missing: bool = True,
     return True, ""
 
 
+class _StderrRing:
+    """Continuously drain helper stderr into a bounded ring buffer so the pipe never fills."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._lines: deque[str] = deque(maxlen=64)
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._thread = threading.Thread(
+            target=self._drain, name="flow-stt-stderr", daemon=True,
+        )
+        self._thread.start()
+
+    def _drain(self) -> None:
+        try:
+            while True:
+                line = self._stream.readline()
+                if not line or not isinstance(line, (bytes, bytearray)):
+                    break
+                text = bytes(line).decode("utf-8", "replace").strip()
+                if text:
+                    with self._lock:
+                        self._lines.append(text[:500])
+        except (OSError, ValueError, AttributeError):
+            pass
+        finally:
+            self._done.set()
+
+    def last_line(self, timeout: float = 0.2) -> str:
+        self._done.wait(timeout)
+        with self._lock:
+            return self._lines[-1] if self._lines else ""
+
+
+def _close_proc(proc: subprocess.Popen | None, *, wait: bool = True,
+                stdin_closed: bool = False) -> None:
+    """Close helper pipes and kill/reap `proc` if it is still running."""
+    if proc is None:
+        return
+    if not stdin_closed and proc.stdin is not None:
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    if wait:
+        if stdin_closed:
+            try:
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    pipes = (proc.stdout, proc.stderr) if stdin_closed else (proc.stdin, proc.stdout, proc.stderr)
+    for pipe in pipes:
+        if pipe is not None:
+            try:
+                pipe.close()
+            except (OSError, ValueError):
+                pass
+
+
 class NativeTranscriber:
     """Satisfies `asr.Transcriber` by talking to one long-lived helper process.
 
@@ -219,13 +310,27 @@ class NativeTranscriber:
     #: Which engine this is, as `Session.engine` and the Models page name it.
     engine = "native"
 
-    def __init__(self, binary: Path | None = None) -> None:
+    def __init__(
+        self,
+        binary: Path | None = None,
+        lexicon: Lexicon | None = None,
+        *,
+        dev_vocab: bool = True,
+        dev_corrector: DevVocabCorrector | None = None,
+    ) -> None:
         self._binary = Path(binary) if binary else None
+        self.lexicon = lexicon if lexicon is not None else Lexicon()
+        self.dev_vocab = dev_vocab
+        self._dev_corrector = dev_corrector
         self._proc: subprocess.Popen | None = None
+        self._stderr_ring: _StderrRing | None = None
         #: One decode at a time over one pipe. `DecodeWorker` is single-threaded today,
         #: and this makes that a guarantee of this class rather than a fact about its
         #: caller.
         self._lock = threading.Lock()
+        self._drops: list[Drop] = []
+        self._drops_lock = threading.Lock()
+        self._decode: dict | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -238,36 +343,80 @@ class NativeTranscriber:
         with self._lock:
             self._ensure()
 
-    def unload(self) -> None:
-        """Close the helper down. The idle path calls this; there is little to reclaim.
-
-        Closing stdin is the documented way out — the helper returns from its read loop
-        and exits — so this asks before it insists.
-        """
+    def unload(self, *, wait: bool = False) -> None:
+        """Close the helper down. Non-blocking by default so UI threads never stall."""
         with self._lock:
             proc, self._proc = self._proc, None
-            if proc is None:
-                return
+            self._stderr_ring = None
+        if proc is None:
+            return
+        if proc.stdin is not None:
             try:
-                if proc.stdin:
-                    proc.stdin.close()
-                proc.wait(timeout=2.0)
-            except (OSError, subprocess.SubprocessError):
+                proc.stdin.close()
+            except (OSError, ValueError):
                 pass
-            if proc.poll() is None:
-                proc.kill()
+        if wait:
+            _close_proc(proc, wait=True, stdin_closed=True)
+        else:
+            threading.Thread(
+                target=_close_proc,
+                args=(proc,),
+                kwargs={"wait": True, "stdin_closed": True},
+                name="flow-stt-stop",
+                daemon=True,
+            ).start()
+
+    def take_drops(self) -> list[Drop]:
+        """Return and clear the recorded rejections."""
+        with self._drops_lock:
+            out, self._drops = self._drops, []
+            return out
+
+    def take_decode(self) -> dict | None:
+        decode, self._decode = self._decode, None
+        return decode
 
     def _ensure(self) -> None:
         if self.loaded:
             return
+        if self._proc is not None:
+            _close_proc(self._proc)
+            self._proc = None
+            self._stderr_ring = None
         binary = self._binary or build()
         try:
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 [str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise NotAvailable(f"could not start {binary}: {exc}") from exc
+        self._proc = proc
+        self._stderr_ring = _StderrRing(proc.stderr) if proc.stderr is not None else None
+
+    def _readline_timed(self, proc: subprocess.Popen, timeout: float) -> bytes:
+        assert proc.stdout is not None
+        out: list[bytes | BaseException] = []
+        done = threading.Event()
+
+        def _read() -> None:
+            try:
+                out.append(proc.stdout.readline())
+            except BaseException as exc:
+                out.append(exc)
+            finally:
+                done.set()
+
+        threading.Thread(target=_read, name="flow-stt-read", daemon=True).start()
+        if not done.wait(timeout):
+            _close_proc(proc)
+            self._proc = None
+            self._stderr_ring = None
+            raise NotAvailable(f"helper timed out after {timeout:.0f} s")
+        got = out[0]
+        if isinstance(got, BaseException):
+            raise got
+        return got
 
     # -- the one method the protocol asks for ------------------------------
 
@@ -291,21 +440,44 @@ class NativeTranscriber:
                 proc.stdin.write(struct.pack("<I", block.size))
                 proc.stdin.write(block.tobytes())
                 proc.stdin.flush()
-                line = proc.stdout.readline()
+                line = self._readline_timed(proc, DECODE_TIMEOUT_SEC)
+            except NotAvailable:
+                raise
             except (OSError, ValueError) as exc:
+                _close_proc(proc)
                 self._proc = None
+                self._stderr_ring = None
                 raise NotAvailable(f"helper stopped: {exc}") from exc
             if not line:
                 # The helper died mid-utterance. Its stderr is the only account of why,
                 # and losing it would make this the silent failure the whole file is
                 # written against.
                 detail = ""
-                if proc.stderr is not None:
+                if self._stderr_ring is not None:
+                    detail = self._stderr_ring.last_line()
+                elif proc.stderr is not None:
                     try:
                         detail = proc.stderr.read().decode("utf-8", "replace").strip()
                     except (OSError, ValueError):
                         pass
+                _close_proc(proc)
                 self._proc = None
+                self._stderr_ring = None
                 raise NotAvailable(detail.splitlines()[-1] if detail
                                    else "helper exited without answering")
-            return line.decode("utf-8", "replace").strip()
+            raw = line.decode("utf-8", "replace").strip()
+        if not raw:
+            return ""
+        reason = invented_reason(raw)
+        cleaned = clean_speech(raw) if reason is None else ""
+        if reason is None and not cleaned:
+            reason = "filler"
+        if reason is not None:
+            self._decode = {"heard": raw, "corrected": normalise(raw), "word_scores": []}
+            with self._drops_lock:
+                self._drops.append(Drop(raw, reason, None, None, final))
+                del self._drops[:-DROP_HISTORY]
+            return ""
+        corrected = apply_vocabulary(cleaned, self)
+        self._decode = {"heard": raw, "corrected": corrected, "word_scores": []}
+        return corrected

@@ -166,6 +166,57 @@ class TestSubstitution(unittest.TestCase):
     def test_regex_metacharacters_in_the_file_are_literal(self):
         self.assertEqual(substitute("what c++ is", [("c++", "cpp")]), "what cpp is")
 
+    def test_protected_spans_are_respected_with_format_unmatched(self):
+        from flow.clean import format_numbers
+
+        text = "one two three point five four five"
+        # Protect "one two" (0..7) and "four five" (25..34) from number formatting and replacement.
+        out = substitute(
+            text,
+            [("3.5", "half"), ("1", "ONE")],
+            protected=[(0, 7), (25, 34)],
+            format_unmatched=format_numbers,
+        )
+        self.assertEqual(out, "one two half four five")
+
+    def test_whitespace_normalized_consistently_across_entries_append_and_remove(self):
+        from flow.lexicon import append_pair, remove_entry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "lexicon.txt"
+            p.write_text("cube   cuttle -> kubectl\n", encoding="utf-8")
+            self.assertEqual(pairs(p.read_text()), [("cube cuttle", "kubectl")])
+            self.assertIn("already", append_pair(p, "cube  cuttle", "kubectl"))
+            self.assertEqual(remove_entry(p, wrong="cube    cuttle"), "")
+            self.assertEqual(pairs(p.read_text()), [])
+
+    def test_remove_entry_writes_atomically_via_temp_file_and_cleans_up_on_error(self):
+        from flow.lexicon import remove_entry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "lexicon.txt"
+            p.write_text("Samir\nPriya\n", encoding="utf-8")
+            with mock.patch("os.replace", side_effect=OSError("disk full")):
+                msg = remove_entry(p, term="Samir")
+            self.assertIn("could not write", msg)
+            self.assertEqual(p.read_text(encoding="utf-8"), "Samir\nPriya\n")
+            self.assertEqual([f.name for f in Path(tmp).iterdir()], ["lexicon.txt"])
+
+    def test_lexicon_caches_compiled_regex_across_unchanged_applies(self):
+        import flow.lexicon as lex_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "lexicon.txt"
+            p.write_text("semir -> Samir\n", encoding="utf-8")
+            lex = Lexicon(p)
+            with mock.patch.object(lex_mod, "_compile_corrections", wraps=lex_mod._compile_corrections) as comp:
+                self.assertEqual(lex.apply("ask semir"), "ask Samir")
+                self.assertEqual(lex.apply("tell semir"), "tell Samir")
+                self.assertEqual(comp.call_count, 1)
+                p.write_text("semir -> Samir\npria -> Priya\n", encoding="utf-8")
+                self.assertEqual(lex.apply("ask pria"), "ask Priya")
+                self.assertEqual(comp.call_count, 2)
+
 
 class TestTheFileCarriesCorrections(unittest.TestCase):
     def setUp(self):

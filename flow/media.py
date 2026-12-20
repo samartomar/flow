@@ -41,6 +41,21 @@ def _pause_windows() -> None:
         _pausing.release()
 
 
+def _pause_macos() -> None:
+    if not _pausing.acquire(blocking=False):
+        return
+    try:
+        subprocess.run(
+            ["osascript", "-e", 'if application "Music" is running then tell application "Music" to pause'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=False, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        _pausing.release()
+
+
 def pause(profile) -> bool:
     if not bool(getattr(profile, "pause_media", False)):
         return False
@@ -49,9 +64,9 @@ def pause(profile) -> bool:
             # Opening the microphone must not wait for PowerShell startup.
             threading.Thread(target=_pause_windows, name="pause-media", daemon=True).start()
         elif sys.platform == "darwin":
-            subprocess.run(["osascript", "-e", 'tell application "Music" to pause'],
-                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=2)
-    except (OSError, subprocess.SubprocessError, AttributeError):
+            threading.Thread(target=_pause_macos, name="pause-media", daemon=True).start()
+        else:
+            return False
+    except (OSError, subprocess.SubprocessError, AttributeError, RuntimeError):
         return False
     return True

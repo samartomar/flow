@@ -181,7 +181,7 @@
       "anchors": [
         "rust", "cargo", "cargo.toml", "clippy", "nextest", "tokio", "serde", "axum",
         "actix", "rocket", "warp", "tonic", "hyper", "tower", "reqwest", "sqlx", "diesel",
-        "seaorm", "rayon", "crossbeam", "parking_lot", "anyhow", "thiserror", "tracing",
+        "seaorm", "rayon", "crossbeam", "parking_lot", "parking lot", "anyhow", "thiserror", "tracing",
         "clap", "rustup", "rustfmt", "rustc", "rust-analyzer", "crate", "crates",
         "borrow checker", "lifetime", "trait", "traits", "impl", "struct", "enum",
         "async", "runtime", "toolchain", "tool chain", "derive", "serialize", "deserialize", "wasm",

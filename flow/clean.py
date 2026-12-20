@@ -23,9 +23,10 @@ never shown. Every rule here needs two independent signals before it discards an
 
 from __future__ import annotations
 
+import math
 import re
 
-from .lexicon import substitute
+from .lexicon import Lexicon, substitute, substitute_with_spans
 
 #: Above this, the model itself believes there was no speech. Chosen to sit clear of a
 #: genuine short fragment (0.099 measured) and below an outright hallucination (0.691).
@@ -86,6 +87,21 @@ TOKEN_LOGPROB_MIN = -0.8
 WORD_CONF_MIN = 0.45
 
 
+#: Borderline confidence cutoffs used on Parakeet (where no `no_speech_prob` exists)
+#: so high-confidence ordinary speech ("Okay.", "Thank you.") is never dropped by
+#: `_FILLER_ONLY`. Matches `dev_vocab.DEFAULT_TOKEN_LOGPROB_MAX` / `DEFAULT_WORD_CONF_MAX`.
+FILLER_TOKEN_LOGPROB_MAX = -0.48
+FILLER_WORD_CONF_MAX = 0.62
+
+
+def _finite_float(value: float | None) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        val = float(value)
+        if math.isfinite(val):
+            return val
+    return None
+
+
 def confidence_floor(baseline: float | None) -> float:
     """The unconfident bar for this speaker.
 
@@ -144,10 +160,11 @@ def collapse_repeats(text: str, limit: int = 3) -> str:
     run_token: str | None = None
     run_len = 0
     for tok in text.split():
-        if tok == run_token:
+        key = tok.lower()
+        if key == run_token:
             run_len += 1
         else:
-            run_token, run_len = tok, 1
+            run_token, run_len = key, 1
         if run_len > limit:
             continue
         out.append(tok)
@@ -232,8 +249,7 @@ _SIGNOFF_PREFIX = re.compile(
     # otherwise run past the anchor and eat the rest of the sentence with it.
     r"|bye[\s,.!]*\Z"
     r"|subtitles?\s+by\s+\S+"
-    r"|amara\.org"
-    r"|www\.\S+)"
+    r"|(?:https?://)?(?:www\.)?(?:amara\.org|opensubtitles\.(?:org|com|net)|subscene\.com|addic7ed\.com)(?:/\S*)?)"
     # The punctuation and spaces that followed the phrase, so "…watching. So when this
     # works" becomes "So when this works" rather than ". So when this works". The
     # sign-offs only — `bye` below carries its own anchor and must not be eaten.
@@ -405,18 +421,77 @@ def format_numbers(text: str) -> str:
     return _NUMBERS.sub(render, text)
 
 
+def _number_spans(text: str) -> list[tuple[int, int]]:
+    spans = [m.span() for m in _NUMBERS.finditer(text) if _eligible(m)]
+    spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", text))
+    return spans
+
+
+def apply_vocabulary(
+    text: str,
+    asr,
+    *,
+    word_scores=(),
+    protected=(),
+    format_unmatched=None,
+    protect_numbers: bool = False,
+) -> str:
+    """Apply user `lexicon` corrections first, then `dev_vocab` with user/number spans protected."""
+    lexicon = getattr(asr, "lexicon", None) if asr is not None else None
+    if isinstance(lexicon, Lexicon):
+        text, user_spans = lexicon.apply_with_spans(
+            text, protected=protected, format_unmatched=format_unmatched,
+        )
+    elif lexicon is not None and (protected or format_unmatched is not None):
+        pairs = lexicon.pairs()
+        text, user_spans = substitute_with_spans(
+            text, pairs, protected=protected, format_unmatched=format_unmatched,
+        )
+    elif lexicon is not None:
+        text, user_spans = lexicon.apply(text), ()
+    else:
+        if format_unmatched is not None:
+            text, user_spans = substitute_with_spans(
+                text, (), protected=protected, format_unmatched=format_unmatched,
+            )
+        else:
+            user_spans = ()
+
+    if asr is not None and getattr(asr, "dev_vocab", False):
+        from .dev_vocab import default_corrector
+
+        corrector = getattr(asr, "_dev_corrector", None) or default_corrector()
+        dev_protected = list(user_spans)
+        if protect_numbers:
+            dev_protected.extend(_number_spans(text))
+        text = corrector.apply(
+            text,
+            word_scores=word_scores,
+            protected=dev_protected,
+            variant=getattr(asr, "variant", ""),
+        )
+    return text
+
+
 def route_speech(text, decode, asr):
     """Keep numeric corrections for the draft, preserving other command corrections."""
     if not decode or decode.get("corrected") != text or not decode.get("heard"):
         return text, decode
     spoken = clean_speech(decode["heard"])
-    spans = [m.span() for m in _NUMBERS.finditer(spoken) if _eligible(m)]
-    spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", spoken))
+    spans = _number_spans(spoken)
     if not spans:
         return text, decode
-    lexicon = getattr(asr, "lexicon", None)
-    pairs = lexicon.pairs() if lexicon else ()
-    routed = substitute(spoken, pairs, protected=spans) if spoken != text else text
+    routed = (
+        apply_vocabulary(
+            spoken,
+            asr,
+            word_scores=decode.get("word_scores", ()),
+            protected=spans,
+            protect_numbers=True,
+        )
+        if spoken != text
+        else text
+    )
     return routed, dict(decode, corrected=routed, numeric_speech=spoken)
 
 
@@ -427,12 +502,14 @@ def draft_speech(text, decode, profile, asr, *, verbatim=False):
     level = "none" if verbatim else getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
     if decode.get("numeric_speech") or (level == "none" and decode.get("heard")):
         spoken = normalise(decode["heard"]) if level == "none" else decode["numeric_speech"]
-        lexicon = getattr(asr, "lexicon", None)
-        if decode.get("numeric_speech"):
-            pairs = lexicon.pairs() if lexicon else ()
-            text = substitute(spoken, pairs, format_unmatched=format_numbers)
-        else:
-            text = lexicon.apply(spoken) if lexicon else spoken
+        fmt = format_numbers if decode.get("numeric_speech") else None
+        text = apply_vocabulary(
+            spoken,
+            asr,
+            word_scores=decode.get("word_scores", ()),
+            format_unmatched=fmt,
+            protect_numbers=bool(fmt),
+        )
     return concise_speech(text) if level == "medium" else text
 
 
@@ -465,12 +542,20 @@ def invented_reason(
     if not stripped:
         return "empty"
 
+    mean_token_logprob = _finite_float(mean_token_logprob)
+    mean_word_conf = _finite_float(mean_word_conf)
+
     if no_speech_prob is None:
-        # No probability available (a non-Whisper engine, say): fall back to the
-        # narrow whole-utterance filler check, and — for an engine that reports its
-        # token confidence — the one signal it has. Filler first, so a known
-        # hallucination keeps the more specific name.
-        if stripped in _FILLER_ONLY:
+        # No silence probability available: fall back to the narrow whole-utterance filler
+        # check (when no confidence signal exists, or when confidence is poor/borderline)
+        # and the token/word confidence gates. Filler first so a known hallucination keeps
+        # the more specific name.
+        has_conf = mean_token_logprob is not None or mean_word_conf is not None
+        poor_conf = (
+            (mean_token_logprob is not None and mean_token_logprob <= FILLER_TOKEN_LOGPROB_MAX)
+            or (mean_word_conf is not None and mean_word_conf <= FILLER_WORD_CONF_MAX)
+        )
+        if stripped in _FILLER_ONLY and (not has_conf or poor_conf):
             return "filler"
         if mean_token_logprob is not None and mean_token_logprob < TOKEN_LOGPROB_MIN:
             return "unconfident-tokens"
