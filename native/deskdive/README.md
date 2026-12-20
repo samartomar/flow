@@ -6,7 +6,7 @@ Flow launches a separately installed executable. The [release table](../../flow/
 | --- | --- | --- |
 | 0.3.0 | Original MCP observation format | Stock only |
 | 0.4.0 | ROI and JPEG observations | [Current patch](macos.patch) |
-| 0.4.1 | ROI and JPEG observations, default stock install | [Candidate patch](macos-0.4.1.patch), pending live qualification |
+| 0.4.1 | ROI and JPEG observations, default stock install | [Candidate patch](macos-0.4.1.patch), [partial live qualification](../../docs/testing/freefall-splash.md#enhanced-041-candidate--109-and-110) |
 
 The two patches are independent deltas against their matching upstream tags, distributed under the [MIT license](LICENSE-MIT). Each includes microphone switching, Talkback acknowledgements, Accessibility targeting, verified edits and scoped background work. Neither changes upstream Cargo manifests or lockfiles. A stock binary cannot acquire these features from a version string.
 
@@ -19,7 +19,7 @@ work=$(mktemp -d)
 .venv/bin/python native/deskdive/port.py 0.4.1 "$work/candidate" --verify
 ```
 
-The tool fetches the matching tag, checks the base commit, applies its patch and verifies the complete Git tree. Omit `--verify` to stop there. Verification runs the native suites, Clippy, a locked release build and Flow's MCP handshake. It prints the candidate path and digest. It never installs a binary or edits preferences. The tree is reproducible. Compiler, target and build paths can affect the executable digest.
+The tool fetches the matching tag, checks the base commit, applies its patch and verifies the complete Git tree. Omit `--verify` to stop there. Verification runs the native suites (including recording for 0.4.1), Clippy, a locked release build and Flow's MCP handshake. It prints the candidate path and digest. It never installs a binary or edits preferences. The tree is reproducible. Compiler, target and build paths can affect the executable digest.
 
 ## Trial a new release
 

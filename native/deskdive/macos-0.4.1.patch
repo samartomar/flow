@@ -585,6 +585,90 @@ index ab2bde22d6f30564694a3ed58e7b7782a37003c4..8e1d4f34576cd369e3c638510a86f422
                      mic.started_in = Some(self.status.generation_id);
                  }
                  return;
+diff --git a/src/control/owner/feedback.rs b/src/control/owner/feedback.rs
+index 94fad35f2e33d0ae27ce1e72096d72acbbe4ce06..08debbb8d9a28a4b1cf04f6aabcd5d95c6967022 100644
+--- a/src/control/owner/feedback.rs
++++ b/src/control/owner/feedback.rs
+@@ -335,6 +335,28 @@ impl DesktopBackend for ActionFeedback {
+         self.desktop.release_all_inputs()
+     }
+
++    #[cfg(target_os = "macos")]
++    fn accessibility_trusted(&self) -> bool {
++        self.desktop.accessibility_trusted()
++    }
++
++    #[cfg(target_os = "macos")]
++    fn accessibility_action(
++        &self,
++        ctx: &Ctx,
++        intent: &str,
++        target: &str,
++        effect: &str,
++    ) -> Result<(), &'static str> {
++        let result = self
++            .desktop
++            .accessibility_action(ctx, intent, target, effect);
++        if result.is_ok() {
++            self.state.lock().unwrap().acted = true;
++        }
++        result
++    }
++
+     fn capabilities(&self) -> Capabilities {
+         self.desktop.capabilities()
+     }
+@@ -404,3 +426,50 @@ fn shortcut(chord: &[String]) -> Option<String> {
+     (named || (accelerator && name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric()))
+         .then(|| chord.join("+"))
+ }
++
++#[cfg(all(test, target_os = "macos"))]
++#[test]
++fn feedback_preserves_native_accessibility_and_rejects_stale_tickets() {
++    struct Unused;
++    impl Motor for Unused {
++        fn run(
++            &self,
++            _: Ctx,
++            _: MotorGoal,
++            _: Input<Observation>,
++        ) -> crate::models::Output<MotorEvent> {
++            panic!("Accessibility edits must not invoke the visual motor")
++        }
++    }
++    let desktop = Arc::new(crate::desktop::MacDesktop::new().unwrap());
++    let observer = ActionFeedback {
++        desktop: desktop.clone(),
++        motor: Arc::new(Unused),
++        cues: Feedback {
++            generation_id: 1,
++            motion_trail: false,
++            seq: Arc::default(),
++            token: CancellationToken::new(),
++            overlay: Arc::new(crate::overlay::NoopOverlay::new()),
++        },
++        state: Arc::default(),
++    };
++    let ctx = Ctx {
++        budget: None,
++        memory: Default::default(),
++        execution_mode: crate::control::ExecutionMode::Standard,
++        command_origin: None,
++        session_id: "test".into(),
++        generation_id: 1,
++        deadline: tokio::time::Instant::now(),
++        cancellation_token: CancellationToken::new(),
++    };
++    assert_eq!(
++        observer.accessibility_action(&ctx, "ax_insert", "test", "missing"),
++        Err("Control or selection changed. No retry.")
++    );
++    assert_eq!(
++        observer.accessibility_trusted(),
++        desktop.accessibility_trusted()
++    );
++}
 diff --git a/src/control/owner/session.rs b/src/control/owner/session.rs
 index 12350546a3f6010e8f092a964f959d085e51bf17..096cb2c210ee04461ec75de153fe8f70af38af9a 100644
 --- a/src/control/owner/session.rs
@@ -625,7 +709,7 @@ index 12350546a3f6010e8f092a964f959d085e51bf17..096cb2c210ee04461ec75de153fe8f70
                  _ => return None,
              },
 diff --git a/src/control/work.rs b/src/control/work.rs
-index f9be891d234d88389f22cf30f6c32c75e07c5727..07ac939749b62293301328880fa6db968debd62b 100644
+index f9be891d234d88389f22cf30f6c32c75e07c5727..667b8373af12562c04f41a8dbb4f04dd7bbd73a0 100644
 --- a/src/control/work.rs
 +++ b/src/control/work.rs
 @@ -287,29 +287,37 @@ impl Work {
@@ -709,7 +793,7 @@ index f9be891d234d88389f22cf30f6c32c75e07c5727..07ac939749b62293301328880fa6db96
 +                    #[cfg(target_os = "macos")]
 +                    "ax_insert" | "ax_press" => {
 +                        tokio::task::yield_now().await;
-+                        let result = crate::desktop::macos::accessibility::execute(
++                        let result = self.desktop.accessibility_action(
 +                            &self.ctx, &intent, &target, &effect,
 +                        );
 +                        self.last = None;
@@ -780,10 +864,31 @@ index f9be891d234d88389f22cf30f6c32c75e07c5727..07ac939749b62293301328880fa6db96
 +    assert!(background_permits(&Update::Ready(Action::Stop)));
 +}
 diff --git a/src/desktop/driver.rs b/src/desktop/driver.rs
-index f2db4a4944c1197507e9e149d9254f48d58e5fe2..729f0748312354b8ba95f879950e3e5488592422 100644
+index f2db4a4944c1197507e9e149d9254f48d58e5fe2..e621b62a2a192cc45bb386fc472402743f92d0aa 100644
 --- a/src/desktop/driver.rs
 +++ b/src/desktop/driver.rs
-@@ -445,6 +445,12 @@ impl<D: Driver> Action<'_, D> {
+@@ -67,6 +67,20 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
+     }
+     fn type_text(&self, text: &str) -> impl Future<Output = Result<(), DesktopError>> + Send;
+     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
++    #[cfg(target_os = "macos")]
++    fn accessibility_trusted(&self) -> bool {
++        false
++    }
++    #[cfg(target_os = "macos")]
++    fn accessibility_action(
++        &self,
++        _ctx: &crate::models::Ctx,
++        _intent: &str,
++        _target: &str,
++        _effect: &str,
++    ) -> Result<(), &'static str> {
++        Err("Accessibility actions unavailable on this backend.")
++    }
+     fn caps(&self) -> Capabilities;
+     fn capture_backend(&self) -> Option<&'static str> {
+         None
+@@ -445,6 +459,12 @@ impl<D: Driver> Action<'_, D> {
 
      async fn run(&self, id: u64, p: &Primitive) -> Result<(), DesktopError> {
          self.check()?;
@@ -796,8 +901,30 @@ index f2db4a4944c1197507e9e149d9254f48d58e5fe2..729f0748312354b8ba95f879950e3e54
          let monitors = self.driver.monitors()?;
          let bounds = self.driver.core().resolve(id, &monitors)?;
          let target_pixel = |point: NormPoint| {
+@@ -634,6 +654,21 @@ impl<D: Driver> DesktopBackend for D {
+         })
+     }
+
++    #[cfg(target_os = "macos")]
++    fn accessibility_trusted(&self) -> bool {
++        Driver::accessibility_trusted(self)
++    }
++    #[cfg(target_os = "macos")]
++    fn accessibility_action(
++        &self,
++        ctx: &crate::models::Ctx,
++        intent: &str,
++        target: &str,
++        effect: &str,
++    ) -> Result<(), &'static str> {
++        Driver::accessibility_action(self, ctx, intent, target, effect)
++    }
++
+     fn capabilities(&self) -> Capabilities {
+         self.caps()
+     }
 diff --git a/src/desktop/macos.rs b/src/desktop/macos.rs
-index 408591df3a432d6f5330d001415dd7da8db670ca..8c3cbf7679685f888de956313516d89b5036a542 100644
+index 408591df3a432d6f5330d001415dd7da8db670ca..d4d995b3c5c71141851bd0e234364cbd66f8444e 100644
 --- a/src/desktop/macos.rs
 +++ b/src/desktop/macos.rs
 @@ -13,6 +13,8 @@ use core_graphics::{
@@ -870,7 +997,27 @@ index 408591df3a432d6f5330d001415dd7da8db670ca..8c3cbf7679685f888de956313516d89b
          let p = cursor()?;
          Ok(self
              .screens
-@@ -680,3 +701,146 @@ mod tests {
+@@ -551,6 +572,19 @@ impl Driver for MacDesktop {
+         monitor::events(self.screens.clone())
+     }
+
++    fn accessibility_trusted(&self) -> bool {
++        unsafe { AXIsProcessTrusted() != 0 }
++    }
++    fn accessibility_action(
++        &self,
++        ctx: &crate::models::Ctx,
++        intent: &str,
++        target: &str,
++        effect: &str,
++    ) -> Result<(), &'static str> {
++        accessibility::execute(ctx, intent, target, effect)
++    }
++
+     fn caps(&self) -> Capabilities {
+         self.capabilities
+     }
+@@ -680,3 +714,146 @@ mod tests {
          assert!(keycode("unknown").is_err());
      }
  }
@@ -1486,10 +1633,10 @@ index 0000000000000000000000000000000000000000..89e9eede8ba4c80b8489c5258806c18a
 +}
 diff --git a/src/desktop/macos/background.rs b/src/desktop/macos/background.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e5ddbf44d5d74959b1d01c16af8b9eea42ec9e48
+index 0000000000000000000000000000000000000000..5b43e653682a785fc99d54b2443a985a814723cc
 --- /dev/null
 +++ b/src/desktop/macos/background.rs
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,553 @@
 +//! A CLI binding lives for the process. A native HUD binding lives for one
 +//! command, including dependent actions, and is released after cancellation drains.
 +use super::*;
@@ -1880,11 +2027,39 @@ index 0000000000000000000000000000000000000000..e5ddbf44d5d74959b1d01c16af8b9eea
 +        && checked(false).is_ok()
 +}
 +pub(super) fn other_window(id: i64) -> bool {
-+    SCOPE.read().unwrap().as_ref().is_some_and(|s| {
++    SCOPE
++        .read()
++        .unwrap()
++        .as_ref()
++        .is_some_and(|s| s.unrelated_window(id))
++}
++impl Scope {
++    fn unrelated_window(&self, id: i64) -> bool {
 +        id > 0
-+            && id != i64::from(s.destination.window)
-+            && s.source.as_ref().is_none_or(|w| id != i64::from(w.window))
-+    })
++            && id != i64::from(self.destination.window)
++            && self
++                .source
++                .as_ref()
++                .is_none_or(|w| id != i64::from(w.window))
++    }
++}
++
++#[test]
++fn clicks_and_scrolls_on_either_bound_window_or_unknown_target_reach_takeover() {
++    let window = |window| Window {
++        pid: 7,
++        window,
++        name: "Test".into(),
++    };
++    let scope = Scope {
++        destination: window(11),
++        source: Some(window(22)),
++        pinned: false,
++    };
++    for id in [-1, 0, 11, 22] {
++        assert!(!scope.unrelated_window(id));
++    }
++    assert!(scope.unrelated_window(33));
 +}
 +
 +#[test]
@@ -2151,7 +2326,7 @@ index 8d4c1bf8a8f3b79421cb0d9dbfcaa1ac9680abde..5cbcce82b2204af0803bb327b6df1275
 +}
 +#endif
 diff --git a/src/desktop/mod.rs b/src/desktop/mod.rs
-index 55fd5cbb0054c80dd14869b839eb3cd2ec618ee0..ddb19eaf33f258730418ca9785c646b606608953 100644
+index 55fd5cbb0054c80dd14869b839eb3cd2ec618ee0..7b9e8c7f812e54063448142994b49f25f81b73d1 100644
 --- a/src/desktop/mod.rs
 +++ b/src/desktop/mod.rs
 @@ -32,7 +32,7 @@ pub use fake::FakeDesktop;
@@ -2163,6 +2338,52 @@ index 55fd5cbb0054c80dd14869b839eb3cd2ec618ee0..ddb19eaf33f258730418ca9785c646b6
  #[cfg(target_os = "windows")]
  pub use win32::Win32Desktop;
  #[cfg(target_os = "linux")]
+@@ -147,6 +147,20 @@ pub trait DesktopBackend: Send + Sync {
+
+     fn events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
+     fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>>;
++    #[cfg(target_os = "macos")]
++    fn accessibility_trusted(&self) -> bool {
++        false
++    }
++    #[cfg(target_os = "macos")]
++    fn accessibility_action(
++        &self,
++        _ctx: &crate::models::Ctx,
++        _intent: &str,
++        _target: &str,
++        _effect: &str,
++    ) -> Result<(), &'static str> {
++        Err("Accessibility actions unavailable on this backend.")
++    }
+     fn capabilities(&self) -> Capabilities;
+     /// Native shortcut for pasting the current clipboard contents.
+     fn paste_chord(&self) -> Vec<String> {
+diff --git a/src/doctor.rs b/src/doctor.rs
+index 635278e46efe71d72e2d90e75a95d38b5f55ed37..3809c15d63d102ee665332a5917adbb1a3806d85 100644
+--- a/src/doctor.rs
++++ b/src/doctor.rs
+@@ -421,6 +421,20 @@ async fn display(
+     };
+     #[cfg(not(target_os = "linux"))]
+     let (desktop, xwayland) = (deskdive::desktop::platform_desktop()?, false);
++    #[cfg(target_os = "macos")]
++    {
++        let trusted = desktop.accessibility_trusted();
++        report.check(
++            "Accessibility (AX)",
++            trusted,
++            if trusted {
++                DoctorDetailAvailable
++            } else {
++                DoctorDetailUnavailable
++            },
++            "Check System Settings > Privacy & Security > Accessibility.",
++        );
++    }
+     let caps = desktop.capabilities();
+     let monitoring = caps.physical_input_monitoring
+         && !matches!(
 diff --git a/src/interactive.rs b/src/interactive.rs
 index bcd5be37710e06df3cddcb182a925a217cf249a0..cb88f92e24626c8815b867d2619abeb27c6dc725 100644
 --- a/src/interactive.rs
@@ -4394,6 +4615,41 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +    p.start("Text inserted and verified.", now);
 +    assert!(p.echo("Text inserted in verified.", now));
 +    assert!(!p.echo("Text inserted in Preview.", now));
++}
+diff --git a/tests/cli_suite.rs b/tests/cli_suite.rs
+index dfb40c73c03c419f9c52b91468253d7de40ec1d5..67bd363cf25b1afef7fe46071602ffd3bd3a35a7 100644
+--- a/tests/cli_suite.rs
++++ b/tests/cli_suite.rs
+@@ -2816,3 +2816,30 @@ fn standalone_mcp_discovers_tools_without_model_keys_and_sigint_exits_130() {
+     assert_eq!(child.wait().unwrap().code(), Some(130));
+     drop(stdin);
+ }
++
++#[cfg(target_os = "macos")]
++#[test]
++fn doctor_reports_accessibility_separately_from_input_injection() {
++    let home = tempfile::tempdir().unwrap();
++    let file = home.path().join("offline.toml");
++    std::fs::write(
++        &file,
++        "[routing]\nspeech='disabled'\nbrain='disabled'\nmotor='direct'\nverify='os'\n",
++    )
++    .unwrap();
++    let output = Command::new(BIN)
++        .args(["doctor", "--json", "--config"])
++        .arg(file)
++        .env("HOME", home.path())
++        .env_remove("DESKDIVE_SESSION")
++        .output()
++        .unwrap();
++    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
++    assert!(
++        report["checks"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|c| c["name"] == "Accessibility (AX)" && c["ok"].is_boolean())
++    );
 +}
 diff --git a/tests/control_suite.rs b/tests/control_suite.rs
 index 0e7fa504b93ba4849c7227f00a1fd5d0ecf12726..9c70c233e2e105aaa50dbfa26c9d03724b24cf79 100644

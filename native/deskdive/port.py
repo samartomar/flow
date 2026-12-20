@@ -14,7 +14,7 @@ PATCHES = {
     "0.4.0": ("7b64b1cfecfab1099b7c26b4c460e9f05c746307",
               "1bd28ed9ee39a249a74731195a95293dfc45bac5", "macos.patch"),
     "0.4.1": ("91ef847994b316184cc77468f9408393e1b50841",
-              "5b1577c4f625524f07a76e2a40959a338ccab8f0", "macos-0.4.1.patch"),
+              "41d7983c68afd31d06d9ae69d0186c7696d45563", "macos-0.4.1.patch"),
 }
 
 
@@ -62,6 +62,8 @@ def verify(folder, version):
                        cwd=folder, env=env, check=True)
 
     suites = ("native_macos", "talkback", "control", "models_brain", "issue12_speech_vad", "cli")
+    if version == "0.4.1":
+        suites += ("recording",)
     cargo("test", "--lib", "--bin", "deskdive",
           *(arg for name in suites for arg in ("--test", name + "_suite")))
     cargo("clippy", "--lib", "--bin", "deskdive", "--", "-D", "warnings")
