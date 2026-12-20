@@ -111,7 +111,7 @@ class TestACombosMeaningIsReadOffWhatSomebodyTyped(unittest.TestCase):
         # and numpad code is a `VK_` constant nobody has ever pressed on this machine,
         # and an untested binding is worse than an absent one because it fails silently.
         named = {name for name in KEYS if len(name) > 1 or not name.isalnum()}
-        self.assertEqual(named, {"space", "enter", "esc", "backslash", "\\"})
+        self.assertEqual(named, {"space", "enter", "esc", "backslash", "\\", "semicolon", ";"})
 
     def test_and_the_shipped_table_can_be_written_out_in_full(self):
         # Nobody needs to — it is what Flow already does unprompted. But a vocabulary
@@ -771,8 +771,99 @@ class TestMouseAndHeadsetHolds(unittest.TestCase):
         presses = queue.Queue()
         hook = MouseHook(presses)
         hold = ButtonHold(presses, "headset_call", action="ask", end_action="ask-end")
+        hold.start()
         hook.listeners.append(hold)
         hook.headset(True)
         hook.headset(False)
         self.assertEqual([presses.get_nowait(), presses.get_nowait(), presses.get_nowait()],
                          ["warm", "ask", "ask-end"])
+
+    def test_hook_property_skips_button_hold_without_touched(self):
+        from flow.buttons import ButtonHold
+
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        btn = ButtonHold(keys.presses, "mouse4")
+        btn.start()
+        keys.chord = btn
+        self.assertIsNone(keys.hook)
+        ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}))
+        ask.installed = True
+        keys.ask_chord = ask
+        self.assertIs(keys.hook, ask)
+
+    def test_replacing_chord_transfers_riders(self):
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        first = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+        ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}))
+        first.riders.append(ask)
+        keys.chord = first
+        second = hotkey.Chord(keys.presses, frozenset({"alt", "shift"}))
+        keys.chord = second
+        self.assertEqual(second.riders, [ask])
+        self.assertEqual(first.riders, [])
+
+    def test_lazy_mouse_hook_and_selective_keyboard_hook(self):
+        fake = FakeUser32()
+        installed_types = []
+
+        def set_hook(hook_id, _proc, _mod, _tid):
+            installed_types.append(hook_id)
+            return len(installed_types)
+
+        fake.SetWindowsHookExW = set_hook
+        with mock.patch.object(hotkey, "user32", fake):
+            keys = Hotkeys(DEFAULT_BINDINGS)
+            self.assertTrue(keys.start(timeout=5.0))
+            self.assertEqual(installed_types, [])
+            from flow.buttons import button_hold
+            btn = button_hold(keys.presses, "mouse4")
+            btn.start()
+            keys.button_hook.listeners.append(btn)
+            self.assertEqual(installed_types, [hotkey.WH_MOUSE_LL])
+            keys.stop()
+
+    def test_mouse_hook_queues_are_bounded_and_mousemove_skips_cast(self):
+        hook = hotkey.MouseHook(queue.Queue())
+        for i in range(100):
+            hook.feed("b", f"mouse{i}")
+        self.assertLessEqual(hook.button_events.qsize(), 16)
+        self.assertLessEqual(hook.recorder_events.qsize(), 16)
+        with mock.patch.object(hotkey, "user32") as fake, \
+                mock.patch.object(hotkey.ctypes, "cast", side_effect=AssertionError("cast")):
+            fake.CallNextHookEx.return_value = 0
+            hook._on_mouse(0, 0x0200, 0)  # WM_MOUSEMOVE
+
+    def test_installed_layouts_clamps_returned_count(self):
+        fake = mock.Mock()
+        fake.GetKeyboardLayoutList.side_effect = [1, 5]
+        with mock.patch.object(hotkey, "user32", fake):
+            self.assertEqual(len(hotkey.installed_layouts()), 1)
+
+    def test_rebind_capture_timeout_does_not_hang_and_post_retries_1444(self):
+        from concurrent.futures import Future
+
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        keys._tid = 123
+        pending = Future()
+        pending.set_running_or_notify_cancel()
+        with mock.patch.object(hotkey, "_post_thread_message", return_value=True), \
+                mock.patch.object(hotkey, "Future", return_value=pending):
+            # Make pending.result raise TimeoutError immediately without waiting 1s
+            pending.result = mock.Mock(side_effect=TimeoutError)
+            self.assertFalse(keys.rebind_capture("ask_once", "alt+shift+3"))
+
+        attempts = [0]
+        fake = mock.Mock()
+
+        def post(*_a):
+            attempts[0] += 1
+            if attempts[0] < 3:
+                hotkey.ctypes.set_last_error(hotkey.ERROR_INVALID_THREAD_ID)
+                return 0
+            return 1
+
+        fake.PostThreadMessageW.side_effect = post
+        with mock.patch.object(hotkey, "user32", fake), \
+                mock.patch.object(hotkey.time, "sleep"):
+            self.assertTrue(hotkey._post_thread_message(123, hotkey.WM_QUIT, 0, 0))
+            self.assertEqual(attempts[0], 3)

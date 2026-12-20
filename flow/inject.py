@@ -15,6 +15,7 @@ stdlib `ctypes` only — no `pyautogui`, no `pywin32`, no `keyboard` (R16).
 from __future__ import annotations
 
 import ctypes
+import re
 import threading
 import time
 from ctypes import wintypes
@@ -81,7 +82,9 @@ _TEXT_FORMATS = frozenset({CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE})
 GMEM_MOVEABLE = 0x0002
 KEYEVENTF_KEYUP = 0x0002
 INPUT_KEYBOARD = 1
-VK_CONTROL, VK_V, VK_RETURN = 0x11, 0x56, 0x0D
+VK_SHIFT, VK_CONTROL, VK_INSERT, VK_V, VK_RETURN = 0x10, 0x11, 0x2D, 0x56, 0x0D
+SUBMIT_SETTLE_SEC = 0.025
+ERROR_INSUFFICIENT_BUFFER = 122
 
 #: How many events each burst is, so `SendInput`'s return value can be read as an answer
 #: rather than discarded. It reports how many it *inserted*, and a short count is not a
@@ -101,6 +104,24 @@ INPUT_MARK = 0x464C4F57
 
 VK_BACK = 0x08
 
+_MODIFIER_VKS = (
+    0x10, 0xA0, 0xA1,  # VK_SHIFT, VK_LSHIFT, VK_RSHIFT
+    0x11, 0xA2, 0xA3,  # VK_CONTROL, VK_LCONTROL, VK_RCONTROL
+    0x12, 0xA4, 0xA5,  # VK_MENU, VK_LMENU, VK_RMENU
+    0x5B, 0x5C,        # VK_LWIN, VK_RWIN
+)
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
 
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [
@@ -115,7 +136,7 @@ class KEYBDINPUT(ctypes.Structure):
 
 
 class _UNION(ctypes.Union):
-    _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
 
 
 class INPUT(ctypes.Structure):
@@ -124,6 +145,8 @@ class INPUT(ctypes.Structure):
 
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 user32.SendInput.restype = wintypes.UINT
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
 
 
 def _key(vk: int, up: bool = False) -> INPUT:
@@ -139,8 +162,42 @@ def _send(*inputs: INPUT) -> int:
     return user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
 
 
+def _modifiers_held() -> bool:
+    get_state = getattr(user32, "GetAsyncKeyState", None)
+    if get_state is None:
+        return False
+    try:
+        for vk in _MODIFIER_VKS:
+            state = get_state(vk)
+            if isinstance(state, int) and (state & 0x8000):
+                return True
+    except (OSError, TypeError, ValueError, ctypes.ArgumentError):
+        return False
+    return False
+
+
+def _wait_for_modifiers_release(timeout: float = 0.25) -> bool:
+    if not _modifiers_held():
+        return True
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.01)
+        if not _modifiers_held():
+            return True
+    return not _modifiers_held()
+
+
+def _open_clipboard() -> bool:
+    for attempt in range(3):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt < 2:
+            time.sleep(0.005)
+    return False
+
+
 def get_clipboard_text() -> str | None:
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard():
         return None
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -164,7 +221,7 @@ def clipboard_formats() -> list[int]:
     *saving* it means asking for the handle and taking a copy, which ends with Flow
     owning somebody's screenshot for the life of the process.
     """
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard():
         return []
     try:
         found: list[int] = []
@@ -205,9 +262,43 @@ def unrestorable(formats) -> str:
     return " and ".join(kinds)
 
 
+_EXCLUSION_CACHE_FUNC = None
+_EXCLUSION_CACHE_IDS: dict[str, int] = {}
+_EXCLUSION_CACHE_LOCK = threading.Lock()
+
+
+def _exclusion_format_ids() -> dict[str, int]:
+    global _EXCLUSION_CACHE_FUNC
+    reg = getattr(user32, "RegisterClipboardFormatW", None)
+    if reg is None:
+        return {}
+    with _EXCLUSION_CACHE_LOCK:
+        if reg is not _EXCLUSION_CACHE_FUNC:
+            _EXCLUSION_CACHE_IDS.clear()
+            _EXCLUSION_CACHE_FUNC = reg
+        for name in CLIPBOARD_EXCLUSION_FORMATS:
+            if name not in _EXCLUSION_CACHE_IDS:
+                try:
+                    fmt = int(reg(name) or 0)
+                except (OSError, TypeError, ValueError, ctypes.ArgumentError):
+                    fmt = 0
+                if fmt:
+                    _EXCLUSION_CACHE_IDS[name] = fmt
+        return {name: _EXCLUSION_CACHE_IDS[name]
+                for name in CLIPBOARD_EXCLUSION_FORMATS if name in _EXCLUSION_CACHE_IDS}
+
+
+def _has_exclusion_formats(formats) -> bool:
+    if not formats or not any(fmt > CF_DIBV5 for fmt in formats):
+        return False
+    ids = set(_exclusion_format_ids().values())
+    return bool(ids and (set(formats) & ids))
+
+
 def _exclude_from_history() -> bool:
+    ids = _exclusion_format_ids()
     for name in CLIPBOARD_EXCLUSION_FORMATS:
-        format_id = user32.RegisterClipboardFormatW(name)
+        format_id = ids.get(name, 0)
         handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, 4) if format_id else 0
         if not handle:
             return False
@@ -234,7 +325,8 @@ def set_clipboard_text(text: str, *, exclude_history: bool = True) -> bool:
     that by the time anything destructive can run, the replacement already exists, and
     the emptying and the setting are adjacent.
     """
-    size = (len(text) + 1) * ctypes.sizeof(ctypes.c_wchar)
+    buf = ctypes.create_unicode_buffer(text)
+    size = ctypes.sizeof(buf)
     handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
     if not handle:
         return False
@@ -243,21 +335,26 @@ def set_clipboard_text(text: str, *, exclude_history: bool = True) -> bool:
         kernel32.GlobalFree(handle)
         return False
     try:
-        ctypes.memmove(ptr, ctypes.create_unicode_buffer(text), size)
+        ctypes.memmove(ptr, buf, size)
     finally:
         kernel32.GlobalUnlock(handle)
 
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard():
         kernel32.GlobalFree(handle)
         return False
     try:
-        user32.EmptyClipboard()
+        if not user32.EmptyClipboard():
+            kernel32.GlobalFree(handle)
+            return False
         # Ownership transfers to the clipboard only on success; on failure it is still
         # ours to free, or it leaks for the life of the process.
         if not user32.SetClipboardData(CF_UNICODETEXT, handle):
             kernel32.GlobalFree(handle)
             return False
-        return _exclude_from_history() if exclude_history else True
+        if exclude_history and not _exclude_from_history():
+            user32.EmptyClipboard()
+            return False
+        return True
     finally:
         user32.CloseClipboard()
 
@@ -306,14 +403,20 @@ class _Borrowed:
         # Re-entrant because the commit path holds it across `set_clipboard_text`, which
         # keeps a restore and a `paste` from interleaving inside one clipboard.
         self.lock = threading.RLock()
+        self.cv = threading.Condition(self.lock)
         #: What the user had before Flow's *first* borrow of this burst, or None when
         #: nothing is owed. Not a stack: Flow owes the user one clipboard, not one per
         #: send it made in between.
         self.owed: str | None = None
+        #: Whether the borrowed clipboard carried Windows clipboard-history exclusion
+        #: formats, so restoring it preserves privacy rather than exposing secrets.
+        self.owed_excluded: bool = False
         #: The counter reading from the most recent send, so a copy made during the
         #: pause is still detected — that guard is unchanged and pre-dates this.
         self.stamp = 0
         self.due = 0.0
+        self.generation = 0
+        self.active = 0
         self.worker: threading.Thread | None = None
 
 
@@ -344,15 +447,44 @@ def take_warnings() -> list[str]:
         return out
 
 
-def _borrow(restore: bool) -> str | None:
-    """Register one send against the transaction, and answer what it owes back."""
+def _borrow(restore: bool, formats=None) -> tuple[str | None, bool]:
+    """Register one send against the transaction, and answer `(owed, initiated)`."""
     with _BORROWED.lock:
-        if restore and _BORROWED.owed is None:
+        if not restore:
+            return None, False
+        _BORROWED.active += 1
+        _BORROWED.generation += 1
+        _BORROWED.due = time.monotonic() + RESTORE_DELAY_SEC
+        initiated = _BORROWED.owed is None and (
+            _BORROWED.worker is None or not _BORROWED.worker.is_alive()
+        )
+        if _BORROWED.owed is None:
             # Only ever asked when nothing is pending. This single condition is the
             # whole fix: while a restore is outstanding the clipboard holds Flow's text,
             # so reading it here is what mistook send A's payload for the user's.
+            if formats is None:
+                formats = clipboard_formats()
+            _BORROWED.owed_excluded = _has_exclusion_formats(formats)
             _BORROWED.owed = get_clipboard_text()
-        return _BORROWED.owed if restore else None
+        _BORROWED.cv.notify_all()
+        return _BORROWED.owed, initiated
+
+
+def _abort_borrow(initiated: bool) -> None:
+    """Roll back an un-started borrow when writing the payload failed."""
+    with _BORROWED.lock:
+        if initiated and (_BORROWED.worker is None or not _BORROWED.worker.is_alive()):
+            _BORROWED.owed = None
+            _BORROWED.owed_excluded = False
+            _BORROWED.generation += 1
+            _BORROWED.cv.notify_all()
+
+
+def _end_borrow() -> None:
+    with _BORROWED.lock:
+        if _BORROWED.active > 0:
+            _BORROWED.active -= 1
+        _BORROWED.cv.notify_all()
 
 
 def _release() -> None:
@@ -365,13 +497,23 @@ def _release() -> None:
     """
     with _BORROWED.lock:
         _BORROWED.owed = None
+        _BORROWED.owed_excluded = False
+        _BORROWED.generation += 1
+        _BORROWED.cv.notify_all()
 
 
-def _schedule_restore(stamp: int) -> None:
+def _schedule_restore(stamp: int, *, end_active: bool = False) -> None:
     """Arm — or re-arm — the one restore worker."""
     with _BORROWED.lock:
+        if end_active and _BORROWED.active > 0:
+            _BORROWED.active -= 1
+        if _BORROWED.owed is None:
+            _BORROWED.cv.notify_all()
+            return
         _BORROWED.stamp = stamp
         _BORROWED.due = time.monotonic() + RESTORE_DELAY_SEC
+        _BORROWED.generation += 1
+        _BORROWED.cv.notify_all()
         if _BORROWED.worker is not None and _BORROWED.worker.is_alive():
             return  # it re-reads `due` when it wakes; a second thread would add nothing
         _BORROWED.worker = threading.Thread(
@@ -383,13 +525,17 @@ def _schedule_restore(stamp: int) -> None:
 def _restore_worker() -> None:
     while True:
         with _BORROWED.lock:
-            wait = _BORROWED.due - time.monotonic()
-            if wait <= 0:
-                previous, stamp = _BORROWED.owed, _BORROWED.stamp
-                _BORROWED.owed = None
+            if _BORROWED.owed is None:
                 _BORROWED.worker = None
-                if previous is None:
-                    return
+                return
+            wait = _BORROWED.due - time.monotonic()
+            if wait <= 0 and _BORROWED.active == 0:
+                previous = _BORROWED.owed
+                excluded = _BORROWED.owed_excluded
+                stamp = _BORROWED.stamp
+                _BORROWED.owed = None
+                _BORROWED.owed_excluded = False
+                _BORROWED.worker = None
                 now = clipboard_sequence()
                 if stamp and now and now != stamp:
                     # Somebody copied something during that pause. Putting the old text
@@ -400,9 +546,28 @@ def _restore_worker() -> None:
                     _warn("kept what you copied since - the clipboard Flow borrowed was "
                           "not put back")
                     return
-                set_clipboard_text(previous, exclude_history=False)
+                for attempt in range(3):
+                    if set_clipboard_text(previous, exclude_history=excluded):
+                        return
+                    if attempt < 2:
+                        time.sleep(0.02)
+                _warn("could not put your clipboard back")
                 return
-        time.sleep(wait)
+            if wait <= 0:
+                wait = 0.01
+            _BORROWED.cv.wait(timeout=wait)
+
+
+def _paste_keys(target: Target) -> tuple[INPUT, ...]:
+    proc = target.process.lower()
+    if proc in _SHIFT_INSERT_TERMINALS or target.window_class.lower() == "mintty":
+        return (_key(VK_SHIFT), _key(VK_INSERT), _key(VK_INSERT, up=True), _key(VK_SHIFT, up=True))
+    if proc in _CTRL_SHIFT_V_TERMINALS:
+        return (
+            _key(VK_CONTROL), _key(VK_SHIFT), _key(VK_V),
+            _key(VK_V, up=True), _key(VK_SHIFT, up=True), _key(VK_CONTROL, up=True),
+        )
+    return (_key(VK_CONTROL), _key(VK_V), _key(VK_V, up=True), _key(VK_CONTROL, up=True))
 
 
 def paste(
@@ -467,6 +632,9 @@ def paste(
         back = [_key(VK_BACK), _key(VK_BACK, up=True)] * count
     if not text:
         # A take-back and nothing after it: no clipboard to borrow at all.
+        if back and not _wait_for_modifiers_release():
+            _warn(f"{refused}: modifier keys are still held")
+            return False
         taken = _send(*back) if back else 0
         if taken != len(back):
             _warn(f"{refused}: Windows took {taken} of {len(back)} keystrokes")
@@ -481,122 +649,136 @@ def paste(
     # than restored. Capturing arbitrary formats means enumerating and copying every one
     # of them, which is a great deal of ctypes for a path that ends with Flow owning a
     # copy of the user's screenshot.
-    previous = _borrow(restore_clipboard)
-
-    # So the limit is said out loud instead. It lived in the comment above for the life
-    # of this file, which is the one place the user is guaranteed never to read it.
-    #
-    # Before the write and not after: said afterwards this is a report of something that
-    # already happened. It warns rather than refuses, because the user pressed Send and
-    # the draft is what they asked for — the clipboard is the collateral, and naming
-    # collateral is not the same as declining to act.
-    lost = unrestorable(clipboard_formats())
-    if lost:
-        _warn(f"your clipboard held {lost} - it will not be restored after this paste")
-    if not set_clipboard_text(payload):
-        _warn(f"{refused}: could not take the clipboard")
-        # Nothing was written, so nothing is owed by *this* send — but an earlier send in
-        # the same burst may still have a restore pending, and that one is still owed.
-        # Leaving the transaction alone is what keeps it.
-        return False
-    if runs_on_arrival(payload, target):
-        # P7's second half, and it is a refusal rather than the warning it used to be.
-        # The Ctrl-V *is* the execution here — a bare terminal runs line one while line
-        # two is still arriving — so a message about it is written after the fact by
-        # construction, however promptly the bubble paints it.
+    formats = clipboard_formats()
+    previous, initiated = _borrow(restore_clipboard, formats)
+    scheduled = False
+    try:
+        # So the limit is said out loud instead. It lived in the comment above for the life
+        # of this file, which is the one place the user is guaranteed never to read it.
         #
-        # Refused *after* the clipboard write, which is the whole recovery: pasting by
-        # hand is the same keystroke Flow just declined to synthesise, and doing it
-        # deliberately is exactly the difference between the two. Flow does not get to
-        # decide that a script may never be pasted into cmd.exe — only that it will not
-        # be the one to press the key. No restore, for the same reason it is skipped on a
-        # refused insertion: it would take away the thing the hand needs.
-        _warn(f"{refused}: {warning} - the text is on the clipboard, so Ctrl-V is yours")
-        _release()
-        return False
+        # Before the write and not after: said afterwards this is a report of something that
+        # already happened. It warns rather than refuses, because the user pressed Send and
+        # the draft is what they asked for — the clipboard is the collateral, and naming
+        # collateral is not the same as declining to act.
+        lost = unrestorable(formats)
+        if lost:
+            _warn(f"your clipboard held {lost} - it will not be restored after this paste")
+        if not set_clipboard_text(payload):
+            _abort_borrow(initiated)
+            _warn(f"{refused}: could not take the clipboard")
+            return False
+        if runs_on_arrival(payload, target):
+            # P7's second half, and it is a refusal rather than the warning it used to be.
+            # The Ctrl-V *is* the execution here — a bare terminal runs line one while line
+            # two is still arriving — so a message about it is written after the fact by
+            # construction, however promptly the bubble paints it.
+            #
+            # Refused *after* the clipboard write, which is the whole recovery: pasting by
+            # hand is the same keystroke Flow just declined to synthesise, and doing it
+            # deliberately is exactly the difference between the two. Flow does not get to
+            # decide that a script may never be pasted into cmd.exe — only that it will not
+            # be the one to press the key. No restore, for the same reason it is skipped on a
+            # refused insertion: it would take away the thing the hand needs.
+            _warn(f"{refused}: {warning} - the text is on the clipboard, so Ctrl-V is yours")
+            _release()
+            return False
 
-    if warning:
-        _warn(warning)
+        if warning:
+            _warn(warning)
 
-    # Stamped the moment Flow's own text lands, so anything that moves the counter from
-    # here on is somebody else.
-    stamp = clipboard_sequence()
+        # Stamped the moment Flow's own text lands, so anything that moves the counter from
+        # here on is somebody else.
+        stamp = clipboard_sequence()
 
-    # The take-back rides in front of the Ctrl-V in one call: `SendInput`'s events are
-    # never interleaved with anybody else's, so no keystroke of the person's can land
-    # between the last Backspace and the paste.
-    inserted = _send(
-        *back,
-        _key(VK_CONTROL), _key(VK_V), _key(VK_V, up=True), _key(VK_CONTROL, up=True)
-    )
-    if inserted != len(back) + PASTE_KEYS:
-        # The count was always computed and always thrown away, which is how an Enter
-        # could follow a Ctrl-V that inserted nothing — into a shell, running whatever
-        # was already on the prompt. That is the failure P7 exists to prevent, arriving
-        # one layer below where P7 looks.
-        #
-        # Returning here also means the clipboard is *not* put back, and that is the
-        # point rather than an oversight: the recovery this function's docstring promises
-        # for the UIPI case is the user pressing Ctrl-V themselves, and a restore would
-        # take away the thing they need to press it on.
-        _warn(
-            f"{refused}: Windows took {inserted} of {len(back) + PASTE_KEYS} keystrokes"
-            f" - the text is on the clipboard, so Ctrl-V puts it in"
-        )
-        _release()
-        return False
-
-    if submit:
-        # After the paste and never instead of it. Every refusal above has already run,
-        # so an Enter can only be sent into a window that took the text — a stray one
-        # would run whatever was already sitting on a shell prompt.
-        #
-        # This is the only place Flow presses Enter, and it does so *because it was
-        # asked to*, which is what keeps P7 intact rather than breaking it: the payload
-        # still lost its trailing newline above, so there is exactly one submit and the
-        # user is the one who called for it. Under bracketed paste the block stays inert
-        # until this keystroke, which is deliberate execution done deliberately.
-        #
-        # Asked again, because those refusals ran before a clipboard write and a
-        # `SendInput` round trip. A window arriving inside that gap would receive a bare
-        # Enter with nothing pasted under it, which is the same defect the count above
-        # catches reached by a different road.
-        #
-        # And one case is declined on the payload rather than the window: a multi-line
-        # block in an editor that hosts a terminal (`EDITOR_HOSTS`). Under bracketed
-        # paste the block sat inert, and this Enter is the keystroke that would run all
-        # of it — or, in a source file, add one line break the user did not need. Flow
-        # cannot tell which panel has the caret, so the block is left where it landed and
-        # the user presses Enter if it was a command. A single line still submits: that
-        # is a chat box or a prompt, and a send is what was asked for.
-        again = resolve(hwnd)
-        if target.hosts_terminal and "\n" in payload:
+        if not _wait_for_modifiers_release():
             _warn(
-                f"pasted, but not submitted: {target.process} may have a terminal "
-                f"focused, and Enter would run every line - press it yourself"
+                f"{refused}: modifier keys are still held - the text is on the clipboard, "
+                f"so Ctrl-V is yours"
             )
-        elif again.is_flow:
-            _warn("pasted, but not submitted: Flow took the focus back")
-        elif again.stale:
+            _release()
+            return False
+
+        # The take-back rides in front of the paste keystroke in one call: `SendInput`'s
+        # events are never interleaved with anybody else's, so no keystroke of the person's
+        # can land between the last Backspace and the paste.
+        paste_keys = _paste_keys(target)
+        expected = len(back) + len(paste_keys)
+        inserted = _send(*back, *paste_keys)
+        if inserted != expected:
+            # The count was always computed and always thrown away, which is how an Enter
+            # could follow a Ctrl-V that inserted nothing — into a shell, running whatever
+            # was already on the prompt. That is the failure P7 exists to prevent, arriving
+            # one layer below where P7 looks.
+            #
+            # Returning here also means the clipboard is *not* put back, and that is the
+            # point rather than an oversight: the recovery this function's docstring promises
+            # for the UIPI case is the user pressing Ctrl-V themselves, and a restore would
+            # take away the thing they need to press it on.
             _warn(
-                "pasted, but not submitted: the window changed after the paste"
-                + (f" - {again.process} has the focus now" if again.process else "")
+                f"{refused}: Windows took {inserted} of {expected} keystrokes"
+                f" - the text is on the clipboard, so Ctrl-V puts it in"
             )
-        else:
-            entered = _send(_key(VK_RETURN), _key(VK_RETURN, up=True))
-            if entered != SUBMIT_KEYS:
-                # A different failure from the one above and reported as one: the text is
-                # in the window, so the Send worked and only the submit is missing. Saying
-                # "not pasted" here would send the user looking for text that is already
-                # in front of them.
+            _release()
+            return False
+
+        if submit:
+            # After the paste and never instead of it. Every refusal above has already run,
+            # so an Enter can only be sent into a window that took the text — a stray one
+            # would run whatever was already sitting on a shell prompt.
+            #
+            # This is the only place Flow presses Enter, and it does so *because it was
+            # asked to*, which is what keeps P7 intact rather than breaking it: the payload
+            # still lost its trailing newline above, so there is exactly one submit and the
+            # user is the one who called for it. Under bracketed paste the block stays inert
+            # until this keystroke, which is deliberate execution done deliberately.
+            #
+            # Asked again, because those refusals ran before a clipboard write and a
+            # `SendInput` round trip. A window arriving inside that gap would receive a bare
+            # Enter with nothing pasted under it, which is the same defect the count above
+            # catches reached by a different road.
+            #
+            # And one case is declined on the payload rather than the window: a multi-line
+            # block in an editor that hosts a terminal (`EDITOR_HOSTS`). Under bracketed
+            # paste the block sat inert, and this Enter is the keystroke that would run all
+            # of it — or, in a source file, add one line break the user did not need. Flow
+            # cannot tell which panel has the caret, so the block is left where it landed and
+            # the user presses Enter if it was a command. A single line still submits: that
+            # is a chat box or a prompt, and a send is what was asked for.
+            time.sleep(SUBMIT_SETTLE_SEC)
+            again = resolve(hwnd)
+            if target.hosts_terminal and ("\n" in payload or "\r" in payload):
                 _warn(
-                    f"pasted, but Enter did not go in ({entered} of {SUBMIT_KEYS}) - "
-                    f"press it yourself"
+                    f"pasted, but not submitted: {target.process} may have a terminal "
+                    f"focused, and Enter would run every line - press it yourself"
                 )
+            elif again.is_flow:
+                _warn("pasted, but not submitted: Flow took the focus back")
+            elif again.stale:
+                _warn(
+                    "pasted, but not submitted: the window changed after the paste"
+                    + (f" - {again.process} has the focus now" if again.process else "")
+                )
+            elif not _wait_for_modifiers_release(0.15):
+                _warn("pasted, but not submitted: modifier keys are still held - press Enter yourself")
+            else:
+                entered = _send(_key(VK_RETURN), _key(VK_RETURN, up=True))
+                if entered != SUBMIT_KEYS:
+                    # A different failure from the one above and reported as one: the text is
+                    # in the window, so the Send worked and only the submit is missing. Saying
+                    # "not pasted" here would send the user looking for text that is already
+                    # in front of them.
+                    _warn(
+                        f"pasted, but Enter did not go in ({entered} of {SUBMIT_KEYS}) - "
+                        f"press it yourself"
+                    )
 
-    if previous is not None:
-        _schedule_restore(stamp)
-    return True
+        if previous is not None:
+            _schedule_restore(stamp, end_active=True)
+            scheduled = True
+        return True
+    finally:
+        if restore_clipboard and not scheduled:
+            _end_borrow()
 
 
 # -- P7: knowing what you are pasting into ---------------------------------
@@ -633,8 +815,9 @@ TERMINAL_CLASSES = {
 #: Process names that are a terminal even when the window class is generic.
 TERMINAL_PROCESSES = {
     "windowsterminal.exe", "wt.exe", "conhost.exe", "cmd.exe", "powershell.exe",
-    "pwsh.exe", "mintty.exe", "bash.exe", "alacritty.exe", "wezterm-gui.exe",
-    "kitty.exe", "hyper.exe", "conemu64.exe", "conemu.exe", "cmder.exe",
+    "pwsh.exe", "powershell_ise.exe", "mintty.exe", "bash.exe", "alacritty.exe",
+    "wezterm-gui.exe", "kitty.exe", "hyper.exe", "conemu64.exe", "conemu.exe",
+    "cmder.exe", "tabby.exe", "ghostty.exe", "warp.exe", "putty.exe",
 }
 
 #: Terminals that implement bracketed paste, so the *shell* receives a multi-line
@@ -644,7 +827,26 @@ TERMINAL_PROCESSES = {
 BRACKETED_PASTE = {
     "windowsterminal.exe", "wt.exe", "mintty.exe", "alacritty.exe",
     "wezterm-gui.exe", "kitty.exe", "hyper.exe", "conemu64.exe", "conemu.exe",
+    "tabby.exe", "ghostty.exe", "warp.exe",
 }
+
+_MULTI_SHELL_HOSTS = frozenset({
+    "windowsterminal.exe", "wt.exe", "conemu64.exe", "conemu.exe", "cmder.exe",
+})
+_UNBRACKETED_SHELL_TITLE_RE = re.compile(
+    r"(?:^|[\s\-:\\/|>])(?:command prompt|cmd(?:\.exe)?|python(?:\.exe)?(?:\s+[\d.]+)?|ipython|node(?:\.exe|\.js)?|irb|sqlite3?)(?:$|[\s\-:\\/|<(])",
+    re.IGNORECASE,
+)
+_SHIFT_INSERT_TERMINALS = frozenset({"mintty.exe", "putty.exe"})
+_CTRL_SHIFT_V_TERMINALS = frozenset({
+    "alacritty.exe", "wezterm-gui.exe", "kitty.exe", "hyper.exe",
+    "tabby.exe", "ghostty.exe", "warp.exe",
+})
+_BROWSER_PROCESSES = frozenset({
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+    "opera_gx.exe", "vivaldi.exe", "arc.exe", "zen.exe", "librewolf.exe",
+    "chromium.exe", "dia.exe", "comet.exe", "duckduckgo.exe",
+})
 
 #: Editors that also host a terminal inside the same top-level window: VS Code and its
 #: forks, and the JetBrains IDEs. Classification here reads the top-level window, and
@@ -670,7 +872,9 @@ BRACKETED_PASTE = {
 EDITOR_HOSTS = {
     # VS Code and its forks
     "code.exe", "code - insiders.exe", "codium.exe", "vscodium.exe", "cursor.exe",
-    "windsurf.exe", "positron.exe", "trae.exe",
+    "windsurf.exe", "positron.exe", "trae.exe", "antigravity.exe",
+    # Other modern editors / IDEs with integrated terminals
+    "zed.exe", "devenv.exe",
     # JetBrains, 64-bit launchers and the plain names some installs use
     "idea64.exe", "idea.exe", "pycharm64.exe", "pycharm.exe", "webstorm64.exe",
     "webstorm.exe", "rider64.exe", "rider.exe", "goland64.exe", "goland.exe",
@@ -696,7 +900,7 @@ class Target:
 
     def __init__(
         self, window_class: str = "", process: str = "", is_flow: bool = False,
-        stale: bool = False,
+        stale: bool = False, title: str = "",
     ) -> None:
         self.window_class = window_class
         self.process = process
@@ -707,6 +911,7 @@ class Target:
         #: this describes who would actually receive the keystroke rather than who was
         #: aimed at. Like `is_flow`, a refusal rather than a target.
         self.stale = stale
+        self.title = title
 
     @property
     def is_terminal(self) -> bool:
@@ -723,7 +928,12 @@ class Target:
 
     @property
     def brackets_paste(self) -> bool:
-        return self.process.lower() in BRACKETED_PASTE
+        proc = self.process.lower()
+        if proc not in BRACKETED_PASTE:
+            return False
+        if proc in _MULTI_SHELL_HOSTS and self.title and _UNBRACKETED_SHELL_TITLE_RE.search(self.title):
+            return False
+        return True
 
     @property
     def is_shell(self) -> bool:
@@ -770,11 +980,17 @@ def _process_name(hwnd) -> str:
     if not handle:
         return ""
     try:
-        size = wintypes.DWORD(260)
-        buf = ctypes.create_unicode_buffer(size.value)
-        if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-            return ""
-        return buf.value.rsplit("\\", 1)[-1]
+        cap = 1024
+        while cap <= 32768:
+            size = wintypes.DWORD(cap)
+            buf = ctypes.create_unicode_buffer(cap)
+            ctypes.set_last_error(0)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return buf.value.rsplit("\\", 1)[-1]
+            if ctypes.get_last_error() != ERROR_INSUFFICIENT_BUFFER or cap >= 32768:
+                return ""
+            cap *= 2
+        return ""
     finally:
         kernel32.CloseHandle(handle)
 
@@ -787,7 +1003,9 @@ def classify(hwnd) -> Target:
             return Target()
         buf = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(hwnd, buf, 256)
-        return Target(buf.value, _process_name(hwnd), is_flow=owned_by_flow(hwnd))
+        process = _process_name(hwnd)
+        title = window_title(hwnd) if process.lower() in _MULTI_SHELL_HOSTS else ""
+        return Target(buf.value, process, is_flow=owned_by_flow(hwnd), title=title)
     except OSError:
         return Target()
 
@@ -817,15 +1035,14 @@ def resolve(hwnd: int | None = None) -> Target:
     this refused for; anything else that took focus in those 30 ms — a notification, a
     switcher, an installer finishing — got the keystroke, prepared for a window it was
     never going to reach. So a live foreground that is neither Flow nor the window the
-    caller named is the third refusal. A foreground of `0` is not: that is the OS
-    declining to say, and refusing on the absence of evidence would break the hotkey
-    path for no gain.
+    caller named is the third refusal, including when no foreground window is active
+    (`0`) while the caller tracked a target window.
     """
     live_hwnd = foreground_hwnd()
     live = classify(live_hwnd)
     if live.is_flow or not hwnd:
         return live
-    if live_hwnd and live_hwnd != hwnd:
+    if live_hwnd != hwnd:
         return Target(live.window_class, live.process, stale=True)
     return classify(hwnd)
 
@@ -843,7 +1060,7 @@ def runs_on_arrival(payload: str, target: Target) -> bool:
     would drift the day a terminal joins `BRACKETED_PASTE`, leaving one half of the pair
     still acting on the old answer.
     """
-    return target.is_terminal and not target.brackets_paste and "\n" in payload
+    return target.is_terminal and not target.brackets_paste and ("\n" in payload or "\r" in payload)
 
 
 def prepare(text: str, target: Target) -> tuple[str, str]:
@@ -937,6 +1154,11 @@ def target_problem(hwnd=0) -> str:
         if not thread or not user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
             return ""
         if not info.hwndFocus:
+            target = classify(window)
+            if (target.is_terminal or target.hosts_terminal
+                    or target.process.lower() in _BROWSER_PROCESSES
+                    or target.window_class.lower().startswith("chrome_widgetwin")):
+                return ""
             return "not_pasted"
         buf = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(info.hwndFocus, buf, 256)
@@ -1027,26 +1249,37 @@ def bring_forward(hwnd, wait: float = FORWARD_WAIT_SEC) -> bool:
     """
     if not window_alive(hwnd):
         return False
+    switched = foreground_hwnd() == hwnd
     try:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
-        if foreground_hwnd() != hwnd and not user32.SetForegroundWindow(hwnd):
-            front = foreground_hwnd()
-            ours = kernel32.GetCurrentThreadId()
-            theirs = user32.GetWindowThreadProcessId(front, None) if front else 0
-            joined = bool(theirs) and theirs != ours and bool(
-                user32.AttachThreadInput(ours, theirs, True))
-            try:
-                user32.BringWindowToTop(hwnd)
-                user32.SetForegroundWindow(hwnd)
-            finally:
-                if joined:
-                    user32.AttachThreadInput(ours, theirs, False)
+        if not switched:
+            switched = bool(user32.SetForegroundWindow(hwnd))
+            if not switched and foreground_hwnd() != hwnd:
+                front = foreground_hwnd()
+                ours = kernel32.GetCurrentThreadId()
+                theirs = user32.GetWindowThreadProcessId(front, None) if front else 0
+                joined = bool(theirs) and theirs != ours and bool(
+                    user32.AttachThreadInput(ours, theirs, True))
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    switched = bool(user32.SetForegroundWindow(hwnd))
+                finally:
+                    if joined:
+                        user32.AttachThreadInput(ours, theirs, False)
     except OSError:
         return False
+    if foreground_hwnd() == hwnd:
+        return True
+    if not switched or wait <= 0:
+        return False
     end = time.monotonic() + wait
-    while foreground_hwnd() != hwnd:
-        if time.monotonic() >= end:
+    step = 0.005
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(0.01)
-    return True
+        time.sleep(min(step, remaining))
+        if foreground_hwnd() == hwnd:
+            return True
+        step = min(step * 2, 0.02)

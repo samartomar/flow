@@ -11,6 +11,7 @@ This is why no `keyboard`/`pynput` dependency is needed (R16).
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import queue
 import threading
@@ -49,6 +50,10 @@ user32.GetMessageW.argtypes = [
     ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT
 ]
 user32.GetMessageW.restype = ctypes.c_int
+user32.PeekMessageW.argtypes = [
+    ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT
+]
+user32.PeekMessageW.restype = wintypes.BOOL
 user32.PostThreadMessageW.argtypes = [
     wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
 ]
@@ -70,6 +75,8 @@ kernel32.LCIDToLocaleName.argtypes = [wintypes.DWORD, wintypes.LPWSTR, ctypes.c_
 kernel32.LCIDToLocaleName.restype = ctypes.c_int
 
 MOD_NOREPEAT = 0x4000
+PM_NOREMOVE = 0x0000
+ERROR_INVALID_THREAD_ID = 1444
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
 WM_FLOW_STYLE = 0x0400 + 53
 WM_FLOW_CAPTURE = 0x0400 + 54
@@ -85,7 +92,9 @@ from .shortcuts import (  # noqa: F401 - the shared table, re-exported
     _MOD_NAMES,
     _VK_NAMES,
     _MOD_BITS,
+    CHORD_NAMES,
     describe,
+    describe_chord,
     VK_BACKSLASH,
     VK_SEMICOLON,
     VK_M,
@@ -102,9 +111,54 @@ from .shortcuts import (  # noqa: F401 - the shared table, re-exported
     MAX_ECHO,
     _echo,
     parse,
+    parse_chord,
     overridden,
     person_bindings,
 )
+
+
+def _ensure_message_queue() -> None:
+    """Force Windows to allocate this thread's message queue before `_ready.set()`."""
+    peek = getattr(user32, "PeekMessageW", None)
+    if peek is None:
+        return
+    try:
+        msg = wintypes.MSG()
+        peek(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
+    except (AttributeError, OSError, TypeError, ValueError, ctypes.ArgumentError):
+        pass
+
+
+def _post_thread_message(tid: int | None, msg: int, wparam: int = 0, lparam: int = 0) -> bool:
+    """Post a message to `tid`, retrying briefly if Windows has not spun up its queue yet."""
+    if tid is None:
+        return False
+    post = getattr(user32, "PostThreadMessageW", None)
+    if post is None:
+        return False
+    for attempt in range(5):
+        ctypes.set_last_error(0)
+        try:
+            if post(tid, msg, wparam, lparam):
+                return True
+        except (OSError, TypeError, ValueError, ctypes.ArgumentError):
+            return False
+        if ctypes.get_last_error() != ERROR_INVALID_THREAD_ID or attempt == 4:
+            return False
+        time.sleep(0.01)
+    return False
+
+
+def _unhook(hook) -> None:
+    if not hook:
+        return
+    unhook = getattr(user32, "UnhookWindowsHookEx", None)
+    if unhook is None:
+        return
+    try:
+        unhook(hook)
+    except (AttributeError, OSError, TypeError, ValueError, ctypes.ArgumentError):
+        pass
 
 
 # These actions are opt-in on Windows. Ctrl+1 and Ctrl+2 switch browser tabs.
@@ -147,6 +201,7 @@ class Hotkeys:
         #: the character it takes. Filled on the hotkey thread before `start` returns.
         self.altgr_lines: list[str] = []
         self.presses: queue.Queue[str] = queue.Queue()
+        self._lock = threading.RLock()
         self.failed: list[str] = []
         #: action name -> the combo that actually registered, e.g. "ctrl+alt+space"
         self.chosen: dict[str, str] = {}
@@ -156,32 +211,84 @@ class Hotkeys:
         #: calls `hotkeys.stop()` on the way out and there is exactly one thing that
         #: should own the teardown of "global key input". A chord left installed after
         #: the window is gone is a hook the OS still calls into a dead interpreter.
-        self.chord = None
+        self._chord = None
         #: Ask's own chord (ctrl+alt+win), or None. It rides `chord`'s hook when there
         #: is one, and installs its own only when the talk chord is off — see
         #: `Chord.riders`.
         self.ask_chord = None
-        self.button_hook = MouseHook(self.presses)
+        self.button_hook = MouseHook(self.presses, on_listeners_changed=self._sync_button_hook)
         self._ids: dict[int, str] = {}
         self._next_id = 1
         self._style_keys: dict[str, str] = {}
+        self._style_updates: queue.SimpleQueue = queue.SimpleQueue()
         self._rebinds = queue.SimpleQueue()
         self._tid: int | None = None
+        self._started = False
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="hotkeys")
 
+    @property
+    def chord(self):
+        return self._chord
+
+    @chord.setter
+    def chord(self, value) -> None:
+        self.replace_chord(value)
+
+    def replace_chord(self, new):
+        """Replace `self.chord` while preserving/transferring any riding chords."""
+        previous = self._chord
+        if previous is not None and previous is not new:
+            riders = list(getattr(previous, "riders", ()))
+            if new is not None and hasattr(new, "riders"):
+                for rider in riders:
+                    if rider is not new and rider not in new.riders:
+                        new.riders.append(rider)
+                if hasattr(previous, "riders"):
+                    previous.riders.clear()
+                if not isinstance(new, Chord):
+                    for rider in riders:
+                        if isinstance(rider, Chord) and not rider.installed:
+                            rider.start()
+        self._chord = new
+        return previous
+
+    def _sync_button_hook(self) -> None:
+        if not self._started:
+            return
+        listeners = list(self.button_hook.listeners)
+        recording = self.button_hook.recording
+        if not listeners and not recording:
+            if self.button_hook.installed or self.button_hook._thread.is_alive():
+                self.button_hook.stop()
+            return
+        want_mouse = recording or any(
+            getattr(listener, "button", "") != "headset_call" for listener in listeners
+        )
+        want_keyboard = recording or any(
+            getattr(listener, "button", "") == "headset_call" for listener in listeners
+        )
+        self.button_hook.ensure_started(mouse=want_mouse, keyboard=want_keyboard)
+
     def start(self, timeout: float = 2.0) -> bool:
         self._thread.start()
-        self.button_hook.start()
-        return self._ready.wait(timeout)
+        if not self._ready.wait(timeout):
+            self.stop()
+            return False
+        self._started = True
+        self._sync_button_hook()
+        return True
 
     def stop(self) -> None:
+        self._started = False
         self.button_hook.stop()
-        for chord in (self.chord, self.ask_chord):
+        for chord in (self._chord, self.ask_chord):
             if chord is not None:
                 chord.stop()
-        if self._tid is not None:
-            user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+        if self._thread.is_alive():
+            _post_thread_message(self._tid, WM_QUIT, 0, 0)
+            if threading.current_thread() is not self._thread:
+                self._thread.join(timeout=2.0)
 
     @property
     def hook(self):
@@ -191,8 +298,9 @@ class Hotkeys:
         (`Chord.touched`) — which is what a correction after a Type paste stands on.
         A rider has no hook of its own, so it is never the answer.
         """
-        for chord in (self.chord, self.ask_chord):
-            if chord is not None and getattr(chord, "installed", False):
+        for chord in (self._chord, self.ask_chord):
+            if (isinstance(chord, Chord) or hasattr(chord, "touched")) \
+                    and getattr(chord, "installed", False):
                 return chord
         return None
 
@@ -210,110 +318,134 @@ class Hotkeys:
             return False
         result = Future()
         self._rebinds.put((action, shortcut, result))
-        if not user32.PostThreadMessageW(self._tid, WM_FLOW_CAPTURE, 0, 0):
+        if not _post_thread_message(self._tid, WM_FLOW_CAPTURE, 0, 0):
             result.cancel()
             return False
         try:
-            return result.result(timeout=1)
+            return result.result(timeout=1.0)
         except TimeoutError:
             # Never apply a timed-out request later. If registration already
-            # began, return its actual result before updating the profile.
-            return False if result.cancel() else result.result()
+            # began, wait briefly for its actual result before giving up.
+            if result.cancel():
+                return False
+            try:
+                return result.result(timeout=1.0)
+            except TimeoutError:
+                return False
 
     def _register_capture(self, action: str, shortcut: str) -> bool:
-        previous = next((key for key, name in self._ids.items() if name == action), None)
-        if shortcut:
-            binding, _ = parse(shortcut)
-            if binding is None:
-                return False
-            mods, vk = binding
-            if self.chosen.get(action) == describe(mods, vk):
-                return True
-            if not user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
-                return False
-            self._ids[self._next_id] = action
-            self._next_id += 1
-            self.chosen[action] = describe(mods, vk)
-        else:
-            self.chosen.pop(action, None)
-        if previous is not None:
-            user32.UnregisterHotKey(None, previous)
-            del self._ids[previous]
-        if action in self.failed:
-            self.failed.remove(action)
-        return True
+        with self._lock:
+            previous = next((key for key, name in self._ids.items() if name == action), None)
+            if shortcut:
+                binding, _ = parse(shortcut)
+                if binding is None:
+                    return False
+                mods, vk = binding
+                if self.chosen.get(action) == describe(mods, vk):
+                    return True
+                if not user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
+                    return False
+                self._ids[self._next_id] = action
+                self._next_id += 1
+                self.chosen[action] = describe(mods, vk)
+            else:
+                self.chosen.pop(action, None)
+            if previous is not None:
+                user32.UnregisterHotKey(None, previous)
+                del self._ids[previous]
+            if action in self.failed:
+                self.failed.remove(action)
+            return True
 
     def rebind_styles(self, style_keys: dict[str, str]) -> None:
-        self._style_keys = dict(style_keys)
-        if self._tid is not None:
-            user32.PostThreadMessageW(self._tid, WM_FLOW_STYLE, 0, 0)
+        snapshot = dict(style_keys)
+        with self._lock:
+            self._style_keys = snapshot
+            self._style_updates.put(snapshot)
+        _post_thread_message(self._tid, WM_FLOW_STYLE, 0, 0)
 
     def _register_style_keys(self) -> None:
         from .shortcuts import with_style_keys
 
-        for ident, action in list(self._ids.items()):
-            if action.startswith("style:"):
-                user32.UnregisterHotKey(None, ident)
-                self._ids.pop(ident, None)
-                self.chosen.pop(action, None)
-        self.failed = [name for name in self.failed if not name.startswith("style:")]
-        for action, alternatives in with_style_keys({}, self._style_keys).items():
-            mods, vk = alternatives[0]
-            if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
-                self._ids[self._next_id] = action
-                self.chosen[action] = describe(mods, vk)
-                self._next_id += 1
-            else:
-                self.failed.append(action)
+        with self._lock:
+            style_keys = dict(self._style_keys)
+            while not self._style_updates.empty():
+                try:
+                    style_keys = self._style_updates.get_nowait()
+                except queue.Empty:
+                    break
+            self._style_keys = dict(style_keys)
+            for ident, action in list(self._ids.items()):
+                if action.startswith("style:"):
+                    user32.UnregisterHotKey(None, ident)
+                    self._ids.pop(ident, None)
+                    self.chosen.pop(action, None)
+            self.failed = [name for name in self.failed if not name.startswith("style:")]
+            for action, alternatives in with_style_keys({}, style_keys).items():
+                mods, vk = alternatives[0]
+                if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
+                    self._ids[self._next_id] = action
+                    self.chosen[action] = describe(mods, vk)
+                    self._next_id += 1
+                else:
+                    self.failed.append(action)
 
     def _run(self) -> None:
         self._tid = kernel_thread_id()
         types: dict[int, tuple[str, str] | None] = {}
-        for name, alternatives in self.bindings.items():
-            for mods, vk in alternatives:
-                if mods & MOD_CONTROL and mods & MOD_ALT:
-                    # Ctrl+Alt *is* AltGr: registering it takes whatever AltGr+key types
-                    # on this machine's layouts away for as long as Flow runs.
-                    if vk not in types:
-                        types[vk] = altgr_types(vk)
-                    clash = types[vk]
-                    if clash is not None:
-                        combo = describe(mods, vk)
-                        if self._chosen_by_person.get(name) == (mods, vk):
-                            self.altgr_lines.append(ALTGR_KEPT_LINE.format(
-                                action=name, combo=combo, key=_key_name(vk),
-                                char=_spell(clash[0]), layout=clash[1]))
-                        else:
-                            self.altgr_lines.append(ALTGR_SKIPPED_LINE.format(
-                                action=name, combo=combo, key=_key_name(vk),
-                                char=_spell(clash[0]), layout=clash[1]))
-                            continue
-                if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
-                    self._ids[self._next_id] = name
-                    self.chosen[name] = describe(mods, vk)
-                    self._next_id += 1
-                    break
-            else:
-                # Every alternative is owned by another app. Report it rather than
-                # leaving the user wondering why a shortcut silently does nothing.
-                self.failed.append(name)
+        with self._lock:
+            for name, alternatives in self.bindings.items():
+                for mods, vk in alternatives:
+                    if mods & MOD_CONTROL and mods & MOD_ALT:
+                        # Ctrl+Alt *is* AltGr: registering it takes whatever AltGr+key types
+                        # on this machine's layouts away for as long as Flow runs.
+                        if vk not in types:
+                            types[vk] = altgr_types(vk)
+                        clash = types[vk]
+                        if clash is not None:
+                            combo = describe(mods, vk)
+                            if self._chosen_by_person.get(name) == (mods, vk):
+                                self.altgr_lines.append(ALTGR_KEPT_LINE.format(
+                                    action=name, combo=combo, key=_key_name(vk),
+                                    char=_spell(clash[0]), layout=clash[1]))
+                            else:
+                                self.altgr_lines.append(ALTGR_SKIPPED_LINE.format(
+                                    action=name, combo=combo, key=_key_name(vk),
+                                    char=_spell(clash[0]), layout=clash[1]))
+                                continue
+                    if user32.RegisterHotKey(None, self._next_id, mods | MOD_NOREPEAT, vk):
+                        self._ids[self._next_id] = name
+                        self.chosen[name] = describe(mods, vk)
+                        self._next_id += 1
+                        break
+                else:
+                    # Every alternative is owned by another app. Report it rather than
+                    # leaving the user wondering why a shortcut silently does nothing.
+                    self.failed.append(name)
+        _ensure_message_queue()
         self._ready.set()
 
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == WM_HOTKEY:
-                name = self._ids.get(msg.wParam)
-                if name:
-                    self.presses.put(name)
-            elif msg.message == WM_FLOW_CAPTURE:
-                while not self._rebinds.empty():
-                    action, shortcut, result = self._rebinds.get()
-                    if result.set_running_or_notify_cancel():
-                        result.set_result(self._register_capture(action, shortcut))
-            elif msg.message == WM_FLOW_STYLE:
-                self._register_style_keys()
-        for i in self._ids:
-            user32.UnregisterHotKey(None, i)
+        try:
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY:
+                    with self._lock:
+                        name = self._ids.get(msg.wParam)
+                    if name:
+                        self.presses.put(name)
+                elif msg.message == WM_FLOW_CAPTURE:
+                    while not self._rebinds.empty():
+                        action, shortcut, result = self._rebinds.get()
+                        if result.set_running_or_notify_cancel():
+                            result.set_result(self._register_capture(action, shortcut))
+                elif msg.message == WM_FLOW_STYLE:
+                    self._register_style_keys()
+        finally:
+            with self._lock:
+                for i in list(self._ids):
+                    user32.UnregisterHotKey(None, i)
+                self._ids.clear()
+            self._tid = None
 
 
 def kernel_thread_id() -> int:
@@ -368,7 +500,7 @@ def installed_layouts() -> list:
             return []
         found = (wintypes.HKL * count)()
         got = get(count, found)
-        return [found[i] for i in range(max(0, got))]
+        return [found[i] for i in range(min(count, max(0, got)))]
     except (OSError, TypeError, ValueError, ctypes.ArgumentError):
         return []
 
@@ -498,10 +630,6 @@ _CHORD_VKS: dict[int, str] = {
 #: and this one cannot. What a chord *means* is judged here; what it defaults to is
 #: written there, the same split `hotkeys` already uses.
 
-#: Modifier names a chord may be written from, in the order `describe_chord` prints them
-#: so that "win+ctrl" and "ctrl+win" report as the same thing.
-CHORD_NAMES = ("ctrl", "alt", "shift", "win")
-
 #: The two gestures a chord can be. `"hold"` is push-to-talk — press to start capturing,
 #: speak while it is down, release to send what was said. `"toggle"` is the original:
 #: a clean press-and-release starts hands-free listening, and the next one stops it.
@@ -599,43 +727,6 @@ user32.CallNextHookEx.argtypes = [
     wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
 ]
 user32.CallNextHookEx.restype = wintypes.LPARAM
-
-
-def parse_chord(text) -> tuple[frozenset, str]:
-    """`{"ctrl", "win"}` for "ctrl+win", or `None` and why not.
-
-    Two returns for the reason `parse` has two: the caller has to print what was wrong,
-    and a reason assembled at the call site is one that will eventually disagree with the
-    check that produced it.
-
-    **One modifier is refused**, and it is the refusal worth explaining. A single-modifier
-    "chord" fires every time that key is tapped and released cleanly — and a bare Ctrl tap
-    is a thing hands do constantly while thinking. The result would be a dictation app
-    that starts recording at random, which is a defect nobody would attribute to a
-    setting they typed.
-
-    **Four is refused for the opposite reason**: ctrl+alt+shift+win is not a shape, and a
-    chord that cannot be held is a chord that never fires.
-    """
-    if not isinstance(text, str):
-        return None, "not a string"
-    parts = [p.strip().lower() for p in text.split("+") if p.strip()]
-    if not parts:
-        return None, "empty"
-    seen = set()
-    for part in parts:
-        if part not in CHORD_NAMES:
-            return None, f"{_echo(part)} is not a modifier"
-        seen.add(part)
-    if len(seen) < 2:
-        return None, "a chord needs two modifiers"
-    if len(seen) > 3:
-        return None, "a chord of four modifiers cannot be held"
-    return frozenset(seen), ""
-
-
-def describe_chord(mods) -> str:
-    return "+".join(name for name in CHORD_NAMES if name in mods)
 
 
 class Chord:
@@ -798,8 +889,10 @@ class Chord:
 
     def start(self, timeout: float = 2.0) -> bool:
         self._thread.start()
-        self._ready.wait(timeout)
-        return self.installed
+        if not self._ready.wait(timeout) or not self.installed:
+            self.stop()
+            return False
+        return True
 
     def _install(self):
         """Ask for the hook, and treat every way of not getting one the same.
@@ -816,8 +909,14 @@ class Chord:
             return None
 
     def stop(self) -> None:
-        if self._tid is not None:
-            user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+        if self._thread.is_alive():
+            _post_thread_message(self._tid, WM_QUIT, 0, 0)
+            if threading.current_thread() is not self._thread:
+                self._thread.join(timeout=2.0)
+        if self._hook:
+            _unhook(self._hook)
+            self._hook = None
+        self.installed = False
 
     def describe(self) -> str:
         return describe_chord(self.mods)
@@ -828,7 +927,7 @@ class Chord:
             info = ctypes.cast(lparam, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
             vk = info.vkCode
             self._feed(wparam, vk)
-            for rider in self.riders:
+            for rider in list(self.riders):
                 rider._feed(wparam, vk)
             if wparam == WM_KEYDOWN or wparam == WM_SYSKEYDOWN:
                 if (vk not in _CHORD_VKS and info.dwExtraInfo != INPUT_MARK
@@ -922,12 +1021,17 @@ class Chord:
         if self.trace is not None and effects:
             # Idle key repeats leave the chord unchanged and can fill the trace
             # before the first holds of a run can be diagnosed.
-            last_tap = round(self._hold.last_tap_at, 3)
-            reading = (self._armed, self._other, self._talking, last_tap)
-            if tuple(effects) != (IDLE,) or reading != self._traced:
-                self._traced = reading
-                self.trace("chord", effect=".".join(effects), armed=self._armed,
-                           other=self._other, talking=self._talking, last_tap=last_tap)
+            if not (effects == (IDLE,) and self._traced is not None
+                    and self._armed is self._traced[0]
+                    and self._other is self._traced[1]
+                    and self._talking is self._traced[2]
+                    and round(self._hold.last_tap_at, 3) == self._traced[3]):
+                last_tap = round(self._hold.last_tap_at, 3)
+                reading = (self._armed, self._other, self._talking, last_tap)
+                if tuple(effects) != (IDLE,) or reading != self._traced:
+                    self._traced = reading
+                    self.trace("chord", effect=".".join(effects), armed=self._armed,
+                               other=self._other, talking=self._talking, last_tap=last_tap)
         for effect in effects:
             if effect == START:
                 self.presses.put(self.warm_action)
@@ -962,6 +1066,7 @@ class Chord:
             # so it needs no module handle and the callback stays on this thread.
             self._hook = self._install()
             self.installed = bool(self._hook)
+            _ensure_message_queue()
         finally:
             # Set in `finally` and not after, because `start()` is *waiting* on it. An
             # exception on the line above would otherwise leave the launch blocked for
@@ -970,12 +1075,17 @@ class Chord:
             # build is nowhere at all.
             self._ready.set()
         if not self._hook:
+            self._tid = None
             return
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            pass
-        user32.UnhookWindowsHookEx(self._hook)
-        self._hook = None
+        try:
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                pass
+        finally:
+            _unhook(self._hook)
+            self._hook = None
+            self.installed = False
+            self._tid = None
 
 
 # -- mouse and headset holds ---------------------------------------------------------
@@ -985,6 +1095,12 @@ WM_LBUTTONDOWN, WM_RBUTTONDOWN = 0x0201, 0x0204
 WM_MBUTTONDOWN, WM_MBUTTONUP = 0x0207, 0x0208
 WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
 VK_MEDIA_PLAY_PAUSE = 0xB3
+_WATCHED_MOUSE_MSGS = frozenset({
+    WM_LBUTTONDOWN, WM_RBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP,
+})
+_WATCHED_KEY_MSGS = frozenset({WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP})
 
 
 def headset_event(message: int, virtual_key: int) -> tuple[str, str] | None:
@@ -1016,15 +1132,85 @@ class _MSLLHOOKSTRUCT(ctypes.Structure):
                 ("dwExtraInfo", ctypes.c_size_t)]
 
 
+class _BoundedEventQueue:
+    """Non-blocking bounded queue that keeps the most recent events."""
+
+    def __init__(self, maxlen: int = 16) -> None:
+        self._items: collections.deque = collections.deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+
+    def put(self, item) -> None:
+        with self._lock:
+            self._items.append(item)
+
+    def put_nowait(self, item) -> None:
+        self.put(item)
+
+    def get_nowait(self):
+        with self._lock:
+            if not self._items:
+                raise queue.Empty
+            return self._items.popleft()
+
+    def empty(self) -> bool:
+        with self._lock:
+            return not self._items
+
+    def qsize(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+class _ListenerList(list):
+    """List of button listeners that notifies its owner when mutated."""
+
+    def __init__(self, items=(), on_change=None) -> None:
+        super().__init__(items)
+        self._on_change = on_change
+
+    def _changed(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
+
+    def append(self, item) -> None:
+        super().append(item)
+        self._changed()
+
+    def extend(self, items) -> None:
+        super().extend(items)
+        self._changed()
+
+    def insert(self, index, item) -> None:
+        super().insert(index, item)
+        self._changed()
+
+    def remove(self, item) -> None:
+        super().remove(item)
+        self._changed()
+
+    def pop(self, index: int = -1):
+        value = super().pop(index)
+        self._changed()
+        return value
+
+    def clear(self) -> None:
+        super().clear()
+        self._changed()
+
+
 class MouseHook:
     """Win32 mouse-button events translated into the shared ButtonHold protocol."""
 
-    def __init__(self, presses) -> None:
+    def __init__(self, presses, *, on_listeners_changed=None) -> None:
         self.presses = presses
-        self.listeners = []
-        self.button_events = queue.Queue()
-        self.recorder_events = queue.Queue()
+        self._on_listeners_changed = on_listeners_changed
+        self._listeners = _ListenerList(on_change=self._notify_listeners)
+        self.button_events = _BoundedEventQueue()
+        self.recorder_events = _BoundedEventQueue()
         self.installed = False
+        self.recording = False
+        self._want_mouse = True
+        self._want_keyboard = False
         self._hook = None
         self._key_hook = None
         self._tid = None
@@ -1033,26 +1219,89 @@ class MouseHook:
         self._key_proc = _HOOKPROC(self._on_key)
         self._thread = threading.Thread(target=self._run, daemon=True, name="mouse-holds")
 
-    def start(self, timeout: float = 2.0) -> bool:
+    @property
+    def listeners(self) -> _ListenerList:
+        return self._listeners
+
+    @listeners.setter
+    def listeners(self, value) -> None:
+        self._listeners = _ListenerList(value, on_change=self._notify_listeners)
+        self._notify_listeners()
+
+    def _notify_listeners(self) -> None:
+        if self._on_listeners_changed is not None:
+            self._on_listeners_changed()
+
+    def start_recording(self) -> bool:
+        self.recording = True
+        return self.ensure_started(mouse=True, keyboard=True)
+
+    def stop_recording(self) -> None:
+        self.recording = False
+        if self._on_listeners_changed is not None:
+            self._on_listeners_changed()
+        elif not self._listeners:
+            self.stop()
+
+    def ensure_started(self, *, mouse: bool, keyboard: bool, timeout: float = 2.0) -> bool:
+        if (self._thread.is_alive() and self.installed
+                and self._want_mouse == mouse and self._want_keyboard == keyboard):
+            return True
+        if self._thread.is_alive() or self.installed:
+            self.stop()
+        return self.start(timeout=timeout, mouse=mouse, keyboard=keyboard)
+
+    def start(self, timeout: float = 2.0, *, mouse: bool | None = None,
+              keyboard: bool | None = None) -> bool:
+        listeners = list(self._listeners)
+        if mouse is None:
+            mouse = self.recording or not listeners or any(
+                getattr(listener, "button", "") != "headset_call" for listener in listeners
+            )
+        if keyboard is None:
+            keyboard = self.recording or any(
+                getattr(listener, "button", "") == "headset_call" for listener in listeners
+            )
+        if not mouse and not keyboard:
+            return False
+        if self._thread.is_alive():
+            self.stop()
+        self._want_mouse = mouse
+        self._want_keyboard = keyboard
+        if self._thread.ident is not None:
+            self._ready = threading.Event()
+            self._thread = threading.Thread(target=self._run, daemon=True, name="mouse-holds")
+        else:
+            self._ready.clear()
         self._thread.start()
-        self._ready.wait(timeout)
-        return self.installed
+        if not self._ready.wait(timeout) or not self.installed:
+            self.stop()
+            return False
+        return True
 
     def stop(self) -> None:
-        if self._tid is not None:
-            user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+        if self._thread.is_alive():
+            _post_thread_message(self._tid, WM_QUIT, 0, 0)
+            if threading.current_thread() is not self._thread:
+                self._thread.join(timeout=2.0)
+        for attr in ("_hook", "_key_hook"):
+            hook = getattr(self, attr)
+            if hook:
+                setattr(self, attr, None)
+                _unhook(hook)
+        self.installed = False
 
     def feed(self, kind: str, name: str) -> None:
         self.button_events.put((kind, name))
         self.recorder_events.put((kind, name))
-        for listener in list(self.listeners):
+        for listener in list(self._listeners):
             listener.feed(kind, name)
 
     def headset(self, down: bool) -> None:
         self.feed("b" if down else "B", "headset_call")
 
     def _on_mouse(self, code, wparam, lparam):
-        if code >= 0:
+        if code >= 0 and wparam in _WATCHED_MOUSE_MSGS:
             info = ctypes.cast(lparam, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
             event = button_event(wparam, info.mouseData)
             if event is not None:
@@ -1060,7 +1309,7 @@ class MouseHook:
         return user32.CallNextHookEx(self._hook, code, wparam, lparam)
 
     def _on_key(self, code, wparam, lparam):
-        if code >= 0:
+        if code >= 0 and wparam in _WATCHED_KEY_MSGS:
             info = ctypes.cast(lparam, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
             event = headset_event(wparam, info.vkCode)
             if event is not None:
@@ -1070,18 +1319,27 @@ class MouseHook:
     def _run(self) -> None:
         self._tid = kernel_thread_id()
         try:
-            self._hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, None, 0)
-            self._key_hook = user32.SetWindowsHookExW(
-                WH_KEYBOARD_LL, self._key_proc, None, 0)
+            if self._want_mouse:
+                self._hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, None, 0)
+            if self._want_keyboard:
+                self._key_hook = user32.SetWindowsHookExW(
+                    WH_KEYBOARD_LL, self._key_proc, None, 0)
             self.installed = bool(self._hook or self._key_hook)
+            _ensure_message_queue()
         finally:
             self._ready.set()
         if not self._hook and not self._key_hook:
+            self._tid = None
             return
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            pass
-        for hook in (self._hook, self._key_hook):
-            if hook:
-                user32.UnhookWindowsHookEx(hook)
-        self._hook = self._key_hook = None
+        try:
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                pass
+        finally:
+            for attr in ("_hook", "_key_hook"):
+                hook = getattr(self, attr)
+                if hook:
+                    setattr(self, attr, None)
+                    _unhook(hook)
+            self.installed = False
+            self._tid = None

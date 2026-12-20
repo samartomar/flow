@@ -196,15 +196,12 @@ class TestResolve(unittest.TestCase):
         got = self._resolve(FLOW, tracked=0x22, windows={0x22: CMD})
         self.assertTrue(got.is_flow)
 
-    def test_no_foreground_at_all_falls_back_to_the_tracked_window(self):
-        # Refusing here would be refusing on the *absence* of evidence. `0` means the
-        # OS would not say, not that somebody else is holding it.
+    def test_no_foreground_at_all_is_stale_when_a_window_was_tracked(self):
         with mock.patch("flow.inject.foreground_hwnd", return_value=0), \
              mock.patch("flow.inject.classify",
                         side_effect=lambda h: CMD if h == 0x22 else UNKNOWN):
             got = resolve(0x22)
-        self.assertIs(got, CMD)
-        self.assertFalse(got.stale)
+        self.assertTrue(got.stale)
 
 
 class TestTheTargetIsRevalidatedAtPasteTime(unittest.TestCase):
@@ -1506,3 +1503,170 @@ class TestTheWindowsTitle(unittest.TestCase):
         with mock.patch.object(inject.user32, "GetWindowTextW") as read:
             inject.classify(0)
         read.assert_not_called()
+
+
+class TestAuditHardeningAndSecurity(unittest.TestCase):
+    def test_non_bmp_utf16_buffer_size_matches_create_unicode_buffer(self):
+        text = "hi 👍"
+        expected_size = inject.ctypes.sizeof(inject.ctypes.create_unicode_buffer(text))
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        alloc_sizes = []
+        move_sizes = []
+        user32.OpenClipboard.return_value = 1
+        user32.EmptyClipboard.return_value = 1
+        user32.SetClipboardData.return_value = 1
+        kernel32.GlobalAlloc.side_effect = lambda _flags, sz: (alloc_sizes.append(sz), 1)[1]
+        kernel32.GlobalLock.return_value = 5000
+        with mock.patch("flow.inject.user32", user32), \
+                mock.patch("flow.inject.kernel32", kernel32), \
+                mock.patch("flow.inject.ctypes.memmove",
+                           side_effect=lambda _dst, _src, sz: move_sizes.append(sz)):
+            self.assertTrue(inject.set_clipboard_text(text, exclude_history=False))
+        self.assertEqual(alloc_sizes, [expected_size])
+        self.assertEqual(move_sizes, [expected_size])
+        self.assertEqual(expected_size, 12)
+
+    def test_empty_clipboard_failure_and_partial_exclusion_failure(self):
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        kernel32.GlobalAlloc.return_value = 10
+        kernel32.GlobalLock.return_value = 5000
+        user32.OpenClipboard.return_value = 1
+        user32.EmptyClipboard.return_value = 0
+        with mock.patch("flow.inject.user32", user32), \
+                mock.patch("flow.inject.kernel32", kernel32), \
+                mock.patch("flow.inject.ctypes.memmove"):
+            self.assertFalse(inject.set_clipboard_text("x", exclude_history=False))
+        kernel32.GlobalFree.assert_called_once_with(10)
+
+        user32.reset_mock()
+        kernel32.reset_mock()
+        user32.OpenClipboard.return_value = 1
+        user32.EmptyClipboard.return_value = 1
+        user32.SetClipboardData.return_value = 1
+        with mock.patch("flow.inject.user32", user32), \
+                mock.patch("flow.inject.kernel32", kernel32), \
+                mock.patch("flow.inject.ctypes.memmove"), \
+                mock.patch("flow.inject._exclude_from_history", return_value=False):
+            self.assertFalse(inject.set_clipboard_text("x", exclude_history=True))
+        self.assertEqual(user32.EmptyClipboard.call_count, 2)
+
+    def test_open_clipboard_retries_and_input_union_includes_mouseinput(self):
+        self.assertTrue(hasattr(inject._UNION, "mi"))
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        kernel32.GlobalAlloc.return_value = 10
+        kernel32.GlobalLock.return_value = 5000
+        user32.OpenClipboard.side_effect = [0, 0, 1]
+        user32.EmptyClipboard.return_value = 1
+        user32.SetClipboardData.return_value = 1
+        with mock.patch("flow.inject.user32", user32), \
+                mock.patch("flow.inject.kernel32", kernel32), \
+                mock.patch("flow.inject.ctypes.memmove"), \
+                mock.patch("flow.inject.time.sleep"):
+            self.assertTrue(inject.set_clipboard_text("x", exclude_history=False))
+        self.assertEqual(user32.OpenClipboard.call_count, 3)
+
+    def test_failed_set_clipboard_rolls_back_initial_borrow(self):
+        take_warnings()
+        inject._release()
+        with mock.patch("flow.inject.resolve", return_value=EDITOR), \
+                mock.patch("flow.inject.get_clipboard_text", return_value="secret"), \
+                mock.patch("flow.inject.set_clipboard_text", return_value=False):
+            self.assertFalse(inject.paste("new", restore_clipboard=True))
+        self.assertIsNone(inject._BORROWED.owed)
+        take_warnings()
+
+    def test_exclusion_formats_preserved_on_restore(self):
+        clip = FakeClipboard("secret")
+        with contextlib.ExitStack() as stack:
+            for p in clip.patches(0.0):
+                stack.enter_context(p)
+            stack.enter_context(mock.patch("flow.inject.clipboard_formats",
+                                           return_value=[CF_UNICODETEXT, 49500]))
+            stack.enter_context(mock.patch("flow.inject._exclusion_format_ids",
+                                           return_value={"CanIncludeInClipboardHistory": 49500}))
+            inject.paste("dictated", restore_clipboard=True)
+            settle()
+        self.assertEqual(clip.exclusions, [True, True])
+
+    def test_multi_shell_host_title_blocks_cmd_and_cr_runs_on_arrival(self):
+        wt_cmd = Target("CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal.exe",
+                        title="Command Prompt")
+        wt_ps = Target("CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal.exe",
+                       title="PowerShell 7")
+        self.assertFalse(wt_cmd.brackets_paste)
+        self.assertTrue(wt_ps.brackets_paste)
+        self.assertTrue(inject.runs_on_arrival("one\rtwo", wt_cmd))
+        self.assertTrue(inject.runs_on_arrival("one\rtwo", CMD))
+
+        take_warnings()
+        with mock.patch("flow.inject.resolve", return_value=VSCODE), \
+                mock.patch("flow.inject.get_clipboard_text", return_value=None), \
+                mock.patch("flow.inject.set_clipboard_text", return_value=True), \
+                mock.patch("flow.inject._send", side_effect=all_inserted) as sent:
+            self.assertTrue(inject.paste("line1\rline2", submit=True, restore_clipboard=False))
+        self.assertEqual(sent.call_count, 1)
+        self.assertIn("not submitted", take_warnings()[0])
+
+    def test_held_modifiers_refuse_sendinput_cleanly(self):
+        take_warnings()
+        with mock.patch("flow.inject.resolve", return_value=EDITOR), \
+                mock.patch("flow.inject.get_clipboard_text", return_value=None), \
+                mock.patch("flow.inject.set_clipboard_text", return_value=True), \
+                mock.patch("flow.inject._wait_for_modifiers_release", return_value=False), \
+                mock.patch("flow.inject._send") as sent:
+            self.assertFalse(inject.paste("hello", restore_clipboard=False))
+        sent.assert_not_called()
+        self.assertIn("modifier keys", take_warnings()[0])
+
+    def test_terminal_paste_keystrokes_and_new_hosts(self):
+        for proc in ("tabby.exe", "ghostty.exe", "warp.exe", "putty.exe", "powershell_ise.exe"):
+            self.assertIn(proc, TERMINAL_PROCESSES)
+        for proc in ("zed.exe", "devenv.exe", "antigravity.exe"):
+            self.assertIn(proc, EDITOR_HOSTS)
+        mintty_keys = inject._paste_keys(Target("mintty", "mintty.exe"))
+        self.assertEqual([e.u.ki.wVk for e in mintty_keys],
+                         [inject.VK_SHIFT, inject.VK_INSERT, inject.VK_INSERT, inject.VK_SHIFT])
+        ghostty_keys = inject._paste_keys(Target("Ghostty", "ghostty.exe"))
+        self.assertEqual([e.u.ki.wVk for e in ghostty_keys],
+                         [inject.VK_CONTROL, inject.VK_SHIFT, inject.VK_V,
+                          inject.VK_V, inject.VK_SHIFT, inject.VK_CONTROL])
+
+    def test_target_problem_allows_empty_hwnd_focus_for_modern_hosts(self):
+        with mock.patch.object(inject.user32, "GetWindowThreadProcessId", return_value=42), \
+                mock.patch.object(inject.user32, "GetGUIThreadInfo", return_value=1), \
+                mock.patch("flow.inject.classify",
+                           return_value=Target("Chrome_WidgetWin_1", "chrome.exe")):
+            self.assertEqual(inject.target_problem(0x10), "")
+
+    def test_process_name_retries_on_insufficient_buffer(self):
+        calls = []
+
+        def query(_handle, _flags, buf, size_ptr):
+            calls.append(size_ptr._obj.value)
+            if len(calls) == 1:
+                inject.ctypes.set_last_error(inject.ERROR_INSUFFICIENT_BUFFER)
+                return 0
+            buf.value = "C:\\Program Files\\LongPath\\app.exe"
+            return 1
+
+        with mock.patch("flow.inject._pid_of", return_value=99), \
+                mock.patch.object(inject.kernel32, "OpenProcess", return_value=7), \
+                mock.patch.object(inject.kernel32, "CloseHandle"), \
+                mock.patch.object(inject.kernel32, "QueryFullProcessImageNameW",
+                                  side_effect=query):
+            self.assertEqual(inject._process_name(0x10), "app.exe")
+        self.assertEqual(calls, [1024, 2048])
+
+    def test_restore_worker_retries_and_warns_on_persistent_failure(self):
+        take_warnings()
+        inject._release()
+        with mock.patch("flow.inject.RESTORE_DELAY_SEC", 0.0), \
+                mock.patch("flow.inject.resolve", return_value=EDITOR), \
+                mock.patch("flow.inject.get_clipboard_text", return_value="old"), \
+                mock.patch("flow.inject.clipboard_sequence", return_value=5), \
+                mock.patch("flow.inject.set_clipboard_text", side_effect=[True, False, False, False]), \
+                mock.patch("flow.inject._send", side_effect=all_inserted), \
+                mock.patch("flow.inject.time.sleep"):
+            self.assertTrue(inject.paste("new", restore_clipboard=True))
+            settle()
+        self.assertIn("could not put your clipboard back", take_warnings())
