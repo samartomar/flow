@@ -1,11 +1,14 @@
 """The Flow window's portable Markdown notes and their labelled versions."""
 
 import json
+import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -72,6 +75,113 @@ class TestMarkdownNotes(unittest.TestCase):
         self.assertEqual(NoteStore(Path(self.tmp.name)).get(note.id).text,
                          "This writing is deliberate")
         self.assertEqual(list(Path(self.tmp.name).glob(".*.tmp*")), [])
+
+    def test_list_ignores_non_hex_markdown_files(self):
+        note = self.store.create("Valid note")
+        (Path(self.tmp.name) / "README.md").write_text("# Readme", encoding="utf-8")
+        (Path(self.tmp.name) / "not-hex-name.md").write_text("Other", encoding="utf-8")
+        notes = self.store.list()
+        self.assertEqual([n.id for n in notes], [note.id])
+
+    def test_non_list_and_corrupt_sidecar_is_backed_up_and_markdown_preserved(self):
+        note = self.store.create("Important text")
+        sidecar = note.path.with_suffix(".versions.json")
+        sidecar.write_text('{"not": "a list"}', encoding="utf-8")
+        loaded = self.store.get(note.id)
+        self.assertEqual(loaded.text, "Important text")
+        self.assertFalse(sidecar.exists())
+        backups = list(Path(self.tmp.name).glob(f"{note.id}.versions.json.corrupt*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), '{"not": "a list"}')
+
+    def test_write_writes_md_before_versions_and_delete_unlinks_md_first(self):
+        order = []
+        note = self.store.create("Initial")
+        orig_replace = os.replace
+        with mock.patch("flow.flow_notes.os.replace", side_effect=lambda src, dst: (
+            order.append(Path(dst).suffix), orig_replace(src, dst)
+        )):
+            self.store.update(note.id, "Updated", YOU_SAID)
+        self.assertEqual(order, [".md", ".json"])
+
+        unlink_order = []
+        orig_unlink = Path.unlink
+
+        def track_unlink(self_path, *args, **kwargs):
+            unlink_order.append(self_path.suffix)
+            return orig_unlink(self_path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", track_unlink):
+            self.store.delete(note.id)
+        self.assertEqual(unlink_order, [".md", ".json"])
+
+    def test_symlinks_rejected_and_directory_permissions_restricted(self):
+        folder = Path(self.tmp.name) / "restricted"
+        store = NoteStore(folder)
+        note = store.create("Secret")
+        if os.name == "posix":
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(note.path.stat().st_mode & 0o777, 0o600)
+
+        outside = Path(self.tmp.name) / "outside.md"
+        outside.write_text("pwned", encoding="utf-8")
+        bad_id = "ab" * 12
+        try:
+            os.symlink(outside, folder / f"{bad_id}.md")
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+        with self.assertRaises(OSError):
+            store.get(bad_id)
+        with self.assertRaises(OSError):
+            store.delete(bad_id)
+        self.assertEqual([n.id for n in store.list()], [note.id])
+
+        link_dir = Path(self.tmp.name) / "link_notes"
+        os.symlink(folder, link_dir, target_is_directory=True)
+        with self.assertRaises(OSError):
+            NoteStore(link_dir).list()
+
+    def test_revision_cache_and_rapid_typed_coalescing(self):
+        start_rev = self.store.revision
+        note = self.store.create("Base", YOU_TYPED)
+        self.assertGreater(self.store.revision, start_rev)
+        rev1 = self.store.revision
+
+        # First typed edit after create preserves initial version -> 2 versions.
+        n1 = self.store.update(note.id, "Base one", YOU_TYPED)
+        self.assertEqual(len(n1.versions), 2)
+        # Rapid subsequent typed edits coalesce into version[-1].
+        n2 = self.store.update(note.id, "Base one two", YOU_TYPED)
+        n3 = self.store.update(note.id, "Base one two three", YOU_TYPED)
+        self.assertEqual(len(n3.versions), 2)
+        self.assertEqual(n3.versions[0].text, "Base")
+        self.assertEqual(n3.versions[1].text, "Base one two three")
+
+        # Non-typed version is never coalesced away.
+        n4 = self.store.update(note.id, "Spoken", YOU_SAID)
+        self.assertEqual(len(n4.versions), 3)
+
+        # Cached list() avoids re-reading unchanged files.
+        listed_a = self.store.list()
+        with mock.patch("flow.flow_notes._read_text_nofollow", side_effect=AssertionError("should use cache")):
+            listed_b = self.store.list()
+        self.assertEqual(listed_a, listed_b)
+        self.assertGreater(self.store.revision, rev1)
+
+        # Concurrent updates stay serialized without losing data.
+        errors = []
+        def writer(idx):
+            try:
+                self.store.update(note.id, f"Concurrent {idx}", YOU_SAID)
+            except Exception as exc:
+                errors.append(exc)
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.store.get(note.id).versions), 9)
 
 
 if __name__ == "__main__":

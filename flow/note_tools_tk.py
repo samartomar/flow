@@ -61,7 +61,7 @@ class NoteTools:
     def __init__(self, view, editor, rail):
         self.view = view
         self.editor = editor
-        self.job = self.poll = None
+        self.job = self.poll = self._suggest_idle = None
         self.api = getattr(getattr(view.session, "home", None), "api", None)
         self.bar = tk.Frame(view.body, bg=view.palette["sheet"])
         self.format = tk.Frame(self.bar, bg=self.bar["bg"])
@@ -102,10 +102,17 @@ class NoteTools:
         for event in ("<<Selection>>", "<<Modified>>", "<KeyRelease>"):
             editor.bind(event, self.context_changed, add="+")
 
-    def context_changed(self, _event):
-        if self.rewrite.winfo_manager():
-            if self.editor.edit_modified():
-                self.previous = None
+    def context_changed(self, _event=None):
+        if not self.rewrite.winfo_manager():
+            return
+        if self.editor.edit_modified():
+            self.previous = None
+        if self._suggest_idle is None:
+            self._suggest_idle = self.editor.after_idle(self._run_suggest)
+
+    def _run_suggest(self):
+        self._suggest_idle = None
+        if self.editor.winfo_exists() and self.rewrite.winfo_manager():
             self.suggest()
 
     def suggest(self, rotate=False):
@@ -196,9 +203,14 @@ class NoteTools:
                     start = ed.index(f"{start} + {len(marker[0])} chars")
             if ed.compare(start, "<", end):
                 remove = kind in ed.tag_names(start)
-                for previous in inline:
-                    ed.tag_remove(previous, start, end)
-                if not remove:
+                if remove:
+                    ed.tag_remove(kind, start, end)
+                else:
+                    if kind == "code":
+                        for previous in ("bold", "italic", "underline"):
+                            ed.tag_remove(previous, start, end)
+                    else:
+                        ed.tag_remove("code", start, end)
                     ed.tag_add(kind, start, end)
                 ed.edit_modified(True)
                 self.status.pack_forget()
@@ -261,10 +273,19 @@ class NoteTools:
         self.status.pack(side="left")
 
     def cancel(self, event=None):
+        if self._suggest_idle is not None:
+            try:
+                self.editor.after_cancel(self._suggest_idle)
+            except tk.TclError:
+                pass
+            self._suggest_idle = None
         if self.job:
             job, self.job = self.job, None
             if self.poll:
-                self.editor.after_cancel(self.poll)
+                try:
+                    self.editor.after_cancel(self.poll)
+                except tk.TclError:
+                    pass
                 self.poll = None
             self.api.cancel_transform({"id": job})
             if event is None:
@@ -300,7 +321,7 @@ class NoteTools:
 
         def receive():
             self.poll = None
-            if self.job != job:
+            if not ed.winfo_exists() or self.job != job:
                 return
             try:
                 result = replies.get_nowait()
@@ -322,9 +343,23 @@ class NoteTools:
                     self.request.delete(0, "end")
                 # Keep a follow-up scoped to the new wording instead of silently
                 # switching to the entire note after the first replacement.
-                ed.replace(*selection, result)
-                ed.tag_remove("sel", "1.0", "end")
-                ed.tag_add("sel", selection[0], f"{selection[0]} + {len(result)} chars")
+                start_idx = ed.index(selection[0])
+                ed.mark_set("_tx_start", start_idx)
+                ed.mark_gravity("_tx_start", "left")
+                ed.mark_set("_tx_end", start_idx)
+                ed.mark_gravity("_tx_end", "right")
+                try:
+                    ed.delete(selection[0], selection[1])
+                    self.view._render(
+                        ed, result, clear=False, insert_at="_tx_end",
+                        trailing_newline=result.endswith("\n"),
+                    )
+                    decorate(ed)
+                    ed.tag_remove("sel", "1.0", "end")
+                    ed.tag_add("sel", "_tx_start", "_tx_end")
+                finally:
+                    ed.mark_unset("_tx_start", "_tx_end")
+                ed.edit_modified(True)
                 self.view.flush_note()
                 self.follow_up(key)
             else:
@@ -332,7 +367,9 @@ class NoteTools:
                 draft = self.request.get()
                 if key is None and draft.strip() == item["instructions"]:
                     draft = ""
-                window._update_note(result, "Rewrite as " + item["name"])
+                clean_name = "".join(c for c in " ".join(str(item["name"] or "").split()) if c.isprintable())
+                label = ("Rewrite as " + (clean_name or "note"))[:80]
+                window._update_note(result, label)
                 if self.view._editor:
                     self.view._editor.focus_set()
                     tools = getattr(self.view._editor, "_flow_note_tools", None)

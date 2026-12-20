@@ -163,5 +163,48 @@ class LibrarySidebarTest(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestLibrarySidebarUnit(unittest.TestCase):
+    def test_windows_wheel_delta_bisect_hit_hover_fill_and_scaled_delete_hitbox(self):
+        from flow.flow_library_tk import LibrarySidebar, _Row
+
+        lib = LibrarySidebar.__new__(LibrarySidebar)
+        lib.ask = False
+        lib._selected = None
+        lib._hovered = -1
+        lib._rows = [
+            _Row({"id": "a", "title": "A", "text": "", "at": 1}, 0, 172, "", ""),
+            _Row({"id": "b", "title": "B", "text": "", "at": 2}, 172, 344, "", ""),
+        ]
+        lib._row_bottoms = [172, 344]
+        lib._bg_items = {0: 10, 1: 11}
+        lib.canvas = mock.Mock()
+        lib.canvas.winfo_width.return_value = 300
+        lib.canvas.canvasy.side_effect = lambda y: y
+        lib.view = mock.Mock(text_scale=2.0, palette={"selected": "#eee"})
+
+        # Windows ±120 delta normalizes to 1 unit.
+        lib._wheel(mock.Mock(num=0, delta=-120))
+        lib.canvas.yview_scroll.assert_called_with(1, "units")
+        lib._wheel(mock.Mock(num=0, delta=240))
+        lib.canvas.yview_scroll.assert_called_with(-2, "units")
+
+        # bisect _hit
+        self.assertEqual(lib._hit(mock.Mock(y=10)), 0)
+        self.assertEqual(lib._hit(mock.Mock(y=200)), 1)
+        self.assertEqual(lib._hit(mock.Mock(y=400)), -1)
+
+        # Hover updates only row background fill without c.delete("all")
+        lib._hover(mock.Mock(type=tk.EventType.Motion, y=200))
+        lib.canvas.delete.assert_not_called()
+        lib.canvas.itemconfigure.assert_called_with(11, fill="#eee")
+
+        # Scaled delete hit box at text_scale=2.0 (width 66*2=132 -> x >= 168)
+        lib._delete = mock.Mock()
+        lib._open = mock.Mock()
+        lib._click(mock.Mock(x=180, y=65 * 2.0))
+        lib._delete.assert_called_once_with(0)
+        lib._open.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
