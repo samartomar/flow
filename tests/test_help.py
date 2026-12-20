@@ -758,3 +758,37 @@ class TestTheFirstRunFlagIsAProfileField(unittest.TestCase):
         self.assertFalse(hasattr(helpfile, "welcome_rows"))
 
 
+class TestHelpFittingAndOpenPathHardening(unittest.TestCase):
+    def test_fit_returns_empty_when_limit_is_zero_or_negative(self):
+        self.assertEqual(helpfile.fit("Dictation", 0), "")
+        self.assertEqual(helpfile.fit("Dictation", -5), "")
+
+    def test_fitted_caps_head_rows_with_right_column_at_max_head(self):
+        long_head = "X" * (helpfile.MAX_HEAD + 10)
+        fitted = helpfile._fitted([("head", long_head, "key")])
+        self.assertEqual(len(fitted), 1)
+        self.assertEqual(len(fitted[0][1]), helpfile.MAX_HEAD)
+
+    def test_open_path_normalizes_paths_and_rejects_non_https_or_missing_dirs(self):
+        import os
+
+        with mock.patch.object(helpfile.sys, "platform", "darwin"):
+            with self.assertRaises(OSError):
+                helpfile.open_path("http://example.com/guide")
+            with tempfile.TemporaryDirectory() as d:
+                file_path = Path(d) / "not-a-dir.txt"
+                file_path.write_text("x", encoding="utf-8")
+                with self.assertRaises(OSError):
+                    helpfile.open_path(file_path, directory=True)
+                with mock.patch("subprocess.Popen") as popen:
+                    helpfile.open_path(Path(d) / "." / "not-a-dir.txt")
+                popen.assert_called_once()
+                self.assertEqual(popen.call_args.args[0], ["open", os.path.abspath(str(file_path))])
+                self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
+            with mock.patch.object(helpfile.os, "name", "nt"), \
+                    mock.patch("subprocess.Popen") as popen:
+                helpfile.open_path("/somewhere")
+            self.assertEqual(popen.call_args.args[0], ["open", "/somewhere"])
+
+
+

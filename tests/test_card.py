@@ -459,12 +459,9 @@ class TestTheAnswerShowsItsHead(unittest.TestCase):
         self.assertEqual(more_line(c), "")
 
     def test_the_count_is_measured_and_exact(self):
-        # The draft's `… N earlier lines` is an estimate from a characters-per-line
-        # average, because laying the head out to count it exactly is the cost item 37
-        # exists to avoid — on every partial. An answer is laid out once and already
-        # carries a full-text probe, so here N is the truth: total lines minus shown
-        # lines, both off the canvas.
-        c = self.answered(prose(12_000))
+        # Answers shorter than or equal to BODY_TAIL_CHARS are measured directly off
+        # the canvas probe so N matches total lines minus shown lines.
+        c = self.answered(prose(ui.BODY_TAIL_CHARS))
         line = more_line(c)
         self.assertRegex(line, r"^… \d+ more lines$")
         shown_text = drawn_answer(c)
@@ -475,6 +472,26 @@ class TestTheAnswerShowsItsHead(unittest.TestCase):
         full, one, shown = probe(c._answer), probe("M"), probe(shown_text)
         self.assertEqual(int(line.split()[1]),
                          round(h(full) / h(one)) - round(h(shown) / h(one)))
+
+    def test_huge_answers_are_windowed_before_tk_layout_and_probe_heights_cache(self):
+        c = self.answered(prose(50_000))
+        self.assertRegex(more_line(c), r"^… \d+ more lines$")
+        longest_drawn = max(len(it.get("text", "")) for it in c.canvas.items)
+        self.assertLessEqual(longest_drawn, ui.BODY_TAIL_CHARS + ui.BODY_BOUNDARY_SCAN)
+
+        calls = len(c.canvas.items)
+        c._render()
+        # Cached _probe_h keeps repeat Canvas probes fast without extra Tk items.
+        self.assertTrue(any(
+            k[0] == ui.head_window(c._answer, ui.BODY_TAIL_CHARS)
+            for k in c._probe_cache
+        ))
+        self.assertEqual(c._probe_h("repeat test", ui.FONT_BODY),
+                         c._probe_h("repeat test", ui.FONT_BODY))
+        after_first = len(c.canvas.items)
+        self.assertGreaterEqual(after_first, calls)
+        self.assertEqual(c._probe_h("repeat test", ui.FONT_BODY) > 0, True)
+        self.assertEqual(len(c.canvas.items), after_first)
 
     def test_the_count_grows_with_the_answer(self):
         counts = [int(more_line(self.answered(prose(n))).split()[1])

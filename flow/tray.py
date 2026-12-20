@@ -27,6 +27,7 @@ level bars ending in a text cursor, `flow/assets/flow.ico`. It was the stock
 unpacked without its assets.
 """
 
+import copy
 import ctypes
 import queue
 import sys
@@ -58,6 +59,9 @@ _WM_APP = 0x8000
 _WM_TRAY = _WM_APP + 1
 _WM_TOAST_SHOW = _WM_APP + 2
 _WM_TOAST_HIDE = _WM_APP + 3
+_WM_STOP = _WM_APP + 4
+_WM_HEALTH_SYNC = _WM_APP + 5
+_WM_BALLOON_SYNC = _WM_APP + 6
 
 #: Menu command ids. Any positive int the popup can return; they mean nothing outside it.
 _ID_SHOW = 1
@@ -175,18 +179,42 @@ class _NOTIFYICONDATAW(ctypes.Structure):
     ]
 
 
-def _declare() -> None:
-    """Give ctypes the signatures, rather than letting it guess.
+_DLLS: dict[str, object] = {}
+_DECLARED = False
 
-    Without this every call is assumed to return `c_int`, and a 64-bit `HWND` does not
-    fit in one: `CreateWindowExW` came back as `OverflowError: int too long to convert`
-    from inside the tray thread, where nothing was watching. The handle-returning calls
-    are the ones that matter, and the parent handle has to be a real `HWND` too —
-    `HWND_MESSAGE` is -3, which is only meaningful once ctypes knows it is a pointer.
+
+def _dll(name: str):
+    handle = _DLLS.get(name)
+    if handle is None:
+        handle = ctypes.WinDLL(name, use_last_error=True)
+        _DLLS[name] = handle
+    return handle
+
+
+def _declare() -> tuple[object, object, object, object]:
+    """Give private WinDLL handles full 64-bit signatures without mutating `ctypes.windll`.
+
+    Without this every call is assumed to return `c_int`, and a 64-bit `HWND` or `HMENU`
+    does not fit in one: `CreateWindowExW` came back as `OverflowError: int too long to
+    convert` from inside the tray thread, where nothing was watching.
     """
-    u = ctypes.windll.user32
-    ctypes.windll.gdi32.GetStockObject.argtypes = [ctypes.c_int]
-    ctypes.windll.gdi32.GetStockObject.restype = wintypes.HANDLE
+    global _DECLARED
+    u = _dll("user32")
+    g = _dll("gdi32")
+    k = _dll("kernel32")
+    s = _dll("shell32")
+    if _DECLARED:
+        return u, g, k, s
+    g.GetStockObject.argtypes = [ctypes.c_int]
+    g.GetStockObject.restype = wintypes.HANDLE
+    k.GetModuleHandleW.restype = wintypes.HINSTANCE
+    k.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    s.Shell_NotifyIconW.restype = wintypes.BOOL
+    s.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(_NOTIFYICONDATAW)]
+    u.RegisterClassExW.restype = wintypes.ATOM
+    u.RegisterClassExW.argtypes = [ctypes.c_void_p]
+    u.UnregisterClassW.restype = wintypes.BOOL
+    u.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
     u.CreateWindowExW.restype = wintypes.HWND
     u.CreateWindowExW.argtypes = [
         wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
@@ -209,25 +237,62 @@ def _declare() -> None:
     u.DestroyIcon.restype = wintypes.BOOL
     u.DestroyIcon.argtypes = [wintypes.HICON]
     u.CreatePopupMenu.restype = wintypes.HMENU
-    u.GetSysColorBrush.restype = wintypes.HBRUSH
-    u.GetSysColorBrush.argtypes = [ctypes.c_int]
+    u.CreatePopupMenu.argtypes = []
+    u.AppendMenuW.restype = wintypes.BOOL
+    u.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+    u.DestroyMenu.restype = wintypes.BOOL
+    u.DestroyMenu.argtypes = [wintypes.HMENU]
+    u.GetCursorPos.restype = wintypes.BOOL
+    u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    u.SetForegroundWindow.restype = wintypes.BOOL
+    u.SetForegroundWindow.argtypes = [wintypes.HWND]
     u.TrackPopupMenu.restype = wintypes.BOOL
     u.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int,
                                  ctypes.c_int, ctypes.c_int, wintypes.HWND,
                                  wintypes.LPVOID]
+    u.ShowWindow.restype = wintypes.BOOL
+    u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.UpdateWindow.restype = wintypes.BOOL
+    u.UpdateWindow.argtypes = [wintypes.HWND]
+    u.GetMessageW.restype = ctypes.c_int
+    u.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                              wintypes.UINT, wintypes.UINT]
+    u.TranslateMessage.restype = wintypes.BOOL
+    u.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    u.DispatchMessageW.restype = _LRESULT
+    u.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    u.DestroyWindow.restype = wintypes.BOOL
     u.DestroyWindow.argtypes = [wintypes.HWND]
+    u.PostMessageW.restype = wintypes.BOOL
     u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
                                wintypes.WPARAM, wintypes.LPARAM]
     u.SendMessageW.restype = _LRESULT
     u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
                                wintypes.WPARAM, wintypes.LPARAM]
+    u.PostQuitMessage.restype = None
+    u.PostQuitMessage.argtypes = [ctypes.c_int]
+    u.GetSysColorBrush.restype = wintypes.HBRUSH
+    u.GetSysColorBrush.argtypes = [ctypes.c_int]
+    u.SystemParametersInfoW.restype = wintypes.BOOL
     u.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT,
                                         wintypes.LPVOID, wintypes.UINT]
     if hasattr(u, "GetDpiForWindow"):
         u.GetDpiForWindow.restype = wintypes.UINT
         u.GetDpiForWindow.argtypes = [wintypes.HWND]
-    ctypes.windll.kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
-    ctypes.windll.kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    _DECLARED = True
+    return u, g, k, s
+
+
+def _user32():
+    return _declare()[0]
+
+
+def _gdi32():
+    return _declare()[1]
+
+
+def _kernel32():
+    return _declare()[2]
 
 
 class Tray:
@@ -256,11 +321,23 @@ class Tray:
         #: The loaded base or health icon, which is ours to destroy; 0 for a stock icon.
         self._hicon = 0
         self._current_icon = 0
+        self._lock = threading.RLock()
         self.health = "ready"
         self.failure = None
+        self.mic_name = ""
+        self.agent_name = ""
+        self.pill_visible = True
         self._notification_code = ""
         self._notification_action = ""
+        self._pending_balloon: tuple[str, str, int] | None = None
         self._toast_hwnd = 0
+
+    def _get_lock(self) -> threading.RLock:
+        return self.__dict__.setdefault("_lock", threading.RLock())
+
+    def _on_tray_thread(self) -> bool:
+        thread = self.__dict__.get("_thread")
+        return thread is None or not thread.is_alive() or threading.current_thread() is thread
 
     # -- the thread that owns the window ------------------------------------
 
@@ -281,31 +358,52 @@ class Tray:
 
     def stop(self) -> None:
         """Take the icon away. Safe to call twice, and safe to call if it never worked."""
-        if not self.hwnd:
+        hwnd = self.hwnd
+        if not hwnd:
             return
+        thread = self.__dict__.get("_thread")
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            try:
+                _user32().PostMessageW(hwnd, _WM_STOP, 0, 0)
+            except OSError:
+                pass
+            thread.join(timeout=2.0)
+        else:
+            self._teardown_on_thread()
+        self.hwnd = 0
+        self._thread = None
+
+    def _teardown_on_thread(self) -> None:
+        user32 = _user32()
         try:
             self._destroy_stopped_toast()
-            _shell().Shell_NotifyIconW(_NIM_DELETE, ctypes.byref(self._icon_data()))
-            ctypes.windll.user32.DestroyWindow(self.hwnd)
-            if self._hicon:
-                ctypes.windll.user32.DestroyIcon(self._hicon)
+            if self.hwnd:
+                _shell().Shell_NotifyIconW(_NIM_DELETE, ctypes.byref(self._icon_data()))
+                user32.DestroyWindow(self.hwnd)
+                user32.UnregisterClassW(self._class, _kernel32().GetModuleHandleW(None))
+            with self._get_lock():
+                if self._hicon:
+                    user32.DestroyIcon(self._hicon)
+                    self._hicon = 0
+                self._current_icon = 0
         except OSError:
             pass
         self.hwnd = 0
-        self._hicon = 0
-        self._current_icon = 0
 
     def _icon_data(self, with_icon: bool = False) -> _NOTIFYICONDATAW:
+        with self._get_lock():
+            title = self.title
+            if with_icon:
+                self._current_icon = self._load_icon()
+            hicon = self._current_icon
         data = _NOTIFYICONDATAW()
         data.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
         data.hWnd = self.hwnd
         data.uID = 1
         data.uFlags = _NIF_MESSAGE | _NIF_ICON | _NIF_TIP
         data.uCallbackMessage = _WM_TRAY
-        if with_icon:
-            self._current_icon = self._load_icon()
-        data.hIcon = self._current_icon
-        data.szTip = self.title
+        data.hIcon = hicon
+        data.szTip = title
         return data
 
     def _load_icon(self):
@@ -316,13 +414,14 @@ class Tray:
         pixels (`scripts/make_icon.py`), and one scaled by the shell smears. Loaded from
         the file, so not `LR_SHARED`: the handle is ours, and `stop` destroys it.
         """
-        u = ctypes.windll.user32
+        u = _user32()
         side = u.GetSystemMetrics(_SM_CXSMICON) or 16
         if ICON.is_file():
             handle = u.LoadImageW(None, str(ICON), _IMAGE_ICON, side, side,
                                   _LR_LOADFROMFILE)
             if handle:
-                self._hicon = handle
+                with self._get_lock():
+                    self._hicon = handle
                 return handle
         # `MAKEINTRESOURCE`: a stock icon is identified by an integer squeezed into a
         # string pointer, which is what `LPCWSTR(id)` builds here.
@@ -347,74 +446,105 @@ class Tray:
     }
 
     def _load_health_icon(self):
-        if self._hicon:
-            ctypes.windll.user32.DestroyIcon(self._hicon)
-            self._hicon = 0
-        u = ctypes.windll.user32
+        u = _user32()
+        with self._get_lock():
+            if self._hicon:
+                u.DestroyIcon(self._hicon)
+                self._hicon = 0
+            health = self.health
         side = u.GetSystemMetrics(_SM_CXSMICON) or 16
-        data = icon_resource(self.health, _windows_theme(), side)
+        data = icon_resource(health, _windows_theme(), side)
         buffer = ctypes.create_string_buffer(data)
         handle = u.CreateIconFromResourceEx(
             buffer, len(data), True, 0x00030000, side, side, 0)
         if handle:
-            self._hicon = handle
+            with self._get_lock():
+                self._hicon = handle
             return handle
         return self._load_icon()
+
+    def _apply_health_sync(self) -> None:
+        hicon = self._load_health_icon()
+        with self._get_lock():
+            self._current_icon = hicon
+        data = self._icon_data()
+        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+
+    def _apply_balloon_sync(self) -> None:
+        with self._get_lock():
+            pending = self.__dict__.get("_pending_balloon")
+            self._pending_balloon = None
+        if pending is None:
+            return
+        info, title, flags = pending
+        data = self._icon_data()
+        data.uFlags |= _NIF_INFO
+        data.szInfo = info
+        data.szInfoTitle = title
+        data.dwInfoFlags = flags
+        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
 
     def set_health(self, health: str, failure: dict | None = None) -> None:
         """Show one of the five states in the icon, tooltip and menu."""
         if health not in self._HEALTH_WORD:
             raise ValueError(f"unknown health: {health}")
-        self.health = health
-        self.failure = failure
         cause = self._CAUSE_WORD.get(failure.get("code", ""), "") if failure else ""
-        self.title = f"Flow: {cause or self._HEALTH_WORD[health]}"
-        self._current_icon = self._load_health_icon()
-        data = self._icon_data()
-        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+        with self._get_lock():
+            self.health = health
+            self.failure = failure
+            self.title = f"Flow: {cause or self._HEALTH_WORD[health]}"
+        if self._on_tray_thread():
+            self._apply_health_sync()
+        else:
+            _user32().PostMessageW(self.hwnd, _WM_HEALTH_SYNC, 0, 0)
 
     def notify(self, failure: dict) -> None:
         """Show a cause-only notification, with two independent actions for a crash."""
         code = failure["code"]
-        if code == "core_crashed" and code == self._notification_code:
-            return
-        if self._notification_code == "core_crashed" and code != "core_crashed":
-            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
-        self._notification_code = code
-        self._notification_action = failure["fix"]["action"]
+        with self._get_lock():
+            if code == "core_crashed" and code == self._notification_code:
+                return
+            was_crashed = self._notification_code == "core_crashed"
+            self._notification_code = code
+            self._notification_action = failure["fix"]["action"]
+            health_word = self._HEALTH_WORD[self.health]
+            if code != "core_crashed":
+                self._pending_balloon = (
+                    failure["sentence"], f"Flow: {health_word}", _NIIF_WARNING)
+        if was_crashed and code != "core_crashed":
+            _user32().PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
         if code == "core_crashed":
-            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_TOAST_SHOW, 0, 0)
+            _user32().PostMessageW(self.hwnd, _WM_TOAST_SHOW, 0, 0)
             return
-        data = self._icon_data()
-        data.uFlags |= _NIF_INFO
-        data.szInfo = failure["sentence"]
-        data.szInfoTitle = f"Flow: {self._HEALTH_WORD[self.health]}"
-        data.dwInfoFlags = _NIIF_WARNING
-        _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
+        if self._on_tray_thread():
+            self._apply_balloon_sync()
+        else:
+            _user32().PostMessageW(self.hwnd, _WM_BALLOON_SYNC, 0, 0)
 
     def withdraw(self, code: str) -> None:
-        if code != self._notification_code:
-            return
+        with self._get_lock():
+            if code != self._notification_code:
+                return
+            self._notification_code = self._notification_action = ""
+            if code != "core_crashed":
+                self._pending_balloon = ("", "", 0)
         if code == "core_crashed":
-            ctypes.windll.user32.PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
+            _user32().PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
+        elif self._on_tray_thread():
+            self._apply_balloon_sync()
         else:
-            data = self._icon_data()
-            data.uFlags |= _NIF_INFO
-            data.szInfo = ""
-            data.szInfoTitle = ""
-            _shell().Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data))
-        self._notification_code = self._notification_action = ""
+            _user32().PostMessageW(self.hwnd, _WM_BALLOON_SYNC, 0, 0)
 
     def _destroy_stopped_toast(self) -> None:
         hwnd = getattr(self, "_toast_hwnd", 0)
         if hwnd:
-            ctypes.windll.user32.DestroyWindow(hwnd)
+            _user32().DestroyWindow(hwnd)
             self._toast_hwnd = 0
 
     def _create_stopped_toast(self) -> None:
         """Create a native topmost toast on the tray thread, never with dictated text."""
         self._destroy_stopped_toast()
-        u = ctypes.windll.user32
+        u = _user32()
         dpi = u.GetDpiForWindow(self.hwnd) if hasattr(u, "GetDpiForWindow") else 96
         scale = (dpi or 96) / 96
         size = lambda value: round(value * scale)
@@ -428,7 +558,7 @@ class Tray:
         if not toast:
             return
         self._toast_hwnd = toast
-        font = ctypes.windll.gdi32.GetStockObject(_DEFAULT_GUI_FONT)
+        font = _gdi32().GetStockObject(_DEFAULT_GUI_FONT)
         controls = []
         for text, left, top, w, h in (
                 ("Flow", 16, 10, 332, 18),
@@ -460,18 +590,17 @@ class Tray:
         if not self._ok:
             return
         msg = wintypes.MSG()
-        user32 = ctypes.windll.user32
+        user32 = _user32()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
     def _build(self) -> bool:
-        _declare()
-        user32 = ctypes.windll.user32
+        user32, _gdi32_h, kernel32, shell32 = _declare()
         cls = _WNDCLASSEXW()
         cls.cbSize = ctypes.sizeof(_WNDCLASSEXW)
         cls.lpfnWndProc = self._proc
-        cls.hInstance = ctypes.windll.kernel32.GetModuleHandleW(None)
+        cls.hInstance = kernel32.GetModuleHandleW(None)
         cls.hbrBackground = user32.GetSysColorBrush(5)
         cls.lpszClassName = self._class
         if not user32.RegisterClassExW(ctypes.byref(cls)):
@@ -482,9 +611,21 @@ class Tray:
             0, self._class, self.title, 0, 0, 0, 0, 0,
             wintypes.HWND(_HWND_MESSAGE), None, cls.hInstance, None)
         if not self.hwnd:
+            user32.UnregisterClassW(self._class, cls.hInstance)
             return False
-        return bool(_shell().Shell_NotifyIconW(
+        ok = bool(shell32.Shell_NotifyIconW(
             _NIM_ADD, ctypes.byref(self._icon_data(with_icon=True))))
+        if not ok:
+            with self._get_lock():
+                if self._hicon:
+                    user32.DestroyIcon(self._hicon)
+                    self._hicon = 0
+                self._current_icon = 0
+            user32.DestroyWindow(self.hwnd)
+            self.hwnd = 0
+            user32.UnregisterClassW(self._class, cls.hInstance)
+            return False
+        return True
 
     # -- what the shell tells us --------------------------------------------
 
@@ -493,6 +634,21 @@ class Tray:
 
         Everything it decides goes on the queue; the UI acts on it from its own loop.
         """
+        if message == _WM_STOP:
+            self._teardown_on_thread()
+            return 0
+        if message == _WM_HEALTH_SYNC:
+            try:
+                self._apply_health_sync()
+            except Exception as exc:  # pragma: no cover - belt for a callback
+                print(f"flow: tray health failed: {exc}", file=sys.stderr, flush=True)
+            return 0
+        if message == _WM_BALLOON_SYNC:
+            try:
+                self._apply_balloon_sync()
+            except Exception as exc:  # pragma: no cover - belt for a callback
+                print(f"flow: tray balloon failed: {exc}", file=sys.stderr, flush=True)
+            return 0
         if message in (_WM_TOAST_SHOW, _WM_TOAST_HIDE) or (
                 message == _WM_COMMAND and hwnd == getattr(self, "_toast_hwnd", 0)):
             try:
@@ -504,7 +660,9 @@ class Tray:
                     command = wparam & 0xFFFF
                     if command in (_ID_TOAST_REPORT, _ID_TOAST_RESTART):
                         self.events.put(REPORT if command == _ID_TOAST_REPORT else RESTART)
-                        self.withdraw(self._notification_code)
+                        with self._get_lock():
+                            code = self._notification_code
+                        self.withdraw(code)
             except Exception as exc:  # pragma: no cover - belt for a callback
                 print(f"flow: tray toast failed: {exc}", file=sys.stderr, flush=True)
             return 0
@@ -515,9 +673,13 @@ class Tray:
                     self.events.put(SHOW)
                 elif event == _WM_RBUTTONUP:
                     self._popup()
-                elif event == _NIN_BALLOONUSERCLICK and self._notification_action:
-                    self.events.put("fix:" + self._notification_action)
-                    self.withdraw(self._notification_code)
+                elif event == _NIN_BALLOONUSERCLICK:
+                    with self._get_lock():
+                        action = self._notification_action
+                        code = self._notification_code
+                    if action:
+                        self.events.put("fix:" + action)
+                        self.withdraw(code)
             except Exception as exc:  # pragma: no cover - belt for a callback
                 # Nothing may escape a ctypes callback: Windows called us, and an
                 # exception unwinding into its stack is undefined at best. Printed
@@ -529,40 +691,46 @@ class Tray:
             if hwnd == getattr(self, "_toast_hwnd", 0):
                 self._toast_hwnd = 0
             elif hwnd == self.hwnd:
-                ctypes.windll.user32.PostQuitMessage(0)
+                _user32().PostQuitMessage(0)
             return 0
-        return ctypes.windll.user32.DefWindowProcW(
+        return _user32().DefWindowProcW(
             wintypes.HWND(hwnd), wintypes.UINT(message),
             wintypes.WPARAM(wparam), wintypes.LPARAM(lparam))
 
     def _popup(self) -> None:
         """Show the complete menu; its command becomes one UI-queue event."""
-        user32 = ctypes.windll.user32
+        user32 = _user32()
         menu = user32.CreatePopupMenu()
         if not menu:
             return
         microphones = None
+        attached = False
+        with self._get_lock():
+            health = self.health
+            failure = copy.deepcopy(self.failure) if self.failure else None
+            mic_name = getattr(self, "mic_name", "")
+            agent_name = getattr(self, "agent_name", "")
+            pill_visible = getattr(self, "pill_visible", True)
         try:
-            stopped = self.health == "stopped"
+            stopped = health == "stopped"
             if stopped:
                 heading = "Dictation has stopped"
-            elif self.failure:
-                heading = self._CAUSE_WORD.get(self.failure["code"],
-                                               self._HEALTH_WORD[self.health]).capitalize()
+            elif failure:
+                heading = self._CAUSE_WORD.get(failure["code"],
+                                               self._HEALTH_WORD[health]).capitalize()
             else:
-                heading = self._HEALTH_WORD[self.health]
+                heading = self._HEALTH_WORD[health]
             user32.AppendMenuW(menu, _MF_STRING | _MF_GRAYED, 0, heading)
-            details = " · ".join(value for value in (
-                getattr(self, "mic_name", ""), getattr(self, "agent_name", "")) if value)
-            if details and not self.failure:
+            details = " · ".join(value for value in (mic_name, agent_name) if value)
+            if details and not failure:
                 user32.AppendMenuW(menu, _MF_STRING | _MF_GRAYED, 0, details)
-            if self.failure and not stopped:
+            if failure and not stopped:
                 user32.AppendMenuW(menu, _MF_STRING | _MF_GRAYED, 0,
-                                   self.failure["sentence"])
-            if self.failure is not None:
+                                   failure["sentence"])
+            if failure is not None:
                 user32.AppendMenuW(menu, _MF_STRING, _ID_FIX,
-                                   self.failure["fix"]["label"])
-                if self.failure["code"] == "core_crashed":
+                                   failure["fix"]["label"])
+                if failure["code"] == "core_crashed":
                     user32.AppendMenuW(menu, _MF_STRING, _ID_REPORT, "Report the crash…")
             user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, _MF_STRING, _ID_HOME, "Open Flow")
@@ -571,18 +739,18 @@ class Tray:
                                    "Open notes\tAlt+Shift+S")
                 user32.AppendMenuW(menu, _MF_STRING, _ID_PASTE_LAST,
                                    "Paste last\tAlt+Shift+Z")
-                show_flags = _MF_STRING | (_MF_CHECKED if getattr(self, "pill_visible", True) else 0)
+                show_flags = _MF_STRING | (_MF_CHECKED if pill_visible else 0)
                 user32.AppendMenuW(menu, show_flags, _ID_SHOW, "Show the pill")
                 microphones = user32.CreatePopupMenu()
                 if microphones:
-                    if getattr(self, "mic_name", ""):
+                    if mic_name:
                         user32.AppendMenuW(microphones, _MF_STRING | _MF_GRAYED,
-                                           0, self.mic_name)
+                                           0, mic_name)
                         user32.AppendMenuW(microphones, _MF_SEPARATOR, 0, None)
                     user32.AppendMenuW(microphones, _MF_STRING, _ID_MICROPHONE,
                                        "Choose microphone…")
-                    user32.AppendMenuW(menu, _MF_STRING | _MF_POPUP,
-                                       microphones, "Microphone")
+                    attached = bool(user32.AppendMenuW(
+                        menu, _MF_STRING | _MF_POPUP, microphones, "Microphone"))
                 user32.AppendMenuW(menu, _MF_STRING, _ID_HIDE_HOUR,
                                    "Hide the pill for an hour")
             user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
@@ -596,7 +764,7 @@ class Tray:
                 point.x, point.y, 0, self.hwnd, None)
             user32.PostMessageW(self.hwnd, 0, 0, 0)
         finally:
-            if microphones:
+            if microphones and not attached:
                 user32.DestroyMenu(microphones)
             user32.DestroyMenu(menu)
         events = {
@@ -607,8 +775,8 @@ class Tray:
         }
         if chosen in events:
             self.events.put(events[chosen])
-        elif chosen == _ID_FIX and self.failure:
-            action = self.failure["fix"]["action"]
+        elif chosen == _ID_FIX and failure:
+            action = failure["fix"]["action"]
             self.events.put(RESTART if action == "restart_dictation" else "fix:" + action)
 
 
@@ -625,24 +793,50 @@ class _ActionQueue:
     def empty(self) -> bool:
         return self._events.empty()
 
+    @staticmethod
+    def _surface_attr(surface, name: str):
+        if name in getattr(surface, "__dict__", {}):
+            return surface.__dict__[name]
+        if hasattr(type(surface), name):
+            return getattr(surface, name)
+        return None
+
     def get_nowait(self):
-        icon = self._surface._tray
-        snapshot = getattr(self._surface, "_snapshot", None) or {}
+        icon = self._surface_attr(self._surface, "_tray")
+        snapshot = self._surface_attr(self._surface, "_snapshot") or {}
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        hidden = bool(self._surface_attr(self._surface, "_hidden"))
         if icon is not None:
-            icon.pill_visible = snapshot.get("pill", {}).get(
-                "shown", not self._surface._hidden)
-            icon.mic_name = snapshot.get("mic", {}).get("name", "")
-            icon.agent_name = snapshot.get("agent", {}).get("name", "")
+            with icon._get_lock():
+                icon.pill_visible = snapshot.get("pill", {}).get("shown", not hidden)
+                icon.mic_name = snapshot.get("mic", {}).get("name", "")
+                icon.agent_name = snapshot.get("agent", {}).get("name", "")
         while True:
             event = self._events.get_nowait()
             if event == OPEN_NOTES:
-                self._surface._open_notes()
+                open_notes = self._surface_attr(self._surface, "_open_notes")
+                if callable(open_notes):
+                    open_notes()
+                else:
+                    open_home = self._surface_attr(self._surface, "_open_home")
+                    if callable(open_home):
+                        open_home("notes")
             elif event in (SETTINGS, MICROPHONE):
-                self._surface._open_home("settings")
+                open_home = self._surface_attr(self._surface, "_open_home")
+                if callable(open_home):
+                    open_home("settings")
             elif event == HIDE_HOUR:
-                self._surface._hide_for_hour()
+                hide_hour = self._surface_attr(self._surface, "_hide_for_hour")
+                if callable(hide_hour):
+                    hide_hour()
+                else:
+                    hide_tray = self._surface_attr(self._surface, "hide_to_tray")
+                    if callable(hide_tray):
+                        hide_tray()
                 if icon is not None:
-                    icon.pill_visible = False
+                    with icon._get_lock():
+                        icon.pill_visible = False
             else:
                 return event
 
@@ -655,7 +849,7 @@ def bind(surface) -> None:
 
 
 def _shell():
-    return ctypes.windll.shell32
+    return _declare()[3]
 
 
 def _windows_theme() -> str:

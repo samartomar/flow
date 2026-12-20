@@ -146,7 +146,7 @@ class TestTheTrayWearsIt(unittest.TestCase):
         fake = mock.Mock()
         fake.GetSystemMetrics.return_value = 24
         fake.LoadImageW.return_value = 0x1234
-        with mock.patch.object(ctypes.windll, "user32", fake):
+        with mock.patch.object(tray, "_user32", return_value=fake):
             handle = t._load_icon()
         self.assertEqual(handle, 0x1234)
         self.assertEqual(t._hicon, 0x1234)
@@ -160,7 +160,7 @@ class TestTheTrayWearsIt(unittest.TestCase):
         fake = mock.Mock()
         fake.GetSystemMetrics.return_value = 16
         fake.LoadImageW.side_effect = [0, 0x77]
-        with mock.patch.object(ctypes.windll, "user32", fake):
+        with mock.patch.object(tray, "_user32", return_value=fake):
             handle = t._load_icon()
         self.assertEqual(handle, 0x77)
         self.assertEqual(t._hicon, 0, "a stock icon is not ours to destroy")

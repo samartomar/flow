@@ -469,16 +469,16 @@ class TestOpeningAThingWithoutStartfile(unittest.TestCase):
         for platform, opener in (("darwin", "open"), ("linux", "xdg-open")):
             with self.subTest(platform=platform):
                 with mock.patch.object(sys, "platform", platform), \
-                        mock.patch("subprocess.run") as run:
+                        mock.patch("subprocess.Popen") as popen:
                     helpmod.open_path("/somewhere")
-                self.assertEqual(run.call_args.args[0], [opener, "/somewhere"])
+                self.assertEqual(popen.call_args.args[0], [opener, "/somewhere"])
 
     def test_a_failure_still_arrives_as_the_oserror_the_menu_reports(self):
         # Both callers catch OSError and put the reason on the bubble. A
         # CalledProcessError escaping instead would take the pill's menu handler with it.
         with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch("subprocess.run",
-                           side_effect=subprocess.CalledProcessError(1, "open")):
+                mock.patch("subprocess.Popen",
+                           side_effect=OSError("spawn failed")):
             with self.assertRaises(OSError):
                 helpmod.open_path("/somewhere")
 

@@ -17,16 +17,19 @@ import math
 import os
 import queue
 import sys
+import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
 import traceback
+import webbrowser
 from collections import deque
 from pathlib import Path
 
 from .edits import enter_word
 from . import glyphs
 from .help import (
+    MAX_NOTE,
     fit,
     TITLE as TITLE_DEFAULT,
     open_guide,
@@ -177,6 +180,7 @@ if sys.platform == "win32":
         classify,
         foreground_hwnd,
         owned_by_flow,
+        set_clipboard_text,
         take_warnings,
         window_alive,
         window_pid,
@@ -222,6 +226,8 @@ else:
 
     def take_warnings() -> list[str]:
         return []
+
+    set_clipboard_text = None
 
     # The compact pill's pin (flow/ui_compact.py) and its three questions, with the
     # answers a body with no hands has: no window to keep, to find, or to bring forward.
@@ -288,6 +294,40 @@ def toplevel_hwnd(win) -> int:
     return _user32.GetParent(win.winfo_id()) or 0
 
 
+_OBJC_RUNTIME = None
+_OBJC_PROTOS: dict[tuple, object] = {}
+_OBJC_CLASSES: dict[bytes, object] = {}
+_OBJC_SELS: dict[bytes, object] = {}
+
+
+def _objc_runtime():
+    global _OBJC_RUNTIME
+    if _OBJC_RUNTIME is None:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+        def cls(name: bytes):
+            got = _OBJC_CLASSES.get(name)
+            if got is None:
+                got = objc.objc_getClass(name)
+                _OBJC_CLASSES[name] = got
+            return got
+
+        def sel(name: bytes):
+            got = _OBJC_SELS.get(name)
+            if got is None:
+                got = objc.sel_registerName(name)
+                _OBJC_SELS[name] = got
+            return got
+
+        _OBJC_RUNTIME = (objc, cls, sel)
+    return _OBJC_RUNTIME
+
+
 def _objc_send(restype, *argtypes):
     """`objc_msgSend` with a declared signature, or None off a Mac. Declared per call
     shape because on arm64 the variadic trampoline must be called through the exact
@@ -295,15 +335,14 @@ def _objc_send(restype, *argtypes):
     if sys.platform != "darwin":
         return None
     try:
-        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
-        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
-        objc.objc_getClass.restype = ctypes.c_void_p
-        objc.objc_getClass.argtypes = [ctypes.c_char_p]
-        objc.sel_registerName.restype = ctypes.c_void_p
-        objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(
-            ("objc_msgSend", objc))
-        return fn, objc.objc_getClass, objc.sel_registerName
+        objc, cls, sel = _objc_runtime()
+        key = (restype, argtypes)
+        fn = _OBJC_PROTOS.get(key)
+        if fn is None:
+            fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(
+                ("objc_msgSend", objc))
+            _OBJC_PROTOS[key] = fn
+        return fn, cls, sel
     except (AttributeError, OSError):
         return None
 
@@ -342,10 +381,24 @@ _CORNERS = {
 }
 
 
-def _ns_window_of(win, size=None):
-    """The NSWindow behind Tk window `win`, found by its frame: Tk exposes no handle
-    to it, and the size plus left edge in points is unique among Flow's windows.
-    `size` is the size just asked of `geometry`, which `winfo_*` may not report yet."""
+def _safe_root_xy(win) -> tuple[int | None, int | None]:
+    def _read(name: str) -> int | None:
+        try:
+            val = getattr(win, name)()
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return int(val)
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            pass
+        return None
+
+    return _read("winfo_rootx"), _read("winfo_rooty")
+
+
+def _ns_window_of(win, size=None, origin=None):
+    """The NSWindow behind Tk window `win`, found by its frame `(w, h, x, y)`.
+    `size` is the size just asked of `geometry`, which `winfo_*` may not report yet.
+    `origin` optionally supplies `(x, y)` in Tk screen points when `winfo_root*` has
+    not settled or is unavailable."""
     got = _objc_send(ctypes.c_void_p)
     count = _objc_send(ctypes.c_ulong)
     at = _objc_send(ctypes.c_void_p, ctypes.c_ulong)
@@ -354,23 +407,30 @@ def _ns_window_of(win, size=None):
         return None
     send, cls, sel = got
     w, h = size or (win.winfo_width(), win.winfo_height())
-    x = win.winfo_rootx()
+    x, y = origin if origin is not None else _safe_root_xy(win)
+    screens = _mac_screens() if y is not None else []
+    primary_h = screens[0][0][3] if screens else None
     app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
     windows = send(app, sel(b"windows")) if app else None
     if not windows:
         return None
-    best = None
+    best_x = None
+    best_size = None
     for i in range(count[0](windows, sel(b"count"))):
         ns = at[0](windows, sel(b"objectAtIndex:"), i)
         f = frame_of[0](ns, sel(b"frame"))
         if round(f.w) == w and round(f.h) == h:
-            if round(f.x) == x:
-                return ns
-            best = best or ns
-    return best
+            if x is not None and round(f.x) == x:
+                if y is not None and primary_h is not None:
+                    fy = round(primary_h - f.y - f.h)
+                    if fy == y:
+                        return ns
+                best_x = best_x or ns
+            best_size = best_size or ns
+    return best_x or best_size
 
 
-def mac_shape(win, pieces, size=None) -> bool:
+def mac_shape(win, pieces, size=None, origin=None) -> bool:
     """Cut a Tk window on a Mac to the union of rounded rectangles.
 
     Why: Tk on Aqua cannot draw a transparent pixel. `-transparent` with
@@ -397,7 +457,7 @@ def mac_shape(win, pieces, size=None) -> bool:
     send, cls, sel = got
     try:
         win.update_idletasks()
-        ns = _ns_window_of(win, size)
+        ns = _ns_window_of(win, size, origin=origin)
         if not ns:
             return False
         view = send(ns, sel(b"contentView"))
@@ -504,7 +564,7 @@ def _nearest_screen(x: int, y: int, screens) -> tuple[tuple, tuple]:
 _PANEL_BEHAVIOR = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8)
 
 
-def mac_panel(win, size=None, *, ignore_mouse: bool = False) -> bool:
+def mac_panel(win, size=None, *, ignore_mouse: bool = False, origin=None) -> bool:
     """Make Tk window `win` behave as a non-activating NSPanel on a Mac.
 
     Tk 9 always makes a `TKWindow` — its `MacWindowStyle` takes `nonActivating` and
@@ -526,7 +586,7 @@ def mac_panel(win, size=None, *, ignore_mouse: bool = False) -> bool:
     send, cls, sel = got
     try:
         win.update_idletasks()
-        ns = _ns_window_of(win, size)
+        ns = _ns_window_of(win, size, origin=origin)
         if not ns:
             return False
         took = False
@@ -2342,18 +2402,30 @@ def head_window(text: str, budget: int) -> str:
 
 
 def _round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
-    """Rounded rectangle via a smoothed polygon — no image assets, no dependency.
+    """Rounded rectangle via native `round_rect` when supported, or a smoothed polygon.
 
     `r` is one radius for all four corners, or `(top_left, top_right, bottom_right,
     bottom_left)` for a mix — a docked pill or panel squares off only the corners on
-    the seam it shares, and a smoothed polygon squares a corner cleanly the moment its
-    two control points collapse onto the corner itself (`r=0` there).
+    the seam it shares. When `c` is a `TeeCanvas`, the Tk hit-testing polygon is drawn
+    on `c._c` while `round_rect` is recorded for `GdiCanvas`, skipping `_tk_smooth`
+    spline tessellation on replay.
     """
+    if callable(getattr(type(c), "round_rect", None)) or (
+            "round_rect" in getattr(c, "__dict__", {}) and callable(c.round_rect)):
+        return c.round_rect(x1, y1, x2, y2, r, **kw)
     tl, tr, br, bl = (r, r, r, r) if isinstance(r, (int, float)) else r
     pts = [
         x1 + tl, y1, x2 - tr, y1, x2, y1, x2, y1 + tr, x2, y2 - br, x2, y2,
         x2 - br, y2, x1 + bl, y2, x1, y2, x1, y2 - bl, x1, y1 + tl, x1, y1,
     ]
+    if isinstance(c, paint.TeeCanvas):
+        item = c._c.create_polygon(pts, smooth=True, **kw)
+        tags = kw.get("tags") or ()
+        if isinstance(tags, str):
+            tags = (tags,)
+        c._items.append((item, tuple(tags), "round_rect", (x1, y1, x2, y2, r), dict(kw)))
+        c.dirty = True
+        return item
     return c.create_polygon(pts, smooth=True, **kw)
 
 
@@ -2679,6 +2751,17 @@ COMMAND_GLYPHS = {
 }
 
 
+def _bind_hit(c: tk.Canvas, tag: str, command) -> None:
+    """Bind `<Button-1>` for `tag` once per canvas, dispatching the latest `command`."""
+    hits = c.__dict__.setdefault("_flow_hits", {})
+    hits[tag] = command
+    bound = c.__dict__.setdefault("_flow_hit_bound", set())
+    if tag in bound:
+        return
+    bound.add(tag)
+    c.tag_bind(tag, "<Button-1>", lambda _e, t=tag: hits[t]())
+
+
 def _row_icons(c: tk.Canvas, pill, x: float, mid: float, tags="row") -> float:
     """Settings, voice and mode, between the meter and the status word.
 
@@ -2696,18 +2779,15 @@ def _row_icons(c: tk.Canvas, pill, x: float, mid: float, tags="row") -> float:
         return x
     mode = getattr(session, "mode", DICTATE)
 
-    # Once per canvas, not once per frame. `tag_bind` registers a fresh Tcl command
-    # on every call and Tkinter frees none of them until the widget is destroyed
-    # (`Misc._bind` -> `_register`), so three binds on a 30 ms repaint were ~100 leaked
-    # commands a second for as long as the pill was up. A tag binding outlives the
-    # items that carry the tag, so binding once is also all a canvas ever needed.
-    bound = c.__dict__.setdefault("_flow_hit_bound", set())
-
     def hit(tag: str, command) -> None:
-        if tag in bound:
-            return
-        bound.add(tag)
-        c.tag_bind(tag, "<Button-1>", lambda _e: command())
+        def on_hit() -> None:
+            try:
+                pill._hit_control = True
+            except Exception:
+                pass
+            command()
+
+        _bind_hit(c, tag, on_hit)
 
     _gear(c, x + ICON_SIZE / 2, mid, ICON_SETTINGS, ("row-gear", tags))
     hit("row-gear", getattr(pill, "open_settings", lambda: None))
@@ -2772,20 +2852,22 @@ def _panel_chrome(c: tk.Canvas, w: int, h: int, radius, ring_color: str,
 
 
 def _copy_to_clipboard(widget, text: str) -> str:
-    """Text onto Tk's own clipboard, returning what went wrong, or "".
+    """Text onto the clipboard, returning what went wrong, or "".
 
-    Tk's clipboard rather than `inject`'s Win32 one — it is the same three
-    declared dependencies on every OS, and it is the whole of Lite's handoff.
-    `Pill._copy` was the only caller until the compact panel's Copy chip needed
-    the same transaction; the helper moved here rather than being copied
-    (decisions.md, the sibling-surface rule).
-
-    `update_idletasks`, not `update`: Tk owns the selection while the
-    interpreter lives and the copy has to be flushed out to the OS, but a full
-    `update` from inside `_tick` would service the pending `after` callbacks
-    and re-enter the frame pump. Idle tasks are what needs draining here, and
-    they are not timers.
+    On Windows in full mode, routes through `inject.set_clipboard_text(...,
+    exclude_history=True)` so Clipboard History and Cloud Sync exclusions apply
+    consistently. Elsewhere and in Lite (or test stubs overriding `clipboard_append`),
+    uses Tk's clipboard with `update_idletasks` to flush without re-entering `_tick`.
     """
+    if (sys.platform == "win32" and set_clipboard_text is not None
+            and getattr(widget, "lite", False) is not True
+            and "clipboard_append" not in getattr(widget, "__dict__", {})):
+        try:
+            if set_clipboard_text(text, exclude_history=True):
+                return ""
+            return "could not copy: clipboard unavailable"
+        except OSError as exc:
+            return f"could not copy: {exc}"
     try:
         widget.clipboard_clear()
         widget.clipboard_append(text)
@@ -2935,6 +3017,16 @@ class Pill(tk.Tk):
     _press_moved = False
     _press_talking = False
     _press_timer = None
+    _hit_control = False
+    _handsfree = False
+    no_activate = False
+    desktop = None
+    _last_ignored_hwnd = None
+    _async_clis = False
+    _clis_resolving = False
+    _clis_dirty = False
+    _popup_opened_window = False
+    _active_popup = None
     #: And once more for the settings menu's newest row, which asks the live chord what
     #: gesture it is. `--no-hotkeys` leaves this None for real, so the default is not a
     #: fixture convenience — it is the shipped value on one of the supported launches.
@@ -3057,6 +3149,11 @@ class Pill(tk.Tk):
         self._dots_frame = 0
         self._tint = 0.0
         self._clis: list | None = None  # PATH lookup, deferred and then kept (`_resolved`)
+        self._async_clis = True
+        self._clis_lock = threading.Lock()
+        self._clis_resolving = False
+        self._clis_dirty = False
+        self._resolve_clis_async()
         #: Built on first use, then kept — see `_open_commands`.
         self._help: HelpWindow | None = None
         self._alive = True
@@ -3074,8 +3171,9 @@ class Pill(tk.Tk):
         #: The monitor the stack is placed against, as the two rectangles FluidVoice
         #: places against — `full` for centring, `work` for standing on. Refreshed from
         #: the pointer's monitor in `_sync_monitor`; see `_pointer_monitor`.
-        self.full, self.work = _pointer_monitor(
-            self.winfo_screenwidth(), self.winfo_screenheight(), self)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.desktop = _virtual_desktop(sw, sh)
+        self.full, self.work = _pointer_monitor(sw, sh, self)
         # `pill_w` and not `PILL_W`: with the mic view restored the window opens at
         # `MIC_W`, and opening at one width to be resized on the first frame is the
         # jump `_sync_shell` exists to prevent everywhere else.
@@ -3180,12 +3278,8 @@ class Pill(tk.Tk):
         # stopped taking focus — a shortcut that silently does nothing is worse than
         # none — so quit moved to the hotkey table, which does not need focus at all.
 
-        # Both windows exist now, which is the earliest either has a handle to set a
-        # style on. Reported rather than assumed: see `_no_activate`. Built as a list
-        # first because `all()` over a generator stops at the first False — which would
-        # mean a pill that failed silently took the bubble down with it, unstyled.
-        applied = [_no_activate(win) for win in (self, self.bubble, self.card)]
-        self.no_activate = all(applied)
+        # The pill is the sole toplevel window; `bubble` and `card` are Frames inside it.
+        self.no_activate = _no_activate(self)
 
         self._draw()
         # And handed over, rather than waited 30 ms for. The window is already mapped
@@ -3208,11 +3302,10 @@ class Pill(tk.Tk):
             self._drag = (e.x_root - self.x, e.y_root - self.y)
 
         def drag(e):
-            # `self.work` and `e.*_root` are Windows' pixels; `pill_w` and `PILL_H` are
-            # this file's. The clamp has to be done in one of the two, and device is the
-            # one the answer is stored in — `self.x`/`self.y` are what `geometry` takes.
-            left, top, right, bottom = self.work
-            w, h = dev(self.pill_w), dev(PILL_H)
+            if self._press_talking or self._hit_control:
+                return
+            left, top, right, bottom = self.desktop or self.work
+            w, h = dev(self.pill_w), dev(self._shell_h)
             self.x = max(left, min(e.x_root - self._drag[0], right - w))
             self.y = max(top, min(e.y_root - self._drag[1], bottom - h))
             self.geometry(f"{w}x{h}+{self.x}+{self.y}")
@@ -3231,6 +3324,12 @@ class Pill(tk.Tk):
         also toggled listening**. That was there before hold-to-talk and is fixed by the
         same change: a click is judged on release, like a button anywhere else.
         """
+        if self._hit_control:
+            self._hit_control = False
+            self._press_at = None
+            self._press_moved = False
+            self._press_talking = False
+            return
         self._press_at = time.perf_counter()
         self._press_xy = (e.x_root, e.y_root)
         self._press_moved = False
@@ -3261,6 +3360,13 @@ class Pill(tk.Tk):
         if self._press_timer is not None:
             self.after_cancel(self._press_timer)
             self._press_timer = None
+        if self._hit_control:
+            self._hit_control = False
+            self._press_at = None
+            self._press_talking = False
+            return
+        if self._press_at is None:
+            return
         talking, moved = self._press_talking, self._press_moved
         self._press_at = None
         self._press_talking = False
@@ -3322,8 +3428,9 @@ class Pill(tk.Tk):
             # capture, so falling through to `pause()` would do the damage anyway.
             self._talk_end(send=False)
             return
-        if self.armed:
+        if self.armed or self._handsfree:
             self.armed = False
+            self._handsfree = False
             self._disarmed_since = time.perf_counter()  # starts the 8 s idle dim
             self.session.pause()
         else:
@@ -3337,6 +3444,7 @@ class Pill(tk.Tk):
                 self._draw()
                 return
             self.armed = True
+            self._handsfree = True
             self._disarmed_since = None  # an actively-capturing pill never dims
         self._draw()
 
@@ -3503,6 +3611,39 @@ class Pill(tk.Tk):
             else:
                 self.attributes("-alpha", target)
 
+    def _show_popup(self, menu, x: int, y: int, *, restore_focus: bool = True) -> None:
+        """Post `menu` at `(x, y)`, borrowing foreground when `no_activate` is set."""
+        prev_popup = self.__dict__.get("_active_popup")
+        if prev_popup is not None:
+            self._active_popup = None
+            destroy_prev = getattr(prev_popup, "destroy", None)
+            if callable(destroy_prev):
+                try:
+                    destroy_prev()
+                except tk.TclError:
+                    pass
+        borrow = bool(self.__dict__.get(
+            "no_activate", not self.lite and sys.platform == "win32"))
+        previous = foreground_hwnd() if (borrow and restore_focus) else 0
+        self._popup_opened_window = False
+        if borrow:
+            _user32.SetForegroundWindow(toplevel_hwnd(self))
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+            destroy = getattr(menu, "destroy", None)
+            if sys.platform in ("win32", "darwin"):
+                if callable(destroy):
+                    try:
+                        destroy()
+                    except tk.TclError:
+                        pass
+            else:
+                self._active_popup = menu
+            if previous and restore_focus and not self.__dict__.get("_popup_opened_window", False):
+                _user32.SetForegroundWindow(previous)
+
     def _menu(self, e) -> None:
         """The right-click menu: six rows, each showing its own current value.
 
@@ -3553,31 +3694,7 @@ class Pill(tk.Tk):
         self._help_menu(m)
         m.add_separator()
         m.add_command(label="Quit Flow", command=self.quit_app)
-
-        # A Tk popup menu on Windows is a native `TrackPopupMenu`, and that runs a modal
-        # loop which only receives input while its owner is the foreground window. With
-        # WS_EX_NOACTIVATE the pill never becomes the foreground by being clicked, and
-        # measured: the menu posted, nothing dismissed it — not Escape, not clicking
-        # elsewhere — and `tk_popup` did not return, taking the UI thread with it.
-        #
-        # So the menu, alone in this app, borrows the foreground and hands it straight
-        # back. It is allowed to: the right-click that got us here is the last input
-        # event, which is what earns a process the right to call SetForegroundWindow —
-        # asking without that click is refused, which is exactly what the first attempt
-        # at this did. The style itself stays on; it does not need lifting.
-        #
-        # None of which applies in Lite: `_no_activate` cannot take, so the window is in
-        # the activation chain like any other and the popup gets its input the ordinary
-        # way. Borrowing a foreground there would be a Win32 call with nothing behind it.
-        previous = 0 if self.lite else foreground_hwnd()
-        if not self.lite:
-            _user32.SetForegroundWindow(toplevel_hwnd(self))
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()  # the documented idiom; harmless, and cheap insurance
-            if previous:
-                _user32.SetForegroundWindow(previous)
+        self._show_popup(m, e.x_root, e.y_root)
 
     def _mode_menu(self, parent: tk.Menu) -> None:
         """Dictate or Converse, named for the state it is in rather than the flip.
@@ -3718,7 +3835,10 @@ class Pill(tk.Tk):
         `test_opening_the_menu_re_resolves_what_is_installed` exists for exactly that,
         and caught it when this line was cut with the picker above it.
         """
-        self._clis = available()
+        if self.__dict__.get("_async_clis"):
+            self._resolve_clis_async()
+        else:
+            self._clis = available()
         self._mic_item(sub)
         if tray.available():
             # `hide_to_tray` refuses rather than hides if the icon does not take, so
@@ -3760,11 +3880,11 @@ class Pill(tk.Tk):
         parent = _dark_menu(self)
         build(parent)
         if parent.index("end") is None:
+            destroy = getattr(parent, "destroy", None)
+            if callable(destroy):
+                destroy()
             return  # nothing to choose between — see each builder's early return
-        try:
-            parent.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
-        finally:
-            parent.grab_release()
+        self._show_popup(parent, self.winfo_pointerx(), self.winfo_pointery())
 
     #: The "Engine default" row's label *and* its radio value, the workspace sentinel's
     #: shape for the workspace sentinel's reason: never "", because on real Tk an empty
@@ -3964,13 +4084,9 @@ class Pill(tk.Tk):
             extra = {"submit": True} if submit else {}
             problem = self.on_send(text, self.paste_target, **extra) or ""
             self._handed_over(text, problem)
-        elif text and self.lite:
-            # The fallback, not the Lite behaviour. A handler is offered wherever Flow
-            # can actually put the words in the other window — Win32 injection, or
-            # System Events on a Mac — and the copy is what is left when it cannot.
-            # These two used to be the other way round, so a Mac that had grown a real
-            # paste path would still have copied: `lite` is about hotkeys and window
-            # handles, and it was standing in for "cannot send", which it is not.
+        elif text:
+            # The fallback whenever there is no send handler (`--lite`, `--no-paste`,
+            # or a platform without an injector).
             problem = self._copy(text)
             self._handed_over(text, problem, copied=True)
         if getattr(self.session, "mode", DICTATE) != DICTATE:
@@ -3999,7 +4115,7 @@ class Pill(tk.Tk):
             # that is the one thing here that cannot be inferred from the other window.
             if not self.mic_view:
                 self.bubble.show_sent(text)
-            if self.lite and self.on_send is None:
+            if self.on_send is None:
                 # After the card, not instead of it: the words are the important half and
                 # the note is what tells somebody the last step is theirs.
                 self.bubble.note(COPIED_ENTER if submit else COPIED)
@@ -4083,10 +4199,11 @@ class Pill(tk.Tk):
         that brought someone here; the template's comments are the documentation for a
         format that is otherwise invisible.
         """
+        self._popup_opened_window = True
         folder = self.settings_path.parent
         try:
             created = ensure_lexicon(self.settings_path)
-            open_path(folder)
+            open_path(folder, directory=True)
         except OSError as exc:
             # A locked profile directory, or a shell with no handler for a folder. Said
             # on screen: the menu item did nothing visible, and there is no other place
@@ -4134,6 +4251,7 @@ class Pill(tk.Tk):
         # has not run the "safe" default-getattr looks up `tk`, misses, looks up `tk`
         # again, and dies of recursion rather than returning the default. `__init__` sets
         # this; a straight read is both correct and the one that fails legibly.
+        self._popup_opened_window = True
         if self._help is None:
             self._help = HelpWindow(self)
         self._help.show([
@@ -4146,21 +4264,15 @@ class Pill(tk.Tk):
                 lite=self.lite,
             ),
             # Two quiet rows at the bottom, in the order of how much they are about this
-            # machine. Both are short by construction so they clear `help.MAX_NOTE`
-            # without being fitted; `test_version.py` and `test_stats.py` keep that true.
+            # machine. Both are fitted to `help.MAX_NOTE`; `test_version.py` and
+            # `test_stats.py` check the exact strings.
             ("gap", "", ""),
-            # How much has been said today. `flow --stats` is the full answer and a GUI
-            # user has no prompt open to type it into — the same gap the version row and
-            # the welcome card were built for. Absent when nothing has been dictated
-            # today, because a sheet is a reference to what this machine can do and a
-            # zero is not one of those; `stats.today_note` argues that choice.
-            *([("note", note, "")] if (note := today_note()) else []),
-            # Last: the one row on the sheet that is not about this machine at all.
-            # Startup names the version too, into a console a GUI user does not have open.
-            ("note", f"Flow {version()}", ""),
+            *([("note", fit(note, MAX_NOTE), "")] if (note := today_note()) else []),
+            ("note", fit(f"Flow {version()}", MAX_NOTE), ""),
         ])
 
     def _open_guide(self) -> None:
+        self._popup_opened_window = True
         try:
             open_guide()
         except OSError as exc:
@@ -4250,10 +4362,38 @@ class Pill(tk.Tk):
                 self.show_from_tray()
             elif event == tray.QUIT:
                 self.quit_app()
+                return
             elif event == tray.HOME:
                 self._open_home()
             elif event == tray.PASTE_LAST:
                 self._paste_last(restore=True)
+            elif event == tray.RESTART:
+                self._restart_dictation()
+                return
+            elif event == tray.REPORT:
+                webbrowser.open("https://github.com/samartomar/flow/issues/new")
+            elif isinstance(event, str) and event.startswith("fix:"):
+                action = event[4:]
+                if action == "paste_last":
+                    self._paste_last(restore=True)
+                elif action in {"choose_microphone", "check_microphone", "secure_input_help"}:
+                    self._open_home("settings")
+                elif action in {"open_agent_settings", "download_model", "continue_download"}:
+                    self._open_home("models")
+                elif action == "open_permissions":
+                    self._open_home("start")
+                elif action == "restart_dictation":
+                    self._restart_dictation()
+                    return
+
+    def _restart_dictation(self) -> None:
+        profile = getattr(self.session, "profile", None)
+        path = getattr(profile, "path", None)
+        if path is None:
+            return
+        request = Path(path).parent / "restart.request"
+        request.write_text("restart\n", encoding="utf-8")
+        self.quit_app()
 
     def _open_home(self, page: str = "home") -> None:
         """Open Flow Home (decisions.md 2026-09-22): models, microphone, shortcuts and
@@ -4262,6 +4402,7 @@ class Pill(tk.Tk):
         The note is said only when the window could not come, because a menu row that
         does nothing and says nothing is the failure Flow Home exists to end.
         """
+        self._popup_opened_window = True
         home = getattr(self.session, "home", None)
         if home is None:
             self.front.note("Flow Home is not available in this session")
@@ -4338,10 +4479,50 @@ class Pill(tk.Tk):
             if self.hotkeys is not None:
                 self.hotkeys.stop()
             self.session.close()
-            self._close_painter()
         finally:
+            self._close_children()
+            self._close_painter()
             self.destroy()
             _unload_fonts()
+
+    def _close_children(self) -> None:
+        """Close the editor Toplevel, HelpWindow painter, and any active X11 popup."""
+        popup = self.__dict__.get("_active_popup")
+        if popup is not None:
+            self._active_popup = None
+            destroy_popup = getattr(popup, "destroy", None)
+            if callable(destroy_popup):
+                try:
+                    destroy_popup()
+                except Exception:
+                    pass
+        bubble = self.__dict__.get("bubble")
+        if bubble is not None:
+            editor = getattr(bubble, "__dict__", {}).get("_editor")
+            edit_box = getattr(bubble, "__dict__", {}).get("_edit_box")
+            if editor is not None or edit_box is not None:
+                try:
+                    bubble._close_editor()
+                    cancel = getattr(self.session, "cancel_edit", None)
+                    if callable(cancel):
+                        cancel()
+                except Exception:
+                    pass
+        help_win = self.__dict__.get("_help")
+        if help_win is not None:
+            help_canvas = getattr(help_win, "__dict__", {}).get("canvas")
+            close_help = getattr(help_canvas, "close", None)
+            if callable(close_help):
+                try:
+                    close_help()
+                except Exception:
+                    pass
+            destroy_help = getattr(help_win, "destroy", None)
+            if callable(destroy_help):
+                try:
+                    destroy_help()
+                except Exception:
+                    pass
 
     def _close_painter(self) -> None:
         """Give the bitmap and its GDI+ graphics back, where there are any.
@@ -4435,8 +4616,9 @@ class Pill(tk.Tk):
                 self._tray.stop()
             if self.armed:
                 self.session.pause()
-            self._close_painter()
         finally:
+            self._close_children()
+            self._close_painter()
             self._cancel_pending()
             self.destroy()
 
@@ -4465,36 +4647,22 @@ class Pill(tk.Tk):
         """
         try:
             self._frame()
+            self._last_tick_error = None
         except KeyboardInterrupt:
-            # ctrl+C in the terminal Flow was launched from, and it lands *here* for a
-            # reason: Tcl's event loop is C, so a pending SIGINT is not raised until
-            # Python bytecode runs again, and this callback is nearly all the bytecode
-            # there is. The clause below cannot see it — `KeyboardInterrupt` is a
-            # `BaseException` — so it used to escape into Tkinter, which prints
-            # "Exception in Tkinter callback" and swallows it. That named whatever
-            # `_draw` happened to be part-way through, as though the repaint had
-            # crashed, and then the `finally` re-armed the loop and the pill carried on:
-            # the one key everybody presses to stop a terminal program did nothing but
-            # produce a traceback about polygons.
-            #
-            # Taken as the quit it was, and given the teardown ctrl+alt+Q gets, because
-            # the alternative is not "exit slightly untidily" — it is a microphone still
-            # open, a refine CLI whose `node` keeps billing for an answer nobody will
-            # read, and the speaker's PowerShell left behind (`Session.close`).
             self.quit_app()
         except Exception as exc:
             self._flash = FLASH_FRAMES
-            traceback.print_exc()
-            # On the surface this mode owns, for the reason the reply branch is: opening
-            # the bubble over a card is the same one-window rule broken, and a crash is
-            # the worst moment to hand somebody a second window and no explanation of it.
-            # Falling back rather than trusting it, because the surface is a plausible
-            # thing to have just crashed — and a raise from *here* is what breaks the
-            # `after()` chain this whole handler exists to protect.
+            msg = f"{type(exc).__name__}: {exc}"
+            if self.__dict__.get("_last_tick_error") != msg:
+                self._last_tick_error = msg
+                traceback.print_exc()
             try:
-                self.front.surface(f"{type(exc).__name__}: {exc}")
+                self.front.surface(msg)
             except Exception:
-                self.bubble.surface(f"{type(exc).__name__}: {exc}")
+                try:
+                    self.bubble.surface(msg)
+                except Exception:
+                    pass
         finally:
             if self._alive:
                 self.after(30, self._tick)
@@ -4580,10 +4748,12 @@ class Pill(tk.Tk):
         the question is cheap, the answer changes a few times an hour, and doing the
         work unconditionally would be a `geometry` call per frame forever.
         """
-        full, work = _pointer_monitor(
-            self.winfo_screenwidth(), self.winfo_screenheight(), self)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        full, work = _pointer_monitor(sw, sh, self)
         if (full, work) == (self.full, self.work):
             return
+        if "desktop" in self.__dict__:
+            self.desktop = _virtual_desktop(sw, sh)
         self.full, self.work = full, work
         self.x, self.y = self._placed(self.pill_w)
         # The panels are placed *from* the pill, so moving it is the whole move — but
@@ -4610,6 +4780,8 @@ class Pill(tk.Tk):
         hwnd = foreground_hwnd()
         if hwnd and not owned_by_flow(hwnd):
             if hwnd != self.paste_target:
+                if hwnd == self.__dict__.get("_last_ignored_hwnd"):
+                    return
                 # Only when the window actually changed. `classify` opens a process
                 # handle, and this runs every frame — at 30 fps an `OpenProcess` per
                 # frame is a cost paid forever to answer a question whose answer moves a
@@ -4619,8 +4791,12 @@ class Pill(tk.Tk):
                     # The taskbar, for the moment a tray click holds it: never a
                     # place to paste, and the tray's Paste last needs the window
                     # before it (`inject.SHELL_CLASSES`).
+                    self._last_ignored_hwnd = hwnd
                     return
+                self._last_ignored_hwnd = None
                 self.session.target_app = target.process
+            else:
+                self._last_ignored_hwnd = None
             self.paste_target = hwnd
 
     def _front_title(self) -> str:
@@ -4674,9 +4850,11 @@ class Pill(tk.Tk):
 
         # Same rule as the hotkeys below: another thread decided, this one acts.
         self._drain_tray()
+        if not self._alive:
+            return
 
         # Hotkeys arrive on their own thread; Tk is only ever touched from this one.
-        if not self._drain_hotkeys():
+        if not self._drain_hotkeys() or not self._alive:
             return
         self._pump_side()
 
@@ -4809,7 +4987,7 @@ class Pill(tk.Tk):
                        n=len(words))
         for name in words:
             if name == "toggle":
-                if tapped:
+                if tapped and not self._handsfree:
                     # The hold this tap opened is already closed; `armed` is stale.
                     # Clear it so `_toggle` takes the start path rather than the stop one.
                     self.armed = False
@@ -4884,6 +5062,7 @@ class Pill(tk.Tk):
         mode = self.session.mode
         offered = bool(getattr(self.session, "provider", ""))
         if ask:
+            self._side_since = None
             if not offered:
                 self.front.note("Ask needs an agent CLI - install claude or codex")
                 return False
@@ -4917,6 +5096,15 @@ class Pill(tk.Tk):
                 and time.perf_counter() - self._side_since >= SIDE_SETTLE_SEC):
             self._settle_side()
 
+    def _capture_wanted(self) -> bool:
+        """Whether a hold, hands-free toggle, or live free-talk is actively wanted."""
+        return bool(
+            self.__dict__.get("_ptt_since") is not None
+            or self.__dict__.get("_press_talking")
+            or self.__dict__.get("_handsfree")
+            or getattr(self.session, "free_talk", False) is True
+        )
+
     def _fast_tick(self) -> None:
         """The gesture's own clock: `FAST_TICK_MS`, between the 30 ms frames.
 
@@ -4942,6 +5130,8 @@ class Pill(tk.Tk):
                 self.session.pump_results()
                 self._pump_events()
                 self._pump_talk()
+        except KeyboardInterrupt:
+            self.quit_app()
         except Exception as exc:
             # `_tick`'s rule: an exception here must not stop the clock, and it must
             # be seen. The flash and the note are the frame's, and the frame is next.
@@ -4950,7 +5140,10 @@ class Pill(tk.Tk):
             try:
                 self.front.surface(f"{type(exc).__name__}: {exc}")
             except Exception:
-                pass
+                try:
+                    self.bubble.surface(f"{type(exc).__name__}: {exc}")
+                except Exception:
+                    pass
         finally:
             if self._alive and (self._ptt_since is not None or self._ptt_wait is not None):
                 self.after(FAST_TICK_MS, self._fast_tick)
@@ -5118,9 +5311,17 @@ class Pill(tk.Tk):
                 #
                 # Also not `return`: this is inside the frame pump's loop, and
                 # returning would drop every event queued behind this one.
-                if ev.text not in ("push-to-talk", "lent") or \
-                        self.session.state is not State.LISTENING:
+                if ev.text in ("push-to-talk", "free talk"):
+                    if not self._capture_wanted():
+                        self.armed = False
+                        self._disarmed_since = time.perf_counter()
+                elif ev.text == "lent":
+                    if self.session.state is not State.LISTENING:
+                        self.armed = False
+                        self._disarmed_since = time.perf_counter()
+                else:
                     self.armed = False
+                    self._handsfree = False
                     self._disarmed_since = time.perf_counter()  # starts the 8 s idle dim
 
     def _pump_warnings(self) -> None:
@@ -5431,33 +5632,11 @@ class Pill(tk.Tk):
         band = min(self.band_h(), max(0, int(getattr(front, "_h", 0) or 0)))             if getattr(front, "_visible", False) else 0
         h = PILL_H + band
         w = self.pill_w
-        left, top, right, bottom = self.work
-        # **Where it is, not where it belongs.** This asked `_placed` for both, on every
-        # frame, which meant a drag was undone before the hand had left the mouse: the
-        # pill snapped back to centre and could not be moved at all. `_sync_dock` never
-        # had the fault because it only recomputed x when the *width* changed, which was
-        # rare; recomputing unconditionally is what the merge introduced.
-        #
-        # `_placed` is still the answer at startup and whenever the pointer changes
-        # monitor — `_sync_monitor` asks it there, which is the one place a reposition is
-        # actually wanted.
-        #
-        # **`x` and `y` are device pixels; `h`, `w` and `_shell_h` are design ones.**
-        # That split is deliberate rather than untidy: the position comes from the work
-        # area and from the pointer, which are Windows', and the sizes come from this
-        # file's constants and are what `_draw` measures the row against. So the clamp
-        # converts, once, and `_shell_h` stays the number `_draw` compares to `PILL_H`.
+        left, top, right, bottom = self.desktop or self.work
         dev_h, dev_w = dev(h), dev(w)
         foot = self.y + dev(self._shell_h)
         x = max(left, min(self.x, right - dev_w))
         y = max(top + dev(EDGE_AIR), min(foot - dev_h, bottom - dev_h))
-        # The width is compared too, and leaving it out was a defect. `apply_panel_width`
-        # rebinds `BUBBLE_W` while Flow is running — the panel-size setting — so `w`
-        # changes without x, y or the height changing with it. The row then kept the
-        # width it was built at while the band above it took the new one, which is two
-        # boxes of different widths stacked in one window, and exactly what a screenshot
-        # of "panel size: larger" showed. `_docked_w` is what `_draw` measures the row
-        # against, so it has to move in the same breath as the canvas.
         if (self.x, self.y, self._shell_h, self._docked_w) != (x, y, h, w):
             self.x, self.y, self._shell_h, self._docked_w = x, y, h, w
             # In design pixels: the canvas converts its own (`paint.ScaledCanvas`).
@@ -5465,7 +5644,9 @@ class Pill(tk.Tk):
             self.canvas.place(x=0, y=h - PILL_H, width=w, height=PILL_H)
         # Device against device: `window_geometry` reads `winfo_*`, which on a DPI-aware
         # process answers in the pixels the window actually occupies.
-        if self.window_geometry() != (dev_w, self.x, self.y):
+        geom = self.window_geometry()
+        expected = (dev_w, dev_h, self.x, self.y) if len(geom) == 4 else (dev_w, self.x, self.y)
+        if geom != expected:
             self.geometry(f"{dev_w}x{dev_h}+{self.x}+{self.y}")
         if self.composited:
             # The bitmap is the whole window, and `UpdateLayeredWindow` is handed a size
@@ -5480,15 +5661,10 @@ class Pill(tk.Tk):
     #: the two never meant different things — the dock *was* the shell, badly.
     _sync_dock = _sync_shell
 
-    def window_geometry(self) -> tuple[int, int, int]:
-        """Where this window actually is, as (width, x, y).
-
-        Its own method so `_sync_dock` has one thing to compare against and a test has
-        one thing to lie about. `winfo_*` lags the window manager by a frame or two
-        after a move, which costs at worst one redundant `geometry` call with the
-        values already asked for.
-        """
-        return (self.winfo_width(), self.winfo_rootx(), self.winfo_rooty())
+    def window_geometry(self) -> tuple[int, int, int, int]:
+        """Where this window actually is, as (width, height, x, y)."""
+        return (self.winfo_width(), self.winfo_height(),
+                self.winfo_rootx(), self.winfo_rooty())
 
     #: What fits beside the level bars. The baseline is at y 33 and the bars run to
     #: y 32 from x 40, so a wider token overlaps them rather than being clipped —
@@ -5497,17 +5673,39 @@ class Pill(tk.Tk):
     #: this number either way, and `test_indicator.py` asserts it of every shipped entry.
     MARKER_MAX = 6
 
-    def _resolved(self) -> list:
-        """The agent CLIs on PATH, looked up once.
+    def _resolve_clis_async(self) -> None:
+        """Scan PATH for agent CLIs on a background thread so UI ticks never block."""
+        lock = self.__dict__.get("_clis_lock")
+        if lock is None:
+            lock = self._clis_lock = threading.Lock()
+        with lock:
+            if self.__dict__.get("_clis_resolving"):
+                self._clis_dirty = True
+                return
+            self._clis_resolving = True
+            self._clis_dirty = False
 
-        `Session._provider` says `available()` is cheap *because it is only reached from
-        note paths*, and this is the caller that breaks that: `_draw` runs every 30 ms.
-        Measured on this machine, `available()` is **10.2 ms** — 34% of a frame, twice a
-        PATH walk across every `PATHEXT` entry. Installing a CLI while Flow is running is
-        rare and already needs a menu press to select; `_menu` re-resolves there, which is
-        a user action paying for its own lookup.
-        """
+        def worker() -> None:
+            while True:
+                try:
+                    found = available()
+                except Exception:
+                    found = []
+                with lock:
+                    self._clis = found
+                    if not self.__dict__.get("_clis_dirty") or not self.__dict__.get("_alive", True):
+                        self._clis_resolving = False
+                        return
+                    self._clis_dirty = False
+
+        threading.Thread(target=worker, name="flow-clis", daemon=True).start()
+
+    def _resolved(self) -> list:
+        """The agent CLIs on PATH, resolved once asynchronously (or synchronously in tests)."""
         if self._clis is None:
+            if self.__dict__.get("_async_clis"):
+                self._resolve_clis_async()
+                return []
             self._clis = available()
         return self._clis
 
@@ -5879,7 +6077,9 @@ class Pill(tk.Tk):
                       (tag, "mark"))
             if tag not in bound:
                 bound.add(tag)
-                c.tag_bind(tag, "<Button-1>", lambda _e, k=key: self._press_mark(k))
+                c.tag_bind(tag, "<Button-1>",
+                           lambda _e, k=key: (setattr(self, "_hit_control", True),
+                                              self._press_mark(k)))
                 c.tag_bind(tag, "<Enter>", lambda _e, k=key: self._hover_mark_set(k))
                 c.tag_bind(tag, "<Leave>", lambda _e: self._hover_mark_set(None))
             specs[key] = (label, cmd, x2)
@@ -5981,6 +6181,10 @@ class Pill(tk.Tk):
         still while everything to its left moves.
         """
         text = self._bar_label()
+        if LABEL_TRACK == 0:
+            c.create_text(w - LABEL_PAD, mid, text=text, fill=accent,
+                          font=FONT_TRACE, anchor="e")
+            return
         x = w - LABEL_PAD - (len(text) * LABEL_PITCH - LABEL_TRACK)
         for i, ch in enumerate(text):
             c.create_text(x + i * LABEL_PITCH, mid, text=ch, fill=accent,
@@ -6097,6 +6301,8 @@ class HelpWindow(tk.Toplevel):
         #: *told*, rather than reading a `winfo_*` that lags the `geometry` call above it.
         self._at: tuple[int, int] | None = None
         self.canvas.bind("<MouseWheel>", self._wheel)
+        self.canvas.bind("<Button-4>", lambda _e: self._scroll(-3))
+        self.canvas.bind("<Button-5>", lambda _e: self._scroll(3))
         self.canvas.bind("<ButtonPress-1>", self._grab)
         self.canvas.bind("<B1-Motion>", self._drag)
         self.withdraw()
@@ -6167,7 +6373,10 @@ class HelpWindow(tk.Toplevel):
     def _wheel(self, e) -> None:
         # Three rows a notch, the Windows default. Delivered only when the OS is
         # forwarding the wheel to the hovered window; see the class docstring.
-        self._scroll(-3 * (e.delta // 120 or (1 if e.delta > 0 else -1)))
+        delta = getattr(e, "delta", 0)
+        if not delta:
+            return
+        self._scroll(-3 * (delta // 120 or (1 if delta > 0 else -1)))
 
     def _grab(self, e) -> None:
         # `e.y` is a device pixel and `HELP_LINE_H` is a design one, so the accumulator
@@ -6197,15 +6406,20 @@ class HelpWindow(tk.Toplevel):
         _l, top, _r, bottom = self.pill.work
         # The work area is Windows' pixels and everything else on this line is this
         # file's, so the desktop's budget comes back to design before it is compared.
-        self._h = min(HELP_HEAD_BAND + content + HELP_FOOT_BAND, HELP_MAX_H,
-                      max(200, design(bottom - top) - HELP_MARGIN))
+        avail = max(HELP_HEAD_BAND + HELP_FOOT_BAND + HELP_LINE_H,
+                    int(design(bottom - top) - HELP_MARGIN))
+        self._h = min(HELP_HEAD_BAND + content + HELP_FOOT_BAND, HELP_MAX_H, avail)
         c.configure(width=HELP_W, height=self._h)
         self._place()
 
+        head_font = ((FONT_SANS, -13, "bold") if sys.platform == "darwin"
+                     else (FONT_SANS_SEMIBOLD, -13))
+        title_font = ((FONT_SANS, -15, "bold") if sys.platform == "darwin"
+                      else (FONT_SANS_SEMIBOLD, -15))
         c.delete("all")
         _round_rect(c, 1, 1, HELP_W - 1, self._h - 1, 14, fill=SHELL, outline=accent)
         c.create_text(PAD, PAD + 2, anchor="nw", text=self._title, fill=TEXT,
-                      font=("Segoe UI", 11, "bold"))
+                      font=title_font)
 
         y, floor = HELP_HEAD_BAND, self._h - HELP_FOOT_BAND
         drawn = self._top
@@ -6215,19 +6429,19 @@ class HelpWindow(tk.Toplevel):
                 break
             if kind == "head":
                 c.create_text(PAD, y + HELP_HEAD_TOP, anchor="nw", text=left,
-                              fill=accent, font=("Segoe UI", 10, "bold"))
+                              fill=accent, font=head_font)
                 if right:
                     c.create_text(HELP_RIGHT_X, y + HELP_HEAD_TOP + 2, anchor="nw",
-                                  text=right, fill=MUTED, font=("Segoe UI", 8))
+                                  text=right, fill=MUTED, font=FONT_NOTE)
             elif kind == "pair":
                 c.create_text(PAD, y, anchor="nw", text=left, fill=TEXT,
-                              font=("Segoe UI", 10))
+                              font=FONT_BODY)
                 if right:
                     c.create_text(HELP_RIGHT_X, y + 2, anchor="nw", text=right,
-                                  fill=MUTED, font=("Segoe UI", 9))
+                                  fill=MUTED, font=(FONT_SANS, -12))
             elif kind == "note":
                 c.create_text(PAD, y, anchor="nw", text=left, fill=MUTED,
-                              font=("Segoe UI", 9))
+                              font=(FONT_SANS, -12))
             y += h
             drawn += 1
 
@@ -6259,9 +6473,9 @@ class HelpWindow(tk.Toplevel):
         """
         left, top, right, bottom = self.pill.work
         w, h = dev(HELP_W), dev(self._h)
-        x = left + ((right - left) - w) // 2
-        y = top + ((bottom - top) - h) // 2
-        self._at = (max(left, x), max(top, y))
+        x = max(left, min(left + ((right - left) - w) // 2, right - w))
+        y = max(top, min(top + ((bottom - top) - h) // 2, bottom - h))
+        self._at = (x, y)
         self.geometry(f"{w}x{h}+{self._at[0]}+{self._at[1]}")
         if self.composited:
             # The bitmap is the window, and `UpdateLayeredWindow` sets the size rather
@@ -6299,12 +6513,12 @@ class HelpWindow(tk.Toplevel):
         tag = chip_tag(label)
         _round_rect(c, PAD, y1, PAD + w, y2, 13, fill=CHIP, outline="", tags=tag)
         c.create_text(PAD + w / 2, (y1 + y2) / 2, text=label, fill=TEXT,
-                      font=("Segoe UI", 9, "bold"), tags=tag)
-        c.tag_bind(tag, "<Button-1>", lambda _e: self.close())
+                      font=FONT_CHIP_PRIMARY, tags=tag)
+        _bind_hit(c, tag, self.close)
         if self._top or drawn < len(self._rows):
             c.create_text(PAD + w + 12, (y1 + y2) / 2, anchor="w",
                           text="scroll, or drag the page, for the rest",
-                          fill=MUTED, font=("Segoe UI", 8))
+                          fill=MUTED, font=FONT_NOTE)
 
 
 class ConversationCard(tk.Frame):
@@ -6388,6 +6602,8 @@ class ConversationCard(tk.Frame):
         self._chips_drawn: tuple | None = None
         self._pointer_in = False
         self.canvas.bind("<MouseWheel>", self._wheel)
+        self.canvas.bind("<Button-4>", lambda _e: self._scroll(-1))
+        self.canvas.bind("<Button-5>", lambda _e: self._scroll(1))
         self.canvas.bind("<ButtonPress-1>", self._grab)
         self.canvas.bind("<B1-Motion>", self._drag)
         self.canvas.bind("<Enter>", self._enter, add="+")
@@ -6514,7 +6730,10 @@ class ConversationCard(tk.Frame):
             self._render()
 
     def _wheel(self, e) -> None:
-        self._scroll(-(e.delta // 120 or (1 if e.delta > 0 else -1)))
+        delta = getattr(e, "delta", 0)
+        if not delta:
+            return
+        self._scroll(-(delta // 120 or (1 if delta > 0 else -1)))
 
     def _grab(self, e) -> None:
         # Design pixels, for `HelpWindow._grab`'s reason: `e.y` is what the pointer
@@ -6628,11 +6847,24 @@ class ConversationCard(tk.Frame):
     # -- painting ----------------------------------------------------------
 
     def _probe_h(self, text: str, font) -> int:
+        w = CARD_W - 2 * PAD
+        cache = self.__dict__.setdefault("_probe_cache", {})
+        if self.__dict__.get("_probe_cache_canvas") is not self.canvas:
+            cache.clear()
+            self._probe_cache_canvas = self.canvas
+        font_key = tuple(font) if isinstance(font, (list, tuple)) else font
+        key = (text or " ", font_key, w)
+        if key in cache:
+            return cache[key]
         probe = self.canvas.create_text(
             PAD, PAD, anchor="nw", text=text or " ", fill=TEXT,
-            font=font, width=CARD_W - 2 * PAD, tags="body")
+            font=font, width=w, tags="body")
         _x1, y1, _x2, y2 = self.canvas.bbox(probe)
-        return y2 - y1
+        h = y2 - y1
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = h
+        return h
 
     def _row_h(self, row: tuple[str, str]) -> int:
         """Measured once, when the turn is pushed. Never on a render.
@@ -6664,18 +6896,23 @@ class ConversationCard(tk.Frame):
         if cached is not None and cached[0] == key:
             return cached[1]
         font = FONT_BODY
-        full_h = self._probe_h(reply, font)
-        if full_h <= cap:
+        windowed = head_window(reply, BODY_TAIL_CHARS)
+        full_h = self._probe_h(windowed, font)
+        if full_h <= cap and len(windowed) == len(reply):
             out = (reply, 0, full_h)
         else:
-            shown, shown_h = reply, full_h
-            for _ in range(BODY_PROBES):
-                shown = head_window(reply, max(1, int(len(shown) * cap * 0.95 / shown_h)))
-                shown_h = self._probe_h(shown, font)
-                if shown_h <= cap:
-                    break
+            shown, shown_h = windowed, full_h
+            if full_h > cap:
+                for _ in range(BODY_PROBES):
+                    shown = head_window(windowed, max(1, int(len(shown) * cap * 0.95 / shown_h)))
+                    shown_h = self._probe_h(shown, font)
+                    if shown_h <= cap:
+                        break
             line_h = max(1, self._probe_h("M", font))
-            out = (shown, round(full_h / line_h) - round(shown_h / line_h), shown_h)
+            tail = reply[len(windowed):]
+            extra_lines = (tail.count("\n") + max(1, -(-len(tail) // BODY_CHARS_PER_LINE))) if tail else 0
+            more = max(0, round(full_h / line_h) + extra_lines - round(shown_h / line_h))
+            out = (shown, more, shown_h)
         self._answer_slot_cache = (key, out)
         return out
 
@@ -6842,7 +7079,7 @@ class ConversationCard(tk.Frame):
         key, label, cmd = specs[0]  # Ask, and it is always first
         tag = chip_tag(key)
         draw_primary(c, key, label, CARD_W - PAD, self._h - PAD, True, (tag, "chips"))
-        c.tag_bind(tag, "<Button-1>", lambda _e, f=cmd: f())
+        _bind_hit(c, tag, cmd)
 
     def tick_countdown(self) -> None:
         """Repaint when the auto-ask number changes, and only then."""
@@ -6916,7 +7153,9 @@ class Bubble(tk.Frame):
     #: window rather than a `create_window` on this canvas, and a class default for the
     #: reason the rest of this block is: every editor fixture in the suite sets `_editor`
     #: and none of them sets this, so `_render` has to find a real `None`.
+    _editor: tk.Text | None = None
     _edit_box: tk.Toplevel | None = None
+    _previous_mac_pid: int = 0
     #: Where in the panel the editor's box was last laid out, as `(y, height)` in design
     #: pixels — so a drag of the pill can re-place the window without re-rendering.
     _edit_slot: tuple | None = None
@@ -6974,6 +7213,7 @@ class Bubble(tk.Frame):
         self._edit_box: tk.Toplevel | None = None
         self._edit_slot: tuple | None = None
         self._previous_focus = 0
+        self._previous_mac_pid = 0
         #: Where a drag on the editor's scroll bar was last seen.
         self._bar_y = 0
         self._h = 120
@@ -7006,6 +7246,9 @@ class Bubble(tk.Frame):
         m = _dark_menu(self)
         offered = pill._offer_pairs(m)
         if not offered:
+            destroy = getattr(m, "destroy", None)
+            if callable(destroy):
+                destroy()
             return
         never = _dark_menu(m)
         for wrong, right in offered:
@@ -7014,15 +7257,7 @@ class Bubble(tk.Frame):
                 command=lambda w=wrong, r=right: pill._dismiss_pair(w, r),
             )
         m.add_cascade(label="Never offer", menu=never)
-        previous = 0 if self.lite else foreground_hwnd()
-        if not self.lite:
-            _user32.SetForegroundWindow(toplevel_hwnd(self))
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
-            if previous:
-                _user32.SetForegroundWindow(previous)
+        pill._show_popup(m, e.x_root, e.y_root)
 
     @property
     def showing_sent(self) -> bool:
@@ -7050,6 +7285,11 @@ class Bubble(tk.Frame):
         refusal is silent — that is invariant 5 — so it is shown on the same card as the
         words it failed to deliver.
         """
+        if self._editor is not None:
+            self._close_editor()
+            cancel = getattr(self.pill.session, "cancel_edit", None)
+            if callable(cancel):
+                cancel()
         self._sent, self._sent_at, self._sent_left = text, time.perf_counter(), None
         self._text = self._partial = ""
         self._for_activity = False
@@ -7093,6 +7333,8 @@ class Bubble(tk.Frame):
         draw_tip(self.canvas, label, x, self._h - 3, anchor="se")
 
     def show_partial(self, text: str) -> None:
+        if self._editor is not None:
+            return
         # Partials are dimmed: they contain hallucinated fragments on mid-word
         # boundaries, so "not final yet" has to be visible.
         self._partial, self._sent = text, ""
@@ -7339,13 +7581,14 @@ class Bubble(tk.Frame):
         having on screen are the ones that just arrived. Bounded by `PARTIAL_MAX_H`, in a
         fixed number of probes, for the reasons `_body_slot` gives at length.
         """
-        shown, height = text, 0
+        tail, _ = body_window(text, BODY_TAIL_CHARS)
+        shown, height = tail, 0
         for _ in range(BODY_PROBES):
             height = self._probe_h(shown, FONT_PARTIAL)
             if height <= PARTIAL_MAX_H:
                 break
             shown, _earlier = body_window(
-                text, max(1, int(len(shown) * PARTIAL_MAX_H * 0.95 / height)))
+                tail, max(1, int(len(shown) * PARTIAL_MAX_H * 0.95 / height)))
         return shown, height
 
     # -- the editor's viewport ---------------------------------------------
@@ -7507,17 +7750,23 @@ class Bubble(tk.Frame):
             return
         c = self.canvas
         x = BUBBLE_W - PAD - EDIT_GUTTER + 4
-        c.create_rectangle(x, top, x + 3, top + height, fill=CHIP, outline="",
-                           tags=("body", "editbar"))
+        # A wide hit strip filled with SHELL and lowered under track/thumb so Mac/Lite clicks land.
+        hit = c.create_rectangle(x - 5, top, x + 8, top + height, fill=SHELL, outline="",
+                                 tags=("body", "editbar"))
+        track = c.create_rectangle(x, top, x + 3, top + height, fill=CHIP, outline="",
+                                   tags=("body", "editbar"))
         thumb = max(24, int(height * (last - first)))
         offset = int((height - thumb) * first / max(1e-6, 1.0 - (last - first)))
         c.create_rectangle(x, top + offset, x + 3, top + offset + thumb,
                            fill=MUTED, outline="", tags=("body", "editbar"))
-        # A wide invisible strip, because a 3 px target is a target nobody hits.
-        c.create_rectangle(x - 5, top, x + 8, top + height, fill="", outline="",
-                           tags=("body", "editbar"))
-        c.tag_bind("editbar", "<ButtonPress-1>", self._bar_grab)
-        c.tag_bind("editbar", "<B1-Motion>", lambda e: self._bar_drag(e, top, height))
+        c.tag_lower(hit, track)
+        self._editbar_geom = (top, height)
+        bound = c.__dict__.setdefault("_flow_hit_bound", set())
+        if "editbar" not in bound:
+            bound.add("editbar")
+            c.tag_bind("editbar", "<ButtonPress-1>", self._bar_grab)
+            c.tag_bind("editbar", "<B1-Motion>",
+                       lambda e: self._bar_drag(e, *self._editbar_geom))
 
     def _bar_grab(self, e) -> None:
         # In design pixels, because `height` below is the bar's drawn height and this
@@ -7534,6 +7783,12 @@ class Bubble(tk.Frame):
         self._editor.yview_moveto(max(0.0, min(1.0, first + moved)))
         self._render()
 
+    def _scroll_edit(self, units: int) -> None:
+        if self._editor is None:
+            return
+        self._editor.yview_scroll(units, "units")
+        self._render()
+
     def _wheel_edit(self, e) -> None:
         """Three lines a notch, the Windows default.
 
@@ -7543,9 +7798,10 @@ class Bubble(tk.Frame):
         """
         if self._editor is None:
             return
-        self._editor.yview_scroll(-3 * (e.delta // 120 or (1 if e.delta > 0 else -1)),
-                                  "units")
-        self._render()
+        delta = getattr(e, "delta", 0)
+        if not delta:
+            return
+        self._scroll_edit(-3 * (delta // 120 or (1 if delta > 0 else -1)))
 
     def _probe_h(self, text: str, font=FONT_BODY, width: int | None = None) -> int:
         """How tall `text` wraps to, measured rather than estimated.
@@ -7554,11 +7810,24 @@ class Bubble(tk.Frame):
         is sharing its row with an Undo, because a height measured at a width the text
         will not be drawn at is not a measurement.
         """
+        w = BUBBLE_W - 2 * PAD if width is None else width
+        cache = self.__dict__.setdefault("_probe_cache", {})
+        if self.__dict__.get("_probe_cache_canvas") is not self.canvas:
+            cache.clear()
+            self._probe_cache_canvas = self.canvas
+        font_key = tuple(font) if isinstance(font, (list, tuple)) else font
+        key = (text or " ", font_key, w)
+        if key in cache:
+            return cache[key]
         probe = self.canvas.create_text(
             PAD, PAD, anchor="nw", text=text or " ", fill=TEXT, font=font,
-            width=BUBBLE_W - 2 * PAD if width is None else width, tags="body")
+            width=w, tags="body")
         _x1, y1, _x2, y2 = self.canvas.bbox(probe)
-        return y2 - y1
+        h = y2 - y1
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = h
+        return h
 
     @property
     def accent(self) -> str:
@@ -7736,7 +8005,7 @@ class Bubble(tk.Frame):
         if self._sent:
             c.create_text(
                 PAD, y, anchor="nw", text="sent", fill=MUTED,
-                font=("Segoe UI", 8, "bold"), tags="sent",
+                font=("Segoe UI", 8, "bold"), tags=("body", "sent"),
             )
             y += 16
         hint_y = box_y = 0
@@ -7829,7 +8098,7 @@ class Bubble(tk.Frame):
                 c.create_text(
                     note_right, note_baseline, anchor="se", text=UNDO_LABEL,
                     fill=CODE, font=FONT_NOTE, tags=(tag, "body"))
-                c.tag_bind(tag, "<Button-1>", lambda _e: self._undo_edit())
+                _bind_hit(c, tag, self._undo_edit)
 
         if self._editor is not None:
             self._edit_hint(hint_y, box_y, edit_h)
@@ -7943,6 +8212,7 @@ class Bubble(tk.Frame):
             return
         self._chips_drawn = key_now
         c.delete("chips")
+        c.delete(TIP_TAG)
 
         # -- the primary, alone at the foot, exactly where it always was ---------------
         if pinned is not None:
@@ -7950,7 +8220,7 @@ class Bubble(tk.Frame):
             tag = chip_tag(key)
             draw_primary(c, key, label, BUBBLE_W - PAD, self._h - PAD, not dim,
                          (tag, "chips"))
-            c.tag_bind(tag, "<Button-1>", lambda _e, f=cmd: f())
+            _bind_hit(c, tag, cmd)
 
     def tick_countdown(self) -> None:
         """Repaint when the auto-ask number changes, and only then.
@@ -8165,6 +8435,9 @@ class Bubble(tk.Frame):
         # editor and report that "Windows kept the focus" on a machine with no Windows.
         lite = self.lite
         self._previous_focus = 0 if lite else foreground_hwnd()
+        self._previous_mac_pid = (
+            mac_front_pid() if sys.platform == "darwin" and not lite else 0
+        )
         # A bare, always-on-top window with nothing in it but the box. No key colour and
         # no `-alpha`: it is opaque by construction, so it needs neither, and either one
         # would be a second answer to a question this window does not ask. Deliberately
@@ -8197,29 +8470,23 @@ class Bubble(tk.Frame):
         # The wheel over the box, and a repaint after every key, so the bar and the
         # count beside it follow the cursor instead of describing where it used to be.
         box.bind("<MouseWheel>", self._wheel_edit)
+        box.bind("<Button-4>", lambda _e: self._scroll_edit(-3))
+        box.bind("<Button-5>", lambda _e: self._scroll_edit(3))
         box.bind("<KeyRelease>", lambda _e: self._render(), add="+")
         self._render()
         if not lite:
-            # The *editor's* toplevel, which is what has to come forward now: the pill's
-            # window is out of the activation chain and always was, and a foreground call
-            # aimed at it would have moved the focus to a window that refuses it. The
-            # verification below still holds, because this window is Flow's process —
-            # `owned_by_flow` asks about the process and not about which window.
             shell.update_idletasks()
-            _user32.SetForegroundWindow(toplevel_hwnd(shell))
+            if sys.platform == "darwin":
+                mac_activate(os.getpid())
+            else:
+                _user32.SetForegroundWindow(toplevel_hwnd(shell))
         box.focus_force()
         box.mark_set("insert", "end")
 
-        # Verified, not assumed. `SetForegroundWindow` is *refused* for a process that
-        # does not own the last input event, and it reports that by doing nothing —
-        # which leaves a text box on screen, with a cursor in it, collecting nothing,
-        # while every keystroke goes to whatever really has the focus. Measured: driven
-        # without a click, the editor opened and the word typed into it landed in the
-        # browser behind. Better to close and say so than to swallow somebody's typing.
         if not lite and not owned_by_flow(foreground_hwnd()):
             self._close_editor()
             self.pill.session.cancel_edit()
-            self.note("could not open the editor - Windows kept the focus where it was")
+            self.note("could not open the editor - focus stayed in the other window")
             return
         # A second render on a timer, because the first render is what *created* the
         # box: a widget Tk has not laid out yet cannot say how many of its lines are off
@@ -8254,11 +8521,17 @@ class Bubble(tk.Frame):
             except tk.TclError:
                 pass
         previous, self._previous_focus = self._previous_focus, 0
+        prev_pid = self.__dict__.get("_previous_mac_pid", 0)
+        self._previous_mac_pid = 0
         # Back to whatever had it, which by construction is the window the user was
         # dictating into — never Flow, because `_track_target` filters those out.
-        if previous:
+        if previous or prev_pid:
             try:
-                _user32.SetForegroundWindow(previous)
+                if sys.platform == "darwin":
+                    if not (previous and bring_forward(previous)) and prev_pid:
+                        mac_activate(prev_pid)
+                elif previous:
+                    _user32.SetForegroundWindow(previous)
             except OSError:
                 pass
         return text

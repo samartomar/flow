@@ -587,3 +587,45 @@ class TestAMarkSaysItsNameOnHover(unittest.TestCase):
         self.assertTrue(any(t == ui.chip_tag("Send") and seq == "<Enter>"
                             for t, seq, _f in b.canvas.bindings))
         self.assertEqual(ui.tip_label(b.canvas, ui.chip_tag("Send")), "Send")
+
+
+class TestBubbleTagsLayoutAndEditorSafety(unittest.TestCase):
+    def test_sent_items_share_body_tag_editbar_has_shell_and_bindings_register_once(self):
+        import time
+
+        b = bubble("")
+        b._sent = "ship it"
+        b._sent_at = time.perf_counter()
+        b._render()
+        sent_items = [i for i in b.canvas.items if "sent" in i["tags"]]
+        self.assertTrue(sent_items)
+        self.assertTrue(all("body" in i["tags"] for i in sent_items))
+
+        b._sent = ""
+        b._view = lambda: (0.0, 0.5)
+        b._edit_bar(20, 100)
+        editbar_rects = [i for i in b.canvas.items if "editbar" in i["tags"]]
+        self.assertTrue(editbar_rects)
+        self.assertEqual(editbar_rects[0]["fill"], ui.SHELL)
+
+        first_bindings = len(b.canvas.bindings)
+        b._edit_bar(20, 100)
+        self.assertEqual(len(b.canvas.bindings), first_bindings)
+
+        # Clicking sent clears tips table in _lay_out and show_sent closes active editor.
+        editor = mock.Mock()
+        b._editor = editor
+        b._close_editor = mock.Mock(side_effect=lambda: setattr(b, "_editor", None))
+        b.show_partial("ignored while editing")
+        self.assertEqual(b._partial, "")
+        b.show_sent("done")
+        b._close_editor.assert_called_once()
+        self.assertEqual(b._sent, "done")
+
+    def test_classic_pill_window_geometry_includes_height(self):
+        p = ui.Pill.__new__(ui.Pill)
+        p.winfo_width = lambda: 120
+        p.winfo_height = lambda: 44
+        p.winfo_rootx = lambda: 300
+        p.winfo_rooty = lambda: 500
+        self.assertEqual(p.window_geometry(), (120, 44, 300, 500))
