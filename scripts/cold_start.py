@@ -29,14 +29,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from flow import coldstart  # noqa: E402
-from flow.parakeet import default_transcriber  # noqa: E402
-from flow.diag import bench_identity  # noqa: E402
 
 BENCH = Path(__file__).resolve().parent.parent / ".bench" / "cold-start"
 
 
+def main_import_run() -> dict:
+    """Measure importing `flow.__main__` cleanly, without model or diag imports."""
+    t0 = time.perf_counter()
+    import flow.__main__  # noqa: F401
+    elapsed = max(0.0, time.perf_counter() - t0)
+    marks = coldstart.stage_times()
+    marks["main_import"] = elapsed
+    marks["total"] = coldstart.origin()
+    return marks
+
+
 def one_run() -> dict:
     """Measure the default Parakeet build, including backend selection."""
+    from flow.diag import bench_identity
+    from flow.parakeet import default_transcriber
+
     marks = coldstart.stage_times()
     t0 = time.monotonic()
     asr = default_transcriber()
@@ -60,7 +72,7 @@ def one_run() -> dict:
     return marks
 
 
-def median_of(n: int) -> dict:
+def median_of(n: int, *, main_import: bool = False) -> dict:
     """`n` runs, each in its own interpreter, summarised by each stage's median.
 
     Median rather than mean because one antivirus scan is enough to make a single cold
@@ -77,17 +89,23 @@ def median_of(n: int) -> dict:
 
     here = Path(__file__).resolve()
     rows = []
+    extra = ["--main-import"] if main_import else []
     for _ in range(max(1, n)):
         done = subprocess.run(
-            [sys.executable, str(here), "--one", "--json"],
+            [sys.executable, str(here), "--one", "--json", *extra],
             capture_output=True, text=True, encoding="utf-8", cwd=str(here.parent.parent))
         if done.returncode != 0:
             sys.stderr.write(done.stderr or done.stdout)
             raise SystemExit("a cold-start run failed; nothing measured")
         rows.append(json.loads(done.stdout))
 
-    out = {"identity": rows[0]["identity"]}
-    for stage in coldstart.STAGES:
+    if main_import:
+        keys = (coldstart.STAGE_IMPORT, "main_import", "total")
+        out = {}
+    else:
+        keys = coldstart.STAGES
+        out = {"identity": rows[0]["identity"]}
+    for stage in keys:
         got = [r[stage] for r in rows if r.get(stage) is not None]
         out[stage] = statistics.median(got) if got else None
         out[f"{stage}_worst"] = max(got) if got else None
@@ -104,6 +122,8 @@ def main(argv=None) -> int:
                     help="median of N fresh interpreters; warm after the first")
     ap.add_argument("--tag", default="", help="suffix for the results file")
     ap.add_argument("--markdown", action="store_true", help="print the guide's table row")
+    ap.add_argument("--main-import", action="store_true",
+                    help="measure only importing flow.__main__ (no model load)")
     ap.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -111,7 +131,16 @@ def main(argv=None) -> int:
     if args.one:
         # The child. JSON on stdout and nothing else, because one library warning printed
         # here makes the parent's `json.loads` fail on a measurement that actually worked.
-        print(json.dumps(one_run()))
+        print(json.dumps(main_import_run() if args.main_import else one_run()))
+        return 0
+
+    if args.main_import:
+        marks = main_import_run() if args.repeat <= 1 else median_of(args.repeat, main_import=True)
+        print(f"Flow __main__ import (runs: {marks.get('runs', 1)}):")
+        for key in (coldstart.STAGE_IMPORT, "main_import", "total"):
+            worst = marks.get(f"{key}_worst")
+            print(f"  {key:<14}{_fmt(marks.get(key))}"
+                  + (f"   worst: {_fmt(worst)}" if worst is not None else ""))
         return 0
 
     marks = one_run() if args.repeat <= 1 else median_of(args.repeat)

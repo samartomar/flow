@@ -95,8 +95,8 @@ begin
       Smi := ExpandConstant('{commonpf64}\NVIDIA Corporation\NVSMI\nvidia-smi.exe');
     if FileExists(Smi) then
       if ExecAndCaptureOutput(Smi,
-          '--query-gpu=compute_cap,driver_version --format=csv,noheader,nounits', '',
-          SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode, Output) then
+          '--query-gpu=compute_cap,driver_version --format=csv,noheader,nounits',
+          ExtractFileDir(Smi), SW_HIDE, ewWaitUntilTerminated, ExitCode, Output) then
         if (ExitCode = 0) and not Output.Error then
           for I := 0 to GetArrayLength(Output.StdOut) - 1 do
           begin
@@ -154,7 +154,7 @@ begin
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('cuda') then
     if not Exec(ExpandConstant('{app}\flow.exe'),
         '--install-cuda-runtime "' + ExpandConstant('{tmp}') + '"',
-        '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
       SuppressibleMsgBox('Flow installed successfully. CUDA setup failed. You can run Setup again to retry.',
         mbError, MB_OK, IDOK);
 end;

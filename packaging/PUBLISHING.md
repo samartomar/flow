@@ -15,9 +15,9 @@ The files are written and committed:
 
 **Scoop has shipped since 2026-09-24**, through Flow's own bucket,
 [`samartomar/scoop-flow`](https://github.com/samartomar/scoop-flow). **winget is submitted
-as a new package**, v0.8.2, in
+as a new package** (manifests currently at 0.8.4; initial submission v0.8.2 in
 [microsoft/winget-pkgs#475250](https://github.com/microsoft/winget-pkgs/pull/475250)
-(2026-11-09), and is waiting for review (step 3). The first attempt, v0.6.1, was closed
+(2026-11-09), waiting for review in step 3). The first attempt, v0.6.1, was closed
 unmerged.
 **The manifests are ready to send whenever they carry
 a real checksum** rather than the literal string `FILL-ME-SHA256`, which holds the place
@@ -111,10 +111,10 @@ it. So a release needs nothing done there. The bucket's own `.\bin\checkver.ps1 
 
 ## 3. winget: submitted as a new package, waiting for review
 
-**v0.8.2 is [microsoft/winget-pkgs#475250](https://github.com/microsoft/winget-pkgs/pull/475250)**,
+**The initial PR was v0.8.2 ([microsoft/winget-pkgs#475250](https://github.com/microsoft/winget-pkgs/pull/475250))**,
 opened on 2026-11-09 from the fork `samartomar/winget-pkgs`, branch
-`SamarTomar.Flow-0.8.2`, with the three files at `manifests/s/SamarTomar/Flow/0.8.2/` on
-schema 1.28.0. Until it is merged, `SamarTomar.Flow` is not in winget.
+`SamarTomar.Flow-0.8.2`, with the repository's manifests now updated to 0.8.4 on
+schema 1.28.0. Until merged, `SamarTomar.Flow` is not in winget.
 
 **The first attempt did not land.** v0.6.1 was
 [microsoft/winget-pkgs#440220](https://github.com/microsoft/winget-pkgs/pull/440220),

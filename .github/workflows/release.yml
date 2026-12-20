@@ -27,6 +27,8 @@ jobs:
       # Pinned to commit SHAs for the reason `ci.yml` gives: a tag is mutable, and this
       # is the workflow that builds the thing strangers download.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
 
       - name: The tag and the version have to be the same number
@@ -55,8 +57,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $have = gh release view $env:GITHUB_REF_NAME --json assets,isDraft --jq 'select(.isDraft | not) | .assets[].name' 2>$null
-          if ($LASTEXITCODE -eq 0 -and ($have -contains "flow-windows-x64.zip.sha256")) {
+          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
+          $have = gh release view $env:GITHUB_REF_NAME --json assets,isDraft --jq 'select(.isDraft | not) | .assets[].name' 2>&1
+          $viewCode = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($viewCode -ne 0) {
+            $errText = ($have | Out-String)
+            if ($errText -notmatch 'release not found|not found|HTTP 404') {
+              throw "gh release view failed (exit $viewCode): $errText"
+            }
+            $have = @()
+          }
+          if ($viewCode -eq 0 -and ($have -contains "flow-windows-x64.zip.sha256")) {
             throw "$env:GITHUB_REF_NAME is out with its checksum, which the package manifests pin - cut a new version, or delete this release first if replacing it is really meant"
           }
           exit 0
@@ -87,8 +100,11 @@ jobs:
       # the three ctypes imports both sit above argparse in main().
       - name: Run it
         run: |
+          $ErrorActionPreference = 'Stop'
           dist/flow/flow.exe --help
           if ($LASTEXITCODE -ne 0) { throw "the bundled exe did not run" }
+          & "dist/flow/Flow Desktop.exe" --help
+          if ($LASTEXITCODE -ne 0) { throw "the bundled desktop exe did not run" }
 
       - name: Include distribution licenses and source locations
         run: uv run --locked --extra voice --extra edge --group build python packaging/bundle_notices.py dist/flow
@@ -114,9 +130,16 @@ jobs:
       # becomes part of the file name as far as `sha256sum -c` is concerned.
       - name: Checksum it
         run: |
+          $ErrorActionPreference = 'Stop'
           $hash = (Get-FileHash flow-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText("$PWD/flow-windows-x64.zip.sha256",
             "$hash *flow-windows-x64.zip`n")
+          $setupHash = (Get-FileHash Flow-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/Flow-Setup.exe.sha256",
+            "$setupHash *Flow-Setup.exe`n")
+          $sourcesHash = (Get-FileHash flow-windows-x64-sources.zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/flow-windows-x64-sources.zip.sha256",
+            "$sourcesHash *flow-windows-x64-sources.zip`n")
 
       # Uploaded with the CLI the runner already has rather than a third-party action,
       # for the same reason the app has three dependencies. `--clobber` so a re-run of a
@@ -129,16 +152,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $download = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/Flow-Setup.exe"
           $intro = "**[Download Flow for Windows]($download)**"
-          gh release view $env:GITHUB_REF_NAME 2>$null
-          if ($LASTEXITCODE -eq 0) {
+          $ErrorActionPreference = 'Continue'
+          $viewOut = gh release view $env:GITHUB_REF_NAME 2>&1
+          $viewCode = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($viewCode -eq 0) {
             gh release upload $env:GITHUB_REF_NAME `
-              Flow-Setup.exe flow-windows-x64.zip flow-windows-x64.zip.sha256 flow-windows-x64-sources.zip --clobber
+              Flow-Setup.exe Flow-Setup.exe.sha256 flow-windows-x64.zip flow-windows-x64.zip.sha256 flow-windows-x64-sources.zip flow-windows-x64-sources.zip.sha256 --clobber
             if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
             gh release edit $env:GITHUB_REF_NAME --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { throw "Release publish failed" }
           } else {
+            $errText = ($viewOut | Out-String)
+            if ($errText -notmatch 'release not found|not found|HTTP 404') {
+              throw "gh release view failed (exit $viewCode): $errText"
+            }
             gh release create $env:GITHUB_REF_NAME `
-              Flow-Setup.exe flow-windows-x64.zip flow-windows-x64.zip.sha256 flow-windows-x64-sources.zip `
+              Flow-Setup.exe Flow-Setup.exe.sha256 flow-windows-x64.zip flow-windows-x64.zip.sha256 flow-windows-x64-sources.zip flow-windows-x64-sources.zip.sha256 `
               --title $env:GITHUB_REF_NAME --notes $intro --generate-notes --latest --verify-tag
+            if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
           }

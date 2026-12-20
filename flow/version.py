@@ -33,6 +33,7 @@ client is not going to be the fourth.
 from __future__ import annotations
 
 import re
+import threading
 
 #: What `version()` answers when there is nothing to read. It names what is absent and
 #: not why, because from in here the two causes are indistinguishable: a source tree that
@@ -70,21 +71,24 @@ USER_AGENT = "flow"
 #: with a reason instead of printed.
 _TAG = re.compile(r"v?(\d[0-9A-Za-z.+-]{0,31})\Z")
 
-#: The leading dotted integers of a version, which are the whole of what decides newer.
+#: Maximum bytes read from GitHub's release API answer before refusing it.
+MAX_RESPONSE_BYTES = 256 * 1024
+
+#: Allowed API hosts for release checks and redirects.
+_ALLOWED_API_HOSTS = frozenset({"api.github.com"})
+
+#: Leading dotted integers plus optional pre-release suffix.
 _NUMBERS = re.compile(r"\d+(?:\.\d+)*")
+_PRERELEASE_PART = re.compile(r"\d+|[A-Za-z]+")
 
 
 def version() -> str:
     """This copy's version, or `UNKNOWN`. Never raises.
 
-    `importlib.metadata` is not free and this is on the startup path: measured
-    2026-08-14, importing it costs ~75 ms in a bare interpreter and the flag it feeds
-    moved import-and-parse of `flow --help` from 352 ms to 405 ms — about 55 ms of a
-    launch that puts the pill on screen in 0.40 s. Every launch pays it, because
-    argparse's version action wants the string at the moment the parser is built, and
-    nothing knows yet whether `--version` is what was typed. The import is in here
-    rather than at the top so that the cost at least belongs to the call: `ui.py` loads
-    this module too, for one row of the Help sheet.
+    `importlib.metadata` is not free and this used to sit on the startup path: measured
+    2026-08-14, importing it costs ~75 ms in a bare interpreter and moved `flow --help`
+    from 352 ms to 405 ms. `--version` now resolves this lazily inside its argparse
+    action, and the import stays in here so only callers asking for the version pay it.
 
     Every failure answers `UNKNOWN` rather than propagating: `--version` exists to answer
     a question, and a traceback is not an answer. Broad, and knowingly — a half-written
@@ -100,16 +104,30 @@ def version() -> str:
 
 
 def _numbers(text: str) -> tuple[int, ...]:
-    """`0.5.1` as `(0, 5, 1)`.
-
-    Compared as numbers because text order gets it wrong at exactly the moment it starts
-    to matter: `"0.10.0" < "0.5.1"` as strings, so a string comparison would tell the
-    holder of 0.5.1 that 0.10.0 is not out yet. Anything past the numbers — an `rc1`, a
-    build suffix — is ignored rather than refused; it decides nothing here, and a tag
-    shaped a little differently is no reason to withhold the answer.
-    """
-    found = _NUMBERS.match(text)
+    """`0.5.1` as `(0, 5, 1)`."""
+    found = _NUMBERS.match(text.lstrip("vV"))
     return tuple(int(part) for part in found.group(0).split(".")) if found else ()
+
+
+def _version_key(text: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
+    """Sortable key for release comparison, ordering pre-releases before finals.
+
+    `"0.10.0" > "0.5.1"` numerically, `"0.8.4-rc1" < "0.8.4"`, `"0.8.4-rc2" >
+    "0.8.4-rc1"`, and `+build` metadata is ignored.
+    """
+    cleaned = text.strip().lstrip("vV").split("+", 1)[0]
+    found = _NUMBERS.match(cleaned)
+    if found is None:
+        return ((), 1, ())
+    core = tuple(int(part) for part in found.group(0).split("."))
+    tail = cleaned[found.end():].lstrip(".-")
+    if not tail:
+        return (core, 1, ())
+    tokens = tuple(
+        (0, int(tok)) if tok.isdigit() else (1, tok.lower())
+        for tok in _PRERELEASE_PART.findall(tail)
+    )
+    return (core, 0, tokens)
 
 
 def where_to_update() -> str:
@@ -128,14 +146,28 @@ def where_to_update() -> str:
     return RELEASES_URL
 
 
+_UPDATE_LOCK = threading.Lock()
 UPDATE_READY = None
+
+
+def _api_url_ok(url: str) -> bool:
+    import urllib.parse
+
+    parsed = urllib.parse.urlsplit(url)
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() in _ALLOWED_API_HOSTS
+        and not parsed.username
+        and not parsed.password
+    )
 
 
 def check_update() -> tuple[str, bool]:
     """One line for `--check-update`, and whether the check actually ran.
 
-    Called by the flag and by nothing else — see the module docstring for why that is a
-    property of this file rather than a habit.
+    Called by `--check-update`, opt-in `profile.check_update` in `__main__.py`, and Flow
+    Home's settings action (`home/services/settings.py`) — see the module docstring for the
+    privacy contract.
 
     The bool is the exit code's business. "Nothing newer" and "no answer" are different
     facts and a script wrapping this has to be able to tell them apart, so the first is
@@ -148,16 +180,46 @@ def check_update() -> tuple[str, bool]:
     """
     import json
     import urllib.error
+    import urllib.parse
     import urllib.request
+
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            target = urllib.parse.urljoin(req.full_url, newurl)
+            if not _api_url_ok(target):
+                raise urllib.error.HTTPError(
+                    target, code, "blocked unsafe redirect", headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     here = version()
     if here == UNKNOWN:
         return ("could not check for updates: this copy carries no package metadata, "
                 "so there is no version to compare a release against"), False
+    if not _api_url_ok(LATEST_URL):
+        return "could not check for updates: update URL is not valid", False
     request = urllib.request.Request(LATEST_URL, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SEC) as answer:
-            body = json.loads(answer.read())
+        urlopen = urllib.request.urlopen
+        is_stdlib = (
+            getattr(urlopen, "__module__", None) == "urllib.request"
+            and getattr(urlopen, "__qualname__", None) == "urlopen"
+        )
+        if is_stdlib:
+            opening = urllib.request.build_opener(_SafeRedirectHandler()).open(
+                request, timeout=TIMEOUT_SEC)
+        else:
+            opening = urlopen(request, timeout=TIMEOUT_SEC)
+        with opening as answer:
+            final_url = answer.geturl() if hasattr(answer, "geturl") else ""
+            if isinstance(final_url, str) and final_url and not _api_url_ok(final_url):
+                return "could not check for updates: GitHub redirected off API host", False
+            try:
+                raw = answer.read(MAX_RESPONSE_BYTES + 1)
+            except TypeError:
+                raw = answer.read()
+        if len(raw) > MAX_RESPONSE_BYTES:
+            return "could not check for updates: GitHub's answer was too large", False
+        body = json.loads(raw)
     except urllib.error.HTTPError as exc:
         # 403 is what an anonymous caller over the hourly allowance gets, and it is the
         # one HTTP answer worth translating: "forbidden" reads like a permissions problem
@@ -187,11 +249,14 @@ def check_update() -> tuple[str, bool]:
                 "number"), False
 
     newest = found.group(1)
+    newest_key = _version_key(newest)
+    here_key = _version_key(here)
     global UPDATE_READY
-    UPDATE_READY = newest if _numbers(newest) > _numbers(here) else None
-    if _numbers(newest) > _numbers(here):
+    with _UPDATE_LOCK:
+        UPDATE_READY = newest if newest_key > here_key else None
+    if newest_key > here_key:
         return f"flow {newest} is out (you have {here}) - {where_to_update()}", True
-    if _numbers(newest) < _numbers(here):
+    if newest_key < here_key:
         # Ahead of the newest tag rather than behind it, which is what a working tree or
         # a bumped-but-untagged build looks like from here. Said plainly instead of
         # rounded to "you are up to date": the two are not the same fact, and the person

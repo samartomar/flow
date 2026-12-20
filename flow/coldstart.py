@@ -74,11 +74,11 @@ def origin():
 
     native = getattr(time, "_start_time", None)
     if native is not None:
-        return time.monotonic() - native
+        return max(0.0, time.monotonic() - native)
     start = _windows_start()
     if start is None:
         start = _mac_start()
-    return None if start is None else time.time() - start
+    return None if start is None else max(0.0, time.time() - start)
 
 
 def _mac_start():
@@ -101,11 +101,21 @@ def _mac_start():
         import os
         import struct
 
-        libc = ctypes.CDLL(None, use_errno=True)
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        sysctl = libc.sysctl
+        sysctl.restype = ctypes.c_int
+        sysctl.argtypes = [
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
         mib = (ctypes.c_int * 4)(1, 14, 1, os.getpid())  # CTL_KERN, KERN_PROC, _PID
         buf = ctypes.create_string_buffer(1024)
         size = ctypes.c_size_t(len(buf))
-        if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        if sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0:
             return None
         if size.value < 16:
             return None
@@ -223,9 +233,9 @@ def load_stages(load=None) -> dict:
 
         load = default_transcriber().load
 
+    marks = stage_times()
     before = time.monotonic()
     load()
     after = time.monotonic()
-    marks = stage_times()
-    marks[STAGE_MODEL] = after - before
+    marks[STAGE_MODEL] = max(0.0, after - before)
     return marks

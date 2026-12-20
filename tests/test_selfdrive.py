@@ -134,5 +134,36 @@ class TestTheLearningScenarioIsNotTouched(unittest.TestCase):
                 self.assertEqual(method, "speak", "the learning check left the gate")
 
 
+class TestSelfdriveSecurityAndIsolation(unittest.TestCase):
+    def test_synth_on_windows_passes_path_and_text_via_environment(self):
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            with mock.patch.object(selfdrive, "CACHE", cache), \
+                    mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch("subprocess.run") as run:
+                out = selfdrive.synth("say 'hi'", "test'name")
+        cmd = run.call_args.args[0]
+        script = cmd[-1]
+        self.assertNotIn(str(out), script)
+        self.assertNotIn("say 'hi'", script)
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["FLOW_SYNTH_PATH"], str(out))
+        self.assertEqual(env["FLOW_SYNTH_TEXT"], "say 'hi'")
+
+    def test_isolated_run_reports_nonzero_exit_after_pass(self):
+        import subprocess
+
+        seen = []
+        proc = subprocess.CompletedProcess([], 2, stdout="  PASS  step one\n", stderr="aborted")
+        with mock.patch("subprocess.run", return_value=proc):
+            selfdrive._run_isolated("chips", lambda what, ok, detail="": seen.append((what, ok)))
+        self.assertEqual(seen[0], ("step one", True))
+        self.assertFalse(seen[1][1])
+        self.assertIn("exited with 2", seen[1][0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,12 +12,23 @@ import webbrowser
 from pathlib import Path
 
 CHILD_ENV = "FLOW_CORE"
+_ORIG_WEBBROWSER_OPEN = webbrowser.open
+
+
+def _recovery_path() -> Path:
+    return Path.home() / ".flow" / "recovery.json"
 
 
 def _connection() -> dict | None:
     from flow.recovery import load_connection
 
-    return load_connection(Path.home() / ".flow" / "recovery.json")
+    return load_connection(_recovery_path())
+
+
+def _clear_connection() -> None:
+    from flow.recovery import clear_connection
+
+    clear_connection(path=_recovery_path())
 
 
 def _restart_requested() -> bool:
@@ -26,9 +37,29 @@ def _restart_requested() -> bool:
         return False
     try:
         path.unlink()
-    except OSError:
-        pass
+    except OSError as exc:
+        print(f"could not remove restart request {path}: {exc}",
+              file=sys.stderr, flush=True)
+        return False
     return True
+
+
+def _open_recovery_home(connection: dict, server, page: str) -> None:
+    origin = f"http://127.0.0.1:{connection['port']}"
+    url = f"{origin}/#token={connection['token']}&page={page}"
+    if webbrowser.open is not _ORIG_WEBBROWSER_OPEN:
+        webbrowser.open(url)
+        return
+    from flow.home import window
+
+    window_query = getattr(server, "window_query", None)
+    app_url = (
+        f"{origin}/?{window_query}#token={connection['token']}&page={page}"
+        if isinstance(window_query, str) and window_query
+        else None
+    )
+    if not window.launch(url, app_url=app_url):
+        print(f"Flow Home: {origin}/#page={page}", file=sys.stderr, flush=True)
 
 
 def _recover(status: int) -> int | None:
@@ -46,8 +77,22 @@ def _recover(status: int) -> int | None:
             server = RecoveryServer(restart.set, report.set,
                                     token=connection["token"], port=connection["port"])
             server.start()
-        except OSError:
-            server = None
+        except OSError as exc:
+            print(f"recovery server port {connection['port']} unavailable ({exc}); "
+                  "falling back to ephemeral port", file=sys.stderr, flush=True)
+            try:
+                server = RecoveryServer(restart.set, report.set,
+                                        token=connection["token"], port=0)
+                server.start()
+            except OSError as fallback_exc:
+                print(f"recovery server failed to start: {fallback_exc}",
+                      file=sys.stderr, flush=True)
+                server = None
+                _clear_connection()
+        if server is not None:
+            port = getattr(server, "port", None)
+            if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+                connection = {"token": connection["token"], "port": port}
     icon = None
     if tray.available():
         icon = tray.Tray()
@@ -80,9 +125,7 @@ def _recover(status: int) -> int | None:
                         webbrowser.open("https://github.com/samartomar/flow/issues/new")
                     elif event in (tray.HOME, tray.SETTINGS) and connection is not None:
                         page = "settings" if event == tray.SETTINGS else "home"
-                        webbrowser.open(
-                            f"http://127.0.0.1:{connection['port']}/"
-                            f"#token={connection['token']}&page={page}")
+                        _open_recovery_home(connection, server, page)
                     elif event == tray.QUIT:
                         return status
     finally:
@@ -90,21 +133,38 @@ def _recover(status: int) -> int | None:
             icon.stop()
         if server is not None:
             server.stop()
+        _clear_connection()
     return None
 
 
 def _supervise_windows() -> int:
     from flow.supervisor import run_supervised
 
+    class _SpawnFailed:
+        def wait(self) -> int:
+            return 1
+
+    attempt = 0
     while True:
         def start():
+            nonlocal attempt
             env = dict(os.environ)
             env[CHILD_ENV] = "1"
-            return subprocess.Popen([sys.executable, *sys.argv[1:]], env=env)
+            raw_args = sys.argv[1:]
+            args = raw_args if attempt == 0 else [
+                arg for arg in raw_args if arg not in ("--home", "--arm")
+            ]
+            attempt += 1
+            try:
+                return subprocess.Popen([sys.executable, *args], env=env)
+            except OSError as exc:
+                print(f"could not start Flow core: {exc}", file=sys.stderr, flush=True)
+                return _SpawnFailed()
 
         status = run_supervised(start, time.monotonic, lambda _status: None,
                                 lambda _code: None)
         if status == 0 and not _restart_requested():
+            _clear_connection()
             return 0
         if status == 0:
             continue
@@ -114,6 +174,7 @@ def _supervise_windows() -> int:
 
 
 def main() -> int:
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     if len(sys.argv) == 3 and sys.argv[1] == "--install-cuda-runtime":
         from flow.cuda_setup import install
 

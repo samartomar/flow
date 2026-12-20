@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import gc
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -64,19 +66,21 @@ def synth(text: str, name: str) -> Path:
                         "--data-format=LEI16@16000", "-f", "-"],
                        input=text, text=True, check=True, capture_output=True)
         return path
-    safe = text.replace("'", "''")
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
         "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo("
         "16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, "
         "[System.Speech.AudioFormat.AudioChannel]::Mono); "
-        f"$s.SetOutputToWaveFile('{path}', $f); "
-        f"$s.Speak('{safe}'); $s.Dispose()"
+        "$s.SetOutputToWaveFile($env:FLOW_SYNTH_PATH, $f); "
+        "$s.Speak($env:FLOW_SYNTH_TEXT); $s.Dispose()"
     )
+    env = os.environ.copy()
+    env["FLOW_SYNTH_PATH"] = str(path)
+    env["FLOW_SYNTH_TEXT"] = text
     subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        check=True, capture_output=True,
+        env=env, check=True, capture_output=True,
     )
     return path
 
@@ -410,44 +414,53 @@ def scenario_notes(report) -> None:
     from flow.notes import NOTES_DIR
 
     work = Path(tempfile.mkdtemp(prefix="flow-notes-"))
-    d = Driver(converse=True, cwd=str(work))
+    try:
+        d = Driver(converse=True, cwd=str(work))
 
-    d.speak("what does the acronym WER stand for", "ask_wer")
-    d.session.send()
-    deadline = time.perf_counter() + 90.0
-    while time.perf_counter() < deadline and d.session.state is State.ASKING:
-        d.session.tick()
-        time.sleep(0.05)
-    answered = bool(d.session.reply)
-    report("the CLI answered, so there is an exchange to keep", answered,
-           (d.session.reply or "")[:60])
+        d.speak("what does the acronym WER stand for", "ask_wer")
+        d.session.send()
+        deadline = time.perf_counter() + 90.0
+        while time.perf_counter() < deadline and d.session.state is State.ASKING:
+            d.session.tick()
+            time.sleep(0.05)
+        answered = bool(d.session.reply)
+        report("the CLI answered, so there is an exchange to keep", answered,
+               (d.session.reply or "")[:60])
 
-    d.speak("keep note", "keep_note")
-    report("'keep note' was heard and kept the exchange", len(d.session.notes) == 1,
-           f"{len(d.session.notes)} held")
-    if d.session.notes.all:
-        kept = d.session.notes.all[0]
-        # The pairing is the value: an answer filed without its question reads later as
-        # an assertion from nowhere.
-        report("and it kept the question with it", bool(kept.question),
-               kept.question[:60])
+        d.speak("keep note", "keep_note")
+        report("'keep note' was heard and kept the exchange", len(d.session.notes) == 1,
+               f"{len(d.session.notes)} held")
+        if d.session.notes.all:
+            kept = d.session.notes.all[0]
+            # The pairing is the value: an answer filed without its question reads later as
+            # an assertion from nowhere.
+            report("and it kept the question with it", bool(kept.question),
+                   kept.question[:60])
 
-    # An empty draft is the state an answer arrives into, which is the state the payload
-    # form is legal in — so this also proves the gate is the right way round.
-    d.speak("note that the release goes out on Tuesday", "note_payload")
-    report("a dictated note was kept too", len(d.session.notes) == 2,
-           f"{len(d.session.notes)} held")
+        # An empty draft is the state an answer arrives into, which is the state the payload
+        # form is legal in — so this also proves the gate is the right way round.
+        d.speak("note that the release goes out on Tuesday", "note_payload")
+        report("a dictated note was kept too", len(d.session.notes) == 2,
+               f"{len(d.session.notes)} held")
 
-    d.speak("wrap up", "wrap_up")
-    files = sorted((work / NOTES_DIR).glob("*.md"))
-    report("'wrap up' was heard and wrote one file", len(files) == 1,
-           files[0].name if files else "none")
-    if files:
-        body = files[0].read_text(encoding="utf-8")
-        report("the file carries the dictated note", "Tuesday" in body,
-               body.splitlines()[0][:60])
-        report("and the buffer emptied into it", len(d.session.notes) == 0,
-               f"{len(d.session.notes)} left")
+        d.speak("wrap up", "wrap_up")
+        files = sorted((work / NOTES_DIR).glob("*.md"))
+        report("'wrap up' was heard and wrote one file", len(files) == 1,
+               files[0].name if files else "none")
+        if files:
+            body = files[0].read_text(encoding="utf-8")
+            report("the file carries the dictated note", "Tuesday" in body,
+                   body.splitlines()[0][:60])
+            report("and the buffer emptied into it", len(d.session.notes) == 0,
+                   f"{len(d.session.notes)} left")
+    finally:
+        while _LIVE:
+            s = _LIVE.pop()
+            try:
+                s.close()
+            except Exception:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def scenario_asking_ui(report) -> None:
@@ -589,6 +602,9 @@ def scenario_learning(report) -> None:
 
 def scenario_window(report) -> None:
     """Both windows land wholly inside the desktop work area, and take no focus."""
+    if sys.platform != "win32":
+        report("window scenario skipped off Windows", True, sys.platform)
+        return
     import ctypes
 
     from flow.ui import GWL_EXSTYLE, PILL_H, WS_EX_NOACTIVATE, Pill, toplevel_hwnd
@@ -682,6 +698,9 @@ def scenario_chips(report) -> None:
     Flow talked, the echo guard discarded every block and eighteen bars went on dancing
     to Flow's own voice.
     """
+    if sys.platform != "win32":
+        report("chips scenario skipped off Windows", True, sys.platform)
+        return
     from unittest import mock
 
     from flow.inject import owned_by_flow
@@ -1039,15 +1058,21 @@ def _run_isolated(name: str, report) -> None:
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     seen = False
+    saw_fail = False
     for line in (proc.stdout or "").splitlines():
         stripped = line.strip()
         for word, ok in (("PASS ", True), ("FAIL ", False)):
             if stripped.startswith(word):
                 report(stripped[len(word):].strip(), ok)
                 seen = True
+                if not ok:
+                    saw_fail = True
                 break
     if not seen:
         report(f"{name} produced no verdicts", False,
+               (proc.stderr or proc.stdout or "").strip()[:78])
+    elif proc.returncode != 0 and not saw_fail:
+        report(f"{name} exited with {proc.returncode}", False,
                (proc.stderr or proc.stdout or "").strip()[:78])
 
 

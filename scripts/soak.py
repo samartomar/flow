@@ -12,10 +12,11 @@ Memory is read via PSAPI through ctypes, so this needs no psutil (R16).
 from __future__ import annotations
 
 import ctypes
+import os
+import subprocess
 import sys
 import time
 import wave
-from ctypes import wintypes
 from pathlib import Path
 
 import numpy as np
@@ -35,38 +36,53 @@ from flow.session import Session  # noqa: E402
 WARMUP_SEC = 180.0
 
 
-class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-    _fields_ = [
-        ("cb", wintypes.DWORD),
-        ("PageFaultCount", wintypes.DWORD),
-        ("PeakWorkingSetSize", ctypes.c_size_t),
-        ("WorkingSetSize", ctypes.c_size_t),
-        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-        ("PagefileUsage", ctypes.c_size_t),
-        ("PeakPagefileUsage", ctypes.c_size_t),
+if sys.platform == "win32":
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    _psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD
     ]
-
-
-_psapi = ctypes.WinDLL("psapi", use_last_error=True)
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_psapi.GetProcessMemoryInfo.argtypes = [
-    wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD
-]
-_psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-_kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+else:
+    _psapi = None
+    _kernel32 = None
 
 
 def rss_mb() -> float:
-    c = PROCESS_MEMORY_COUNTERS()
-    c.cb = ctypes.sizeof(c)
-    if not _psapi.GetProcessMemoryInfo(
-        _kernel32.GetCurrentProcess(), ctypes.byref(c), c.cb
-    ):
+    if sys.platform == "win32" and _psapi is not None and _kernel32 is not None:
+        c = PROCESS_MEMORY_COUNTERS()
+        c.cb = ctypes.sizeof(c)
+        if not _psapi.GetProcessMemoryInfo(
+            _kernel32.GetCurrentProcess(), ctypes.byref(c), c.cb
+        ):
+            return -1.0
+        return c.WorkingSetSize / (1024 * 1024)
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "rss=", "-p", str(os.getpid())],
+            capture_output=True, text=True, timeout=2,
+        )
+        val = out.stdout.strip()
+        return int(val) / 1024.0 if val.isdigit() else -1.0
+    except Exception:
         return -1.0
-    return c.WorkingSetSize / (1024 * 1024)
 
 
 class LoopingMic:
@@ -130,51 +146,52 @@ def main() -> None:
 
     mic = LoopingMic(wav)
     session = Session(asr=default_transcriber(), mic=mic)
-    session.start()
-
-    t0 = time.perf_counter()
-    baseline = rss_mb()
-    print(f"soak {minutes:.0f} min · baseline RSS {baseline:.1f} MB", flush=True)
-    print(
-        f"{'min':>5} {'RSS MB':>8} {'drift':>7} {'draft':>7} {'utt':>5} "
-        f"{'p50 dec':>9} {'n':>5} {'state':<10}",
-        flush=True,
-    )
-
     samples: list[tuple[float, float]] = []
     # Latency has to be sampled as a *window*, not cumulatively: the question is whether
     # decode at minute 10 costs what it cost at minute 1, which an average over the whole
     # run would hide.
     lat_windows: list[tuple[float, float, int]] = []
-    next_sample = 0.0
-    deadline = t0 + minutes * 60
+    try:
+        session.start()
 
-    while time.perf_counter() < deadline:
-        session.tick()
-        # Keep the draft bounded the way the UI would: a real user sends periodically.
-        if len(session.draft.text) > 4000:
-            session.send()
-        elapsed = time.perf_counter() - t0
-        if elapsed >= next_sample:
-            next_sample += 30.0
-            mb = rss_mb()
-            samples.append((elapsed, mb))
+        t0 = time.perf_counter()
+        baseline = rss_mb()
+        print(f"soak {minutes:.0f} min · baseline RSS {baseline:.1f} MB", flush=True)
+        print(
+            f"{'min':>5} {'RSS MB':>8} {'drift':>7} {'draft':>7} {'utt':>5} "
+            f"{'p50 dec':>9} {'n':>5} {'state':<10}",
+            flush=True,
+        )
 
-            # Drain, so each sample covers exactly the decodes since the last one.
-            secs = sorted(s for _k, s in session.worker.take_timings())
-            med = secs[len(secs) // 2] if secs else float("nan")
-            if secs:
-                lat_windows.append((elapsed, med, len(secs)))
+        next_sample = 0.0
+        deadline = t0 + minutes * 60
 
-            print(
-                f"{elapsed / 60:5.1f} {mb:8.1f} {mb - baseline:+7.1f} "
-                f"{len(session.draft.text):7d} {mic.utterances:5d} "
-                f"{med:9.2f} {len(secs):5d} {session.state.value:<10}",
-                flush=True,
-            )
-        time.sleep(0.01)
+        while time.perf_counter() < deadline:
+            session.tick()
+            # Keep the draft bounded the way the UI would: a real user sends periodically.
+            if len(session.draft.text) > 4000:
+                session.send()
+            elapsed = time.perf_counter() - t0
+            if elapsed >= next_sample:
+                next_sample += 30.0
+                mb = rss_mb()
+                samples.append((elapsed, mb))
 
-    session.close()
+                # Drain, so each sample covers exactly the decodes since the last one.
+                secs = sorted(s for _k, s in session.worker.take_timings())
+                med = secs[len(secs) // 2] if secs else float("nan")
+                if secs:
+                    lat_windows.append((elapsed, med, len(secs)))
+
+                print(
+                    f"{elapsed / 60:5.1f} {mb:8.1f} {mb - baseline:+7.1f} "
+                    f"{len(session.draft.text):7d} {mic.utterances:5d} "
+                    f"{med:9.2f} {len(secs):5d} {session.state.value:<10}",
+                    flush=True,
+                )
+            time.sleep(0.01)
+    finally:
+        session.close()
 
     print("\n--- result ---")
     if len(samples) >= 4:

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+from pathlib import Path
 import sys
 
 from .lexicon import DEFAULT_PATH, NUL_PATH, Lexicon
@@ -29,10 +30,26 @@ from .profile import DESIGN_DEFAULT, DESIGNS
 from .refine import MAX_TIMEOUT_SEC
 from .refine import TIMEOUT_SEC as REFINE_TIMEOUT_SEC
 from .refine import CANDIDATES, EFFORT_DEFAULT, EFFORTS, available, named, unverified, unverified_note
-from .session import CONVERSE, Session
 from .stats import TYPING_WPM
-from .stats import report as stats_report
 from .version import check_update, version
+
+# Deferred past `--help` / `--version` / `--check-update` / `--stats` and secondary
+# launches so they do not pull in `.session`, `numpy`, or `sounddevice`; kept at module
+# scope so `mock.patch.object(mod, "Session")` continues to work.
+Session = None
+
+
+class _VersionAction(argparse.Action):
+    """Resolve `version()` only when `--version` is invoked, avoiding metadata scan otherwise."""
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS,
+                 default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings=option_strings, dest=dest,
+                         default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"flow {version()}")
+        parser.exit()
 
 # `.hotkey`, `.inject` and `.ui` are imported inside main() rather than up here, and the
 # placement still matters: `hotkey` and `inject` call `ctypes.WinDLL("user32")` at import
@@ -84,10 +101,21 @@ def say(msg: str) -> None:
     print(msg, flush=True)
 
 
+def _acquire_launch_guard():
+    """Return the platform single-instance context manager, or None if unavailable."""
+    guard = None
+    if os.name == "nt" and sys.platform == "win32":
+        from .desktop_launch import DesktopLaunch as guard
+    elif os.name == "posix" and (sys.platform == "darwin" or sys.platform.startswith("linux")):
+        from .desktop_launch import PosixDesktopLaunch as guard
+    if guard is None:
+        return None
+    try:
+        return guard()
+    except OSError:
+        return None
 def _ask_about_updates() -> None:
     """The one automatic call to `check_update`, on a thread nobody waits for.
-
-    A daemon, once per launch, printing the same line the flag prints. Three things it
     deliberately is not. Not on the startup path: `version.TIMEOUT_SEC` is 3 s, and 3 s
     in front of the pill is a launch that appears to hang on a bad network, which is the
     one failure mode the flag's own docstring says is worth being quick about. Not on a
@@ -443,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
     # which is the right order for a question the answer to which cannot depend on any of
     # them.
     ap.add_argument(
-        "--version", action="version", version=f"flow {version()}",
+        "--version", action=_VersionAction,
         help="print the version and exit",
     )
     ap.add_argument(
@@ -477,23 +505,20 @@ def main(argv: list[str] | None = None) -> int:
     # "ignore the stored profile and learn nothing", and stats that read that profile
     # anyway would make it a promise Flow keeps everywhere except where somebody looks.
     if args.stats:
+        from .stats import report as stats_report
+
         report, counted = stats_report(no_profile=args.no_profile)
         for line in report:
             say(line)
         return 0 if counted else 1
 
-    # One Flow per user on both platforms: a second launch opens Home in the first. The
-    # Mac's guard is a lock file under ~/.flow (`PosixDesktopLaunch`), since there is no
-    # named mutex; without it a second `flow` started a second pill and a second helper.
-    # `os.name` as well as `sys.platform`, as before: a test that pretends to be one OS
-    # must not reach the other's guard (Win32's needs `ctypes.WinDLL`).
-    guard = None
-    if os.name == "nt" and sys.platform == "win32":
-        from .desktop_launch import DesktopLaunch as guard
-    elif os.name == "posix" and sys.platform == "darwin":
-        from .desktop_launch import PosixDesktopLaunch as guard
-    if guard is not None:
-        with guard() as launch:
+    if args.calibrate and args.no_profile:
+        say("--calibrate needs a profile; drop --no-profile")
+        return 2
+
+    launch_ctx = _acquire_launch_guard()
+    if launch_ctx is not None:
+        with launch_ctx as launch:
             if not launch.primary:
                 launch_args = sys.argv[1:] if argv is None else argv
                 if any(arg != "--home" for arg in launch_args):
@@ -508,6 +533,59 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
             return _run_app(args, launch)
     return _run_app(args)
+
+
+def _make_surface_builder(
+    *, session, args, on_send, paste, hotkeys, lexicon, lite, home, diag,
+    app_link, mac_app, Pill,
+):
+    def surface_lite(name: str) -> bool:
+        """Lite for the pill: Lite, except the compact pill on a Mac that pastes."""
+        return lite and not (sys.platform == "darwin" and paste is not None
+                             and not args.lite and name == "compact")
+
+    def build(name: str, arm: bool = False):
+        """The surface `name` draws, over the session that is already running."""
+        if name == "compact":
+            from .ui_compact import CompactPill as cls
+        else:
+            cls = Pill
+        surface = cls(
+            session, on_send=on_send if paste is not None else None,
+            hotkeys=hotkeys, arm=arm,
+            settings_path=DEFAULT_PATH if args.no_lexicon else lexicon.path,
+            lite=surface_lite(name),
+        )
+        home.surface = surface
+        surface.trace = diag.write if diag is not None else None
+        if type(surface) is cls and hasattr(surface, "deliver_to"):
+            from .flow_notes import NoteStore
+            from .flow_window import FlowWindow, PillLanding, attach_tk
+
+            flow_window = getattr(session, "flow_window", None)
+            if flow_window is None:
+                flow_window = FlowWindow(session, NoteStore(), PillLanding(surface))
+                session.flow_window = flow_window
+            else:
+                flow_window.landing = PillLanding(surface)
+            if sys.platform in ("darwin", "win32"):
+                from .ask_live import AskLive
+                if (previous := vars(session).get("ask_live")) is not None:
+                    previous.stop()
+                session.ask_live = AskLive(session, flow_window)
+            attach_tk(flow_window, surface)
+            home.flow_window = flow_window
+            flow_window.native_notes = app_link is not None and sys.platform == "darwin"
+        if app_link is not None:
+            app_link.attach(surface)
+            mac_app.hide_from_dock()
+        if sys.platform == "win32" and name == "compact":
+            from . import tray
+
+            tray.bind(surface)
+        return surface
+
+    return build
 
 
 def _run_app(args, desktop_launch=None) -> int:
@@ -584,6 +662,7 @@ def _run_app(args, desktop_launch=None) -> int:
     from .ui import Pill, apply_panel_width, apply_place, panel_width
 
     clis = [c.name for c in available()]
+    available_clis = list(clis)
     pinned = None
     if args.cli:
         pinned = named(args.cli)
@@ -630,20 +709,10 @@ def _run_app(args, desktop_launch=None) -> int:
     from . import parakeet
 
     saved_build = getattr(profile, "speech_build", "")
-    backend = parakeet.gpu_backend()[0]
-    selected_build, build_choices = parakeet.language_choices(backend, saved_build)
-    if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
-        # Keep the requested language visible when its runtime needs repair.
-        build_choices = (selected_build, *build_choices)
-
-    def say_models() -> None:
-        variant = parakeet.VARIANTS[selected_build]
-        if parakeet.is_gpu(selected_build):
-            device = parakeet.BACKEND_LABEL.get(backend, "GPU")
-            say(f"engine: Parakeet ({variant.name}, parakeet.cpp) on the GPU via {device}")
-        else:
-            say(f"engine: Parakeet ({variant.name}, onnx-asr) on the CPU, "
-                f"{parakeet.default_threads()} threads")
+    initial_build = (
+        saved_build if saved_build in parakeet.VARIANTS
+        else parakeet.preferred_build(True, cpu=True)
+    )
 
     from .diag import Diag
 
@@ -667,15 +736,13 @@ def _run_app(args, desktop_launch=None) -> int:
     # (decisions.md 2026-12-04, "Companions"). Named at startup, the way the CLIs are: a
     # CLI whose adapter is missing is reached the old way, and this line says which.
     from . import acp
-    from .refine import available as _available_clis
     if profile is not None:
         # Flow's own agent sessions, kept beside the profile so a later run does not
         # take yesterday's side chat for the person's open session (`sessions.py`).
         acp.remember_own(profile.path.parent / "own-sessions.txt")
     if profile is not None and profile.acp:
-        clis = [c.name for c in _available_clis()]
-        warm = [n for n in clis if acp.resolve_route(n)]
-        cold = [n for n in clis if n not in warm]
+        warm = [n for n in available_clis if acp.resolve_route(n)]
+        cold = [n for n in available_clis if n not in warm]
         say("agents over ACP: " + (", ".join(warm) or "none")
             + (f" (one process per call: {', '.join(cold)})" if cold else ""))
 
@@ -807,9 +874,14 @@ def _run_app(args, desktop_launch=None) -> int:
         if mic_status == "undetermined":
             mac_ask_for_mic()
 
+    session_cls = Session
+    if session_cls is None:
+        from .session import Session as session_cls
+    from .session import CONVERSE
+
     dev_vocab = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
-    session = Session(
-        asr=parakeet.make_transcriber(selected_build, lexicon, dev_vocab=dev_vocab),
+    session = session_cls(
+        asr=parakeet.make_transcriber(initial_build, lexicon, dev_vocab=dev_vocab),
         device=mic_index,
         speaker=speaker,
         profile=profile,
@@ -821,442 +893,399 @@ def _run_app(args, desktop_launch=None) -> int:
         history=history,
         background_mic=sys.platform == "win32" and bool(getattr(sys, "frozen", False)),
     )
-    if args.cli_model is not None:
-        session.cli_model = args.cli_model.strip()
-    if args.cli_effort is not None:
-        session.cli_effort = args.cli_effort
-
-    def make_engine(name: str, variant: str | None = None):
-        if name != "parakeet":
-            raise ValueError("unknown speech engine")
-        enabled = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
-        return parakeet.make_transcriber(variant, lexicon, dev_vocab=enabled)
-
-    session.engine_factory = make_engine
-    if args.device is None and mic_index is not None and profile is not None:
-        # Found by name at launch, so found by name again after a device change.
-        session.mic.want = profile.mic_device
-
-    if args.calibrate:
-        from .calibrate import run as calibrate_run
-
-        if profile is None:
-            say("--calibrate needs a profile; drop --no-profile")
-            return 2
-        session.mic.start()
-        try:
-            ok = calibrate_run(session.mic, profile, asr=session.asr, log=say)
-        finally:
-            # `close()`, not `mic.stop()`. This branch builds a whole Session and then
-            # returns down a path that never reaches `__exit__`, so it used to leave the
-            # decode thread and — since `speaker.available` starts the host during
-            # launch — a live PowerShell behind it.
-            session.close()
-        return 0 if ok else 1
-
-    # A stored calibration replaces the shipped constants, which were tuned on one
-    # machine and one voice and have already been measured wrong for both a quiet room
-    # and an accent.
-    if profile is not None:
-        from .calibrate import apply as apply_profile
-
-        if apply_profile(profile, session.gate):
-            say(f"gate: floor {session.gate.floor_db:.1f} dB, "
-                f"margin {session.gate.margin_db:.1f} dB (calibrated)")
-    # Stated either way, and unprompted. "There was no spoken reply" and "I was never
-    # in converse mode" produce identical symptoms, and the first live user hit exactly
-    # that: nothing on screen or in the log distinguished them.
-    # The flag wins over the profile, and the profile over the default — the same order
-    # `--voice` follows. This used to assign unconditionally, so the absence of a flag
-    # overwrote a stored preference and switching auto-ask off never survived a restart.
-    if args.converse:
-        # `to=`, not a bare cycle: with three modes, one blind flip from
-        # DICTATE lands on REFINE — exactly the defect a three-way cycle
-        # does not announce.
-        session.toggle_mode(to=CONVERSE)
-        say("mode: CONVERSE - the Ask button puts the draft to the agent CLI "
-            "and the reply appears in Flow")
-    elif paste is None:
-        say("mode: DICTATE - Send copies the draft, and you paste it "
-            "(--converse, or the right-click menu, to ask instead)")
-    else:
-        say("mode: DICTATE - Send pastes into the focused window "
-            f"(--converse, or {'the right-click menu' if lite else 'ctrl+alt+M'}, "
-            "to ask instead)")
-
-    # Before anything is drawn, and that is the whole contract: `apply_panel_width`
-    # rebinds module globals that two window classes and the chrome functions read, so a
-    # call after the first frame would leave a window whose parts disagree about how wide
-    # it is. Here is the last moment that is safely true.
-    apply_panel_width(panel_width(profile.panel if profile is not None else None))
-    apply_place(profile.place if profile is not None else "bottom")
-
-    # Which surface launches: the compact pill. It was a choice from 2026-09-03 until
-    # the owner said "compact only" on 2026-11-23 (decisions.md, "One surface"); the
-    # Classic pill had by then nothing the compact one had not absorbed, and nobody was
-    # offered it but one row in Flow Home, which is gone. A profile that still names
-    # Classic is told once and moved, so the line is not said at every launch. The
-    # unlisted `--design` still picks for one run (see the flag) and is never stored.
-    if profile is not None and profile.design != DESIGN_DEFAULT:
-        say("the Classic pill is retired - Flow has one pill now, and this is it")
-        profile.design = DESIGN_DEFAULT
-        profile.save()
-    design = args.design or DESIGN_DEFAULT
-    if design != DESIGN_DEFAULT:
-        say(f"design: {design}")
-    # Before any window exists, which is the only moment this can be said: DPI
-    # awareness is fixed for the process the instant the first one is created.
-    # Without it Windows tells a 300 % display's app that the screen is a third
-    # of its real size, lets it draw a third-size image, and stretches the
-    # result — everything Flow drew was arriving as an upscaled thumbnail of
-    # itself, which was most of what "it does not look clean" turned out to be.
-    #
-    # Unconditional, where this used to be gated on `design == "compact"`. The
-    # gate was exact while one design ran per process — awareness is
-    # process-wide, and the shipped surface's geometry was written in absolute
-    # pixels — and a live switch removes the premise it stood on: both surfaces
-    # now run in this process, in either order, and a gate could only be right
-    # for whichever of them happened to be built first. The shipped surface
-    # scales its own constants now, so there is nothing left to gate.
-    from . import paint
-    if paint.make_dpi_aware():
-        say("rendering at native resolution")
-
-    hotkeys = None
-    if not args.no_hotkeys and not lite:
-        # Read only where registration happens, which is why `--no-hotkeys` and Lite are
-        # untouched by a `hotkeys` block: nothing is asked of the OS there, so there is
-        # nothing for an override to change and nothing to report about one.
-        #
-        # Both refusals are said before the combos that did register, so the block reads
-        # in the order it happened — what was thrown away, then what Flow is actually
-        # listening for. The second half is the answer to the first: somebody who
-        # misspelled an action name has the five real ones on the next five lines.
-        if profile is not None and "hotkeys" in profile.faults:
-            say(BAD_BLOCK_LINE)
-        from .shortcuts import with_style_keys
-
-        hotkeys = Hotkeys(with_style_keys(
-            DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {})),
-            profile.hotkeys if profile is not None else None)
-        for line in hotkeys.ignored:
-            say(line)
-        if hotkeys.start():
-            # What AltGr cost, before what registered: a combo passed over is the
-            # reason the line under it names a fallback (hotkey.py, "AltGr").
-            for line in hotkeys.altgr_lines:
-                say(line)
-            for action, combo in hotkeys.chosen.items():
-                say(f"hotkey  {action:8s} {combo}")
-            if hotkeys.failed:
-                say(f"hotkeys unavailable (every alternative taken): {hotkeys.failed}")
-        else:
-            say("hotkey thread did not start; continuing without hotkeys")
-            hotkeys = None
-        if hotkeys is not None:
-            if not args.no_chord:
-                _chord(profile, hotkeys, Chord, parse_chord, _echo,
-                       CHORD_IGNORED_LINE, CHORD_UNAVAILABLE, CHORD_DEFAULT)
-                _ask_chord(profile, hotkeys, Chord, parse_chord, _echo,
-                           ASK_CHORD_DEFAULT)
-                _trace_gesture(hotkeys, diag)
-    #: The Mac's key helper (`keys_mac.Helper`), when one is running. It is both the
-    #: chord's source and Send's hands, so it can outlive a refused chord: without Input
-    #: Monitoring there is no tap, and the helper still pastes into the app that was in
-    #: front before the pill was clicked.
+    home = None
     mac_helper = None
-    if sys.platform == "darwin" and (mac_keys or paste is not None):
-        hotkeys, mac_helper = _mac_hands(profile, mac_keys, paste is not None, diag)
-    # Assigned rather than passed: the session is built before `RegisterHotKey` has been
-    # asked for anything, and what the session needs is the answer, not the request. It
-    # reads this only to say what still works when voice stops working.
-    session.hotkeys = hotkeys
+    hotkeys = None
+    startup_thread = None
+    relaunch_timer = None
+    relaunch_pill = None
 
-    def on_send(text: str, target: int | None = None, submit: bool = False,
-                remove: str = "") -> str:
-        """Paste the draft into `target`, and return what went wrong, or "".
+    def cancel_relaunch_watch() -> None:
+        nonlocal relaunch_timer, relaunch_pill
+        if relaunch_timer is not None and relaunch_pill is not None:
+            cancel = getattr(relaunch_pill, "after_cancel", None)
+            if callable(cancel):
+                try:
+                    cancel(relaunch_timer)
+                except Exception:
+                    pass
+        relaunch_timer = None
+        relaunch_pill = None
 
-        `remove` is a correction after a Type paste: that much of Flow's own last paste
-        taken back first (`inject.paste`), in the same burst.
-
-        Converse mode returns "" from send(), so this is dictate-mode only by
-        construction: the question must never be pasted into the focused window.
-
-        `target` is the window the pill last saw with the foreground that was not Flow's
-        own. Asking the OS here instead — which is what this used to do, one level down
-        — asks after the click that got us here, and the answer was Flow.
-
-        The return value is what the bubble shows. Both halves of that are new: the
-        warnings were collected and never drained by anybody, and a failure went to a
-        stderr nobody is watching while the button reported success.
-
-        Never reached in Lite, and not merely unused there: `paste` and `take_warnings`
-        are not imported, so this closure has nothing to resolve — which is why the pill
-        is handed `None` rather than a handler that would fail on its first call.
-        """
-        if args.no_paste:
-            back = f"[take back {len(remove)} characters] " if remove else ""
-            say(f"\n--- draft ---\n{back}{text}{' [+Enter]' if submit else ''}\n")
-            return ""
-        # Passed only when there is one, the idiom `submit` keeps on the pill's side: the
-        # Mac's `inject_mac.paste` has no take-back, and never needs one — a correction
-        # needs the keyboard hook, which only Windows has.
-        ok = paste(text, hwnd=target, submit=submit, remove=remove) if remove \
-            else paste(text, hwnd=target, submit=submit)
-        problems = take_warnings()
-        if not ok and not problems:
-            problems.append("not pasted, and no reason was recorded")
-        for line in problems:
-            print(line, file=sys.stderr, flush=True)
-        return "; ".join(problems)
-
-    quits = (f"{hotkeys.chosen['quit']} quits"
-             if hotkeys is not None and "quit" in hotkeys.chosen
-             else "quit from the right-click menu")
-    import threading as _threading
-
-    def record_identity_later() -> None:
-        """Defer CLI version probes until after the initial model load."""
-        from .diag import record_identity
-
-        def go() -> None:
-            describe = getattr(session.asr, "identity", None)
-            record_identity(diag, describe() if callable(describe) else ())
-
-        _threading.Thread(target=go, daemon=True, name="identity").start()
-
-    def say_gesture(name: str, armed: bool) -> None:
-        """Two surfaces, two sets of hands.
-
-        The shipped pill arms on a click and the compact one does not — a tap
-        there cycles the mode, and a hold is the whole gesture — so telling a
-        compact user to "click the pill to arm" sent them clicking at a pill
-        that answered by changing colour. The line names the gesture the
-        surface in front of them actually has, which is why it is said again
-        when a switch puts a different surface in front of them.
-        """
-        if name == "compact":
-            # The chord names itself if there is one — it is printed in full a
-            # few lines above, so this is a pointer rather than a repeat, and it
-            # stays honest on a run started with `--no-chord`.
-            chord = getattr(hotkeys, "chord", None)
-            held = f"the pill or {chord.describe()}" if chord is not None \
-                else "the pill"
-            ask = getattr(hotkeys, "ask_chord", None)
-            asks = f" | hold {ask.describe()} to ask" if ask is not None else ""
-            # **The double tap goes here too**, for the same reason it goes on the chord
-            # line: it shares those keys, so this is the only place a person is told that
-            # pressing them twice is a different thing from pressing and holding them.
-            # A compact user has no other route to it.
-            hands_free = (f" | tap {chord.describe()} for hands-free"
-                          if chord is not None and chord.gesture == "hold" else "")
-            # With keys to hold, a tap on the pill no longer changes the mode
-            # (decisions.md 2026-11-22), and what a rewrite takes is a sentence said
-            # after the words have landed - so that is what this line teaches. Without
-            # keys, or in the earlier panel flow, the pill is still how a mode is chosen.
-            panel = getattr(profile, "panel_flows", False) is True
-            does = ("tap the pill to cycle Type / Refine / Ask"
-                    if chord is None or panel
-                    else 'say "polish that" to rewrite what you just said')
-            if sys.platform == "darwin":
-                does = "choose a writing style from the pill menu"
-            say(f"hold {held} to talk{asks}{hands_free} | {does} "
-                f"| right-click for the menu | {quits}")
-        else:
-            say(
-                ("listening | " if armed else "click the pill to arm | ")
-                + f"right-click for the menu | {quits}"
-            )
-
-    # `--no-lexicon` points the loader at a path inside the package that must never
-    # exist, so the menu is sent to the real settings folder instead: the profile lives
-    # there either way, and creating a template beside the source is nobody's idea of
-    # settings.
-    # What the mode notes read, and the same fact `on_send` is keyed off.
-    session.pastes = paste is not None
-
-    # Flow Home: the window for everything that is not talking (decisions.md 2026-09-22).
-    # Built now and started never — the server binds its port the first time somebody
-    # opens the window, so a session that never opens it never listens on anything.
-    # Hung off the session like `hotkeys`, because both surfaces reach it from a menu row
-    # and neither surface outlives a design switch.
-    from .home import Home
-
-    home = Home(
-        session, profile=profile, hotkeys=hotkeys, lite=lite,
-        lexicon_path=lexicon.path, trace_path=diag.path if diag is not None else None,
-    )
-    session.home = home
-    if profile is not None and sys.platform in ("darwin", "win32"):
-        from . import sync
-        sync.start(home)
-    if build_choices:
-        home.build_choices = build_choices
-        home.default_build = selected_build
-        if (saved_build != selected_build
-                or not parakeet.model_present(selected_build)
-                or not args.no_warm and (profile is None or profile.warm)):
-            home.stage_build(selected_build)
-
-    # Started by Flow.app on a Mac (docs/mac-app-plan.md): its menu-bar icon sends the
-    # pill's own menu commands down stdin and shows what this core reports back. None
-    # everywhere else, a terminal `uv run flow` on a Mac included.
-    from . import mac_app
-    app_link = mac_app.Link() if mac_app.active() else None
-    if app_link is not None:
-        app_link.start()
-
-    def surface_lite(name: str) -> bool:
-        """Lite for the pill: Lite, except the compact pill on a Mac that pastes.
-
-        Lite on a Mac was a stand-in from before anyone could test on one (Samar,
-        2026-12-09). A Mac that pastes has windows to tell apart (`flow.windows_mac`), so
-        its compact pill takes the full path: the pin, the tap's per-app landing, the
-        live-voice and draft rows, History's "went to". `lite` itself stays as it was
-        for what really is Windows-only: the Windows hotkey module, Home's key rows.
-        `--lite` keeps its meaning. The shipped design keeps Lite on a Mac: nobody has
-        run it there without."""
-        return lite and not (sys.platform == "darwin" and paste is not None
-                             and not args.lite and name == "compact")
-
-    def build(name: str, arm: bool = False):
-        """The surface `name` draws, over the session that is already running.
-
-        Called again every time one of them asks to be replaced, with the same
-        session, the same `on_send`, the same hotkeys, the same settings path
-        and the same Lite — which is the whole of what "one product, two
-        designs" means here. What is *not* carried is `arm`: a rebuilt surface
-        starts disarmed, because the surface going away paused the microphone
-        on its way out (`detach`) and the session's own state is the only thing
-        entitled to decide otherwise.
-        """
-        if name == "compact":
-            # Lazy like the `from .ui import Pill` above, and for a superset of its
-            # reason: the compact surface is a whole second window tree nobody on the
-            # shipped design should pay to import.
-            from .ui_compact import CompactPill as cls
-        else:
-            cls = Pill
-        surface = cls(
-            # Keyed off whether an injector was imported, not off `lite`. The two came
-            # apart the day a Mac got a paste path: it is Lite in every other sense and
-            # can still put the words in the other window.
-            session, on_send=on_send if paste is not None else None,
-            hotkeys=hotkeys, arm=arm,
-            settings_path=DEFAULT_PATH if args.no_lexicon else lexicon.path,
-            lite=surface_lite(name),
-        )
-        # Home's Settings page talks to the pill that is on screen (the panel-flow
-        # switch applies at once), so Home is told which object that is, every time.
-        home.surface = surface
-        # Set here rather than in `__init__` for the reason `_trace_gesture` gives: the
-        # trace belongs to the run, and `build` is the one place that knows what the run
-        # turned out to be. Re-run on a design switch, so both designs trace alike.
-        surface.trace = diag.write if diag is not None else None
-        if type(surface) is cls and hasattr(surface, "deliver_to"):
-            from .flow_notes import NoteStore
-            from .flow_window import FlowWindow, PillLanding, attach_tk
-
-            flow_window = getattr(session, "flow_window", None)
-            if flow_window is None:
-                flow_window = FlowWindow(session, NoteStore(), PillLanding(surface))
-                session.flow_window = flow_window
-            else:
-                flow_window.landing = PillLanding(surface)
-            if sys.platform in ("darwin", "win32"):
-                from .ask_live import AskLive
-                if (previous := vars(session).get("ask_live")) is not None:
-                    previous.stop()
-                session.ask_live = AskLive(session, flow_window)
-            attach_tk(flow_window, surface)
-            home.flow_window = flow_window
-            flow_window.native_notes = app_link is not None and sys.platform == "darwin"
-        if app_link is not None:
-            app_link.attach(surface)
-            mac_app.hide_from_dock()
-        if sys.platform == "win32" and name == "compact":
-            from . import tray
-
-            tray.bind(surface)
-        return surface
-
-    say_gesture(design, args.arm)
-    pill = build(design, arm=args.arm)
-    # **Loaded now, not at the first word.** "loading the model" used to be the first
-    # thing a fresh Flow said back, in the bubble, while somebody was already speaking —
-    # and the load lands *inside* that first utterance rather than in front of it, so the
-    # first partial measured 1 230 ms against ~570 ms for the four behind it. The chord's
-    # press-down has warmed the models since push-to-talk shipped, which covers the
-    # second use and not the first.
-    #
-    # After the pill is built and before the loop runs, so the window is on screen while
-    # the disk does its work rather than after it. `warm()` returns immediately — it is
-    # single-flight and does its loading on a thread of its own — so nothing here waits.
-    #
-    # Once, on the first surface only, and the same goes for the two threads and the
-    # identity record below: all four are about the *process* starting, not about a
-    # window appearing, and a design switch does not restart the process.
-    # The first run (decisions.md 2026-09-23, "The first run"): a profile that has never
-    # finished or skipped it opens Flow Home at its seven steps, which replace the Classic
-    # pill's welcome card and give the compact pill the welcome it never had.
-    # `--no-profile` has nowhere to remember that it ran, so it never does.
-    first_run = profile is not None and not profile.welcomed
-    if not args.no_warm and (profile is None or profile.warm):
-        staging_current = build_choices and home.requested_build == selected_build
-        if staging_current:
-            pass  # The verified download will load and activate the build.
-        elif first_run:
-            # Not a load that is also a silent download. On a new PC the models are not
-            # here yet, and warming would start fetching three gigabytes behind the words
-            # "loading the model" — the step that shows the download with its progress
-            # is on the screen now, so the fetch waits for it. Asked on a thread: naming
-            # the models resolves the device, which is the CUDA probe.
-            def warm_if_here() -> None:
-                if home.models_ready():
-                    session.post(session.warm)
-                else:
-                    say("models: not on this PC yet - the first run in Flow Home "
-                        "downloads them, with progress")
-
-            _threading.Thread(target=warm_if_here, daemon=True, name="first-warm").start()
-        else:
-            session.warm()
-    def open_home() -> None:
-        # An initial opening also answers a second launch made during startup.
-        if desktop_launch is not None:
-            desktop_launch.requested()
-        home.open("start" if profile is not None and not profile.welcomed else "home")
-
-    if first_run:
-        # After the first frame rather than now, so the pill is on screen before a
-        # browser process starts beside it.
-        pill.after(400, open_home)
-    elif args.home:
-        pill.after(300, open_home)
-
-    def watch_for_relaunch() -> None:
-        if desktop_launch.requested():
-            home.open("start" if profile is not None and not profile.welcomed else "home")
-        pill.after(250, watch_for_relaunch)
-
-    # Beside the window, not in front of it — see each one for what it used to cost.
-    _threading.Thread(target=say_models, daemon=True, name="startup-lines").start()
-    if not args.no_speak:
-        _threading.Thread(
-            target=setup_speech, args=(session,), daemon=True, name="voices").start()
-    if diag is not None:
-        pill.after(10_000, record_identity_later)
-    # The rebuild-the-world loop, and it exists because a design's window tree really is
-    # built once in its constructor — that fact is what made the switch launch-time
-    # until now, and this is the one seam where it costs nothing. `mainloop()` returns
-    # when the surface's window goes: `quit_app` leaves `switch_to` None and that is a
-    # quit, while `switch_design` sets it to the other name and this builds that one
-    # against the session, the hotkeys and the draft the last surface was already
-    # driving. Nothing below the window is torn down in between.
     try:
+        if args.cli_model is not None:
+            session.cli_model = args.cli_model.strip()
+        if args.cli_effort is not None:
+            session.cli_effort = args.cli_effort
+
+        def make_engine(name: str, variant: str | None = None):
+            if name != "parakeet":
+                raise ValueError("unknown speech engine")
+            enabled = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
+            return parakeet.make_transcriber(variant, lexicon, dev_vocab=enabled)
+
+        session.engine_factory = make_engine
+        if args.device is None and mic_index is not None and profile is not None:
+            # Found by name at launch, so found by name again after a device change.
+            session.mic.want = profile.mic_device
+
+        if args.calibrate:
+            from .calibrate import run as calibrate_run
+
+            if profile is None:
+                say("--calibrate needs a profile; drop --no-profile")
+                return 2
+            session.mic.start()
+            ok = calibrate_run(session.mic, profile, asr=session.asr, log=say)
+            return 0 if ok else 1
+
+        # A stored calibration replaces the shipped constants, which were tuned on one
+        # machine and one voice and have already been measured wrong for both a quiet room
+        # and an accent.
+        if profile is not None:
+            from .calibrate import apply as apply_profile
+
+            if apply_profile(profile, session.gate):
+                say(f"gate: floor {session.gate.floor_db:.1f} dB, "
+                    f"margin {session.gate.margin_db:.1f} dB (calibrated)")
+        # Stated either way, and unprompted. "There was no spoken reply" and "I was never
+        # in converse mode" produce identical symptoms, and the first live user hit exactly
+        # that: nothing on screen or in the log distinguished them.
+        # The flag wins over the profile, and the profile over the default — the same order
+        # `--voice` follows. This used to assign unconditionally, so the absence of a flag
+        # overwrote a stored preference and switching auto-ask off never survived a restart.
+        if args.converse:
+            # `to=`, not a bare cycle: with three modes, one blind flip from
+            # DICTATE lands on REFINE — exactly the defect a three-way cycle
+            # does not announce.
+            session.toggle_mode(to=CONVERSE)
+            say("mode: CONVERSE - the Ask button puts the draft to the agent CLI "
+                "and the reply appears in Flow")
+        elif paste is None:
+            say("mode: DICTATE - Send copies the draft, and you paste it "
+                "(--converse, or the right-click menu, to ask instead)")
+        else:
+            say("mode: DICTATE - Send pastes into the focused window "
+                f"(--converse, or {'the right-click menu' if lite else 'ctrl+alt+M'}, "
+                "to ask instead)")
+
+        # Before anything is drawn, and that is the whole contract: `apply_panel_width`
+        # rebinds module globals that two window classes and the chrome functions read, so a
+        # call after the first frame would leave a window whose parts disagree about how wide
+        # it is. Here is the last moment that is safely true.
+        apply_panel_width(panel_width(profile.panel if profile is not None else None))
+        apply_place(profile.place if profile is not None else "bottom")
+
+        # Which surface launches: the compact pill. It was a choice from 2026-09-03 until
+        # the owner said "compact only" on 2026-11-23 (decisions.md, "One surface"); the
+        # Classic pill had by then nothing the compact one had not absorbed, and nobody was
+        # offered it but one row in Flow Home, which is gone. A profile that still names
+        # Classic is told once and moved, so the line is not said at every launch. The
+        # unlisted `--design` still picks for one run (see the flag) and is never stored.
+        if profile is not None and profile.design != DESIGN_DEFAULT:
+            say("the Classic pill is retired - Flow has one pill now, and this is it")
+            profile.design = DESIGN_DEFAULT
+            profile.save()
+        design = args.design or DESIGN_DEFAULT
+        if design != DESIGN_DEFAULT:
+            say(f"design: {design}")
+        # Before any window exists, which is the only moment this can be said: DPI
+        # awareness is fixed for the process the instant the first one is created.
+        # Without it Windows tells a 300 % display's app that the screen is a third
+        # of its real size, lets it draw a third-size image, and stretches the
+        # result — everything Flow drew was arriving as an upscaled thumbnail of
+        # itself, which was most of what "it does not look clean" turned out to be.
+        #
+        # Unconditional, where this used to be gated on `design == "compact"`. The
+        # gate was exact while one design ran per process — awareness is
+        # process-wide, and the shipped surface's geometry was written in absolute
+        # pixels — and a live switch removes the premise it stood on: both surfaces
+        # now run in this process, in either order, and a gate could only be right
+        # for whichever of them happened to be built first. The shipped surface
+        # scales its own constants now, so there is nothing left to gate.
+        from . import paint
+        if paint.make_dpi_aware():
+            say("rendering at native resolution")
+
+        if not args.no_hotkeys and not lite:
+            # Read only where registration happens, which is why `--no-hotkeys` and Lite are
+            # untouched by a `hotkeys` block: nothing is asked of the OS there, so there is
+            # nothing for an override to change and nothing to report about one.
+            #
+            # Both refusals are said before the combos that did register, so the block reads
+            # in the order it happened — what was thrown away, then what Flow is actually
+            # listening for. The second half is the answer to the first: somebody who
+            # misspelled an action name has the five real ones on the next five lines.
+            if profile is not None and "hotkeys" in profile.faults:
+                say(BAD_BLOCK_LINE)
+            from .shortcuts import with_style_keys
+
+            hotkeys = Hotkeys(with_style_keys(
+                DEFAULT_BINDINGS, getattr(profile, "style_shortcuts", {})),
+                profile.hotkeys if profile is not None else None)
+            for line in hotkeys.ignored:
+                say(line)
+            if hotkeys.start():
+                # What AltGr cost, before what registered: a combo passed over is the
+                # reason the line under it names a fallback (hotkey.py, "AltGr").
+                for line in hotkeys.altgr_lines:
+                    say(line)
+                for action, combo in hotkeys.chosen.items():
+                    say(f"hotkey  {action:8s} {combo}")
+                if hotkeys.failed:
+                    say(f"hotkeys unavailable (every alternative taken): {hotkeys.failed}")
+            else:
+                say("hotkey thread did not start; continuing without hotkeys")
+                hotkeys = None
+            if hotkeys is not None:
+                if not args.no_chord:
+                    _chord(profile, hotkeys, Chord, parse_chord, _echo,
+                           CHORD_IGNORED_LINE, CHORD_UNAVAILABLE, CHORD_DEFAULT)
+                    _ask_chord(profile, hotkeys, Chord, parse_chord, _echo,
+                               ASK_CHORD_DEFAULT)
+                    _trace_gesture(hotkeys, diag)
+        #: The Mac's key helper (`keys_mac.Helper`), when one is running. It is both the
+        #: chord's source and Send's hands, so it can outlive a refused chord: without Input
+        #: Monitoring there is no tap, and the helper still pastes into the app that was in
+        #: front before the pill was clicked.
+        if sys.platform == "darwin" and (mac_keys or paste is not None):
+            hotkeys, mac_helper = _mac_hands(profile, mac_keys, paste is not None, diag)
+        # Assigned rather than passed: the session is built before `RegisterHotKey` has been
+        # asked for anything, and what the session needs is the answer, not the request. It
+        # reads this only to say what still works when voice stops working.
+        session.hotkeys = hotkeys
+
+        def on_send(text: str, target: int | None = None, submit: bool = False,
+                    remove: str = "") -> str:
+            """Paste the draft into `target`, and return what went wrong, or "".
+
+            `remove` is a correction after a Type paste: that much of Flow's own last paste
+            taken back first (`inject.paste`), in the same burst.
+
+            Converse mode returns "" from send(), so this is dictate-mode only by
+            construction: the question must never be pasted into the focused window.
+
+            `target` is the window the pill last saw with the foreground that was not Flow's
+            own. Asking the OS here instead — which is what this used to do, one level down
+            — asks after the click that got us here, and the answer was Flow.
+
+            The return value is what the bubble shows. Both halves of that are new: the
+            warnings were collected and never drained by anybody, and a failure went to a
+            stderr nobody is watching while the button reported success.
+
+            Never reached in Lite, and not merely unused there: `paste` and `take_warnings`
+            are not imported, so this closure has nothing to resolve — which is why the pill
+            is handed `None` rather than a handler that would fail on its first call.
+            """
+            if args.no_paste:
+                back = f"[take back {len(remove)} characters] " if remove else ""
+                say(f"\n--- draft ---\n{back}{text}{' [+Enter]' if submit else ''}\n")
+                return ""
+            # Passed only when there is one, the idiom `submit` keeps on the pill's side: the
+            # Mac's `inject_mac.paste` has no take-back, and never needs one — a correction
+            # needs the keyboard hook, which only Windows has.
+            ok = paste(text, hwnd=target, submit=submit, remove=remove) if remove \
+                else paste(text, hwnd=target, submit=submit)
+            problems = take_warnings()
+            if not ok and not problems:
+                problems.append("not pasted, and no reason was recorded")
+            for line in problems:
+                print(line, file=sys.stderr, flush=True)
+            return "; ".join(problems)
+
+        quits = (f"{hotkeys.chosen['quit']} quits"
+                 if hotkeys is not None and "quit" in hotkeys.chosen
+                 else "quit from the right-click menu")
+        import threading as _threading
+
+        def record_identity_later() -> None:
+            """Defer CLI version probes until after the initial model load."""
+            from .diag import record_identity
+
+            def go() -> None:
+                describe = getattr(session.asr, "identity", None)
+                record_identity(diag, describe() if callable(describe) else ())
+
+            _threading.Thread(target=go, daemon=True, name="identity").start()
+
+        def say_gesture(name: str, armed: bool) -> None:
+            """Two surfaces, two sets of hands.
+
+            The shipped pill arms on a click and the compact one does not — a tap
+            there cycles the mode, and a hold is the whole gesture — so telling a
+            compact user to "click the pill to arm" sent them clicking at a pill
+            that answered by changing colour. The line names the gesture the
+            surface in front of them actually has, which is why it is said again
+            when a switch puts a different surface in front of them.
+            """
+            if name == "compact":
+                # The chord names itself if there is one — it is printed in full a
+                # few lines above, so this is a pointer rather than a repeat, and it
+                # stays honest on a run started with `--no-chord`.
+                chord = getattr(hotkeys, "chord", None)
+                held = f"the pill or {chord.describe()}" if chord is not None \
+                    else "the pill"
+                ask = getattr(hotkeys, "ask_chord", None)
+                asks = f" | hold {ask.describe()} to ask" if ask is not None else ""
+                # **The double tap goes here too**, for the same reason it goes on the chord
+                # line: it shares those keys, so this is the only place a person is told that
+                # pressing them twice is a different thing from pressing and holding them.
+                # A compact user has no other route to it.
+                hands_free = (f" | tap {chord.describe()} for hands-free"
+                              if chord is not None and chord.gesture == "hold" else "")
+                # With keys to hold, a tap on the pill no longer changes the mode
+                # (decisions.md 2026-11-22), and what a rewrite takes is a sentence said
+                # after the words have landed - so that is what this line teaches. Without
+                # keys, or in the earlier panel flow, the pill is still how a mode is chosen.
+                panel = getattr(profile, "panel_flows", False) is True
+                does = ("tap the pill to cycle Type / Refine / Ask"
+                        if chord is None or panel
+                        else 'say "polish that" to rewrite what you just said')
+                if sys.platform == "darwin":
+                    does = "choose a writing style from the pill menu"
+                say(f"hold {held} to talk{asks}{hands_free} | {does} "
+                    f"| right-click for the menu | {quits}")
+            else:
+                say(
+                    ("listening | " if armed else "click the pill to arm | ")
+                    + f"right-click for the menu | {quits}"
+                )
+
+        # `--no-lexicon` points the loader at a path inside the package that must never
+        # exist, so the menu is sent to the real settings folder instead: the profile lives
+        # there either way, and creating a template beside the source is nobody's idea of
+        # settings.
+        # What the mode notes read, and the same fact `on_send` is keyed off.
+        session.pastes = paste is not None
+
+        # Flow Home: the window for everything that is not talking (decisions.md 2026-09-22).
+        # Built now and started never — the server binds its port the first time somebody
+        # opens the window, so a session that never opens it never listens on anything.
+        # Hung off the session like `hotkeys`, because both surfaces reach it from a menu row
+        # and neither surface outlives a design switch.
+        from .home import Home
+
+        home = Home(
+            session, profile=profile, hotkeys=hotkeys, lite=lite,
+            lexicon_path=lexicon.path, trace_path=diag.path if diag is not None else None,
+        )
+        session.home = home
+        if profile is not None and sys.platform in ("darwin", "win32"):
+            from . import sync
+            sync.start(home)
+
+        first_run = profile is not None and not profile.welcomed
+
+        # Started by Flow.app on a Mac (docs/mac-app-plan.md): its menu-bar icon sends the
+        # pill's own menu commands down stdin and shows what this core reports back. None
+        # everywhere else, a terminal `uv run flow` on a Mac included.
+        from . import mac_app
+        app_link = mac_app.Link() if mac_app.active() else None
+        if app_link is not None:
+            app_link.start()
+
+        build = _make_surface_builder(
+            session=session, args=args, on_send=on_send, paste=paste,
+            hotkeys=hotkeys, lexicon=lexicon, lite=lite, home=home, diag=diag,
+            app_link=app_link, mac_app=mac_app, Pill=Pill,
+        )
+
+        say_gesture(design, args.arm)
+        pill = build(design, arm=args.arm)
+
+        build_ready = _threading.Event()
+
+        def finish_build_setup() -> None:
+            """Resolve GPU backend and stage/warm speech models off pre-pill startup."""
+            selected_build = initial_build
+            backend = ""
+            build_choices: tuple[str, ...] = ()
+            try:
+                backend = parakeet.gpu_backend()[0]
+                selected_build, build_choices = parakeet.language_choices(backend, saved_build)
+                if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
+                    # Keep the requested language visible when its runtime needs repair.
+                    build_choices = (selected_build, *build_choices)
+                if build_choices:
+                    home.build_choices = build_choices
+                    home.default_build = selected_build
+                    if (not args.no_warm
+                            and (saved_build != selected_build
+                                 or not parakeet.model_present(selected_build)
+                                 or profile is None or profile.warm)):
+                        home.stage_build(selected_build)
+            finally:
+                build_ready.set()
+            if not args.no_warm and (profile is None or profile.warm):
+                staging_current = build_choices and home.requested_build == selected_build
+                if staging_current:
+                    pass  # The verified download will load and activate the build.
+                elif first_run:
+                    if home.models_ready():
+                        session.post(session.warm)
+                    else:
+                        say("models: not on this PC yet - the first run in Flow Home "
+                            "downloads them, with progress")
+                else:
+                    session.warm()
+            variant = parakeet.VARIANTS[selected_build]
+            if parakeet.is_gpu(selected_build):
+                device = parakeet.BACKEND_LABEL.get(backend, "GPU")
+                say(f"engine: Parakeet ({variant.name}, parakeet.cpp) on the GPU via {device}")
+            else:
+                say(f"engine: Parakeet ({variant.name}, onnx-asr) on the CPU, "
+                    f"{parakeet.default_threads()} threads")
+
+        def open_home() -> None:
+            # An initial opening also answers a second launch made during startup.
+            if desktop_launch is not None:
+                desktop_launch.requested()
+            home.open("start" if profile is not None and not profile.welcomed else "home")
+
+        if first_run:
+            # After the first frame rather than now, so the pill is on screen before a
+            # browser process starts beside it.
+            pill.after(400, open_home)
+        elif args.home:
+            pill.after(300, open_home)
+
+        def schedule_relaunch_watch(surface, delay_ms: int) -> None:
+            nonlocal relaunch_timer, relaunch_pill
+            cancel_relaunch_watch()
+            relaunch_pill = surface
+            relaunch_timer = surface.after(delay_ms, lambda: watch_for_relaunch(surface))
+
+        def watch_for_relaunch(surface) -> None:
+            nonlocal relaunch_timer
+            if surface is not pill:
+                return
+            relaunch_timer = None
+            req_path = getattr(desktop_launch, "request_path", None)
+            if not (isinstance(req_path, Path) and not req_path.exists()):
+                if desktop_launch.requested():
+                    home.open("start" if profile is not None and not profile.welcomed else "home")
+            schedule_relaunch_watch(surface, 250)
+
+        # Beside the window, not in front of it — see each one for what it used to cost.
+        startup_thread = _threading.Thread(
+            target=finish_build_setup, daemon=True, name="startup-lines")
+        startup_thread.start()
+        if not args.no_speak:
+            _threading.Thread(
+                target=setup_speech, args=(session,), daemon=True, name="voices").start()
+        if diag is not None:
+            pill.after(10_000, record_identity_later)
+        build_ready.wait()
+        # The rebuild-the-world loop, and it exists because a design's window tree really is
+        # built once in its constructor — that fact is what made the switch launch-time
+        # until now, and this is the one seam where it costs nothing. `mainloop()` returns
+        # when the surface's window goes: `quit_app` leaves `switch_to` None and that is a
+        # quit, while `switch_design` sets it to the other name and this builds that one
+        # against the session, the hotkeys and the draft the last surface was already
+        # driving. Nothing below the window is torn down in between.
         while True:
             if desktop_launch is not None:
-                pill.after(750, watch_for_relaunch)
+                schedule_relaunch_watch(pill, 750)
             try:
                 pill.mainloop()
             except KeyboardInterrupt:
@@ -1271,6 +1300,8 @@ def _run_app(args, desktop_launch=None) -> int:
                 # to interrupt it, and it should report what ctrl+alt+Q reports.
                 pill.quit_app()
                 return 0
+            finally:
+                cancel_relaunch_watch()
             # `in DESIGNS` rather than "not None": this is read off whatever object the
             # surface class handed back, and a name nobody knows how to build is a quit
             # rather than a crash.
@@ -1282,18 +1313,12 @@ def _run_app(args, desktop_launch=None) -> int:
             say_gesture(design, False)
             pill = build(design)
     finally:
+        cancel_relaunch_watch()
+        if startup_thread is not None and startup_thread.is_alive():
+            startup_thread.join(timeout=1.0)
         # The session is closed here as well as inside `quit_app`, and the duplicate call
         # is free because `close` is idempotent — `self._alive` is already False and the
         # join on an exited thread returns at once.
-        #
-        # **It was not here at all, and that was a real leak.** `mainloop()` returning is
-        # a normal quit: `quit_app` runs `session.close()`, but a window destroyed by any
-        # other route — the OS, a design switch that failed, a surface rebuilt under an
-        # error — returns out of `mainloop` having closed nothing. The decode thread and
-        # the microphone outlived the surface, and on a Windows run that is the difference
-        # between a process that ends and one that lingers holding the capture device.
-        # Same for the hotkeys: `quit_app` stops the `WH_KEYBOARD_LL` hook, and a hook left
-        # installed is the OS calling into a dead interpreter.
         #
         # `quit_app` still owns its own calls, because it is reachable from the menu and
         # the chord and must not depend on this block ever being reached.
@@ -1306,11 +1331,17 @@ def _run_app(args, desktop_launch=None) -> int:
             mac_helper.stop()
         # Close this run's Home window and server. Shared browser tabs can report
         # that Flow has quit at their next poll.
-        home.close()
+        if home is not None:
+            home.close()
+        from .recovery import clear_connection
+
+        clear_connection(profile)
         # The last Send's entry is on a queue until the writer takes it, and the writer
         # is a daemon: without this, a quit right after a paste could lose that paste.
         if history is not None:
             history.flush()
+        if diag is not None:
+            diag.close()
 
 
 if __name__ == "__main__":

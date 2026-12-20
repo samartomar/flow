@@ -442,6 +442,12 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
         self.assertEqual(self.carried("/flow/assets/tray/"), [])
         self.assertTrue(self.carried("/flow/tray_icons.py"))
 
+    def test_repository_lockfile_packaging_ci_and_native_tests_stay_out(self):
+        for excluded in ("/uv.lock", "/packaging/", "/.github/", "/.githooks/",
+                         "/native/tests/"):
+            with self.subTest(excluded=excluded):
+                self.assertEqual(self.carried(excluded), [])
+
     def test_it_is_small_enough_that_nobody_has_to_think_about_it(self):
         size = self.tarball.stat().st_size
         self.assertLess(size, SDIST_MAX_BYTES, f"{size:,} B")
@@ -462,7 +468,9 @@ class TestThePyprojectSaysSoOutLoud(unittest.TestCase):
     def test_every_directory_the_item_named_is_excluded(self):
         for path in (".bench/", ".claude/", ".serena/", "tests/", "scripts/",
                      "LOOP_PLAN.md", "NEEDS_YOU.md", "design/", "docs/decisions.md",
-                     "docs/history/", "docs/audit-*/", "docs/architecture.md"):
+                     "docs/history/", "docs/audit-*/", "docs/architecture.md",
+                     "uv.lock", "packaging/", ".github/", ".githooks/",
+                     "native/tests/"):
             with self.subTest(path=path):
                 self.assertIn(path, self.excluded())
 
@@ -501,12 +509,26 @@ class TestTheSuiteGatesEveryPush(unittest.TestCase):
         self.assertNotIn('tags:', self.yml)
 
     def test_it_runs_on_the_three_platforms_the_suite_claims(self):
-        # Item 34's law — the platform decides what imports, `lite` decides what
-        # happens — is a claim about three operating systems, and it was only ever run
-        # on one of them.
+        # Parse YAML rather than grepping: comments must not count as configured CI legs.
+        doc = yaml.safe_load(self.yml)
+        self.assertEqual(doc.get("permissions"), {"contents": "read"})
+        runners: set[str] = set()
+        for job in doc.get("jobs", {}).values():
+            runs_on = job.get("runs-on")
+            if isinstance(runs_on, str) and "${{" not in runs_on:
+                runners.add(runs_on)
+            elif isinstance(runs_on, str) and "matrix.os" in runs_on:
+                matrix = job.get("strategy", {}).get("matrix", {})
+                runners.update(str(os_name) for os_name in matrix.get("os", ()))
+                for entry in matrix.get("include", ()):
+                    if isinstance(entry, dict) and "os" in entry:
+                        runners.add(str(entry["os"]))
+            for step in job.get("steps", ()):
+                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                    self.assertIs(step.get("with", {}).get("persist-credentials"), False)
         for runner in ("windows-latest", "macos-26", "ubuntu-latest"):
             with self.subTest(runner=runner):
-                self.assertIn(runner, self.yml)
+                self.assertIn(runner, runners)
 
     def test_the_install_is_locked(self):
         # `uv sync --frozen` and not `uv sync`: a CI run that silently resolves a newer
@@ -785,3 +807,74 @@ class TestTheReleasePublishesAChecksumBesideTheZip(unittest.TestCase):
         uses = [step.get("uses", "") for step in self.doc["jobs"]["release"]["steps"]]
         self.assertEqual([u.split("@")[0] for u in uses if u],
                          ["actions/checkout", "astral-sh/setup-uv"])
+
+    def test_setup_and_sources_also_publish_checksums_and_smoke_test_desktop_exe(self):
+        hash_run = self.runs[self.step_running("Get-FileHash")]
+        attach_run = self.runs[self.step_running("gh release create")]
+        for extra in ("Flow-Setup.exe.sha256", "flow-windows-x64-sources.zip.sha256"):
+            self.assertIn(extra, hash_run)
+            self.assertEqual(attach_run.count(extra), 2, extra)
+        self.assertIn("$ErrorActionPreference = 'Stop'", attach_run)
+        self.assertIn("gh release edit", attach_run)
+        self.assertIn("Release publish failed", attach_run)
+        smoke = self.runs[self.step_running("Flow Desktop.exe")]
+        self.assertIn("--help", smoke)
+
+
+class TestPackagingProvenanceAndParity(unittest.TestCase):
+    def test_locked_packages_match_uv_lock(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "build_windows_sources", ROOT / "packaging" / "build_windows_sources.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        packages = {
+            pkg["name"]: pkg
+            for pkg in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+        }
+        for name, expected_version in mod.LOCKED_PACKAGES.items():
+            with self.subTest(package=name):
+                self.assertIn(name, packages)
+                self.assertEqual(packages[name]["version"], expected_version)
+                sdist = packages[name].get("sdist", {})
+                self.assertTrue(str(sdist.get("url", "")).startswith("https://"))
+                self.assertTrue(str(sdist.get("hash", "")).startswith("sha256:"))
+
+    def test_supervisor_crash_policy_matches_flow_app_swift(self):
+        from flow.supervisor import render_swift
+
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        self.assertIn(render_swift().strip(), swift)
+
+    def test_bundle_notices_covers_sounddevice_portaudio_and_numpy(self):
+        notices = (ROOT / "packaging" / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+        for term in ("sounddevice", "_sounddevice_data", "NumPy"):
+            self.assertIn(term, notices)
+        script = (ROOT / "packaging" / "bundle_notices.py").read_text(encoding="utf-8")
+        for pkg in ('"sounddevice"', '"numpy"', '"_sounddevice_data"'):
+            self.assertIn(pkg, script)
+
+    def test_packaging_helpers_reject_unsafe_urls_basenames_and_symlinks(self):
+        import importlib.util
+
+        src_spec = importlib.util.spec_from_file_location(
+            "build_windows_sources_sec", ROOT / "packaging" / "build_windows_sources.py")
+        src_mod = importlib.util.module_from_spec(src_spec)
+        src_spec.loader.exec_module(src_mod)
+        with self.assertRaises(ValueError):
+            src_mod._validate_https_url("http://example.com/a.tar.gz")
+        with self.assertRaises(ValueError):
+            src_mod._validate_https_url("https://user:pass@example.com/a.tar.gz")
+        for bad_name in ("", "../evil.tar.gz", "a/b.tar.gz", r"a\b.tar.gz", ".."):
+            with self.assertRaises(ValueError):
+                src_mod._safe_filename(bad_name)
+
+        not_spec = importlib.util.spec_from_file_location(
+            "bundle_notices_sec", ROOT / "packaging" / "bundle_notices.py")
+        not_mod = importlib.util.module_from_spec(not_spec)
+        not_spec.loader.exec_module(not_mod)
+        for bad_dist in ("", "../pkg", "a/b", r"a\b"):
+            with self.assertRaises(ValueError):
+                not_mod._safe_dist_name(bad_dist)
+        self.assertTrue(not_mod._is_notice_file(Path("_sounddevice_data/portaudio-binaries/README.md")))
