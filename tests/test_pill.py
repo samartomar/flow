@@ -14,6 +14,8 @@ The four things pinned here were all "drawn nowhere yet" until now:
 """
 
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -38,6 +40,7 @@ class Canvas:
         self.bindings: list[tuple] = []
         self.polys: list[tuple] = []
         self.arcs: list[tuple] = []
+        self.anchors: list[str] = []
 
     def tag_bind(self, tag, sequence, callback) -> None:
         self.bindings.append((tag, sequence, callback))
@@ -72,6 +75,7 @@ class Canvas:
 
     def create_text(self, x, y, text="", **kw) -> None:
         self.texts.append((x, y, text, kw.get("fill", "")))
+        self.anchors.append(kw.get("anchor", "center"))
 
 
 def pill(state=State.IDLE, *, armed=True, mode=DICTATE, hearing=True,
@@ -221,18 +225,22 @@ class TestTheBarLabelSaysWhatFlowIsDoing(unittest.TestCase):
             pill(State.LISTENING, mic_active=False)._bar_label(), ui.LABEL_NO_INPUT)
 
     def test_it_is_drawn_a_character_at_a_time_on_one_pitch(self):
-        # Tk has no letter-spacing, so `_draw` places each glyph itself and the pitch
-        # is this module's to choose. Â§02's `+.1em` tracking was retired by the compact
-        # pass — the 7 px it cost the slot went to the command marks the row carries —
-        # so the pitch is exactly the advance now, and a test that demanded tracking
-        # would be asking for the room back.
+        # When LABEL_TRACK == 0, `_draw_label` emits one right-aligned text item rather
+        # than N per-glyph `create_text` items while holding the exact right margin.
         p = pill(State.DRAFT, _docked_w=ui.PILL_W, _flash=0, _tint=0.0)
         p._draw()
         xs = label_xs(p)
-        self.assertEqual(len(xs), len("HELD"))
-        gaps = {round(b - a) for a, b in zip(xs, xs[1:])}
-        self.assertEqual(gaps, {ui.LABEL_PITCH})
-        self.assertEqual(ui.LABEL_PITCH, ui.LABEL_ADV)
+        if ui.LABEL_TRACK == 0:
+            self.assertEqual(len(xs), 1)
+            self.assertEqual(label_of(p), "HELD")
+            mid = ui.PILL_H // 2
+            anchors = [a for (_x, y, _t, _f), a in zip(p.canvas.texts, p.canvas.anchors) if y == mid]
+            self.assertEqual(anchors, ["e"])
+        else:
+            self.assertEqual(len(xs), len("HELD"))
+            gaps = {round(b - a) for a, b in zip(xs, xs[1:])}
+            self.assertEqual(gaps, {ui.LABEL_PITCH})
+            self.assertEqual(ui.LABEL_PITCH, ui.LABEL_ADV)
 
     def test_the_right_edge_holds_still_when_the_pill_docks(self):
         # The pill's right edge is the one `_sync_dock` pins, so it is the only place a
@@ -241,7 +249,9 @@ class TestTheBarLabelSaysWhatFlowIsDoing(unittest.TestCase):
         for w in (ui.PILL_W, 380, 420):
             p = pill(State.DRAFT, _docked_w=w, _flash=0, _tint=0.0, _docked_above=True)
             p._draw()
-            edges.add(w - (max(label_xs(p)) + ui.LABEL_ADV))
+            right_edge = (max(label_xs(p)) if ui.LABEL_TRACK == 0
+                          else max(label_xs(p)) + ui.LABEL_ADV)
+            edges.add(w - right_edge)
         self.assertEqual(edges, {ui.LABEL_PAD})
 
     def test_it_takes_the_accent_like_the_glyph_does(self):
@@ -1676,3 +1686,173 @@ class TestAStaleDisarmCannotUndoTheTapThatArmedPill(unittest.TestCase):
 
 def _ev(kind, text=""):
     return type("Event", (), {"kind": kind, "text": text})()
+
+
+class TestPillHardeningRegressions(unittest.TestCase):
+    def test_row_icon_click_sets_hit_control_and_does_not_toggle_or_drag(self):
+        p = pill(State.IDLE, _press_at=None, _press_timer=None, _press_moved=False,
+                 _press_talking=False, _hit_control=False, _hover_tip=None)
+        p.after = mock.Mock(return_value="t1")
+        p.after_cancel = mock.Mock()
+        p.geometry = mock.Mock()
+        p.bubble = mock.Mock()
+        p._toggle = mock.Mock()
+        p._talk_start = mock.Mock()
+        p._talk_end = mock.Mock()
+        p._open_commands = mock.Mock()
+        p._docked_w = ui.PILL_W
+        p._shell_h = ui.PILL_H
+        p.work = (0, 0, 1920, 1080)
+        p.desktop = p.work
+        p.x, p.y = 100, 100
+        bindings = {}
+
+        class BindCanvas(Canvas):
+            def bind(self, seq, fn, add=None):
+                bindings[seq] = fn
+
+        p.canvas = BindCanvas()
+        p._marks = lambda: [("Copy", "Copy", p._open_commands)]
+        p._bind_drag()
+        p._draw_marks(p.canvas, ui.PILL_W - ui.PAD, 60, ui.PILL_H // 2)
+        # Locate the hit callback registered for marks.
+        mark_hit = next(cb for tag, seq, cb in p.canvas.bindings
+                        if tag == ui.chip_tag("Copy") and seq == "<Button-1>")
+        mark_hit(mock.Mock())
+        self.assertTrue(p._hit_control)
+        p._open_commands.assert_called_once()
+        # Drag must ignore while _hit_control is active, and press/release must not toggle.
+        bindings["<B1-Motion>"](mock.Mock(x_root=150, y_root=150))
+        p.geometry.assert_not_called()
+        p._on_press(mock.Mock(x_root=100, y_root=100))
+        self.assertIsNone(p._press_at)
+        p._on_release()
+        p._toggle.assert_not_called()
+
+        # Also drag ignores when _press_talking is True.
+        p._hit_control = False
+        p._press_talking = True
+        bindings["<B1-Motion>"](mock.Mock(x_root=200, y_root=200))
+        p.geometry.assert_not_called()
+
+    def test_handsfree_tap_free_talk_disarm_and_ask_side_timer(self):
+        import queue
+        from flow import tray
+
+        p = ui.Pill.__new__(ui.Pill)
+        p.session = mock.Mock(mode=CONVERSE, state=State.LISTENING, provider="codex")
+        p.session.events = mock.Mock()
+        p.armed = True
+        p._handsfree = True
+        p._handsfree_held = False
+        p._talk_mode = ""
+        p._ptt_since = None
+        p._ptt_wait = None
+        p._side_since = 999.0
+        p._dictate_side = None
+        p._ask_hold = False
+        p.bubble = mock.Mock()
+        p.card = mock.Mock()
+        p.hotkeys = mock.Mock()
+        p.hotkeys.drain.return_value = ["warm", "talk", "talk-end", "toggle"]
+        p.trace = None
+        p._toggle = mock.Mock()
+        p._talk_start = mock.Mock()
+        p._talk_end = mock.Mock()
+
+        p._drain_hotkeys()
+        # Already hands-free: tap's toggle must NOT clear `armed`, so _toggle still stops.
+        self.assertTrue(p.armed)
+        p._toggle.assert_called_once()
+
+        self.assertTrue(p._to_side(ask=True))
+        self.assertIsNone(p._side_since)
+
+        # `disarm("free talk")` respects `_capture_wanted()` when hands-free is on,
+        # and disarms once hands-free is no longer active.
+        p.session.state = State.IDLE
+        p._pump_events = ui.Pill._pump_events.__get__(p, ui.Pill)
+        p.session.events = mock.Mock(return_value=[_ev("disarm", "free talk")])
+        p.flash = 0
+        p.tint = 0.0
+        p._flash = 0
+        p._tint = 0.0
+        p.on_mode_change = None
+        p._draw = mock.Mock()
+        p.after = mock.Mock()
+        p.quit_app = mock.Mock()
+        p._pump_events()
+        self.assertTrue(p.armed)
+        p._handsfree = False
+        p._pump_events()
+        self.assertFalse(p.armed)
+
+        # `_drain_tray` handles RESTART/REPORT/fix and returns on QUIT.
+        p._tray_events = queue.Queue()
+        p._tray_events.put(tray.REPORT)
+        p._tray_events.put(tray.QUIT)
+        p._tray_events.put(tray.HOME)
+        p._open_home = mock.Mock()
+        with mock.patch.object(ui.webbrowser, "open") as wopen:
+            p._drain_tray()
+        wopen.assert_called_once()
+        p.quit_app.assert_called_once()
+        p._open_home.assert_not_called()
+
+    def test_track_target_caches_last_ignored_shell_hwnd(self):
+        p = ui.Pill.__new__(ui.Pill)
+        p.lite = False
+        p.paste_target = 0x100
+        p.session = mock.Mock()
+        shell_target = mock.Mock(is_shell=True, process="explorer.exe")
+        with mock.patch.object(ui, "foreground_hwnd", return_value=0x200), \
+                mock.patch.object(ui, "owned_by_flow", return_value=False), \
+                mock.patch.object(ui, "classify", return_value=shell_target) as cls:
+            p._track_target()
+            p._track_target()
+        cls.assert_called_once_with(0x200)
+        self.assertEqual(p.paste_target, 0x100)
+
+    def test_show_popup_targets_toplevel_destroys_menu_and_skips_restore_on_window_open(self):
+        p = ui.Pill.__new__(ui.Pill)
+        p.lite = False
+        p.no_activate = True
+        menu = mock.Mock()
+        menu.tk_popup.side_effect = lambda _x, _y: p._open_home("settings")
+        p.session = mock.Mock()
+        p.session.home = mock.Mock(open=mock.Mock(return_value=""))
+        user32 = mock.Mock()
+        with mock.patch.object(ui.sys, "platform", "win32"), \
+                mock.patch.object(ui, "foreground_hwnd", return_value=0x9999), \
+                mock.patch.object(ui, "toplevel_hwnd", return_value=0x1111), \
+                mock.patch.object(ui, "_user32", user32):
+            p._show_popup(menu, 10, 20)
+        user32.SetForegroundWindow.assert_called_once_with(0x1111)
+        menu.destroy.assert_called_once()
+
+    def test_windows_copy_uses_exclude_history_and_clis_resolve_async(self):
+        fake_widget = mock.Mock(lite=False)
+        with mock.patch.object(ui.sys, "platform", "win32"), \
+                mock.patch.object(ui, "set_clipboard_text", return_value=True) as set_cb:
+            err = ui._copy_to_clipboard(fake_widget, "hello")
+        self.assertEqual(err, "")
+        set_cb.assert_called_once_with("hello", exclude_history=True)
+
+        p = ui.Pill.__new__(ui.Pill)
+        p._clis = None
+        p._async_clis = True
+        p._alive = False
+        done = threading.Event()
+
+        def fake_available():
+            done.set()
+            return ["codex"]
+
+        with mock.patch.object(ui, "available", side_effect=fake_available):
+            self.assertEqual(p._resolved(), [])
+            self.assertTrue(done.wait(timeout=2.0))
+        # Worker sets _clis once done.
+        deadline = time.perf_counter() + 2.0
+        while p._clis is None and time.perf_counter() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(p._clis, ["codex"])

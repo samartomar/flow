@@ -225,8 +225,7 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
                     user32 = mock.Mock()
                     user32.GetSystemMetrics.return_value = 24
                     user32.CreateIconFromResourceEx.return_value = 0x1234
-                    with mock.patch.object(tray.ctypes, "windll",
-                                           mock.Mock(user32=user32), create=True), \
+                    with mock.patch.object(tray, "_user32", return_value=user32), \
                             mock.patch.object(tray, "_windows_theme", return_value=theme), \
                             mock.patch.object(tray, "icon_resource", return_value=b"DIB") as resource:
                         handle = icon._load_health_icon()
@@ -250,7 +249,7 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
         user32 = mock.Mock()
         user32.CreatePopupMenu.side_effect = (9, 10)
         user32.TrackPopupMenu.return_value = chosen
-        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+        with mock.patch.object(tray, "_user32", return_value=user32):
             icon._popup()
         return user32
 
@@ -364,11 +363,13 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
         failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
                    "draft": "private dictated words",
                    "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
-        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+        gdi32 = mock.Mock()
+        with mock.patch.object(tray, "_user32", return_value=user32), \
+                mock.patch.object(tray, "_gdi32", return_value=gdi32):
             icon.notify(failure)
             self.assertEqual(user32.PostMessageW.call_args.args[1], tray._WM_TOAST_SHOW)
             icon._on_message(icon.hwnd, tray._WM_TOAST_SHOW, 0, 0)
-            tray.ctypes.windll.gdi32.GetStockObject.assert_called_once_with(tray._DEFAULT_GUI_FONT)
+            gdi32.GetStockObject.assert_called_once_with(tray._DEFAULT_GUI_FONT)
             texts = [call.args[2] for call in user32.CreateWindowExW.call_args_list]
             self.assertIn("Dictation has stopped", texts)
             self.assertIn("Holding your shortcut does nothing until it restarts.", texts)
@@ -400,7 +401,7 @@ class TestHealthAndToastsWithFakeWin32(unittest.TestCase):
         failure = {"code": "core_crashed", "sentence": "Dictation has stopped.",
                    "fix": {"label": "Restart dictation", "action": "restart_dictation"}}
         notifications = Notifications(icon)
-        with mock.patch.object(tray.ctypes, "windll", mock.Mock(user32=user32), create=True):
+        with mock.patch.object(tray, "_user32", return_value=user32):
             notifications.sync({"failures": [failure]})
             notifications.sync({"failures": [failure]})
             shows = [call for call in user32.PostMessageW.call_args_list
@@ -602,4 +603,129 @@ class TestEveryWin32NameResolves(unittest.TestCase):
         with mock.patch.object(icon, "_popup", side_effect=RuntimeError("boom")):
             self.assertEqual(
                 icon._on_message(0, tray._WM_TRAY, 0, tray._WM_RBUTTONUP), 0)
+
+
+class TestTrayHardeningAndThreadSafety(unittest.TestCase):
+    def test_declare_uses_private_windll_handles_and_full_64bit_signatures(self):
+        handles = {name: mock.MagicMock() for name in ("user32", "gdi32", "kernel32", "shell32")}
+        windll_calls = []
+
+        def fake_windll(name, use_last_error=False):
+            windll_calls.append((name, use_last_error))
+            return handles[name]
+
+        with mock.patch.dict(tray._DLLS, {}, clear=True), \
+                mock.patch.object(tray, "_DECLARED", False), \
+                mock.patch.object(tray.ctypes, "WinDLL", side_effect=fake_windll, create=True):
+            u, g, k, s = tray._declare()
+
+        self.assertIs(u, handles["user32"])
+        self.assertIs(g, handles["gdi32"])
+        self.assertIs(k, handles["kernel32"])
+        self.assertIs(s, handles["shell32"])
+        self.assertEqual(
+            windll_calls,
+            [("user32", True), ("gdi32", True), ("kernel32", True), ("shell32", True)],
+        )
+        for fn_name in (
+            "AppendMenuW", "DestroyMenu", "SetForegroundWindow", "ShowWindow",
+            "UpdateWindow", "GetCursorPos", "RegisterClassExW", "GetMessageW",
+            "TranslateMessage", "DispatchMessageW", "PostQuitMessage",
+        ):
+            fn = getattr(u, fn_name)
+            self.assertIsInstance(fn.argtypes, list, f"missing argtypes on {fn_name}")
+            if fn_name == "PostQuitMessage":
+                self.assertIsNone(fn.restype)
+            else:
+                self.assertIsNotNone(fn.restype, f"missing restype on {fn_name}")
+        self.assertIsNotNone(s.Shell_NotifyIconW.restype)
+        self.assertIsInstance(s.Shell_NotifyIconW.argtypes, list)
+
+    def test_stop_marshals_wm_stop_and_joins_the_tray_thread(self):
+        icon = tray.Tray.__new__(tray.Tray)
+        icon.hwnd = 0x5555
+        thread = mock.Mock()
+        thread.is_alive.return_value = True
+        icon._thread = thread
+        icon._lock = mock.MagicMock()
+        user32 = mock.Mock()
+        with mock.patch.object(tray, "_user32", return_value=user32):
+            icon.stop()
+        user32.PostMessageW.assert_called_once_with(0x5555, tray._WM_STOP, 0, 0)
+        thread.join.assert_called_once_with(timeout=2.0)
+        self.assertEqual(icon.hwnd, 0)
+        self.assertIsNone(icon._thread)
+
+    def test_popup_snapshots_failure_at_menu_build_time(self):
+        icon = tray.Tray.__new__(tray.Tray)
+        icon.hwnd = 0x4444
+        icon.events = queue.Queue()
+        icon.health = "stopped"
+        icon.failure = {
+            "code": "core_crashed",
+            "sentence": "Dictation has stopped.",
+            "fix": {"label": "Restart dictation", "action": "restart_dictation"},
+        }
+        icon.mic_name = ""
+        icon.agent_name = ""
+        icon.pill_visible = True
+        user32 = mock.Mock()
+        user32.CreatePopupMenu.side_effect = (9, 10)
+
+        def mutate_failure_during_popup(*_a):
+            icon.failure = None
+            return tray._ID_FIX
+
+        user32.TrackPopupMenu.side_effect = mutate_failure_during_popup
+        with mock.patch.object(tray, "_user32", return_value=user32):
+            icon._popup()
+        self.assertEqual(icon.events.get_nowait(), tray.RESTART)
+
+    def test_build_cleans_up_partial_win32_resources_on_shell_failure(self):
+        icon = tray.Tray.__new__(tray.Tray)
+        icon.title = "Flow"
+        icon.hwnd = 0
+        icon._proc = lambda *a: 0
+        icon._class = "FlowTrayTest"
+        icon._hicon = 0x7777
+        icon._current_icon = 0
+        icon.health = "ready"
+        icon.failure = None
+        user32 = mock.Mock()
+        user32.RegisterClassExW.return_value = 1
+        user32.CreateWindowExW.return_value = 0x8888
+        user32.LoadImageW.return_value = 0x7777
+        kernel32 = mock.Mock()
+        kernel32.GetModuleHandleW.return_value = 0x1000
+        shell32 = mock.Mock()
+        shell32.Shell_NotifyIconW.return_value = 0
+        with mock.patch.object(tray, "_WNDCLASSEXW", mock.MagicMock, create=True), \
+                mock.patch.object(tray, "_declare", return_value=(user32, mock.Mock(), kernel32, shell32)), \
+                mock.patch.object(tray, "_user32", return_value=user32), \
+                mock.patch.object(tray, "_kernel32", return_value=kernel32), \
+                mock.patch.object(tray, "_shell", return_value=shell32), \
+                mock.patch.object(tray.ctypes, "sizeof", return_value=48), \
+                mock.patch.object(tray.ctypes, "byref", side_effect=lambda obj: obj), \
+                mock.patch.object(tray.wintypes, "HWND", side_effect=lambda v: v), \
+                mock.patch.object(tray, "ICON", Path(__file__)):
+            self.assertFalse(icon._build())
+        user32.DestroyIcon.assert_called_once_with(0x7777)
+        user32.DestroyWindow.assert_called_once_with(0x8888)
+        user32.UnregisterClassW.assert_called_once_with("FlowTrayTest", 0x1000)
+
+    def test_action_queue_guards_missing_attributes_on_classic_pill(self):
+        import flow.ui as ui
+
+        p = ui.Pill.__new__(ui.Pill)
+        p._tray = None
+        p._tray_events = queue.Queue()
+        p._open_home = mock.Mock()
+        p.hide_to_tray = mock.Mock()
+        tray.bind(p)
+        p._tray_events.put(tray.OPEN_NOTES)
+        p._tray_events.put(tray.HIDE_HOUR)
+        p._tray_events.put(tray.RESTART)
+        self.assertEqual(p._tray_events.get_nowait(), tray.RESTART)
+        p._open_home.assert_called_once_with("notes")
+        p.hide_to_tray.assert_called_once_with()
 

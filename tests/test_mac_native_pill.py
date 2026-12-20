@@ -79,6 +79,44 @@ class ThePanel(unittest.TestCase):
         self.assertEqual(SRC.count("self._mac_shape_box()"), 2)
         self.assertIn('mac_shape(self._box, [(0, 0, BOX_W, h, 18, "all")]', SRC)
 
+    def test_ns_window_of_distinguishes_same_size_windows_by_y(self):
+        top_bar = 101
+        bottom_bar = 202
+        frames = {
+            top_bar: ui._CGRect(0.0, 1076.0, 1920.0, 4.0),
+            bottom_bar: ui._CGRect(0.0, 0.0, 1920.0, 4.0),
+        }
+
+        def fake_send(obj, sel, *args):
+            if sel == b"sharedApplication":
+                return 1
+            if sel == b"windows":
+                return 2
+            if sel == b"count":
+                return 2
+            if sel == b"objectAtIndex:":
+                return (top_bar, bottom_bar)[args[0]]
+            if sel == b"frame":
+                return frames[obj]
+            return 0
+
+        tuple_api = (fake_send, lambda c: c, lambda s: s)
+        fake_win = mock.Mock()
+        fake_win.winfo_width.return_value = 1920
+        fake_win.winfo_height.return_value = 4
+        fake_win.winfo_rootx.return_value = 0
+        fake_win.winfo_rooty.return_value = 1076  # top=1076 => Cocoa y=0
+
+        with mock.patch.object(ui, "_objc_send", return_value=tuple_api), \
+                mock.patch.object(ui, "_mac_screens",
+                                  return_value=[((0, 0, 1920, 1080), (0, 25, 1920, 1080))]):
+            resolved_bottom = ui._ns_window_of(fake_win, size=(1920, 4))
+            fake_win.winfo_rooty.return_value = 0  # top=0 => Cocoa y=1076
+            resolved_top = ui._ns_window_of(fake_win, size=(1920, 4))
+
+        self.assertEqual(resolved_bottom, bottom_bar)
+        self.assertEqual(resolved_top, top_bar)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

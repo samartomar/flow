@@ -52,6 +52,20 @@ class TestRuntimeTrayIcons(unittest.TestCase):
         self.assertEqual(set(files.values()), {b"runtime resource"})
         self.assertEqual(ico.call_count, 10)
 
+    def test_icon_resource_renders_only_the_requested_size(self):
+        tray_icons._dib_for.cache_clear()
+        called_sizes = []
+        real_dib = tray_icons._dib_for.__wrapped__
+
+        def spy(size, health, theme):
+            called_sizes.append(size)
+            return real_dib(size, health, theme)
+
+        with mock.patch.object(tray_icons, "_dib_for", side_effect=spy):
+            res = tray_icons.icon_resource("ready", "light", 24)
+        self.assertTrue(res)
+        self.assertEqual(called_sizes, [24])
+
 
 if __name__ == "__main__":
     unittest.main()

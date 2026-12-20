@@ -60,9 +60,9 @@ def legend_rows() -> list[tuple[str, str, str]]:
         ("pair", "green pill", "it can hear you"),
         ("pair", "blue pill", "waiting on the agent CLI"),
         ("pair", "red pill", "something went wrong; the note says what"),
-        ("pair", "amber window", "your draft - the words you are working on"),
+        ("pair", "dark window", "your draft - the words you are working on"),
         ("pair", "violet window", "a conversation - your question and its answer"),
-        ("pair", "pale blue text", "the model's words, never yours"),
+        ("pair", "violet text", "the model's words, never yours"),
     ]
 
 
@@ -88,9 +88,9 @@ _ACTIONS = {
     # Ask's own chord (decisions.md 2026-09-23, "Ask's own hold"): a question
     # whatever mode the pill is in, which is the whole of what it adds.
     "ask": "hold to ask, whatever the mode; release to send it",
-    "send": "hand the draft over (Send, or Ask in converse mode)",
+    "send": "hand the draft over (Send, or Ask in Ask mode)",
     "cancel": "clear the draft, and cut a spoken reply short",
-    "mode": "switch between dictate and converse",
+    "mode": "switch between Dictate, Refine and Ask",
     "quit": "close Flow",
     "paste_last": "paste the last thing Flow pasted, again",
     "rewrite": "write what you just dictated properly, where it is",
@@ -157,7 +157,7 @@ def fit(text: str, limit: int) -> str:
     with a slightly different ellipsis rule would be a second thing to keep true, and
     the drift would be invisible because both would look right."""
     text = text.strip()
-    if not text:
+    if not text or limit <= 0:
         return ""
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -276,7 +276,7 @@ def rows(hotkeys=None, send_words: tuple[str, str] | None = None,
         # true.
         ("note", "Say it on its own - the same word inside a sentence stays "
          "dictation.", ""),
-        ("note", "Change it under Settings > Trigger word.", ""),
+        ("note", "Change it in Flow Home (Open Flow > Settings).", ""),
         ("gap", "", ""),
         ("head", "Talking to the draft", "these examples assume your draft says:"),
         ("note", EXAMPLE_DRAFT, ""),
@@ -293,18 +293,18 @@ def rows(hotkeys=None, send_words: tuple[str, str] | None = None,
         # under `HELP_MAX_H`. Not in Lite: it needs the keyboard hook to know nobody
         # typed since, and Lite has none.
         *([] if lite else [
-            ("note", "After a Type paste they change what it pasted, until you type or "
+            ("note", "After a Dictate paste they change what it pasted, until you type or "
              "click there.", ""),
         ]),
         ("gap", "", ""),
-        ("head", "Taking the answer", "converse mode"),
+        ("head", "Taking the answer", "Ask mode"),
         *[("pair", f"{verb} that answer",
-           "the answer becomes the draft; Flow flips to dictate"
+           "the answer becomes the draft; Flow flips to Dictate"
            if verb == TAKE_VERBS[0] else "")
           for verb in TAKE_VERBS],
         ("note", "Or press the 'Use this' chip on the reply.", ""),
         ("gap", "", ""),
-        ("head", "Where converse-mode questions are asked from", ""),
+        ("head", "Where Ask questions are asked from", ""),
         ("note", workspace_note or "workshop: not set - Ask runs without a project", ""),
         ("gap", "", ""),
         # Permanently, not only on the welcome card (item 71). A legend is exactly the
@@ -327,11 +327,17 @@ def _fitted(out: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
     """
     limits = {"pair": (MAX_LEFT, MAX_RIGHT), "note": (MAX_NOTE, 0),
               "head": (MAX_NOTE, MAX_RIGHT), "gap": (0, 0)}
-    return [(kind, fit(left, limits[kind][0]), fit(right, limits[kind][1]))
-            for kind, left, right in out]
+    fitted: list[tuple[str, str, str]] = []
+    for kind, left, right in out:
+        max_left, max_right = limits[kind]
+        right_fit = fit(right, max_right)
+        if kind == "head" and right_fit:
+            max_left = MAX_HEAD
+        fitted.append((kind, fit(left, max_left), right_fit))
+    return fitted
 
 
-def open_path(target: str) -> None:
+def open_path(target: str | os.PathLike[str], *, directory: bool = False) -> None:
     """Hand a file, a folder or a URL to whatever this OS opens things with.
 
     `os.startfile` is Windows-only and is the whole implementation of two menu entries,
@@ -339,19 +345,31 @@ def open_path(target: str) -> None:
     `subprocess` elsewhere — R16 still holds at three declared dependencies.
 
     Everything that goes wrong leaves as `OSError`, because that is the contract both
-    callers already report on screen: `subprocess.run` raises `FileNotFoundError` (an
-    OSError) when the opener is missing, and `CalledProcessError` — which is not one —
-    when it runs and refuses, so the second is translated rather than allowed to escape
-    into a menu handler that does not catch it.
+    callers already report on screen.
     """
+    raw = os.fspath(target)
+    is_url = isinstance(raw, str) and "://" in raw
+    if is_url:
+        if not raw.startswith("https://"):
+            raise OSError(f"refusing non-HTTPS URL: {raw}")
+        resolved = raw
+    else:
+        resolved = os.path.abspath(raw)
+        if directory and not os.path.isdir(resolved):
+            raise OSError(f"not a directory: {resolved}")
     if sys.platform == "win32":
         os.startfile(target)
         return
     opener = "open" if sys.platform == "darwin" else "xdg-open"
     try:
-        subprocess.run([opener, str(target)], check=True)
-    except subprocess.SubprocessError as exc:
-        raise OSError(f"{opener} could not open {target}: {exc}") from exc
+        subprocess.Popen(
+            [opener, resolved],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"{opener} could not open {resolved}: {exc}") from exc
 
 
 def open_guide() -> None:

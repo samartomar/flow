@@ -22,10 +22,16 @@ def _rgb(colour: str) -> np.ndarray:
                     dtype=np.float64) / 255
 
 
-def _coverage(size: int, x, y, w, h, r) -> np.ndarray:
+@lru_cache(maxsize=None)
+def _grid(size: int) -> tuple[np.ndarray, np.ndarray]:
     n = SUPERSAMPLE
     ticks = (np.arange(size * n) + 0.5) / n
-    px, py = np.meshgrid(ticks, ticks)
+    return np.meshgrid(ticks, ticks)
+
+
+def _coverage(size: int, x, y, w, h, r) -> np.ndarray:
+    n = SUPERSAMPLE
+    px, py = _grid(size)
     cx, cy = x + w / 2, y + h / 2
     bx, by = w / 2, h / 2
     qx = np.abs(px - cx) - (bx - r)
@@ -43,16 +49,14 @@ def _paint(rgb, alpha, coverage, colour: str) -> None:
 
 def _circle(size: int, x: float, y: float, radius: float) -> np.ndarray:
     n = SUPERSAMPLE
-    ticks = (np.arange(size * n) + 0.5) / n
-    px, py = np.meshgrid(ticks, ticks)
+    px, py = _grid(size)
     hit = np.hypot(px - x, py - y) <= radius
     return hit.reshape(size, n, size, n).mean(axis=(1, 3))
 
 
 def _line(size: int, start, end, width: float) -> np.ndarray:
     n = SUPERSAMPLE
-    ticks = (np.arange(size * n) + 0.5) / n
-    px, py = np.meshgrid(ticks, ticks)
+    px, py = _grid(size)
     ax, ay = start
     bx, by = end
     dx, dy = bx - ax, by - ay
@@ -64,8 +68,7 @@ def _line(size: int, start, end, width: float) -> np.ndarray:
 
 def _arc(size: int, x: float, y: float, radius: float, width: float) -> np.ndarray:
     n = SUPERSAMPLE
-    ticks = (np.arange(size * n) + 0.5) / n
-    px, py = np.meshgrid(ticks, ticks)
+    px, py = _grid(size)
     dx, dy = px - x, py - y
     angle = np.degrees(np.arctan2(dy, dx)) % 360
     ring = np.abs(np.hypot(dx, dy) - radius) <= width / 2
@@ -118,9 +121,15 @@ def _dib(pixels: np.ndarray) -> bytes:
 
 
 @lru_cache(maxsize=None)
+def _dib_for(size: int, health: str, theme: str) -> bytes:
+    """Render and cache a single native-size DIB frame."""
+    return _dib(render(size, health, theme))
+
+
+@lru_cache(maxsize=None)
 def ico(health: str, theme: str) -> bytes:
     """Return the five native-size DIB frames as one ICO container."""
-    images = [(size, _dib(render(size, health, theme))) for size in SIZES]
+    images = [(size, _dib_for(size, health, theme)) for size in SIZES]
     out = struct.pack("<HHH", 0, 1, len(images))
     offset = 6 + 16 * len(images)
     for size, data in images:
@@ -132,10 +141,4 @@ def ico(health: str, theme: str) -> bytes:
 def icon_resource(health: str, theme: str, side: int) -> bytes:
     """Return the closest native DIB frame for CreateIconFromResourceEx."""
     selected = min(SIZES, key=lambda size: (abs(size - side), size))
-    data = ico(health, theme)
-    for index in range(len(SIZES)):
-        directory = struct.unpack_from("<BBBBHHII", data, 6 + 16 * index)
-        length, offset = directory[-2:]
-        if directory[0] == selected:
-            return data[offset:offset + length]
-    raise ValueError(f"missing {selected}px tray icon")
+    return _dib_for(selected, health, theme)
