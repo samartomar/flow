@@ -413,6 +413,9 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.carried(f"/{name}"), [])
 
+    def test_separate_deskdive_sources_stay_out_of_the_python_package(self):
+        self.assertEqual(self.carried("/native/deskdive/"), [])
+
     def test_nor_are_the_design_sources(self):
         self.assertEqual(self.carried("/design/"), [])
 
