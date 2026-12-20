@@ -1,14 +1,39 @@
 """History service behind Home's public API router."""
 
+from __future__ import annotations
+
 import base64
 import io
+import re
+import time
 import wave
 
-from ... import SAMPLE_RATE
+from ... import SAMPLE_RATE, stats
+from ...clean import TOKEN_LOGPROB_MIN, WORD_CONF_MIN
 from ...exports import save_download
-from ...history import answers_by_question
-from .. import api as _api
-from . import SERVICES
+from ...history import (
+    ASKED,
+    DAYS as HISTORY_DAYS,
+    DICTATED,
+    DICTATION,
+    HANDED,
+    KEEP,
+    OFF,
+    REFINED,
+    SET_ASIDE,
+    NullHistory,
+    answers_by_question,
+    matches,
+)
+from ..api import (
+    HISTORY_PAGE,
+    ApiError,
+    _day,
+    _entry_view,
+    _leaf,
+    _midnight,
+)
+from . import SERVICES, call_mutating
 
 
 class HistoryService:
@@ -123,7 +148,7 @@ class HistoryService:
         if surface is None or not callable(getattr(surface, "_paste_last", None)):
             raise ApiError("Paste it from the pill while Flow is running")
         text = entry["text"]
-        self.api._call(lambda: surface._paste_last(text=text))
+        call_mutating(self.api, lambda: surface._paste_last(text=text))
         return self.api._history_view(body)
 
     def history_playback(self, body: dict) -> dict:
@@ -140,7 +165,7 @@ class HistoryService:
                 h.set_playback(enabled)
             return {"enabled": enabled}
 
-        result = self.api._call(apply)
+        result = call_mutating(self.api, apply)
         self.api._save()
         return result
 
@@ -258,7 +283,7 @@ class HistoryService:
                 del recent[position]
                 return True
 
-            if not self.api._call(remove):
+            if not call_mutating(self.api, remove):
                 raise ApiError("that entry is already gone")
             return self.api._history_view(body)
         try:
@@ -302,7 +327,7 @@ class HistoryService:
                                        for key in ("heard", "corrected")):
             raise ApiError(f"“{wrong}” is not in this entry")
         if body.get("always") and body.get("confirmed") is not True:
-            from ..lexicon import _unwritable
+            from ...lexicon import _unwritable
 
             why = _unwritable(wrong) or _unwritable(right)
             if why:
@@ -310,7 +335,7 @@ class HistoryService:
             return {"confirmation": f"Always write {wrong} as {right}?",
                     "id": entry_id, "wrong": wrong, "right": right}
         if body.get("always"):
-            from ..lexicon import append_pair
+            from ...lexicon import append_pair
 
             why = append_pair(self.api._writable_lexicon(), wrong, right)
             if why:
@@ -329,15 +354,14 @@ class HistoryService:
                 recent[position] = (recent[position][0], corrected)
                 return True
 
-            if not self.api._call(fix_memory):
+            if not call_mutating(self.api, fix_memory):
                 raise ApiError("that entry is gone", 404)
             return self.api._history_view(body)
-        h.update(entry_id, text=corrected, fixed=True)
+        if not h.update(entry_id, text=corrected, fixed=True):
+            raise ApiError("that entry is gone", 404)
         return self.api._history_view(body)
 
 
-globals().update({name: value for name, value in vars(_api).items()
-                  if name not in {"Api", "_page_services"}})
 HISTORY_FILTERS = {
     "all": (*DICTATION, ASKED),
     "dictated": (DICTATED,),

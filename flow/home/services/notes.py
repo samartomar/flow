@@ -1,10 +1,13 @@
 """Persistent Notes behind Home's public API router."""
 
+from __future__ import annotations
+
+import os
 import time
 
 from ...flow_notes import ASK_LINE, NoteStore
-from .. import api as _api
-from . import SERVICES
+from ..api import ApiError
+from . import SERVICES, call_mutating
 
 _LABELS = {ASK_LINE: "From Ask"}
 
@@ -30,8 +33,9 @@ def _edited(note) -> str:
     return time.strftime("%d %b %Y", edited).lstrip("0")
 
 
+@SERVICES.register
 class NotesService:
-    METHODS = ("notes_page", "notes_new", "notes_delete")
+    METHODS = ("notes_page", "notes_new", "notes_delete", "_notes_count")
 
     def __init__(self, api) -> None:
         self.api = api
@@ -49,9 +53,24 @@ class NotesService:
             self.api.home.note_store = store
         return store
 
+    def _notes_count(self) -> int:
+        store = self._store()
+        folder = getattr(store, "folder", None)
+        if folder is not None:
+            try:
+                with os.scandir(folder) as entries:
+                    return sum(1 for entry in entries
+                               if entry.name.endswith(".md") and entry.is_file())
+            except OSError:
+                return 0
+        return len(self.api._call(store.list))
+
     def notes_page(self, _body: dict) -> dict:
-        notes = self._store().list()
-        notes.sort(key=lambda note: (note.versions[-1].at, note.id))
+        notes = self.api._call(lambda: self._store().list())
+        notes.sort(key=lambda note: (
+            note.versions[-1].at if note.versions else note.path.stat().st_mtime,
+            note.id,
+        ))
         return {
             "count": len(notes),
             "notes": [{
@@ -59,14 +78,15 @@ class NotesService:
                 "title": note.title,
                 "excerpt": _excerpt(note.text),
                 "edited": _edited(note),
-                "label": _LABELS.get(note.versions[-1].label, "Not sent"),
+                "label": _LABELS.get(note.versions[-1].label, "Not sent")
+                if note.versions else "Not sent",
             } for note in notes],
             "shortcut": (getattr(self.api.home.hotkeys, "chosen", None) or {}).get("open_notes", ""),
         }
 
     def notes_delete(self, body: dict) -> dict:
         if body.get("confirmed") is not True:
-            raise _api.ApiError("Confirm deletion of the note and its versions")
+            raise ApiError("Confirm deletion of the note and its versions")
         note_id = body.get("id")
 
         def delete():
@@ -77,31 +97,11 @@ class NotesService:
                 self._store().delete(note_id)
 
         try:
-            self.api._call(delete)
+            call_mutating(self.api, delete)
         except (OSError, KeyError, ValueError) as exc:
-            raise _api.ApiError(str(exc) if isinstance(exc, ValueError) else "Could not delete this note") from exc
+            raise ApiError(str(exc) if isinstance(exc, ValueError) else "Could not delete this note") from exc
         return self.notes_page({})
 
     def notes_new(self, _body: dict) -> dict:
-        note = self._store().create()
+        note = call_mutating(self.api, lambda: self._store().create())
         return {"tab": "notes", "item": note.id}
-
-
-def _handle_with_notes(self, method: str, path: str, body: dict):
-    action = {
-        ("GET", "/api/notes"): "notes_page",
-        ("POST", "/api/notes/delete"): "notes_delete",
-        ("POST", "/api/notes/new"): "notes_new",
-    }.get((method, path))
-    if action is not None and (method, path) not in self.routes:
-        self.routes[(method, path)] = getattr(self, action)
-    status, payload = _api_handle(self, method, path, body)
-    if (method, path) == ("GET", "/api/state") and status == 200:
-        payload = dict(payload)
-        payload["badges"] = {**payload.get("badges", {}), "notes": self.notes_page({})["count"]}
-    return status, payload
-
-
-_api_handle = _api.Api.handle
-_api.Api.handle = _handle_with_notes
-SERVICES.register(NotesService)

@@ -118,6 +118,7 @@ def remove(spec: Spec) -> bool:
 
 
 _GPU: dict | None = None
+_GPU_LOCK = threading.Lock()
 
 
 def gpu() -> dict | None:
@@ -128,24 +129,34 @@ def gpu() -> dict | None:
     process start.
     """
     global _GPU
-    if _GPU is not None:
+    with _GPU_LOCK:
+        if _GPU is not None:
+            return _GPU or None
+        result: dict = {}
+        if sys.platform == "darwin":
+            result = _apple_gpu()
+        else:
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+                out = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=5, creationflags=flags,
+                ).stdout.strip().splitlines()
+                if out:
+                    name, _, memory = out[0].partition(",")
+                    result = {"name": name.strip(), "memory_mb": int(float(memory.strip() or 0))}
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        _GPU = result
         return _GPU or None
-    _GPU = {}
-    if sys.platform == "darwin":
-        _GPU = _apple_gpu()
-        return _GPU or None
-    try:
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5, creationflags=flags,
-        ).stdout.strip().splitlines()
-        if out:
-            name, _, memory = out[0].partition(",")
-            _GPU = {"name": name.strip(), "memory_mb": int(float(memory.strip() or 0))}
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    return _GPU or None
+
+
+def warm_gpu() -> None:
+    """Probe GPU details in a background daemon thread if not yet cached."""
+    with _GPU_LOCK:
+        if _GPU is not None:
+            return
+    threading.Thread(target=gpu, daemon=True, name="gpu-probe").start()
 
 
 def _apple_gpu() -> dict:
@@ -201,36 +212,41 @@ class Download:
     slow_ignored: bool = False
     pause_requested: bool = False
     resume_state: object = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False,
+                                  repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.started_at = self.last_byte_at = float(self.clock())
 
     def progress(self, done: int, total: int) -> None:
-        if done > self.done:
-            self.last_byte_at = float(self.clock())
-            self.slow_ignored = False
-        self.done = done
-        self.total = total or self.total
+        with self._lock:
+            if done > self.done:
+                self.last_byte_at = float(self.clock())
+                self.slow_ignored = False
+            self.done = done
+            self.total = total or self.total
 
     def keep_going(self) -> None:
-        self.slow_ignored = True
+        with self._lock:
+            self.slow_ignored = True
 
     def public(self) -> dict:
-        now = float(self.clock())
-        paused = now - self.paused_at if self.paused_at is not None else 0.0
-        elapsed = max(0.0, now - self.started_at - self.paused_seconds - paused)
-        projected = None
-        if self.done > 0 and self.total > self.done and elapsed > 0:
-            projected = elapsed * (self.total - self.done) / self.done
-        slow = (self.state == "running" and not self.slow_ignored
-                and ((self.done == 0 and elapsed >= 15.0)
-                     or (projected is not None and projected > 600.0)))
-        actions = ["resume"] if self.state == "paused" else \
-            ["keep_going", "pause"] if slow else []
-        return {"state": self.state, "done": self.done, "total": self.total,
-                "error": self.error, "slow": slow,
-                "projected_seconds": round(projected, 1) if projected is not None else None,
-                "actions": actions}
+        with self._lock:
+            now = float(self.clock())
+            paused = now - self.paused_at if self.paused_at is not None else 0.0
+            elapsed = max(0.0, now - self.started_at - self.paused_seconds - paused)
+            projected = None
+            if self.done > 0 and self.total > self.done and elapsed > 0:
+                projected = elapsed * (self.total - self.done) / self.done
+            slow = (self.state == "running" and not self.slow_ignored
+                    and ((self.done == 0 and elapsed >= 15.0)
+                         or (projected is not None and projected > 600.0)))
+            actions = ["resume"] if self.state == "paused" else \
+                ["keep_going", "pause"] if slow else []
+            return {"state": self.state, "done": self.done, "total": self.total,
+                    "error": self.error, "slow": slow,
+                    "projected_seconds": round(projected, 1) if projected is not None else None,
+                    "actions": actions}
 
 
 class Downloader:
@@ -266,12 +282,12 @@ class Downloader:
                 if then_use:
                     previous.then_use = then_use
                 return previous
+            resuming = previous is not None and previous.state == "paused"
             if resume_from is None:
-                resume_from = previous.done if previous is not None \
-                    and previous.state == "paused" else 0
+                resume_from = previous.done if resuming else 0
             job = Download(spec.name, total=spec.size, then_use=then_use, done=resume_from,
                            cancel=threading.Event(), repair=repair,
-                           resume_state=getattr(previous, "resume_state", None))
+                           resume_state=previous.resume_state if resuming else None)
             self._jobs[spec.name] = job
         threading.Thread(target=self._run, args=(spec, job, previous), daemon=True,
                          name=f"download-{spec.name}").start()
@@ -299,11 +315,12 @@ class Downloader:
                               resume_from=job.done)
 
     def keep_going(self, name: str) -> bool:
-        job = self._jobs.get(name)
-        if job is None:
-            return False
-        job.keep_going()
-        return True
+        with self._lock:
+            job = self._jobs.get(name)
+            if job is None:
+                return False
+            job.keep_going()
+            return True
 
     def cancel(self, name: str) -> bool:
         with self._lock:
@@ -334,7 +351,7 @@ class Downloader:
             error = _why(exc)
         finally:
             # Decide completion under the same lock that accepts cancellation.
-            with self._lock:
+            with self._lock, job._lock:
                 if job.pause_requested:
                     state, error = "paused", ""
                 elif job.cancel.is_set():
@@ -342,8 +359,9 @@ class Downloader:
                 if state == "done" and job.total and job.done < job.total:
                     job.done = job.total
                 job.state, job.error = state, error
+                done_ok = job.state == "done"
             job.finished.set()
-        if job.state == "done" and self.on_done is not None:
+        if done_ok and self.on_done is not None:
             try:
                 self.on_done(job)
             except Exception:
@@ -379,9 +397,53 @@ def _why(exc: Exception) -> str:
 class ModelManager:
     """The Models page's view of the machine, and the three things it can do to it."""
 
+    _BYTES_CACHE_TTL_SEC = 5.0
+
     def __init__(self, session, on_downloaded=None) -> None:
         self.session = session
-        self.downloads = Downloader(on_done=on_downloaded)
+        self._on_downloaded = on_downloaded
+        self.downloads = Downloader(on_done=self._handle_downloaded)
+        self._cache_lock = threading.Lock()
+        self._installed_cache: dict[tuple[str, str, int], tuple[float, int]] = {}
+        self._legacy_cache: tuple[str, int, float, int] | None = None
+
+    def _handle_downloaded(self, job: Download) -> None:
+        self.invalidate_cache()
+        if self._on_downloaded is not None:
+            self._on_downloaded(job)
+
+    def invalidate_cache(self) -> None:
+        """Drop cached byte counts after a download, delete, or legacy cleanup."""
+        with self._cache_lock:
+            self._installed_cache.clear()
+            self._legacy_cache = None
+
+    def _installed_bytes(self, variant: str) -> int:
+        fn = parakeet.installed_bytes
+        key = (variant, str(parakeet.MODELS_DIR), id(fn))
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._installed_cache.get(key)
+            if cached is not None and now - cached[0] < self._BYTES_CACHE_TTL_SEC:
+                return cached[1]
+        value = fn(variant)
+        with self._cache_lock:
+            self._installed_cache[key] = (time.monotonic(), value)
+        return value
+
+    def _legacy_bytes(self) -> int:
+        fn = parakeet.legacy_bytes
+        models_dir = str(parakeet.MODELS_DIR)
+        now = time.monotonic()
+        with self._cache_lock:
+            if (self._legacy_cache is not None and self._legacy_cache[0] == models_dir
+                    and self._legacy_cache[1] == id(fn)
+                    and now - self._legacy_cache[2] < self._BYTES_CACHE_TTL_SEC):
+                return self._legacy_cache[3]
+        value = fn()
+        with self._cache_lock:
+            self._legacy_cache = (models_dir, id(fn), time.monotonic(), value)
+        return value
 
     def _switch(self, jobs: dict[str, "Download"]) -> dict | None:
         """What is happening to the speech engine, for the status strip.
@@ -423,7 +485,8 @@ class ModelManager:
         asr = getattr(self.session, "asr", None)
         if getattr(asr, "engine", "") != "parakeet":
             return {}
-        return {BY_VARIANT[self._parakeet_variant(asr)].name: ["partial", "final"]}
+        spec = BY_VARIANT.get(self._parakeet_variant(asr))
+        return {spec.name: ["partial", "final"]} if spec is not None else {}
 
     def snapshot(self) -> dict:
         """Everything the speech half of the page draws."""
@@ -434,10 +497,12 @@ class ModelManager:
         engine_list = engines(self._parakeet_variant(asr))
         backend = parakeet.gpu_backend()[0]
         rows = []
+        cached = 0
         for spec in SPECS.values():
             here = is_here(spec)
             job = jobs.get(spec.name)
-            have = parakeet.installed_bytes(spec.variant)
+            have = self._installed_bytes(spec.variant)
+            cached += have
             size = parakeet.download_size(spec.variant)
             rtf = GPU_RTF.get(backend, spec.rtf) if spec.variant == "gpu" else spec.rtf
             rows.append({
@@ -464,7 +529,7 @@ class ModelManager:
                 "download": job.public() if job is not None and
                 job.state in ("running", "paused", "failed") else None,
             })
-        cached = sum(parakeet.installed_bytes(s.variant) for s in PARAKEET_SPECS)
+        legacy = self._legacy_bytes()
         info = gpu() if device == "cuda" or sys.platform in ("win32", "darwin") else None
         return {
             "models": rows,
@@ -481,8 +546,8 @@ class ModelManager:
                       # Parakeet's own folder, and what an earlier Flow's (sherpa-onnx)
                       # copy still takes — offered for removal, never removed unasked.
                       "parakeet_path": str(parakeet.MODELS_DIR),
-                      "legacy_bytes": parakeet.legacy_bytes(),
-                      "legacy_text": human(parakeet.legacy_bytes())},
+                      "legacy_bytes": legacy,
+                      "legacy_text": human(legacy)},
         }
 
 
@@ -507,7 +572,7 @@ def engines(variant: str = "fp32") -> list[dict]:
          "threads": parakeet.default_threads(),
          "variant": variant,
          "is_gpu": parakeet.is_gpu(variant),
-         "english_only": parakeet.VARIANTS[variant].english_only,
+         "english_only": bool(getattr(parakeet.VARIANTS.get(variant), "english_only", False)),
          "backend": parakeet.BACKEND_LABEL.get(parakeet.gpu_backend()[0], ""),
          "variants": variants},
     ]

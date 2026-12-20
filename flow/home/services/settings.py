@@ -1,12 +1,53 @@
-"""Settings service behind Home's public API router."""
+from __future__ import annotations
 
 import queue
+import sys
+from pathlib import Path
 
-from ... import ask_choices, transforms as tx
+from ... import answer_styles, ask_choices, kinds, perspectives, transforms as tx
+from ...edits import SEND_WORD_PRESETS, enter_word
+from ...profile import STYLES_MAX
+from ...refine import NAME_MAX, STYLE_MAX
 from ...shortcuts import parsed_overrides
+from ...version import check_update, version
 from .. import api as _api
-from . import SERVICES
+from ..api import (
+    AGENT_NAMES,
+    ASK_CHORD_EXAMPLE,
+    CHORD_EXAMPLE,
+    HERE,
+    HOTKEY_LABELS,
+    ApiError,
+    _app_rows,
+    _ask_choices,
+    _hotkey_module,
+    _shortcut,
+    _update_ready,
+    _writing,
+)
+from . import SERVICES, call_mutating
 from .settings_mac_data import MacDataService, open_at_login as _open_at_login
+
+
+def _commit(api, profile, apply, restore) -> None:
+    """Run `apply()` and `profile.save()` on the session thread, rolling back on failure."""
+    def run() -> None:
+        snap = restore()
+        apply()
+        try:
+            ok = profile.save()
+        except Exception:
+            snap()
+            raise
+        if not ok:
+            snap()
+            raise ApiError(f"could not save {profile.path}")
+
+    call = getattr(api, "_call_mutating", None)
+    if callable(call):
+        call(run)
+    else:
+        api._call(run)
 
 
 def _hotkey_overrides(profile):
@@ -99,8 +140,8 @@ class SettingsService:
             raise _api.ApiError("Check the settings file and selected categories.") from exc
 
     def settings(self, _body: dict) -> dict:
-        from ..audio import input_devices
-        from .services.settings_speech_agent import live_settings
+        from ...audio import input_devices
+        from .settings_speech_agent import live_settings
 
         s = self.api.session
         profile = self.api.profile
@@ -158,10 +199,11 @@ class SettingsService:
         except queue.Empty:
             kind, name = "", ""
         button_event = name if kind == "b" else ""
+        lexicon_path = self.api._lexicon_path()
         paths = {
             "settings": str(profile.path.parent) if profile is not None else "",
             "trace": str(Path(self.api.home.trace_path).parent) if self.api.home.trace_path else "",
-            "lexicon": str(self.api.home.lexicon_path or ""),
+            "lexicon": str(lexicon_path) if lexicon_path is not None else "",
         }
         return {
             "mic": {
@@ -266,7 +308,7 @@ class SettingsService:
         }
 
     def _speech_card(self) -> dict:
-        from .services.settings_speech_agent import speech_card
+        from .settings_speech_agent import speech_card
 
         return self.api._call(lambda: speech_card(self.api))
 
@@ -281,7 +323,7 @@ class SettingsService:
                 *getattr(profile, "style_shortcuts", {}).values()]
 
     def recorder_validate(self, body: dict) -> dict:
-        from ..recorder import validate
+        from ...recorder import validate
 
         action = body.get("action", "")
         return validate(_shortcut(body), platform=body.get("platform"),
@@ -295,19 +337,19 @@ class SettingsService:
         hotkeys = self.api.home.hotkeys
         if hotkeys is None:
             return True
-        from ..recorder import BUTTONS
+        from ...recorder import BUTTONS
 
         shortcut = self.api._recorded_value(action)
         attr = "chord" if action == "dictate" else "ask_chord"
         previous = getattr(hotkeys, attr, None)
         ask = action == "ask"
         if shortcut in BUTTONS:
-            from ..buttons import button_hold
+            from ...buttons import button_hold
 
             new = button_hold(hotkeys.presses, shortcut, ask=ask)
             new.start()
         elif sys.platform == "darwin":
-            from ..keys_mac import MacChord, parse_chord
+            from ...keys_mac import MacChord, parse_chord
 
             mods, _why = parse_chord(shortcut)
             if mods is None:
@@ -318,7 +360,7 @@ class SettingsService:
                            toggle_action="ask-toggle" if ask else "toggle")
             new.installed = True
         else:
-            from ..hotkey import ASK_ACTIONS, Chord, parse_chord
+            from ...hotkey import ASK_ACTIONS, Chord, parse_chord
 
             mods, _why = parse_chord(shortcut)
             if mods is None:
@@ -342,8 +384,17 @@ class SettingsService:
         keys = self.api.home.hotkeys
         register = getattr(keys, "rebind_capture", None)
         if action not in ("ask_once", "refine_once") or not callable(register):
-            self.api._call(lambda: self.api._assign_recorded(action, shortcut))
-            self.api._save()
+            profile = self.api._need_profile()
+
+            def snap():
+                prev = self.api._recorded_value(action)
+                return lambda: self.api._assign_recorded(action, prev)
+
+            _commit(
+                self.api, profile,
+                lambda: self.api._assign_recorded(action, shortcut),
+                snap,
+            )
             return
 
         def apply():
@@ -368,12 +419,12 @@ class SettingsService:
                     keys.failed.append(action)
                 raise
 
-        self.api._call(apply)
+        call_mutating(self.api, apply)
 
     def record_shortcut(self, body: dict) -> dict:
         import secrets
 
-        from ..recorder import validate
+        from ...recorder import validate
 
         profile = self.api._need_profile()
         if "undo" in body:
@@ -403,8 +454,7 @@ class SettingsService:
 
         self._save_recording(action, result["binding"])
         if not self.api._refresh_hold(action):
-            self.api._call(lambda: self.api._assign_recorded(action, previous))
-            self.api._save()
+            self._save_recording(action, previous)
             raise ApiError("that hold could not start; the previous one is still active")
         token = secrets.token_urlsafe(18)
         if not hasattr(self.api.home, "recorder_undo"):
@@ -446,19 +496,19 @@ class SettingsService:
             self.api.profile.style_shortcuts = table
 
     def settings_build(self, body: dict) -> dict:
-        from .services.settings_speech_agent import change_build
+        from .settings_speech_agent import change_build
 
         change_build(self.api, body)
         return self.api.settings({})
 
     def settings_ask_live(self, body: dict) -> dict:
-        from .services.settings_speech_agent import change_live
+        from .settings_speech_agent import change_live
 
         change_live(self.api, body)
         return self.api.settings({})
 
     def report_preview(self, _body: dict) -> dict:
-        from .report import build
+        from ..report import build
 
         return {"text": build(self.api.home, self.api._mac_access()), "previewed": True}
 
@@ -472,25 +522,32 @@ class SettingsService:
             raise ApiError("name the apps Flow ignores, one at a time")
 
         def apply() -> None:
+            surface = self.api.home.surface
+            if "pill_shown" in body and surface is None:
+                raise ApiError("the pill is not available")
+            prev = (profile.sounds, profile.pause_media, profile.pill_shown,
+                    list(profile.ignored_apps))
             if "sounds" in body:
                 profile.sounds = bool(body["sounds"])
             if "pause_media" in body:
                 profile.pause_media = bool(body["pause_media"])
             if "pill_shown" in body:
-                surface = self.api.home.surface
-                if surface is None:
-                    raise ApiError("the pill is not available")
-                profile.pill_shown = surface.pill_wanted = bool(body["pill_shown"])
+                profile.pill_shown = bool(body["pill_shown"])
+            profile.ignored_apps = list(dict.fromkeys(app.strip().lower() for app in ignored))
+            if not profile.save():
+                (profile.sounds, profile.pause_media, profile.pill_shown,
+                 profile.ignored_apps) = prev
+                raise ApiError(f"could not save {profile.path}")
+            if "pill_shown" in body:
+                surface.pill_wanted = profile.pill_shown
                 if surface.pill_wanted:
                     surface.show_from_tray()
                 elif getattr(surface, "menu_bar", False):
                     surface.hide_pill()
                 else:
                     surface.hide_to_tray()
-            profile.ignored_apps = list(dict.fromkeys(app.strip().lower() for app in ignored))
 
-        self.api._call(apply)
-        self.api._save()
+        call_mutating(self.api, apply)
         return self.api.settings({})
 
     def set_mic_order(self, body: dict) -> dict:
@@ -500,16 +557,25 @@ class SettingsService:
                 or len(set(names)) != len(names):
             raise ApiError("order the microphones by name, without duplicates")
         profile = self.api._need_profile()
-        self.api._call(lambda: setattr(profile, "mic_order", list(names)))
-        self.api._save()
+
+        def snap():
+            prev = list(profile.mic_order)
+            return lambda: setattr(profile, "mic_order", prev)
+
+        _commit(self.api, profile, lambda: setattr(profile, "mic_order", list(names)), snap)
         return self.api.settings({})
 
     def _save_display_name(self, name) -> None:
         if not isinstance(name, str) or len(name.strip()) > 60:
             raise ApiError("Enter a name up to 60 characters.")
         profile = self.api._need_profile()
-        self.api._call(lambda: setattr(profile, "display_name", " ".join(name.split())))
-        self.api._save()
+        cleaned = " ".join(name.split())
+
+        def snap():
+            prev = profile.display_name
+            return lambda: setattr(profile, "display_name", prev)
+
+        _commit(self.api, profile, lambda: setattr(profile, "display_name", cleaned), snap)
 
     def set_display_name(self, body: dict) -> dict:
         self._save_display_name(body.get("display_name"))
@@ -521,15 +587,20 @@ class SettingsService:
         if theme not in THEMES:
             raise ApiError("the theme is light, dark or system")
         profile = self.api._need_profile()
-        self.api._call(lambda: setattr(profile, "theme", theme))
-        self.api._save()
+
+        def snap():
+            prev = profile.theme
+            return lambda: setattr(profile, "theme", prev)
+
+        _commit(self.api, profile, lambda: setattr(profile, "theme", theme), snap)
         return self.api.settings({})
 
     def set_mic(self, body: dict) -> dict:
         name = body.get("name")
         if name is not None and not isinstance(name, str):
             raise ApiError("a microphone is named by its name")
-        if not self.api._call(lambda: self.api.session.set_microphone(name or None)):
+        self.api.home.voice.stop_all()
+        if not call_mutating(self.api, lambda: self.api.session.set_microphone(name or None)):
             raise ApiError("the microphone did not change - the note on the pill says why")
         return self.api.settings({})
 
@@ -547,8 +618,18 @@ class SettingsService:
                 chord.gesture = gesture
             profile.gesture = gesture
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev_gesture = profile.gesture
+            prev_chord = getattr(chord, "gesture", None) if chord is not None else None
+
+            def restore():
+                profile.gesture = prev_gesture
+                if chord is not None:
+                    chord.gesture = prev_chord
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def set_hotkey(self, body: dict) -> dict:
@@ -567,11 +648,15 @@ class SettingsService:
                 if binding is None:
                     raise ApiError(f"{shortcut}: {why}")
 
-        def apply() -> None:
-            profile.hotkeys = _with_hotkey(profile.hotkeys, action, shortcut)
+        def snap():
+            prev = dict(profile.hotkeys)
+            return lambda: setattr(profile, "hotkeys", prev)
 
-        self.api._call(apply)
-        self.api._save()
+        _commit(
+            self.api, profile,
+            lambda: setattr(profile, "hotkeys", _with_hotkey(profile.hotkeys, action, shortcut)),
+            snap,
+        )
         return self.api.settings({})
 
     def set_chord(self, body: dict) -> dict:
@@ -591,11 +676,11 @@ class SettingsService:
                     raise ApiError(f"{keys}: those are the Ask keys - one press would "
                                    "start both")
 
-        def apply() -> None:
-            profile.chord = keys
+        def snap():
+            prev = profile.chord
+            return lambda: setattr(profile, "chord", prev)
 
-        self.api._call(apply)
-        self.api._save()
+        _commit(self.api, profile, lambda: setattr(profile, "chord", keys), snap)
         return self.api.settings({})
 
     def set_ask_chord(self, body: dict) -> dict:
@@ -618,11 +703,11 @@ class SettingsService:
                     raise ApiError(f"{keys}: those are the talk keys - one press would "
                                    "start both")
 
-        def apply() -> None:
-            profile.ask_chord = keys
+        def snap():
+            prev = profile.ask_chord
+            return lambda: setattr(profile, "ask_chord", prev)
 
-        self.api._call(apply)
-        self.api._save()
+        _commit(self.api, profile, lambda: setattr(profile, "ask_chord", keys), snap)
         return self.api.settings({})
 
     def set_send(self, body: dict) -> dict:
@@ -639,8 +724,16 @@ class SettingsService:
             profile.send_word = word
             profile.send_enter_word = enter_word(word)
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev_word, prev_enter = profile.send_word, profile.send_enter_word
+
+            def restore():
+                profile.send_word = prev_word
+                profile.send_enter_word = prev_enter
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def set_workspace(self, body: dict) -> dict:
@@ -655,7 +748,7 @@ class SettingsService:
     def add_workspace(self, body: dict) -> dict:
         path = body.get("path")
         if path in (None, ""):
-            path = pick_folder()
+            path = _api.pick_folder()
             if not path:
                 return self.api.settings({})
         if not isinstance(path, str) or not Path(path).is_dir():
@@ -672,7 +765,7 @@ class SettingsService:
         is an error here: the page must not report a change that the next question will
         not be grounded in.
         """
-        from ..profile import path_key
+        from ...profile import path_key
 
         s = self.api.session
 
@@ -680,19 +773,24 @@ class SettingsService:
             return bool(s.set_workspace(path)) or \
                 path_key(getattr(s, "workspace", None)) == path_key(path)
 
-        if not self.api._call(switch):
+        if not call_mutating(self.api, switch):
             raise ApiError("the workspace did not change - the note on the pill says why")
 
     def forget_workspace(self, body: dict) -> dict:
         path = body.get("path")
         profile = self.api._need_profile()
-        from ..profile import path_key
+        from ...profile import path_key
 
-        def apply() -> None:
-            profile.workspaces = [w for w in profile.workspaces if path_key(w) != path_key(path)]
+        def snap():
+            prev = list(profile.workspaces)
+            return lambda: setattr(profile, "workspaces", prev)
 
-        self.api._call(apply)
-        self.api._save()
+        _commit(
+            self.api, profile,
+            lambda: setattr(profile, "workspaces",
+                            [w for w in profile.workspaces if path_key(w) != path_key(path)]),
+            snap,
+        )
         return self.api.settings({})
 
     def set_read_answers(self, body: dict) -> dict:
@@ -702,7 +800,8 @@ class SettingsService:
         s = self.api.session
         if getattr(s, "speaker", None) is None:
             raise ApiError(f"spoken replies are not available on {HERE}")
-        self.api._call(lambda: s.toggle_speech() if (not bool(s.muted)) != want else None)
+        call_mutating(self.api,
+                      lambda: s.toggle_speech() if (not bool(s.muted)) != want else None)
         return self.api.settings({})
 
     def set_dev_vocab(self, body: dict) -> dict:
@@ -717,19 +816,31 @@ class SettingsService:
             if hasattr(asr, "dev_vocab"):
                 asr.dev_vocab = want
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev = profile.dev_vocab
+            asr = getattr(s, "asr", None)
+            had_attr = hasattr(asr, "dev_vocab")
+            prev_asr = getattr(asr, "dev_vocab", None) if had_attr else None
+
+            def restore():
+                profile.dev_vocab = prev
+                if had_attr:
+                    asr.dev_vocab = prev_asr
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def set_warm(self, body: dict) -> dict:
         profile = self.api._need_profile()
         want = bool(body.get("on"))
 
-        def apply() -> None:
-            profile.warm = want
+        def snap():
+            prev = profile.warm
+            return lambda: setattr(profile, "warm", prev)
 
-        self.api._call(apply)
-        self.api._save()
+        _commit(self.api, profile, lambda: setattr(profile, "warm", want), snap)
         return self.api.settings({})
 
     def set_check_update(self, body: dict) -> dict:
@@ -749,11 +860,11 @@ class SettingsService:
         profile = self.api._need_profile()
         want = bool(body.get("on"))
 
-        def apply() -> None:
-            profile.check_update = want
+        def snap():
+            prev = profile.check_update
+            return lambda: setattr(profile, "check_update", prev)
 
-        self.api._call(apply)
-        self.api._save()
+        _commit(self.api, profile, lambda: setattr(profile, "check_update", want), snap)
         return self.api.settings({})
 
     def set_flows(self, body: dict) -> dict:
@@ -778,8 +889,20 @@ class SettingsService:
                 session.refine_says_more = panel
                 session.refine_lands = not panel
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev_panel = profile.panel_flows
+            has_surface = surface is not None and hasattr(type(surface), "panel_flows")
+            prev_surface = (surface.panel_flows, getattr(session, "refine_says_more", None),
+                            getattr(session, "refine_lands", None)) if has_surface else None
+
+            def restore():
+                profile.panel_flows = prev_panel
+                if has_surface:
+                    surface.panel_flows, session.refine_says_more, session.refine_lands = prev_surface
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def set_app(self, body: dict) -> dict:
@@ -820,10 +943,12 @@ class SettingsService:
                 profile.apps = table
             if kind is not None:
                 if mac:
+                    dictate_apps = dict(profile.dictate_apps)
                     if kind in ("", kinds.AUTO):
-                        profile.dictate_apps.pop(exe, None)
+                        dictate_apps.pop(exe, None)
                     else:
-                        profile.dictate_apps[exe] = kind
+                        dictate_apps[exe] = kind
+                    profile.dictate_apps = dictate_apps
                     return
                 chosen = dict(getattr(profile, "kinds", {}) or {})
                 if kinds.valid(kind):
@@ -833,8 +958,19 @@ class SettingsService:
                     chosen.pop(exe, None)
                 profile.kinds = chosen
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev_apps = dict(profile.apps)
+            prev_dictate = dict(profile.dictate_apps)
+            prev_kinds = dict(getattr(profile, "kinds", {}) or {})
+
+            def restore():
+                profile.apps = prev_apps
+                profile.dictate_apps = prev_dictate
+                profile.kinds = prev_kinds
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def _styles_changed(self) -> None:
@@ -891,9 +1027,26 @@ class SettingsService:
                     if name is not None:
                         entry["name"] = " ".join(name.split())
 
-        self.api._call(apply)
+        def snap():
+            prev = (
+                [dict(e) for e in profile.styles],
+                dict(profile.kinds),
+                dict(profile.style_used),
+                dict(profile.dictate_apps),
+                profile.dictate_default,
+                profile.refine_kind,
+                dict(profile.style_edits),
+            )
+
+            def restore():
+                (profile.styles, profile.kinds, profile.style_used,
+                 profile.dictate_apps, profile.dictate_default,
+                 profile.refine_kind, profile.style_edits) = prev
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         self.api._styles_changed()
-        self.api._save()
         return self.api.settings({})
 
     def new_style(self, body: dict) -> dict:
@@ -920,9 +1073,12 @@ class SettingsService:
             profile.styles = [*profile.styles,
                               {"key": key, "name": clean, "instructions": text.strip()}]
 
-        self.api._call(apply)
+        def snap():
+            prev = [dict(e) for e in profile.styles]
+            return lambda: setattr(profile, "styles", prev)
+
+        _commit(self.api, profile, apply, snap)
         self.api._styles_changed()
-        self.api._save()
         return self.api.settings({})
 
     def set_answer_style(self, body):
@@ -998,8 +1154,24 @@ class SettingsService:
                 if text is not None:
                     entry["instructions"] = text
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev_own = [dict(e) for e in own]
+            prev_used = dict(getattr(profile, field + "_used"))
+            prev_sel = getattr(profile, field)
+            prev_edits = dict(edits)
+
+            def restore():
+                own[:] = prev_own
+                used = getattr(profile, field + "_used")
+                used.clear()
+                used.update(prev_used)
+                setattr(profile, field, prev_sel)
+                edits.clear()
+                edits.update(prev_edits)
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def set_writing(self, body: dict) -> dict:
@@ -1029,8 +1201,17 @@ class SettingsService:
             if name is not None:
                 profile.name = " ".join(name.split())
 
-        self.api._call(apply)
-        self.api._save()
+        def snap():
+            prev = (profile.dictate_default, profile.refine_kind,
+                    profile.refine_fallback, profile.name)
+
+            def restore():
+                (profile.dictate_default, profile.refine_kind,
+                 profile.refine_fallback, profile.name) = prev
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def update(self, body: dict) -> dict:
@@ -1051,8 +1232,3 @@ class SettingsService:
                     "ran": True}
         line, ran = check_update()
         return {"line": line, "ran": ran}
-
-
-# Home's API imports its services after its utility namespace is complete.
-globals().update({name: value for name, value in vars(_api).items()
-                  if name not in {"Api", "_page_services"}})

@@ -15,7 +15,7 @@ from ..api import (
     access_all,
 )
 from ..models import BY_VARIANT
-from . import SERVICES
+from . import SERVICES, call_mutating
 
 
 @SERVICES.register
@@ -92,20 +92,28 @@ class OnboardingService:
         }
         if getattr(self.api.home, "build_choices", ()):
             key = self.api.home.default_build
-            row = rows[BY_VARIANT[key].name]
-            builds = self.api._call(self.api._speech_builds)
-            loaded = bool(live["loaded"]) and builds["active"] == key
-            status = builds["switch"] or {}
-            single = model(row["name"])
-            page["model"] = {
-                "partial": single, "final": single, "single": True,
-                "ready": loaded,
-                "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
-                "downloading": status.get("state") == "downloading",
-                "device": row["backend"].lower() if parakeet.is_gpu(key) else "cpu",
-                "gpu": speech["gpu"], "measured_on": speech["measured_on"],
-                "switch": status,
-            }
+            spec = BY_VARIANT.get(key)
+            if spec is not None:
+                row = rows.get(spec.name) or {"name": spec.name, "backend": ""}
+                builds = self.api._call(self.api._speech_builds)
+                loaded = bool(live["loaded"]) and builds["active"] == key
+                status = builds["switch"] or {}
+                single = model(row["name"])
+                page["model"] = {
+                    "partial": single, "final": single, "single": True,
+                    "ready": loaded,
+                    "loaded": loaded, "loading": status.get("state") in ("waiting", "loading"),
+                    "downloading": status.get("state") == "downloading",
+                    "device": (row.get("backend") or "").lower() if parakeet.is_gpu(key) else "cpu",
+                    "gpu": speech["gpu"], "measured_on": speech["measured_on"],
+                    "switch": status,
+                }
+            else:
+                single = model("Apple speech")
+                page["model"] = {"partial": single, "final": single, "single": True,
+                                 "ready": live["loaded"], "loaded": live["loaded"],
+                                 "loading": speech["loading"], "device": speech["device"],
+                                 "gpu": speech["gpu"], "downloading": False}
         else:
             key = getattr(s.asr, "variant", "")
             single = model(BY_VARIANT[key].name if key in BY_VARIANT else "Apple speech")
@@ -193,7 +201,7 @@ class OnboardingService:
         task = self.api.home.voice.listen
         was_listening = task.busy
         task.stop()
-        if not self.api._call(lambda: self.api.session.set_microphone(name or None)):
+        if not call_mutating(self.api, lambda: self.api.session.set_microphone(name or None)):
             raise ApiError("the microphone did not change - the note on the pill says why")
         if was_listening:
             task.start()
@@ -214,9 +222,11 @@ class OnboardingService:
             return self.api.start_page({})
         if getattr(self.api.home, "build_choices", ()):
             if action == "download":
-                self.api._call(lambda: self.api.home.stage_build(self.api.home.default_build))
+                if self.api.home.default_build not in BY_VARIANT:
+                    raise ApiError("No speech build selected")
+                call_mutating(self.api, lambda: self.api.home.stage_build(self.api.home.default_build))
             elif action == "cancel":
-                self.api._call(self.api.home.cancel_build)
+                call_mutating(self.api, self.api.home.cancel_build)
             else:
                 raise ApiError("the action is download or cancel")
             return self.api.start_page({})
@@ -293,7 +303,7 @@ class OnboardingService:
                 else:
                     records.record(step, "failed", "practice_refine_failed")
 
-            started = self.api._call(lambda: task.refine(key, complete))
+            started = call_mutating(self.api, lambda: task.refine(key, complete))
             if not started:
                 return failed("practice_refine_failed")
         elif step == "history" and action == "choose":
@@ -320,6 +330,6 @@ class OnboardingService:
             profile.welcomed = True
             return profile.save()
 
-        if not self.api._call(apply):
+        if not call_mutating(self.api, apply):
             raise ApiError(f"could not save {profile.path}")
         return self.api.start_page({})

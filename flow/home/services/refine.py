@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 
-from ... import clean
+from ... import clean, kinds
+from ...refine import STYLE_MAX
 from .. import api as _api
-from . import SERVICES
+from ..api import ApiError, _app_rows, _shortcut, _writing
+from . import SERVICES, call_mutating
 
 SAMPLE = "Tell the team the release moved to Thursday and ask who can help test on Wednesday."
 SAMPLE_EXAMPLES = {
@@ -40,6 +43,30 @@ def tuning(row: dict) -> dict:
     return {key: clause in row["instructions"] for key, clause in TUNE_CLAUSES.items()}
 
 
+def _preview_state(home):
+    state_lock = getattr(home, "refine_preview_state_lock", None)
+    if state_lock is None:
+        init_lock = getattr(home, "_lock", None)
+        if init_lock is not None:
+            with init_lock:
+                state_lock = getattr(home, "refine_preview_state_lock", None)
+                if state_lock is None:
+                    state_lock = home.refine_preview_state_lock = threading.Lock()
+        else:
+            state_lock = home.refine_preview_state_lock = threading.Lock()
+    with state_lock:
+        previews = getattr(home, "refine_previews", None)
+        if previews is None:
+            previews = home.refine_previews = {}
+        pending = getattr(home, "refine_preview_pending", None)
+        if pending is None:
+            pending = home.refine_preview_pending = set()
+        errors = getattr(home, "refine_preview_errors", None)
+        if errors is None:
+            errors = home.refine_preview_errors = {}
+    return state_lock, previews, pending, errors
+
+
 @SERVICES.register
 class RefineService:
     METHODS = ('refine_page', '_refresh_style_keys', 'set_refine_key', 'run_refine')
@@ -51,13 +78,16 @@ class RefineService:
         writing = _writing(self.api.profile)
         shortcuts = getattr(self.api.profile, "style_shortcuts", {}) \
             if self.api.profile is not None else {}
-        previews = getattr(self.api.home, "refine_previews", {})
+        state_lock, previews_map, pending_set, errors_map = _preview_state(self.api.home)
+        with state_lock:
+            previews = dict(previews_map)
+            pending = set(pending_set)
+            preview_errors = dict(errors_map)
         styles = [{**row, "result": previews.get(row["key"], ""),
                    "example": SAMPLE_EXAMPLES.get(row["key"], "")
                    if row["builtin"] and not row["edited"] else "",
                    "shortcut": shortcuts.get(row["key"]) or None,
                    "tune": tuning(row)} for row in writing["styles"]]
-        pending = getattr(self.api.home, "refine_preview_pending", set())
         apps = _app_rows(self.api.profile)
         if sys.platform == "darwin":
             from flow.home.mac_apps import suggestions
@@ -68,7 +98,7 @@ class RefineService:
                 "shortcuts": self.api._shortcut_names(),
                 "apps": apps,
                 "preview_pending": [row["key"] for row in styles if row["key"] in pending],
-                "preview_errors": dict(getattr(self.api.home, "refine_preview_errors", {}))}
+                "preview_errors": preview_errors}
 
     def _refresh_style_keys(self) -> None:
         from flow.shortcuts import mac_bindings, overridden
@@ -104,15 +134,18 @@ class RefineService:
             shortcut = result["binding"]
 
         def apply() -> None:
-            table = dict(profile.style_shortcuts)
+            previous = dict(profile.style_shortcuts)
+            table = dict(previous)
             if shortcut:
                 table[key] = shortcut
             else:
                 table.pop(key, None)
             profile.style_shortcuts = table
+            if not profile.save():
+                profile.style_shortcuts = previous
+                raise ApiError(f"could not save {profile.path}")
 
-        self.api._call(apply)
-        self.api._save()
+        call_mutating(self.api, apply)
         self.api._refresh_style_keys()
         return self.api.refine_page({})
 
@@ -122,7 +155,7 @@ class RefineService:
         if style not in profile.style_keys():
             raise ApiError("that is not one of your styles")
         if body.get("preview") is not True:
-            self.api._call(lambda: self.api.session.rewrite_last(style))
+            call_mutating(self.api, lambda: self.api.session.rewrite_last(style))
             return self.api.refine_page({})
 
         instructions = body.get("instructions")
@@ -151,31 +184,33 @@ class RefineService:
                 else profile.style_instructions(style),
             }
 
-        config = self.api._call(start)
-        home.refine_previews = getattr(home, "refine_previews", {})
-        home.refine_preview_pending = getattr(home, "refine_preview_pending", set())
-        home.refine_preview_errors = getattr(home, "refine_preview_errors", {})
-        home.refine_preview_pending.add(style)
-        home.refine_preview_errors.pop(style, None)
+        try:
+            config = self.api._call(start)
+        except Exception:
+            lock.release()
+            raise
+        state_lock, previews, pending, errors = _preview_state(home)
+        with state_lock:
+            pending.add(style)
+            errors.pop(style, None)
 
         def work() -> None:
             from flow.refine import refine
 
             try:
                 result, error = refine(SAMPLE, "", polish=True, kind=style, **config)
-                if result is None:
-                    home.refine_preview_errors[style] = error or "the agent returned nothing"
-                else:
-                    home.refine_previews[style] = result
+                with state_lock:
+                    if result is None:
+                        errors[style] = error or "the agent returned nothing"
+                    else:
+                        previews[style] = result
             except Exception as exc:
-                home.refine_preview_errors[style] = str(exc)
+                with state_lock:
+                    errors[style] = str(exc)
             finally:
-                home.refine_preview_pending.discard(style)
+                with state_lock:
+                    pending.discard(style)
                 lock.release()
 
         threading.Thread(target=work, daemon=True, name="refine-preview").start()
         return self.api.refine_page({})
-
-
-globals().update({name: value for name, value in vars(_api).items()
-                  if name not in {"Api", "_page_services"}})

@@ -29,31 +29,71 @@ class Bridge:
     than a session.
     """
 
-    def __init__(self, post) -> None:
+    def __init__(self, post, *, session_thread_id: int | None = None) -> None:
         self._post = post
+        self._session_thread_id = session_thread_id
+        self._closed = threading.Event()
+        self._cond = threading.Condition()
 
-    def call(self, fn, timeout: float = CALL_TIMEOUT_SEC):
+    @property
+    def closed(self) -> bool:
+        return self._closed.is_set()
+
+    def close(self) -> None:
+        """Abort any waiting callers and prevent future queued calls from running."""
+        self._closed.set()
+        with self._cond:
+            self._cond.notify_all()
+
+    def call(self, fn, timeout: float = CALL_TIMEOUT_SEC, *,
+             cancelled: threading.Event | None = None):
         """`fn()`, run on the session's thread. Its exception is re-raised here.
 
-        A call that times out may still run later, when the pill pumps again. That is
-        accepted rather than cancelled: every call Home makes is a setting somebody
-        asked for, and the page re-reads the state after an error, so the change shows
-        up where they are looking as soon as it lands.
+        Fails fast if called re-entrantly from the session thread or after `close()`.
+        If `cancelled` is provided and the caller times out, `cancelled` is set so a
+        late-running closure skips non-idempotent execution.
         """
-        done = threading.Event()
+        caller_tid = threading.get_ident()
+        if self._session_thread_id is not None and caller_tid == self._session_thread_id:
+            raise RuntimeError("Bridge.call cannot be invoked re-entrantly from the session thread")
+        if self._closed.is_set():
+            raise Busy("Flow is closing")
+
+        done = [False]
         box: dict = {}
 
         def run() -> None:
+            run_tid = threading.get_ident()
+            if run_tid != caller_tid and self._session_thread_id is None:
+                self._session_thread_id = run_tid
+            if self._closed.is_set() or (cancelled is not None and cancelled.is_set()):
+                with self._cond:
+                    done[0] = True
+                    self._cond.notify_all()
+                return
             try:
                 box["value"] = fn()
             except BaseException as exc:  # handed back to the caller, not swallowed
                 box["error"] = exc
             finally:
-                done.set()
+                with self._cond:
+                    done[0] = True
+                    self._cond.notify_all()
 
         self._post(run)
-        if not done.wait(timeout):
+        with self._cond:
+            finished = self._cond.wait_for(
+                lambda: done[0] or self._closed.is_set(), timeout=timeout)
+        if not done[0]:
+            if cancelled is not None:
+                cancelled.set()
+            if self._closed.is_set():
+                raise Busy("Flow is closing")
             raise Busy("Flow did not answer in time - it may be showing a menu")
+        if not finished and self._closed.is_set() and "error" not in box and "value" not in box:
+            if cancelled is not None:
+                cancelled.set()
+            raise Busy("Flow is closing")
         if "error" in box:
             raise box["error"]
         return box.get("value")

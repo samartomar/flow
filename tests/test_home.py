@@ -191,6 +191,79 @@ class TestTheServerAnswersOnlyItsOwnWindow(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(file.is_file(), file)
 
+    def test_head_on_api_returns_405_without_consuming_one_shot_state(self):
+        req = urllib.request.Request(self.server.origin + "/api/state", method="HEAD")
+        req.add_header("X-Flow-Token", self.server.token)
+        with mock.patch("traceback.print_exc"), \
+                self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(caught.exception.code, 405)
+        self.assertEqual(self.calls, [])
+
+    def test_transfer_encoding_is_rejected_with_connection_close(self):
+        import socket
+
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as sock:
+            sock.sendall(
+                f"POST /api/settings/send HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.server.port}\r\n"
+                f"X-Flow-Token: {self.server.token}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n".encode()
+            )
+            raw = sock.recv(4096).decode("utf-8", "replace")
+        self.assertIn("501", raw.splitlines()[0])
+        self.assertIn("Connection: close", raw)
+        self.assertEqual(self.calls, [])
+
+    def test_oversized_content_length_is_rejected_before_reading_body(self):
+        import socket
+
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as sock:
+            sock.sendall(
+                f"POST /api/settings/send HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.server.port}\r\n"
+                f"X-Flow-Token: {self.server.token}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: 5000000\r\n\r\n".encode()
+            )
+            raw = sock.recv(4096).decode("utf-8", "replace")
+        self.assertIn("400", raw.splitlines()[0])
+        self.assertIn("Connection: close", raw)
+        self.assertEqual(self.calls, [])
+
+    def test_cross_site_sec_fetch_site_is_rejected(self):
+        status, _h, _b = self.request("/api/state", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.calls, [])
+
+    def test_handler_sets_socket_timeout_and_catches_api_exceptions(self):
+        from flow.home.server import _Handler
+
+        self.assertEqual(_Handler.timeout, 10)
+        boom_server = HomeServer(lambda _m, _p, _b: (_ for _ in ()).throw(RuntimeError("boom")))
+        boom_server.start()
+        self.addCleanup(boom_server.stop)
+        req = urllib.request.Request(boom_server.origin + "/api/state", method="GET")
+        req.add_header("X-Flow-Token", boom_server.token)
+        with mock.patch("traceback.print_exc"), \
+                self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(caught.exception.code, 500)
+        self.assertIn("internal server error", caught.exception.read().decode())
+
+    def test_bootstrap_auth_code_exchanges_once_for_bearer_token(self):
+        code = self.server.issue_auth_code()
+        status, _h, body = self.request("/api/auth", {"code": code}, token="")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"token": self.server.token})
+        replay_status, _h, _b = self.request("/api/auth", {"code": code}, token="")
+        self.assertEqual(replay_status, 401)
+        cross_status, _h, _b = self.request(
+            "/api/auth", {"code": self.server.issue_auth_code()}, token="",
+            headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(cross_status, 403)
+
 
 class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
     """The policy allows the page's own files and nothing inline. A `style="…"` in the
@@ -336,6 +409,53 @@ class TestTheBridge(unittest.TestCase):
     def test_a_pill_that_is_not_pumping_is_busy_not_a_hang(self):
         with self.assertRaises(Busy):
             Bridge(lambda fn: None).call(lambda: 1, timeout=0.05)
+
+    def test_reentrant_call_from_session_thread_fails_fast(self):
+        q = queue.SimpleQueue()
+        bridge = Bridge(q.put)
+        errors = []
+
+        def pump():
+            while True:
+                fn = q.get(timeout=2)
+                if fn is None:
+                    return
+                fn()
+
+        t = threading.Thread(target=pump, daemon=True)
+        t.start()
+        try:
+            def nested():
+                try:
+                    bridge.call(lambda: 1)
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+
+            bridge.call(nested)
+        finally:
+            q.put(None)
+            t.join(timeout=2)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("re-entrantly", errors[0])
+
+    def test_close_aborts_waiting_callers_immediately(self):
+        bridge = Bridge(lambda _fn: None)
+        started = time.monotonic()
+        threading.Timer(0.05, bridge.close).start()
+        with self.assertRaises(Busy):
+            bridge.call(lambda: 1, timeout=5.0)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_cancelled_event_skips_late_execution_after_timeout(self):
+        q = queue.SimpleQueue()
+        bridge = Bridge(q.put)
+        ran = []
+        cancelled = threading.Event()
+        with self.assertRaises(Busy):
+            bridge.call(lambda: ran.append("ran"), timeout=0.02, cancelled=cancelled)
+        self.assertTrue(cancelled.is_set())
+        q.get_nowait()()
+        self.assertEqual(ran, [])
 
 
 # ------------------------------------------------------------------------------ API
@@ -902,7 +1022,41 @@ class TestTheWindowIsEdgeInAppMode(unittest.TestCase):
             self.assertEqual(args[0], str(chrome))
             self.assertIn("--disable-extensions", args)
             self.assertIn(f"--user-data-dir={Path(tmp) / 'home-chrome'}", args)
-            self.assertIn("--app=http://127.0.0.1:1/#token=t", args)
+            bootstrap = Path(tmp) / "home-chrome" / "launch.html"
+            self.assertIn(f"--app={bootstrap.as_uri()}", args)
+            self.assertFalse(any("token=t" in arg for arg in args))
+            self.assertTrue(bootstrap.is_file())
+            self.assertIn("http://127.0.0.1:1/#token=t", bootstrap.read_text(encoding="utf-8"))
+            if sys.platform != "win32":
+                self.assertEqual(bootstrap.stat().st_mode & 0o777, 0o600)
+
+    def test_fallback_console_output_never_prints_bearer_token(self):
+        import io
+        from contextlib import redirect_stdout
+
+        h = Pumped(self)
+        buf = io.StringIO()
+        with mock.patch.object(window_mod, "launch", return_value=""), \
+                redirect_stdout(buf):
+            why = h.home.open("models")
+        self.assertIn(h.home.server().origin, why)
+        self.assertNotIn(h.home.server().token, buf.getvalue())
+
+    def test_slow_window_launch_does_not_block_open(self):
+        h = Pumped(self)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def slow_launch(_url, **_kw):
+            gate.wait(2.0)
+            return window_mod.ISOLATED
+
+        started = time.monotonic()
+        with mock.patch.object(window_mod, "launch", side_effect=slow_launch):
+            why = h.home.open()
+        elapsed = time.monotonic() - started
+        self.assertEqual(why, "")
+        self.assertLess(elapsed, 1.0)
 
     def test_the_default_browser_fallback_is_said_on_the_pill(self):
         h = Pumped(self)
@@ -1200,6 +1354,24 @@ class TestDownloadsReportBytesAndStop(unittest.TestCase):
     def test_sizes_read_the_way_a_download_is_read(self):
         self.assertEqual(models_mod.human(2970 * 1024 * 1024), "2.9 GB")
         self.assertEqual(models_mod.human(464 * 1024 * 1024), "464 MB")
+
+    def test_resume_state_inherited_only_from_paused_download(self):
+        d = models_mod.Downloader()
+        d._jobs[models_mod.PARAKEET_V2_INT8.name] = models_mod.Download(
+            models_mod.PARAKEET_V2_INT8.name, state="failed", done=123,
+            resume_state={"stale": True})
+        with mock.patch("flow.parakeet.fetch"):
+            fresh = d.start(models_mod.PARAKEET_V2_INT8)
+        self.assertIsNone(fresh.resume_state)
+        self.assertEqual(fresh.done, 0)
+
+    def test_model_engine_cancel_cancels_pending_download_activation(self):
+        h = Pumped(self)
+        job = models_mod.Download(models_mod.PARAKEET_INT8.name, state="running", then_use="engine")
+        h.home.models.downloads._jobs[models_mod.PARAKEET_INT8.name] = job
+        status, _ = h.call("POST", "/api/models/engine/cancel", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(job.then_use, "")
 
 
 class TestEdgeCatalogueIsAskedOnlyWhenSomeoneLooks(unittest.TestCase):
@@ -1616,3 +1788,38 @@ class TestTheEarlierPanelFlowIsASwitch(unittest.TestCase):
             status, _ = self.post(h, {"panel": bad})
             self.assertEqual(status, 400, bad)
         self.assertFalse(h.profile.panel_flows)
+
+
+class TestHardenedHomeEdgeCases(unittest.TestCase):
+    def test_open_folder_lexicon_refuses_nul_path(self):
+        from flow.lexicon import NUL_PATH
+
+        h = Pumped(self)
+        h.home.lexicon_path = NUL_PATH
+        with mock.patch.object(api_mod, "reveal") as reveal:
+            status, _ = h.call("POST", "/api/open", {"what": "lexicon"})
+        self.assertEqual(status, 400)
+        reveal.assert_not_called()
+
+    def test_failed_profile_save_rolls_back_in_memory_mutation(self):
+        h = Pumped(self)
+        before_theme = h.profile.theme
+        with mock.patch.object(h.profile, "save", return_value=False), \
+                mock.patch.object(audio, "input_devices", return_value=[]):
+            status, _ = h.call("POST", "/api/settings/theme", {"theme": "dark"})
+        self.assertEqual(status, 400)
+        self.assertEqual(h.profile.theme, before_theme)
+
+    def test_home_close_terminates_active_pick_folder_subprocess(self):
+        h = Pumped(self)
+        proc = mock.Mock()
+        proc.communicate.return_value = ("", "")
+        proc.returncode = 0
+        with api_mod._PICKER_LOCK:
+            api_mod._ACTIVE_PICKERS.add(proc)
+        try:
+            h.home.close()
+        finally:
+            with api_mod._PICKER_LOCK:
+                api_mod._ACTIVE_PICKERS.discard(proc)
+        proc.terminate.assert_called_once_with()

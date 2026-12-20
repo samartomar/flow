@@ -28,7 +28,15 @@ def _run(arguments: list[str]) -> None:
 
 
 def _windows_command() -> str:
-    arguments = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "flow"]
+    if getattr(sys, "frozen", False):
+        arguments = [sys.executable]
+    else:
+        exe = Path(sys.executable)
+        pythonw = exe.with_name("pythonw.exe")
+        target = (str(pythonw)
+                  if exe.name.lower() == "python.exe" and pythonw.is_file()
+                  else sys.executable)
+        arguments = [target, "-m", "flow"]
     return subprocess.list2cmdline(arguments)
 
 
@@ -77,8 +85,17 @@ def set_open_at_login(enabled: bool) -> None:
     domain = f"gui/{os.getuid()}"
     if not enabled:
         if path.exists():
-            _run(["launchctl", "bootout", domain, str(path)])
-            path.unlink()
+            try:
+                _run(["launchctl", "bootout", domain, str(path)])
+            except ApiError as exc:
+                msg = str(exc).lower()
+                if not any(hint in msg for hint in (
+                    "not loaded", "no such process", "could not find",
+                    "input/output error", "exited 3", "exited 5", "exited 113",
+                )):
+                    raise
+            finally:
+                path.unlink(missing_ok=True)
         return
     arguments = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "flow"]
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -51,3 +51,25 @@ class ApiCompositionTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(page["theme"], theme)
             self.assertEqual(set(page), set(before))
+
+    def test_service_modules_import_cleanly_in_isolation(self):
+        import subprocess
+        import sys
+
+        modules = (
+            "flow.home.page_services",
+            "flow.home.services.ask",
+            "flow.home.services.dictate",
+            "flow.home.services.history",
+            "flow.home.services.notes",
+            "flow.home.services.onboarding",
+            "flow.home.services.refine",
+            "flow.home.services.settings",
+            "flow.home.services.settings_mac_data",
+            "flow.home.services.settings_speech_agent",
+            "flow.home.services.today",
+            "flow.home.services.transforms",
+        )
+        script = "; ".join(f"import {m}" for m in modules)
+        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)

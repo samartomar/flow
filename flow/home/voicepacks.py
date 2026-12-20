@@ -32,6 +32,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -151,6 +153,58 @@ BY_KEY = {v.key: v for v in CATALOG}
 #: Bytes read per step of a download, and how long one read may wait.
 CHUNK = 1 << 20
 READ_TIMEOUT_SEC = 30
+SIDECAR_MAX_BYTES = 1 << 20
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+def _url_allowed(url: str, *, allow_local_http: bool = False) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.netloc or parsed.username or parsed.password:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme == "https":
+        return True
+    return allow_local_http and scheme == "http" and (parsed.hostname or "").lower() == "127.0.0.1"
+
+
+def _hf_endpoint(*, allow_local_http: bool = False) -> str:
+    raw = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").strip().rstrip("/")
+    if not _url_allowed(raw, allow_local_http=allow_local_http):
+        raise ValueError("HF_ENDPOINT must start with https://")
+    return raw
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block redirects away from HTTPS (or loopback HTTP when explicitly tested)."""
+
+    def __init__(self, *, allow_local_http: bool = False) -> None:
+        self._allow_local_http = allow_local_http
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not _url_allowed(target, allow_local_http=self._allow_local_http):
+            raise urllib.error.HTTPError(
+                target, code,
+                f"blocked insecure redirect to {urllib.parse.urlsplit(target).scheme}://",
+                headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_fetch(url: str, *, allow_local_http: bool = False):
+    if not _url_allowed(url, allow_local_http=allow_local_http):
+        raise ValueError("voice download URL must use https://")
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        response = urllib.request.urlopen(url, timeout=READ_TIMEOUT_SEC)
+    else:
+        opener = urllib.request.build_opener(
+            _SafeRedirectHandler(allow_local_http=allow_local_http))
+        response = opener.open(url, timeout=READ_TIMEOUT_SEC)
+    final_url = response.geturl() if hasattr(response, "geturl") else ""
+    if isinstance(final_url, str) and final_url and not _url_allowed(
+            final_url, allow_local_http=allow_local_http):
+        response.close()
+        raise ValueError("blocked insecure redirect during voice download")
+    return response
 
 
 def voices_dir() -> Path:
@@ -213,7 +267,12 @@ def installer(spec: str) -> tuple[list[str] | None, str]:
     """
     if getattr(sys, "frozen", False):
         return None, "this download of Flow cannot add packages - it ships both engines"
-    uv = os.environ.get("UV") or _which("uv")
+    from ..refine import trusted
+
+    raw_uv = os.environ.get("UV")
+    uv = trusted(raw_uv) if raw_uv else None
+    if not uv:
+        uv = trusted(_which("uv"))
     if uv:
         return [uv, "pip", "install", "--python", sys.executable, spec], ""
     if importable("pip"):
@@ -257,13 +316,15 @@ class Cancelled(Exception):
 class VoicePacks:
     """The Better voices card: the two engines, and Piper's catalogue."""
 
-    def __init__(self, session=None, *, run=subprocess.run, fetch=None) -> None:
+    def __init__(self, session=None, *, run=subprocess.run, fetch=None,
+                 allow_local_http: bool = False) -> None:
         self.session = session
         #: The subprocess runner and the URL opener, replaceable so the suite can say what
         #: an install or a download did without doing either.
         self._run = run
-        self._fetch = fetch or (lambda url: urllib.request.urlopen(
-            url, timeout=READ_TIMEOUT_SEC))
+        self._allow_local_http = allow_local_http
+        self._fetch = fetch or (lambda url: _safe_fetch(
+            url, allow_local_http=self._allow_local_http))
         self._engines: dict[str, Job] = {}
         self._voices: dict[str, Job] = {}
         self._lock = threading.Lock()
@@ -308,6 +369,16 @@ class VoicePacks:
                          name=f"install-{engine}").start()
         return job
 
+    def _set_job(self, job: Job, *, state: str | None = None,
+                 error: str | None = None, done: int | None = None) -> None:
+        with self._lock:
+            if state is not None:
+                job.state = state
+            if error is not None:
+                job.error = error
+            if done is not None:
+                job.done = done
+
     def _install(self, engine: str, job: Job) -> None:
         about = ENGINES[engine]
         # Read before the install: afterwards the disk holds the new copy, and whether
@@ -315,31 +386,34 @@ class VoicePacks:
         stale = self.outdated(engine) and self._loaded(about["module"])
         command, why = self._installer(about["pin"])
         if command is None:
-            job.state, job.error = "failed", why
+            self._set_job(job, state="failed", error=why)
             return
         try:
             done = self._run(command, capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=INSTALL_TIMEOUT_SEC,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
-            job.state = "failed"
-            job.error = f"the install took more than {INSTALL_TIMEOUT_SEC // 60} minutes"
+            self._set_job(
+                job, state="failed",
+                error=f"the install took more than {INSTALL_TIMEOUT_SEC // 60} minutes")
             return
         except OSError as exc:
-            job.state, job.error = "failed", f"could not run the installer: {exc}"
+            self._set_job(job, state="failed", error=f"could not run the installer: {exc}")
             return
         if done.returncode != 0:
-            job.state, job.error = "failed", _last_line(done.stderr or done.stdout)
+            self._set_job(job, state="failed", error=_last_line(done.stderr or done.stdout))
             return
         if not self._importable(about["module"]):
-            job.state = "failed"
-            job.error = "installed, but this Flow cannot load it yet - restart Flow"
+            self._set_job(
+                job, state="failed",
+                error="installed, but this Flow cannot load it yet - restart Flow")
             return
         if self.outdated(engine):
             # The installer said yes and the copy on disk is still the old one: another
             # environment was written to, or the pin itself is below the floor.
-            job.state = "failed"
-            job.error = "the update did not replace the old copy - restart Flow and try again"
+            self._set_job(
+                job, state="failed",
+                error="the update did not replace the old copy - restart Flow and try again")
             return
         if stale:
             # An update, into a process that has the old copy loaded and would go on
@@ -347,10 +421,9 @@ class VoicePacks:
             if engine in RELOADS:
                 _forget(about["module"])
             else:
-                job.state = "failed"
-                job.error = "updated - restart Flow to use it"
+                self._set_job(job, state="failed", error="updated - restart Flow to use it")
                 return
-        job.state, job.done = "done", job.total
+        self._set_job(job, state="done", done=job.total)
         # Listed now, not at the next launch: the engine's voices join the list, and for
         # the Microsoft voices that is one request to the service for its catalogue.
         _voices_changed(engine)
@@ -373,15 +446,19 @@ class VoicePacks:
     def cancel(self, key: str) -> bool:
         with self._lock:
             job = self._voices.get(key)
-        if job is None or job.state != "running":
-            return False
-        job.cancel.set()
-        return True
+            if job is None or job.state != "running":
+                return False
+            job.cancel.set()
+            return True
 
     def delete(self, key: str) -> bool:
         """Take a downloaded voice off this PC. False when it was not here."""
         if key not in BY_KEY:
             raise ValueError("Flow does not know that voice")
+        with self._lock:
+            job = self._voices.get(key)
+            if job is not None and job.state == "running":
+                raise RuntimeError("that voice is still downloading - cancel it first")
         folder = self._folder()
         gone = False
         for suffix in (".onnx", ".onnx.json"):
@@ -398,18 +475,24 @@ class VoicePacks:
         folder = self._folder()
         model = folder / f"{voice.key}.onnx"
         sidecar = folder / f"{voice.key}.onnx.json"
+        final_state = "failed"
         try:
             folder.mkdir(parents=True, exist_ok=True)
             # The sidecar first — it is small, and `piper.voices` lists a model only with
             # its sidecar beside it, so the model landing last is what makes it appear.
-            self._fetch_to(voice.path + ".json", sidecar, voice.json_md5, None)
-            self._fetch_to(voice.path, model, voice.md5, job)
-            job.state = "done"
+            self._fetch_to(voice.path + ".json", sidecar, voice.json_md5, None,
+                           max_bytes=SIDECAR_MAX_BYTES)
+            self._fetch_to(voice.path, model, voice.md5, job,
+                           expected_size=voice.size or None,
+                           max_bytes=voice.size or (256 * 1024 * 1024))
+            final_state = "done"
+            self._set_job(job, state="done")
         except Cancelled:
-            job.state = "cancelled"
+            final_state = "cancelled"
+            self._set_job(job, state="cancelled")
         except Exception as exc:
-            job.state, job.error = "failed", _why(exc)
-        if job.state != "done":
+            self._set_job(job, state="failed", error=_why(exc))
+        if final_state != "done":
             # What did not finish goes: the `.part`s, and a sidecar whose model never
             # landed — half a pair is not a voice, and would make the row look done.
             for path in (model, sidecar):
@@ -419,23 +502,44 @@ class VoicePacks:
             return
         _voices_changed("piper")
 
-    def _fetch_to(self, path: str, dest: Path, md5: str, job: Job | None) -> None:
+    def _fetch_to(self, path: str, dest: Path, md5: str, job: Job | None, *,
+                  expected_size: int | None = None,
+                  max_bytes: int = 256 * 1024 * 1024) -> None:
         """Fetch one file into `dest` through a `.part`, checked before it is renamed."""
-        base = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+        base = _hf_endpoint(allow_local_http=self._allow_local_http)
         url = f"{base}/{PIPER_REPO}/resolve/{PIPER_REVISION}/{path}"
         part = dest.with_name(dest.name + ".part")
         digest = hashlib.md5()
+        got = 0
         with self._fetch(url) as response, open(part, "wb") as out:
+            headers = getattr(response, "headers", None)
+            if headers is not None and hasattr(headers, "get"):
+                raw_len = headers.get("Content-Length")
+                if raw_len is not None:
+                    try:
+                        announced = int(raw_len)
+                    except ValueError as exc:
+                        raise ValueError(f"{dest.name} reported an invalid size") from exc
+                    if announced < 0 or announced > max_bytes or (
+                            expected_size is not None and announced != expected_size):
+                        raise ValueError(f"{dest.name} size mismatch")
             while True:
                 if job is not None and job.cancel.is_set():
                     raise Cancelled()
-                chunk = response.read(CHUNK)
+                chunk = response.read(min(CHUNK, max_bytes - got + 1))
                 if not chunk:
                     break
+                got += len(chunk)
+                if got > max_bytes:
+                    raise ValueError(f"{dest.name} exceeded the expected size")
                 out.write(chunk)
                 digest.update(chunk)
                 if job is not None:
-                    job.done += len(chunk)
+                    with self._lock:
+                        job.done += len(chunk)
+        if expected_size is not None and got != expected_size:
+            part.unlink(missing_ok=True)
+            raise ValueError(f"{dest.name} did not arrive whole - try again")
         if digest.hexdigest() != md5:
             part.unlink(missing_ok=True)
             raise ValueError(f"{dest.name} did not arrive whole - try again")

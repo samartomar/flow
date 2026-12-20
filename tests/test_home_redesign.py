@@ -261,6 +261,16 @@ class TestSetupReportIsCompleteAndPrivacySafe(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         self.assertNotIn("History", text)
 
+        # Owner-identifying mic names and usernames are redacted case-insensitively.
+        home_user = Path.home().name
+        h.session.mic.device_name = f"Samar's AirPods ({home_user.upper()})"
+        status, page = h.call("POST", "/api/settings/report-preview")
+        self.assertEqual(status, 200)
+        self.assertNotIn("Samar", page["text"])
+        self.assertIn("AirPods", page["text"])
+        if len(home_user) >= 2:
+            self.assertNotIn(home_user.lower(), page["text"].lower())
+
 
 class TestShortcutRecorderRefusalsAndUndo(unittest.TestCase):
     def test_every_refusal_has_a_stable_code_and_reason(self):

@@ -15,12 +15,14 @@ somebody's everyday browser can read every page it opens (decisions.md 2026-11-0
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -182,6 +184,26 @@ def edge_args(edge: str, url: str, profile: Path | None = None) -> list[str]:
     ]
 
 
+def _write_bootstrap(url: str, profile: Path) -> Path:
+    """Write a 0600 local redirect page so the bearer token stays out of browser argv."""
+    target = profile / "launch.html"
+    escaped = html.escape(url, quote=True)
+    content = (
+        "<!doctype html><meta charset=\"utf-8\">"
+        f"<meta http-equiv=\"refresh\" content=\"0;url={escaped}\">"
+    )
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, content.encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    return target
+
+
 def launch(url: str, *, app_url: str | None = None) -> str:
     """Open `url` as a Flow Home window: `ISOLATED` when a Chromium browser was started
     with Home's own profile, `SHARED` when only the default browser could take it, and
@@ -192,16 +214,25 @@ def launch(url: str, *, app_url: str | None = None) -> str:
         profile = profile_dir(name)
         try:
             profile.mkdir(parents=True, exist_ok=True)
+            target_url = app_url or url
+            bootstrap = None
+            if "token=" in target_url:
+                bootstrap = _write_bootstrap(target_url, profile)
+                target_url = bootstrap.as_uri()
             flags = 0
             if sys.platform == "win32":
                 # Edge must outlive a console Flow was started from, and must not
                 # inherit it: its own process group, and no console window of its own.
                 flags = (subprocess.CREATE_NEW_PROCESS_GROUP
                          | getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            subprocess.Popen(edge_args(path, app_url or url, profile), close_fds=True,
+            subprocess.Popen(edge_args(path, target_url, profile), close_fds=True,
                              creationflags=flags, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             _launched.add(str(profile))
+            if bootstrap is not None:
+                timer = threading.Timer(30.0, lambda p=bootstrap: p.unlink(missing_ok=True))
+                timer.daemon = True
+                timer.start()
             return ISOLATED
         except OSError:
             pass
@@ -231,8 +262,11 @@ def _mac_browser_pids() -> list[int]:
             # `pgrep -f` reads an extended regex: a home folder with `+` or `(` in its
             # name would otherwise never match (review 2026-12-06).
             pattern = re.sub(r"([.\[\]()*+?{}|^$\\])", r"\\\1", f"--user-data-dir={profile}")
-            out = subprocess.run(["pgrep", "-o", "-f", "--", pattern],
-                                 capture_output=True, text=True, timeout=5).stdout.strip()
+            cmd = ["pgrep", "-o"]
+            if hasattr(os, "getuid"):
+                cmd.extend(["-u", str(os.getuid())])
+            cmd.extend(["-f", "--", pattern])
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             continue
         if out.isdigit():
@@ -339,6 +373,11 @@ def close_all(title: str) -> int:
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        for profile in list(_launched):
+            try:
+                (Path(profile) / "launch.html").unlink(missing_ok=True)
             except OSError:
                 pass
         _launched.clear()

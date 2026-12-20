@@ -64,7 +64,16 @@ class TestNotesApi(unittest.TestCase):
         self.assertEqual(self.pumped.call("GET", "/api/state")[1]["badges"]["notes"], 0)
         self.store.create("# One")
         self.store.create("# Two")
-        self.assertEqual(self.pumped.call("GET", "/api/state")[1]["badges"]["notes"], 2)
+        with mock.patch.object(self.store, "list", side_effect=AssertionError("must not read every note")):
+            self.assertEqual(self.pumped.call("GET", "/api/state")[1]["badges"]["notes"], 2)
+
+    def test_notes_page_handles_empty_versions(self):
+        note = self.store.create("# Draft")
+        empty_note = type(note)(note.id, note.title, note.text, note.path, ())
+        with mock.patch.object(self.store, "list", return_value=[empty_note]):
+            status, payload = self.pumped.call("GET", "/api/notes")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["notes"][0]["label"], "Not sent")
 
     def test_new_note_is_created_once_in_the_same_store_the_native_window_opens(self):
         status, payload = self.pumped.call("POST", "/api/notes/new")

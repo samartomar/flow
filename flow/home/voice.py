@@ -143,6 +143,7 @@ class _Task:
         self._stop = threading.Event()
         self._lent = False
         self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
 
     @property
     def busy(self) -> bool:
@@ -206,7 +207,8 @@ class Tune(_Task):
             self.elapsed, self.enough, self.level_db = 0.0, False, -90.0
             self._stop.clear()
             self._cancel.clear()
-        threading.Thread(target=self._run, daemon=True, name="tune").start()
+            self._thread = threading.Thread(target=self._run, daemon=True, name="tune")
+            self._thread.start()
         return ""
 
     def finish(self) -> None:
@@ -215,9 +217,10 @@ class Tune(_Task):
             self._stop.set()
 
     def cancel(self) -> None:
-        if self.busy:
-            self._cancel.set()
-            self._stop.set()
+        with self._lock:
+            if self.busy:
+                self._cancel.set()
+                self._stop.set()
 
     def _run(self) -> None:
         levels: list[float] = []
@@ -334,7 +337,8 @@ class Check(_Task):
             self._cancel.clear()
             self.state, self.note, self.level_db = "recording", "", -90.0
             self._stop.clear()
-        threading.Thread(target=self._take, daemon=True, name="check").start()
+            self._thread = threading.Thread(target=self._take, daemon=True, name="check")
+            self._thread.start()
         return ""
 
     def stop(self) -> None:
@@ -528,9 +532,9 @@ class ChainTest(_Task):
         super().__init__(home)
         self.heard = ""
         self.fixed = ""
-        self._thread: threading.Thread | None = None
         self.practice = False
         self.steps = self._fresh_steps()
+        self._cancel = threading.Event()
 
     @staticmethod
     def _fresh_steps() -> list[dict]:
@@ -542,46 +546,74 @@ class ChainTest(_Task):
         return self.state not in ("idle", "done", "failed")
 
     def start(self, *, practice: bool = False) -> str:
-        if self.busy:
-            return "the whole-chain test is already running"
-        why = self._borrow()
-        if why:
-            return why
-        self.state, self.error = "listening", ""
-        self.heard = self.fixed = ""
-        self.practice = practice
-        self.steps = self._fresh_steps()
-        self.steps[0]["state"] = "active"
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True, name="chain-test")
-        self._thread.start()
+        with self._lock:
+            if self.busy:
+                return "the whole-chain test is already running"
+            why = self._borrow()
+            if why:
+                return why
+            self.state, self.error = "listening", ""
+            self.heard = self.fixed = ""
+            self.practice = practice
+            self.steps = self._fresh_steps()
+            self.steps[0]["state"] = "active"
+            self._stop.clear()
+            self._cancel.clear()
+            self._thread = threading.Thread(target=self._run, daemon=True, name="chain-test")
+            self._thread.start()
         return ""
 
     def cancel(self) -> None:
-        self._stop.set()
-        if self.busy:
-            self.state = "idle"
-        self._give_back()
+        with self._lock:
+            self._cancel.set()
+            self._stop.set()
+            if self.busy:
+                self.state = "idle"
+
+    def _finish(self, final_state: str, error: str = "") -> None:
+        with self._lock:
+            if self._cancel.is_set():
+                self.state = "idle"
+            elif final_state == "failed":
+                self.error = error
+                self.state = "failed"
+                for step in self.steps:
+                    if step["state"] == "active":
+                        step.update(state="failed", detail=error)
+                        break
+            else:
+                self.state = final_state
+            self._give_back()
 
     def refine(self, style: str, complete) -> bool:
-        if not self.practice or self.state != "done" or not self.fixed:
+        with self._lock:
+            if not self.practice or self.state != "done" or not self.fixed:
+                return False
+            self.state = "refining"
+            text = self.fixed
+        if not self.home.session.refine_writing(text, style, complete=complete):
+            with self._lock:
+                if self.state == "refining":
+                    self.state = "done"
             return False
-        self.state = "refining"
-        return bool(self.home.session.refine_writing(self.fixed, style, complete=complete))
+        return True
 
     def refined(self, text: str | None, error: str) -> None:
-        if text is not None:
-            self.fixed = text
-            self.state = "done"
-        else:
-            self.error = error or "The practice prompt could not be refined"
-            self.state = "failed"
+        with self._lock:
+            if text is not None:
+                self.fixed = text
+                self.state = "done"
+            else:
+                self.error = error or "The practice prompt could not be refined"
+                self.state = "failed"
 
     def _step(self, index: int, state: str, detail: str = "") -> None:
         self.steps[index].update(state=state, detail=detail)
 
     def _run(self) -> None:
         mic = None
+        outcome = "idle"
+        err = ""
         try:
             mic = self._mic()
             gate = self._gate()
@@ -603,12 +635,20 @@ class ChainTest(_Task):
                 time.sleep(0.02)
             mic.stop()
             mic = None
+            if self._cancel.is_set():
+                return
             if not spoke or not blocks:
                 raise RuntimeError("Flow heard nothing through this microphone")
             self._step(0, "done", "Audio arrived")
-            self.state = "decoding"
+            with self._lock:
+                if self._cancel.is_set():
+                    return
+                self.state = "decoding"
             self._step(1, "active")
-            self.heard = self.home.session.asr.text(np.concatenate(blocks), final=True).strip()
+            heard = self.home.session.asr.text(np.concatenate(blocks), final=True).strip()
+            if self._cancel.is_set():
+                return
+            self.heard = heard
             if not self.heard:
                 raise RuntimeError("The speech model returned no words")
             self._step(1, "done", "The model returned words")
@@ -620,35 +660,40 @@ class ChainTest(_Task):
                 text = path.read_text(encoding="utf-8", errors="replace") if path else ""
             except FileNotFoundError:
                 text = ""
-            self.fixed = substitute(self.heard, entries(text)[1])
+            fixed = substitute(self.heard, entries(text)[1])
+            if self._cancel.is_set():
+                return
+            self.fixed = fixed
             self._step(2, "done", "Corrections applied")
             self._step(3, "active")
             if not self.practice:
+                if self._cancel.is_set():
+                    return
                 surface = self.home.surface
                 paste = getattr(surface, "_paste_last", None)
                 if callable(paste):
-                    self.home.bridge.call(lambda: paste(text=self.fixed))
+                    self.home.bridge.call(lambda: paste(text=fixed), cancelled=self._cancel)
                 elif self.home.mic_factory is not None:
-                    self.home.bridge.call(lambda: self.home.session.delivered(self.fixed))
+                    self.home.bridge.call(lambda: self.home.session.delivered(fixed),
+                                          cancelled=self._cancel)
                 else:
                     raise RuntimeError("There is no landing to test; open Home from the pill")
+            if self._cancel.is_set():
+                return
             self._step(3, "done", "The corrected words landed in the practice box"
                       if self.practice else "The corrected words landed")
-            self.state = "done"
+            outcome = "done"
         except Exception as exc:
-            self.error = str(exc)
-            self.state = "failed"
-            for step in self.steps:
-                if step["state"] == "active":
-                    step.update(state="failed", detail=self.error)
-                    break
+            if not self._cancel.is_set():
+                outcome = "failed"
+                err = str(exc)
         finally:
             if mic is not None:
                 try:
                     mic.stop()
                 except Exception:
                     pass
-            self._give_back()
+            self._finish(outcome, err)
 
     def public(self) -> dict:
         return {"state": self.state, "error": self.error, "heard": self.heard,
@@ -677,3 +722,15 @@ class VoiceTasks:
         if self.chain.busy:
             return "the whole-chain test is still running"
         return ""
+
+    def stop_all(self, wait: float = 2.0) -> None:
+        """Signal all active voice tasks to stop and bound-join their worker threads."""
+        self.tune.cancel()
+        self.check.cancel()
+        self.listen.stop(wait=wait)
+        self.chain.cancel()
+        deadline = time.monotonic() + wait
+        for task in (self.tune, self.check, self.listen, self.chain):
+            thread = getattr(task, "_thread", None)
+            if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(max(0.0, deadline - time.monotonic()))
