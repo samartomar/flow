@@ -96,14 +96,17 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(restored.flow_voice and restored.talkback)
             self.assertEqual(restored.binary, eye.binary)
 
-    def test_ask_never_does_not_disable_native(self):
+    def test_screen_mode_never_rejects_native_launch(self):
         eye = DesktopEye(Mock(screen_mode="never"), None, Path("/nonexistent"))
         eye.binary = Binary(eye.candidate, release.DIGEST)
         eye.ready = eye.native_enabled = True
         self.assertFalse(eye.available)
+        notify = Mock()
         with patch("flow.desktop_eye.verified_binary"), patch.object(eye.native, "launch") as launch:
-            eye.open_desktop(Mock())
-            launch.assert_called_once()
+            eye.open_desktop(notify)
+            eye._launch_native(notify)
+            launch.assert_not_called()
+        notify.assert_called_once()
 
     def test_release_detection_does_not_grant_trust(self):
         with patch.object(release, "urlopen", return_value=io.BytesIO(b'{"tag_name":"v1.2.3"}')):
@@ -206,3 +209,50 @@ class ReleaseTests(unittest.TestCase):
             eye.open()
             eye.session.home.open.assert_called_once_with("settings/agent")
             network.assert_not_called()
+
+    def test_redirect_handler_and_user_agent_and_size_limits(self):
+        from urllib.request import Request
+        handler = release._ReleaseRedirectHandler()
+        req = Request(release.FEED, headers={"User-Agent": "flow"})
+        for bad in ("http://github.com/x", "https://evil.example.com/x", "file:///etc/passwd"):
+            with self.assertRaises(DeskDiveError):
+                handler.redirect_request(req, None, 302, "Found", {}, bad)
+        for ok in ("https://github.com/lymvista/deskdive",
+                   "https://objects.githubusercontent.com/a/b",
+                   "https://release-assets.githubusercontent.com/c"):
+            redirected = handler.redirect_request(req, None, 302, "Found", {}, ok)
+            self.assertEqual(redirected.full_url, ok)
+
+        with patch.object(release, "build_opener") as opener_factory:
+            opener_factory.return_value.open.return_value = io.BytesIO(b'{"tag_name":"v0.4.1"}')
+            self.assertEqual(release.latest(), "0.4.1")
+            sent = opener_factory.return_value.open.call_args.args[0]
+            self.assertEqual(sent.get_header("User-agent"), "flow")
+
+        with patch.object(release, "urlopen", return_value=io.BytesIO(b"x" * (1024 * 1024 + 1))):
+            with self.assertRaises(DeskDiveError):
+                release.latest()
+
+    @patch.object(release.platform, "system", return_value="Darwin")
+    @patch.object(release.platform, "machine", return_value="arm64")
+    def test_install_rejects_oversized_download_and_missing_tar_member(self, *_):
+        oversized = b"x" * (32 * 1024 * 1024 + 1)
+        with tempfile.TemporaryDirectory() as root, patch.object(
+                release, "TARGET", Path(root) / "deskdive"), patch.object(
+                release, "urlopen", return_value=io.BytesIO(oversized)):
+            with self.assertRaisesRegex(DeskDiveError, "too large"):
+                release.install("0.4.1")
+
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            member = tarfile.TarInfo("other")
+            member.size = 3
+            tar.addfile(member, io.BytesIO(b"abc"))
+        raw = archive.getvalue()
+        build = Release(hashlib.sha256(raw).hexdigest(), "0" * 64, True)
+        with tempfile.TemporaryDirectory() as root, patch.object(
+                release, "TARGET", Path(root) / "deskdive"), patch.dict(
+                release.SUPPORTED, {"0.4.1": build}), patch.object(
+                release, "urlopen", return_value=io.BytesIO(raw)):
+            with self.assertRaisesRegex(DeskDiveError, "Invalid release"):
+                release.install("0.4.1")

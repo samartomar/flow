@@ -19,7 +19,7 @@ class InlineSetup(unittest.TestCase):
         self.addCleanup(root.cleanup)
         folder = Path(root.name)
         self.queue = Queue()
-        self.session = SimpleNamespace(post=self.queue.put)
+        self.session = SimpleNamespace(post=self.queue.put, screen_mode="click")
         self.eye = DesktopEye(self.session, None, folder / "prefs", folder / "deskdive")
         self.eye.candidate.touch()
         self.eye.binary = Binary(self.eye.candidate, desktop_release.DIGEST)
@@ -194,3 +194,36 @@ class InlineSetup(unittest.TestCase):
                                  side_effect=[desktop_local.LocalError(), [desktop_splash.MODEL]]):
                 self.assertTrue(asyncio.run(self.eye.inline.restore_splash()))
                 start.assert_called_once_with(offline=True)
+
+    def test_settings_change_resets_restore_attempted_and_snapshot_uses_cached_paths(self):
+        self.eye.inline.restore_attempted = True
+        self.eye.use_verified_model((8000, desktop_splash.MODEL))
+        self.assertFalse(self.eye.inline.restore_attempted)
+        self.eye.inline.restore_attempted = True
+        self.eye.select_provider(0)
+        self.assertFalse(self.eye.inline.restore_attempted)
+        with patch.object(Path, "is_file", side_effect=AssertionError("unexpected stat")):
+            snap = self.eye.inline.snapshot()
+            self.assertTrue(snap["found"])
+            _ = self.eye.installed
+            _ = self.eye.available
+
+    def test_splash_server_scrubs_env_and_captures_stderr(self):
+        import io
+        import os
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "secret", "HOME": "/tmp/home"}, clear=False), \
+                patch("subprocess.Popen") as launch, patch("socket.socket"):
+            child = launch.return_value
+            child.poll.return_value = None
+            child.stderr = io.BytesIO(b"warning\nfatal: port busy\n")
+            server = desktop_splash.Server()
+            server.start()
+            env = launch.call_args.kwargs["env"]
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost")
+            for _ in range(20):
+                if server.last_error():
+                    break
+                import time
+                time.sleep(0.01)
+            self.assertEqual(server.last_error(), "fatal: port busy")

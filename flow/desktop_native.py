@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import selectors
+import signal
 import os
 import subprocess
 import tempfile
@@ -9,42 +10,135 @@ import threading
 
 from . import desktop_local
 
+_ENV_KEYS = ("HOME", "TMPDIR", "PATH", "USER", "LANG")
+
+
+def _toml_string(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Expected string for TOML.")
+    escapes = {
+        '"': '\\"',
+        "\\": "\\\\",
+        "\b": "\\b",
+        "\f": "\\f",
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+    }
+    out = ['"']
+    for ch in value:
+        if ch in escapes:
+            out.append(escapes[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _scrubbed_env(*extra):
+    env = {k: os.environ[k] for k in (*_ENV_KEYS, *extra) if k in os.environ}
+    env.setdefault("PATH", "/usr/bin:/bin")
+    env["NO_PROXY"] = "127.0.0.1,localhost"
+    return env
+
+
+def _terminate_child(child):
+    try:
+        child.terminate()
+    except OSError:
+        pass
+    try:
+        child.wait(timeout=1.5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    pid = getattr(child, "pid", None)
+    if isinstance(pid, int) and os.name == "posix":
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            try:
+                child.kill()
+            except OSError:
+                pass
+    else:
+        try:
+            child.kill()
+        except OSError:
+            pass
+    try:
+        child.wait(timeout=1.5)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
 
 def profile(endpoint=None, speech=None):
     port, model = endpoint or (11434, desktop_local.MODEL)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid local port.")
     ollama = port == 11434
     base = f"http://127.0.0.1:{port}" + ("" if ollama else "/v1")
     routes = [
         "[routing]", 'speech = "voice"' if speech else 'speech = "disabled"',
         'brain = "local"', 'motor = "direct"', 'verify = "os"', "",
         "[profiles.local]", 'adapter = "ollama"' if ollama else 'adapter = "openai-compat"',
-        "model = " + json.dumps(model, ensure_ascii=False), f'endpoint = "{base}"',
+        "model = " + _toml_string(model), "endpoint = " + _toml_string(base),
     ]
     if port in (18869, 18870):
         routes.append('reasoning_effort = "high"')
     if speech:
+        if type(speech) is not int or not 1 <= speech <= 65535:
+            raise ValueError("Invalid local speech port.")
         routes += ["", "[profiles.voice]", 'adapter = "openai-transcribe"',
-                   'model = "whisper-1"', f'endpoint = "http://127.0.0.1:{speech}/v1"']
+                   'model = "whisper-1"', "endpoint = " + _toml_string(f"http://127.0.0.1:{speech}/v1")]
     return "\n".join(routes) + "\n"
 
 
 class NativeSession:
     def __init__(self):
         self.process = None
+        self._folder = None
+        self._lock = threading.Lock()
+        self._stop_lock = threading.Lock()
 
     def running(self):
         return self.process is not None and self.process.poll() is None
 
-    def stop(self):
-        if self.running():
+    def _cleanup_folder(self, folder):
+        if folder is None:
+            return
+        with self._lock:
+            if self._folder is folder:
+                self._folder = None
             try:
-                self.process.stdin.write(b"quit\n")
-                self.process.stdin.flush()
-            except (OSError, ValueError):
+                folder.cleanup()
+            except OSError:
                 pass
 
+    def stop(self):
+        with self._stop_lock:
+            child = self.process
+            folder = self._folder
+            if child is None or child.poll() is not None:
+                self._cleanup_folder(folder)
+                return
+            try:
+                try:
+                    child.stdin.write(b"quit\n")
+                    child.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+                try:
+                    child.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    _terminate_child(child)
+            finally:
+                self._cleanup_folder(folder)
+
     def launch(self, binary, endpoint, speech, reply, finished, *, warning=None, interrupt=None, talkback=False):
-        if self.running():
+        if os.name != "posix" or self.running():
             return False
         folder = tempfile.TemporaryDirectory(prefix="flow-deskdive-")
         try:
@@ -54,26 +148,42 @@ class NativeSession:
             # provider error exits the HUD. Keep its interactive console alive.
             from .desktop_release import TALKBACK_BUILDS
             bridge = talkback and binary.sha256 in TALKBACK_BUILDS
-            env = os.environ.copy()
-            env.pop("DESKDIVE_TALKBACK", None)
+            env = _scrubbed_env()
             if bridge:
                 env["DESKDIVE_TALKBACK"] = "json-v1"
             master, slave = os.openpty()
+            child = None
+            stdin = None
             try:
-                child = subprocess.Popen(
-                    [str(binary.path), "run", "--config", str(config)],
-                    stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    start_new_session=True, env=env)
+                try:
+                    child = subprocess.Popen(
+                        [str(binary.path), "run", "--config", str(config)],
+                        stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        start_new_session=True, env=env)
+                finally:
+                    os.close(slave)
+                stdin = os.fdopen(master, "wb", buffering=0)
+                master = None
+                child.stdin = stdin
             except BaseException:
-                os.close(master)
+                if stdin is not None:
+                    try:
+                        stdin.close()
+                    except OSError:
+                        pass
+                elif master is not None:
+                    try:
+                        os.close(master)
+                    except OSError:
+                        pass
+                if child is not None:
+                    _terminate_child(child)
                 raise
-            finally:
-                os.close(slave)
-            child.stdin = os.fdopen(master, "wb", buffering=0)
-        except Exception:
+        except BaseException:
             folder.cleanup()
             raise
         self.process = child
+        self._folder = folder
 
         def report_errors():
             # Never forward raw tool arguments or provider diagnostics.
@@ -119,9 +229,15 @@ class NativeSession:
                             if self.process is child:
                                 reply(text)
             finally:
-                child.stdin.close()
+                try:
+                    child.stdin.close()
+                except OSError:
+                    pass
                 status = child.wait()
-                folder.cleanup()
+                with self._lock:
+                    if self.process is child:
+                        self.process = None
+                self._cleanup_folder(folder)
                 finished(status)
 
         threading.Thread(target=reap, name="deskdive-native", daemon=True).start()

@@ -14,7 +14,7 @@ PATCHES = {
     "0.4.0": ("7b64b1cfecfab1099b7c26b4c460e9f05c746307",
               "1bd28ed9ee39a249a74731195a95293dfc45bac5", "macos.patch"),
     "0.4.1": ("91ef847994b316184cc77468f9408393e1b50841",
-              "41d7983c68afd31d06d9ae69d0186c7696d45563", "macos-0.4.1.patch"),
+              "f6bee4e1006176176015473435d964d80675e3cb", "macos-0.4.1.patch"),
 }
 
 

@@ -15,7 +15,9 @@ from .deskdive import DeskDive, DeskDiveError
 
 
 def _image(shot):
-    return "data:image/png;base64," + base64.b64encode(shot.png).decode("ascii")
+    mime = getattr(shot, "mime", "image/png")
+    raw = shot.data if hasattr(shot, "data") else shot.png
+    return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
 def _tool(name, description, **properties):
@@ -155,7 +157,14 @@ class DesktopTurn:
             raise ValueError("Tool unavailable.")
         self._check()
         if self._reviewing or self.pause.is_set():
-            return _reply("Wait for the user to resume or confirm locally.", success=False)
+            if name != "flow_observe":
+                return _reply("Wait for the user to resume or confirm locally.", success=False)
+            deadline = time.monotonic() + 0.25
+            while (self._reviewing or self.pause.is_set()) and time.monotonic() < deadline:
+                self._check()
+                await asyncio.sleep(.05)
+            if self._reviewing or self.pause.is_set():
+                return _reply("Wait for the user to resume or confirm locally.", success=False)
         if name == "flow_observe":
             return _reply("Fresh display", await self._capture())
         if name == "flow_clear":
@@ -215,13 +224,12 @@ class DesktopTurn:
             self.execute(params["tool"], params.get("arguments")), self._loop)
         try:
             while not self.cancelled.is_set():
-                try:
-                    return future.result(timeout=.1)
-                except TimeoutError:
-                    continue
+                concurrent.futures.wait((future,), timeout=.1)
+                if future.done():
+                    return future.result()
             future.cancel()
             return _reply("Stopped.", success=False)
-        except (ValueError, KeyError, TypeError, DeskDiveError, concurrent.futures.CancelledError):
+        except (ValueError, KeyError, TypeError, TimeoutError, DeskDiveError, concurrent.futures.CancelledError):
             if not self.cancelled.is_set() and self.control:
                 self.image = None
             return _reply("Unavailable. Do not retry an action. Verify with a fresh observation.",
@@ -312,7 +320,7 @@ class DesktopTurn:
             task = asyncio.create_task(work())
             watch = asyncio.create_task(monitor())
             try:
-                while not task.done() or self.marked:
+                while not task.done():
                     self._check()
                     if watch.done():
                         watch.result()
@@ -321,6 +329,7 @@ class DesktopTurn:
                 answer, _ = task.result()
                 return (answer, self.engine if self.local else "codex") if answer else (None, "Codex could not answer the desktop request.")
             finally:
+                self.marked = 0
                 self.cancelled.set()
                 # Stop uses its own RPC slot, even while an action holds the regular lock.
                 try:

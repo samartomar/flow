@@ -155,3 +155,49 @@ class DeskDiveTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(intent=intent), self.assertRaises(DeskDiveError):
                     await client.semantic(image, intent, target, "focus")
             self.assertEqual((await client.act(image, {"text": "valid"})).status, "verified")
+
+    async def test_decode_preserves_jpeg_bytes_and_ignores_notifications(self):
+        import base64
+        import json
+        from unittest.mock import patch
+        from flow.deskdive import _decode
+
+        # Minimal valid 2x2 SOF0 JPEG header/EOI frame
+        sof0 = bytes([0xFF, 0xC0, 0x00, 0x0B, 8, 0, 2, 0, 2, 1, 1, 0x11, 0])
+        jpeg = b"\xff\xd8" + sof0 + b"\xff\xd9"
+        envelope = dict(session_id="s1", generation_id=1, command_id="c1",
+                        observation_id=1, scene_revision=0, seq=1)
+        bounds = dict(x=-2, y=0, width=2, height=2)
+        meta = dict(bounds=bounds, width=2, height=2, observation_id=1, envelope=envelope,
+                    monitors=[dict(id="1", bounds=bounds)])
+        result = dict(content=[dict(type="text", text=json.dumps(meta)),
+                               dict(type="image", mimeType="image/jpeg",
+                                    data=base64.b64encode(jpeg).decode())])
+        with patch("flow.desktop_mac.jpeg_png") as transcode:
+            obs, _ = _decode(result, Display("1", -2, 0, 2, 2), "s1", "0.4.1")
+            transcode.assert_not_called()
+            self.assertEqual((obs.mime, obs.data), ("image/jpeg", jpeg))
+            transcode.return_value = b"\x89PNG-lazy"
+            self.assertEqual(obs.png, b"\x89PNG-lazy")
+            transcode.assert_called_once_with(jpeg, 2, 2)
+
+        client = DeskDive(self.peer("ok"), Display("1", -2, 0, 2, 2))
+        lines = [
+            b'{"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n',
+            b'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n',
+            b"",
+        ]
+        class FakeStdout:
+            async def readline(self):
+                return lines.pop(0)
+            async def read(self, _n):
+                return b""
+        class FakeProc:
+            pid = 999999
+            stdout = FakeStdout()
+        client._proc = FakeProc()
+        fut = asyncio.get_running_loop().create_future()
+        client._pending[1] = fut
+        client._closed = True
+        await client._read()
+        self.assertEqual(fut.result(), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})

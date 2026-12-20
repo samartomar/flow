@@ -130,6 +130,44 @@ class LocalTransport(unittest.IsolatedAsyncioTestCase):
                 await desktop_local._request("chat", {})
         self.assertEqual(len(requests), 1)
 
+    async def test_request_honors_custom_timeout(self):
+        async def stall(reader, writer):
+            await reader.read(1024)
+            await asyncio.sleep(1.0)
+            writer.close()
+        async with await asyncio.start_server(stall, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            with self.assertRaises(TimeoutError):
+                await desktop_local._request("models", None, port=port, prefix="/v1/", timeout=0.05)
+
+    async def test_malformed_json_schema_highlight_failure_and_splash_effort(self):
+        from flow import desktop_splash
+        with patch.object(desktop_local, "_request", return_value={"choices": []}):
+            with self.assertRaises(desktop_local.LocalError):
+                await desktop_local.api_step((8000, "vision"), "r", "p", "YQ==", desktop_local._schema(False))
+
+        with patch.object(desktop_local, "_request", return_value={
+                "choices": [{"finish_reason": "stop", "message": {"content": "{not-json"}}]}):
+            with self.assertRaises(desktop_local.LocalError):
+                await desktop_local.verify_api((desktop_splash.PORT, "vision"))
+
+        with patch.object(desktop_local, "_request", return_value={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"op":"answer","value":"ok"}'}}]}) as req:
+            await desktop_local.api_step((desktop_splash.PORT, "vision"), "r", "p", "YQ==", desktop_local._schema(False))
+            self.assertEqual(req.call_args.args[1]["reasoning_effort"], "low")
+
+        from unittest.mock import AsyncMock
+        turn = DesktopTurn(None, None, control=False, local=True)
+        turn.endpoint = (desktop_splash.PORT, "vision")
+        turn.input_image = lambda: "data:image/png;base64,YQ=="
+        turn._check = lambda: None
+        turn.execute = AsyncMock(return_value={"success": False, "contentItems": [{"text": "paused"}]})
+        with patch.object(desktop_local, "_request", return_value={
+                "choices": [{"finish_reason": "stop", "message": {
+                    "content": json.dumps({"op": "highlight", "x": 100, "y": 200, "value": "here"})}}]}):
+            with self.assertRaises(desktop_local.LocalError):
+                await desktop_local.answer(turn, "where?")
+
 
 class EverydayUse(unittest.IsolatedAsyncioTestCase):
     async def test_repeat_insertion_after_observing_is_blocked_until_field_change(self):

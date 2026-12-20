@@ -8,10 +8,36 @@ import platform
 import re
 import tarfile
 import tempfile
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from .deskdive import Binary, DeskDiveError
 from .desktop_versions import DEFAULT, SUPPORTED
+
+_STDLIB_URLOPEN = urlopen
+_ALLOWED_REDIRECT_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+
+
+class _ReleaseRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlsplit(newurl)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in _ALLOWED_REDIRECT_HOSTS:
+            raise DeskDiveError("Blocked unexpected DeskDive redirect.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(url, *, timeout):
+    if urlopen is not _STDLIB_URLOPEN:
+        return urlopen(url, timeout=timeout)
+    request = Request(url, headers={"User-Agent": "flow"})
+    opener = build_opener(_ReleaseRedirectHandler())
+    return opener.open(request, timeout=timeout)
 
 RELEASES = "https://github.com/lymvista/deskdive/releases"
 FEED = "https://api.github.com/repos/lymvista/deskdive/releases/latest"
@@ -41,8 +67,17 @@ BUILDS = {**UPSTREAM, **PATCHED}
 
 
 def latest():
-    with urlopen(FEED, timeout=10) as response:
-        tag = json.loads(response.read(1024 * 1024))["tag_name"]
+    try:
+        with _open(FEED, timeout=10) as response:
+            body = response.read(1024 * 1024 + 1)
+    except (OSError, URLError, HTTPError, TimeoutError):
+        raise DeskDiveError("Could not check DeskDive releases.") from None
+    if len(body) > 1024 * 1024:
+        raise DeskDiveError("Oversized release response.")
+    try:
+        tag = json.loads(body)["tag_name"]
+    except (ValueError, KeyError, TypeError):
+        raise DeskDiveError("Unknown release tag.") from None
     if not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise DeskDiveError("Unknown release tag.")
     return tag[1:]
@@ -64,18 +99,32 @@ def install(version=VERSION):
         raise DeskDiveError("Requires Apple silicon.")
     previous = _check_target()
     url = f"{RELEASES}/download/v{version}/deskdive-aarch64-apple-darwin.tar.gz"
-    with urlopen(url, timeout=30) as response:
-        archive = response.read(32 * 1024 * 1024)
+    try:
+        with _open(url, timeout=30) as response:
+            archive = response.read(32 * 1024 * 1024 + 1)
+    except (OSError, URLError, HTTPError, TimeoutError):
+        raise DeskDiveError("Could not download DeskDive release.") from None
+    if len(archive) > 32 * 1024 * 1024:
+        raise DeskDiveError("DeskDive archive is too large.")
     if hashlib.sha256(archive).hexdigest() != release.archive:
         raise DeskDiveError("DeskDive archive verification failed.")
     TARGET.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TARGET.parent) as folder:
         staged = Path(folder) / "deskdive"
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
-            member = package.getmember("deskdive")
-            if not member.isfile() or member.size > 64 * 1024 * 1024:
-                raise DeskDiveError("Invalid release.")
-            staged.write_bytes(package.extractfile(member).read())
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+                member = package.getmember("deskdive")
+                if not member.isfile() or member.size > 64 * 1024 * 1024:
+                    raise DeskDiveError("Invalid release.")
+                extracted = package.extractfile(member)
+                if extracted is None:
+                    raise DeskDiveError("Invalid release.")
+                data = extracted.read(64 * 1024 * 1024 + 1)
+                if len(data) > 64 * 1024 * 1024:
+                    raise DeskDiveError("Invalid release.")
+                staged.write_bytes(data)
+        except (tarfile.TarError, KeyError, EOFError):
+            raise DeskDiveError("Invalid release.") from None
         staged.chmod(0o755)
         binary = Binary.approve(staged)
         if binary.sha256 != release.executable or asyncio.run(binary.check()) != version:
