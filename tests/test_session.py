@@ -509,5 +509,295 @@ class TestRecentIsRememberedAndNeverWritten(unittest.TestCase):
             self.assertNotIn(secret, blob, f"{secret!r} was written to disk")
 
 
+class TestSplit2SessionRegressions(unittest.TestCase):
+    def test_x1_x2_x3_lifecycle_and_device_hooks(self):
+        # X1: close() calls asr.unload() and guards errors.
+        asr = FakeTranscriber([])
+        asr.unload = mock.Mock(side_effect=RuntimeError("unload failed"))
+        s = Session(asr=asr, mic=FakeMic())
+        s.close()
+        asr.unload.assert_called_once_with()
+
+        # X2 / #10: set_microphone checks opening_mic, ends linger, wraps use in _resetting_audio.
+        order = []
+        mic = FakeMic()
+        mic.use = mock.Mock(side_effect=lambda name: (order.append(f"use:{name}"), "")[1])
+        s2 = Session(asr=FakeTranscriber([]), mic=mic)
+        self.addCleanup(s2.close)
+        s2.live = mock.Mock(
+            release_speaker=lambda: order.append("release"),
+            reopen_speaker=lambda: order.append("reopen"),
+        )
+        s2._mic_started = True
+        s2._mic_open_until = time.perf_counter() + 5.0
+        self.assertFalse(s2.set_microphone("USB Mic"))
+        mic.use.assert_not_called()
+
+        s2._mic_open_until = 0.0
+        s2._mic_started = False
+        s2._mic_lingering = True
+        self.assertTrue(s2.set_microphone("USB Mic"))
+        self.assertFalse(s2._mic_lingering)
+        self.assertEqual(order, ["release", "use:USB Mic", "reopen"])
+
+        # X3: set_screen_mode("never") stops desktop_eye.native.stop().
+        s2.desktop_eye = mock.Mock()
+        s2.set_screen_mode("never")
+        s2.desktop_eye.stop.assert_called_once_with()
+        s2.desktop_eye.native.stop.assert_called_once_with()
+
+    def test_append_dictation_early_return_and_draft_attaching_punctuation(self):
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        # #9: leading space skipped before standalone attaching punctuation.
+        s.draft.append("Hello")
+        s.draft.append("comma")
+        s.draft.append("world")
+        s.draft.append("...")
+        self.assertEqual(s.draft.text, "Hello, world...")
+
+        # #2: empty/whitespace/no-op shape does not touch _last_append, recent, or playback_ids.
+        prev_append = s._last_append
+        prev_recent = list(s._recent)
+        s._playback_ids = (1, 2)
+        s._append_dictation("   ")
+        self.assertIs(s._last_append, prev_append)
+        self.assertEqual(list(s._recent), prev_recent)
+        self.assertEqual(s._playback_ids, (1, 2))
+
+    def test_partial_error_does_not_route_and_stale_partial_drains_metadata(self):
+        class MetadataAsr(FakeTranscriber):
+            def __init__(self):
+                super().__init__([])
+                self.cancellable = True
+                self.drained_conf = 0
+                self.drained_dec = 0
+
+            def text(self, audio, *, final=False, **kw):
+                if not final:
+                    time.sleep(0.05)
+                    return "stale partial"
+                return "real final"
+
+            def take_confidence(self):
+                self.drained_conf += 1
+                return -0.2
+
+            def take_decode(self):
+                self.drained_dec += 1
+                return {"heard": "x", "corrected": "x", "word_scores": []}
+
+        asr = MetadataAsr()
+        w = DecodeWorker(asr, separate_partial_errors=True)
+        self.addCleanup(w.close)
+        w.submit_partial(np.zeros(4, dtype=np.float32))
+        time.sleep(0.01)
+        w.submit_final(np.zeros(4, dtype=np.float32))
+        deadline = time.perf_counter() + 3.0
+        while w.busy and time.perf_counter() < deadline:
+            time.sleep(0.01)
+        # Both stale partial and final must have drained take_confidence and take_decode.
+        self.assertGreaterEqual(asr.drained_conf, 2)
+        self.assertGreaterEqual(asr.drained_dec, 2)
+
+        # #4: partial_error in _pump_decodes never falls through to _route.
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        s.worker = mock.Mock(
+            results=lambda: [("partial_error", "RuntimeError: mic glitch", 0.01, None, None, None)]
+        )
+        s._pump_decodes()
+        self.assertEqual(s.draft.text, "")
+
+    def test_generation_checks_in_pump_decodes_and_answers(self):
+        from flow.session import Rescue, Utterance
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        stale_u = Utterance(1, np.zeros(BLOCK, dtype=np.float32), 0)
+        s._capture_generation = 1
+        meta = {"heard": "old", "corrected": "old", "word_scores": []}
+        s.worker = mock.Mock(results=lambda: [
+            ("partial", "stale partial", 0.01, None, stale_u, None),
+            ("final", "", 0.01, None, stale_u, meta),
+            ("final", "stale words", 0.01, -0.3, stale_u, meta),
+        ])
+        s._pump_decodes()
+        self.assertEqual(s.draft.text, "")
+        self.assertIsNone(s._last_decode)
+        self.assertIsNone(s._rejected_decode)
+        self.assertFalse(s._answers(Rescue("x", stale_u, 0), stale_u))
+
+    def test_ask_held_guards_implement_and_busy_wait_isolation(self):
+        import tempfile
+        from flow.session import CONVERSE, DICTATE
+        from flow.sessions import Open
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        with tempfile.TemporaryDirectory() as ws:
+            s._refine_cwd = ws
+            s._screen_taking = True
+            with mock.patch.object(s, "_provider", return_value="claude"):
+                s._start_ask("implement it", implement=True)
+            self.assertEqual(len(s._ask_held), 5)
+            self.assertTrue(s._ask_held[4])
+            self.assertIn("waiting", s.ask("second"))
+            s.draft.set("queued")
+            self.assertEqual(s.send(), "")
+            with tempfile.TemporaryDirectory() as ws2:
+                self.assertFalse(s.set_workspace(ws2))
+            s.new_conversation()
+            self.assertIsNone(s._ask_held)
+            self.assertTrue(s._busy_pick.is_set())
+
+        # _refine_started and _ask_started are independent.
+        s._refine_started = 10.0
+        s._ask_started = 20.0
+        s._refine_op = 1
+        s._ask_op = 2
+        with mock.patch("flow.session.time.perf_counter", return_value=25.0):
+            self.assertAlmostEqual(s.waited, 5.0)
+        s._ask_op = None
+        with mock.patch("flow.session.time.perf_counter", return_value=25.0):
+            self.assertAlmostEqual(s.waited, 15.0)
+
+        # _set_waiting_on ignores stale op, and stop_ask wakes _busy_pick.
+        s._ask_op = 10
+        target = Open("claude", "id1", "/p", True, "interactive", "n", 1.0)
+        s._set_waiting_on(9, target)
+        self.assertIsNone(s.waiting_on)
+        s._set_waiting_on(10, target)
+        self.assertIs(s.waiting_on, target)
+        s._busy_pick.clear()
+        self.assertTrue(s.stop_ask())
+        self.assertIsNone(s.waiting_on)
+        self.assertTrue(s._busy_pick.is_set())
+
+    def test_dictate_mode_gates_verbs_and_refine_failed_resets(self):
+        from flow.session import CONVERSE, DICTATE, PasteRun, Pasted
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        s.jobs = mock.Mock()
+        s.reply = "an answer"
+        s._last_question = "q"
+        for text in ("go do it", "keep note", "note that the sky is blue",
+                     "use that answer", "wrap up"):
+            s.draft.clear()
+            s._route(text)
+            self.assertEqual(s.draft.text, text)
+        s.jobs.start.assert_not_called()
+        self.assertEqual(len(s.notes), 0)
+
+        # #11: _refine_failed resets on new draft / successful refine, and mode switch ends paste_run.
+        s.draft.clear()
+        s._refine_failed = True
+        s._append_dictation("fresh words")
+        self.assertFalse(s._refine_failed)
+        s._paste_run = PasteRun(window=1, at=time.time(), pastes=[Pasted("fresh", heard="fresh")])
+        s._restyle = (s._paste_run, s._paste_run.top, "fresh", "")
+        s.toggle_mode(to=CONVERSE)
+        self.assertIsNone(s._paste_run)
+        s._restyled("Fresh rewrite", "codex", ())
+        self.assertIsNone(s._paste_fix)
+
+    def test_overflow_rebase_cancel_partial_and_async_available_and_partial_list(self):
+        mic = FakeMic()
+        mic.overflows = 7
+        mic.dropped = 3
+        s = Session(asr=FakeTranscriber([]), mic=mic)
+        self.addCleanup(s.close)
+        s._mic_lingering = True
+        s._end_linger()
+        self.assertEqual(s._last_mic_overflows, 7)
+
+        # #15: cancel_partial called when _trigger_pending fires.
+        s._mic_started = True
+        s.draft.set("hello")
+        real_gate = s.gate
+        s.gate = mock.Mock(speaking=True, quiet_blocks=3, floor_db=-60.0, margin_db=10.0)
+        s._utter = [np.zeros(BLOCK, dtype=np.float32)]
+        s._trigger_pending = "boom"
+        with mock.patch.object(s.worker, "cancel_partial", wraps=s.worker.cancel_partial) as cp:
+            s._pump_audio()
+        cp.assert_called_once_with()
+        s.gate = real_gate
+
+        # #29: _pump_audio submits shallow list copy to real DecodeWorker, falls back for custom fake.
+        s._utter = [np.full(BLOCK, 0.2, dtype=np.float32)]
+        s.gate.speaking = True
+        s._decoded_sec = -10.0
+        with mock.patch.object(s.worker, "submit_partial") as sp:
+            s._pump_audio()
+        self.assertIsInstance(sp.call_args.args[0], list)
+
+        class LegacyWorker:
+            busy = False
+            def submit_partial(self, audio):
+                self.seen = audio
+        real_worker = s.worker
+        s.worker = LegacyWorker()
+        s._decoded_sec = -10.0
+        s._pump_audio()
+        self.assertIsInstance(s.worker.seen, np.ndarray)
+        s.worker = real_worker
+
+        # #28: expired _clis_cache refreshes asynchronously without blocking caller.
+        with mock.patch("flow.session.available", return_value=[]) as av:
+            s._clis_cache = (0.0, [mock.Mock(name="claude")])
+            s._clis_lookup = av
+            with mock.patch("flow.session.time.perf_counter", return_value=100.0):
+                res = s._available()
+            self.assertEqual(len(res), 1)
+
+    def test_delivered_string_equality_typed_pairs_autojunk_take_reply_editing_and_cluster_diff(self):
+        from flow.session import PasteRun, Pasted, typed_pairs
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        # #25: take_reply refuses while editing.
+        s.reply = "ans"
+        s.editing = True
+        self.assertFalse(s.take_reply())
+        s.editing = False
+
+        # #25: typed_pairs uses autojunk=False on long (>200 word) drafts.
+        words = ["the"] * 210 + ["summer"]
+        edited = ["the"] * 210 + ["Sameer"]
+        self.assertEqual(typed_pairs(" ".join(words), " ".join(edited)), [("summer", "Sameer")])
+
+        # #21: delivered matches handoff[0] == raw even for distinct str objects.
+        raw_a = "".join(["hel", "lo"])
+        raw_b = "".join(["he", "llo"])
+        self.assertIsNot(raw_a, raw_b)
+        s._playback_handoff = (raw_a, 1, (1,))
+        s.draft.revision = 1
+        with mock.patch.object(s, "_dictation_audio", return_value=("ep", b"pcm")) as da:
+            s.delivered(raw_b)
+        da.assert_called_once_with((1,))
+
+        # #20: _common_prefix_end never splits CRLF, combining mark, or ZWJ.
+        run = PasteRun(window=1, at=time.time(), pastes=[Pasted("cafe\u0301")])
+        s._paste_run = run
+        s._fix_paste(run, "change", "cafe", "fixed")
+        self.assertEqual(s.take_paste_fix().remove, "e\u0301")
+
+        run2 = PasteRun(window=1, at=time.time(), pastes=[Pasted("a\r\nb")])
+        s._paste_run = run2
+        s._fix_paste(run2, "change", "a\rc", "fixed")
+        self.assertEqual(s.take_paste_fix().remove, "\r\nb")
+
+        run3 = PasteRun(window=1, at=time.time(), pastes=[Pasted("\U0001f468\u200d\U0001f469")])
+        s._paste_run = run3
+        s._fix_paste(run3, "change", "\U0001f468\u200d\U0001f467", "fixed")
+        self.assertEqual(s.take_paste_fix().remove, "\U0001f468\u200d\U0001f469")
+
+        # #20: paste_unfit & piece_unfit reject emojis/combining/ZWJ.
+        from flow.session import paste_unfit, piece_unfit
+        self.assertTrue(paste_unfit("ok \U0001F44D"))
+        self.assertTrue(piece_unfit("ok cafe\u0301"))
+
+
 if __name__ == "__main__":
     unittest.main()

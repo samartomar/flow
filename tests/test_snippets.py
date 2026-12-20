@@ -63,7 +63,29 @@ class Snippets(unittest.TestCase):
         self.assertEqual(damaged.read_text(), "malformed")
 
     def test_validation(self):
-        for value in ("", "a"*4001, "\x00"):
+        for value in ("", "a"*4001, "\x00", "bad\x7fdel", "bad\x80c1", "bad\x9fc1"):
             self.assertEqual(self.post(phrase="my phrase", text=value)[0], 400)
         self.h.home.lexicon_path = None
         self.assertEqual(self.post(**self.entry)[0], 400)
+
+    def test_cache_hit_and_invalidation_and_thread_isolation(self):
+        self.assertEqual(self.post(phrase="api key", text="sk-secret-value")[0], 200)
+        snippets._CACHE.clear()
+        # Expand twice; second hit skips JSON parse when file mtime/size are unchanged.
+        with patch("flow.snippets.json.loads", wraps=snippets.json.loads) as loads:
+            self.assertEqual(snippets.expand(self.path, "api key"), "sk-secret-value")
+            self.assertEqual(snippets.expand(self.path, "api key"), "sk-secret-value")
+            self.assertEqual(loads.call_count, 1)
+        # Editing invalidates the cache immediately.
+        self.assertEqual(
+            self.post("edit", previous={"phrase": "api key", "text": "sk-secret-value"},
+                      phrase="api key", text="sk-updated")[0], 200)
+        self.assertEqual(snippets.expand(self.path, "api key"), "sk-updated")
+
+        # Spoken snippet keeps unexpanded text in thread and survives mode round-trip.
+        self.s._route("api key")
+        self.s.toggle_mode(to=CONVERSE)
+        from flow.session import DICTATE
+        self.s.toggle_mode(to=DICTATE)
+        self.assertEqual(self.s.send(), "sk-updated")
+        self.assertEqual(self.s.thread.last, "api key")

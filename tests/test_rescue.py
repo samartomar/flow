@@ -199,5 +199,48 @@ class TestPlanMarksEscalations(unittest.TestCase):
         self.assertFalse(p.escalated)
 
 
+class TestRescueSplit2Regressions(unittest.TestCase):
+    def test_rescued_edit_learns_pair_handles_undo_and_send_words(self):
+        import tempfile
+        from flow.profile import Profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Profile(Path(tmp) / "profile.json")
+            mic = ScriptedMic()
+            asr = BiasAwareAsr(
+                ["Meeting on summer.", "change Blarg to Sameer"],
+                rescued="change summer to Sameer",
+            )
+            s = Session(asr=asr, mic=mic, profile=profile)
+            s.start()
+            mic.utterance()
+            s.wait_idle(timeout=5.0)
+            with mock.patch("flow.session.refine", return_value=("", "codex")):
+                mic.utterance()
+                s.wait_idle(timeout=5.0)
+                s.wait_idle(timeout=5.0)
+            self.assertEqual(s.draft.text, "Meeting on Sameer.")
+            self.assertEqual(profile.pairs.get("summer -> Sameer"), 1)
+
+            # Rescued undo must undo without escalating to refine.
+            asr.rescued = "scratch that"
+            s._escalate(plan("change Zorblat to Friday", s.draft.text), s._sent[-1])
+            with mock.patch("flow.session.refine") as ref:
+                s.wait_idle(timeout=5.0)
+            ref.assert_not_called()
+            self.assertEqual(s.draft.text, "Meeting on summer.")
+
+            # Rescued custom send_word must emit "send" without escalating.
+            profile.send_word = "tango"
+            asr.rescued = "tango"
+            s._escalate(plan("change Zorblat to Friday", s.draft.text), s._sent[-1])
+            s.events()
+            with mock.patch("flow.session.refine") as ref:
+                s.wait_idle(timeout=5.0)
+            ref.assert_not_called()
+            self.assertIn("send", [e.kind for e in s.events()])
+            s.close()
+
+
 if __name__ == "__main__":
     unittest.main()

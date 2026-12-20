@@ -286,3 +286,22 @@ class TestTheBoundaryRuleReachesThePlanner(unittest.TestCase):
         new, applied = apply_local(text, p)
         self.assertTrue(applied)
         self.assertEqual(new, "sketch and sketch again")
+
+
+class TestPhoneticPerformanceAndContract(unittest.TestCase):
+    def test_double_metaphone_is_memoized_and_sounds_like_returns_keys(self):
+        double_metaphone.cache_clear()
+        keys = sounds_like("Sameer", "summer")
+        self.assertTrue(keys)
+        self.assertEqual(keys, ("SMR", "SMR"))
+        self.assertFalse(sounds_like("cat", "dog"))
+        before = double_metaphone.cache_info().hits
+        self.assertGreater(similarity("Sameer", "summer"), MATCH_THRESHOLD)
+        after = double_metaphone.cache_info().hits
+        self.assertGreater(after, before)
+
+    def test_prefilter_still_finds_multiword_and_phonetic_spans(self):
+        text = " ".join(["unrelated"] * 40 + ["summer"] + ["filler"] * 20)
+        span = find_span(text, "Sameer")
+        self.assertIsNotNone(span)
+        self.assertEqual(text[span[0]:span[1]], "summer")

@@ -57,6 +57,22 @@ class TestNotifications(unittest.TestCase):
         self.assertNotIn("private words", repr(failure))
         self.assertEqual(set(failure), {"code", "sentence", "level", "fix"})
 
+    def test_incremental_active_update_survives_partial_failure(self):
+        first = ladder("permission_off", False)
+        second = ladder("model_missing", False)
+
+        def flaky_notify(failure):
+            if failure["code"] == "model_missing":
+                raise RuntimeError("transient notification failure")
+            self.backend.shown.append(failure)
+
+        self.backend.notify = flaky_notify
+        with self.assertRaises(RuntimeError):
+            self.notifications.sync(snapshot(first, second))
+        # First cause was notified and must already be tracked in self.active.
+        self.assertIn("permission_off", self.notifications.active)
+        self.assertNotIn("model_missing", self.notifications.active)
+
 
 if __name__ == "__main__":
     unittest.main()

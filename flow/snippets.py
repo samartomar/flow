@@ -8,7 +8,8 @@ import threading
 
 from .lexicon import NUL_PATH
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+_CACHE: dict[Path, tuple[int, int, dict[str, str], dict[str, str]]] = {}
 
 
 def path_for(lexicon: Path) -> Path:
@@ -24,22 +25,38 @@ def _validate(phrase, text):
             or not any(c.isalnum() for c in phrase)):
         raise ValueError("Choose a spoken phrase up to 80 characters.")
     if (not isinstance(text, str) or not text.strip() or len(text) > 4000
-            or any(ord(c) < 32 and c not in "\r\n\t" for c in text)):
+            or any((ord(c) < 32 and c not in "\r\n\t") or 0x7F <= ord(c) <= 0x9F for c in text)):
         raise ValueError("Enter up to 4,000 characters of plain text.")
 
 
-def read(lexicon: Path) -> dict[str, str]:
+def _cached(lexicon: Path) -> tuple[dict[str, str], dict[str, str]]:
     if lexicon == NUL_PATH:
-        return {}
+        return {}, {}
+    target = path_for(lexicon)
     try:
-        entries = json.loads(path_for(lexicon).read_text(encoding="utf-8"))
+        st = target.stat()
     except FileNotFoundError:
-        return {}
+        _CACHE.pop(target, None)
+        return {}, {}
+    hit = _CACHE.get(target)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2], hit[3]
+    entries = json.loads(target.read_text(encoding="utf-8"))
     if not isinstance(entries, dict):
         raise ValueError("Invalid snippets file.")
     for phrase, text in entries.items():
         _validate(phrase, text)
-    return entries
+    by_key: dict[str, str] = {}
+    for phrase, text in entries.items():
+        by_key.setdefault(_key(phrase), text)
+    _CACHE[target] = (st.st_mtime_ns, st.st_size, entries, by_key)
+    return entries, by_key
+
+
+def read(lexicon: Path) -> dict[str, str]:
+    with _LOCK:
+        entries, _ = _cached(lexicon)
+        return dict(entries)
 
 
 def expand(lexicon: Path, text: str) -> str:
@@ -47,7 +64,9 @@ def expand(lexicon: Path, text: str) -> str:
     if not key or len(key) > 160:
         return text
     try:
-        return next((value for phrase, value in read(lexicon).items() if _key(phrase) == key), text)
+        with _LOCK:
+            _, by_key = _cached(lexicon)
+            return by_key.get(key, text)
     except (OSError, ValueError, RecursionError):
         # A damaged sidecar must not lose the original dictation.
         return text
@@ -80,5 +99,6 @@ def change(lexicon: Path, body: dict) -> None:
             with out:
                 out.write(json.dumps(entries, ensure_ascii=False, indent=2).encode("utf-8"))
             os.replace(temporary, target)
+            _CACHE.pop(target, None)
         finally:
             temporary.unlink(missing_ok=True)

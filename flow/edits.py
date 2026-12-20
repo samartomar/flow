@@ -578,6 +578,7 @@ _ALIASES = {
     "low case": "lowercase",
     "up a case": "uppercase",
 }
+_SORTED_ALIASES = tuple(sorted(_ALIASES, key=len, reverse=True))
 
 #: Suffixes a model adds to a verb it half-heard: "deletes", "deleting", "deleted".
 _VERB_SUFFIXES = ("ing", "ed", "es", "s")
@@ -680,7 +681,7 @@ def snap(utterance: str) -> str:
         return u
 
     low = body.lower()
-    for phrase in sorted(_ALIASES, key=len, reverse=True):
+    for phrase in _SORTED_ALIASES:
         if low == phrase or low.startswith(phrase + " "):
             return (lead + _ALIASES[phrase] + body[len(phrase):]).strip()
     head, _, rest = body.partition(" ")
@@ -712,6 +713,8 @@ def plan(
     utterance: str,
     draft: str = "",
     triggers: tuple[str, str] = (SEND_WORD, SEND_ENTER_WORD),
+    *,
+    mode: str | None = None,
 ) -> Plan:
     """Decide what a spoken utterance means while a draft is held.
 
@@ -738,12 +741,13 @@ def plan(
     if (submit := _trigger(utterance, triggers)) is not None:
         return Plan("send_trigger", op=submit)
 
-    exact = _plan_exact(utterance, draft)
+    span_cache: dict[str, tuple[int, int] | None] = {}
+    exact = _plan_exact(utterance, draft, mode=mode, _span_cache=span_cache)
     if exact.kind == "local":
         return exact
     snapped = snap(utterance)
     if snapped.lower() != _strip(utterance).lower():
-        fuzzy = _plan_exact(snapped, draft)
+        fuzzy = _plan_exact(snapped, draft, mode=mode, _span_cache=span_cache)
         if fuzzy.kind == "local":
             return fuzzy
         # Undo has no target to verify, so it is promoted only from the alias table,
@@ -864,7 +868,7 @@ def describe_change(p: Plan, before: str, after: str) -> str:
 
 def _is_alias(utterance: str) -> bool:
     low = _strip(utterance).lower()
-    return any(low == p or low.startswith(p + " ") for p in _ALIASES)
+    return any(low == p or low.startswith(p + " ") for p in _SORTED_ALIASES)
 
 
 def _polish_misheard(utterance: str) -> bool:
@@ -873,12 +877,25 @@ def _polish_misheard(utterance: str) -> bool:
     return bool(m) and m[1].lower() in _MISHEARD_PROMPT
 
 
-def _plan_exact(utterance: str, draft: str = "") -> Plan:
+def _plan_exact(
+    utterance: str,
+    draft: str = "",
+    *,
+    mode: str | None = None,
+    _span_cache: dict[str, tuple[int, int] | None] | None = None,
+) -> Plan:
     u = _strip(utterance)
     if not u:
         return Plan("append")
 
     referential: set[bool] = set()
+    span_cache = _span_cache if _span_cache is not None else {}
+    resolved_cache: dict[str, tuple[str, bool]] = {}
+
+    def cached_span(target: str) -> tuple[int, int] | None:
+        if target not in span_cache:
+            span_cache[target] = find_span(draft, target)
+        return span_cache[target]
 
     def resolve(target: str) -> str:
         """The target as it should be searched for.
@@ -888,18 +905,30 @@ def _plan_exact(utterance: str, draft: str = "") -> Plan:
         the caller escalates exactly as before.
         """
         target = (target or "").strip()
-        if not target or find_span(draft, target) is not None:
+        if target in resolved_cache:
+            res, is_ref = resolved_cache[target]
+            if is_ref:
+                referential.add(True)
+            return res
+        if not target or cached_span(target) is not None:
+            resolved_cache[target] = (target, False)
             return target
         m = _REFERENTIAL.match(target)
-        if m and find_span(draft, m[1].strip()) is not None:
+        if m and cached_span(m[1].strip()) is not None:
+            res = m[1].strip()
+            resolved_cache[target] = (res, True)
             referential.add(True)
-            return m[1].strip()
+            return res
+        resolved_cache[target] = (target, False)
         return target
 
     def in_draft(target: str) -> bool:
         # Phonetic, not literal: the draft was transcribed from the same voice moments
         # earlier, so the word the user is naming may be spelled differently there.
-        return bool(target) and find_span(draft, resolve(target)) is not None
+        if not target:
+            return False
+        res = resolve(target)
+        return bool(res) and cached_span(res) is not None
 
     # Before undo: "no, that was a command" starts like a hedge and must not be read
     # as one.
@@ -909,31 +938,33 @@ def _plan_exact(utterance: str, draft: str = "") -> Plan:
     if _RECALL.match(u):
         return Plan("recall")
 
-    # Before `_FOLLOWUP`, which has no overlap today but is the neighbouring thread verb
-    # and the one somebody would extend next.
-    if _TAKE_REPLY.match(u):
-        return Plan("take")
+    if mode != "dictate":
+        # Before `_FOLLOWUP`, which has no overlap today but is the neighbouring thread verb
+        # and the one somebody would extend next.
+        if _TAKE_REPLY.match(u):
+            return Plan("take")
 
     if m := _FOLLOWUP.match(u):
         return Plan("followup", payload=_strip(m[1] or ""))
 
-    # After `_TAKE_REPLY`, and the order is the whole reason both can exist: "keep that
-    # answer" moves it into the draft and "keep note" files it, and they share a verb.
-    # Testing the more specific one first is what keeps the shared verb from being
-    # ambiguous — the same argument `_trigger` makes about "go boom" ending in "boom".
-    if _KEEP_NOTE_BARE.match(u):
-        return Plan("note")
+    if mode != "dictate":
+        # After `_TAKE_REPLY`, and the order is the whole reason both can exist: "keep that
+        # answer" moves it into the draft and "keep note" files it, and they share a verb.
+        # Testing the more specific one first is what keeps the shared verb from being
+        # ambiguous — the same argument `_trigger` makes about "go boom" ending in "boom".
+        if _KEEP_NOTE_BARE.match(u):
+            return Plan("note")
 
-    # The payload form, empty draft only — see `_KEEP_NOTE_PAYLOAD`. Falling through to
-    # dictation is the correct outcome with a draft held, not a missed command.
-    if not draft.strip() and (m := _KEEP_NOTE_PAYLOAD.match(u)):
-        return Plan("note", payload=_strip(m[1]))
+        # The payload form, empty draft only — see `_KEEP_NOTE_PAYLOAD`. Falling through to
+        # dictation is the correct outcome with a draft held, not a missed command.
+        if not draft.strip() and (m := _KEEP_NOTE_PAYLOAD.match(u)):
+            return Plan("note", payload=_strip(m[1]))
 
-    if _WRAP_UP.match(u):
-        return Plan("wrap")
+        if _WRAP_UP.match(u):
+            return Plan("wrap")
 
-    if _HANDOFF.match(u):
-        return Plan("handoff")
+        if _HANDOFF.match(u):
+            return Plan("handoff")
 
     if _UNDO.match(u):
         return Plan("undo")
@@ -943,9 +974,14 @@ def _plan_exact(utterance: str, draft: str = "") -> Plan:
 
     if m := _DELETE_LAST.match(u):
         word, unit = m[1], m[2].lower()
-        n = _NUMS.get((word or "one").lower(), 1)
+        low_word = (word or "one").lower()
+        if low_word == "zero":
+            return Plan("append")
+        n = _NUMS.get(low_word, 1)
         if word and word.isdigit():
             n = int(word)
+        if n <= 0:
+            return Plan("append")
         return Plan("local", op="delete_last", target=unit.rstrip("s"), count=n)
 
     # Must precede the generic _REPLACE: "replace all Bob with Alice" also matches
@@ -1020,21 +1056,36 @@ def apply_local(text: str, p: Plan) -> tuple[str, bool]:
         return text + p.payload, True
 
     if p.op == "delete_last":
-        if p.target == "word":
-            parts = text.split()
-            if len(parts) < p.count:
-                return text, False
-            return " ".join(parts[: -p.count]), True
-        # sentence / line
-        sep = "\n" if p.target == "line" else None
-        if sep:
-            parts = [x for x in text.split(sep) if x.strip()]
-        else:
-            parts = [x for x in re.split(r"(?<=[.!?])\s+", text) if x.strip()]
-        if len(parts) < p.count:
+        if p.count <= 0:
             return text, False
-        joined = (sep or " ").join(parts[: -p.count])
-        return joined.strip(), True
+        if p.target == "word":
+            spans = list(re.finditer(r"\S+", text))
+            if len(spans) < p.count:
+                return text, False
+            if p.count == len(spans):
+                return "", True
+            return text[: spans[-p.count].start()].rstrip(), True
+        # sentence / line
+        if p.target == "line":
+            line_spans = [m for m in re.finditer(r"[^\n]+", text) if m.group().strip()]
+            if len(line_spans) < p.count:
+                return text, False
+            if p.count == len(line_spans):
+                return "", True
+            return text[: line_spans[-p.count - 1].end()].strip(), True
+        sent_spans: list[tuple[int, int]] = []
+        pos = 0
+        for m in re.finditer(r"(?<=[.!?])\s+", text):
+            if text[pos:m.start()].strip():
+                sent_spans.append((pos, m.start()))
+            pos = m.end()
+        if text[pos:].strip():
+            sent_spans.append((pos, len(text)))
+        if len(sent_spans) < p.count:
+            return text, False
+        if p.count == len(sent_spans):
+            return "", True
+        return text[: sent_spans[-p.count - 1][1]].strip(), True
 
     if p.op == "replace_all":
         # Spans, not `re.sub`: the target may be spelled differently in different
@@ -1049,16 +1100,14 @@ def apply_local(text: str, p: Plan) -> tuple[str, bool]:
         return _tidy(out), out != text
 
     if p.op == "delete_range":
-        first = find_span(text, p.target)
-        if first is None:
-            return text, False
-        start = first[0]
-        # Search for the end marker only *after* the start, so "delete from X to Y"
-        # cannot silently produce a reversed, text-eating range.
-        tail = find_span(text[first[1]:], p.payload)
-        if tail is None:
-            return text, False
-        return _tidy(text[:start] + text[first[1] + tail[1]:]), True
+        starts = find_spans(text, p.target)
+        for start, first_end in reversed(starts):
+            # Search for the end marker only *after* the start, so "delete from X to Y"
+            # cannot silently produce a reversed, text-eating range.
+            tail = find_span(text[first_end:], p.payload)
+            if tail is not None:
+                return _tidy(text[:start] + text[first_end + tail[1]:]), True
+        return text, False
 
     if p.op == "delete" and p.referential:
         # "the bit about X" names the sentence X sits in. Deleting only X leaves the
@@ -1096,7 +1145,11 @@ def apply_local(text: str, p: Plan) -> tuple[str, bool]:
         elif p.op == "delete":
             new = ""
         elif p.op == "capitalize":
-            new = found.title()
+            new = re.sub(
+                r"(?<!')\b\w+(?:'\w+)*",
+                lambda m: m.group(0)[0].upper() + m.group(0)[1:].lower(),
+                found,
+            )
         elif p.op == "upper":
             new = found.upper()
         elif p.op == "lower":
@@ -1116,10 +1169,10 @@ def _tidy(s: str) -> str:
     Deleting a phrase that sat between two commas strands both of them next to each
     other ("Keep this,, keep the end"), so adjacent marks are collapsed too.
     """
-    s = re.sub(r" {2,}", " ", s)
-    s = re.sub(r"\s+([,.!?;:])", r"\1", s)
-    s = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", s)  # ",," -> ","
-    s = re.sub(r",\s*\.", ".", s)  # ",." -> "."
+    s = re.sub(r"[^\S\n]{2,}", " ", s)
+    s = re.sub(r"[^\S\n]+([,.!?;:])", r"\1", s)
+    s = re.sub(r"([,;:])(?:[^\S\n]*[,;:])+", r"\1", s)  # ",," -> ","
+    s = re.sub(r",[^\S\n]*\.", ".", s)  # ",." -> "."
     return s.strip()
 
 
@@ -1158,6 +1211,10 @@ _SHAPE_TABLE: tuple[tuple[str, str], ...] = (
     ("semicolon", ";"),
 )
 
+_SHAPE_WORDS: tuple[tuple[list[str], str], ...] = tuple(
+    (phrase.split(), piece) for phrase, piece in _SHAPE_TABLE
+)
+
 #: The spoken connective a key phrase may arrive with — "then tab" is the key
 #: and its "then", which is the artboard's own example. Consumed only when a
 #: key follows it, so "back then" in prose keeps its word.
@@ -1167,11 +1224,13 @@ _SHAPE_LEADS = ("then", "and then")
 _ATTACH = frozenset({",", ".", "?", "!", ":", ";"})
 
 
-def _key_at(tokens: list[str], i: int) -> tuple[int, str] | None:
+def _key_at(
+    tokens: list[str], i: int, *, clean: list[str] | None = None
+) -> tuple[int, str] | None:
     """(words consumed, piece) if a key phrase starts at tokens[i], else None."""
-    for phrase, piece in _SHAPE_TABLE:
-        words = phrase.split()
-        if [t.lower().strip(".,!?\"'") for t in tokens[i:i + len(words)]] == words:
+    src = clean if clean is not None else [t.lower().strip(".,!?\"'") for t in tokens]
+    for words, piece in _SHAPE_WORDS:
+        if src[i:i + len(words)] == words:
             return len(words), piece
     return None
 
@@ -1186,10 +1245,11 @@ def shape(text: str) -> str:
     the grammar: partials are a preview of the raw decode and have always been.
     """
     tokens = text.split()
+    clean = [t.lower().strip(".,!?\"'") for t in tokens]
     out: list[tuple[str, str]] = []  # ("word", token) or ("shape", piece)
     i = 0
     while i < len(tokens):
-        hit = _key_at(tokens, i)
+        hit = _key_at(tokens, i, clean=clean)
         if hit is not None:
             n, piece = hit
             out.append(("shape", piece))
@@ -1200,11 +1260,11 @@ def shape(text: str) -> str:
         # one it is an ordinary word. "and" only counts as the front of
         # "and then" — "back then" in prose keeps its word.
         lead = 0
-        if lowered == "then" and _key_at(tokens, i + 1) is not None:
+        if lowered == "then" and _key_at(tokens, i + 1, clean=clean) is not None:
             lead = 1
         elif (lowered == "and" and i + 2 < len(tokens)
                 and tokens[i + 1].lower().strip(".,!?") == "then"
-                and _key_at(tokens, i + 2) is not None):
+                and _key_at(tokens, i + 2, clean=clean) is not None):
             lead = 2
         if lead:
             i += lead

@@ -37,7 +37,7 @@ def backspaces(text: str) -> int | None:
                 return None
             i += 1
         elif (ch == "\t" or ord(ch) > 0xFFFF or unicodedata.combining(ch)
-              or ch in "‍︎️"):
+              or ch in "\u200d\ufe0e\ufe0f"):
             return None
         count += 1
         i += 1

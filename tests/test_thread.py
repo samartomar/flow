@@ -233,10 +233,14 @@ class TestSessionThread(unittest.TestCase):
         s.close()
 
     def test_a_followup_with_nothing_sent_is_just_dictation(self):
-        s, mic = run(["follow up: and add a rollback"])
+        s, mic = run(["follow up: and add a rollback", "also I will be late"])
         mic.utterance()
         s.wait_idle(timeout=5.0)
-        self.assertEqual(s.draft.text, "and add a rollback")
+        self.assertEqual(s.draft.text, "follow up: and add a rollback")
+        self.assertFalse(s.following_up)
+        mic.utterance()
+        s.wait_idle(timeout=5.0)
+        self.assertIn("also I will be late", s.draft.text)
         self.assertFalse(s.following_up)
         s.close()
 

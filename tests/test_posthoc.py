@@ -393,3 +393,31 @@ class TestARescueInFlightIsBoundToWhatItDiagnosed(unittest.TestCase):
         # rather than being spent on somebody else's answer.
         self.assertNotIn("Meeting on Tuesday delete", s.draft.text)
         self.assertIn("the lead toosdai", s.draft.text)
+
+    def test_clear_and_send_transitions_clear_posthoc_and_never_give_back_into_empty(self):
+        from flow.session import CONVERSE
+
+        for action in (
+            lambda s: s.send(),
+            lambda s: s.take_note_draft(),
+            lambda s: (setattr(s, "reply", "an answer"), s.take_reply()),
+            lambda s: s.paste_draft("clipboard text"),
+            lambda s: s.toggle_mode(to=CONVERSE),
+            lambda s: s.pause(),
+        ):
+            with self.subTest(action=action):
+                s, _asr, _mic = self._mid_rescue()
+                action(s)
+                self.assertIsNone(s._post_hoc)
+                self.assertIsNone(s._pending_rescue)
+                before = s.draft.text
+                s.wait_idle(timeout=5.0)
+                s.pump_results()
+                self.assertEqual(s.draft.text, before)
+
+        # Even if draft.clear() is called directly, _finish_rescue never gives back into empty draft.
+        s, _asr, _mic = self._mid_rescue()
+        s.draft.clear()
+        s.wait_idle(timeout=5.0)
+        s.pump_results()
+        self.assertEqual(s.draft.text, "")
