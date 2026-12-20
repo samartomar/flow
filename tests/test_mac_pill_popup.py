@@ -84,3 +84,62 @@ class MacPillPopup(unittest.TestCase):
                     pill._on_release()
                 menu.dismiss.assert_called_once()
                 activate.assert_called_once()
+
+    def test_oversized_menu_clamps_origin_before_platform_popup(self):
+        menu = object.__new__(pill_menu.PillMenu)
+        menu.master = mock.Mock(work=(20, 30, 300, 200), lite=False)
+        menu._rows = lambda: iter(())
+        menu.winfo_reqwidth = lambda: 400
+        menu.winfo_reqheight = lambda: 300
+        with mock.patch.object(pill_menu.tk.Menu, "tk_popup") as fallback:
+            menu.tk_popup(500, 500, "entry")
+        fallback.assert_called_once_with(20, 30, "entry")
+
+    def test_empty_variable_is_guarded_and_bg_tag_used_for_highlight(self):
+        menu = object.__new__(pill_menu.PillMenu)
+        menu.master = mock.Mock(work=(0, 0, 800, 600), lite=False,
+                               _text_width=lambda s, _f: len(s) * 6)
+        menu._rows = lambda: iter([(0, "checkbutton", 6, 32)])
+        menu.type = lambda _i: "checkbutton"
+        menu.entrycget = lambda _i, opt: {"label": "Item", "state": "normal", "variable": "", "accelerator": ""}.get(opt, "")
+        menu.getvar = mock.Mock()
+        menu.dismiss = mock.Mock()
+        canvas = mock.Mock()
+        bg_marker = object()
+        with mock.patch.object(pill_menu.tk, "Toplevel") as top, \
+                mock.patch.object(pill_menu.tk, "Canvas", return_value=canvas), \
+                mock.patch.object(pill_menu, "_shell_window"), \
+                mock.patch.object(pill_menu, "_round_rect", return_value=bg_marker), \
+                mock.patch.object(pill_menu, "_mark"), \
+                mock.patch.object(pill_menu, "mac_panel"), \
+                mock.patch.object(pill_menu, "_objc_send", return_value=None), \
+                mock.patch.object(pill_menu, "mac_shape"):
+            top.return_value.winfo_rootx.return_value = 0
+            top.return_value.winfo_rooty.return_value = 0
+            menu.tk_popup(10, 10)
+            menu.getvar.assert_not_called()
+            hover = next(b.args[1] for b in menu.popup.bind.call_args_list if b.args[0] == "<Motion>")
+            hover(SimpleNamespace(widget=canvas, x_root=20, y_root=20))
+        canvas.tag_raise.assert_called_once_with("highlight", bg_marker)
+        esc = next(b.args[1] for b in menu.popup.bind.call_args_list if b.args[0] == "<Escape>")
+        self.assertEqual(esc(None), "break")
+        menu.dismiss.assert_called_once()
+
+    def test_transient_popup_destroys_menu_after_dismissal(self):
+        menu = object.__new__(pill_menu.PillMenu)
+        menu._transient = True
+        menu.master = mock.Mock(work=(0, 0, 800, 600), lite=False)
+        menu._rows = lambda: iter(())
+        menu.destroy = mock.Mock()
+        with mock.patch.object(pill_menu.tk, "Toplevel") as top, \
+                mock.patch.object(pill_menu.tk, "Canvas"), \
+                mock.patch.object(pill_menu, "_shell_window"), \
+                mock.patch.object(pill_menu, "_round_rect"), \
+                mock.patch.object(pill_menu, "mac_panel"), \
+                mock.patch.object(pill_menu, "_objc_send", return_value=None), \
+                mock.patch.object(pill_menu, "mac_shape"):
+            menu.tk_popup(10, 10)
+        panel = top.return_value
+        destroy_cb = next(b.args[1] for b in panel.bind.call_args_list if b.args[0] == "<Destroy>")
+        destroy_cb(SimpleNamespace(widget=panel))
+        menu.destroy.assert_called_once_with()

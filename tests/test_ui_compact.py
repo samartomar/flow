@@ -15,11 +15,13 @@ menu, the palette, the setup box, and the tray the canvas said no to.
 """
 
 import contextlib
+import tempfile
 import textwrap
 import time
 import math
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 import sys
 
@@ -2700,11 +2702,19 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
     def test_and_waits_for_the_keys_to_land_before_it_leaves(self):
         desk = Desk(BROWSER)
         self.run_with(desk)
+        scheduled = []
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad",
                              on_send=lambda *_a, **_k: "")
+        p.after = lambda delay, fn: scheduled.append((delay, fn))
         p._hand("words", NOTEPAD)
         self.assertIsNot(uc.time, time)
-        uc.time.sleep.assert_called_once_with(uc.PIN_SETTLE_SEC)
+        uc.time.sleep.assert_not_called()
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][0], round(uc.PIN_SETTLE_SEC * 1000))
+        # Not handed back until the settle callback fires.
+        self.assertEqual(desk.front, NOTEPAD)
+        scheduled[0][1]()
+        self.assertEqual(desk.front, BROWSER)
 
     def test_when_windows_will_not_switch_nothing_is_pasted(self):
         desk = Desk(BROWSER, refuse=True)
@@ -2756,15 +2766,18 @@ class TestTheHandEditorLivesOnTheCompactPanel(unittest.TestCase):
                          "not changed: Notepad closed - the pin let it go")
 
     def test_a_window_you_picked_while_the_keys_landed_stays_in_front(self):
-        # Codex on #15: the hand-back waits PIN_SETTLE_SEC, and a window chosen
-        # in that time is newer than the one the paste started from.
+        # Codex on #15: the hand-back waits PIN_SETTLE_SEC via `after`, and a window
+        # chosen in that time is newer than the one the paste started from.
         desk = Desk(BROWSER)
         self.run_with(desk)
+        scheduled = []
         p = self.pinned_pill(pinned=NOTEPAD, pinned_name="Notepad",
                              on_send=lambda *_a, **_k: "")
-        with mock.patch.object(uc.time, "sleep",
-                               side_effect=lambda _s: setattr(desk, "front", MAIL)):
-            p._hand("words", NOTEPAD)
+        p.after = lambda delay, fn: scheduled.append((delay, fn))
+        p._hand("words", NOTEPAD)
+        desk.front = MAIL
+        self.assertEqual(len(scheduled), 1)
+        scheduled[0][1]()
         self.assertEqual(desk.forward, [NOTEPAD])
         self.assertEqual(desk.front, MAIL)
 
@@ -4148,6 +4161,148 @@ class TestAHoldThatEndsInNothingSaysSo(unittest.TestCase):
         p._frame()
         p._frame()
         p.trace.assert_not_called()
+
+
+class TestCompactPillAuditRegressions(unittest.TestCase):
+    def test_unkey_is_shared_and_pin_tooltip_centers_over_mark_rect(self):
+        self.assertIs(uc._unkey, uc.paint.unkey)
+        p = pill(state=State.LISTENING, mode=DICTATE, capturing=True,
+                 _hover_part="pin", _press_talking=True)
+        p._capture_workspace = mock.Mock(return_value=True)
+        eye = SimpleNamespace(ready=True, enabled=True, available=True, binary=True, native_enabled=True)
+        p._desktop_surface = mock.Mock(return_value=eye)
+        p._row_offset = 10
+        mark = p._primary_mark_rect()
+        left = p._tooltip_left(40)
+        self.assertEqual(left, (mark[0] + mark[2]) / 2 - 20)
+
+    def test_landing_gen_guards_stale_reply_and_identical_repeat_is_not_silence(self):
+        p = pill(State.REFINING, mode=REFINE, panel_flows=False)
+        p.on_send = mock.Mock(return_value="")
+        req_id = p._arm_landing(0xA1, "first words")
+        p._cancel()
+        self.assertIsNone(p._landing)
+        p._land("stale reply", request_id=req_id)
+        p.on_send.assert_not_called()
+
+        p2 = pill(State.IDLE, mode=DICTATE)
+        p2.session.draft = SimpleNamespace(text="repeat", revision=4)
+        p2._talk_start()
+        p2.session.draft.revision = 5
+        p2._talk_end(send=True)
+        self.assertTrue(p2._send_pending)
+
+    def test_on_press_handsfree_and_disarm_reset_ephemeral_targets(self):
+        p = pill(State.IDLE)
+        p._split_press = REFINE
+        p._press_at = 123.0
+        p._on_press(mock.Mock(x=-999, y=-999, x_root=-999, y_root=-999))
+        self.assertEqual(p._split_press, "")
+
+        p._dictation_target = (0xA1, "notes")
+        p._handsfree = True
+        p._handsfree_off("stopped")
+        self.assertIsNone(p._dictation_target)
+
+        p._dictation_target = (0xA1, "notes")
+        p.session.events.return_value = [Event("disarm", "device-lost")]
+        p._pump_events()
+        self.assertIsNone(p._dictation_target)
+
+    def test_hand_windows_checks_foreground_and_landing_and_propagates_copied(self):
+        desk = Desk(BROWSER)
+        p = pill(pinned=NOTEPAD, pinned_name="Notepad", paste_target=NOTEPAD,
+                 on_send=mock.Mock(return_value=""))
+        p.lite = False
+        p.landing_probe = mock.Mock(return_value=False)
+        p.session.delivered = mock.Mock()
+        p.session.paste_run = None
+        with contextlib.ExitStack() as stack:
+            for patch in desk.patches(alive=True):
+                stack.enter_context(patch)
+            stack.enter_context(mock.patch.object(uc.sys, "platform", "win32"))
+            stack.enter_context(mock.patch.object(uc, "_copy_to_clipboard", return_value=""))
+            p._deliver("hello", typed=True)
+        # landing_probe runs ONLY AFTER bring_forward(NOTEPAD), not before in _deliver.
+        p.landing_probe.assert_called_once_with(NOTEPAD)
+        self.assertEqual(desk.forward, [NOTEPAD])  # no restore when no keys sent
+        self.assertTrue(p.session.delivered.call_args.args[2])
+
+    def test_borrowed_foreground_is_restored_only_if_pill_still_active_and_no_surface_opened(self):
+        p = pill()
+        p.no_activate = True
+        with mock.patch.object(uc, "foreground_hwnd", return_value=0xDEAD), \
+                mock.patch.object(uc, "toplevel_hwnd", return_value=0x1111), \
+                mock.patch.object(uc, "_user32") as user32:
+            seq = p._surface_focus_seq
+            p._release_borrowed_foreground(0xBEEF, seq)
+            user32.SetForegroundWindow.assert_not_called()
+        with mock.patch.object(uc, "foreground_hwnd", return_value=0x1111), \
+                mock.patch.object(uc, "toplevel_hwnd", return_value=0x1111), \
+                mock.patch.object(uc, "_user32") as user32:
+            seq = p._surface_focus_seq
+            p._surface_focus_seq += 1
+            p._release_borrowed_foreground(0xBEEF, seq)
+            user32.SetForegroundWindow.assert_not_called()
+
+    def test_restart_dictation_handles_symlink_and_oserror_safely(self):
+        with tempfile.TemporaryDirectory() as folder:
+            req = Path(folder) / "restart.request"
+            target = Path(folder) / "other"
+            target.write_text("keep")
+            req.symlink_to(target)
+            p = pill()
+            p.quit_app = mock.Mock()
+            p.session.profile = SimpleNamespace(path=Path(folder) / "profile.json")
+            p._restart_dictation()
+            self.assertEqual(target.read_text(), "keep")
+            p.quit_app.assert_called_once_with()
+
+    def test_perf_snapshot_throttle_sync_monitor_and_mac_give_back_suspend(self):
+        p = pill()
+        with mock.patch.object(uc, "build_snapshot",
+                               return_value={"failures": [], "health": "ok"}) as snap:
+            p._frame()
+            p._frame()
+            p._frame()
+        self.assertEqual(snap.call_count, 1)
+
+        p2 = pill()
+        p2.paint = uc.paint.ScaledCanvas(Canvas(), 1.0)
+        p2.after = mock.Mock()
+        p2._hidden = True
+        p2._gave_back = True
+        p2._mac_give_back()
+        p2.after.assert_not_called()
+        self.assertFalse(p2._mac_give_back_pending)
+
+        p2.mac_last_front = 4242
+        p2.mac_last_front_app = ("OldApp", "com.old")
+        with mock.patch.object(p2, "_mac_front_identity", return_value=("NewApp", "com.new")):
+            self.assertEqual(p2._verified_mac_last_front(), 0)
+            self.assertEqual(p2.mac_last_front, 0)
+
+        # Off-frame profile save on tk-backed pill.
+        p3 = pill()
+        p3.tk = object()
+        p3._profile_save_lock = uc.threading.Lock()
+        prof = mock.Mock(split_hint_seen=False)
+        prof.save.side_effect = lambda: None
+        p3.session.profile = prof
+        with mock.patch.object(uc.threading, "Thread") as thread:
+            p3._on_enter()
+        thread.assert_called_once()
+        prof.save.assert_not_called()
+
+        # ScaledCanvas scale sync in _sync_monitor.
+        p4 = pill(k=1.0)
+        p4.paint = uc.paint.ScaledCanvas(Canvas(), 1.0)
+        p4.winfo_screenwidth = lambda: 1920
+        p4.winfo_screenheight = lambda: 1080
+        with mock.patch.object(uc.paint, "scale_for", return_value=2.0):
+            uc.CompactPill._sync_monitor(p4)
+        self.assertEqual(p4.k, 2.0)
+        self.assertEqual(p4.paint._k, 2.0)
 
 
 if __name__ == "__main__":
