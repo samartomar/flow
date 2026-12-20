@@ -478,6 +478,8 @@ class TestTheLaunchOpensIt(unittest.TestCase):
 
         if profile_text is not None:
             (self.dir / "profile.json").write_text(profile_text, encoding="utf-8")
+        else:
+            (self.dir / "profile.json").unlink(missing_ok=True)
         out = io.StringIO()
         with mock.patch.object(sys, "platform", platform if builds else "linux"), \
                 mock.patch.object(flow.profile, "DEFAULT_PATH", self.dir / "profile.json"), \
@@ -493,8 +495,11 @@ class TestTheLaunchOpensIt(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             compact.return_value.switch_to = None
             code = mod.main(["--lite", "--no-speak", "--no-lexicon"])
-            if builds:
+            welcomed = bool(json.loads(profile_text).get("welcomed")) if profile_text else False
+            if builds and welcomed:
                 stage_build.assert_called_once_with(builds[0])
+            elif builds:
+                stage_build.assert_not_called()
             # The warm decision is made on a thread; let it land before reading.
             deadline = time.time() + 3
             while not builds and time.time() < deadline and not (
@@ -533,26 +538,29 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         session.warm.assert_not_called()
         session.post.assert_not_called()
 
-    def test_clean_cpu_launch_stages_only_english(self):
+    def test_clean_cpu_launch_does_not_stage_during_first_run_and_stages_once_welcomed(self):
         for platform in ("darwin", "win32"):
             with self.subTest(platform=platform), mock.patch("shutil.which", return_value=None), mock.patch.dict(
                     sys.modules, {"faster_whisper": None, "ctranslate2": None}):
                 _, session, _ = self.launch(builds=("v2-int8", "int8"), platform=platform)
                 self.assertEqual(session.home.default_build, "v2-int8")
                 session.warm.assert_not_called()
+                _, session, _ = self.launch('{"schema":1,"welcomed":true}',
+                                            builds=("v2-int8", "int8"), platform=platform)
+                self.assertEqual(session.home.default_build, "v2-int8")
                 profile = Profile(self.dir / "profile.json")
                 profile.save()
                 saved = json.loads(profile.path.read_text())
                 self.assertFalse({"partial_model", "final_model", "decode_device"} & saved.keys())
 
     def test_restart_after_interruption_stays_english_on_cuda(self):
-        _, session, _ = self.launch('{"schema":1}',
+        _, session, _ = self.launch('{"schema":1,"welcomed":true}',
                                     builds=("v2-gpu", "gpu"), backend="cuda")
         self.assertEqual(session.home.default_build, "v2-gpu")
-        session.warm.assert_not_called()
 
     def test_vulkan_uses_cpu_for_english_and_gpu_for_multilingual(self):
-        _, session, _ = self.launch(builds=("v2-int8", "int8"), backend="vulkan")
+        _, session, _ = self.launch('{"schema":1,"welcomed":true}',
+                                    builds=("v2-int8", "int8"), backend="vulkan")
         self.assertEqual(session.home.build_choices, ("v2-int8", "gpu"))
 
     def test_offline_restart_after_cpu_recovery_keeps_both_cached_languages(self):
@@ -561,13 +569,13 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         # The failed GPU weights may still be on disk after the helper fails.
         cached = {"int8", "v2-int8", "v2-gpu"}
         with mock.patch.object(parakeet, "model_present", side_effect=cached.__contains__):
-            _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
+            _, session, _ = self.launch('{"schema":1,"welcomed":true,"speech_build":"int8"}',
                                         builds=("int8", "v2-int8"), backend="cuda")
         self.assertEqual(session.home.default_build, "int8")
         self.assertEqual(session.home.build_choices, ("v2-int8", "int8"))
 
     def test_restart_respects_the_saved_multilingual_build(self):
-        _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
+        _, session, _ = self.launch('{"schema":1,"welcomed":true,"speech_build":"int8"}',
                                     builds=("int8", "v2-int8"))
         self.assertEqual(session.home.default_build, "int8")
 

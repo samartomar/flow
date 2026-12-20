@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 GUARD = Path(__file__).resolve().parents[1] / "scripts" / "test_guard.py"
 
@@ -28,6 +29,16 @@ class Guard(unittest.TestCase):
         self.assertIn("test_ok", result.stderr)
         result = self.run_guard("test_test_guard.Probe.test_missing")
         self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_counts_child_subprocess_rss_in_process_group(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("test_guard_mod", GUARD)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake = subprocess.CompletedProcess([], 0, stdout="100 1024\n100 2048\n200 9999\n", stderr="")
+        with mock.patch("subprocess.run", return_value=fake):
+            self.assertEqual(mod._group_rss_kib(100), 3072)
 
 
 class Probe(unittest.TestCase):

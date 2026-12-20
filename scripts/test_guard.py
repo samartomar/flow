@@ -8,6 +8,22 @@ import sys
 import time
 
 
+def _group_rss_kib(pgid: int) -> int | None:
+    sample = subprocess.run(["ps", "-eo", "pgid=,rss="],
+                            capture_output=True, text=True, timeout=2)
+    if sample.returncode != 0:
+        return None
+    total = 0
+    matched = False
+    for line in sample.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            if int(parts[0]) == pgid:
+                total += int(parts[1])
+                matched = True
+    return total if matched else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mib", type=int, default=1024, help="worker resident memory limit in MiB")
@@ -30,13 +46,12 @@ def main():
     worker = subprocess.Popen(cmd, cwd=root, env=env, start_new_session=True)
     try:
         while worker.poll() is None:
-            sample = subprocess.run(["ps", "-o", "rss=", "-p", str(worker.pid)],
-                                    capture_output=True, timeout=2)
+            rss_kib = _group_rss_kib(worker.pid)
             if worker.poll() is not None:
                 break
-            if not sample.stdout.strip().isdigit():
+            if rss_kib is None:
                 raise RuntimeError("Cannot measure the test worker's resident memory")
-            if int(sample.stdout) >= args.mib * 1024:
+            if rss_kib >= args.mib * 1024:
                 print(f"Stopping test group at --mib {args.mib}", file=sys.stderr)
                 return 124
             if time.monotonic() >= deadline:

@@ -40,6 +40,8 @@ Usage:  uv run python scripts/fetch_accent_data.py [--per-group 60]
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import io
 import json
 import sys
@@ -124,6 +126,25 @@ _BAD_TEXT = ("IGNORE_TIME_SEGMENT_IN_SCORING",)
 BENCH = Path(__file__).resolve().parent.parent / ".bench" / "accent"
 
 
+def _retry_after_seconds(value: str | None, default: float) -> float:
+    if not value:
+        return default
+    raw = value.strip()
+    try:
+        seconds = int(raw)
+        return float(max(1, seconds)) if seconds > 0 else default
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(raw)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        delta = (target - datetime.now(timezone.utc)).total_seconds()
+        return max(1.0, delta)
+    except (TypeError, ValueError):
+        return default
+
+
 def _get(url: str, *, binary: bool = False, tries: int = 6):
     # Not every URL that reaches here was written in this file: the audio fetch passes a
     # `src` straight out of the API's JSON response. `urlopen` honours `file://`, so a
@@ -144,8 +165,11 @@ def _get(url: str, *, binary: bool = False, tries: int = 6):
             if e.code == 429:
                 # The datasets-server rate-limits bursts; honour Retry-After and
                 # back off hard — a stalled fetch beats a dead one.
-                wait = int(e.headers.get("Retry-After") or 0) or 20 * (attempt + 1)
-                print(f"  429 rate-limited, waiting {wait}s...", file=sys.stderr)
+                wait = _retry_after_seconds(
+                    e.headers.get("Retry-After") if e.headers else None,
+                    20 * (attempt + 1),
+                )
+                print(f"  429 rate-limited, waiting {wait:.0f}s...", file=sys.stderr)
                 time.sleep(wait)
             else:
                 time.sleep(2 * (attempt + 1))
@@ -238,59 +262,56 @@ def main() -> None:
 
     written = len(have)
     rejected_dur = rejected_dl = 0
-    mf = manifest.open("a", encoding="utf-8")
-
-    for offset in range(0, total, 100):
-        if all(n >= args.per_group for n in counts.values()):
-            break
-        page = _rows_page(corpus, offset)
-        time.sleep(1.0)  # pace the metadata pages; bursts trip the rate limit
-        for item in page["rows"]:
-            row = item["row"]
-            slug = corpus.groups.get(str(row.get(corpus.group_field, "")).strip())
-            if slug is None or counts[slug] >= args.per_group:
-                continue
-            ref = row.get(corpus.text_field, "") or ""
-            if item["row_idx"] in have or not _usable(ref, args.min_words):
-                continue
-            audio_refs = row.get("audio") or []
-            if not audio_refs or "src" not in audio_refs[0]:
-                continue
-            wav = BENCH / audio_dir / slug / f"{item['row_idx']:05d}.wav"
-            try:
-                if wav.exists():  # downloaded by a crashed run; trust and reuse
-                    audio = None
-                    with wave.open(str(wav), "rb") as w:
-                        dur = w.getnframes() / SR
-                else:
-                    # Asset URLs are signed with a short expiry, so download
-                    # immediately rather than collecting URLs to fetch later.
-                    audio, dur = _to_16k_mono(_get(audio_refs[0]["src"], binary=True))
-            except Exception as e:  # noqa: BLE001 - skip the clip, keep the run
-                rejected_dl += 1
-                print(f"  skip row {item['row_idx']}: {e}", file=sys.stderr)
-                continue
-            if not (args.min_sec <= dur <= args.max_sec):
-                rejected_dur += 1
-                continue
-            if audio is not None:
-                _write_wav(wav, audio)
-            mf.write(json.dumps({
-                "wav": str(wav.relative_to(BENCH)).replace(chr(92), "/"),
-                "ref": ref,
-                "group": slug,
-                "dataset": corpus.name,
-                "speaker": row.get(corpus.speaker_field, ""),
-                "row_idx": item["row_idx"],
-                "duration": round(dur, 2),
-            }) + chr(10))
-            mf.flush()
-            counts[slug] += 1
-            written += 1
-        done = ", ".join(f"{s}={n}" for s, n in counts.items())
-        print(f"  rows 0-{min(offset + 100, total)}: {done}")
-
-    mf.close()
+    with manifest.open("a", encoding="utf-8") as mf:
+        for offset in range(0, total, 100):
+            if all(n >= args.per_group for n in counts.values()):
+                break
+            page = _rows_page(corpus, offset)
+            time.sleep(1.0)  # pace the metadata pages; bursts trip the rate limit
+            for item in page["rows"]:
+                row = item["row"]
+                slug = corpus.groups.get(str(row.get(corpus.group_field, "")).strip())
+                if slug is None or counts[slug] >= args.per_group:
+                    continue
+                ref = row.get(corpus.text_field, "") or ""
+                if item["row_idx"] in have or not _usable(ref, args.min_words):
+                    continue
+                audio_refs = row.get("audio") or []
+                if not audio_refs or "src" not in audio_refs[0]:
+                    continue
+                wav = BENCH / audio_dir / slug / f"{item['row_idx']:05d}.wav"
+                try:
+                    if wav.exists():  # downloaded by a crashed run; trust and reuse
+                        audio = None
+                        with wave.open(str(wav), "rb") as w:
+                            dur = w.getnframes() / SR
+                    else:
+                        # Asset URLs are signed with a short expiry, so download
+                        # immediately rather than collecting URLs to fetch later.
+                        audio, dur = _to_16k_mono(_get(audio_refs[0]["src"], binary=True))
+                except Exception as e:  # noqa: BLE001 - skip the clip, keep the run
+                    rejected_dl += 1
+                    print(f"  skip row {item['row_idx']}: {e}", file=sys.stderr)
+                    continue
+                if not (args.min_sec <= dur <= args.max_sec):
+                    rejected_dur += 1
+                    continue
+                if audio is not None:
+                    _write_wav(wav, audio)
+                mf.write(json.dumps({
+                    "wav": str(wav.relative_to(BENCH)).replace(chr(92), "/"),
+                    "ref": ref,
+                    "group": slug,
+                    "dataset": corpus.name,
+                    "speaker": row.get(corpus.speaker_field, ""),
+                    "row_idx": item["row_idx"],
+                    "duration": round(dur, 2),
+                }) + chr(10))
+                mf.flush()
+                counts[slug] += 1
+                written += 1
+            done = ", ".join(f"{s}={n}" for s, n in counts.items())
+            print(f"  rows 0-{min(offset + 100, total)}: {done}")
     print()
     print(f"manifest has {written} clips -> {manifest}")
     print(f"rejected: {rejected_dur} duration, {rejected_dl} download/decode")

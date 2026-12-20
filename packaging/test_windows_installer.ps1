@@ -68,9 +68,11 @@ function Test-FlowRollback {
     }
 }
 
-Install-Flow
 $desktop = Join-Path $testDir 'Flow Desktop.exe'
+$uninstaller = Join-Path $testDir 'unins000.exe'
+$bodyFailed = $false
 try {
+    Install-Flow
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     if ($link.TargetPath -ne $desktop -or $link.Arguments -ne '--home') {
         throw "The Flow Start menu shortcut is missing or incorrect"
@@ -88,11 +90,20 @@ try {
     }
     if ($CheckRollback) { Test-FlowRollback }
 }
+catch {
+    $bodyFailed = $true
+    throw
+}
 finally {
-    $uninstall = Start-Process -FilePath "$testDir/unins000.exe" -Wait -PassThru -WindowStyle Hidden `
-        -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-    if ($uninstall.ExitCode -ne 0 -or (Test-Path $shortcut) -or
-        (Test-Path $desktop) -or (Test-Path "$testDir/cuda")) {
-        throw "Uninstall did not remove Flow and its shortcut"
+    if (Test-Path $uninstaller) {
+        $uninstall = Start-Process -FilePath $uninstaller -Wait -PassThru -WindowStyle Hidden `
+            -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+        if (!$bodyFailed -and ($uninstall.ExitCode -ne 0 -or (Test-Path $shortcut) -or
+            (Test-Path $desktop) -or (Test-Path "$testDir/cuda"))) {
+            throw "Uninstall did not remove Flow and its shortcut"
+        }
+    }
+    elseif (!$bodyFailed) {
+        throw "Uninstaller missing at $uninstaller"
     }
 }

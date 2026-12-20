@@ -18,6 +18,7 @@ is the one string here that Flow did not write.
 
 import ast
 import contextlib
+import importlib.util
 import io
 import json
 import sys
@@ -26,6 +27,8 @@ import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
+
+_HAS_TK = importlib.util.find_spec("tkinter") is not None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -52,8 +55,8 @@ class _Answer:
     def __exit__(self, *exc) -> bool:
         return False
 
-    def read(self) -> bytes:
-        return self.body
+    def read(self, size: int = -1) -> bytes:
+        return self.body if size is None or size < 0 else self.body[:size]
 
 
 def answers(body: bytes) -> mock.Mock:
@@ -298,6 +301,43 @@ class TestTheUpdateCheckSaysExactlyOneThing(unittest.TestCase):
                                       "no package metadata, so there is no version to "
                                       "compare a release against")
 
+    def test_oversized_response_is_refused(self):
+        huge = b"{" + b" " * (version_mod.MAX_RESPONSE_BYTES + 10) + b"}"
+        code, line = check(answers(huge))
+        self.assertEqual(code, 1)
+        self.assertIn("too large", line)
+        line.encode("cp437")
+        line.encode("ascii")
+
+    def test_unsafe_url_or_redirect_is_refused(self):
+        with mock.patch.object(version_mod, "LATEST_URL", "http://example.com/latest"):
+            code, line = check(released("v0.6.0"))
+        self.assertEqual(code, 1)
+        self.assertIn("not valid", line)
+
+        class _RedirectedAnswer(_Answer):
+            def geturl(self) -> str:
+                return "https://evil.example/latest"
+
+        opener = mock.Mock(return_value=_RedirectedAnswer(b'{"tag_name":"v9.9.9"}'))
+        code, line = check(opener)
+        self.assertEqual(code, 1)
+        self.assertIn("redirected", line)
+
+    def test_prerelease_versions_order_before_final_releases(self):
+        code, line = check(released("v0.8.4"), here="0.8.4-rc1")
+        self.assertEqual(code, 0)
+        self.assertIn("0.8.4 is out (you have 0.8.4-rc1)", line)
+        code, line = check(released("v0.8.4-rc1"), here="0.8.4")
+        self.assertEqual(code, 0)
+        self.assertIn("0.8.4 is newer than the newest release (0.8.4-rc1)", line)
+        code, line = check(released("v0.8.4-rc2"), here="0.8.4-rc1")
+        self.assertEqual(code, 0)
+        self.assertIn("0.8.4-rc2 is out", line)
+        code, line = check(released("v0.8.4+build5"), here="0.8.4")
+        self.assertEqual(code, 0)
+        self.assertEqual(line, "flow 0.8.4 is the newest release")
+
     def test_the_request_names_flow_and_says_nothing_else_about_this_copy(self):
         # GitHub's API refuses a request with no User-Agent, so there has to be one; it
         # carries no version because the comparison happens here, after the answer
@@ -322,56 +362,71 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
     """
 
     def test_the_only_things_in_the_package_that_call_it_are_the_two_you_asked(self):
-        """Count call sites by walking the AST, not by grepping for the name.
-
-        This used to read every `flow/*.py`, collect the ones whose text contains
-        `check_update`, and assert the set was `{version.py, __main__.py}`. That caught
-        what it was written for, but it counted a **mention** rather than a **call** —
-        so the moment the opt-in setting took the name `check_update` in `profile.py`,
-        declaring a bool and reaching no network, the test failed without a single thing
-        about the privacy claim having changed. A test that must be renamed to stay true
-        stops being a witness.
-
-        The AST asks the question the document actually cares about: which modules *call*
-        the check. That is strictly sharper — `getattr(mod, "check" + "_update")()` walks
-        straight past a grep and trips this.
-
-        Recursive, which the old one was not: `flow/*.py` never looked inside `flow/home/`,
-        so Flow Home's own "Check for updates" button has been calling this since Home
-        shipped, unobserved by the assertion that exists to catch exactly that. The
-        directory is the point — the claim is about the product, not the top layer of it.
-
-        Two callers, and both are a person asking: `__main__.py` for `--check-update` and
-        for the `check_update` profile setting, and `home/services/settings.py` for the button. A third
-        module here is a launch that phones home, which is the whole thing this file is
-        guarding.
-        """
+        """Count `check_update` call and import sites recursively by AST."""
         callers = set()
+        importers = set()
         for path in sorted((ROOT / "flow").rglob("*.py")):
+            rel = path.relative_to(ROOT / "flow").as_posix()
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
-                if (isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id == "check_update"):
-                    callers.add(path.relative_to(ROOT / "flow").as_posix())
+                if isinstance(node, ast.Call):
+                    if isinstance(node.func, ast.Name) and node.func.id == "check_update":
+                        callers.add(rel)
+                    elif isinstance(node.func, ast.Attribute) and node.func.attr == "check_update":
+                        callers.add(rel)
+                if isinstance(node, ast.ImportFrom) and any(
+                        alias.name == "check_update" for alias in node.names):
+                    importers.add(rel)
         self.assertEqual(callers, {"__main__.py", "home/services/settings.py"})
+        self.assertEqual(importers, {"__main__.py", "home/api.py", "home/services/settings.py"})
 
     def test_and_nothing_else_in_the_package_opens_a_url(self):
-        # `flow/edge.py` reaches Microsoft's speech service through `edge-tts`, which is
-        # an extra you have to install and a voice you have to choose; it is enumerated
-        # in the same document. Beyond `version.py`, the Google Drive integration uses a
-        # redirect-blocking opener after opt-in. Desktop release checks and downloads
-        # require a click in DeskDive settings (test_desktop_release). The other opener is in
-        # `flow/parakeet.py`, which fetches the Parakeet models from huggingface.co at pinned
-        # commits and, for the GPU build, a helper from a pinned github.com release (each
-        # file hash-checked, the executable again before every launch) — only when asked
-        # (the flag or the Models page), never from `auto`, never any user content, and
-        # enumerated in the same document under "Network, but never user content".
-        openers = {
-            path.name for path in (ROOT / "flow").glob("*.py")
-            if any(name in path.read_text(encoding="utf-8") for name in ("urlopen", "build_opener"))
-        }
-        self.assertEqual(openers, {"version.py", "parakeet.py", "google_drive.py", "desktop_release.py"})
+        """Recursive AST check for URL openers, HTTP clients, sockets, and curl/wget."""
+        urllib_users = set()
+        http_client_users = set()
+        socket_conn_users = set()
+        shell_dl_users = set()
+        for path in sorted((ROOT / "flow").rglob("*.py")):
+            rel = path.relative_to(ROOT / "flow").as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "urllib.request":
+                            urllib_users.add(rel)
+                        elif alias.name == "http.client":
+                            http_client_users.add(rel)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module == "urllib.request":
+                        urllib_users.add(rel)
+                    elif node.module == "http.client":
+                        http_client_users.add(rel)
+                    elif node.module == "socket" and any(
+                            a.name == "create_connection" for a in node.names):
+                        socket_conn_users.add(rel)
+                elif isinstance(node, ast.Attribute):
+                    if node.attr in ("urlopen", "build_opener"):
+                        urllib_users.add(rel)
+                    elif node.attr in ("HTTPConnection", "HTTPSConnection"):
+                        http_client_users.add(rel)
+                    elif node.attr == "create_connection":
+                        socket_conn_users.add(rel)
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if node.func.attr in ("run", "Popen", "call", "check_call", "check_output",
+                                          "system", "popen"):
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                                words = sub.value.lower().split()
+                                if any(cmd in words for cmd in ("curl", "wget")):
+                                    shell_dl_users.add(rel)
+        self.assertEqual(
+            urllib_users,
+            {"version.py", "parakeet.py", "google_drive.py", "desktop_release.py",
+             "home/voicepacks.py"},
+        )
+        self.assertEqual(http_client_users, {"desktop_local.py", "parakeet.py"})
+        self.assertEqual(socket_conn_users, set())
+        self.assertEqual(shell_dl_users, set())
 
 
 class TestEveryLineSurvivesALegacyConsole(unittest.TestCase):
@@ -413,6 +468,7 @@ class TestEveryLineSurvivesALegacyConsole(unittest.TestCase):
                 self.assertNotIn("\n", line)
 
 
+@unittest.skipUnless(_HAS_TK, "headless python without tkinter")
 class TestTheHelpSheetNamesIt(unittest.TestCase):
     """The GUI half of "which copy is this".
 

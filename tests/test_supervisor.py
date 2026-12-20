@@ -102,6 +102,113 @@ class TestTheWindowsLauncherOwnsRecovery(unittest.TestCase):
                     'icon.set_health("stopped"', "restart.request", "webbrowser.open"):
             self.assertIn(bit, source)
 
+    def test_restart_strips_transient_flags_and_handles_unlink_or_spawn_errors(self):
+        import importlib.util
+        import tempfile
+
+        path = Path(__file__).resolve().parent.parent / "packaging" / "entrypoint.py"
+        spec = importlib.util.spec_from_file_location("flow_test_entrypoint_sup", path)
+        entrypoint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entrypoint)
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            flow_dir = home / ".flow"
+            flow_dir.mkdir()
+            req = flow_dir / "restart.request"
+            req.write_text("1", encoding="utf-8")
+            with mock.patch.object(Path, "home", return_value=home), \
+                    mock.patch.object(Path, "unlink", side_effect=OSError("busy")):
+                self.assertFalse(entrypoint._restart_requested())
+
+            # First launch keeps --home/--arm; restart strips both; Popen OSError enters recovery cleanly.
+            seen_argv = []
+
+            def fake_popen(cmd, **_kw):
+                seen_argv.append(cmd)
+                proc = mock.Mock()
+                if len(seen_argv) == 1:
+                    req.write_text("1", encoding="utf-8")
+                    proc.wait.return_value = 0
+                else:
+                    proc.wait.return_value = 0
+                return proc
+
+            with mock.patch.object(Path, "home", return_value=home), \
+                    mock.patch.object(sys, "argv", ["Flow Desktop.exe", "--home", "--arm", "--lite"]), \
+                    mock.patch("subprocess.Popen", side_effect=fake_popen):
+                self.assertEqual(entrypoint._supervise_windows(), 0)
+            self.assertEqual(seen_argv[0], [sys.executable, "--home", "--arm", "--lite"])
+            self.assertEqual(seen_argv[1], [sys.executable, "--lite"])
+
+            with mock.patch.object(Path, "home", return_value=home), \
+                    mock.patch.object(sys, "argv", ["Flow Desktop.exe"]), \
+                    mock.patch("subprocess.Popen", side_effect=OSError("missing exe")), \
+                    mock.patch.object(entrypoint, "_recover", return_value=1) as recover:
+                self.assertEqual(entrypoint._supervise_windows(), 1)
+            recover.assert_called_once_with(1)
+
+    def test_recover_falls_back_to_ephemeral_port_clears_stale_and_uses_window_launch(self):
+        import importlib.util
+        import queue
+        import tempfile
+        from flow import recovery, tray
+
+        path = Path(__file__).resolve().parent.parent / "packaging" / "entrypoint.py"
+        spec = importlib.util.spec_from_file_location("flow_test_entrypoint_rec", path)
+        entrypoint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entrypoint)
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            flow_dir = home / ".flow"
+            flow_dir.mkdir()
+            rec_file = flow_dir / "recovery.json"
+            rec_file.write_text('{"token": "tok", "port": 9999}', encoding="utf-8")
+
+            server_ephemeral = mock.Mock(port=54321, window_query="window=1")
+            calls = []
+
+            def make_server(*_a, port=0, **_kw):
+                calls.append(port)
+                if port == 9999:
+                    srv = mock.Mock()
+                    srv.start.side_effect = OSError("address in use")
+                    return srv
+                return server_ephemeral
+
+            icon = mock.Mock()
+            icon.events = queue.Queue()
+            icon.events.put(tray.HOME)
+            icon.events.put(tray.QUIT)
+            icon.start.return_value = True
+
+            with mock.patch.object(Path, "home", return_value=home), \
+                    mock.patch.object(recovery, "RecoveryServer", side_effect=make_server), \
+                    mock.patch.object(tray, "Tray", return_value=icon), \
+                    mock.patch.object(tray, "available", return_value=True), \
+                    mock.patch("flow.home.window.launch", return_value="window") as launch:
+                self.assertEqual(entrypoint._recover(2), 2)
+            self.assertEqual(calls, [9999, 0])
+            self.assertIn("127.0.0.1:54321", launch.call_args.args[0])
+            self.assertFalse(rec_file.exists())
+
+    def test_entrypoint_sets_no_default_cwd_exe_path_for_cuda_install(self):
+        import importlib.util
+        import os
+
+        path = Path(__file__).resolve().parent.parent / "packaging" / "entrypoint.py"
+        spec = importlib.util.spec_from_file_location("flow_test_entrypoint_env", path)
+        entrypoint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entrypoint)
+
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(sys, "argv", ["flow.exe", "--install-cuda-runtime", "tmp"]), \
+                mock.patch("flow.cuda_setup.install") as install:
+            self.assertEqual(entrypoint.main(), 0)
+            self.assertEqual(os.environ.get("NoDefaultCurrentDirectoryInExePath"), "1")
+            install.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

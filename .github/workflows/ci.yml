@@ -10,6 +10,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 # A second push to the same ref makes the first run's answer worthless before it lands.
 concurrency:
   group: ci-${{ github.ref }}
@@ -59,6 +62,8 @@ jobs:
     # trailing comment is the human-readable half: bump the SHA and the version together.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Pinned, and the pin is the point. The first run of this workflow used whatever
       # each runner happened to have: **CPython 3.12.3 from `/usr/bin/python3` on Ubuntu
@@ -70,7 +75,7 @@ jobs:
       # The matrix supplies the version now — still pinned per leg, never the runner's
       # choice, and this input outranks `.python-version`, which is what lets the 3.14
       # leg exist beside the pin at all.
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           enable-cache: true
           python-version: ${{ matrix.python }}
@@ -97,6 +102,36 @@ jobs:
       - name: Check Live and Edge audio with the optional engines installed
         run: uv run --locked --extra live --extra edge python packaging/check_audio.py
 
+  linux-lite:
+    name: suite (ubuntu-latest, headless lite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Install PortAudio for sounddevice
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2
+      - run: uv sync --frozen
+      - name: headless Lite unit suite
+        run: >-
+          uv run python -m unittest -v
+          tests/test_audio.py tests/test_asr.py tests/test_coldstart.py
+          tests/test_desktop_launch.py tests/test_diag.py tests/test_edits.py
+          tests/test_lifecycle.py tests/test_packaging.py tests/test_parakeet.py
+          tests/test_profile.py tests/test_recovery.py tests/test_refine.py
+          tests/test_script_identity.py tests/test_selfdrive.py tests/test_session.py
+          tests/test_supervisor.py tests/test_test_guard.py tests/test_version.py
+      - name: compile everything
+        run: uv run python -m compileall -q flow scripts
+      - name: the entry point starts
+        run: uv run flow --help
+
   windows-package:
     runs-on: windows-latest
     permissions:
@@ -105,7 +140,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           enable-cache: true
           python-version: '3.12'
@@ -166,6 +201,8 @@ jobs:
     runs-on: macos-26 # the same pin, and Tahoe's Swift toolchain
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: swiftc version
         run: xcrun swiftc --version
@@ -174,7 +211,7 @@ jobs:
       # A warning here is the only signal that reaches them before a user does.
       - name: compile the macOS decoder
         run: >-
-          xcrun swiftc -O -parse-as-library -warnings-as-errors -o /tmp/flow-stt native/flow_stt.swift
+          xcrun swiftc -O -parse-as-library -warnings-as-errors -o "$RUNNER_TEMP/flow-stt" native/flow_stt.swift
           -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker native/flow_stt-Info.plist
 
       # It links against AVFoundation and Speech, so a binary that builds but cannot
@@ -183,7 +220,7 @@ jobs:
       - name: it links and runs far enough to refuse
         run: |
           set +e
-          out=$(/tmp/flow-stt --nonsense 2>&1)
+          out=$("$RUNNER_TEMP/flow-stt" --nonsense 2>&1)
           code=$?
           echo "$out"
           # 1 is `die("usage: ...")`. Anything else — a link failure, a crash, or a
@@ -194,19 +231,19 @@ jobs:
       # The second helper: the macOS chord and paste (`flow/keys_mac.py`). Same flags as the
       # decoder, for the same reason: it is edited from Windows too.
       - name: compile the macOS keys helper
-        run: xcrun swiftc -O -parse-as-library -warnings-as-errors -o /tmp/flow-keys native/flow_keys.swift
+        run: xcrun swiftc -O -parse-as-library -warnings-as-errors -o "$RUNNER_TEMP/flow-keys" native/flow_keys.swift
 
       # Flow.app's launcher (`scripts/build_mac_app.py`). Top-level code, so no
       # `-parse-as-library`; the build script's own flags otherwise. Compiled only: run, it
       # would start asking for permissions.
       - name: compile Flow.app's launcher
-        run: xcrun swiftc -O -swift-version 5 -warnings-as-errors -o /tmp/flow-app native/flow_app.swift
+        run: xcrun swiftc -O -swift-version 5 -warnings-as-errors -o "$RUNNER_TEMP/flow-app" native/flow_app.swift
 
       # `--check` only *preflights* Input Monitoring and event posting, which never
       # prompts, so a headless runner answers `listen=0 post=0` and exits 0. A link
       # failure or a crash is anything else.
       - name: the keys helper links and answers its preflight
         run: |
-          out=$(/tmp/flow-keys --check)
+          out=$("$RUNNER_TEMP/flow-keys" --check)
           echo "$out"
           case "$out" in *listen=*post=*) ;; *) echo "expected listen= post="; exit 1 ;; esac

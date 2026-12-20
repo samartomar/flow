@@ -9,6 +9,8 @@ download includes the following speech and media software.
 | Piper and its eSpeak NG speech components | Piper is GPL-3.0-or-later. Its wheel includes eSpeak NG data and bridge, Apache-licensed g2pW code and MIT-licensed Hebrew processing code. |
 | edge-tts | LGPLv3, with an MIT-licensed subtitle module. |
 | PyAV and FFmpeg | PyAV is BSD-3-Clause. Its Windows wheel supplies FFmpeg shared libraries and external codec libraries, including GPL-licensed x264 and x265. |
+| sounddevice and PortAudio (`_sounddevice_data`) | MIT License (PortAudio binaries by Ross Bencina and Phil Burk; Steinberg ASIO SDK notice included in `_sounddevice_data/portaudio-binaries/README.md`). |
+| NumPy | BSD-3-Clause License, with bundled third-party notices under `licenses/numpy`. |
 | IBM Plex fonts | SIL Open Font License. The text accompanies the fonts under _internal/flow/assets/fonts. |
 
 The licenses folder contains notices copied from the installed distributions.

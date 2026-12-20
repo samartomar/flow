@@ -985,3 +985,177 @@ class TestTheDesignSwitch(unittest.TestCase):
     def test_and_only_once_however_many_surfaces_are_built(self):
         self.launch(["--design", "current"], asks={"current": "compact"})
         self.assertEqual(self.order, ["dpi", "current", "compact"])
+
+
+class TestLifecycleHardeningAndStartup(unittest.TestCase):
+    def test_calibrate_no_profile_fails_early_before_building_session(self):
+        import flow.__main__ as mod
+
+        out = io.StringIO()
+        with mock.patch.object(mod, "Session") as session, \
+                mock.patch.object(mod, "_run_app") as run_app, \
+                contextlib.redirect_stdout(out):
+            code = mod.main(["--calibrate", "--no-profile"])
+        self.assertEqual(code, 2)
+        self.assertIn("--calibrate needs a profile", out.getvalue())
+        session.assert_not_called()
+        run_app.assert_not_called()
+
+    def test_diag_is_closed_and_recovery_connection_cleared_on_exit_and_setup_error(self):
+        import flow.diag
+        import flow.profile
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        with tempfile.TemporaryDirectory() as folder:
+            prof_path = Path(folder) / "profile.json"
+            prof_path.write_text('{"schema": 1, "welcomed": true}', encoding="utf-8")
+            rec_path = Path(folder) / "recovery.json"
+            rec_path.write_text('{"token": "t", "port": 1234}', encoding="utf-8")
+            diag_inst = mock.Mock()
+            diag_inst.path = Path(folder) / "diag.jsonl"
+
+            with mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch.object(flow.profile, "DEFAULT_PATH", prof_path), \
+                    mock.patch.object(flow.diag, "Diag", return_value=diag_inst), \
+                    mock.patch.object(mod, "Session") as session, \
+                    mock.patch.object(flow.ui_compact, "CompactPill",
+                                      side_effect=RuntimeError("ui boom")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    mod.main(["--lite", "--no-speak", "--no-lexicon"])
+            session.return_value.close.assert_called_once()
+            diag_inst.close.assert_called_once()
+            self.assertFalse(rec_path.exists())
+
+    def test_relaunch_watch_cancels_prior_timer_on_design_switch_and_skips_missing_file(self):
+        import flow.diag
+        import flow.profile
+        import flow.ui
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        first = mock.Mock(switch_to="current")
+        second = mock.Mock(switch_to=None)
+        first.after.side_effect = ["t1", "t2"]
+        second.after.side_effect = ["t3", "t4"]
+        fake_launch = mock.Mock()
+        fake_launch.request_path = Path(tempfile.gettempdir()) / "nonexistent-flow-reopen-file"
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(flow.diag, "Diag"), \
+                mock.patch.object(mod, "Session"), \
+                mock.patch.object(flow.ui_compact, "CompactPill", return_value=first), \
+                mock.patch.object(flow.ui, "Pill", return_value=second), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = mod._run_app(
+                mod.argparse.Namespace(
+                    lexicon=None, no_lexicon=True, no_dev_vocab=False, device=None,
+                    no_hotkeys=True, no_chord=True, no_paste=True, arm=False,
+                    calibrate=False, no_profile=True, converse=False, cwd=None,
+                    no_speak=True, voice=None, cli=None, home=False, no_warm=True,
+                    cli_model=None, cli_effort=None, cli_timeout=None, lite=True,
+                    design=None,
+                ),
+                desktop_launch=fake_launch,
+            )
+        self.assertEqual(code, 0)
+        first.after_cancel.assert_called()
+        second.after_cancel.assert_called()
+        # Invoke the scheduled watch callback once; missing request_path skips requested().
+        watch_cb = next(c.args[1] for c in first.after.call_args_list if c.args[0] == 750)
+        watch_cb()
+        fake_launch.requested.assert_not_called()
+
+    def test_heavy_imports_and_metadata_version_are_deferred_for_fast_paths(self):
+        import subprocess
+
+        root = Path(__file__).resolve().parent.parent
+        probe = (
+            "import sys\n"
+            "import flow.__main__ as m\n"
+            "assert 'flow.session' not in sys.modules\n"
+            "assert 'numpy' not in sys.modules\n"
+            "assert 'sounddevice' not in sys.modules\n"
+            "assert 'importlib.metadata' not in sys.modules\n"
+            "try:\n"
+            "    m.main(['--help'])\n"
+            "except SystemExit:\n"
+            "    pass\n"
+            "assert 'flow.session' not in sys.modules\n"
+            "assert 'numpy' not in sys.modules\n"
+            "assert 'importlib.metadata' not in sys.modules\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=root, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_gpu_backend_runs_after_pill_and_refine_available_scans_once(self):
+        import flow.diag
+        import flow.parakeet
+        import flow.refine
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        order: list[str] = []
+
+        def fake_gpu_backend():
+            order.append("gpu_backend")
+            return ("", "")
+
+        def fake_pill(*_a, **_kw):
+            order.append("pill")
+            inst = mock.Mock(switch_to=None)
+            return inst
+
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flow.diag, "Diag"), \
+                mock.patch.object(mod, "Session"), \
+                mock.patch.object(mod, "available", return_value=[]) as avail, \
+                mock.patch.object(flow.refine, "available", return_value=[]) as refine_avail, \
+                mock.patch.object(flow.parakeet, "gpu_backend", side_effect=fake_gpu_backend), \
+                mock.patch.object(flow.ui_compact, "CompactPill", side_effect=fake_pill), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with tempfile.TemporaryDirectory() as folder:
+                prof = Path(folder) / "profile.json"
+                prof.write_text('{"schema": 1, "welcomed": true, "acp": true}', encoding="utf-8")
+                with mock.patch("flow.profile.DEFAULT_PATH", prof):
+                    code = mod.main(["--lite", "--no-speak", "--no-lexicon", "--no-warm"])
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["pill", "gpu_backend"])
+        self.assertEqual(avail.call_count, 1)
+        self.assertEqual(refine_avail.call_count, 0)
+
+    def test_no_warm_skips_stage_build(self):
+        import flow.parakeet
+        import flow.profile
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        with tempfile.TemporaryDirectory() as folder:
+            prof = Path(folder) / "profile.json"
+            prof.write_text('{"schema": 1, "welcomed": true}', encoding="utf-8")
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(flow.profile, "DEFAULT_PATH", prof), \
+                    mock.patch.object(mod, "Session"), \
+                    mock.patch.object(flow.parakeet, "qualified_builds", return_value=("v2-int8", "int8")), \
+                    mock.patch("flow.home.Home.stage_build") as stage, \
+                    mock.patch.object(flow.ui_compact, "CompactPill"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = mod.main(["--lite", "--no-speak", "--no-lexicon", "--no-warm"])
+        self.assertEqual(code, 0)
+        stage.assert_not_called()
+
+    @unittest.skipUnless(sys.platform != "win32", "POSIX single-instance parity")
+    def test_linux_uses_posix_single_instance_guard_and_survives_oserror(self):
+        import flow.desktop_launch
+        import flow.__main__ as mod
+
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flow.desktop_launch, "PosixDesktopLaunch",
+                                  side_effect=OSError("read-only home")) as guard, \
+                mock.patch.object(mod, "_run_app", return_value=0) as run_app:
+            self.assertEqual(mod.main(["--lite"]), 0)
+        guard.assert_called_once()
+        run_app.assert_called_once()
