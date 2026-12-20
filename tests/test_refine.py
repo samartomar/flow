@@ -971,8 +971,8 @@ class TestAShimIsRefusedBeforeAnythingStarts(unittest.TestCase):
         started.assert_called_once()
 
     def test_nor_is_an_extensionless_one(self):
-        # macOS and Linux, and Windows shims that are not batch files.
-        _out, _reason, started = self._invoke_resolving_to("/usr/local/bin/codex")
+        # Windows shims that are not batch files (extensionless executable with a drive root).
+        _out, _reason, started = self._invoke_resolving_to("C:/npm/codex")
         started.assert_called_once()
 
     def test_refine_fails_non_destructively_the_way_everything_else_does(self):

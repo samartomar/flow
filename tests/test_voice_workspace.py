@@ -2,7 +2,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+import sys
 from unittest.mock import patch
+
+_TESTS = str(Path(__file__).resolve().parent)
+if _TESTS not in sys.path:
+    sys.path.insert(0, _TESTS)
 
 from cli_env import cli_on_path
 from flow import agents, refine
@@ -44,7 +49,7 @@ class VoiceWorkspace(unittest.TestCase):
                                       ("kiro-cli", "kiro_planner", "--resume-id")):
             voice = Conversation(native_id="session-id", provider=name)
             q = "Which settings already have defaults?" * 500
-            with patch.object(refine, "_run", return_value=("a" * 10000, "")) as run:
+            with cli_on_path(name), patch.object(refine, "_run", return_value=("a" * 10000, "")) as run:
                 answer, _ = refine.ask(q, cli=refine.named(name), conversation=voice,
                                        context=["old"], cwd=str(self.root), use_acp=True)
                 self.assertEqual(len(answer), 10000)
