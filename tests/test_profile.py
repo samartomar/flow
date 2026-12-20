@@ -1340,3 +1340,61 @@ class TestTheClassicPillsFieldsStillLoad(unittest.TestCase):
                 again = Profile(self.path)
                 again.load()
                 self.assertIsNone(again.mic_at)
+
+
+class TestProfileHardeningRegressions(unittest.TestCase):
+    def test_malformed_transfer_journal_does_not_block_profile_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "profile.json"
+            p = Profile(path)
+            p.theme = "dark"
+            self.assertTrue(p.save())
+            journal = path.with_suffix(".transfer")
+            for bad in ("{not json", "[]", "[123, \"x\"]", "[\"missing\", 42]"):
+                journal.write_text(bad, encoding="utf-8")
+                loaded = Profile(path)
+                self.assertTrue(loaded.loaded)
+                self.assertEqual(loaded.theme, "dark")
+                self.assertFalse(journal.exists())
+
+    def test_strict_validation_and_enum_faults(self):
+        p = written(
+            mic="true",
+            mic_at=[True, 10],
+            style_used={"prompt": float("inf"), "email": -1, "tidy": 5.0},
+            playback="yes",
+            design="brutalist",
+            cli_effort="extreme",
+            screen="sometimes",
+            refine_fallback="nowhere",
+            dictate_default="unknown",
+        )
+        self.assertIs(p.mic, False)
+        self.assertIsNone(p.mic_at)
+        self.assertEqual(p.style_used, {"tidy": 5.0})
+        self.assertIs(p.keep_audio_session, False)
+        for field in (
+            "mic", "playback", "design", "cli_effort",
+            "screen", "refine_fallback", "dictate_default",
+        ):
+            self.assertIn(field, p.faults)
+        # Absent playback still defaults to True without a fault.
+        fresh = written()
+        self.assertIs(fresh.keep_audio_session, True)
+        self.assertNotIn("playback", fresh.faults)
+
+    def test_save_rejects_nan_and_enforces_private_permissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flow_dir = Path(folder) / ".flow"
+            path = flow_dir / "profile.json"
+            p = Profile(path)
+            self.assertFalse(p.loaded)
+            self.assertTrue(p.save())
+            if os.name == "posix":
+                self.assertEqual(flow_dir.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            p.floor_db = float("nan")
+            self.assertFalse(p.save())
+            # Existing file remains valid JSON on disk.
+            self.assertTrue(Profile(path).loaded)

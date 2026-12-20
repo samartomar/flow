@@ -2,6 +2,7 @@
 import base64
 import io
 import os
+import threading
 import time
 import unittest
 import wave
@@ -318,3 +319,49 @@ class Playback(unittest.TestCase):
         app.call("/api/history/pause", {"paused": False})
         self.assertIsNotNone(h.playback_epoch)
         self.assertFalse(h.playable_ids())
+
+    def test_handsfree_burst_coalesces_rewrites_and_flushes_cleanly(self):
+        h = kept(self)
+        run = object()
+        with mock.patch.object(h, "_rewrite", wraps=h._rewrite) as rewrite_spy:
+            for i in range(5):
+                h.add(DICTATED, f"Phrase {i}.", handsfree_run=run, how="pasted")
+            h.flush()
+        self.assertLessEqual(rewrite_spy.call_count, 2)
+        reopened = History(h.path, h.profile)
+        self.addCleanup(reopened.flush)
+        row, = reopened.entries()
+        self.assertEqual(row["text"], "Phrase 0. Phrase 1. Phrase 2. Phrase 3. Phrase 4.")
+
+    def test_revise_phrase_cut_syncs_run_parts_and_single_rewrite_on_take_back(self):
+        from flow import history
+
+        h = kept(self)
+        run = object()
+        with mock.patch.object(history, "MAX_TEXT", 12):
+            a = h.add(DICTATED, "hello", handsfree_run=run, how="pasted")
+            b = h.add(DICTATED, "world!", handsfree_run=run, how="pasted")
+            h.revise(b["id"], text="universe!")
+            h.flush()
+            self.assertEqual(len(h.get(a["id"])["text"]), 12)
+            # Subsequent take-back should use synchronized _run_parts lengths and flush cleanly.
+            with mock.patch.object(h, "_rewrite", wraps=h._rewrite) as rewrite_spy:
+                h.revise(b["id"], how="taken back")
+                h.flush()
+                self.assertEqual(rewrite_spy.call_count, 1)
+            entries = h.entries()
+            self.assertEqual(entries[1]["text"], "hello")
+            self.assertEqual(entries[0]["how"], "taken back")
+
+    def test_audio_does_not_block_on_ops_queue(self):
+        h = kept(self)
+        h.set_playback(True)
+        entry = h.add(DICTATED, "words", playback=(h.playback_epoch, b"ab"))
+        h.flush()
+        gate = threading.Event()
+        h._ops.put((gate.wait, (), None))
+        try:
+            self.assertEqual(h.audio(entry["id"]), b"ab")
+        finally:
+            gate.set()
+            h.flush()

@@ -32,6 +32,7 @@ costs what a short one costs.
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
@@ -129,7 +130,7 @@ assert not (FIELDS & NEVER), "a field that may never be written is on the allow-
 #: A value that is text at all has to be a token: short, and from a vocabulary the code
 #: chose rather than the user. A draft, a reply or a clipboard cannot be squeezed
 #: through this and still be one.
-_TOKEN = re.compile(r"^[A-Za-z0-9._:+-]{1,40}$")
+_TOKEN = re.compile(r"\A[A-Za-z0-9._:+-]{1,40}\Z")
 
 #: What replaces a value that does not qualify. Written rather than dropped, so a
 #: mistake reads as a refusal in the file instead of as an absence nobody notices.
@@ -137,11 +138,27 @@ REFUSED = "<refused>"
 
 
 def _safe(value):
-    if value is None or isinstance(value, (int, float, bool)):
+    if value is None or isinstance(value, bool):
         return value
-    if isinstance(value, str) and _TOKEN.match(value):
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else REFUSED
+    if isinstance(value, str) and _TOKEN.fullmatch(value):
         return value
     return REFUSED
+
+
+def _append_opener(name, flags):
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(name, flags, 0o600)
+    if os.name == "posix" and hasattr(os, "fchmod"):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
 
 
 class NullDiag:
@@ -192,6 +209,8 @@ class Diag:
         #: Records the background writer could not take because the disk had fallen
         #: `QUEUE_MAX` behind. Zero in any session where the file is writable.
         self.dropped = 0
+        self.error = ""
+        self._closed = False
         self._lock = threading.Lock()
         #: `background=True` appends from a thread of its own, and the app asks for
         #: that: `write()` is called on the UI thread for every partial, every route
@@ -208,6 +227,8 @@ class Diag:
             self._thread.start()
 
     def write(self, kind: str, /, **fields) -> None:
+        if self._closed:
+            return
         record = {"t": round(time.time(), 3), "kind": _safe(kind)}
         for key, value in fields.items():
             # `t` and `kind` are this method's own, so a caller passing either as a
@@ -222,35 +243,82 @@ class Diag:
                 # the *field* rather than the record keeps the timing evidence, which is
                 # the part that was never in question.
                 self.rejected += 1
-        line = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
-        if self._queue is not None:
+        line = json.dumps(record, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        q = self._queue
+        if q is not None:
+            if self._closed:
+                return
             try:
-                self._queue.put_nowait(line)
+                q.put_nowait(line)
             except queue.Full:
                 self.dropped += 1
             return
-        self._append(line)
+        if not self._closed:
+            self._append(line)
 
     def _append(self, line: str) -> None:
+        self._append_batch([line])
+
+    def _append_batch(self, lines: list[str]) -> None:
+        if not lines:
+            return
         with self._lock:
             try:
-                self._rotate_if_needed(len(line) + 1)
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                with self.path.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
-            except OSError:
-                pass
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if self.path.is_symlink():
+                    raise OSError(f"Refusing symlink trace path {self.path}")
+                try:
+                    size = self.path.stat().st_size
+                except OSError:
+                    size = 0
+                i = 0
+                while i < len(lines):
+                    first_cost = len(lines[i].encode("utf-8")) + 1
+                    if size > 0 and size + first_cost > self.max_bytes:
+                        self._rotate_if_needed(first_cost)
+                        size = 0
+                    with open(
+                        self.path, "a", encoding="utf-8", newline="\n", opener=_append_opener
+                    ) as fh:
+                        buf = []
+                        while i < len(lines):
+                            cost = len(lines[i].encode("utf-8")) + 1
+                            if size > 0 and size + cost > self.max_bytes:
+                                break
+                            buf.append(lines[i] + "\n")
+                            size += cost
+                            i += 1
+                        if buf:
+                            fh.write("".join(buf))
+                self.error = ""
+            except OSError as exc:
+                self.error = str(exc)
 
     def _drain(self) -> None:
         q = self._queue
         while True:
             item = q.get()
-            try:
-                if item is _STOP:
-                    return
-                self._append(item)
-            finally:
+            if item is _STOP:
                 q.task_done()
+                return
+            batch = [item]
+            stop = False
+            while len(batch) < 256:
+                try:
+                    nxt = q.get_nowait()
+                except queue.Empty:
+                    break
+                if nxt is _STOP:
+                    stop = True
+                    break
+                batch.append(nxt)
+            try:
+                self._append_batch(batch)
+            finally:
+                for _ in range(len(batch) + (1 if stop else 0)):
+                    q.task_done()
+            if stop:
+                return
 
     def flush(self, timeout: float = 1.0) -> bool:
         """Wait until everything written so far is on disk. True if it is.
@@ -269,6 +337,7 @@ class Diag:
 
     def close(self, timeout: float = 1.0) -> None:
         """Flush and stop the writer. Idempotent; a closed trace refuses nothing loudly."""
+        self._closed = True
         q = self._queue
         if q is None:
             return
@@ -367,6 +436,9 @@ def _os_version() -> str:
     return platform.version()
 
 
+_CHIP_CACHE: str | None = None
+
+
 def chip() -> str:
     """This Mac's chip as a token ("Apple-M5-Pro"), or "" anywhere else or unknown.
 
@@ -375,18 +447,22 @@ def chip() -> str:
     numbers about it. On Windows the device line and the GPU name already carry that, and
     nothing there changes.
     """
+    global _CHIP_CACHE
     import subprocess
     import sys
 
     if sys.platform != "darwin":
         return ""
+    if _CHIP_CACHE is not None:
+        return _CHIP_CACHE
     try:
         out = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
                              capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
     token = "-".join(out.split())
-    return token if _TOKEN.match(token) else ""
+    _CHIP_CACHE = token if _TOKEN.fullmatch(token) else ""
+    return _CHIP_CACHE
 
 
 def identity() -> list[tuple[str, str]]:
@@ -406,8 +482,9 @@ def identity() -> list[tuple[str, str]]:
     out = list(_packages())
     out.append(("python", platform.python_version()))
     out.append(("os", _os_version()))
-    if chip():
-        out.append(("chip", chip()))
+    mac_chip = chip()
+    if mac_chip:
+        out.append(("chip", mac_chip))
     for cli in ("codex", "claude"):
         version = _cli_version(cli)
         if version:
@@ -457,9 +534,10 @@ def bench_identity(clis=(), device=None) -> dict:
             block[name] = "absent"
     if device is not None:
         block["device"] = device
-    if chip():
+    mac_chip = chip()
+    if mac_chip:
         # A Mac's: see `chip`. Absent elsewhere, so a Windows result file is unchanged.
-        block["chip"] = chip()
+        block["chip"] = mac_chip
         block["os"] = _os_version()
     if clis:
         block["clis"] = {name: _cli_version(name) or "absent" for name in clis}

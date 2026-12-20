@@ -31,7 +31,11 @@ class BrowserGrant(unittest.TestCase):
                 self.assertEqual(authorization["code_challenge"], [challenge.decode().rstrip("=")])
                 self.assertEqual(authorization["scope"], ["https://www.googleapis.com/auth/drive.appdata"])
                 self.assertEqual(params["redirect_uri"], authorization["redirect_uri"])
-                return {"refresh_token": "refresh", "access_token": "access"}
+                return {
+                    "refresh_token": "refresh",
+                    "access_token": "access",
+                    "scope": "https://www.googleapis.com/auth/drive.appdata",
+                }
             self.assertEqual(req.get_header("Authorization"), "Bearer access")
             return {"user": {"permissionId": "A", "emailAddress": "label", "displayName": "Ada Lovelace"}}
 
@@ -403,13 +407,24 @@ class Settings(unittest.TestCase):
         self.call(a, "connect")
         self.approve(a, ["preferences"])
         self.call(a, "daily", enabled=True)
+        orig_delete = a.vault.delete
+
         def denied(key):
             raise OSError("private")
+
         a.vault.delete = denied
         state = self.call(a, "disconnect")
-        self.assertFalse(state["daily"])
         self.assertIn("disconnect", state["error"])
-        self.assertFalse(self.call(self.start(a))["account"])
+        # Credentials and active account stay intact so the user can retry disconnect.
+        self.assertTrue(a.vault)
+        restarted = self.start(a)
+        self.assertTrue(self.call(restarted)["account"])
+        restarted.vault.delete = orig_delete
+        cleared = self.call(restarted, "disconnect")
+        self.assertFalse(cleared["account"])
+        self.assertFalse(cleared["daily"])
+        self.assertFalse(restarted.vault)
+        self.assertFalse(self.call(self.start(restarted))["account"])
 
 
     def test_disjoint_edits_and_equal_edits_merge_despite_clock_skew(self):
@@ -734,3 +749,220 @@ device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
         self.call(self.start(a), "sync")
         self.call(b, "sync")
         self.assertEqual(b.profile.theme, "dark")
+
+
+class SecurityAndResilienceRegressions(unittest.TestCase):
+    def test_oauth_requires_explicit_scope_and_single_callback_params(self):
+        from urllib.error import HTTPError
+
+        def bad_params_browser(url):
+            params = parse_qs(urlsplit(url).query)
+            redirect = params["redirect_uri"][0]
+            state = params["state"][0]
+            for query in (
+                f"?code=one&code=two&state={state}",
+                f"?code=one&state={state}&state={state}",
+                f"?state={state}",
+            ):
+                with urlopen(redirect + query, timeout=3) as resp:
+                    self.assertEqual(resp.read(), b"Invalid request.")
+            with urlopen(f"{redirect}?code=ok&state={state}", timeout=3) as resp:
+                self.assertEqual(resp.read(), b"Return to Flow.")
+            return True
+
+        def missing_scope_request(req):
+            if req.full_url.endswith("/token"):
+                return {"refresh_token": "refresh", "access_token": "access"}
+            raise AssertionError("should not fetch user without scope")
+
+        google = GoogleDrive("id", "secret", browser=bad_params_browser, request=missing_scope_request)
+        with self.assertRaises(SignInError):
+            google.connect(threading.Event())
+
+    def test_photo_rejects_userinfo_port_and_malformed_urls(self):
+        from unittest.mock import patch
+
+        def request(req):
+            if req.full_url.endswith("/token"):
+                return {"access_token": "test"}
+            return {"user": {"permissionId": "A", "photoLink": link}}
+
+        google = GoogleDrive("id", "secret", request=request)
+        with patch("flow.google_drive.build_opener") as opener:
+            for link in (
+                "https://user:pass@lh3.googleusercontent.com/a",
+                "https://lh3.googleusercontent.com:8443/a",
+                "https://evil.example#@lh3.googleusercontent.com/a",
+                "https://.googleusercontent.com/a",
+                "https://lh3.googleusercontent.com:badport/a",
+            ):
+                self.assertEqual(google.photo("A", "test"), "", link)
+            opener.assert_not_called()
+
+    def test_reconcile_handles_excluded_multi_head_and_bounds_tombstones(self):
+        from unittest.mock import patch
+        from flow import portable, reconcile
+
+        state = {
+            "device": "dev1",
+            "excluded": ["theme"],
+            "clocks": {},
+            "resets": [],
+        }
+        remote = {"theme": ["dark", "system"]}
+        clocks = {"theme": {"dev2": 1, "dev3": 1}}
+        pub, conflicts, _ = reconcile.merge(
+            state, {"theme": "light"}, remote, clocks, ["preferences"], []
+        )
+        self.assertEqual(pub["settings"]["preferences"]["theme"], "dark")
+        self.assertEqual(conflicts, [])
+
+        # Missing category still requires including it to resolve multi-head conflict.
+        with self.assertRaises(SignInError):
+            reconcile.merge(
+                {"device": "dev1", "excluded": [], "clocks": {}, "resets": []},
+                {}, {"term:foo": ["Foo", "FOO"]}, {"term:foo": {"dev2": 1, "dev3": 1}},
+                ["preferences"], [],
+            )
+
+        # Missing revision message offers clear recovery guidance.
+        with self.assertRaises(SignInError) as ctx:
+            reconcile.merge(
+                {"device": "dev1", "clocks": {"theme": {"dev2": 2}}, "resets": []},
+                {"theme": "light"}, {}, {}, ["preferences"], [],
+            )
+        self.assertIn("Disconnect and reconnect", str(ctx.exception))
+
+        # Bounded tombstone retention evicts oldest tombstones above MAX_TOMBSTONES.
+        with patch.object(reconcile, "MAX_TOMBSTONES", 2):
+            pub, _, _ = reconcile.merge(
+                {"device": "dev1", "clocks": {}, "resets": []},
+                {},
+                {"term:a": [None], "term:b": [None], "term:c": [None]},
+                {"term:a": {"d": 1}, "term:b": {"d": 5}, "term:c": {"d": 3}},
+                ["terms"],
+                [],
+            )
+        self.assertEqual(pub["deleted"], ["term:b", "term:c"])
+
+    def test_sync_init_rejects_bad_attempt_and_survives_corrupt_state_file(self):
+        from flow.sync import Sync
+
+        device = Pumped(self)
+        google = Account()
+        vault = Vault()
+        folder = device.folder / "sync"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "active.json").write_text(
+            '{"client":"test","id":"A","label":"A@example.org","name":"Ada"}'
+        )
+        tmp_sync = Sync(device.home, google, vault)
+        state_path = tmp_sync.path
+        tmp_sync.close()
+
+        # Corrupt <key>.json degrades to {} with error instead of raising.
+        state_path.write_text("{corrupt")
+        s1 = Sync(device.home, google, vault)
+        self.addCleanup(s1.close)
+        self.assertEqual(s1.state, {})
+        self.assertTrue(s1.error)
+
+        # Boolean or non-finite attempt is rejected cleanly.
+        for bad_attempt in (True, False):
+            state_path.write_text(
+                __import__("json").dumps({
+                    "daily": True, "categories": ["preferences"],
+                    "attempt": bad_attempt, "base": {},
+                })
+            )
+            s2 = Sync(device.home, google, vault)
+            self.addCleanup(s2.close)
+            self.assertEqual(s2.state, {})
+            self.assertIn("schedule", s2.error.lower())
+
+    def test_sync_tick_and_close_do_not_deadlock(self):
+        from flow.sync import Sync
+
+        device = Pumped(self)
+        google = Account()
+        vault = Vault()
+        sync = Sync(device.home, google, vault, clock=lambda: 200000.0)
+        sync.account = {"client": "test", "id": "A", "label": "A@example.org", "name": "Ada"}
+        sync.state = {"daily": True, "categories": ["preferences"], "attempt": 0.0, "base": {}}
+        vault[sync.key] = "private-A"
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        # Run tick in a background thread while home.api._call blocks briefly,
+        # and call close() concurrently to verify no AB-BA lock inversion.
+        orig_call = device.home.api._call
+        def slow_call(fn):
+            entered.set()
+            release.wait(2.0)
+            return orig_call(fn)
+
+        device.home.api._call = slow_call
+        t = threading.Thread(target=sync.tick, daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(1.0))
+        close_done = threading.Event()
+        def do_close():
+            sync.close()
+            close_done.set()
+        ct = threading.Thread(target=do_close, daemon=True)
+        ct.start()
+        self.assertTrue(close_done.wait(1.0))
+        release.set()
+        t.join(timeout=1.0)
+        ct.join(timeout=1.0)
+
+    def test_credentials_mac_and_win_hardening(self):
+        import ctypes
+        from unittest.mock import MagicMock, patch
+        from flow import credentials
+
+        # macOS path: UnicodeDecodeError -> OSError with numeric status, argtypes/restype cached,
+        # null pointer guards before SecKeychainItemFreeContent / CFRelease.
+        sec = MagicMock()
+        core = MagicMock()
+        sec.SecKeychainFindGenericPassword.return_value = -25293
+        credentials._mac_libs.cache_clear()
+        with patch.object(credentials.sys, "platform", "darwin"), \
+                patch.object(credentials.c, "CDLL", side_effect=[sec, core]):
+            with self.assertRaises(OSError) as ctx:
+                credentials.Vault().get("acct")
+            self.assertIn("-25293", str(ctx.exception))
+            self.assertIsNotNone(sec.SecKeychainFindGenericPassword.argtypes)
+            self.assertEqual(sec.SecKeychainFindGenericPassword.restype, ctypes.c_int32)
+            sec.SecKeychainItemFreeContent.assert_not_called()
+            core.CFRelease.assert_not_called()
+
+        # UnicodeDecodeError on read becomes OSError (not ValueError).
+        bad_buf = ctypes.create_string_buffer(b"\xff\xfe")
+        def fill_bad(*args):
+            args[-3]._obj.value = 2
+            args[-2]._obj.value = ctypes.addressof(bad_buf)
+            args[-1]._obj.value = 0x1234
+            return 0
+        sec.SecKeychainFindGenericPassword.side_effect = fill_bad
+        with patch.object(credentials.sys, "platform", "darwin"):
+            with self.assertRaises(OSError):
+                credentials.Vault().get("acct")
+            sec.SecKeychainItemFreeContent.assert_called_once()
+            core.CFRelease.assert_called_once()
+        credentials._mac_libs.cache_clear()
+
+        # Windows path: CredWriteW zeroes blob in finally and includes WinError code.
+        api = MagicMock()
+        api.CredWriteW.return_value = 0
+        credentials._win_api.cache_clear()
+        with patch.object(credentials.sys, "platform", "win32"), \
+                patch.object(credentials.c, "WinDLL", create=True, return_value=api), \
+                patch.object(credentials.c, "get_last_error", create=True, return_value=5), \
+                patch.object(credentials.c, "memset", wraps=ctypes.memset) as memset_spy:
+            with self.assertRaises(OSError) as ctx:
+                credentials.Vault().save("acct", "secret-token")
+            self.assertIn("5", str(ctx.exception))
+            memset_spy.assert_called_once()
+        credentials._win_api.cache_clear()

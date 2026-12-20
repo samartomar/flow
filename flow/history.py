@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import secrets
 import threading
@@ -38,6 +39,7 @@ import time
 import traceback
 from collections import OrderedDict
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import SAMPLE_RATE
 
@@ -124,6 +126,37 @@ _FIELDS: dict[str, type | tuple[type, ...]] = {
 OUTCOMES = {"dictated", "refined", "asked", "set_aside", "not_pasted", "cancelled",
             "kept_as_said"}
 
+REWRITE_DEBOUNCE_SEC = 0.2
+_UNSET = object()
+
+
+def retry_sharing(fn):
+    """Retry brief Windows sharing/access violations (winerror 5 or 32) with backoff."""
+    for delay in (0.04, 0.08, 0.16, None):
+        try:
+            return fn()
+        except OSError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+
+
+def _read_opener(name, flags):
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    return os.open(name, flags)
+
+
+def _append_opener(name, flags):
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(name, flags, 0o600)
+    if os.name == "posix" and hasattr(os, "fchmod"):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
+
 
 def _clean_word_scores(value) -> list[dict]:
     if not isinstance(value, list):
@@ -139,6 +172,34 @@ def _clean_word_scores(value) -> list[dict]:
             continue
         clean.append({"word": word.strip(), "score": score, "scale": scale})
     return clean
+
+
+def _clean_field(key: str, value):
+    if value is None or key not in _FIELDS:
+        return _UNSET
+    wanted = _FIELDS[key]
+    if isinstance(value, bool) and wanted is not bool:
+        return _UNSET
+    if not isinstance(value, wanted):
+        return _UNSET
+    if isinstance(value, float) and not math.isfinite(value):
+        return _UNSET
+    if key == "word_scores":
+        return _clean_word_scores(value)
+    if key == "outcome" and value not in OUTCOMES:
+        return _UNSET
+    return _cut(value) if isinstance(value, str) else value
+
+
+def _apply_changes(entry: dict, changes: dict) -> None:
+    for key, value in changes.items():
+        if key == "text":
+            if isinstance(value, str):
+                entry["text"] = _cut(value)
+        else:
+            cleaned = _clean_field(key, value)
+            if cleaned is not _UNSET:
+                entry[key] = cleaned
 
 
 def new_id() -> str:
@@ -248,9 +309,11 @@ class History:
         self._ops: queue.SimpleQueue = queue.SimpleQueue()
         self._thread: threading.Thread | None = None
         self._start_lock = threading.Lock()
+        self._dirty: bool = False
+        self._dirty_deadline: float | None = None
         #: Keeping stops for the rest of this launch without changing the choice: the
         #: Pause button, for the minute somebody is about to dictate a password.
-        self.paused = False
+        self._paused = False
         #: What went wrong the last time the file was read or written, or "". The page
         #: says it, because a history that silently stopped saving is the P2 failure in
         #: a new place.
@@ -281,8 +344,23 @@ class History:
         return value if value in DAYS else DAYS_DEFAULT
 
     @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self.set_paused(bool(value))
+
+    def set_paused(self, paused: bool) -> None:
+        paused = bool(paused)
+        with self._audio_lock:
+            self._paused = paused
+            if paused:
+                self._clear_audio()
+
+    @property
     def keeping(self) -> bool:
-        return self.choice == KEEP and not self.paused
+        return self.choice == KEEP and not self._paused
 
     @property
     def playback_epoch(self) -> object | None:
@@ -311,12 +389,10 @@ class History:
             return set(self._audio) if self.playback_epoch is not None else set()
 
     def audio(self, entry_id: str) -> bytes | None:
-        def read():
-            self._prune()
-            with self._audio_lock:
-                if self.playback_epoch is not None:
-                    return self._audio.get(entry_id)
-        return self._call(read) if self.playback_epoch is not None else None
+        with self._audio_lock:
+            if self.playback_epoch is not None:
+                return self._audio.get(entry_id)
+        return None
 
     def _discard_audio(self, entries):
         with self._audio_lock:
@@ -369,19 +445,18 @@ class History:
         self._start()
 
         def change() -> None:
+            if self.choice != KEEP:
+                return
             if entry_id in self._run_parts and len(self._run_parts) > 1:
                 self._revise_phrase(entry_id, changes)
                 return
-            if entry_id in self._run_parts and "text" in changes:
-                self._run_parts[entry_id] = len(_cut(str(changes["text"])))
+            new_text = changes.get("text")
+            if entry_id in self._run_parts and isinstance(new_text, str):
+                self._run_parts[entry_id] = len(_cut(new_text))
             for e in self._items:
                 if e["id"] == entry_id:
-                    for key, value in changes.items():
-                        if key == "text":
-                            e["text"] = _cut(str(value))
-                        elif key in _FIELDS and value is not None:
-                            e[key] = value
-                    self._rewrite()
+                    _apply_changes(e, changes)
+                    self._mark_dirty()
                     return
 
         self._ops.put((change, (), None))
@@ -391,14 +466,18 @@ class History:
 
     def entries(self, kinds=None, *, query: str = "", limit: int | None = None) -> list[dict]:
         """Kept entries, newest first."""
-        if self.choice != KEEP:
+        if self.choice != KEEP or (limit is not None and limit <= 0):
             return []
 
         def read() -> list[dict]:
             self._prune()
-            out = [dict(e) for e in reversed(self._items)
-                   if (kinds is None or e["kind"] in kinds) and matches(e, query)]
-            return out if limit is None else out[:limit]
+            out = []
+            for e in reversed(self._items):
+                if (kinds is None or e["kind"] in kinds) and matches(e, query):
+                    out.append(dict(e))
+                    if limit is not None and len(out) >= limit:
+                        break
+            return out
 
         return self._call(read)
 
@@ -452,15 +531,13 @@ class History:
             for e in self._items:
                 if e["id"] != entry_id:
                     continue
-                if "text" in changes and entry_id in self._run_parts:
-                    # A whole-row correction replaces the old paste boundaries.
-                    self._run_parts = {entry_id: len(_cut(str(changes["text"])))}
-                for key, value in changes.items():
-                    if key == "text":
-                        e["text"] = _cut(str(value))
-                        e.pop("last_phrase", None)
-                    elif key in _FIELDS and value is not None:
-                        e[key] = value
+                new_text = changes.get("text")
+                if isinstance(new_text, str):
+                    if entry_id in self._run_parts:
+                        # A whole-row correction replaces the old paste boundaries.
+                        self._run_parts = {entry_id: len(_cut(new_text))}
+                    e.pop("last_phrase", None)
+                _apply_changes(e, changes)
                 self._rewrite()
                 return dict(e)
             return None
@@ -486,11 +563,14 @@ class History:
         def wipe() -> bool:
             self._items = []
             self._run_parts.clear()
+            self._active_run = None
+            self._dirty = False
+            self._dirty_deadline = None
             self.newest = None
             self.unreadable = 0
             try:
-                self.path.unlink(missing_ok=True)
-                self.path.with_suffix(".tmp").unlink(missing_ok=True)
+                for doomed in (self.path, self.path.with_suffix(".tmp")):
+                    retry_sharing(lambda p=doomed: p.unlink(missing_ok=True))
             except OSError as exc:
                 self.error = f"could not delete {self.path}: {exc}"
                 return False
@@ -512,7 +592,7 @@ class History:
         """
         for doomed in (self.path, self.path.with_suffix(".tmp")):
             try:
-                doomed.unlink(missing_ok=True)
+                retry_sharing(lambda p=doomed: p.unlink(missing_ok=True))
             except OSError as exc:
                 # Said on the page rather than raised: a launch must not fail over this,
                 # and the next one tries again.
@@ -523,7 +603,7 @@ class History:
         if self._thread is None:
             return True
         try:
-            self._call(lambda: None, wait=wait)
+            self._call(self._flush_dirty, wait=wait)
             return True
         except TimeoutError:
             return False
@@ -548,10 +628,31 @@ class History:
             raise box["error"]
         return box.get("value")
 
+    def _mark_dirty(self) -> None:
+        self._dirty = True
+        if self._dirty_deadline is None:
+            self._dirty_deadline = time.monotonic() + REWRITE_DEBOUNCE_SEC
+
+    def _flush_dirty(self) -> None:
+        if not self._dirty:
+            return
+        self._dirty = False
+        self._dirty_deadline = None
+        if self.choice == KEEP:
+            self._rewrite()
+
     def _run(self) -> None:
         self._load()
         while True:
-            fn, args, reply = self._ops.get()
+            if self._dirty and self._dirty_deadline is not None:
+                wait = max(0.0, self._dirty_deadline - time.monotonic())
+                try:
+                    fn, args, reply = self._ops.get(timeout=wait)
+                except queue.Empty:
+                    self._flush_dirty()
+                    continue
+            else:
+                fn, args, reply = self._ops.get()
             try:
                 value = fn(*args)
                 if reply is not None:
@@ -564,29 +665,32 @@ class History:
             finally:
                 if reply is not None:
                     reply[0].set()
+            if self._dirty and self._dirty_deadline is not None and time.monotonic() >= self._dirty_deadline:
+                self._flush_dirty()
 
     def _load(self) -> None:
         if self.choice != KEEP:
             return
+        items, bad = [], 0
         try:
-            text = self.path.read_text(encoding="utf-8", errors="replace")
+            with open(
+                self.path, "r", encoding="utf-8", errors="replace", opener=_read_opener
+            ) as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    try:
+                        entry = _valid(json.loads(line))
+                    except ValueError:
+                        entry = None
+                    if entry is None:
+                        bad += 1
+                        continue
+                    items.append(entry)
         except FileNotFoundError:
-            text = ""
+            pass
         except OSError as exc:
             self.error = f"could not read {self.path}: {exc}"
-            text = ""
-        items, bad = [], 0
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            try:
-                entry = _valid(json.loads(line))
-            except ValueError:
-                entry = None
-            if entry is None:
-                bad += 1
-                continue
-            items.append(entry)
         # Appends arrive in order; a hand edit need not have kept it.
         items.sort(key=lambda e: e["at"])
         self._items = items
@@ -615,29 +719,50 @@ class History:
                 if changes.get("how") == "taken back":
                     withdrawn, phrase = phrase, ""
                 else:
-                    phrase = changes.get("text", phrase)
-                    row["how"] = changes.get("how", "pasted, then changed")
+                    raw_text = changes.get("text", phrase)
+                    phrase = raw_text if isinstance(raw_text, str) else phrase
+                    how = _clean_field("how", changes.get("how", "pasted, then changed"))
+                    if how is not _UNSET:
+                        row["how"] = how
                 self._run_parts[key] = len(phrase)
                 if not phrase:
                     self._discard_audio([row])
             if phrase:
                 phrases.append(phrase)
         if phrases:
-            row["text"] = _cut(" ".join(phrases))
+            joined = " ".join(phrases)
+            row["text"] = _cut(joined)
+            if len(joined) > MAX_TEXT:
+                remaining = MAX_TEXT - 1
+                for key in list(self._run_parts):
+                    length = self._run_parts[key]
+                    if not length:
+                        continue
+                    if remaining <= 0:
+                        self._run_parts[key] = 0
+                    else:
+                        kept_len = min(length, remaining)
+                        self._run_parts[key] = kept_len
+                        remaining -= kept_len + 1
             row["words"] = len(row["text"].split())
-            row["last_phrase"] = len(phrases[-1])
+            last_key = next((k for k in reversed(list(self._run_parts)) if self._run_parts[k]), None)
+            row["last_phrase"] = self._run_parts[last_key] if last_key is not None else len(phrases[-1])
             if withdrawn:
                 # Keep the withdrawn paste independently recoverable without
                 # putting it back into the active transcript.
                 for field in ("heard", "corrected", "word_scores"):
                     row.pop(field, None)
-                self._append(make_entry(DICTATED, withdrawn, how="taken back",
-                                        app=row.get("app"), words=len(withdrawn.split()),
-                                        outcome="dictated"), self._active_run)
+                withdrawn_entry = make_entry(
+                    DICTATED, withdrawn, how="taken back",
+                    app=row.get("app"), words=len(withdrawn.split()),
+                    outcome="dictated",
+                )
+                self._items.append(withdrawn_entry)
+                self.newest = withdrawn_entry
         else:
             row["how"] = "taken back"
             self._run_parts.clear()
-        self._rewrite()
+        self._mark_dirty()
 
     def _extend_run(self, entry: dict, run) -> bool:
         if run is not self._active_run or not self._run_parts:
@@ -674,13 +799,14 @@ class History:
             if start and tail and self.playback_epoch is not None:
                 self._audio[first] = start + tail
         self.newest = previous
-        self._rewrite()
+        self._mark_dirty()
         return True
 
     def _append(self, entry: dict, handsfree_run=None) -> None:
-        # Asked again here, because the choice can change between the enqueue and now:
-        # "off" chosen a moment after a Send must not have that Send land after the wipe.
-        if self.choice != KEEP:
+        # Asked again here, because keeping can stop between the enqueue and now:
+        # "off" or pause chosen a moment after a Send must not land on disk.
+        if not self.keeping:
+            self._discard_audio([entry])
             return
         if entry["kind"] == SET_ASIDE and self._repeat(entry):
             return
@@ -697,13 +823,18 @@ class History:
         self._items.append(entry)
         if entry["kind"] in HANDED:
             self.newest = entry
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8", newline="\n") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            self.error = ""
-        except OSError as exc:
-            self.error = f"could not write {self.path}: {exc}"
+        if self._dirty:
+            self._rewrite()
+        else:
+            try:
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with open(
+                    self.path, "a", encoding="utf-8", newline="\n", opener=_append_opener
+                ) as f:
+                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                self.error = ""
+            except OSError as exc:
+                self.error = f"could not write {self.path}: {exc}"
         self._prune()
 
     def _repeat(self, entry: dict) -> bool:
@@ -755,26 +886,31 @@ class History:
 
     def _rewrite(self) -> bool:
         """The whole file from the list: written whole, then moved, like the profile."""
+        tmp = None
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", dir=self.path.parent, delete=False
+            ) as f:
+                tmp = Path(f.name)
+                if os.name == "posix":
+                    os.fchmod(f.fileno(), 0o600)
                 for e in self._items:
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
             # Windows can briefly lock the just-appended file. Retry the move
             # before another append can hide a failed retention rewrite.
-            for delay in (0.04, 0.08, 0.16, None):
-                try:
-                    tmp.replace(self.path)
-                    break
-                except OSError as exc:
-                    if delay is None or getattr(exc, "winerror", None) not in (5, 32):
-                        raise
-                    time.sleep(delay)
+            retry_sharing(lambda: tmp.replace(self.path))
+            self._dirty = False
+            self._dirty_deadline = None
             self.error = ""
             self.unreadable = 0
             return True
         except OSError as exc:
+            if tmp is not None:
+                try:
+                    retry_sharing(lambda: tmp.unlink(missing_ok=True))
+                except OSError:
+                    pass
             self.error = f"could not write {self.path}: {exc}"
             return False
 
@@ -836,6 +972,9 @@ class NullHistory:
 
     def forget(self) -> bool:
         return True
+
+    def set_paused(self, paused: bool) -> None:
+        pass
 
     def flush(self, wait: float = 1.0) -> bool:
         return True

@@ -885,6 +885,43 @@ class TestTodaysRowSaysWhatTheTraceHolds(Planted):
         self.plant([self.said(self.at(9), 500_000, 900 * 60 * 1000)])
         self.assertLessEqual(len(self.note()), MAX_NOTE)
 
+    def test_non_finite_and_out_of_range_timestamps_never_crash(self):
+        self.plant([{"t": self.at(9.25), "kind": "state"}], self.dir / "diag.jsonl.1")
+        self.trace.write_text(
+            '{"t": NaN, "kind": "dictated", "words": 5}\n'
+            '{"t": 1e30, "kind": "state"}\n'
+            '{"t": ' + str(self.at(10)) + ', "kind": "dictated", "words": 10, "ms": Infinity}\n',
+            encoding="utf-8",
+        )
+        today = stats.read_today(self.trace, self.now)
+        self.assertEqual(today.words, 10)
+        self.assertEqual(today.unreadable, 1)
+        # Out-of-range timestamp in `today.since` must not crash lines() or today_note().
+        out_of_range = stats.Today(words=10, ms=0, since=1e30, found=True)
+        self.assertIsInstance(stats.lines(stats.Reading(today=out_of_range)), list)
+
+    def test_today_note_incremental_cache_tracks_appends(self):
+        self.plant([self.said(self.at(9), 100, 10_000)])
+        first = self.note()
+        self.assertIn("100 words", first)
+        # Second call with unchanged file hits cache and returns identical note.
+        with mock.patch.object(stats, "_scan_file", wraps=stats._scan_file) as scan:
+            self.assertEqual(self.note(), first)
+            scan.assert_not_called()
+        # Appending new line reads incrementally from previous offset.
+        with self.trace.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.said(self.at(10), 50, 5_000)) + "\n")
+        second = self.note()
+        self.assertIn("150 words", second)
+
+    def test_read_lifetime_loads_profile_once(self):
+        self.with_lifetime(200, 5000)
+        with mock.patch.object(Profile, "load", wraps=Profile.load, autospec=True) as load_spy:
+            life = stats.read_lifetime(self.profile)
+        self.assertTrue(life.loaded)
+        self.assertEqual(life.words, 200)
+        self.assertEqual(load_spy.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
