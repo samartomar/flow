@@ -26,6 +26,7 @@ drawn, and the columns are positions rather than padding.
 from __future__ import annotations
 
 import os
+import posixpath
 import subprocess
 import sys
 
@@ -354,7 +355,9 @@ def open_path(target: str | os.PathLike[str], *, directory: bool = False) -> Non
             raise OSError(f"refusing non-HTTPS URL: {raw}")
         resolved = raw
     else:
-        resolved = os.path.abspath(raw)
+        resolved = (os.path.abspath(raw)
+                    if (sys.platform == "win32" or os.name == "posix")
+                    else posixpath.abspath(raw))
         if directory and not os.path.isdir(resolved):
             raise OSError(f"not a directory: {resolved}")
     if sys.platform == "win32":
