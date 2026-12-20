@@ -679,8 +679,159 @@ class TheHelperSource(unittest.TestCase):
     def test_dictation_is_concealed_from_clipboard_history(self):
         self.assertIn("NSPasteboardItem()", self.source)
         self.assertIn('org.nspasteboard.ConcealedType', self.source)
+        self.assertIn('org.nspasteboard.TransientType', self.source)
         self.assertIn("setData", self.source)
         self.assertNotIn("pb.setString(text, forType: .string)", self.source)
+
+    def test_hardening_fixes_present_in_swift_helper(self):
+        self.assertIn("signal(SIGPIPE, SIG_IGN)", self.source)
+        self.assertIn("resyncModifiers(from: CGEventSource.flagsState(.hidSystemState))",
+                      self.source)
+        self.assertIn("TISCopyCurrentASCIICapableKeyboardLayoutInputSource()", self.source)
+        self.assertIn("deferredClipboardCommands", self.source)
+        self.assertIn("deferredRestore", self.source)
+        self.assertIn('emit("no \\(ident) clip")', self.source)
+        self.assertIn("onScreenWindowsOnly: true", self.source)
+
+
+class Split9HelperFixes(unittest.TestCase):
+    def test_own_pids_ignores_parent_flow_app_when_active(self):
+        import os
+
+        with mock.patch("flow.mac_app.active", return_value=True):
+            h = Helper("/nonexistent")
+        self.assertEqual(h.own_pids, {os.getpid(), os.getppid()})
+        h._line("app 42 com.apple.TextEdit TextEdit")
+        h._line(f"app {os.getppid()} dev.samartomar.flow Flow")
+        self.assertEqual(h.front, (42, "com.apple.TextEdit", "TextEdit"))
+
+        with mock.patch("flow.mac_app.active", return_value=False):
+            h2 = Helper("/nonexistent")
+        self.assertEqual(h2.own_pids, {os.getpid()})
+
+    def test_helper_start_resets_state_between_starts(self):
+        h = Helper("/nonexistent", popen=mock.Mock(side_effect=OSError("fail")), own_pid=1)
+        h.keys = "ready"
+        h.held = {"ctrl"}
+        h.front = (42, "b", "n")
+        h._ready.set()
+        slot = [threading.Event(), "timeout"]
+        h._pending["1"] = slot
+        self.assertEqual(h.start(), "exited")
+        self.assertEqual(h.keys, "")
+        self.assertEqual(h.held, set())
+        self.assertIsNone(h.front)
+        self.assertFalse(h._ready.is_set())
+        self.assertEqual(h._pending, {})
+        self.assertEqual(slot[1], "exited")
+        self.assertTrue(slot[0].is_set())
+
+    def test_start_detaches_listener_when_hotkeys_not_kept(self):
+        helper = Helper("/nonexistent", own_pid=1)
+        helper.start = mock.Mock(return_value="denied")
+        helper.voiceover = False
+        helper.ask = mock.Mock(return_value="taken")
+        profile = mock.Mock(chord="ctrl+win", ask_chord="ctrl+alt+win", gesture="hold",
+                            hotkeys={}, faults=(), style_shortcuts={})
+        with mock.patch("flow.audio.mac_host_app", return_value=""):
+            hk, got = keys_mac.start(profile, lambda _line: None,
+                                     helper_factory=lambda *_a, **_kw: helper,
+                                     builder=lambda **_kw: Path("/bin/flow-keys"))
+        self.assertIsNone(hk)
+        self.assertIs(got, helper)
+        self.assertEqual(helper.listeners, [])
+
+    def test_monotonic_shortcut_ids_and_stale_voiceover_guard(self):
+        helper = Helper("/nonexistent", own_pid=1)
+        calls = []
+        helper.ask = lambda verb, ident, *args: calls.append((verb, ident, *args)) or None
+        hk = MacHotkeys(helper)
+        t1 = hk.take_shortcuts(None)
+        first_ids = list(t1._ids)
+        t2 = hk.take_shortcuts(None)
+        second_ids = list(t2._ids)
+        self.assertTrue(first_ids and second_ids)
+        self.assertGreater(min(second_ids), max(first_ids))
+
+        # Stale table must not re-register if shortcuts were replaced before worker ran.
+        calls.clear()
+        stale_table = t1
+        t1_reg = mock.Mock()
+        stale_table.register = t1_reg
+        # Call the worker directly via _voiceover_changed on stale state:
+        hk.shortcuts = stale_table
+        entered = threading.Event()
+        release = threading.Event()
+
+        def block_take():
+            with hk._shortcuts_lock:
+                entered.set()
+                release.wait(2.0)
+                hk.shortcuts = t2
+
+        blocker = threading.Thread(target=block_take)
+        blocker.start()
+        self.assertTrue(entered.wait(2.0))
+        hk._voiceover_changed(True)
+        time.sleep(0.05)
+        release.set()
+        blocker.join(2.0)
+        time.sleep(0.05)
+        t1_reg.assert_not_called()
+
+    def test_stale_compares_sha256_sidecar_even_with_newer_binary_mtime(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "flow_keys.swift"
+            binary = Path(tmp) / "flow-keys"
+            src.write_text("v1")
+            binary.write_text("bin")
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(keys_mac, "SOURCE", src), \
+                    mock.patch.object(keys_mac, "BINARY", binary), \
+                    mock.patch.object(keys_mac, "BUILD_DIR", Path(tmp)), \
+                    mock.patch.object(keys_mac, "_run",
+                                      side_effect=lambda argv, _t: (
+                                          Path(argv[argv.index("-o") + 1]).write_text("bin")
+                                          if argv[1] == "swiftc" else None,
+                                          mock.Mock(returncode=0, stdout="", stderr=""),
+                                      )[1]):
+                keys_mac.build(force=True)
+            self.assertFalse(keys_mac.stale(binary, src))
+            src.write_text("v2")
+            # Even if binary mtime is artificially newer than source, hash mismatch triggers rebuild.
+            os.utime(src, (1000, 1000))
+            os.utime(binary, (9000, 9000))
+            self.assertTrue(keys_mac.stale(binary, src))
+
+    def test_transform_escape_dispatches_asynchronously_in_order(self):
+        helper = Helper("/nonexistent", own_pid=1)
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_ask(verb, *args):
+            calls.append((verb, *args))
+            if verb == "hotkey":
+                entered.set()
+                release.wait(2.0)
+            return None
+
+        helper.ask = slow_ask
+        hk = MacHotkeys(helper)
+        t0 = time.monotonic()
+        hk.transform_escape(True)
+        hk.transform_escape(False)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.2)
+        self.assertTrue(entered.wait(2.0))
+        release.set()
+        for _ in range(100):
+            if len(calls) == 2:
+                break
+            time.sleep(0.01)
+        self.assertEqual(calls, [("hotkey", "s0", 0, "esc"), ("unhotkey", "s0")])
 
 
 if __name__ == "__main__":

@@ -153,11 +153,11 @@ let SYSTEM_DEFINED = CGEventType(rawValue: 14)!
 /// workspace observer and the paste all run on the main run loop, so one writer needs
 /// no lock — and a line Python waits for must not sit in a stdio buffer.
 func emit(_ line: String) {
-    FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!)
+    try? FileHandle.standardOutput.write(contentsOf: Data((line + "\n").utf8))
 }
 
 func die(_ message: String, _ code: Int32 = 1) -> Never {
-    FileHandle.standardError.write(("flow-keys: " + message + "\n").data(using: .utf8)!)
+    try? FileHandle.standardError.write(contentsOf: Data(("flow-keys: " + message + "\n").utf8))
     exit(code)
 }
 
@@ -238,18 +238,31 @@ final class Keys {
                 return
             }
             if code == KEY_CAPS { emit("k"); emit("K"); return }
-            let now = modsFrom(event.flags)
-            for m in MODS {
-                let was = held[m.name] ?? false
-                let isDown = now[m.name] ?? false
-                if was != isDown {
-                    held[m.name] = isDown
-                    emit((isDown ? "d " : "u ") + m.name)
-                }
-            }
+            syncMods(from: event.flags)
         default:
             break
         }
+    }
+
+    func syncMods(from flags: CGEventFlags) {
+        let now = modsFrom(flags)
+        for m in MODS {
+            let was = held[m.name] ?? false
+            let isDown = now[m.name] ?? false
+            if was != isDown {
+                held[m.name] = isDown
+                emit((isDown ? "d " : "u ") + m.name)
+            }
+        }
+    }
+
+    func resyncModifiers(from flags: CGEventFlags) {
+        let fnNow = flags.contains(.maskSecondaryFn)
+        if fnNow != fnDown {
+            fnDown = fnNow
+            emit(fnNow ? "d fn" : "u fn")
+        }
+        syncMods(from: flags)
     }
 
     /// Install a listen-only tap on the session, or say why there is none.
@@ -278,6 +291,7 @@ final class Keys {
                     // transitions. Back on at once: a chord that silently stops working
                     // mid-session is the defect `CHORD_UNAVAILABLE` exists to prevent.
                     if let t = keys.tap { CGEvent.tapEnable(tap: t, enable: true) }
+                    keys.resyncModifiers(from: CGEventSource.flagsState(.hidSystemState))
                     return Unmanaged.passUnretained(event)
                 }
                 keys.handle(type, event)
@@ -290,11 +304,7 @@ final class Keys {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         // What is held right now, so a chord already down when Flow starts is known.
-        let now = modsFrom(CGEventSource.flagsState(.hidSystemState))
-        for m in MODS where now[m.name] == true {
-            held[m.name] = true
-            emit("d " + m.name)
-        }
+        resyncModifiers(from: CGEventSource.flagsState(.hidSystemState))
         return "ready"
     }
 }
@@ -361,13 +371,22 @@ func handsOnModifiers() -> Bool {
 /// methods do not).
 func keyForV() -> CGKeyCode { keyFor(0x76, command: true) ?? KEY_ANSI_V }
 
+func unicodeLayoutData() -> Data? {
+    if let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+       let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) {
+        return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    }
+    if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+       let raw = TISGetInputSourceProperty(ascii, kTISPropertyUnicodeKeyLayoutData) {
+        return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    }
+    return nil
+}
+
 /// The key that types `char` on the layout in use, with Command held or not; nil when
 /// the layout carries no table or no key types it. `keyForV`'s lookup, for any key.
 func keyFor(_ char: UniChar, command: Bool) -> CGKeyCode? {
-    guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-          let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-    else { return nil }
-    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    guard let data = unicodeLayoutData() else { return nil }
     return data.withUnsafeBytes { buf -> CGKeyCode? in
         guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self)
         else { return nil }
@@ -462,6 +481,8 @@ var savedBoard: [[(NSPasteboard.PasteboardType, Data)]]? = nil
 /// somebody copied, and what they copied wins.
 var ourChange = -1
 var restoreTimer: Timer? = nil
+var deferredRestore = false
+var deferredClipboardCommands: [String] = []
 
 func snapshot(_ pb: NSPasteboard) -> [[(NSPasteboard.PasteboardType, Data)]] {
     (pb.pasteboardItems ?? []).map { item in
@@ -469,46 +490,68 @@ func snapshot(_ pb: NSPasteboard) -> [[(NSPasteboard.PasteboardType, Data)]] {
     }
 }
 
-func clip(_ text: String, save: Bool) {
+func clip(_ text: String, save: Bool) -> Bool {
     let pb = NSPasteboard.general
     restoreTimer?.invalidate()
     restoreTimer = nil
+    deferredRestore = false
     let owed = savedBoard != nil && pb.changeCount == ourChange
-    if !save {
-        savedBoard = nil
-    } else if !owed {
-        savedBoard = snapshot(pb)
-    }
+    let previous = (!save || owed) ? nil : snapshot(pb)
     pb.clearContents()
     let item = NSPasteboardItem()
     item.setString(text, forType: .string)
     item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-    pb.writeObjects([item])
+    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+    guard pb.writeObjects([item]) else {
+        return false
+    }
+    if !save {
+        savedBoard = nil
+    } else if !owed {
+        savedBoard = previous
+    }
     ourChange = pb.changeCount
+    return true
+}
+
+func performRestore() {
+    restoreTimer = nil
+    deferredRestore = false
+    guard let saved = savedBoard else { return }
+    savedBoard = nil
+    let pb = NSPasteboard.general
+    guard pb.changeCount == ourChange else { emit("kept"); return }
+    pb.clearContents()
+    let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    let items = saved.map { pairs -> NSPasteboardItem in
+        let item = NSPasteboardItem()
+        for (t, d) in pairs { item.setData(d, forType: t) }
+        if !pairs.contains(where: { $0.0 == transientType }) {
+            item.setData(Data(), forType: transientType)
+        }
+        return item
+    }
+    if !items.isEmpty { _ = pb.writeObjects(items) }
 }
 
 func restoreClip(after ms: Int) {
     restoreTimer?.invalidate()
+    deferredRestore = false
     restoreTimer = Timer.scheduledTimer(withTimeInterval: Double(ms) / 1000.0,
                                         repeats: false) { _ in
-        restoreTimer = nil
-        guard let saved = savedBoard else { return }
-        savedBoard = nil
-        let pb = NSPasteboard.general
-        guard pb.changeCount == ourChange else { emit("kept"); return }
-        pb.clearContents()
-        let items = saved.map { pairs -> NSPasteboardItem in
-            let item = NSPasteboardItem()
-            for (t, d) in pairs { item.setData(d, forType: t) }
-            return item
+        if pasting {
+            restoreTimer = nil
+            deferredRestore = true
+            return
         }
-        if !items.isEmpty { pb.writeObjects(items) }
+        performRestore()
     }
 }
 
 func forgetClip() {
     restoreTimer?.invalidate()
     restoreTimer = nil
+    deferredRestore = false
     savedBoard = nil
 }
 
@@ -531,10 +574,17 @@ func shot(_ ident: String, window: CGWindowID, path: String, edge: Int) {
 
 @available(macOS 14.0, *)
 func picture(window: CGWindowID, path: String, edge: Int) async -> String? {
-    guard let content = try? await SCShareableContent.excludingDesktopWindows(
-              false, onScreenWindowsOnly: false),
-          let target = content.windows.first(where: { $0.windowID == window })
-    else { return "gone" }
+    var target: SCWindow?
+    if let onScreen = try? await SCShareableContent.excludingDesktopWindows(
+        false, onScreenWindowsOnly: true) {
+        target = onScreen.windows.first(where: { $0.windowID == window })
+    }
+    if target == nil,
+       let all = try? await SCShareableContent.excludingDesktopWindows(
+           false, onScreenWindowsOnly: false) {
+        target = all.windows.first(where: { $0.windowID == window })
+    }
+    guard let target else { return "gone" }
     let filter = SCContentFilter(desktopIndependentWindow: target)
     let config = SCStreamConfiguration()
     let scale = Double(filter.pointPixelScale)
@@ -599,8 +649,8 @@ func frontWindow() -> Int {
     return 0
 }
 
-func post(_ key: CGKeyCode, command: Bool) -> Bool {
-    guard let source = CGEventSource(stateID: .privateState),
+func post(_ key: CGKeyCode, command: Bool, source: CGEventSource? = nil) -> Bool {
+    guard let source = source ?? CGEventSource(stateID: .privateState),
           let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
     else { return false }
@@ -657,11 +707,16 @@ func paste(pid: pid_t, submit: Bool, back: Int = 0, window: Int = 0,
         guard window != 0, frontWindow() == window else { return "window" }
     }
     if back > 0 {
+        guard let source = CGEventSource(stateID: .privateState) else { return "access" }
         for _ in 0..<back {
-            guard post(KEY_DELETE, command: false) else { return "access" }
+            guard post(KEY_DELETE, command: false, source: source) else { return "access" }
         }
     }
     if !v { return nil }
+    if back > 0 {
+        _ = wait(0.02, until: { false })
+        guard frontPid() == pid, window == 0 || frontWindow() == window else { return "window" }
+    }
     guard post(keyForV(), command: true) else { return "access" }
     if submit {
         // The paste lands first; without the gap both events can arrive in one turn
@@ -689,6 +744,10 @@ func command(_ line: String) {
         return
     }
     if let verb = parts.first, ["clip", "restore", "forget"].contains(verb) {
+        if pasting {
+            deferredClipboardCommands.append(line)
+            return
+        }
         guard parts.count >= 2 else { return }
         let ident = parts[1]
         switch verb {
@@ -697,7 +756,10 @@ func command(_ line: String) {
                   let data = Data(base64Encoded: parts[3]),
                   let text = String(data: data, encoding: .utf8)
             else { emit("no \(ident) usage"); return }
-            clip(text, save: parts[2] == "1")
+            guard clip(text, save: parts[2] == "1") else {
+                emit("no \(ident) clip")
+                return
+            }
         case "restore":
             guard parts.count == 3, let ms = Int(parts[2]), ms >= 0
             else { emit("no \(ident) usage"); return }
@@ -745,16 +807,29 @@ func command(_ line: String) {
         emit("no \(parts[1]) busy")
         return
     }
+    if restoreTimer != nil {
+        restoreTimer?.invalidate()
+        restoreTimer = nil
+        deferredRestore = true
+    }
     pasting = true
-    defer { pasting = false }
     let why = long
         ? paste(pid: pid, submit: parts[3] == "1", back: Int(parts[4])!,
                 window: Int(parts[5])!, v: parts[6] == "1")
         : paste(pid: pid, submit: parts[3] == "1")
+    pasting = false
     if let why = why {
         emit("no \(parts[1]) \(why)")
     } else {
         emit("ok \(parts[1])")
+    }
+    let queued = deferredClipboardCommands
+    deferredClipboardCommands.removeAll()
+    for cmd in queued {
+        command(cmd)
+    }
+    if deferredRestore {
+        performRestore()
     }
 }
 
@@ -776,6 +851,7 @@ struct FlowKeys {
     /// Arguments are checked before anything is asked of the OS, for `flow_stt`'s
     /// reason: a typo must not reach TCC, and CI must be able to run the usage line.
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
         let args = Array(CommandLine.arguments.dropFirst())
         if args == ["--check"] {
             print("listen=\(canListen() ? 1 : 0) post=\(canPost() ? 1 : 0)")

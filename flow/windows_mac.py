@@ -21,8 +21,10 @@ a raise is a dead pill.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import ctypes
 import os
+import threading
 import time
 from ctypes import POINTER, byref, c_bool, c_char_p, c_double, c_int, c_long, c_uint32, \
     c_void_p
@@ -120,11 +122,24 @@ def _number(d, name: str) -> int:
     return int(out.value) if v and cf.CFNumberGetValue(v, _SINT64, byref(out)) else 0
 
 
+_STRING_MAX_BYTES = 262144
+
+
 def _string(cfstr) -> str:
     if not cfstr:
         return ""
-    buf = ctypes.create_string_buffer(1024)
-    return buf.value.decode("utf-8", "replace") if _lib()[0].CFStringGetCString(
+    lib = _lib()
+    if lib is None:
+        return ""
+    cf = lib[0]
+    if cf.CFGetTypeID(cfstr) != cf.CFStringGetTypeID():
+        return ""
+    length = cf.CFStringGetLength(cfstr)
+    if length <= 0:
+        return ""
+    size = min(max(length * 3 + 1, 64), _STRING_MAX_BYTES)
+    buf = ctypes.create_string_buffer(size)
+    return buf.value.decode("utf-8", "replace") if cf.CFStringGetCString(
         cfstr, buf, len(buf), _UTF8) else ""
 
 
@@ -191,7 +206,7 @@ def _front_pid() -> int:
             try:
                 # This runs every frame. An app that has hung would otherwise hold the
                 # answer, and Tk's thread, for AX's default six seconds.
-                ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
+                ax.AXUIElementSetMessagingTimeout(system, AX_FRONT_TIMEOUT_SEC)
                 app = _ax_copy(system, "AXFocusedApplication")
                 if app:
                     try:
@@ -267,13 +282,36 @@ def owned_by_flow(wid) -> bool:
     return bool(wid) and window_pid(wid) in _flow_pids()
 
 
-_APPS: dict[int, tuple[str, str, str]] = {}
-#: Apps remembered by pid; past this the memory starts again (invariant 7: everything is
-#: bounded). A pid macOS reuses for another app is rare, and costs one stale name until
-#: the next restart of the cache.
+_APPS: OrderedDict[int, tuple[str, str, str]] = OrderedDict()
+_EMPTY_APPS: OrderedDict[int, float] = OrderedDict()
+_APPS_LOCK = threading.Lock()
+#: Apps remembered by pid; past this the oldest entry is evicted (LRU, invariant 7:
+#: everything is bounded). A pid macOS reuses for another app is rare, and costs one stale
+#: name until evicted.
 _APPS_MAX = 64
+_EMPTY_TTL_SEC = 1.0
 #: The longest an Accessibility question to another app may take.
 AX_TIMEOUT_SEC = 0.25
+#: Tighter timeout for per-tick focus queries on Tk's frame loop.
+AX_FRONT_TIMEOUT_SEC = 0.04
+_OBJC_POOL = None
+
+
+def _pool_fns():
+    global _OBJC_POOL
+    if _OBJC_POOL is None:
+        try:
+            objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+            push = objc.objc_autoreleasePoolPush
+            push.restype = c_void_p
+            push.argtypes = []
+            pop = objc.objc_autoreleasePoolPop
+            pop.restype = None
+            pop.argtypes = [c_void_p]
+            _OBJC_POOL = (push, pop)
+        except (OSError, AttributeError):
+            _OBJC_POOL = False
+    return _OBJC_POOL or None
 
 
 def app_names(pid: int) -> tuple[str, str, str]:
@@ -282,16 +320,27 @@ def app_names(pid: int) -> tuple[str, str, str]:
     "ghostty"), as `inject_mac.frontmost` reports it."""
     if not pid:
         return "", "", ""
-    if pid in _APPS:
-        return _APPS[pid]
+    now = time.monotonic()
+    with _APPS_LOCK:
+        if pid in _APPS:
+            _APPS.move_to_end(pid)
+            return _APPS[pid]
+        empty_until = _EMPTY_APPS.get(pid)
+        if empty_until is not None:
+            if now < empty_until:
+                return "", "", ""
+            del _EMPTY_APPS[pid]
     from .ui import _objc_send  # noqa: PLC0415
 
     got = _objc_send(c_void_p, c_int)
     obj = _objc_send(c_void_p)
     utf8 = _objc_send(c_char_p)
     names = ("", "", "")
-    if got and obj and utf8:
+    queried = bool(got and obj and utf8)
+    if queried:
         send, cls, sel = got
+        pool_fns = _pool_fns()
+        pool = pool_fns[0]() if pool_fns is not None else None
         try:
             app = send(cls(b"NSRunningApplication"),
                        sel(b"runningApplicationWithProcessIdentifier:"), pid)
@@ -306,11 +355,23 @@ def app_names(pid: int) -> tuple[str, str, str]:
                 names = (exe, text(obj[0](app, sel(b"bundleIdentifier"))),
                          text(obj[0](app, sel(b"localizedName"))))
         except (OSError, ValueError, TypeError, AttributeError):
-            pass
-    if names[0]:
-        if len(_APPS) >= _APPS_MAX:
-            _APPS.clear()
-        _APPS[pid] = names
+            queried = False
+        finally:
+            if pool is not None and pool_fns is not None:
+                pool_fns[1](pool)
+    if queried:
+        with _APPS_LOCK:
+            if any(names):
+                _EMPTY_APPS.pop(pid, None)
+                _APPS[pid] = names
+                _APPS.move_to_end(pid)
+                while len(_APPS) > _APPS_MAX:
+                    _APPS.popitem(last=False)
+            else:
+                _EMPTY_APPS[pid] = time.monotonic() + _EMPTY_TTL_SEC
+                _EMPTY_APPS.move_to_end(pid)
+                while len(_EMPTY_APPS) > _APPS_MAX:
+                    _EMPTY_APPS.popitem(last=False)
     return names
 
 
@@ -383,6 +444,7 @@ def _ax_window(wid):
             try:
                 for i in range(cf.CFArrayGetCount(windows)):
                     win = cf.CFArrayGetValueAtIndex(windows, i)
+                    ax.AXUIElementSetMessagingTimeout(win, AX_TIMEOUT_SEC)
                     f = _ax_frame(win)
                     if f and all(abs(a - b) <= _FRAME_SLACK for a, b in zip(f, w["frame"])):
                         found = cf.CFRetain(win)
@@ -437,6 +499,7 @@ def focused_editable(target=0) -> bool | None:
                 return False
             return None
         try:
+            ax.AXUIElementSetMessagingTimeout(focused, AX_TIMEOUT_SEC)
             role_value = _ax_copy(focused, "AXRole")
             try:
                 role = _string(role_value) if role_value else ""
@@ -503,6 +566,7 @@ def bring_forward(wid, wait: float = FORWARD_WAIT_SEC) -> bool:
             app = ax.AXUIElementCreateApplication(pid)
             if app:
                 try:
+                    ax.AXUIElementSetMessagingTimeout(app, AX_TIMEOUT_SEC)
                     ax.AXUIElementSetAttributeValue(
                         app, _key("AXFrontmost"), c_void_p.in_dll(cf, "kCFBooleanTrue"))
                 finally:
@@ -557,9 +621,11 @@ class _SelectedText:
                 self.cf.CFRelease(ref)
 
     def focused(self):
-        system = _lib()[2].AXUIElementCreateSystemWide()
+        ax = _lib()[2]
+        system = ax.AXUIElementCreateSystemWide()
         if not system:
             return False
+        ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
         current = _ax_copy(system, "AXFocusedUIElement")
         try:
             return bool(current and self.cf.CFEqual(current, self.element))

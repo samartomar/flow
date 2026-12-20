@@ -247,6 +247,90 @@ class TransformField(unittest.TestCase):
         self.assertFalse(target.replace("obsolete"))
         self.assertEqual(self.writes, [])
 
+    def test_string_checks_type_id_and_handles_long_strings(self):
+        # Non-CFString (AXValue) must return "" without crashing.
+        val = self.native.AXValueCreate(4, self.ctypes.byref((self.ctypes.c_long * 2)(1, 2)))
+        try:
+            self.assertEqual(wm._string(val), "")
+        finally:
+            self.cf.CFRelease(val)
+        long_text = "x" * 2500
+        s = self.string(long_text)
+        try:
+            self.assertEqual(wm._string(s), long_text)
+        finally:
+            self.cf.CFRelease(s)
+
+
+class Split9AxAndCacheFixes(unittest.TestCase):
+    def test_front_pid_uses_tight_ax_timeout_and_ax_window_sets_timeout_on_children(self):
+        cf, cg, ax = mock.Mock(), mock.Mock(), mock.Mock()
+        ax.AXIsProcessTrusted.return_value = True
+        ax.AXUIElementCreateSystemWide.return_value = 10
+        ax.AXUIElementGetPid.return_value = 0
+        with mock.patch.object(wm, "_lib", return_value=(cf, cg, ax)), \
+                mock.patch.object(wm, "_ax_copy", return_value=None), \
+                mock.patch.object(wm, "_windows", return_value=[]):
+            wm._front_pid()
+        ax.AXUIElementSetMessagingTimeout.assert_any_call(10, wm.AX_FRONT_TIMEOUT_SEC)
+
+        ax.reset_mock()
+        ax.AXUIElementCreateApplication.return_value = 20
+        cf.CFArrayGetCount.return_value = 1
+        cf.CFArrayGetValueAtIndex.return_value = 30
+        with mock.patch.object(wm, "_lib", return_value=(cf, cg, ax)), \
+                mock.patch.object(wm, "_info", return_value={"pid": 1, "frame": (0, 0, 10, 10)}), \
+                mock.patch.object(wm, "_ax_copy", return_value=99), \
+                mock.patch.object(wm, "_ax_frame", return_value=None):
+            wm._ax_window(1)
+        self.assertIn(mock.call(20, wm.AX_TIMEOUT_SEC), ax.AXUIElementSetMessagingTimeout.call_args_list)
+        self.assertIn(mock.call(30, wm.AX_TIMEOUT_SEC), ax.AXUIElementSetMessagingTimeout.call_args_list)
+
+    def test_app_names_uses_autorelease_pool_and_lru_cache_with_empty_ttl(self):
+        from collections import OrderedDict
+
+        push = mock.Mock(return_value=1234)
+        pop = mock.Mock()
+        apps_cache = OrderedDict()
+        empty_cache = OrderedDict()
+        calls = []
+
+        def fake_send(cls_or_obj, sel, *args):
+            if sel == b"runningApplicationWithProcessIdentifier:":
+                pid = args[0]
+                calls.append(pid)
+                return 0 if pid == 9999 else pid
+            if sel == b"executableURL":
+                return 1
+            if sel == b"lastPathComponent":
+                return b"App"
+            if sel in (b"bundleIdentifier", b"localizedName"):
+                return b"Val"
+            return 0
+
+        fake_utf8 = mock.Mock(side_effect=lambda o, _s: o if isinstance(o, bytes) else None)
+        with mock.patch.object(wm, "_APPS", apps_cache), \
+                mock.patch.object(wm, "_EMPTY_APPS", empty_cache), \
+                mock.patch.object(wm, "_APPS_MAX", 2), \
+                mock.patch.object(wm, "_pool_fns", return_value=(push, pop)), \
+                mock.patch("flow.ui._objc_send", side_effect=[
+                    (fake_send, lambda n: n, lambda s: s),
+                    (fake_send, None, None),
+                    (fake_utf8, None, None),
+                ] * 4):
+            self.assertEqual(wm.app_names(1), ("App", "Val", "Val"))
+            self.assertEqual(wm.app_names(2), ("App", "Val", "Val"))
+            # Touch pid 1 so pid 2 is LRU, then insert pid 3 -> pid 2 evicted.
+            self.assertEqual(wm.app_names(1), ("App", "Val", "Val"))
+            self.assertEqual(wm.app_names(3), ("App", "Val", "Val"))
+            self.assertEqual(list(apps_cache.keys()), [1, 3])
+            # Empty result is briefly cached and expires after TTL.
+            self.assertEqual(wm.app_names(9999), ("", "", ""))
+            self.assertEqual(wm.app_names(9999), ("", "", ""))
+            self.assertEqual(calls.count(9999), 1)
+        self.assertEqual(push.call_count, pop.call_count)
+        self.assertGreater(push.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

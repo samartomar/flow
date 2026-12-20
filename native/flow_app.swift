@@ -151,9 +151,15 @@ final class Core {
     var onExit: (Int32) -> Void = { _ in }
     private var pending = Data()
     private var pendingReplies: Set<String> = []
+    private var queuedRequests: [String] = []
+    private(set) var ready = false
     var onSend: ((String) -> Void)?
 
     func start(repo: String) -> String? {
+        pending.removeAll()
+        pendingReplies.removeAll()
+        queuedRequests.removeAll()
+        ready = false
         let python = repo + "/.venv/bin/python"
         guard FileManager.default.isExecutableFile(atPath: python) else {
             return "No Python at \(python). Run `uv sync` in \(repo)."
@@ -183,27 +189,57 @@ final class Core {
         p.standardError = log ?? FileHandle.nullDevice
         stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
             let chunk = h.availableData
-            DispatchQueue.main.async { self?.take(chunk, log: log) }
+            if chunk.isEmpty { h.readabilityHandler = nil }
+            DispatchQueue.main.async {
+                if let self {
+                    self.take(chunk, log: log)
+                } else if chunk.isEmpty {
+                    try? log?.close()
+                }
+            }
         }
         p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async { self?.onExit(proc.terminationStatus) }
+            DispatchQueue.main.async {
+                self?.ready = false
+                self?.pendingReplies.removeAll()
+                self?.queuedRequests.removeAll()
+                self?.onExit(proc.terminationStatus)
+            }
         }
-        do { try p.run() } catch { return "Flow could not start: \(error.localizedDescription)" }
+        do { try p.run() } catch {
+            stdout.fileHandleForReading.readabilityHandler = nil
+            try? log?.close()
+            return "Flow could not start: \(error.localizedDescription)"
+        }
         process = p
         input = stdin.fileHandleForWriting
         return nil
     }
 
     private func take(_ chunk: Data, log: FileHandle?) {
-        pending.append(chunk)
+        if !chunk.isEmpty {
+            pending.append(chunk)
+        }
         while let nl = pending.firstIndex(of: 0x0A) {
             let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
             pending.removeSubrange(pending.startIndex...nl)
             if line.hasPrefix("@flow-app ") {
                 onLine(String(line.dropFirst("@flow-app ".count)))
             } else {
-                log?.write(Data((line + "\n").utf8))
+                try? log?.write(contentsOf: Data((line + "\n").utf8))
             }
+        }
+        if chunk.isEmpty {
+            if !pending.isEmpty {
+                let line = String(decoding: pending, as: UTF8.self)
+                pending.removeAll()
+                if line.hasPrefix("@flow-app ") {
+                    onLine(String(line.dropFirst("@flow-app ".count)))
+                } else {
+                    try? log?.write(contentsOf: Data((line + "\n").utf8))
+                }
+            }
+            try? log?.close()
         }
     }
 
@@ -213,10 +249,24 @@ final class Core {
         try? input.write(contentsOf: Data((command + "\n").utf8))
     }
 
+    func markReady() {
+        ready = true
+        let queued = queuedRequests
+        queuedRequests.removeAll()
+        for line in queued {
+            send(line)
+        }
+    }
+
     func request(_ command: String) {
         let id = UUID().uuidString
         pendingReplies.insert(id)
-        send(command + "#" + id)
+        let line = command + "#" + id
+        if onSend == nil, !ready, running {
+            queuedRequests.append(line)
+            return
+        }
+        send(line)
     }
 
     func takeReply(id: String) {
@@ -226,11 +276,26 @@ final class Core {
     var running: Bool { process?.isRunning == true }
 
     func stop() {
-        guard let p = process, p.isRunning else { return }
-        send("quit")
+        ready = false
+        pendingReplies.removeAll()
+        queuedRequests.removeAll()
+        guard let p = process else {
+            try? input?.close()
+            input = nil
+            return
+        }
+        if p.isRunning {
+            send("quit")
+        }
+        try? input?.close()
+        input = nil
         let deadline = Date().addingTimeInterval(3)
         while p.isRunning && Date() < deadline { usleep(50_000) }
-        if p.isRunning { p.terminate() }
+        if p.isRunning {
+            p.terminate()
+            let termDeadline = Date().addingTimeInterval(0.5)
+            while p.isRunning && Date() < termDeadline { usleep(50_000) }
+        }
     }
 }
 
@@ -240,11 +305,21 @@ func accessLine() -> String {
     return "access \(word(micAccess())) \(word(listenAccess())) \(word(axAccess()))"
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
+    }
+}
+
 /// Flow Home in a window of Flow.app's own (Mac parity slice 4): a Mac app's settings
 /// live in the app, not in a browser tab. Only Home's own origin loads here; any other
 /// link goes to the person's browser.
 final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    typealias Origin = (scheme: String, host: String, port: Int?)
     private var expandedFrame: NSRect?
+    private(set) var expectedOrigin: Origin?
     let window: NSWindow
     let web: WKWebView
     var onAction: (String) -> Void = { _ in }
@@ -263,17 +338,26 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
         window.contentView = web
         web.navigationDelegate = self
         web.uiDelegate = self
-        web.configuration.userContentController.add(self, name: "notesSize")
+        web.configuration.userContentController.add(WeakScriptMessageHandler(self), name: "notesSize")
         window.center()
         window.setFrameAutosaveName("FlowHome")
+    }
+
+    deinit {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "notesSize")
     }
 
     /// Open at `url`, or bring the open window forward: the core moves the page itself
     /// (`take_navigate`), so a window on screen keeps what it shows.
     func show(_ url: String) {
+        if let u = URL(string: url),
+           let scheme = u.scheme?.lowercased(), ["http", "https"].contains(scheme),
+           let host = u.host?.lowercased(), ["127.0.0.1", "localhost"].contains(host) {
+            expectedOrigin = (scheme: scheme, host: host, port: u.port)
+        }
         if let target = URL(string: url), let current = web.url, !recovering,
            current.fragment == "/notes/editor", target.fragment == current.fragment,
-           target.host == current.host, target.port == current.port {
+           target.scheme == current.scheme, target.host == current.host, target.port == current.port {
             bringForward()
             return
         }
@@ -287,7 +371,8 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.webView === web,
-              HomeWindow.isHome(web.url), let compact = message.body as? Bool else { return }
+              isHome(message.frameInfo.request.url ?? web.url), isHome(web.url),
+              let compact = message.body as? Bool else { return }
         resizeNotes(compact)
     }
 
@@ -329,26 +414,40 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
         web.evaluateJavaScript("window.flowCoreStopped && window.flowCoreStopped()") { _, _ in }
     }
 
-    static func isHome(_ url: URL?) -> Bool {
-        guard let url else { return false }
-        return url.scheme == "about" || ["127.0.0.1", "localhost"].contains(url.host ?? "")
+    func isHome(_ url: URL?) -> Bool {
+        Self.isHome(url, expected: expectedOrigin)
+    }
+
+    static func isHome(_ url: URL?, expected: Origin? = nil) -> Bool {
+        guard let url, let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "about" { return url.absoluteString == "about:blank" }
+        guard let host = url.host?.lowercased(), ["127.0.0.1", "localhost"].contains(host),
+              let expected else { return false }
+        return scheme == expected.scheme && host == expected.host && url.port == expected.port
+    }
+
+    static func isExternalWebURL(_ url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if action.request.url?.scheme == "flow-action" {
-            onAction(action.request.url?.host ?? "")
+        if action.request.url?.scheme?.lowercased() == "flow-action" {
+            if action.targetFrame?.isMainFrame == true, isHome(webView.url) {
+                onAction(action.request.url?.host ?? "")
+            }
             decisionHandler(.cancel)
             return
         }
-        if HomeWindow.isHome(action.request.url) { decisionHandler(.allow); return }
-        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        if isHome(action.request.url) { decisionHandler(.allow); return }
+        if let url = action.request.url, Self.isExternalWebURL(url) { NSWorkspace.shared.open(url) }
         decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        if let url = action.request.url, Self.isExternalWebURL(url) { NSWorkspace.shared.open(url) }
         return nil
     }
 
@@ -515,11 +614,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var failureContexts: [String: String] = [:]
     var quitting = false
     var stopped: String?
-    var coreStartedAt = Date()
-    var crashDates: [Date] = []
+    var coreStartedAt: TimeInterval = ProcessInfo.processInfo.systemUptime
+    var crashDates: [TimeInterval] = []
     lazy var home = HomeWindow()
     var saidAccess = ""
     var accessTimer: Timer?
+    private var accessTimerInterval: TimeInterval = 0
     var notePermissions: () -> Void = noteGranted
     lazy var notifications: NotificationCentering = SystemNotifications()
     var openURL: (String) -> Void = open
@@ -528,6 +628,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var accessibilityAccess: () -> Access = axAccess
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        signal(SIGPIPE, SIG_IGN)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         showHealth("ready")
         UNUserNotificationCenter.current().delegate = self
@@ -544,15 +645,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         core.onExit = { [weak self] status in self?.coreEnded(status) }
         NSApp.mainMenu = editMenu()
         // The permissions as they change, for Home's first run: a switch flipped in
-        // System Settings shows there without a reload.
-        accessTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            self?.tellAccess()
-        }
+        // System Settings shows there without a reload. Slow down once all three are on.
+        updateAccessTimer()
         clearStaleGrants()
         if needsAsking() && !UserDefaults.standard.bool(forKey: "asked") {
             setUp { [weak self] in self?.startCore() }
         } else {
             startCore()
+        }
+    }
+
+    func updateAccessTimer() {
+        let allOn = microphoneAccess() == .on && inputMonitoringAccess() == .on && accessibilityAccess() == .on
+        let want: TimeInterval = allOn ? 15.0 : 1.5
+        guard accessTimer == nil || accessTimerInterval != want else { return }
+        accessTimer?.invalidate()
+        accessTimerInterval = want
+        accessTimer = Timer.scheduledTimer(withTimeInterval: want, repeats: true) { [weak self] _ in
+            self?.tellAccess()
         }
     }
 
@@ -566,6 +676,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        accessTimer?.invalidate()
+        accessTimer = nil
         quitting = true
         core.stop()
     }
@@ -582,7 +694,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             stopped = why
             showHealth("stopped")
         } else {
-            coreStartedAt = Date()
+            coreStartedAt = ProcessInfo.processInfo.systemUptime
             showHealth("ready")
         }
         saidAccess = ""
@@ -590,10 +702,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
 
     func tellAccess() {
+        updateAccessTimer()
         guard core.running else { return }
         let line = accessLine()
         if line != saidAccess {
             saidAccess = line
+            notePermissions()
             core.send(line)
         }
     }
@@ -601,6 +715,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     func heard(_ line: String) {
         let words = line.split(separator: " ").map(String.init)
         switch words.first {
+        case "ready": core.markReady()
         case "mode": if words.count > 1 { mode = words[1] }
         case "last": canPasteLast = words.count > 1 && words[1] == "1"
         case "last-text":
@@ -752,7 +867,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
         let action = response.notification.request.content.userInfo["action"] as? String ?? ""
-        runFailureAction(action)
+        await MainActor.run {
+            self.runFailureAction(action)
+        }
     }
 
     func runFailureAction(_ action: String) {
@@ -777,10 +894,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             NSApp.terminate(nil)
             return
         }
-        let ended = Date()
-        crashDates = crashDates.filter { ended.timeIntervalSince($0) <= CrashPolicy.windowSeconds }
+        let ended = ProcessInfo.processInfo.systemUptime
+        crashDates = crashDates.filter { ended - $0 <= CrashPolicy.windowSeconds }
         crashDates.append(ended)
-        let runtime = ended.timeIntervalSince(coreStartedAt)
+        let runtime = ended - coreStartedAt
         if CrashPolicy.mayRestart(runtime: runtime, crashCount: crashDates.count) {
             startCore()
             return
@@ -817,7 +934,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             self.askListen()
             self.askAX()
             let after = (listenAccess(), axAccess())
-            if after != before && (after.0 == .on || after.1 == .on) {
+            let askedTCC = before.0 == .off || before.1 == .off
+            if after != before || (askedTCC && (after.0 == .off || after.1 == .off)) {
                 let r = self.alert("Relaunch Flow",
                                    "Input Monitoring and Accessibility take effect when Flow starts again.",
                                    ["Relaunch Flow", "Later"])
@@ -874,10 +992,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
 
     func relaunch() {
+        quitting = true
+        accessTimer?.invalidate()
+        accessTimer = nil
+        core.stop()
         let path = Bundle.main.bundlePath
+        let pid = String(ProcessInfo.processInfo.processIdentifier)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", path]
+        p.arguments = [
+            "-c",
+            "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; /usr/bin/open \"$2\"",
+            "flow-relaunch", pid, path,
+        ]
         try? p.run()
         NSApp.terminate(nil)
     }
@@ -944,7 +1071,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         microphone.isEnabled = running
         let microphones = NSMenu()
         microphones.autoenablesItems = false
-        let current = menuStatus.components(separatedBy: " · ").first ?? "Microphone"
+        let firstPart = menuStatus.components(separatedBy: " · ").first ?? ""
+        let current = firstPart.isEmpty ? "Microphone" : firstPart
         add(microphones, current, nil).isEnabled = false
         add(microphones, "Change microphone…", #selector(changeMicrophone)).isEnabled = running
         microphone.submenu = microphones
@@ -1024,6 +1152,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     @objc func quit() { NSApp.terminate(nil) }
 }
 
+// Single-source copy of native/crash_policy.swift (generated by flow.supervisor.render_swift); update via flow/supervisor.py.
 // GENERATED by flow.supervisor.render_swift: one crash policy on both OSes.
 import Foundation
 
@@ -1037,6 +1166,7 @@ enum CrashPolicy {
 }
 
 #if !FLOW_APP_TESTS
+signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate

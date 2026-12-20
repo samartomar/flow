@@ -34,6 +34,12 @@ def is_native_clipboard(argv) -> bool:
     return "org.nspasteboard.ConcealedType" in " ".join(argv)
 
 
+def is_native_restore(argv) -> bool:
+    joined = " ".join(argv)
+    return ("org.nspasteboard.TransientType" in joined
+            and "org.nspasteboard.ConcealedType" not in joined)
+
+
 class Ran:
     """Records the child processes `paste` would start, and answers for them."""
 
@@ -320,6 +326,7 @@ class TestATerminalNeverRunsWhatWasDictated(unittest.TestCase):
         with mock.patch.object(inject_mac, "_run", ran):
             self.assertFalse(inject_mac.paste("\n"))
         self.assertEqual(ran.copied(), [])
+        self.assertIn("nothing left to paste", inject_mac.take_warnings()[0])
 
 
 class TestAMultiLineDraftIntoATerminalIsRefused(unittest.TestCase):
@@ -432,6 +439,7 @@ class TestTheTargetIsAskedAgainInsideTheKeystrokeScript(unittest.TestCase):
     def test_only_reverse_dns_characters_pass(self):
         self.assertTrue(inject_mac._safe_bundle("com.apple.Terminal"))
         self.assertTrue(inject_mac._safe_bundle("dev.warp.Warp-Stable"))
+        self.assertTrue(inject_mac._safe_bundle("com.example.my_app"))
         for bad in ("", "com.x\"y", "com.x\\y", "a b", "com.x\ny", "missing value"):
             with self.subTest(bad=bad):
                 self.assertFalse(inject_mac._safe_bundle(bad))
@@ -734,7 +742,7 @@ class TestTheBorrowedClipboard(unittest.TestCase):
             if argv[0] == "pbcopy":
                 self.board[0] = stdin
                 return True, ""
-            if is_native_clipboard(argv):
+            if is_native_clipboard(argv) or is_native_restore(argv):
                 self.board[0] = base64.b64decode(argv[-1]).decode("utf-8")
                 return True, ""
             if argv[0] == "osascript" and is_query(argv[-1]):
@@ -923,3 +931,106 @@ class TestTheHelpersPasteboard(unittest.TestCase):
                / "flow_keys.swift").read_text(encoding="utf-8")
         self.assertIn("pasteboardItems", src)
         self.assertIn("changeCount == ourChange", src)
+
+
+class TestClipboardAndConcurrencyFixes(unittest.TestCase):
+    def setUp(self):
+        inject_mac.take_warnings()
+        self.addCleanup(inject_mac.take_warnings)
+        self.addCleanup(inject_mac.use_helper, None)
+        self.addCleanup(inject_mac._release)
+
+    def test_jxa_false_stdout_is_treated_as_clipboard_failure(self):
+        with mock.patch.object(inject_mac, "_run", return_value=(True, "false\n")):
+            self.assertFalse(inject_mac.set_clipboard_text("hello"))
+        self.assertIn("could not reach the clipboard", inject_mac.take_warnings()[0])
+
+    def test_dictation_and_restore_include_transient_type(self):
+        self.assertIn("org.nspasteboard.TransientType", inject_mac._CLIPBOARD_JXA)
+        self.assertIn("org.nspasteboard.TransientType", inject_mac._RESTORE_CLIPBOARD_JXA)
+        self.assertNotIn("org.nspasteboard.ConcealedType", inject_mac._RESTORE_CLIPBOARD_JXA)
+
+    def test_helper_route_warns_when_prepare_strips_all_characters(self):
+        helper = FakeHelper(front=(7, "com.apple.Terminal", "Terminal"))
+        inject_mac.use_helper(helper)
+        self.assertFalse(inject_mac.paste("\n"))
+        self.assertEqual(helper.clips, [])
+        self.assertIn("nothing left to paste", inject_mac.take_warnings()[0])
+
+    def test_restore_worker_releases_lock_during_pbpaste_and_rechecks_pending(self):
+        import threading
+
+        pbpaste_entered = threading.Event()
+        allow_pbpaste = threading.Event()
+        pbcopy_calls = []
+
+        def run(argv, stdin=None):
+            if argv[0] == "pbpaste":
+                pbpaste_entered.set()
+                allow_pbpaste.wait(2.0)
+                return True, "first"
+            if is_native_restore(argv) or argv[0] == "pbcopy":
+                pbcopy_calls.append(argv)
+                return True, ""
+            return True, ""
+
+        with mock.patch.object(inject_mac, "_run", run), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.01):
+            with inject_mac._BORROWED.lock:
+                inject_mac._BORROWED.written = "first"
+            inject_mac._restore_later("owed")
+            self.assertTrue(pbpaste_entered.wait(2.0))
+            # Must not deadlock/block _borrow while pbpaste is in flight.
+            borrowed = []
+            t = threading.Thread(target=lambda: borrowed.append(inject_mac._borrow(True)))
+            t.start()
+            t.join(1.0)
+            self.assertFalse(t.is_alive(), "_borrow blocked on _BORROWED.lock during pbpaste")
+            self.assertEqual(borrowed, ["owed"])
+            # Cancel pending while pbpaste is still blocked, then unblock.
+            inject_mac._release()
+            allow_pbpaste.set()
+            worker = inject_mac._BORROWED.worker
+            if worker is not None:
+                worker.join(2.0)
+        self.assertEqual(pbcopy_calls, [])
+
+    def test_helper_route_serializes_clip_paste_restore_across_threads(self):
+        import threading
+
+        events = []
+        first_in_paste = threading.Event()
+        release_paste = threading.Event()
+
+        class ConcurrentHelper:
+            alive = True
+            front = (42, "com.apple.TextEdit", "TextEdit")
+
+            def __init__(self):
+                self._paste_lock = threading.RLock()
+
+            def clipboard(self, verb, *args):
+                label = base64.b64decode(args[1]).decode() if verb == "clip" else verb
+                events.append((verb, label))
+                return None
+
+            def paste(self, pid, submit=False, **kw):
+                events.append(("paste", len(events)))
+                if not first_in_paste.is_set():
+                    first_in_paste.set()
+                    release_paste.wait(2.0)
+                return None
+
+        helper = ConcurrentHelper()
+        inject_mac.use_helper(helper)
+        t1 = threading.Thread(target=inject_mac.paste, args=("one",))
+        t2 = threading.Thread(target=inject_mac.paste, args=("two",))
+        t1.start()
+        self.assertTrue(first_in_paste.wait(2.0))
+        t2.start()
+        time.sleep(0.05)
+        release_paste.set()
+        t1.join(2.0)
+        t2.join(2.0)
+        self.assertEqual([e[0] for e in events],
+                         ["clip", "paste", "restore", "clip", "paste", "restore"])

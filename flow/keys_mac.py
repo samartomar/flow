@@ -105,42 +105,68 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
 
 
 def stale(binary: Path | None = None, source: Path | None = None) -> bool:
-    """Whether the binary is missing or older than its source.
+    """Whether the binary is missing, its recorded source hash mismatches, or it is older
+    than its source.
 
     `native.build` checks existence only, which means a helper built before a fix keeps
-    running the bug until somebody deletes `~/.flow/bin` by hand. A `git pull` touches
-    the source's mtime, so comparing the two rebuilds exactly when there is something
-    new to build.
+    running the bug until somebody deletes `~/.flow/bin` by hand. Comparing the recorded
+    `flow-keys.sha256` sidecar (falling back to mtime for legacy binaries) detects source
+    changes reliably across git checkouts and clock skew.
     """
+    import hashlib
+
     # Read at call time, not bound as defaults: a default is fixed at import, so a
     # patched `BINARY` (the tests) would still be judged against the real ~/.flow/bin.
     binary = BINARY if binary is None else binary
     source = SOURCE if source is None else source
     try:
-        return binary.stat().st_mtime < source.stat().st_mtime
+        b_stat = binary.stat()
+        s_stat = source.stat()
     except OSError:
         return True
+    stamp = binary.with_name("flow-keys.sha256")
+    if stamp.is_file():
+        try:
+            want = hashlib.sha256(source.read_bytes()).hexdigest()
+            have = stamp.read_text(encoding="utf-8").strip()
+            return want != have
+        except OSError:
+            return True
+    return b_stat.st_mtime < s_stat.st_mtime
 
 
 def bundled(source: Path | None = None) -> Path | None:
     """The helper Flow.app carries (`FLOW_KEYS`), when it was built from this source.
 
     Flow.app is built once and the repo moves on, so the copy inside it is trusted only
-    while the hash `scripts/build_mac_app.py` recorded beside it is the hash of the
-    source here; otherwise the usual compile into `~/.flow/bin` runs."""
+    when running under Flow.app (`mac_app.active()`) and while the source/binary digests
+    recorded beside it match; otherwise the usual compile into `~/.flow/bin` runs."""
     import hashlib
+    from . import mac_app
 
+    if not mac_app.active():
+        return None
     path = os.environ.get("FLOW_KEYS", "")
     if not path:
         return None
     binary = Path(path)
+    if not os.access(binary, os.X_OK):
+        return None
     stamp = binary.parent.parent / "Resources" / "flow-keys.sha256"
+    bin_stamp = binary.parent.parent / "Resources" / "flow-keys-bin.sha256"
     try:
         want = stamp.read_text(encoding="utf-8").strip()
         have = hashlib.sha256((source or SOURCE).read_bytes()).hexdigest()
+        if want != have:
+            return None
+        if bin_stamp.is_file():
+            want_bin = bin_stamp.read_text(encoding="utf-8").strip()
+            have_bin = hashlib.sha256(binary.read_bytes()).hexdigest()
+            if want_bin != have_bin:
+                return None
     except OSError:
         return None
-    return binary if want == have and os.access(binary, os.X_OK) else None
+    return binary
 
 
 def build(force: bool = False, on_compile=None) -> Path:
@@ -187,6 +213,15 @@ def build(force: bool = False, on_compile=None) -> Path:
             detail = (built.stderr or built.stdout or "").strip().splitlines()
             raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
         os.replace(partial, BINARY)
+        import hashlib
+
+        stamp = BINARY.with_name("flow-keys.sha256")
+        tmp_stamp = BINARY.with_name(f"flow-keys.sha256.{os.getpid()}.partial")
+        tmp_stamp.write_text(
+            hashlib.sha256(SOURCE.read_bytes()).hexdigest() + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_stamp, stamp)
         return BINARY
 
 
@@ -415,9 +450,20 @@ class Helper:
         self.binary = Path(binary) if binary else BINARY
         self.tap = tap
         self._popen = popen
-        #: Flow's own pid: the Tk window belongs to this Python process, so an `app`
-        #: line naming it is Flow coming to the front, never a paste target.
-        self.own_pid = os.getpid() if own_pid is None else own_pid
+        #: Flow's own pids: the Tk window belongs to this Python process, and under
+        #: Flow.app its parent is Flow.app's own process, so an `app` line naming either
+        #: is Flow coming to the front, never a paste target.
+        if own_pid is None:
+            from . import mac_app
+
+            pid = os.getpid()
+            self.own_pid = pid
+            self.own_pids = {pid}
+            if mac_app.active():
+                self.own_pids.add(os.getppid())
+        else:
+            self.own_pid = own_pid
+            self.own_pids = {own_pid}
         self.proc = None
         #: `ready`, `denied`, `refused`, `off`, or "" before the helper has said.
         self.keys = ""
@@ -446,9 +492,11 @@ class Helper:
         self._lock = threading.Lock()
         self._pending: dict[str, list] = {}
         self._next = 0
+        self._shortcut_seq = 0
         #: One paste at a time: two Cmd-Vs interleaved over one pipe would be answered
         #: in an order nobody could match up, and the clipboard is one thing anyway.
-        self._paste_lock = threading.Lock()
+        #: Re-entrant so `inject_mac` can hold it across clip -> paste -> restore/forget.
+        self._paste_lock = threading.RLock()
         self._thread: threading.Thread | None = None
 
     # -- lifecycle --------------------------------------------------------------
@@ -457,6 +505,12 @@ class Helper:
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def next_shortcut_id(self) -> int:
+        """Allocate a monotonic positive Carbon shortcut ID for this helper."""
+        with self._lock:
+            self._shortcut_seq += 1
+            return self._shortcut_seq
+
     def start(self, timeout: float = START_TIMEOUT_SEC) -> str:
         """Start the helper and wait for it to say whether it has a tap.
 
@@ -464,6 +518,18 @@ class Helper:
         `timeout` when it never said one. Never raises: every failure is a word the
         caller turns into a startup line.
         """
+        self._ready.clear()
+        self.keys = ""
+        self.held.clear()
+        self.front = None
+        self.listen = None
+        self.post = None
+        self.voiceover = None
+        with self._lock:
+            pending, self._pending = self._pending, {}
+        for slot in pending.values():
+            slot[1] = "exited"
+            slot[0].set()
         argv = [str(self.binary)] + ([] if self.tap else ["--no-tap"])
         try:
             self.proc = self._popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -559,7 +625,7 @@ class Helper:
                 pid = int(fields[0])
             except ValueError:
                 return
-            if pid == self.own_pid:
+            if pid in self.own_pids:
                 return
             bundle = "" if fields[1] == "-" else fields[1]
             self.front = (pid, bundle, fields[2] if len(fields) > 2 else "")
@@ -808,8 +874,12 @@ class MacShortcuts:
                     name = _key_name(binding[1])
                     if not name:
                         continue
-                    self._next += 1
-                    n = self._next
+                    alloc = getattr(self.helper, "next_shortcut_id", None)
+                    if callable(alloc):
+                        n = alloc()
+                    else:
+                        self._next += 1
+                        n = self._next
                     why = self.helper.ask("hotkey", f"s{n}", binding[0], name)
                     if why is None:
                         self._ids[n] = action
@@ -819,6 +889,10 @@ class MacShortcuts:
                 else:
                     self.failed.append(action)
             self.clashes = system_clashes(self.taken)
+
+    def release(self) -> None:
+        with self._lock:
+            self._release()
 
     def _release(self) -> None:
         for n in list(self._ids):
@@ -831,7 +905,8 @@ class MacShortcuts:
         self.clashes = {}
 
     def pressed(self, n: int) -> str | None:
-        action = self._ids.get(n)
+        with self._lock:
+            action = self._ids.get(n)
         if action:
             self.presses.put(action)
         return action
@@ -886,6 +961,10 @@ class MacHotkeys:
         self.shortcuts: MacShortcuts | None = None
         self.ignored: list[str] = []
         self.altgr_lines: list[str] = []
+        self._shortcuts_lock = threading.Lock()
+        self._escape_lock = threading.Lock()
+        self._escape_queue: queue.Queue = queue.Queue()
+        self._escape_thread: threading.Thread | None = None
         helper.listeners.append(self._on_key)
 
     @property
@@ -898,31 +977,58 @@ class MacHotkeys:
 
     def take_shortcuts(self, overrides: dict | None, bindings: dict | None = None) -> MacShortcuts:
         """Register the shortcut table through the helper, as `Hotkeys.start` does."""
-        self.shortcuts = MacShortcuts(self.helper, self.presses, overrides, bindings)
-        self.ignored = self.shortcuts.ignored
-        self.shortcuts.register()
-        return self.shortcuts
+        with self._shortcuts_lock:
+            if self.shortcuts is not None:
+                self.shortcuts.release()
+            table = MacShortcuts(self.helper, self.presses, overrides, bindings)
+            self.shortcuts = table
+            self.ignored = table.ignored
+            table.register()
+            return table
 
     def _voiceover_changed(self, on: bool) -> None:
         """Off the reader thread: registering waits for answers that thread reads."""
         table = self.shortcuts
         if table is None:
             return
-        threading.Thread(target=table.register, args=(on,), daemon=True,
-                         name="flow-shortcuts").start()
+
+        def run() -> None:
+            with self._shortcuts_lock:
+                if table is self.shortcuts:
+                    table.register(on)
+
+        threading.Thread(target=run, daemon=True, name="flow-shortcuts").start()
 
     @property
     def hook(self) -> MacHook | None:
         """The paste run's hook, only while the helper's tap is running."""
         return self._hook if self.helper.keys == "ready" else None
 
+    def _escape_worker(self) -> None:
+        while True:
+            item = self._escape_queue.get()
+            if item is None:
+                return
+            try:
+                verb, args = item
+                self.helper.ask(verb, *args)
+            except Exception:
+                pass
+
     def transform_escape(self, enabled: bool) -> None:
         # Normal shortcut IDs start at 1. Reserve 0 only while a rewrite is running.
         if enabled:
             self.transform_cancelled.clear()
-            self.helper.ask("hotkey", "s0", 0, "esc")
+            cmd = ("hotkey", ("s0", 0, "esc"))
         else:
-            self.helper.ask("unhotkey", "s0")
+            cmd = ("unhotkey", ("s0",))
+        with self._escape_lock:
+            if self._escape_thread is None or not self._escape_thread.is_alive():
+                self._escape_thread = threading.Thread(
+                    target=self._escape_worker, daemon=True, name="flow-escape"
+                )
+                self._escape_thread.start()
+        self._escape_queue.put(cmd)
 
     def _on_key(self, kind: str, name) -> None:
         if kind == "h" and name == 0:
@@ -930,8 +1036,9 @@ class MacHotkeys:
             self.presses.put("cancel_transform")
             return
         if kind == "h":
-            if self.shortcuts is not None:
-                self._hook.feed(kind, self.shortcuts.pressed(name))
+            table = self.shortcuts
+            if table is not None:
+                self._hook.feed(kind, table.pressed(name))
             return
         if kind == "vo":
             self._voiceover_changed(bool(name))
@@ -951,7 +1058,15 @@ class MacHotkeys:
             except queue.Empty:
                 return out
 
+    def detach(self) -> None:
+        try:
+            self.helper.listeners.remove(self._on_key)
+        except (AttributeError, ValueError):
+            pass
+
     def stop(self) -> None:
+        self.detach()
+        self._escape_queue.put(None)
         self.helper.stop()
 
 
@@ -1064,9 +1179,13 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
         from .audio import mac_host_app
 
         say(name_host(DENIED_LINE, mac_host_app()))
+        if shortcuts_only is None:
+            hotkeys.detach()
         return shortcuts_only, helper
     if status != "ready":
         say(REFUSED_LINE)
+        if shortcuts_only is None:
+            hotkeys.detach()
         return shortcuts_only, helper
 
     talk = None
@@ -1128,6 +1247,7 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
             hotkeys.ask_chord = ask
             say(ASK_LINE.format(keys=ask.describe()))
     if hotkeys.chord is None and hotkeys.ask_chord is None and not hotkeys.chosen:
+        hotkeys.detach()
         return None, helper
     if trace is not None:
         for chord in (hotkeys.chord, hotkeys.fn_chord, hotkeys.ask_chord):

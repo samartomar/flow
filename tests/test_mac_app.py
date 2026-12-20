@@ -525,5 +525,128 @@ class OnlyFlowAppAsks(unittest.TestCase):
         self.assertNotIn("kAXTrustedCheckOptionPrompt", code)
 
 
+class Split9MacAppAndBuildFixes(unittest.TestCase):
+    def test_early_open_home_is_buffered_until_attach(self):
+        lk, out = link()
+        self.assertTrue(lk.dispatch("open-home#req-1"))
+        self.assertNotIn("no_surface", out.getvalue())
+        s = FakeSurface()
+        lk.attach(s)
+        lk.poll(s)
+        self.assertEqual(s.calls, ["home"])
+        self.assertIn("@flow-app ok req-1", out.getvalue().splitlines())
+
+    def test_eof_in_read_enqueues_quit_when_active(self):
+        lk = mac_app.Link(stdin=io.StringIO("show-pill\n"), stdout=io.StringIO())
+        with mock.patch.object(mac_app, "active", return_value=True):
+            lk._read()
+        self.assertEqual([lk.commands.get_nowait(), lk.commands.get_nowait()],
+                         ["show-pill", "quit"])
+
+    def test_report_caches_target_name_and_skips_unchanged_idle_snapshots(self):
+        lk, _out = link()
+        s = FakeSurface()
+        s.paste_target = 101
+        lk.attach(s)
+        with mock.patch.object(mac_app, "target_name", return_value="Terminal") as tn, \
+                mock.patch("flow.snapshot.build_snapshot",
+                           wraps=__import__("flow.snapshot", fromlist=["build_snapshot"]).build_snapshot) as bs:
+            lk.report()
+            lk.report()
+            lk.report()
+            self.assertEqual(tn.call_count, 1)
+            self.assertEqual(bs.call_count, 1)
+            s.paste_target = 202
+            lk.report()
+            self.assertEqual(tn.call_count, 2)
+            self.assertEqual(bs.call_count, 1)
+            s.session.failures = [{"code": "mic_gone"}]
+            lk.report()
+            self.assertEqual(bs.call_count, 2)
+
+    def test_fingerprint_includes_icon_bytes(self):
+        import tempfile
+
+        plist = plistlib.dumps(build_mac_app.info_plist("0"))
+        with tempfile.TemporaryDirectory() as tmp:
+            icon = Path(tmp) / "flow.ico"
+            icon.write_bytes(b"icon-a")
+            with mock.patch.object(build_mac_app, "ICON", icon):
+                fp1 = build_mac_app.fingerprint(plist)
+                icon.write_bytes(b"icon-b")
+                fp2 = build_mac_app.fingerprint(plist)
+        self.assertNotEqual(fp1, fp2)
+
+    def test_build_signs_flow_keys_writes_digests_and_respects_custom_dest(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dest = tmp_path / "Custom" / "Flow.app"
+            dest.parent.mkdir(parents=True)
+            # Broken symlink at dest must be replaced cleanly.
+            dest.symlink_to(tmp_path / "nonexistent-target")
+            cfg = tmp_path / "flow-app.json"
+            signed_targets = []
+
+            def fake_run(argv, **_kw):
+                if argv[0] == "xcrun" and argv[1] == "swiftc":
+                    out = Path(argv[argv.index("-o") + 1])
+                    out.write_bytes(b"macho-" + out.name.encode())
+                    os.chmod(out, 0o755)
+                elif argv[0] == "codesign":
+                    ident = argv[argv.index("--identifier") + 1]
+                    signed_targets.append((ident, Path(argv[-1]).name))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(build_mac_app, "CONFIG", cfg), \
+                    mock.patch.object(build_mac_app, "sign_args", return_value=["--sign", "Id"]), \
+                    mock.patch.object(build_mac_app, "make_icns", return_value=None), \
+                    mock.patch.object(build_mac_app.subprocess, "run", side_effect=fake_run):
+                self.assertTrue(build_mac_app.build(dest, force=True))
+            self.assertFalse(cfg.exists())
+            self.assertFalse(dest.is_symlink())
+            self.assertEqual(signed_targets, [
+                ("dev.samartomar.flow.keys", "flow-keys"),
+                ("dev.samartomar.flow", "Flow.app"),
+            ])
+            self.assertTrue((dest / "Contents" / "Resources" / "flow-keys.sha256").is_file())
+            self.assertTrue((dest / "Contents" / "Resources" / "flow-keys-bin.sha256").is_file())
+
+    def test_keychain_uses_private_permissions_and_atomic_password_write(self):
+        import stat
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signing = Path(tmp) / "signing"
+            with mock.patch.object(build_mac_app, "SIGNING", signing), \
+                    mock.patch.object(build_mac_app.subprocess, "run",
+                                      return_value=mock.Mock(returncode=0)):
+                got = build_mac_app._keychain()
+            self.assertIsNotNone(got)
+            secret = signing / "keychain-password"
+            self.assertEqual(stat.S_IMODE(signing.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
+
+    def test_flow_app_swift_hardening_fixes_present(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for needle in (
+            "signal(SIGPIPE, SIG_IGN)",
+            "pending.removeAll()",
+            "h.readabilityHandler = nil",
+            "try? log?.close()",
+            "await MainActor.run",
+            "ProcessInfo.processInfo.systemUptime",
+            "WeakScriptMessageHandler",
+            "expectedOrigin",
+            "isExternalWebURL",
+            "action.targetFrame?.isMainFrame == true",
+            "updateAccessTimer()",
+            'let current = firstPart.isEmpty ? "Microphone" : firstPart',
+        ):
+            self.assertIn(needle, swift)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@ exact path through System Settings, rather than left as a silent no-op (invarian
 """
 
 import base64
+import contextlib
 import subprocess
 import threading
 import time
@@ -292,7 +293,7 @@ def prepare(text: str, name: str, bundle: str) -> tuple[str, str]:
 
 #: What a bundle identifier may contain before Flow will spell it into AppleScript.
 _BUNDLE_CHARS = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"
 )
 
 
@@ -331,20 +332,40 @@ function run(argv) {
   const text = $.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding);
   item.setStringForType(text, "public.utf8-plain-text");
   item.setDataForType($.NSData.data, "org.nspasteboard.ConcealedType");
-  return board.writeObjects([item]);
+  item.setDataForType($.NSData.data, "org.nspasteboard.TransientType");
+  return board.writeObjects([item]) ? "true" : "false";
+}
+'''
+
+_RESTORE_CLIPBOARD_JXA = r'''
+function run(argv) {
+  ObjC.import("AppKit");
+  const board = $.NSPasteboard.generalPasteboard;
+  board.clearContents;
+  const item = $.NSPasteboardItem.alloc.init;
+  const bytes = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);
+  const text = $.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding);
+  item.setStringForType(text, "public.utf8-plain-text");
+  item.setDataForType($.NSData.data, "org.nspasteboard.TransientType");
+  return board.writeObjects([item]) ? "true" : "false";
 }
 '''
 
 
-def set_clipboard_text(text: str, *, exclude_history: bool = True) -> bool:
+def set_clipboard_text(text: str, *, exclude_history: bool = True,
+                       transient: bool = False) -> bool:
     """Write text to the native pasteboard, concealed unless it is being restored.
 
     Tk owns its selection only while the interpreter lives. `pbcopy` persists but cannot
-    carry `org.nspasteboard.ConcealedType`, so dictation uses NSPasteboard through JXA.
+    carry `org.nspasteboard.ConcealedType` / `TransientType`, so dictation and restore
+    use NSPasteboard through JXA.
     """
-    if exclude_history:
+    if exclude_history or transient:
+        script = _CLIPBOARD_JXA if exclude_history else _RESTORE_CLIPBOARD_JXA
         payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
-        ok, reason = _run(["osascript", "-l", "JavaScript", "-e", _CLIPBOARD_JXA, payload])
+        ok, reason = _run(["osascript", "-l", "JavaScript", "-e", script, payload])
+        if ok and reason.strip().lower() == "false":
+            ok, reason = False, "pasteboard writeObjects failed"
     else:
         ok, reason = _run(["pbcopy"], stdin=text)
     if not ok:
@@ -448,20 +469,32 @@ def _restore_worker() -> None:
         with _BORROWED.lock:
             wait = _BORROWED.due - time.monotonic()
             if wait <= 0:
-                owed, written = _BORROWED.owed, _BORROWED.written
-                _BORROWED.pending = False
-                _BORROWED.owed = None
+                if not _BORROWED.pending or _BORROWED.owed is None:
+                    _BORROWED.pending = False
+                    _BORROWED.owed = None
+                    _BORROWED.worker = None
+                    return
+        if wait > 0:
+            time.sleep(wait)
+            continue
+        now = get_clipboard_text()
+        with _BORROWED.lock:
+            if not _BORROWED.pending or _BORROWED.owed is None:
                 _BORROWED.worker = None
-                if owed is None:
-                    return
-                now = get_clipboard_text()
-                if now is not None and written is not None and now != written:
-                    _warn("kept what you copied since - the clipboard Flow borrowed was "
-                          "not put back")
-                    return
-                set_clipboard_text(owed, exclude_history=False)
                 return
-        time.sleep(wait)
+            if _BORROWED.due - time.monotonic() > 0:
+                continue
+            owed, written = _BORROWED.owed, _BORROWED.written
+            kept = now is not None and written is not None and now != written
+            _BORROWED.pending = False
+            _BORROWED.owed = None
+            _BORROWED.worker = None
+        if kept:
+            _warn("kept what you copied since - the clipboard Flow borrowed was "
+                  "not put back")
+            return
+        set_clipboard_text(owed, exclude_history=False, transient=True)
+        return
 
 
 # -- the helper route -------------------------------------------------------------------
@@ -471,6 +504,7 @@ def _restore_worker() -> None:
 #: against, and a third argument would be one more thing Windows' `inject.paste` had to
 #: accept and ignore.
 _helper = None
+_helper_paste_lock = threading.RLock()
 
 
 def use_helper(helper) -> None:
@@ -533,8 +567,10 @@ def _take_back(text: str, remove: str, hwnd, restore_clipboard: bool,
               if aimed is None else "not changed: the key helper is not running")
         return False
     if not text:
-        return _helper_answer(helper.paste(aimed[0], back=count, window=int(hwnd), v=False),
-                              aimed[2], "not changed")
+        helper_lock = getattr(helper, "_paste_lock", None) or contextlib.nullcontext()
+        with _helper_paste_lock, helper_lock:
+            return _helper_answer(helper.paste(aimed[0], back=count, window=int(hwnd), v=False),
+                                  aimed[2], "not changed")
     return _paste_with_helper(helper, text, restore_clipboard, submit, aimed,
                               back=count, window=int(hwnd))
 
@@ -572,6 +608,7 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
     pid, bundle, name = front or helper.front
     text, hazard = prepare(text, name, bundle)
     if not text:
+        _warn(f"{refused}: nothing left to paste")
         return False
     if submit and hosts_terminal(bundle) and chr(10) in text:
         # Windows' `paste`: a terminal may be focused inside the editor, and Return
@@ -581,32 +618,34 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
               "focused, and Return would run every line - press it yourself")
     # The pasteboard is the helper's (NSPasteboard): every type of what was there is
     # kept, not only text, and put back only while nobody has copied since.
-    if helper.clipboard("clip", 1 if restore_clipboard else 0,
-                        base64.b64encode(text.encode("utf-8")).decode("ascii")) is not None:
-        _warn(f"{refused}: could not take the clipboard")
-        return False
-    if hazard:
-        _warn(f"{refused}: {hazard} - the text is on the clipboard, so Cmd-V is yours")
+    helper_lock = getattr(helper, "_paste_lock", None) or contextlib.nullcontext()
+    with _helper_paste_lock, helper_lock:
+        if helper.clipboard("clip", 1 if restore_clipboard else 0,
+                            base64.b64encode(text.encode("utf-8")).decode("ascii")) is not None:
+            _warn(f"{refused}: could not take the clipboard")
+            return False
+        if hazard:
+            _warn(f"{refused}: {hazard} - the text is on the clipboard, so Cmd-V is yours")
+            helper.clipboard("forget")
+            return False
+        options = {"window": window} if window else {}
+        if back:
+            options["back"] = back
+        why = helper.paste(pid, submit=submit, **options)
+        if why is None or why == "submit":
+            if why == "submit":
+                _warn("pasted, but not submitted: the window changed after the paste")
+            if restore_clipboard:
+                helper.clipboard("restore", HELPER_RESTORE_MS)
+            return True
         helper.clipboard("forget")
+        if why == "access":
+            _warn(permission_note())
+            return False
+        reason = keys_mac.PASTE_REASONS.get(why) or f"the key helper said {why}"
+        _warn(f"{refused}: {reason.format(name=name or 'that app')}"
+              " - the text is on the clipboard, so Cmd-V puts it in")
         return False
-    options = {"window": window} if window else {}
-    if back:
-        options["back"] = back
-    why = helper.paste(pid, submit=submit, **options)
-    if why is None or why == "submit":
-        if why == "submit":
-            _warn("pasted, but not submitted: the window changed after the paste")
-        if restore_clipboard:
-            helper.clipboard("restore", HELPER_RESTORE_MS)
-        return True
-    helper.clipboard("forget")
-    if why == "access":
-        _warn(permission_note())
-        return False
-    reason = keys_mac.PASTE_REASONS.get(why) or f"the key helper said {why}"
-    _warn(f"{refused}: {reason.format(name=name or 'that app')}"
-          " - the text is on the clipboard, so Cmd-V puts it in")
-    return False
 
 
 def paste(
@@ -703,6 +742,7 @@ def _paste_with_osascript(text: str, restore_clipboard: bool, submit: bool) -> b
     # order `inject.paste` uses and for the same reason.
     text, hazard = prepare(text, name, bundle)
     if not text:
+        _warn("not pasted: nothing left to paste")
         return False
 
     # The bundle id is about to be spelled into AppleScript source, so it is checked
