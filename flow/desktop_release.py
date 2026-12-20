@@ -11,18 +11,14 @@ import tempfile
 from urllib.request import urlopen
 
 from .deskdive import Binary, DeskDiveError
+from .desktop_versions import DEFAULT, SUPPORTED
 
 RELEASES = "https://github.com/lymvista/deskdive/releases"
 FEED = "https://api.github.com/repos/lymvista/deskdive/releases/latest"
 TARGET = Path.home() / ".local/bin/deskdive"
-VERSION = "0.4.1"
-ARCHIVE = "ac26897444fafcc3293e45ff486a774e16a71e9b2b8cd2c8c7f46e4036376ee3"
-DIGEST = "f5eef29ac5415812319df50666b694e8b076ed087e1876c08d68b1b45041c39f"
-UPSTREAM = {
-    "51aa27048815f0117f7ed1f692b6c781e548de7f3c57eb570b8b224c707956e8": "0.3.0",
-    "8752453a86e7cd00d11f558a6fa30bfa57aa1dad3a5ef07be8439a9c78464ce4": "0.4.0",
-    DIGEST: VERSION,
-}
+VERSION = DEFAULT
+DIGEST = SUPPORTED[VERSION].executable
+UPSTREAM = {release.executable: version for version, release in SUPPORTED.items()}
 # Playback acknowledgements are a native extension, independent of the MCP version.
 TALKBACK_BUILDS = {
     "d2624f7eacf5a2d4e7dfc70da6ae90251538f639f509c80cd65fbbcd4fa394d2": "0.4.0",
@@ -53,19 +49,24 @@ def latest():
 
 
 def _check_target():
-    if TARGET.is_symlink() or (TARGET.exists() and Binary.approve(TARGET).sha256 not in UPSTREAM):
+    current = Binary.approve(TARGET) if TARGET.exists() and not TARGET.is_symlink() else None
+    if TARGET.is_symlink() or (current and current.sha256 not in UPSTREAM):
         raise DeskDiveError("Only upstream installations can be updated in place.")
+    return current
 
 
-def install():
+def install(version=VERSION):
     """Never replace an unknown executable, symlink or package manager install."""
+    if not isinstance(version, str) or version not in SUPPORTED:
+        raise DeskDiveError("Unsupported DeskDive version.")
+    release = SUPPORTED[version]
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise DeskDiveError("Requires Apple silicon.")
-    _check_target()
-    url = f"{RELEASES}/download/v{VERSION}/deskdive-aarch64-apple-darwin.tar.gz"
+    previous = _check_target()
+    url = f"{RELEASES}/download/v{version}/deskdive-aarch64-apple-darwin.tar.gz"
     with urlopen(url, timeout=30) as response:
         archive = response.read(32 * 1024 * 1024)
-    if hashlib.sha256(archive).hexdigest() != ARCHIVE:
+    if hashlib.sha256(archive).hexdigest() != release.archive:
         raise DeskDiveError("DeskDive archive verification failed.")
     TARGET.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TARGET.parent) as folder:
@@ -77,8 +78,9 @@ def install():
             staged.write_bytes(package.extractfile(member).read())
         staged.chmod(0o755)
         binary = Binary.approve(staged)
-        if binary.sha256 != DIGEST or asyncio.run(binary.check()) != VERSION:
+        if binary.sha256 != release.executable or asyncio.run(binary.check()) != version:
             raise DeskDiveError("DeskDive executable verification failed.")
-        _check_target()
+        if _check_target() != previous:
+            raise DeskDiveError("DeskDive changed during the download.")
         staged.replace(TARGET)
-    return Binary(TARGET, DIGEST)
+    return Binary(TARGET.resolve(), release.executable)

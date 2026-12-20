@@ -288,21 +288,26 @@
     });
     const status = !d.enabled ? "Off · Your setup is saved" : !d.version ?
       (d.found ? "Installed · Connect to continue" : "Not installed · A separate app for desktop control") :
-      `${d.version} · ${d.ready ? "Ready" : d.probing ? "Checking" : "Setup needed"}`;
+      `${d.version}${d.patched ? " · Enhanced" : ""} · ${d.ready ? "Ready" : d.probing ? "Checking" : "Setup needed"}`;
     let html = '<div class="settings-group"><div class="settings-rows desktop-setup">' +
       toggle("DeskDive", status, "enabled");
     if (!d.enabled) return html + "</div></div>";
     const row = (name, content) =>
       `<div class="desktop-line"><strong>${esc(name)}</strong><div>${content}</div></div>`;
-    const update = !d.patched && d.latest && d.latest === d.release && d.version !== d.release;
-    const install = !d.found || update ? button("Install DeskDive " + d.release, "install", true) : "";
+    const update = !d.patched && d.latest && d.version && d.version !== d.release;
+    const install = !d.patched && (!d.found || update) ? button("Install DeskDive " + d.release, "install", true) : "";
+    const alternatives = (d.supported || []).filter(v => v !== d.version && (!install || v !== d.release));
+    const versions = d.managed && !d.patched && (!d.found || d.version) && alternatives.length ?
+      '<details><summary>Other supported versions</summary>' +
+      alternatives.map(v => button("Install DeskDive " + v, "install", false, `data-version="${esc(v)}"`)).join("") +
+      '</details>' : "";
     if (d.patched && d.latest && d.version !== d.latest) {
       html += row("Update", "<span>Upstream " + esc(d.latest) +
-        " is available. This Mac uses a custom DeskDive build. Update it from its original source to keep its features.</span>");
+        " is available. Your custom DeskDive build will stay installed until a compatible enhanced update is ready.</span>");
     }
     if (!d.version || expanded || update) {
       html += row("Installation", (d.managed ? install : "") +
-        (d.found ? button(d.version ? "Check connection" : "Connect DeskDive", "connect") : "") +
+        (d.found ? button(d.version ? "Check connection" : "Connect DeskDive", "connect") : "") + versions +
         button("Locate…", "locate") + button("Check for updates", "updates") + (d.version ? button("Disconnect", "disconnect") : "") +
         (d.latest && d.latest !== d.release && d.latest !== d.version ?
           '<a href="https://github.com/lymvista/deskdive/releases/latest" target="_blank" rel="noopener">View release</a>' : ""));
@@ -400,6 +405,7 @@
       "desktop-command": (el,c) => {
         const action = el.dataset.command;
         if (action === "expand") { expanded = !expanded; c.redraw(); return; }
+        if (action === "install" && el.dataset.version) return desktopAction(c, action, {version: el.dataset.version});
         if (action === "speech") return desktopAction(c, action, {port: Number(document.getElementById("desktop-speech").value)});
         if (action === "discover") {
           return desktopAction(c, action, {port: Number(el.dataset.port || document.getElementById("desktop-port").value)});

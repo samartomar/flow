@@ -2,6 +2,17 @@
 
 ## Current readiness
 
+### Supported builds and recurring updates
+
+Flow supports exactly 0.3.0, 0.4.0 and 0.4.1. The [maintenance procedure](../../native/deskdive/README.md) separates the stock wrapper from native extensions. New releases are discoverable. Each receives a source and dependency review before support is added.
+
+- On Apple silicon, verified all three stock downloads against the published checksums. In a temporary installation, MCP passed after each switch through 0.3.0 → 0.4.0 → 0.4.1 → 0.3.0 → 0.4.1.
+- The port tool reproduced seven merge conflicts. Adapted the microphone route to the recording tap, retained upstream speech rollover and end-of-turn support, and updated window capture and provider timeouts. Upstream changed its lockfile, including a new zocket entry. The patches leave each release’s Cargo.toml and Cargo.lock untouched.
+- A clean enhanced 0.4.0 reconstruction passed 483 native tests with six ignored, Clippy and MCP. Enhanced 0.4.1 passed 573 native tests with seven ignored, Clippy and MCP. Another 16 recording tests passed. Flow’s synthetic Splash image check passed independently. The generic doctor GET probe on the local API returned 404 and the placeholder speech port had no listener. These checks do not qualify live voice.
+- Enhanced 0.4.0 remains installed. Enhanced 0.4.1 is a source candidate only. Test through the signed third pill before promotion, with special attention to microphone switching, interrupted replies, focus and pointer preservation. The existing qualification issues remain open.
+
+### Phase 14 baseline
+
 **Merge review through Phase 14.** [Native source and upgrade procedure](../../native/deskdive/README.md) · [Live Splash voice qualification #109](https://github.com/samartomar/flow/issues/109) · [Enhanced 0.4.1 port #110](https://github.com/samartomar/flow/issues/110)
 
 The stock 0.4.1 Apple silicon release passed a clean temporary installation and MCP handshake. Seven files conflicted during a trial three-way application of the native patch. The enhanced build stays based on 0.4.0. Its reviewed revision rejects truncated Accessibility scans, avoids focusing unsupported inactive editors and treats scrolling on a bound window as takeover. Native tests passed 483 with six ignored. The earlier live trials below predate these three changes.

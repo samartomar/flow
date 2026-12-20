@@ -152,7 +152,7 @@ class DesktopEye:
         self.probe()
         self._render()
 
-    def _release(self, install=False):
+    def _release(self, install=False, version=desktop_release.VERSION):
         if self.checking:
             return
         if install and (self.candidate != desktop_release.TARGET or self.native.running()
@@ -172,20 +172,23 @@ class DesktopEye:
                 self.ready = False
                 self._save()
                 if self.binary:
-                    self.notice = f"Installed DeskDive {desktop_release.VERSION}."
+                    self.notice = f"Installed DeskDive {self.installed_version}."
                     self.probe()
             elif result:
                 self.latest_version = result
                 current = self.installed_version
-                self.notice = ("DeskDive is up to date." if current == result else
-                               f"Latest release · {result}")
+                if result not in desktop_release.SUPPORTED:
+                    self.notice = f"DeskDive {result} is available. Flow’s default is {desktop_release.VERSION}."
+                else:
+                    self.notice = ("DeskDive is up to date." if current == result else
+                                   f"Latest release · {result}")
             else:
                 self.notice = ("Update failed. Check the installation path and connection."
                                if install else "Could not check GitHub. Try again later.")
 
         def work():
             try:
-                result = desktop_release.install() if install else desktop_release.latest()
+                result = desktop_release.install(version) if install else desktop_release.latest()
             except Exception:
                 result = None
             self.session.post(lambda: finish(result))

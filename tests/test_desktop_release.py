@@ -1,4 +1,6 @@
+import hashlib
 import io
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,10 +8,67 @@ from unittest.mock import Mock, patch
 
 from flow import desktop_release as release
 from flow.desktop_eye import DesktopEye
+from flow.desktop_versions import Release
 from flow.deskdive import Binary, DeskDiveError
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_supported_stock_installs_are_exact_and_separate_from_extensions(self):
+        self.assertEqual(set(release.SUPPORTED), {"0.3.0", "0.4.0", "0.4.1"})
+        self.assertEqual(release.VERSION, "0.4.1")
+        self.assertEqual(len(release.UPSTREAM), len(release.SUPPORTED))
+        for version, build in release.SUPPORTED.items():
+            self.assertEqual(release.UPSTREAM[build.executable], version)
+            self.assertRegex(build.archive, r"^[a-f0-9]{64}$")
+            self.assertRegex(build.executable, r"^[a-f0-9]{64}$")
+            self.assertNotIn(build.executable, release.TALKBACK_BUILDS)
+        with patch.object(release, "urlopen") as network:
+            for version in ("0.3.1", "0.4.2", "../../latest", None, []):
+                with self.assertRaises(DeskDiveError):
+                    release.install(version)
+            network.assert_not_called()
+
+    @patch.object(release.platform, "system", return_value="Darwin")
+    @patch.object(release.platform, "machine", return_value="arm64")
+    def test_version_switch_verifies_selected_archive_binary_and_mcp(self, *_):
+        payload = b"temporary executable"
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            member = tarfile.TarInfo("deskdive")
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+        raw = archive.getvalue()
+        build = Release(hashlib.sha256(raw).hexdigest(), hashlib.sha256(payload).hexdigest(), False)
+        with tempfile.TemporaryDirectory() as root, patch.object(
+                release, "TARGET", Path(root) / "deskdive"), patch.dict(
+                release.SUPPORTED, {"0.3.0": build}), patch.object(
+                release, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(raw)) as download:
+            with patch.object(Binary, "check", return_value="0.4.1"):
+                with self.assertRaises(DeskDiveError):
+                    release.install("0.3.0")
+                self.assertFalse(release.TARGET.exists())
+            with patch.object(Binary, "check", return_value="0.3.0"):
+                installed = release.install("0.3.0")
+            self.assertIn("/v0.3.0/", download.call_args.args[0])
+            self.assertEqual(installed, Binary.approve(release.TARGET))
+            self.assertEqual(installed.path.read_bytes(), payload)
+
+    def test_settings_pass_only_supported_versions_to_stock_installer(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(
+                release, "TARGET", Path(root) / "deskdive"):
+            eye = DesktopEye(Mock(), None, Path(root) / "prefs", release.TARGET)
+            with patch.object(eye, "_release") as update:
+                eye.inline.change({"action": "install", "version": "0.3.0"})
+                update.assert_called_once_with(True, "0.3.0")
+                update.reset_mock()
+                with self.assertRaises(ValueError):
+                    eye.inline.change({"action": "install", "version": "0.4.2"})
+                eye.candidate.touch()
+                eye.binary = Binary(eye.candidate, next(iter(release.TALKBACK_BUILDS)))
+                with self.assertRaises(ValueError):
+                    eye.inline.change({"action": "install", "version": "0.4.1"})
+                update.assert_not_called()
+
     def test_off_survives_restart_and_retains_setup(self):
         with tempfile.TemporaryDirectory() as root:
             settings = Path(root) / "prefs"
