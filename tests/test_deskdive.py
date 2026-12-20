@@ -22,6 +22,7 @@ class DeskDiveTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_v4_observation_contract(self):
         self.assertEqual(await self.peer("v4").check(), "0.4.0")
+        self.assertEqual(await self.peer("v41").check(), "0.4.1")
 
     async def test_check_requires_approved_bytes_and_clean_environment(self):
         binary = self.peer()

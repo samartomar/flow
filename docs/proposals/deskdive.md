@@ -2,6 +2,11 @@
 
 ## Current readiness
 
+**Merge review through Phase 14.** [Native source and upgrade procedure](../../native/deskdive/README.md) · [Live Splash voice qualification #109](https://github.com/samartomar/flow/issues/109) · [Enhanced 0.4.1 port #110](https://github.com/samartomar/flow/issues/110)
+
+The stock 0.4.1 Apple silicon release passed a clean temporary installation and MCP handshake. Seven files conflicted during a trial three-way application of the native patch. The enhanced build stays based on 0.4.0. Its reviewed revision rejects truncated Accessibility scans, avoids focusing unsupported inactive editors and treats scrolling on a bound window as takeover. Native tests passed 483 with six ignored. The earlier live trials below predate these three changes.
+
+
 Follow the [DeskDive guide](../deskdive.md) to set up and use the integration.
 The inline setup is on `main` at `1461e8f`. The third pill launches DeskDive’s
 native HUD. Ask uses its own MCP session independently of the pill, with its
@@ -14,8 +19,8 @@ existing controls. [Setup entry point #98](https://github.com/samartomar/flow/pu
 | Local vision | Splash and Ollama 2B both read synthetic receipts and targeted Save. Ollama 0.8B was unreliable. The first native 2B benchmark failed and the rerun passed. |
 | Third pill | CGEvent clicks in the regular signed app on unmodified `main` launched the selected backend and reached Listening with both providers. In separate runs through a temporary stdin test hook, both answered 63 to 24 + 39 and returned to Listening. Samar previously confirmed live HUD Stop silenced Flow speech and closed the HUD with Splash. |
 | Splash installer changes | An isolated Splash 1.8.2 build matched the Homebrew digest and rejected an offline start with an empty cache. Settings detects a busy port before starting a download and reports background preparation while keeping other controls available. Fresh Homebrew installation and a full target-and-draft download followed by GPU inference remain unverified. |
-| Ollama 2B speech and vision | The [synthetic voice check](../../scripts/check_desktop_voice.py) passed three of three speech-and-image turns with Metal Parakeet and Ollama 2B. All three color answers matched exactly. A fourth spoken question without an image correctly recalled the first answer. CPU ASR separately transcribed three of three clips. Live 2B microphone and HUD testing remain open. |
-| Cross-app transfer | Splash read Calculator’s 758. Samar switched to TextEdit manually, where the insertion spelled out the number. In the [simulated-tool probe](../testing/deskdive-cross-app.md), Splash passed zero of three autonomous trials in each of two runs and two of three with TextEdit focus supplied. Live autonomous focus and exact digit insertion remain open. |
+| Ollama 2B speech and vision | The [synthetic voice check](../../scripts/check_desktop_voice.py) passed three of three speech-and-image turns with Metal Parakeet and Ollama 2B. All three color answers matched exactly. A fourth spoken question without an image correctly recalled the first answer. CPU ASR separately transcribed three of three clips. Live microphone testing reached the model but encountered pauses. See the December 20 results below. |
+| Cross-app transfer | The initial test switched and inserted exact digits in 0/3 [native Calculator trials](../testing/deskdive-cross-app.md). Later [voice transfers](#live-cross-app-voice-transfers--20-december-2026) passed 3/3 on the specialized path. See the [general tool benchmark](../testing/freefall-splash.md) for current limits. |
 | Displays | Phase 5 used a Retina display and a virtual second display for targeting and disconnect checks. New simulated Quartz and MCP tests cover mixed scales, negative origins, mirrors, monitor selection, reordering and unplugging. Ask now rounds half pixels the same way as DeskDive. A physical second display remains untested. |
 
 The setup and launcher can move to everyday evaluation. Keep hands-free
@@ -33,6 +38,564 @@ input. Flow adds no command rewriting, extra confirmations or input interception
    apps. Verify the foreground app and the exact document contents independently.
 4. Connect a second display in extended mode. Select the nonprimary display in
    Ask, verify targeting there, then unplug it and confirm no further action runs.
+
+## Phase 14 · Native Talkback and speech · 20 December 2026
+
+**Phase 14 complete for the automated MacBook checks.** The regular Flow.app launched the native HUD through the third pill with Splash, Parakeet and Talkback. [Test record](../testing/freefall-splash.md#phase-14--talkback-and-background-speech) · [Usage](../deskdive.md#background-tasks-from-the-desktop-pill)
+
+DeskDive assembles one reply per completed turn, discards interrupted drafts, matches likely playback echo and handles “Stop talking” locally. A recognized background prefix survives one pause for up to 12 seconds. Unresolved spoken app names get a retry prompt and return to Listening. Flow passes playback events to its selected voice and acknowledges completion for the verified build. No new Flow command filtering, confirmation or routing rules. Ask remains independent.
+
+**Live follow-up.** DeskDive adapts pause detection to changes in room level, keeps a pending text answer through unrecognized noise, checks overlapping speech more frequently and closes the interrupted segment after recognizing Stop. The only Flow change for this follow-up was the verified binary digest.
+
+The MacBook mic picked up “Stop talking” during a count. In the cleanest automated run the speaker fell silent in 0.88 seconds, then answered a new request without reopening the HUD. A continuous Preview-to-TextEdit request inserted `BIRCH-742` exactly once. A second interruption took 1.08 seconds, but another reply overlapped the follow-up. Quieter tests missed an interruption and a transfer. These speaker tests used synthetic commands. They do not measure human conversational accuracy.
+
+**Noisy-room retest.** [Method and results](../testing/freefall-splash.md#phase-14-microphone-retest--20-december-2026). DeskDive now adapts microphone detection to the room, recognizes more playback echoes and keeps an unfinished read through a pause before the source or write action. It handles common field labels when transferring a value. No new Flow restrictions or prompts. The only runtime change in Flow for this retest is the verified DeskDive digest.
+
+The diagnostic series verified four exact transfers across both pause positions. One conversation returned `12` then `24`. A second picked up competing speech. A later clean-build run lost a mid-clause transfer before an additional parser fix. The final installed build passed six consecutive noisy sessions. All four transfers produced exactly one `BIRCH-742`, and each of two conversation sessions played two replies with no extra turns. Only the diagnostic build checked answer wording.
+
+**Broader release follow-up.** Check competing human speech and conversational volume separately with earbuds. Keep the Phase 13 scope indicator on the list so the user can see which app DeskDive understood before a transfer. The acoustic checks here use one set of laptop speakers for the simulated user and Talkback.
+
+## Phase 13 · Native background HUD and voice · 20 December 2026
+
+**Installed locally and tested through the third pill.** [Usage and wording](../deskdive.md#background-tasks-from-the-desktop-pill) · [Live test record](../testing/freefall-splash.md#phase-13-native-hud-and-voice--20-december-2026). The regular signed Flow.app launched DeskDive with Splash. Flow only recognizes the updated binary digest. Ask, the third-pill launcher and Flow’s control policies are unchanged.
+
+DeskDive handles typed and committed spoken background requests before ordinary desktop routing. A request can bind one inactive app, or a read window and an editable destination in separate apps. The cross-app path captures the source window, snapshots the destination control before inference and uses a one-use AX action with exact readback. A new command starts with its own scope. The CLI binding remains pinned. No automatic app launch, focus switching or global typing is needed on this path.
+
+**Results.** Three continuous spoken requests and one typed HUD command passed with exact results. The four monitored intervals had no observed activation, focus or pointer changes. Two deliberately separated voice requests produced no edit. Earlier in development one voice request followed the foreground route and entered the wrong content in a disposable document. Use a continuous sentence or type the request. A missed prefix remains a risk.
+
+**Follow-up before broader release.** Test fragmented speech with both microphones and Talkback enabled. Expose the recognized scope and app names in the native HUD so users can tell which path was chosen. Repeat with unfamiliar forms, overlapping app names, changed layouts and actions that open dialogs. General multi-step replanning and arbitrary three-app chains remain open. The existing Phase 14 speech work can use these cases.
+
+## Phase 12 · Background execution and scoped capture · 20 December 2026
+
+**Installed locally.** Run [DeskDive with --background-app](../deskdive.md#work-in-one-background-window-with-splash) for an inactive Mac app. The standalone process binds one running app and one unminimized window at launch. ScreenCaptureKit captures that window even when covered. The native Splash planner can insert text and press accessible buttons. Each write uses a single-use control reference and rechecks the original target. If the target is lost, end the run and start another. The normal foreground path remains available.
+
+**Splash results.** [Two passes and interruption checks](../testing/freefall-splash.md#phase-12-background-run--20-december-2026) matched all six tasks twice. Calculator retained keyboard focus. The first pass included unexplained pointer movement during Cedar. The repeat recorded no pointer or focus changes in 810 samples. The covered-window, concurrent typing, selected text, secure input, target replacement and double Escape checks passed.
+
+**Integration.** Regular Flow restarted with the new binary digest recognized. No new Flow controls or policy. The third pill still launches the native foreground HUD and Ask uses MCP. Scope selection is currently a DeskDive command-line option. The scoped tests used typed prompts. Voice, HUD Stop in this mode, multiple windows per app and arbitrary app-specific focus behavior remain unverified or unsupported. The release suites passed 465 tests with six ignored. Clippy passed with warnings denied. Flow ran 105 tests with two skipped and no failures.
+
+**Next review.** Phase 13 should test longer sequences and recovery on unfamiliar controls. Keep scope explicit in native DeskDive. Check how apps handle actions that open additional windows before expanding coverage.
+
+## Phase 11 · Native Accessibility targeting · 20 December 2026
+
+**Installed locally and tested.** DeskDive matched all six foreground tasks, up from two in Phase 10. Freefall matched six foreground and six inactive-target tasks in the repeat. [Timing, controls and limitations](../testing/freefall-splash.md#phase-11-repeat--20-december-2026). Phase 12 background execution remains separate.
+
+The Mac client offers Swift-Qwen4 on loopback a bounded list of active-window text controls and buttons. The structured request contains the user instruction, app and window title, numbered roles, labels and focus state. Field contents, selections and native handles stay on the Mac in this path. Native DeskDive binds a proposed insert or press to a single-use session and generation ticket. The original window and control must still match at dispatch. After insertion DeskDive checks the complete resulting field against the original value with the selected UTF-16 range replaced. A dependent press also checks the verified field again. An unknown result ends the operation without another write.
+
+The regular Flow.app was restarted with the new local binary digest. Its only code change for this phase is recognizing that digest. Desktop still opens DeskDive directly. Ask keeps its existing MCP path. The native bridge is in the separate DeskDive checkout under `src/desktop/macos/accessibility.{m,rs}`, with planning in `src/models/exchange/bounded/accessible.rs` and dispatch in `src/control/work.rs`. The previous executable is in the local rollback directory.
+
+**Scope.** Standard-mode foreground requests on the local Swift-Qwen4 Chat Completions path, in English, for one literal insertion, one named button, or insertion followed by a press. Existing visual and multi-app paths remain available and do not inherit a universal exactly-once guarantee. This test used typed prompts. Physical takeover under load, natural speech, visual fallback for custom controls, and other providers need separate qualification. AX press acceptance does not prove an arbitrary business action succeeded. The benchmark checked visible state independently.
+
+Native suites passed 446 tests with six ignored, including two new selection tests. Clippy passed with warnings denied. Flow passed 103 focused tests with two skipped. No release or upstream merge is implied.
+
+**Next review.** Before enabling inactive-target actions, test custom controls and occluded windows, verify application scope across images and accessibility data, and rerun takeover and Stop with real concurrent input. Keep this work in DeskDive.
+
+## Phase 10 · Freefall and DeskDive on Splash · 20 December 2026
+
+**Recommendation for review.** Build general Accessibility targeting in native DeskDive first. Keep Flow Settings, direct HUD launch and Ask MCP unchanged. Freefall was a comparison implementation only. No additional runtime, planner, command filters or consent screens in Flow.
+
+[Measured results and reproduction steps](../testing/freefall-splash.md) · [Source review with pinned links](freefall-source.md)
+
+The clearest difference was a field plus a button. In three matched searches Freefall returned all three exact result labels. DeskDive returned none. The logs show malformed click targets and unknown tool names. Freefall's native client could refer to numbered controls and verify their identity. It also had smaller app captures and a different prompt and protocol. We cannot isolate those effects from this run.
+
+On TextEdit, DeskDive matched 2/3. Its last attempt produced `coral8383` for `Coral83` after reporting completion and attempting another edit. Freefall matched 3/3. In a separate six runs with Calculator frontmost, Freefall matched every search and TextEdit result without a sampled change of pointer or foreground application. These are typed prompts on an idle desktop with an explicit target. Live duplex speech and concurrent use remain unverified.
+
+### Proposed next work at Phase 10 review
+
+| Phase | Native DeskDive work | Evidence to collect before expanding |
+| --- | --- | --- |
+| 11 | Add a bounded per-window Accessibility snapshot and short-lived element IDs. Offer compact focus, insert and press actions through the existing action and verification paths. | Compare visual only, AX plus full display, and AX plus app capture on the same unseen prompts. Require exact readback, no duplicate edits and stale ID rejection after a window changes. Include TextEdit, an independent native search UI and a custom-rendered control. |
+| 12 | Add app-scoped capture and AX-only background operations together. Keep foreground visual control available. | With a second app active, inspect outgoing frames and AX text for unrelated content. Verify keyboard focus, selected text and pointer while the user works. Test target relaunch, hidden windows, secure fields, simultaneous edits, Stop and physical takeover. Never replay a possibly completed write. |
+| 13 | Evaluate general multi-step plans and structured tool recovery. Use observed state to replan. | Test unfamiliar workflows with no app-specific shortcut. Repeat the Preview, Calculator and TextEdit tasks with new layouts. Separate malformed requests, wrong controls and verification failures. |
+| 14 | Measure speculative local transcription and cancellation before adding another model. | Compare first action latency, missed corrections, echoed Talkback, follow-ups and mid-reply Stop across both microphones. Realtime API support remains separate from Splash Chat Completions. |
+
+Defer process-targeted event fallback until AX limitations are measured. Several successful searches needed a retry after an event reported success. Do not infer that a write happened from a posted event. Keep DeskDive's existing local confirmations and emergency stop in the native executor.
+
+## Live qualification · 20 December 2026
+
+[Issue 103](https://github.com/samartomar/flow/issues/103) used the signed
+regular Flow.app on `b54a8f0`, DeskDive 0.4.0 and Ollama 0.40.23 with
+`qwen3-vl:2b` (0635d9d857d4). The inline vision test passed. The third pill
+started native DeskDive with the selected model, the running Parakeet server
+and Talkback enabled. The first headset attempt recorded no model turn.
+The same Parakeet endpoint transcribed a synthetic audio file correctly.
+
+After reopening on the built-in mic, the user reported repeated pauses.
+Two HUD sessions recorded four turns with zero output tokens. Three ended
+paused and one returned to Listening. Ollama logged two incomplete tool
+calls and one HTTP 500 at corresponding times. This does not establish
+a single cause for all pauses.
+
+In separate native text-only sessions, both the Ollama adapter and its
+OpenAI-compatible endpoint returned 12 for seven plus five when asked to
+answer in chat without tools. During an earlier diagnostic with overlapping
+requests, both sessions wrote into a disposable editor. Neither endpoint
+comparison qualifies microphone pickup, audible replies or Stop.
+
+In one subsequent native text-only session, three sequential chat-only
+requests returned to Ready. Qwen answered 12, remembered that answer and
+doubled it to 24, then repeated twenty and skipped twenty-one while counting.
+The Mac speakers were muted for the last attempted spoken retry and no new
+turn was logged. Audible Talkback and physical Stop mid-reply remain unverified
+on 2B. The original Splash model, voice input and Talkback were restored.
+
+[Issue 104](https://github.com/samartomar/flow/issues/104) remains open.
+See the [native trials and simulated controls](../testing/deskdive-cross-app.md).
+Keep the third pill a direct launcher. No prompt rewriting or automatic Resume.
+
+### Microphone routing follow-up · 20 December 2026
+
+In the signed app’s third-pill session, Core Audio reported active built-in
+input on the DeskDive 0.4.0 process and no active input on Flow’s Python
+process. After the HUD paused, DeskDive had no active input stream. The
+history entry included a failed click. This observation establishes that
+speech could not be picked up during that pause, not what caused it.
+
+Two physical inputs reproduced the routing problem with the installed
+DeskDive 0.4.0 binary. A local transcription stub discarded audio and
+returned empty text, so no command went to a model. Core Audio reported
+active input before each switch and again two and six seconds afterward.
+
+| Input at launch | New macOS default | Active DeskDive input after switch |
+| --- | --- | --- |
+| Bluetooth earbuds | MacBook mic | Bluetooth earbuds |
+| MacBook mic, after Stop and relaunch | Bluetooth earbuds | MacBook mic |
+
+The [capture task](https://github.com/lymvista/DeskDive/blob/v0.4.0/src/audio/native.rs#L67-L81)
+[opens the default input](https://github.com/lymvista/DeskDive/blob/v0.4.0/src/audio/native.rs#L148-L157)
+when it creates a stream. Flow does not pass a device selection. The test
+confirms stale routing while both devices remain connected. It did not
+test unplugging the active device, speech recognition or audible output.
+The earlier temporary aggregate used the same physical mic and was
+inconclusive. Bluetooth input and output were restored.
+
+### Three-app voice calculations · 20 December 2026
+
+The regular signed Flow.app launched native DeskDive through its third pill
+with Splash Swift-Qwen4 and Talkback on. Synthetic speech went through the
+MacBook speakers and microphone. The harness opened the source view and
+clicked the pill. After speech began it sampled foreground apps and checked
+TextEdit output without performing the app switches or creating the editor.
+
+| Source in Preview | Spoken calculation | New TextEdit document |
+| --- | --- | --- |
+| About Preview, no documents | Version 11.0 plus 25 | `Preview — 36.00` |
+| About Preview, no documents, Calculator closed | Version 11.0 minus four | `Preview — 7.00` |
+| Temporary Birch order PDF | Items 492 plus shipping 86 | `Birch — $578` |
+
+Each final run showed Preview → Calculator → TextEdit and both focus actions
+verified in the native session. Each used a separate launch. An intermediate
+build also passed a Maple PDF with 118 plus 59. Earlier failures included
+a stray click, unverified focus while apps opened, and a Cedar document
+containing only the equation after a later voice turn. A spoken-only Atlas
+trial with no visible Preview window produced no action.
+
+DeskDive now waits for macOS focus before checking it. For spoken requests to
+create a named two-operand summary from Preview, it extracts the operands,
+uses Calculator, checks the visible result against exact decimal arithmetic,
+then waits for a distinct blank TextEdit window before typing. Other requests
+keep the existing desktop route. Flow only recognizes the new local build.
+
+**Still open.** Check natural speech over a longer uninterrupted session.
+Some early speaker runs produced extra turns or missed requests. The cause
+of the extra turns remains unconfirmed. These checks cover English addition
+and subtraction with a nonnegative result, not arbitrary multi-step planning,
+localized numbers, saving files or a guarantee of OCR accuracy.
+
+Local SHA-256 `0fe68e582a1447671c75f0ff8387b2853eef37b11df532cfe8e3511ba79d9e30`.
+Native tests passed 430 with six ignored. Clippy passed with warnings denied.
+Flow passed 103 focused tests with two skipped. [Repeat the live test](../testing/deskdive-cross-app.md#three-app-check-without-documents).
+
+### Live cross-app voice transfers · 20 December 2026
+
+The regular signed Flow.app launched the separately installed DeskDive
+via the floating third pill. Splash used Swift-Qwen4 on port 18870.
+A synthetic voice played over the MacBook speakers into the built-in
+microphone with Talkback enabled. Each trial started with Calculator in
+front and an empty line after Receipt in a temporary TextEdit document.
+After the prompt, the harness only sampled foreground apps and inspected
+the document. It saved the document to check exact content. A transfer
+passes only with one foreground change to TextEdit, one verified focus
+and one executed text action, and the source digits on the second line.
+
+**Findings.** The original build read 758 and made 15 failed clicks.
+Prompt changes alone produced a wrong-app text action in Calculator.
+An intermediate build switched repeatedly, including to ChatGPT during
+a failed retry, without a text action on that retry. Other trials missed
+the speaker clip or declined to type when focus or the caret was unclear.
+
+**Native change.** Swift-Qwen4 can identify a single-value transfer.
+DeskDive reads the source before switching and carries the literal value
+through the native focus and text tools. For an explicit spoken switch
+it resolves the named destination even if the model labels the request
+as a general desktop task. macOS resolves split app names locally.
+DeskDive checks the verified focus result and the current foreground app.
+For an editor with a blank line below the spoken heading it can check
+the caret via Accessibility. Otherwise the vision model assesses whether
+the requested destination is ready. No new control loop in Flow.
+
+**Installed build.** On separate third-pill launches the saved receipts
+contained exactly the heading, a newline and the requested digits. Each
+successful transfer logged one verified focus followed by one executed
+text action. No user or harness switch to TextEdit was needed.
+
+| Displayed | Saved | Native turn on a successful attempt |
+| --- | --- | --- |
+| 758 | 758 | 1,061 ms |
+| 264 | 264 | 1,021 ms |
+| 901 | 901 | 1,028 ms |
+
+Times exclude playback and speech recognition. These were first successful
+attempts on the final executable, not a first-try success rate. The first
+two attempts at 264 produced no edit. A shorter clip with 4 dB more gain
+succeeded. Some sessions recorded an extra no-action turn, so the repeat
+harness waited for the switch instead of ending on the first turn.
+
+**Repeat set.** The same shorter prompt passed 3/3 consecutively on
+fresh launches. It asked DeskDive to read the number in Calculator,
+switch to TextEdit and type the digits below Receipt. Turn times were
+997, 1,017 and 1,009 ms respectively. The 264 session also had a no-action
+turn. General multi-step tasks, unprepared documents and natural speech
+were not validated by this set. Continue tracking intermittent extra
+voice turns. No changes to Flow controls.
+
+The earlier transfer build SHA-256 was
+`e44eb395fb5cb3985fd44562f1b0c07d6f9c52dc17a393c05ca056ec0310d720`.
+Native suites passed 427 tests with six ignored. Clippy passed with
+warnings denied. Flow ran 105 focused tests with two skipped.
+
+### Talkback and microphone handoff · 20 December 2026
+
+**Live test.** The regular Flow.app third pill started native DeskDive
+with Swift-Qwen4 through Splash on port 18870. Talkback stayed enabled.
+Core Audio showed one DeskDive process following Buds3 Pro → MacBook →
+Buds3 Pro → MacBook → Buds3 Pro in the same HUD. Output remained on the
+Buds. No restart, Resume, desktop action or image upload was required.
+
+Speaker clips were unreliable for testing Bluetooth pickup. Two independent
+six-second level checks on the Buds peaked at just 7 and 25 RMS in 16-bit
+units. The wearer then asked seven plus five and requested double the
+answer. They heard 12 and 24. Two corresponding turns took 225 and
+186 ms and both produced output on the Buds. This verifies actual voice
+pickup after a switch. Lowering the speech threshold to accept the
+speaker clips would make background noise more likely to start a turn.
+
+The built-in microphone picked up repeated MacBook speaker prompts.
+One early follow-up produced no recorded turn. With the same clips
+raised from −24 to −18 dB and three seconds between trials, four more
+requests produced four replies and four audio outputs. Turn times were
+170, 213, 240 and 322 ms. These exclude capture, ASR and playback.
+The first turn of the whole session took 7.81 seconds, so startup
+latency remains worth tracking.
+
+**Ninth-turn failure.** The last four answers were 10, 20, 7 and 6.
+The last should have been 14. The request dropped from 456 input tokens
+to 229 when DeskDive folded history after eight turns. A native test
+confirmed that the spoken request lost the preceding answer. The
+lightweight Splash path now includes the existing bounded summary as
+quoted user-level context in both routing and conversational fallback.
+It does not add the desktop prompt or private memory profile. The
+desktop tool path is unchanged.
+
+**Installed fix.** After rebuilding native DeskDive, restarting regular
+Flow.app and clicking the third pill, the new HUD followed Buds → MacBook
+→ Buds. Nine synthetic prompts on the MacBook mic produced the expected
+12, 24, 10, 20, 7, 12, 10, 7 and **14**. The ninth prompt was again
+“Double that number.” Input tokens went from 436 to 377. Each reply
+was verified on screen with a corresponding audio output to the Buds.
+Native turn times ranged from 1.127 to 1.972 seconds in this run.
+This verifies conversation continuity, not a latency improvement.
+
+The native regression failed before the fix and passed afterward for
+both structured routing and conversational fallback. The native suites
+passed 422 tests with six ignored. Release Clippy passed with warnings
+denied. Flow ran 105 focused tests with two skips and no failures.
+The earlier DeskDive SHA-256 was
+`7289566d0ca135833781a9f86d3990825f84227fe9bc32d4129282c5ccc93d8f`.
+Flow's only code change for this retest was the approved local checksum.
+The previous binary is saved for rollback.
+
+**After switching back.** Five more turns completed on the Buds mic in
+the same HUD, with five matching output events on the Buds. All 14 turns
+returned to Listening, with no desktop actions. The final five took
+1.268–3.713 seconds. The log records timing and state, not reply text.
+The wearer reported starting from 14, adding two, doubling to 32 and
+adding two to reach 34. This demonstrates cross-mic context and Talkback.
+The wearer initially needed a louder voice, then reported replies at
+both normal and louder levels in a separate check.
+The independent level meter and history did not capture that final
+comparison, so it is user-reported only. Keep monitoring softer speech
+and intermittent latency. No mic gain or sensitivity changes were made.
+Stopped the test HUD with Talkback still enabled and Buds restored as
+both input and output.
+
+### Post-load microphone retest · 20 December 2026
+
+The Splash load test finished at 11:07 IST. Flow’s third pill started the
+native DeskDive HUD in the regular signed app. Core Audio showed DeskDive
+using the built-in input. With Talkback enabled, three turns took 500,
+349 and 267 ms but the answers did not match the prompts. Extra turns
+also occurred with Talkback disabled. The latter run included a correct
+12 for seven plus five. These tests cannot distinguish ambient speech
+from ASR errors or establish the cause of each extra turn.
+
+**Native regression.** Five separate 40 ms bursts spaced by 300 ms of
+quiet produced a false SpeechStarted event in the local recognizer.
+DeskDive now clears an unconfirmed onset after 200 ms of quiet while
+retaining up to 300 ms of leading audio. The test also requires the next
+sustained utterance to start on that same stream. Confirmed speech keeps
+its normal pause timing. No additional Flow control or prompt filtering.
+
+**Retest with the fix.** The signed regular Flow.app launched the installed
+build through the third pill. Six synthetic prompts played through the
+MacBook speakers into the built-in mic in one Splash session. Only the
+clips were attenuated (−24 dB). Talkback was off to isolate pickup and
+was restored afterward. Each reply was checked on screen.
+
+| Prompt | Answer | Native turn |
+| --- | --- | --- |
+| Seven plus five | 12 | 212 ms |
+| Double twelve | 24 | 188 ms |
+| Double that number | 48 | 198 ms |
+| Six plus four | 10 | 214 ms |
+| Two times ten | 20 | 194 ms |
+| Double that number | 40 | 185 ms |
+
+All six returned to Listening with no image sent, desktop action, pause
+or restart. No extra turn appeared in the next 13 seconds. Timings exclude
+speech capture, transcription and playback. This short run did not
+reproduce a provider stall. The changed playback conditions preclude
+attributing the improvement solely to the patch.
+
+**Status at that test (superseded above).** Buds3 Pro disconnected during the benchmark. macOS could
+not reconnect them and exposed only the built-in input. Repeat the same
+sequence with Talkback on and the earbuds connected, switch input in both
+directions in one HUD session, verify the active input after each switch
+and check for missed or extra turns. Natural speech remains unverified.
+
+Native suites passed 421 tests with six ignored. Clippy passed with
+warnings denied. Flow ran 105 focused tests with two skips and no failures.
+The local installation and Flow checksum at that point used
+`a78f1bb629c152ceeff5e6bf75ea6b4f5bb13b5637cbf1968c2b1a9ca71f932f`.
+The previous executable is retained for rollback.
+
+### Microphone pickup and Splash latency · 20 December 2026
+
+**Native changes.** The local DeskDive build uses the existing controlled
+speech gate with a lower adaptive floor for loopback transcription with
+at least 100 ms of required speech. It starts at the original floor and
+can learn a quiet room down to 64 RMS. It retains 300 ms of leading audio
+to keep soft syllables. No system mic, gain or volume settings changed.
+Remote ASR and uncontrolled file transcription retain their prior behavior.
+
+For spoken Swift-Qwen4 requests the first text-only call can return the
+spoken answer and route together. Only the spoken answer enters history
+and Talkback. A desktop decision still gets the current screen and full
+native tools. Invalid structured output uses the conversational fallback.
+A model deadline before any action now follows the same recovery path as
+a transport error. Pending confirmations, active work, manual pause and
+Stop retain their behavior. Flow approves the exact local executable and
+continues to launch DeskDive directly.
+
+**Evidence.** A meter using the built-in mic measured a room level around
+60–80 and a speaker phrase peaking at 374 RMS in roughly 100 ms windows.
+DeskDive previously required two 20 ms blocks at or above 480 even in a
+quiet room. These are different averaging windows. A synthetic low-level
+fixture reproduced both missing speech and clipping the attack. The new
+test checks two utterances on the same stream and no turn during quiet
+room noise.
+
+The old path made two serial model requests for each of six short chat
+probes. The new path normally makes one. A separate load test was using
+the same Splash backend (18869) as the on-demand endpoint (18870).
+Timing under that load varied substantially, including a stalled repeat
+benchmark. Leave that workload alone. Do not infer an idle SLA or a
+percentage speedup from sequential runs.
+
+**Live acceptance.** Restarted the regular signed Flow.app and clicked
+the floating third pill. Used synthetic speech out of the MacBook speakers
+into the built-in microphone at unchanged system volume and input levels.
+The final sequence used compressed speech clips. No PCM injection, test
+microphone replacement or separate agent process was used. Verified the
+reply notices and native session history with Talkback enabled. Talkback
+was disabled temporarily for an isolation run and restored before retest.
+No independent assessment of the audible voice quality was made.
+
+In one final HUD session five prompts produced four recorded turns. The
+first answered 12. One “six plus four” phrase produced no recorded turn.
+Then the following three questions worked consecutively without Resume,
+a restart, an image sent to the model or any desktop action.
+
+| Spoken request | Observed answer | Native turn duration |
+| --- | --- | --- |
+| What is seven plus five? | 12 | 244 ms |
+| What is double twelve? | 24 | 1,056 ms |
+| What is double that number? | 48 | 1,414 ms |
+
+Turn duration excludes speaking, microphone endpoint detection,
+transcription and Talkback. Earlier runs had extra or misinterpreted
+turns and one 13.26 s turn with zero reported output tokens. Even with
+Talkback off, DeskDive could be waiting on an established connection to
+Splash while the health endpoint reported ready. The separate load test
+was still running. An idle-provider comparison remains open.
+
+**Status.** Pickup improved and conversational requests now have a
+single-call path. Continuous use is demonstrated, with remaining
+intermittent misses and provider stalls. Repeat with natural speech and
+the earbuds, distinguish dropped ASR segments from provider queuing and
+check for speaker feedback before claiming hands-free reliability.
+Native library, control, VAD and model suites passed 420 tests with six
+ignored. Clippy passed with warnings denied. Flow ran 105 focused tests
+with two skips and no failures. The native HUD was stopped after testing.
+
+Previous local build SHA-256 was
+`eef745d08e2eef1b74dcff9ae2e58fc405366bc9080432f36a8aa4416aa84007`. The upstream installer does not include this patch.
+
+### Native conversation and error recovery · 20 December 2026
+
+DeskDive's local macOS checkout extends the input-switching patch. The
+third pill still starts native DeskDive directly. Flow's only executable
+change here is approval of the new local build by its exact checksum.
+The stock installer does not include either patch.
+
+For committed speech on the OpenAI-compatible Swift-Qwen4 route, DeskDive
+asks the same model whether the turn needs the desktop. This adds a local
+request. Plain conversation uses a text history without tool observations
+or screenshots. The model can still request the desktop. Desktop turns
+get the normal screen and tools. The classification and speculative text
+from a tool request stay out of Talkback. Native instant commands still
+take their original path. Ask, Ollama routing and typed tasks are unchanged.
+
+A malformed response or model transport failure during an unacted spoken
+turn now retires that turn and retains the speech stream. No command is
+retried. Active jobs, pending review, physical takeover and Stop remain
+under DeskDive's existing controls. Recovery was tested by returning a
+malformed reply and then a transport error on the same microphone stream.
+A live test also saw a rejected response followed by a successful request
+without Resume. A separate pause coincided with a Splash process restart
+before transport recovery was added.
+
+**Test method.** Regular signed Flow.app launched DeskDive by clicking
+the third pill. For repeatable speech trials a temporary native test build
+substituted synthesized 16 kHz PCM for hardware input. The native speech
+gate, Flow's Parakeet transcription, live Splash endpoint, HUD and TextEdit
+were real. Checked reply notices, native telemetry, selected text and
+document contents. These checks establish neither acoustic microphone
+pickup nor the sound of Talkback. Speaker-to-microphone trials at the
+existing Mac settings did not yield a verifiable sequence.
+
+**Observed results across test builds**
+
+- In one third-pill session Splash answered seven plus five with 12,
+  doubled the answer to 24, then counted from one to five. All three
+  turns sent zero images, executed zero actions and returned to Listening.
+  Earlier variants had described the screen in response to counting.
+- In that same session it read `CedarMapleReceipt` as “Cedar Maple Receipt”
+  and issued Command-A in TextEdit. The accessibility selection matched
+  the actual document. “Type River” was interpreted as “Tig River” and
+  produced no edit. The next request coincided with a provider restart.
+- In the final controlled run all six recorded turns ended in Listening.
+  Two turns reported zero output tokens. The session then accepted “Type
+  Cedar” through native dictation. The selected text was replaced with
+  exactly `Cedar`. A subsequent question got “Six plus four equals ten.”
+  Some turns took 15–26 seconds. Listening alone does not prove success.
+- Native library, control and model tests passed (401 passed, six ignored).
+  Clippy passed with warnings denied. New tests cover classifier output,
+  isolation of chat from tool calls, full desktop dispatch and voice
+  recovery without reopening the microphone.
+
+**Remaining checks.** Repeat with human speech on both inputs and verify
+audible replies. Investigate long or empty model turns and ASR errors.
+Keep #104 open for autonomous cross-app exact digits and #103 for Ollama
+2B. No cross-app or Ollama acceptance is inferred from TextEdit.
+
+Flow ran 105 focused tests with two skips and no failures. After removing
+the test build, the signed regular app launched the release from the third
+pill. Core Audio confirmed its input matched the default MacBook mic.
+The final speaker phrase yielded no verified turn. The test HUD was stopped.
+
+The earlier conversation-only patch had SHA-256
+`71653aa3bb2f66513c5f65dcfd05e58b125c986a0d1a6e3da60ac326c978ffdf`.
+
+### Native microphone switching
+
+On 20 December the local DeskDive checkout on `codex/mac-follow-microphone`
+added commit `a705f36` on top of upstream v0.4.0 (`7b64b1c`). The initial microphone-only binary
+reports 0.4.0. Its SHA-256 was
+`0f95dac2eb03834109e4744de2a40fc33247e012cd1707e8253badb935e2797e`.
+Flow accepts this exact additional checksum. The stock release download
+and checksum are unchanged. Replacing the executable with a stock build
+can remove the fix. The original is saved under
+`~/.local/share/deskdive/rollback/<stock SHA-256>/deskdive`.
+
+DeskDive's macOS capture task checks the Core Audio default device UID
+every 300 ms. A change drops the old stream, rebuilds the converter for
+the new device and continues feeding the same speech consumer. A brief
+gap can recover. Sixteen consecutive failures surface an error. Closing
+capture cancels the loop. The patch never resumes a paused HUD. Flow
+does not intercept speech, restart the session or select the input.
+
+The signed regular Flow.app launched the patched binary via its third
+pill with Splash, Parakeet and Talkback. Core Audio showed the same
+DeskDive process (3782) actively using each requested input at the
+two- and four-second observations after each switch. Bluetooth remained
+the output throughout.
+
+| Mac default | Active DeskDive input | Result |
+| --- | --- | --- |
+| Earbuds at launch | Earbuds | Pass |
+| Switch to MacBook mic | MacBook mic | Pass |
+| Switch back to earbuds | Earbuds | Pass |
+
+**Earlier microphone-only trial.** After both switches, Splash produced
+a turn with failed inspect and click actions. The HUD paused and Core Audio
+reported no active input. Earlier, with Talkback disabled to avoid speaker
+feedback, a built-in mic run returned to Listening five times before a pause.
+Turn counts cannot establish that each phrase was heard correctly. In another
+single HUD with Talkback restored, two synthetic spoken requests both
+produced nonempty model turns. The second attempted a click and paused.
+This does not demonstrate a successful spoken follow-up across microphones.
+
+For acceptance, keep the earbuds connected and use them for output. Ask a
+short question on the headset, switch the default input to the laptop, ask
+a question referring to the answer, then switch back and ask a third.
+Verify each spoken answer, the active device and the unchanged session.
+Test physical Stop separately. No automatic Resume or Flow prompt filtering.
+
+The native library passed 179 tests with six ignored. New tests cover
+switching, transient loss, callback errors, cancellation and repeated
+open failure. Clippy passed with warnings denied. Flow's DeskDive suite
+ran 105 tests with two skips and no failures.
+
+### Why conversational turns can pause · 20 December 2026
+
+Replayed a native DeskDive Chat Completions request against local Splash
+Swift-Qwen4 on port 18870. The probe supplied known text at the model
+boundary and collected tool proposals without executing them. This isolates
+model behavior from microphone pickup, transcription and Talkback.
+
+- The first request contained the question followed by a screenshot, 16
+  tools and no system message. Native committed speech and typed commands
+  both reach `BrainInput::Text` for ordinary conversation.
+- For “Count from one to five,” Splash proposed `annotate` on the first
+  replay. With the image omitted it returned the count. Explicit chat
+  guidance still produced typing proposals in two of three trials. In
+  five more interleaved trials per variant, neither the original nor
+  image-first order called tools, but some replies were incomplete or
+  verbose. Image-first plus guidance still proposed a semantic action
+  once. No reliable prompt or ordering fix established.
+- Separately, a local fixture returned malformed click arguments. The
+  installed native client reported a malformed model event and recorded
+  Paused with zero actions. In `src/control/owner/dialogue.rs`, a brain
+  error without a pending action calls `pause_with_error`. In
+  `session.rs`, interruption retires the speech stream. A failed click
+  in earlier history alone cannot identify the exact error or prove that
+  the click caused the pause.
+
+Next, correlate native turn IDs with tool names, validation failures,
+transport errors and pause reasons during live voice tests. Keep transcript
+and screenshot contents out of logs. Compare spoken answers and requested
+desktop tasks together before changing native behavior. Keep physical
+takeover and explicit Resume intact.
 
 ## Phase 9 review · 19 December 2026
 

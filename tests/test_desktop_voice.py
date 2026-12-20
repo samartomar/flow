@@ -152,3 +152,25 @@ class Voice(unittest.TestCase):
         self.voice.notice.assert_called_once()
         self.assertNotIn("private", str(self.voice.notice.call_args))
         self.assertEqual(json.loads(self.post(clip())[1]), {"text": "second question"})
+
+    def test_speaker_acknowledges_completion_and_respects_replacement(self):
+        import threading
+        done = threading.Event()
+        self.eye.flow_voice = False
+        self.session.speaker.speaking = True
+        with patch("flow.desktop_eye.verified_binary"), patch.object(self.eye.native, "launch") as launch:
+            self.eye.open_desktop(Mock())
+            self.assertTrue(launch.call_args.kwargs["talkback"])
+            reply, finish = launch.call_args.args[3:]
+            reply("one reply", done.set)
+            self.assertFalse(done.wait(0.1))
+            self.session.speaker.playback_id = object()
+            self.assertTrue(done.wait(2))
+            finish(0)
+            self.session.speaker.stop.assert_not_called()
+
+    def test_native_reply_frames_preserve_multiline_text(self):
+        from flow.desktop_native import _playback_events
+        payload = {"say": 'first\n{"stop":7}\nlast', "id": 7}
+        data = json.dumps(payload).encode() + b'\nnot json\n{"id":"x","say":"bad"}\n{"stop":7}\n'
+        self.assertEqual(list(_playback_events(io.BytesIO(data))), [payload, {"stop": 7}])

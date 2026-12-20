@@ -43,7 +43,7 @@ class NativeSession:
             except (OSError, ValueError):
                 pass
 
-    def launch(self, binary, endpoint, speech, reply, finished, *, warning=None, interrupt=None):
+    def launch(self, binary, endpoint, speech, reply, finished, *, warning=None, interrupt=None, talkback=False):
         if self.running():
             return False
         folder = tempfile.TemporaryDirectory(prefix="flow-deskdive-")
@@ -52,12 +52,18 @@ class NativeSession:
             config.write_text(profile(endpoint, speech), encoding="utf-8")
             # DeskDive checks is_terminal(stdin). With a pipe even a recoverable
             # provider error exits the HUD. Keep its interactive console alive.
+            from .desktop_release import TALKBACK_BUILDS
+            bridge = talkback and binary.sha256 in TALKBACK_BUILDS
+            env = os.environ.copy()
+            env.pop("DESKDIVE_TALKBACK", None)
+            if bridge:
+                env["DESKDIVE_TALKBACK"] = "json-v1"
             master, slave = os.openpty()
             try:
                 child = subprocess.Popen(
                     [str(binary.path), "run", "--config", str(config)],
                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    start_new_session=True)
+                    start_new_session=True, env=env)
             except BaseException:
                 os.close(master)
                 raise
@@ -89,12 +95,29 @@ class NativeSession:
 
         threading.Thread(target=report_errors, name="deskdive-status", daemon=True).start()
 
+        def acknowledge(number):
+            if self.process is child and child.poll() is None:
+                try:
+                    child.stdin.write(f"/talkback-done {number}\n".encode())
+                except (OSError, ValueError):
+                    pass
+
         def reap():
             try:
                 with child.stdout:
-                    for text in _responses(child.stdout):
-                        if self.process is child:
-                            reply(text)
+                    if bridge:
+                        for message in _playback_events(child.stdout):
+                            if self.process is not child:
+                                break
+                            if "stop" in message:
+                                if interrupt:
+                                    interrupt(False)
+                            else:
+                                reply(message["say"], lambda n=message["id"]: acknowledge(n))
+                    else:
+                        for text in _responses(child.stdout):
+                            if self.process is child:
+                                reply(text)
             finally:
                 child.stdin.close()
                 status = child.wait()
@@ -103,6 +126,22 @@ class NativeSession:
 
         threading.Thread(target=reap, name="deskdive-native", daemon=True).start()
         return True
+
+
+def _playback_events(stream):
+    """Only the native renderer protocol can carry playback acknowledgements."""
+    for line in stream:
+        try:
+            record = json.loads(line)
+        except (UnicodeError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        if type(record.get("stop")) is int:
+            yield record
+        elif type(record.get("id")) is int and isinstance(record.get("say"), str):
+            yield record
+
 
 def _responses(stream):
     """Keep multi-line answers together so each line doesn't interrupt speech."""
