@@ -800,3 +800,59 @@ class TestShapeReachesTheDraft(unittest.TestCase):
         s._route("press enter dash second point")
         self.addCleanup(s.close)
         self.assertEqual(s.draft.text, "first point\n- second point")
+
+
+class TestRegressionSplit2(unittest.TestCase):
+    def test_delete_last_preserves_newlines_and_rejects_nonpositive_counts(self):
+        text = "Line one.\n\nLine two three"
+        out, ok = apply_local(text, plan("delete the last word", text))
+        self.assertTrue(ok)
+        self.assertEqual(out, "Line one.\n\nLine two")
+
+        lines = "First\n\nSecond\nThird"
+        out, ok = apply_local(lines, plan("delete the last line", lines))
+        self.assertTrue(ok)
+        self.assertEqual(out, "First\n\nSecond")
+
+        sents = "One.\n\nTwo. Three."
+        out, ok = apply_local(sents, plan("delete the last sentence", sents))
+        self.assertTrue(ok)
+        self.assertEqual(out, "One.\n\nTwo.")
+
+        for zero in ("delete the last 0 words", "delete the last zero words"):
+            self.assertEqual(plan(zero, text).kind, "append")
+        from flow.edits import Plan
+        self.assertEqual(apply_local(text, Plan("local", op="delete_last", target="word", count=0)),
+                         (text, False))
+
+    def test_capitalize_preserves_contractions_and_possessives(self):
+        text = "we don't know art's plan"
+        out, ok = apply_local(text, plan("capitalize don't", text))
+        self.assertTrue(ok)
+        self.assertEqual(out, "we Don't know art's plan")
+        out2, ok2 = apply_local(out, plan("capitalize art's", out))
+        self.assertTrue(ok2)
+        self.assertEqual(out2, "we Don't know Art's plan")
+
+    def test_tidy_preserves_newlines_before_punctuation(self):
+        from flow.edits import _tidy
+        self.assertEqual(_tidy("First line\n, second"), "First line\n, second")
+        self.assertEqual(_tidy("First  \t  line , next"), "First line, next")
+
+    def test_delete_range_handles_repeated_start_after_end(self):
+        text = "foo alpha gamma beta foo"
+        out, ok = apply_local(text, plan("delete from foo to gamma", text))
+        self.assertTrue(ok)
+        self.assertEqual(out, "beta foo")
+
+    def test_dictate_mode_gates_mode_specific_verbs(self):
+        for utterance in ("go do it", "hand it off", "use that answer",
+                          "wrap up", "keep note", "note that the API is red"):
+            with self.subTest(utterance=utterance):
+                self.assertEqual(plan(utterance, "", mode="dictate").kind, "append")
+                self.assertEqual(plan(utterance, "draft text", mode="dictate").kind, "append")
+
+    def test_precomputed_tables_exist(self):
+        from flow import edits
+        self.assertTrue(edits._SORTED_ALIASES)
+        self.assertTrue(edits._SHAPE_WORDS)

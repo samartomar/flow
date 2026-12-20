@@ -50,6 +50,29 @@ class TestTheFailureLadder(unittest.TestCase):
         with self.assertRaises(ValueError):
             ladder("traceback from a command line", True)
 
+    def test_snapshot_and_landing_and_takeback_guards(self):
+        from types import SimpleNamespace
+        from flow import landing, snapshot, takeback
+
+        for bad in (["not_pasted"], {"code": "not_pasted"}, 123, "unknown"):
+            self.assertEqual(landing.check(lambda _t, v=bad: v), "")
+
+        self.assertIsNone(takeback.backspaces("a\u200db"))
+        self.assertIsNone(takeback.backspaces("a\ufe0f"))
+
+        sess = SimpleNamespace(
+            asr=None, mic=None, capturing=True, talking=False,
+            failures=[{"code": "unknown_garbage"}, {"code": "mic_silent"}],
+            draft=SimpleNamespace(text=""),
+            failure_history=[{"code": "old", "at": 1.0}],
+            _snapshot_failure_codes={"mic_gone", "mic_silent"},
+        )
+        snap = snapshot.build_snapshot(sess)
+        self.assertEqual(snap["health"], "needs_you")
+        self.assertEqual([f["code"] for f in snap["failures"]], ["mic_silent", "mic_gone"])
+        # No new failure codes appeared -> failure_history not mutated.
+        self.assertEqual(sess.failure_history, [{"code": "old", "at": 1.0}])
+
 
 if __name__ == "__main__":
     unittest.main()

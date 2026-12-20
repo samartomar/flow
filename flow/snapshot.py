@@ -26,16 +26,23 @@ def _shown(surface) -> bool:
     return True
 
 
-def _failure(entry, shown: bool) -> dict:
+def _failure(entry, shown: bool) -> dict | None:
     if isinstance(entry, str):
         entry = {"code": entry}
+    elif not isinstance(entry, dict):
+        return None
     code = entry.get("code", "")
-    return ladder(
-        code,
-        shown,
-        holding=bool(entry.get("holding", False)),
-        agent_used=bool(entry.get("agent_used", False)),
-    )
+    if not isinstance(code, str):
+        return None
+    try:
+        return ladder(
+            code,
+            shown,
+            holding=bool(entry.get("holding", False)),
+            agent_used=bool(entry.get("agent_used", False)),
+        )
+    except ValueError:
+        return None
 
 
 def build_snapshot(session, surface=None, *, access: dict | None = None,
@@ -71,24 +78,28 @@ def build_snapshot(session, surface=None, *, access: dict | None = None,
     seen = set()
     for entry in entries:
         failure = _failure(entry, shown)
-        if failure["code"] not in seen:
+        if failure is not None and failure["code"] not in seen:
             failures.append(failure)
             seen.add(failure["code"])
     codes = {f["code"] for f in failures}
     previous_value = getattr(session, "_snapshot_failure_codes", set())
     previous = previous_value if isinstance(previous_value, (set, frozenset)) else set()
-    history_value = getattr(session, "failure_history", [])
-    history = list(history_value) if isinstance(history_value, (list, tuple)) else []
-    now = time.time()
-    history.extend({"code": code, "at": now} for code in sorted(codes - previous))
-    session.failure_history = history[-20:]
-    session._snapshot_failure_codes = set(codes)
+    added = sorted(codes - previous)
+    if added:
+        history_value = getattr(session, "failure_history", [])
+        history = list(history_value) if isinstance(history_value, (list, tuple)) else []
+        now = time.time()
+        history.extend({"code": code, "at": now} for code in added)
+        session.failure_history = history[-20:]
+    if codes != previous:
+        session._snapshot_failure_codes = set(codes)
     if "core_crashed" in codes or getattr(session, "stopped", False) is True:
         health = "stopped"
-    elif any(f["level"] >= 3 for f in failures):
+    elif any(f["level"] >= 3 for f in failures) or "mic_gone" in codes:
         health = "needs_you"
     elif getattr(live := getattr(session, "ask_live", None), "enabled", False) is True:
-        health = "working" if live.speaking or session.talking else "listening"
+        health = ("working" if getattr(live, "speaking", False)
+                  or getattr(session, "talking", False) else "listening")
     elif getattr(session, "capturing", False) is True:
         health = "listening"
     elif (getattr(session, "talking", False) is True

@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import unicodedata
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions
+from . import agents, acp, answer_styles, jobs, kinds, perspectives, live, screen, sessions, takeback
 from .asr import Transcriber
 from .clean import draft_speech, route_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
@@ -183,7 +184,7 @@ def typed_pairs(before: str, after: str) -> list[tuple[str, str]]:
         # composition and an emptied one is a discard; neither is a repair.
         return []
 
-    ops = SequenceMatcher(None, old, new).get_opcodes()
+    ops = SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
     # Measured against the draft as it was, since that is the thing being repaired, and
     # by the wider side of each change so that neither growing nor shrinking a span can
     # hide under the budget.
@@ -610,7 +611,8 @@ class DecodeWorker:
         self._asr = asr
         self._separate_partial_errors = separate_partial_errors
         self._cv = threading.Condition()
-        self._partial: np.ndarray | None = None
+        self._partial: np.ndarray | list[np.ndarray] | None = None
+        self._partial_utterance: Utterance | None = None
         #: (audio, utterance). The record rides with the work rather than being looked up
         #: when the result lands, which is the whole of CAP-01: a lookup at delivery time
         #: reads a slot that a later utterance may already have overwritten.
@@ -671,10 +673,22 @@ class DecodeWorker:
             self._cv.notify()
         return result.result(timeout=30)
 
-    def submit_partial(self, audio: np.ndarray) -> None:
+    def submit_partial(
+        self,
+        audio: np.ndarray | list[np.ndarray],
+        utterance: "Utterance | None" = None,
+    ) -> None:
         with self._cv:
             self._partial = audio  # replaces any pending partial
+            self._partial_utterance = utterance
             self._cv.notify()
+
+    def cancel_partial(self) -> None:
+        """Drop any queued partial and mark an in-flight partial stale."""
+        with self._cv:
+            self._partial = None
+            self._partial_utterance = None
+            self._partial_stale = True
 
     def submit_final(self, audio: np.ndarray, utterance: "Utterance | None" = None) -> None:
         """`utterance` is optional so the probes that submit bare audio still work.
@@ -687,6 +701,7 @@ class DecodeWorker:
         with self._cv:
             self._finals.append((audio, utterance))
             self._partial = None  # a final supersedes a pending partial of the same audio
+            self._partial_utterance = None
             self._partial_stale = True  # ...and the one being decoded right now
             self._cv.notify()
 
@@ -762,8 +777,9 @@ class DecodeWorker:
                 elif self._rescues:
                     (audio, hotwords, utterance), kind = self._rescues.popleft(), "rescue"
                 else:
-                    audio, kind = self._partial, "partial"
+                    audio, utterance, kind = self._partial, self._partial_utterance, "partial"
                     self._partial = None
+                    self._partial_utterance = None
                     self._partial_stale = False
                 self._busy = True
             if kind == "desktop":
@@ -777,6 +793,8 @@ class DecodeWorker:
                 continue
             started = time.perf_counter()
             try:
+                if isinstance(audio, list):
+                    audio = np.concatenate(audio)
                 # `hotwords` is passed only when there is a bias to apply, so a
                 # Transcriber that predates this (every fake in the tests) still works.
                 # `cancelled` the same way: only to a transcriber that says it takes it.
@@ -788,6 +806,13 @@ class DecodeWorker:
                 text = f"{type(exc).__name__}: {exc}"
                 kind = "partial_error" if self._separate_partial_errors and kind == "partial" else "error"
             elapsed = time.perf_counter() - started
+            # Drained here, beside the text it belongs to, and unconditionally —
+            # including when a partial is discarded as stale, so confidence/metadata
+            # cannot leak into the following decode.
+            take = getattr(self._asr, "take_confidence", None)
+            confidence = take() if callable(take) else None
+            take_decode = getattr(self._asr, "take_decode", None)
+            decode = take_decode() if callable(take_decode) else None
             if kind == "partial":
                 with self._cv:
                     stale = self._partial_stale
@@ -797,21 +822,16 @@ class DecodeWorker:
                     with self._cv:
                         self._busy = False
                     continue
-            # Drained here, beside the text it belongs to, and unconditionally.
-            # `take_confidence` clears as it reads, and this thread does not wait for
-            # the UI thread: read later and the number would belong to whichever decode
-            # happened next. Left undrained after an error it would belong to nothing at
-            # all and still be there for the following utterance. `getattr` because
-            # every fake transcriber in the tests predates the method — the way
-            # `Mic.dropped` is read.
-            take = getattr(self._asr, "take_confidence", None)
-            confidence = take() if callable(take) else None
-            take_decode = getattr(self._asr, "take_decode", None)
-            decode = take_decode() if callable(take_decode) else None
             with self._cv:
                 self._busy = False
                 self.timings.append((kind, elapsed))
                 self._out.append((kind, text, elapsed, confidence, utterance, decode))
+
+
+#: What a Type paste may start with and still sit straight against the paste before it:
+#: punctuation that belongs to the word in front, as `edits.shape` attaches it, and the
+#: closing brackets. `Draft.append` and `Session.join_paste` add no space before these.
+_JOINS_LEFT = tuple(",.;:!?)]}%…")
 
 
 @dataclass
@@ -853,7 +873,8 @@ class Draft:
             return
         self._remember()
         if (not self.text or self.text.endswith(("\n", " "))
-                or more.startswith(("\n", " "))):
+                or more.startswith(("\n", " "))
+                or more.startswith(_JOINS_LEFT)):
             # The shaped text can *start* with the shape — a newline or an
             # indent — and a join space in front of it would be the one thing
             # "press enter" was said to avoid.
@@ -906,10 +927,6 @@ CORRECT_MAX_BREAKS = 1
 #: How many pastes into one window "scratch that" can walk back through, newest first.
 CORRECT_STACK = 4
 
-#: What a Type paste may start with and still sit straight against the paste before it:
-#: punctuation that belongs to the word in front, as `edits.shape` attaches it, and the
-#: closing brackets. `Session.join_paste` adds no space before these.
-_JOINS_LEFT = tuple(",.;:!?)]}%…")
 #: What the paste before may end with and take the next one straight after it: an
 #: opening bracket, a hyphen ("well-" then "known"), a slash ("src/" then "flow").
 _JOINS_RIGHT = tuple("([{-/")
@@ -1001,6 +1018,8 @@ def piece_unfit(text: str, app: str = "") -> str:
         return "it had too many lines to change"
     if text.endswith(("\n", "\r")) or "\r" in text:
         return "it ended in a line break"
+    if takeback.backspaces(text) is None:
+        return "it has characters that cannot be taken back"
     return ""
 
 
@@ -1016,6 +1035,8 @@ def paste_unfit(text: str) -> str:
         return "it had more than one line break"
     if text.endswith(("\n", "\r")) or "\r" in text:
         return "it ended in a line break"
+    if takeback.backspaces(text) is None:
+        return "it has characters that cannot be taken back"
     return ""
 
 
@@ -1080,6 +1101,10 @@ class _AnyOf:
 class Session:
     _background_mic = False
     _mic_open_until = 0.0
+    _mic_started = False
+    _mic_lingering = False
+    _clis_refreshing = False
+    _closed = False
     _answer_playback = None
 
     def __init__(
@@ -1212,6 +1237,7 @@ class Session:
         self._playback_revision = -1
         self._playback_ids: tuple[int, ...] = ()
         self._playback_handoff = None
+        self._speech_revision = -1
         #: The audio of the utterance being decoded, kept until routing is done so a
         #: suspected mis-heard command can be re-decoded without asking the user to
         #: say it again.
@@ -1252,6 +1278,8 @@ class Session:
         self._cli_timeout = cli_timeout
         #: (when, what) — the last `refine.available()` answer, see `_available`.
         self._clis_cache: tuple[float, list | None] = (0.0, None)
+        self._clis_lookup = None
+        self._clis_refreshing = False
         #: (op, draft revision, result) — see `_next_op`.
         self._refine_result: (
             tuple[int, int, tuple[str | None, str], tuple[str, ...]] | None
@@ -1536,9 +1564,10 @@ class Session:
         #: The device a mismatch has already been reported for, so a mic that keeps
         #: being reopened does not say the same thing every five seconds.
         self._noted_device: str | None = None
-        #: When the CLI call in flight began. One of each kind runs at a time, so one
-        #: slot is enough; it is only ever read by the trace.
-        self._cli_started = 0.0
+        #: When each CLI call in flight began. One of each kind runs at a time, so each
+        #: gets its own slot; read by `waited` and the trace.
+        self._refine_started = 0.0
+        self._ask_started = 0.0
         #: Guards the three facts `start()` and `close()` disagree about — whether this
         #: session is still open, and which preload it owns. Held only around those
         #: decisions, never across a join, so closing cannot deadlock against an arm.
@@ -1547,6 +1576,7 @@ class Session:
         #: The one preload this session owns, or None before the first arm. Single, not
         #: one per arm: see `_warm`.
         self._preload_thread: threading.Thread | None = None
+        self._swap_threads: list[threading.Thread] = []
         #: Deadline until which the idle unload stands down, set by `warm`. Zero means
         #: nobody has asked, which is the state every session starts and mostly stays in.
         self._warm_until = 0.0
@@ -1620,6 +1650,7 @@ class Session:
             # as audio the user lost.
             self.mic.drain()
             self._last_mic_dropped = getattr(self.mic, "dropped", 0)
+            self._last_mic_overflows = getattr(self.mic, "overflows", 0)
             self._mic_lingering = False
         else:
             if self._mic_lingering:
@@ -1795,6 +1826,7 @@ class Session:
         # after closing the stream, before a later hold can read them.
         self.mic.drain()
         self._last_mic_dropped = getattr(self.mic, "dropped", 0)
+        self._last_mic_overflows = getattr(self.mic, "overflows", 0)
 
     def _pump_linger(self) -> None:
         if (
@@ -1823,6 +1855,8 @@ class Session:
         self._mic_started = False
         self._mic_lingering = False
         self._trigger_pending = None
+        self._post_hoc = None
+        self._pending_rescue = None
         # An atomic boundary, not just a stopped stream. Everything below survived a
         # pause until 2026-08-03 and arrived in the *next* transcript: `_utter` kept the
         # half-said sentence, the gate stayed open so the next arm resumed mid-utterance
@@ -1839,6 +1873,9 @@ class Session:
         self._decoded_sec = 0.0
         if not finish:
             self._capture_generation += 1
+            cancel = getattr(self.worker, "cancel_partial", None)
+            if callable(cancel):
+                cancel()
         # Disarming is one of the ways to say "enough" to a reply in progress. Since the
         # microphone is gated while Flow talks, an answer cannot be interrupted by
         # talking over it any more, so every deliberate stop has to actually stop it.
@@ -2001,6 +2038,7 @@ class Session:
                 return
             self._closed = True
             preload = self._preload_thread
+            swap_threads = [t for t in self._swap_threads if t.is_alive()]
         if (live := vars(self).get("ask_live")) is not None:
             live.stop()
         self._end_live()
@@ -2019,6 +2057,7 @@ class Session:
         self.free_talk = False
         self._cancel.set()
         self._ask_stop.set()
+        self._busy_pick.set()
         self.stop_desktop()
         if self.desktop_eye:
             self.desktop_eye.native.stop()
@@ -2033,7 +2072,18 @@ class Session:
         self._screen_gen += 1
         self._ask_held = None
         self._drop_screen()
+        self._pump_saves()
         self.worker.close()
+        deadline = time.monotonic() + JOIN_SEC
+        for thread in (preload, *swap_threads):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(max(0.0, deadline - time.monotonic()))
+        unload = getattr(self.asr, "unload", None)
+        if callable(unload):
+            try:
+                unload()
+            except Exception:
+                pass
         # The trace's own thread, if it has one: what was written in the last frames
         # is on disk before the process is gone. Bounded inside, like the joins.
         shut_diag = getattr(self.diag, "close", None)
@@ -2044,8 +2094,6 @@ class Session:
         shut = getattr(self.speaker, "close", None)
         if callable(shut):
             shut()
-        if preload is not None:
-            preload.join(JOIN_SEC)
 
     def __enter__(self) -> "Session":
         self.start()
@@ -2109,9 +2157,10 @@ class Session:
         was no third shape, so a fallback that fired and a first choice that answered
         were the same record. Categories rather than sentences, for the reason above.
         """
+        started = self._ask_started if kind == "ask" else self._refine_started
         self.diag.write(
             kind, op=op, ok=ok,
-            ms=round((time.perf_counter() - self._cli_started) * 1000),
+            ms=round((time.perf_counter() - started) * 1000),
             provider=note if ok else None,
             reason=None if ok else self._failure_category(note),
             skipped=[self._failure_category(s) for s in skipped] or None,
@@ -2128,7 +2177,7 @@ class Session:
             return
         cli = agents.conversation_cli(self) if self.mode == CONVERSE else self._cli
         if cli is None:
-            order = available()
+            order = self._available()
             if self.cli_health is not None:
                 order = self.cli_health.order(order)
             cli = order[0] if order else None
@@ -2218,13 +2267,30 @@ class Session:
         and `_provider` runs it on the UI thread at the start of every refine and ask
         and on every mode switch. A CLI does not appear on PATH between one frame and
         the next; the menu re-resolves when it opens, which is the moment a newly
-        installed one is wanted.
+        installed one is wanted. Once populated, expired refreshes run in the
+        background so UI ticks never stall on PATH walks.
         """
         now = time.perf_counter()
         stamp, found = self._clis_cache
-        if found is None or now - stamp > CLI_LOOKUP_SEC:
-            found = available()
+        lookup = available
+        if found is None or getattr(self, "_clis_lookup", None) is not lookup:
+            found = lookup()
             self._clis_cache = (now, found)
+            self._clis_lookup = lookup
+            return found
+        if now - stamp > CLI_LOOKUP_SEC and not self._clis_refreshing and not self._closed:
+            self._clis_refreshing = True
+
+            def refresh() -> None:
+                try:
+                    res = lookup()
+                    if not self._closed:
+                        self._clis_cache = (time.perf_counter(), res)
+                        self._clis_lookup = lookup
+                finally:
+                    self._clis_refreshing = False
+
+            threading.Thread(target=refresh, daemon=True, name="cli-lookup").start()
         return found
 
     def _next_op(self) -> int:
@@ -2900,38 +2966,8 @@ class Session:
             self.gate.reset()
             return
 
-        # The live voice hears what Flow hears, half-duplex like the rest: while it
-        # talks only a hold reaches it, so it never answers itself. Flow keeps
-        # listening too, for its own commands (`LIVE_COMMANDS`: "go do it", "note that").
-        if self._live_on():
-            # Nothing here hushes the voice on what the gate hears. Tried for talking
-            # freely, "you were mid-sentence when it started", and it silenced every
-            # answer: in a room the gate hears, the gate is open nearly all the time,
-            # so the voice was cut off at its first frames (the owner heard nothing).
-            if self._holding:
-                self.live.feed(self._held_turn(blocks))
-            elif not self.live.talking:
-                self.live.feed(blocks)
-            if self.live.talking and not self._holding:
-                self.gate.reset()
-                self.echo_blocks += len(blocks)
-                self._count_discarded_blocks(blocks, "speaking")
-                return
-
-        # P9: while an answer is playing, the microphone is hearing the speakers, not
-        # the user — and there is no echo cancellation here to tell those apart (a real
-        # AEC is a dependency, and R16 does not have room for one).
-        #
-        # Feeding it anyway is what broke converse mode in the first live session. The
-        # reply "Yes, we can hear you." played, the gate opened on Flow's own voice,
-        # `speaker.stop()` cut the answer off mid-sentence, and the captured fragment
-        # decoded to "Yes." and was appended to the draft — so the next question sent to
-        # the CLI carried a word the user never said, and the conversation looked like
-        # it had silently reverted to dictation.
-        #
-        # Half-duplex is the honest fix: hear the user, or talk, not both. Interrupting
-        # is an explicit action now (clear, disarm, or mute) rather than a guess about
-        # whose voice just arrived.
+        # Half-duplex guards before live audio: room audio must NEVER be streamed
+        # to OpenAI Live during local TTS playback or hand-editing.
         if self.speaker is not None and self.speaker.speaking:
             if self._utter:
                 # Speech already in flight when the answer began is genuinely the
@@ -2954,6 +2990,26 @@ class Session:
             self.echo_blocks += len(blocks)
             self._count_discarded_blocks(blocks, "editing")
             return
+
+        # The live voice hears what Flow hears, half-duplex like the rest: while it
+        # talks only a hold reaches it, so it never answers itself. Flow keeps
+        # listening too, for its own commands (`LIVE_COMMANDS`: "go do it", "note that").
+        if self._live_on():
+            # Nothing here hushes the voice on what the gate hears. Tried for talking
+            # freely, "you were mid-sentence when it started", and it silenced every
+            # answer: in a room the gate hears, the gate is open nearly all the time,
+            # so the voice was cut off at its first frames (the owner heard nothing).
+            if self._holding:
+                self.live.feed(self._held_turn(blocks))
+            elif not self.live.talking:
+                self.live.feed(blocks)
+            if self.live.talking and not self._holding:
+                if self._utter:
+                    self._finalise()
+                self.gate.reset()
+                self.echo_blocks += len(blocks)
+                self._count_discarded_blocks(blocks, "speaking")
+                return
 
         epoch = getattr(self.history, "playback_epoch", None)
         if epoch is not self._block_epoch:
@@ -3008,6 +3064,9 @@ class Session:
             self._utter = []
             self._decoded_sec = 0.0
             self.gate.reset()
+            cancel = getattr(self.worker, "cancel_partial", None)
+            if callable(cancel):
+                cancel()
             self._route(heard)
             return
 
@@ -3021,7 +3080,13 @@ class Session:
             and self._utter_sec() - self._decoded_sec >= interval
         ):
             self._decoded_sec = self._utter_sec()
-            self.worker.submit_partial(np.concatenate(self._utter))
+            if type(self.worker).submit_partial is DecodeWorker.submit_partial:
+                self.worker.submit_partial(
+                    list(self._utter),
+                    Utterance(-1, np.empty(0, dtype=np.float32), self._capture_generation),
+                )
+            else:
+                self.worker.submit_partial(np.concatenate(self._utter))
 
     def _hear_trigger(self, text: str) -> None:
         """A partial that reads as a whole send trigger, while the gate is still open.
@@ -3065,10 +3130,16 @@ class Session:
             kind, text, elapsed, confidence, utterance = result[:5]
             decode = result[5] if len(result) > 5 else None
             self.diag.write("decode", route=kind, ms=round(elapsed * 1000))
+            if utterance is not None and utterance.generation != self._capture_generation:
+                if kind == "final" and text:
+                    self._emit("note", "dropped what was said before the pause")
+                continue
             if self.mode == DICTATE and kind in ("partial", "final") and text:
                 text, decode = route_speech(text, decode, self.asr)
             if kind == "error":
                 self._emit("error", text)
+            elif kind == "partial_error":
+                continue
             elif kind == "partial":
                 # Only non-empty: a partial that clean.py filtered to nothing would
                 # otherwise pop an empty bubble open on screen.
@@ -3151,7 +3222,10 @@ class Session:
 
         # The two thread verbs are the only commands that mean anything with an empty
         # draft — which is precisely the state Send leaves behind.
-        thread_plan = plan(utterance, self.draft.text, self.send_words)
+        thread_plan = plan(utterance, self.draft.text, self.send_words, mode=self.mode)
+        if (self.mode == DICTATE and self.notes and thread_plan.kind == "append"
+                and plan(utterance, self.draft.text, self.send_words).kind == "wrap"):
+            thread_plan = Plan("wrap")
         if self._live_on():
             if thread_plan.kind not in LIVE_COMMANDS:
                 # The voice heard it too, and answers it or hands it over: with the live
@@ -3192,7 +3266,7 @@ class Session:
             return
         if thread_plan.kind == "followup":
             trace("followup")
-            self._start_followup(thread_plan.payload, record)
+            self._start_followup(thread_plan.payload, record, utterance)
             return
         if thread_plan.kind == "note":
             # P9. Meaningful with an empty draft for the same reason `take` is: an answer
@@ -3231,7 +3305,7 @@ class Session:
         # arguments is how a renamed trigger word turned "boom" into a `send_trigger`
         # here that nothing handled, and `_escalate` then started a ~7 s CLI call on an
         # empty instruction.
-        p = plan(utterance, self.draft.text, self.send_words)
+        p = plan(utterance, self.draft.text, self.send_words, mode=self.mode)
         trace(p.kind)
         if forced == "edit" and p.kind == "append":
             # The user explicitly said "this is an instruction", so honour that over
@@ -3401,7 +3475,7 @@ class Session:
                                  "kept_as_said" if self._refine_failed else "dictated")
             if self._refine_failed:
                 fields["style"] = self.refine_kind
-            if handoff and handoff[0] is raw and handoff[1] == self.draft.revision:
+            if handoff and handoff[0] == raw and handoff[1] == self.draft.revision:
                 fields["playback"] = self._dictation_audio(handoff[2])
             if handsfree_run is not None and how in ("pasted", "inserted", "kept", "not pasted") and fields["outcome"] == "dictated":
                 fields["handsfree_run"] = handsfree_run
@@ -3500,7 +3574,7 @@ class Session:
                 or text.startswith(_JOINS_LEFT) or before.endswith(_JOINS_RIGHT)):
             return text
         joined = " " + text
-        if self._playback_handoff and self._playback_handoff[0] is text:
+        if self._playback_handoff and self._playback_handoff[0] == text:
             self._playback_handoff = (joined, *self._playback_handoff[1:])
         return joined
 
@@ -3745,9 +3819,11 @@ class Session:
             self._emit("error", f"could not rewrite that ({note}) - your words are "
                                 f"unchanged")
             return
-        if run is not self._paste_run or run.top is not top or top.text != was:
+        if (not self._corrects_pastes() or run is not self._paste_run
+                or run.top is not top or top.text != was):
             self._handed = (revised.strip(), time.time())
-            why = (self._paste_ended if self._paste_run is None
+            why = ("you switched modes" if not self._corrects_pastes()
+                   else self._paste_ended if self._paste_run is None
                    else "the text moved on")
             self._emit("note", f"rewritten, but {why} - Paste last has it")
             return
@@ -3762,24 +3838,40 @@ class Session:
             done += f" (via {note})"
         heard = grown or top.heard or was
         before = top.text
-        k = 0
-        limit = min(len(before), len(revised))
-        while k < limit and before[k] == revised[k]:
-            k += 1
+        k = self._common_prefix_end(before, revised)
         self._paste_fix = PasteFix(run=run, kind="change", remove=before[k:],
                                    insert=revised[k:], after=revised, note=done,
                                    heard=heard)
         self._emit("retype", done)
+
+    @staticmethod
+    def _split_cluster(s: str, k: int) -> bool:
+        if k <= 0 or k >= len(s):
+            return False
+        ch = s[k]
+        if s[k - 1] == "\r" and ch == "\n":
+            return True
+        if s[k - 1] == "\u200d":
+            return True
+        return bool(unicodedata.combining(ch)) or ch in "\u200d\ufe0e\ufe0f"
+
+    @classmethod
+    def _common_prefix_end(cls, before: str, after: str) -> int:
+        """Common prefix length that does not split \\r\\n, combining marks, or ZWJ clusters."""
+        k = 0
+        limit = min(len(before), len(after))
+        while k < limit and before[k] == after[k]:
+            k += 1
+        while k > 0 and (cls._split_cluster(before, k) or cls._split_cluster(after, k)):
+            k -= 1
+        return k
 
     def _fix_paste(self, run: PasteRun, kind: str, after: str, note: str, *,
                    pair: tuple[str, str] | None = None) -> None:
         """Hand a surface the change: only the tail after the text the two versions
         share is taken back and retyped, so the fewest keys go in."""
         before = run.top.text
-        k = 0
-        limit = min(len(before), len(after))
-        while k < limit and before[k] == after[k]:
-            k += 1
+        k = self._common_prefix_end(before, after)
         self._paste_fix = PasteFix(run=run, kind=kind, remove=before[k:],
                                    insert=after[k:], after=after, note=note, pair=pair)
         self._emit("retype", note)
@@ -3986,7 +4078,7 @@ class Session:
             self._emit("note", f"workshop: {path} no longer exists - keeping "
                                f"{self._workspace_leaf() or 'no workspace'}")
             return False
-        if self._ask_op is not None:
+        if self._ask_op is not None or self._ask_held is not None:
             self._emit("note",
                        "still waiting on the last answer - switch after it lands")
             return False
@@ -4022,11 +4114,17 @@ class Session:
         because a recalled prompt is *more of the same request*; this is not that. Undo
         is what makes replacing safe, and the note names what was displaced.
         """
+        if self.editing:
+            self._emit("note", "finish or cancel the edit first")
+            return False
         if not self.reply:
             self._emit("note", "no answer to take yet")
             return False
         # Reaching for the text is "I have what I need" — the same interrupt Clear uses.
         self.stop_speaking()
+        self._post_hoc = None
+        self._pending_rescue = None
+        self._refine_failed = False
         displaced = self.draft.text
         self.draft.set(self.reply)
         # Staying in converse would make the next Send re-ask Flow's own answer back at
@@ -4158,12 +4256,14 @@ class Session:
         self.notes.clear()
         return True
 
-    def _start_followup(self, rest: str, record: Utterance | None = None) -> None:
+    def _start_followup(self, rest: str, record: Utterance | None = None, raw: str = "") -> None:
         """P6: the next thing said continues the thread rather than starting over."""
         if not self.thread.last:
-            # Nothing to follow, so this is just dictation with an odd opening.
-            if rest:
-                self._append_dictation(rest, record)
+            # Nothing to follow, so this is just dictation — keep the full utterance
+            # intact instead of stripping opening words like "also" or "follow up".
+            text = raw or rest
+            if text:
+                self._append_dictation(text, record)
             self._emit("note", "nothing sent yet - treating that as dictation")
             self._after_draft_change()
             return
@@ -4217,13 +4317,20 @@ class Session:
             if output != utterance and self._last_decode:
                 self._last_decode["corrected"] = output
             utterance = output
+        if not shape(utterance.strip()):
+            return
         # Track only uninterrupted spoken appends. Never infer a recording from
         # matching words or from the most recently completed decode.
         revision = self.draft.revision
         empty = not self.draft.text
         self.draft.append(utterance)
+        if self.draft.revision == revision:
+            return
         if empty:
             self._playback_ids = ()
+            self._refine_failed = False
+        if empty or self._speech_revision == revision:
+            self._speech_revision = self.draft.revision
         if (record is not None and record.playback_epoch is not None
                 and self.draft.revision == revision + 1
                 and (empty or self._playback_revision == revision)
@@ -4341,15 +4448,9 @@ class Session:
             self._emit("note", "nothing to re-read")
             return False
 
-        p = plan(utterance, self.draft.text)
-        if p.kind == "local":
-            before = self.draft.text
-            new, applied = apply_local(before, p)
-            if applied:
-                self.draft.set(new)
-                self._emit("edit", f"re-read — {describe_change(p, before, new)}")
-                self._after_draft_change()
-                return True
+        p = plan(utterance, self.draft.text, self.send_words, mode=self.mode)
+        if self._apply_rescued_plan(p, "re-read"):
+            return True
 
         if (audio is not None and self._post_hoc is None
                 and getattr(self.asr, "supports_hotwords", False)):
@@ -4417,6 +4518,34 @@ class Session:
             return
         self._start_refine(p.payload)
 
+    def _apply_rescued_plan(self, p: Plan | None, verb: str) -> bool:
+        """Apply a rescued local edit, undo, or send trigger, learning confusion pairs."""
+        if p is None:
+            return False
+        if p.kind == "send_trigger":
+            self._emit("send", p.op)
+            return True
+        if p.kind == "undo":
+            if self.draft.undo():
+                self._emit("edit", f"{verb} — undid")
+            else:
+                self._emit("note", "nothing to undo")
+            self._after_draft_change()
+            return True
+        if p.kind == "local":
+            before = self.draft.text
+            new, applied = apply_local(before, p)
+            if applied:
+                self.draft.set(new)
+                if self.profile is not None and p.op in LEARNABLE:
+                    gone = removed_text(before, new).split(" … ")[0]
+                    got = added_text(before, new).split(" … ")[0]
+                    self.profile.learn_pair(gone, got or p.payload)
+                self._emit("edit", f"{verb} — {describe_change(p, before, new)}")
+                self._after_draft_change()
+                return True
+        return False
+
     def _answers(self, pending: Rescue, record: Utterance | None) -> bool:
         """Is this result the one `pending` is waiting for, against the draft it saw?
 
@@ -4430,6 +4559,10 @@ class Session:
         if pending.record is not None and (record is None
                                            or record.id != pending.record.id):
             return False
+        if record is not None and record.generation != self._capture_generation:
+            return False
+        if pending.record is not None and pending.record.generation != self._capture_generation:
+            return False
         return pending.revision == self.draft.revision
 
     def _finish_rescue(self, text: str, record: Utterance | None = None) -> None:
@@ -4437,6 +4570,9 @@ class Session:
         if self._post_hoc is not None:
             pending, self._post_hoc = self._post_hoc, None
             if not self._answers(pending, record):
+                if not self.draft.text:
+                    self._emit("note", "the draft was cleared - dropped that re-read")
+                    return
                 # The words are still withdrawn — `rescue_last_append` ran `undo` before
                 # submitting — so they go back. `_give_back`'s bargain is that the user's
                 # words are never the price of a failed guess, and a guard is a kind of
@@ -4445,16 +4581,9 @@ class Session:
                 self._give_back(pending.payload, "the draft moved - put that back",
                                 pending.record.audio if pending.record else None)
                 return
-            p = plan(text, self.draft.text) if text else None
-            if p is not None and p.kind == "local":
-                before = self.draft.text
-                new, applied = apply_local(before, p)
-                if applied:
-                    self.draft.set(new)
-                    self._emit("edit",
-                               f"re-read — {describe_change(p, before, new)}")
-                    self._after_draft_change()
-                    return
+            p = plan(text, self.draft.text, self.send_words, mode=self.mode) if text else None
+            if self._apply_rescued_plan(p, "re-read"):
+                return
             self._give_back(pending.payload, "could not re-read that as a command",
                             pending.record.audio if pending.record else None)
             return
@@ -4469,15 +4598,9 @@ class Session:
             # a ~7 s call whose answer is wrong before it is asked.
             self._emit("note", "the draft moved - dropped that re-read")
             return
-        p = plan(text, self.draft.text) if text else None
-        if p is not None and p.kind == "local":
-            before = self.draft.text
-            new, applied = apply_local(before, p)
-            if applied:
-                self.draft.set(new)
-                self._emit("edit", f"re-heard — {describe_change(p, before, new)}")
-                self._after_draft_change()
-                return
+        p = plan(text, self.draft.text, self.send_words, mode=self.mode) if text else None
+        if self._apply_rescued_plan(p, "re-heard"):
+            return
         # The second read did not find a command either. The CLI was always the
         # fallback; it just costs a second more than it used to.
         self._start_refine(pending.payload)
@@ -4685,6 +4808,9 @@ class Session:
             return "nothing on the clipboard to start from"
         if self.editing:
             return "finish or cancel the edit first"
+        self._post_hoc = None
+        self._pending_rescue = None
+        self._refine_failed = False
         self.draft.set(text)
         self._remember_recent(RECENT_SAID, text)
         self._emit("note", f"started from the clipboard - {len(text)} characters, "
@@ -5001,7 +5127,18 @@ class Session:
                 return
             self.post(finish)
 
-        threading.Thread(target=run, daemon=True, name="swap-engine").start()
+        thread = threading.Thread(target=run, daemon=True, name="swap-engine")
+        with self._lifecycle:
+            if self._closed:
+                self._switching_engine = False
+                if new is not self.asr:
+                    unload = getattr(new, "unload", None)
+                    if callable(unload):
+                        unload()
+                return False
+            self._swap_threads = [t for t in self._swap_threads if t.is_alive()]
+            self._swap_threads.append(thread)
+        thread.start()
         return True
 
     def _queue_engine(self, name: str, variant: str | None, want: str) -> None:
@@ -5146,11 +5283,22 @@ class Session:
         if self.talking:
             self._emit("note", "finish the reply first - switching the microphone would cut it off")
             return False
+        if self.opening_mic or self._mic_open_until:
+            self._emit("note", "wait for the microphone to finish opening before switching")
+            return False
+        if getattr(self, "_mic_lingering", False):
+            self._end_linger()
         use = getattr(self.mic, "use", None)
         if not callable(use):
             self._emit("note", "this microphone cannot be switched")
             return False
-        why = use(name)
+        why = ""
+
+        def _use() -> None:
+            nonlocal why
+            why = use(name)
+
+        self._resetting_audio(_use)
         if why:
             self._emit("note", f"microphone: {why} - kept {self.mic.device_name or 'the default'}")
             return False
@@ -5270,6 +5418,9 @@ class Session:
 
     def take_note_draft(self) -> str:
         """Move local dictation to a note without adding it to the Ask thread."""
+        self._post_hoc = None
+        self._pending_rescue = None
+        self._refine_failed = False
         text = self.draft.clear()
         self._last_decode = None
         self._settled_at = None
@@ -5312,12 +5463,13 @@ class Session:
         # say more about again until this one lands (`_refine_open`). `send()` asked
         # whether this is a second hold before calling here.
         self._refine_open = False
+        self._refine_failed = False
         before = text if text is not None else self.draft.text
         self._refine_before = before
         self.diag.write("refine", op=op, chars=len(before),
                         sent=tail_sent(before),
                         route="polish" if polish else "semantic")
-        self._cli_started = time.perf_counter()
+        self._refine_started = time.perf_counter()
         # The version this rewrite is an answer about. The draft stays editable for
         # the whole ~7 s the CLI takes, so the result has to be checked against it.
         # Meaningless for a reply-delivered refine — the draft it would check was
@@ -5420,13 +5572,14 @@ class Session:
         done = (f"refined via {note}" if not skipped
                 else f"refined via {note}, after {'; then '.join(skipped)}")
         if revised is not None:
+            self._refine_failed = False
             # What the CLI made and what it was made from, so the Send that hands this
             # text over is kept as refined, with both halves (`delivered`). The raw
             # words a failed refine leaves behind are kept as said on delivery.
             self._refined = {
                 "text": revised, "heard": self._refine_before, "cli": note,
                 "style": self.refine_kind,
-                "secs": round(time.perf_counter() - self._cli_started, 1),
+                "secs": round(time.perf_counter() - self._refine_started, 1),
             }
         if revised is None:
             self._refine_failed = True
@@ -5535,9 +5688,14 @@ class Session:
         self.thread.clear()
         self._new_exchange()
         self.reply = ""
+        self._ask_held = None
         self._ask_op = None
         self._voice_conversation = None
         self._ask_stop.set()
+        self._busy_pick.set()
+        if self.waiting_on is not None:
+            self.waiting_on = None
+            self._emit("busy", "")
         self._refine_open = False
         self._emit("conversation", "")
         self._emit("note", "new conversation")
@@ -5564,6 +5722,10 @@ class Session:
             self.profile.save()
         if mode == "never":
             self.stop_desktop()
+            native = getattr(self.desktop_eye, "native", None)
+            stop_native = getattr(native, "stop", None)
+            if callable(stop_native):
+                stop_native()
             self.want_screen(False)
         self._emit("note", SCREEN_MODE_NOTE[mode])
 
@@ -5709,17 +5871,24 @@ class Session:
         14-20 s here - so the panel says how long it has been rather than leaving a
         blue ring to carry it. A fact pulled by the surface, like `capturing`.
         """
-        if self._ask_op is None and self._refine_op is None:
-            return 0.0
-        return max(0.0, time.perf_counter() - self._cli_started)
+        if self._ask_op is not None:
+            return max(0.0, time.perf_counter() - self._ask_started)
+        if self._refine_op is not None:
+            return max(0.0, time.perf_counter() - self._refine_started)
+        return 0.0
 
     def stop_ask(self) -> bool:
         """Stop the current agent answer and ignore anything it returns afterwards."""
-        if self._ask_op is None:
+        if self._ask_op is None and self._ask_held is None:
             return False
+        self._ask_held = None
         self._ask_op = None
         self._voice_conversation = None
         self._ask_stop.set()
+        self._busy_pick.set()
+        if self.waiting_on is not None:
+            self.waiting_on = None
+            self._emit("busy", "")
         self.stop_desktop()
         self._emit("note", "answer stopped")
         self._settle_state()
@@ -5739,7 +5908,7 @@ class Session:
         question = (question or "").strip()
         if not question:
             return "type a question first"
-        if self._ask_op is not None:
+        if self._ask_op is not None or self._ask_held is not None:
             return "still waiting on the last answer"
         if not self._provider() and not self._local_display_pending():
             return "no agent CLI found - install claude or codex and sign in to it"
@@ -5772,7 +5941,7 @@ class Session:
         one the next answer will be grounded in, and moving the pill's ground because a
         page was opened is a bigger act than anybody asked for.
         """
-        if self._ask_op is not None:
+        if self._ask_op is not None or self._ask_held is not None:
             return "still waiting on the last answer"
         turns = [e for e in entries
                  if e.get("kind") in (ASKED, ANSWERED) and (e.get("text") or "").strip()]
@@ -5836,6 +6005,11 @@ class Session:
         # by a hotkey or the spoken trigger after a round trip through another mode
         # cannot be read as more of it.
         self._refine_open = False
+        self._post_hoc = None
+        self._pending_rescue = None
+        self._refine_failed = False
+        if self._paste_run is not None and not self._corrects_pastes():
+            self._end_paste_run("you switched modes")
         # The one clearing the revision cannot do, because this deliberately does
         # not touch the draft. Asking about words is a different intent from having
         # mis-dictated them, and the chip should not survive the change of mind.
@@ -6029,14 +6203,19 @@ class Session:
             return ""
         # The in-flight calls, not `state`: the state is a display of what is happening
         # and routing can move it, while these two are the fact itself.
-        if self._ask_op is not None:
+        if self._ask_op is not None or self._ask_held is not None:
             self._emit("note", "still waiting on the last answer")
             return ""
         if self._refine_op is not None:
             self._emit("note", "still rewriting - one moment")
             return ""
         self._playback_handoff = None
+        self._post_hoc = None
+        self._pending_rescue = None
+        self._refine_failed = False
         text = self.draft.text
+        raw_text = text
+        from_speech = self._speech_revision == self.draft.revision and bool(text)
         styled = (self.mode == DICTATE and kinds.valid(writing_style))
         if not styled and (dictate or self.mode == DICTATE):
             # Expand only on dictation handoff, after command routing. The saved
@@ -6045,7 +6224,7 @@ class Session:
             from .lexicon import Lexicon
 
             lexicon = getattr(self.asr, "lexicon", None)
-            if isinstance(lexicon, Lexicon) and self.can_rescue:
+            if isinstance(lexicon, Lexicon) and from_speech:
                 text = snippets.expand(lexicon.path, text)
             if self._playback_revision == self.draft.revision:
                 self._playback_handoff = (text, self.draft.revision + 1, self._playback_ids)
@@ -6064,8 +6243,8 @@ class Session:
         if restyle is None and not (self.mode == CONVERSE and self._local_display_pending()):
             # A spoken "make it an email" is a command about the result, not a turn of
             # the thread: recalled later it would be a prompt that reads "make it an
-            # email".
-            self.thread.add(text)
+            # email". Keep the unexpanded text so local snippet secrets never enter the thread.
+            self.thread.add(raw_text)
         # P8: send is the natural commit point — rare, user-initiated, and the moment
         # a session's corrections have proved themselves by surviving to a handoff.
         # Owed rather than paid: the caller pastes the text this returns, and the write
@@ -6111,7 +6290,7 @@ class Session:
         if self._screen_taking:
             # The eye was clicked a moment before the release, and the picture is not
             # back yet. The question waits for it - briefly, never for a hung window.
-            self._ask_held = (question, typed, live_task, spoken)
+            self._ask_held = (question, typed, live_task, spoken, implement)
             gen = self._screen_gen
             timer = threading.Timer(
                 SCREEN_WAIT_SEC, lambda: self.post(lambda: self._ask_waited_too_long(gen)))
@@ -6195,7 +6374,7 @@ class Session:
                         access="code" if implement else "plan" if native else "chat",
                         sent=len(kept), mode=self.mode, artifact=artifact,
                         screen=shot is not None)
-        self._cli_started = time.perf_counter()
+        started = self._ask_started = time.perf_counter()
         self._set_state(State.ASKING)
         # The moment of egress names the ground. The startup line and the mode-switch
         # note both name the workspace and both had scrolled away by the time the
@@ -6256,7 +6435,6 @@ class Session:
         stop = self._ask_stop = threading.Event()
         halt = _AnyOf(self._cancel, stop)
 
-        started = self._cli_started
         first = True
 
         def piece(text: str) -> None:
@@ -6277,7 +6455,7 @@ class Session:
             image = shot.path if shot is not None else None
             image_app = getattr(shot, "app", "") if shot is not None else ""
             try:
-                target = None if voice_options or desktop else self._open_session(halt, say)
+                target = None if voice_options or desktop else self._open_session(op, halt, say)
                 result = None
                 if desktop:
                     result = desktop.answer(question, route, self.ask_timeout, halt, piece)
@@ -6494,6 +6672,9 @@ class Session:
                     self._emit("reply_partial", text)
         elif kind == "task":
             self._live_heard = ""
+            if self._ask_op is not None or self._ask_held is not None:
+                self._emit("note", "still waiting on the last answer")
+                return
             self.diag.write("live", state="task", chars=len(text))
             self._start_ask(text, live_task=True)
             window = getattr(self, "flow_window", None)
@@ -6540,6 +6721,8 @@ class Session:
                                "or copilot")
             return False
         if draft:
+            self._post_hoc = None
+            self._pending_rescue = None
             self.draft.clear()
             self._after_draft_change()
         words = title.split()
@@ -6556,7 +6739,7 @@ class Session:
         names = [self._reply_agent] if self._reply_agent else []
         if self._cli is not None:
             names.append(self._cli.name)
-        names += [c.name for c in available()]
+        names += [c.name for c in self._available()]
         return next((n for n in names if n in acp.ROUTES and self.jobs.can_run(n)), "")
 
     def answer_job(self, num: int, option_id: str) -> bool:
@@ -6586,7 +6769,7 @@ class Session:
         self.diag.write("job", n=job.num, state=job.state.replace(" ", "_"))
         self._emit("job", str(job.num))
 
-    def _open_session(self, halt, say):
+    def _open_session(self, op: int, halt, say):
         """The agent session already open for this project, ready to be asked, or None.
 
         Runs on the question's own thread: the lookup is a process (0.3 s for claude)
@@ -6613,8 +6796,9 @@ class Session:
             say(f"your {target.agent} session is working in the {where} - "
                 f"asking it when it is done")
             busy = target
+            self._busy_choice = ""
             self._busy_pick.clear()
-            self.post(lambda: self._set_waiting_on(busy))
+            self.post(lambda: self._set_waiting_on(op, busy))
             try:
                 end = time.monotonic() + self.ask_timeout
                 while target is not None and target.busy:
@@ -6637,14 +6821,16 @@ class Session:
                     if not self._busy_pick.is_set():
                         target = sessions.find(self._refine_cwd, names)
             finally:
-                self.post(lambda: self._set_waiting_on(None))
+                self.post(lambda: self._set_waiting_on(op, None))
             if target is None:
                 return None
         say(f"asking your {target.agent} session{label} from the {where} - a copy of it, "
             f"so the {where} will not show this")
         return target
 
-    def _set_waiting_on(self, target) -> None:
+    def _set_waiting_on(self, op: int, target) -> None:
+        if op != self._ask_op:
+            return
         self.waiting_on = target
         self._emit("busy", f"{target.agent}\t{target.name}" if target is not None else "")
 
@@ -6686,7 +6872,7 @@ class Session:
         for_voice, self._ask_live = self._ask_live and self.live is not None, False
         self._trace_cli("ask", op, answer is not None, note, skipped)
         self._say_down()
-        secs = round(time.perf_counter() - self._cli_started, 1)
+        secs = round(time.perf_counter() - self._ask_started, 1)
         if answer is None:
             # Non-destructive by construction: the question is still in the thread, so
             # "say that again" and a retry both still work.

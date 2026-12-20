@@ -568,6 +568,39 @@ class TestFTheEchoGuardIsOffUntilSomebodySaysItsSourceBounces(unittest.TestCase)
         # Long enough after that release to be a person, not a keyboard.
         self.assertEqual(hold_chord(m, t=1.0, length=0.01), (START, STOP))
 
+    def test_bounced_up_while_disarmed_clears_echo_pending_for_next_real_hold(self):
+        m = Hold(mods=frozenset({"ctrl"}), echo_guard=True)
+        self.assertEqual(m.feed(MOD_DOWN, "ctrl", 1.0), (START,))
+        self.assertEqual(m.feed(MOD_UP, "ctrl", 1.05), (STOP,))
+        # Bounced release while not armed must clear echo_pending.
+        self.assertEqual(m.feed(MOD_UP, "ctrl", 1.06), (IDLE,))
+        self.assertFalse(m.echo_pending)
+        # Real press+release within 300 ms must end cleanly, never wedge talking=True.
+        self.assertEqual(m.feed(MOD_DOWN, "ctrl", 1.10), (START,))
+        self.assertEqual(m.feed(MOD_UP, "ctrl", 1.18), (STOP,))
+        self.assertFalse(m.talking)
+
+    def test_mod_down_and_break_clear_echo_pending_within_300ms(self):
+        m = Hold(mods=frozenset({"ctrl"}), echo_guard=True)
+        self.assertEqual(m.feed(MOD_DOWN, "ctrl", 2.0), (START,))
+        self.assertEqual(m.feed(MOD_UP, "ctrl", 2.05), (STOP,))
+        self.assertTrue(m.echo_pending)
+        # No bounce arrived; pressing again clears echo_pending.
+        self.assertEqual(m.feed(MOD_DOWN, "ctrl", 2.10), (START,))
+        self.assertFalse(m.echo_pending)
+        self.assertEqual(m.feed(MOD_UP, "ctrl", 2.18), (STOP,))
+        self.assertFalse(m.talking)
+
+        # Extra modifier break passes `now` and clears echo_pending.
+        latched = []
+        m2 = Hold(mods=frozenset({"ctrl", "win"}), echo_guard=True,
+                  on_latch=lambda: latched.append(1))
+        m2.feed(MOD_DOWN, "ctrl", 5.0)
+        m2.feed(MOD_DOWN, "win", 5.0)
+        self.assertEqual(m2.feed(MOD_DOWN, "shift", 5.05), (BREAK,))
+        self.assertEqual(m2.stopped_at, 5.05)
+        self.assertFalse(m2.echo_pending)
+
 
 class TestGItAnswersEventsItDoesNotRecognise(unittest.TestCase):
     """An adapter forwards everything it sees; the machine must not invent meaning."""

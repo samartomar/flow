@@ -474,6 +474,51 @@ class TestATaskHandedOver(LiveSession):
         self.s._live_event(old, "task", "Count the files")
         self.assertEqual(self.asked, [])
 
+    def test_half_duplex_guards_block_live_during_editing_or_tts_and_finalise_on_talk(self):
+        self.s._mic_started = True
+        block = np.full(320, 0.2, np.float32)
+
+        # Editing blocks feeding OpenAI Live.
+        self.s.editing = True
+        self.s.mic.drain = lambda: [block]
+        self.s._pump_audio()
+        self.assertEqual(self.voice.fed, [])
+        self.s.editing = False
+
+        # Local TTS speaker blocks feeding OpenAI Live.
+        self.s.speaker = mock.Mock(speaking=True)
+        self.s.mic.drain = lambda: [block]
+        self.s._pump_audio()
+        self.assertEqual(self.voice.fed, [])
+        self.s.speaker = None
+
+        # live.talking flipping mid-utterance finalises buffered speech before gate.reset().
+        self.s._utter = [block]
+        self.s.gate.speaking = True
+        self.voice.talking = True
+        self.s.mic.drain = lambda: []
+        with mock.patch.object(self.s, "_finalise", wraps=self.s._finalise) as fin:
+            self.s._pump_audio()
+        fin.assert_called_once()
+        self.assertFalse(self.s.gate.speaking)
+
+    def test_live_task_is_guarded_when_ask_is_in_flight(self):
+        gate = __import__("threading").Event()
+        self.addCleanup(gate.set)
+
+        def slow_ask(q, **kw):
+            gate.wait(3)
+            return ("First.", "claude")
+
+        with mock.patch("flow.session.ask", side_effect=slow_ask):
+            self.s._live_event(self.voice, "task", "First task")
+            op = self.s._ask_op
+            self.assertIsNotNone(op)
+            self.s._live_event(self.voice, "task", "Second task")
+            self.assertEqual(self.s._ask_op, op)
+            gate.set()
+            self.assertTrue(self.s.wait_idle(5))
+
 
 class TestTheProfile(unittest.TestCase):
     def test_off_by_default_and_kept(self):

@@ -236,7 +236,7 @@ class Hold:
             # A modifier this chord does not want, going down. Held state, not history.
             self.extra[name] = True
             self.other = True
-            return self._break()
+            return self._break(now)
 
         if name is None or name not in self.down:
             return (IDLE,)
@@ -249,6 +249,7 @@ class Hold:
         # before it formed is not this chord's business. What is still *held* is.
         self.armed = True
         self.armed_at = now
+        self.echo_pending = False
         self.other = any(self.extra.values())
         if self.other or self.gesture != "hold":
             # The toggle gesture has no press-down half, and warming on one would load
@@ -267,6 +268,7 @@ class Hold:
 
         self.down[name] = False
         if not self.armed:
+            self.echo_pending = False
             return (IDLE,)
 
         # A release this soon after the one that ended a hold is the same release
@@ -334,6 +336,7 @@ class Hold:
         Once per hold. `talking` is cleared first, so the arrow key that follows the
         first arrow key does not put a second break on the queue.
         """
+        self.echo_pending = False
         if self.talking:
             self.talking = False
             self.armed = False

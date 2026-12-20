@@ -21,6 +21,7 @@ tolerant choice, and tolerance is the point.
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 
 _VOWELS = "AEIOUY"
@@ -57,6 +58,7 @@ def _at(s: str, start: int, *options: str) -> bool:
     return any(s[start:start + len(o)] == o for o in options)
 
 
+@functools.lru_cache(maxsize=4096)
 def double_metaphone(word: str) -> tuple[str, str]:
     """(primary, alternate) phonetic keys. The alternate repeats the primary when the
     word has only one plausible reading."""
@@ -228,14 +230,17 @@ def double_metaphone(word: str) -> tuple[str, str]:
     return "".join(primary), "".join(alternate)
 
 
-def sounds_like(a: str, b: str) -> bool:
-    """True if two words share any phonetic reading. Empty keys never match — a word
-    of pure vowels encodes to almost nothing and would otherwise match everything."""
+def sounds_like(a: str, b: str) -> tuple[str, str] | tuple[()]:
+    """Return `(pa, pb)` if two words share any phonetic reading, else `()`. Empty keys
+    never match — a word of pure vowels encodes to almost nothing and would otherwise
+    match everything."""
     pa, aa = double_metaphone(a)
     pb, ab = double_metaphone(b)
     if not pa or not pb:
-        return False
-    return bool({pa, aa} & {pb, ab})
+        return ()
+    if pa == pb or pa == ab or aa == pb or aa == ab:
+        return (pa, pb)
+    return ()
 
 
 def similarity(a: str, b: str) -> float:
@@ -252,13 +257,43 @@ def similarity(a: str, b: str) -> float:
     if a_low == b_low:
         return 1.0
     spelled = difflib.SequenceMatcher(None, a_low, b_low).ratio()
-    if not sounds_like(a_low, b_low):
+    keys = sounds_like(a_low, b_low)
+    if not keys:
         return spelled
-    pa, _ = double_metaphone(a_low)
-    pb, _ = double_metaphone(b_low)
+    pa, pb = keys
     keyed = difflib.SequenceMatcher(None, pa, pb).ratio()
     # Sounding alike is the stronger evidence, but spelling still separates a true
     # match from two words that merely collide in a lossy code.
+    return max(spelled, 0.5 + 0.5 * keyed * max(spelled, 0.5))
+
+
+def _window_similarity(
+    cand: str,
+    target_low: str,
+    len_t: int,
+    tp: str,
+    ta: str,
+    threshold: float,
+    min_spelled: float,
+) -> float:
+    """Score one candidate window against precomputed target metadata."""
+    cand_low = cand.lower().strip()
+    if not cand_low or not target_low:
+        return 0.0
+    if cand_low == target_low:
+        return 1.0
+    len_c = len(cand_low)
+    upper_spelled = (2.0 * min(len_c, len_t)) / (len_c + len_t)
+    if upper_spelled < min_spelled:
+        return 0.0
+    cp, ca = double_metaphone(cand_low)
+    alike = bool(tp and cp and (cp == tp or cp == ta or ca == tp or ca == ta))
+    if not alike and upper_spelled < threshold:
+        return 0.0
+    spelled = difflib.SequenceMatcher(None, cand_low, target_low).ratio()
+    if not alike:
+        return spelled
+    keyed = difflib.SequenceMatcher(None, cp, tp).ratio()
     return max(spelled, 0.5 + 0.5 * keyed * max(spelled, 0.5))
 
 
@@ -348,13 +383,19 @@ def find_span(
     words = _word_spans(text)
     if not words:
         return None
+    target_low = target.lower().strip()
+    len_t = len(target_low)
+    tp, ta = double_metaphone(target_low)
+    min_spelled = max(0.0, 2.0 * threshold - 1.0) if threshold > 0.75 else 0.0
     k = len(target.split())
     sizes = {k, k + 1, max(1, k - 1)}
     best: tuple[float, int, int] | None = None
     for size in sizes:
         for start in range(len(words) - size + 1):
             begin, end = words[start][0], words[start + size - 1][1]
-            score = similarity(text[begin:end], target)
+            score = _window_similarity(
+                text[begin:end], target_low, len_t, tp, ta, threshold, min_spelled
+            )
             # `>=` so that a tie resolves to the later span, matching the exact path.
             if score >= threshold and (best is None or score >= best[0]):
                 best = (score, begin, end)
@@ -391,13 +432,21 @@ def find_spans(
         return out
 
     words = _word_spans(text)
+    if not words:
+        return []
+    target_low = target.lower().strip()
+    len_t = len(target_low)
+    tp, ta = double_metaphone(target_low)
+    min_spelled = max(0.0, 2.0 * threshold - 1.0) if threshold > 0.75 else 0.0
     k = len(target.split())
     sizes = sorted({k, k + 1, max(1, k - 1)})
     scored: list[tuple[float, int, int]] = []
     for size in sizes:
         for i in range(len(words) - size + 1):
             begin, end = words[i][0], words[i + size - 1][1]
-            score = similarity(text[begin:end], target)
+            score = _window_similarity(
+                text[begin:end], target_low, len_t, tp, ta, threshold, min_spelled
+            )
             if score >= threshold:
                 scored.append((score, begin, end))
     # Best first, then drop anything overlapping an already-taken span, so one region

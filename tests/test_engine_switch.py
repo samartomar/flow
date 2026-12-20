@@ -806,3 +806,36 @@ class TestTheTraceNamesTheEngineThatTookOver(_Case):
                for r in map(json.loads, path.read_text(encoding="utf-8").splitlines())
                if r.get("kind") == "identity"}
         self.assertEqual(got, {"engine": "parakeet-fp32", "model:x": "abc123"})
+
+    def test_close_unloads_asr_flushes_saves_and_joins_swap_before_diag_close(self):
+        from flow.diag import Diag
+
+        events: list[str] = []
+        path = Path(self._tmp.name) / "diag.jsonl"
+        diag = Diag(path)
+        orig_diag_close = diag.close
+
+        def tracked_diag_close():
+            events.append("diag_close")
+            orig_diag_close()
+
+        diag.close = tracked_diag_close
+        self.session.diag = diag
+        self.session.profile.note_dictation(3, 1.0)
+        self.session._request_save()
+
+        self.gate = threading.Event()
+        self.assertTrue(self.session.set_engine("parakeet", "int8"))
+        swap_thread = self.session._swap_threads[-1]
+        self.gate.set()
+        orig_unload = self.english.unload
+
+        def tracked_unload():
+            events.append("asr_unload")
+            orig_unload()
+
+        self.english.unload = tracked_unload
+        self.session.close()
+        self.assertFalse(swap_thread.is_alive())
+        self.assertEqual(events, ["asr_unload", "diag_close"])
+        self.assertEqual(reloaded(self.profile.path).words_dictated, 3)

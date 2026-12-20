@@ -17,7 +17,8 @@ class Notifications:
         }
         for code in sorted(self.active - set(current)):
             self.backend.withdraw(code)
+            self.active.discard(code)
         for code, failure in current.items():
             if code not in self.active:
                 self.backend.notify(failure)
-        self.active = set(current)
+                self.active.add(code)

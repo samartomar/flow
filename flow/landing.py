@@ -25,4 +25,4 @@ def check(probe, target=None) -> str:
         return NOT_PASTED
     if answer is True or answer is None:
         return ""
-    return answer if answer in _CODES else ""
+    return answer if isinstance(answer, str) and answer in _CODES else ""
