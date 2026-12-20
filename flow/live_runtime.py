@@ -19,19 +19,26 @@ def _root():
     return Path.home() / ".flow/models/live" / ("runtime-" + _BUILD)
 
 
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def runtime_python() -> Path | None:
     root = _root()
+    marker = root / ".flow-runtime"
     python = root / "bin/python"
-    if not root.is_symlink() and (root / ".flow-runtime").is_file() and python.is_file():
-        return python
-    return None
+    if (_linked(root.parent) or _linked(root) or _linked(marker) or _linked(python.parent)
+            or not marker.is_file() or not python.is_file()):
+        return None
+    return python
 
 
 def remove_runtime():
     """Called only when the user removes the last managed pack."""
     with _lock:
-        if runtime_python():
-            shutil.rmtree(_root())
+        root = _root()
+        if not _linked(root.parent) and not _linked(root) and runtime_python():
+            shutil.rmtree(root)
 
 
 def ensure_runtime():
@@ -40,22 +47,29 @@ def ensure_runtime():
             return
         if sys.platform != "darwin" or platform.machine() != "arm64":
             raise ValueError("Live models require an Apple Silicon Mac.")
-        uv = shutil.which("uv") or next((str(p) for p in (
+        from .refine import trusted
+
+        uv = trusted(shutil.which("uv")) or next((str(p) for p in (
             Path("/opt/homebrew/bin/uv"), Path.home() / ".local/bin/uv",
-            Path("/usr/local/bin/uv")) if p.is_file()), None)
+            Path("/usr/local/bin/uv")) if p.is_file() and not _linked(p) and trusted(str(p))), None)
         if not uv:
             raise ValueError("Install uv to add local models. Built-in Mac voices still work.")
         root = _root()
-        if root.is_symlink() or root.parent.is_symlink():
+        if _linked(root) or _linked(root.parent):
             raise ValueError("Choose a local model folder.")
         if root.exists():
-            if not (root / ".flow-installing").is_file() and not (root / ".flow-runtime").is_file():
+            installing = root / ".flow-installing"
+            marker = root / ".flow-runtime"
+            if _linked(installing) or _linked(marker):
+                raise ValueError("Choose a local model folder.")
+            if installing.is_file():
+                shutil.rmtree(root)
+            elif not marker.is_file():
                 raise ValueError("The Live runtime folder already exists.")
-            # Resume a previously interrupted install in place.
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         (root / ".flow-installing").touch()
         commands = [
-            [uv, "--no-config", "venv", "--allow-existing", "--python", "3.12", str(root)],
+            [uv, "--no-config", "venv", "--python", "3.12", str(root)],
             [uv, "--no-config", "pip", "install", "--python", str(root / "bin/python"),
              "--require-hashes", "--only-binary", ":all:", "-r", str(_REQUIREMENTS)],
             [str(root / "bin/python"), "-I", "-c",

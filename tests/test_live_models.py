@@ -193,6 +193,91 @@ class LiveModels(unittest.TestCase):
         models.change("qwen", "download")
         self.wait()
         (target / "other").write_text("mine")
+        self.assertIsNone(models.pack_path("qwen"))
         with self.assertRaises(ValueError):
             models.change("qwen", "remove")
         self.assertTrue((target / "other").exists())
+
+    def test_reinstall_rolls_back_existing_pack_if_publish_fails(self):
+        models.change("qwen", "download")
+        self.wait()
+        target = self.root / "qwen"
+        rename = Path.rename
+
+        def fail_publish(path, dest):
+            if dest == target and path.name != "qwen":
+                raise OSError("disk error")
+            return rename(path, dest)
+
+        job = models._Job()
+        with patch.object(models, "_assets", side_effect=[None, None]), \
+             patch.object(Path, "rename", fail_publish):
+            models._install("qwen", target, job)
+        self.assertTrue(job.error)
+        self.assertEqual(models.pack_path("qwen"), target)
+        self.assertEqual((target / "nested/config.json").read_bytes(), b"test")
+        self.assertEqual([p.name for p in self.root.iterdir()], ["qwen"])
+
+
+class LiveRuntimeHardening(unittest.TestCase):
+    def test_dirty_installing_root_is_wiped_without_allow_existing_and_uv_trusted(self):
+        from flow import live_runtime as rt
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "models/live/runtime-test"
+            root.mkdir(parents=True)
+            (root / ".flow-installing").touch()
+            (root / "stale-file").write_text("dirty")
+            seen_cmds = []
+
+            def fake_run(cmd, **kw):
+                seen_cmds.append(cmd)
+                self.assertFalse((root / "stale-file").exists())
+                (root / "bin").mkdir(parents=True, exist_ok=True)
+                (root / "bin/python").write_text("#!/bin/sh\n")
+
+            with patch.object(rt, "_root", return_value=root), \
+                 patch.object(rt.sys, "platform", "darwin"), \
+                 patch("flow.live_runtime.platform.machine", return_value="arm64"), \
+                 patch("flow.live_runtime.shutil.which", return_value="/opt/homebrew/bin/uv"), \
+                 patch("flow.live_runtime.subprocess.run", side_effect=fake_run):
+                rt.ensure_runtime()
+
+            self.assertTrue((root / ".flow-runtime").is_file())
+            self.assertNotIn("--allow-existing", seen_cmds[0])
+
+    def test_untrusted_uv_in_cwd_is_rejected(self):
+        from flow import live_runtime as rt
+
+        with tempfile.TemporaryDirectory() as d:
+            cwd = Path(d)
+            fake_uv = cwd / "uv"
+            fake_uv.write_text("evil")
+            root = cwd / "models/live/runtime-test"
+            with patch.object(rt, "_root", return_value=root), \
+                 patch.object(rt.sys, "platform", "darwin"), \
+                 patch("flow.live_runtime.platform.machine", return_value="arm64"), \
+                 patch("flow.live_runtime.os.getcwd", return_value=str(cwd)), \
+                 patch("flow.live_runtime.Path.is_file", return_value=False), \
+                 patch("flow.live_runtime.shutil.which", return_value=str(fake_uv)):
+                with self.assertRaisesRegex(ValueError, "Install uv"):
+                    rt.ensure_runtime()
+
+    def test_runtime_python_and_remove_runtime_reject_symlinks(self):
+        from flow import live_runtime as rt
+
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            real = base / "real"
+            (real / "bin").mkdir(parents=True)
+            (real / "bin/python").write_text("py")
+            (real / ".flow-runtime").write_text("")
+            link = base / "runtime-link"
+            try:
+                link.symlink_to(real, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with patch.object(rt, "_root", return_value=link):
+                self.assertIsNone(rt.runtime_python())
+                rt.remove_runtime()
+            self.assertTrue((real / ".flow-runtime").exists())

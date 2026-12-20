@@ -31,7 +31,9 @@ keys, or while it is not talking - so it never hears itself.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import fractions
+from functools import lru_cache
 import importlib.util
 import queue
 import threading
@@ -81,14 +83,47 @@ def available() -> str:
     return ""
 
 
+@lru_cache(maxsize=8)
+def _wire_grid(size: int) -> tuple[np.ndarray, np.ndarray]:
+    n = size * RATE // SAMPLE_RATE
+    return np.arange(n) * (SAMPLE_RATE / RATE), np.arange(size)
+
+
 def to_wire(block: np.ndarray) -> np.ndarray:
     """A microphone block (16 kHz float) as WebRTC's 48 kHz int16, interpolated."""
     block = np.asarray(block, dtype=np.float32).reshape(-1)
     if not block.size:
         return np.zeros(0, np.int16)
-    n = block.size * RATE // SAMPLE_RATE
-    up = np.interp(np.arange(n) * (SAMPLE_RATE / RATE), np.arange(block.size), block)
+    xq, xp = _wire_grid(block.size)
+    up = np.interp(xq, xp, block)
     return (np.clip(up, -1.0, 1.0) * 32767).astype(np.int16)
+
+
+def _pop_samples(buf: deque[np.ndarray], count: int) -> tuple[np.ndarray, int]:
+    """Consume up to `count` int16 samples from a deque of chunks without full-buffer copies."""
+    if not buf or count <= 0:
+        return np.zeros(0, np.int16), 0
+    head = buf[0]
+    if head.size == count:
+        return buf.popleft(), count
+    if head.size > count:
+        buf[0] = head[count:]
+        return head[:count], count
+    parts: list[np.ndarray] = []
+    remaining = count
+    taken = 0
+    while buf and remaining > 0:
+        head = buf[0]
+        if head.size <= remaining:
+            parts.append(buf.popleft())
+            remaining -= head.size
+            taken += head.size
+        else:
+            parts.append(head[:remaining])
+            buf[0] = head[remaining:]
+            taken += remaining
+            remaining = 0
+    return (parts[0] if len(parts) == 1 else np.concatenate(parts)), taken
 
 
 class Live:
@@ -141,7 +176,19 @@ class Live:
     @property
     def talking(self) -> bool:
         """True while the voice is being heard, and for a breath after."""
-        return time.monotonic() - self._last_sound < TALKING_TAIL_SEC
+        now = time.monotonic()
+        with self._lock:
+            last = self._last_sound
+        if now - last < TALKING_TAIL_SEC:
+            return True
+        with self._speaker_lock:
+            player = self._player
+        if player is None:
+            return False
+        if getattr(player, "active", False):
+            return True
+        last_played = getattr(player, "last_played_at", 0.0)
+        return bool(last_played and now - last_played < TALKING_TAIL_SEC)
 
     def feed(self, blocks) -> None:
         """Microphone blocks, as `audio.Mic` gives them, for the voice to hear. Before it
@@ -163,16 +210,25 @@ class Live:
     def hush(self) -> None:
         """Stop talking now: a press of the keys, or a command Flow handled. What the
         voice says next to something new is heard again."""
-        self._muted, self._unmute_next = True, False
-        self._cut_open = self._answer_open or self.talking
-        self._last_sound = 0.0
-        player = self._player
+        was_talking = self.talking
+        with self._lock:
+            self._muted, self._unmute_next = True, False
+            self._cut_open = self._answer_open or was_talking
+            self._last_sound = 0.0
+        with self._speaker_lock:
+            player = self._player
         if player is not None:
             player.flush()
 
     def result(self, text: str) -> None:
         """The answer to a "task", for the voice to say."""
-        self._muted = False
+        with self._lock:
+            self._muted = self._unmute_next = self._cut_open = False
+            self._last_sound = 0.0
+        with self._speaker_lock:
+            player = self._player
+        if player is not None:
+            player.flush()
         self._jobs.put(("thread/realtime/appendText",
                         {"role": "developer", "text": text}))
 
@@ -182,8 +238,11 @@ class Live:
         is dead afterwards: measured, the voice went silent from the first press on."""
         with self._speaker_lock:
             player, self._player = self._player, None
-            if player is not None:
+        if player is not None:
+            try:
                 player.close()
+            except Exception:
+                pass
 
     def reopen_speaker(self) -> None:
         """A fresh speaker once the reset is done, if the voice is still on."""
@@ -214,15 +273,18 @@ class Live:
         except Exception as exc:  # aiortc, the sound device: anything ends it, said
             why = f"{type(exc).__name__}: {exc}"[:200]
         finally:
+            with self._lock:
+                self.ready = False
+                rtc, self._rtc = self._rtc, None
             with self._speaker_lock:
-                self.ready = self._speaking_to = False
-                for part in (self._rtc, self._player, server):
-                    try:
-                        if part is not None:
-                            part.close()
-                    except Exception:
-                        pass
-                self._rtc = self._player = None
+                self._speaking_to = False
+                player, self._player = self._player, None
+            for part in (rtc, player, server):
+                try:
+                    if part is not None:
+                        part.close()
+                except Exception:
+                    pass
             self._emit("closed", "" if self._stop.is_set() else why)
 
     def _converse(self, server) -> str:
@@ -232,10 +294,14 @@ class Live:
         tid = self.thread_id = (thread.get("thread") or {}).get("id", "")
         if not tid:
             return "codex would not start a conversation"
+        if self._stop.is_set():
+            return ""
         with self._speaker_lock:
             self._player = self._player_factory()
             self._speaking_to = True
-        self._rtc = self._rtc_factory(on_message=self._on_message, on_audio=self._on_audio)
+        rtc = self._rtc_factory(on_message=self._on_message, on_audio=self._on_audio)
+        with self._lock:
+            self._rtc = rtc
         server.call("thread/realtime/start", {
             "threadId": tid, "outputModality": "audio", "version": "v3",
             "clientManagedHandoffs": True, "includeStartupContext": False,
@@ -301,11 +367,15 @@ class Live:
     # -- the voice's side (aiortc's thread) -----------------------------------------
 
     def _on_audio(self, samples: np.ndarray) -> None:
-        player = self._player  # once: `release_speaker` can clear it from another thread
-        if self._muted or player is None:
+        with self._speaker_lock:
+            player = self._player  # once: `release_speaker` can clear it from another thread
+        if player is None:
             return
-        if samples.size and int(np.abs(samples).max()) > 300:
-            self._last_sound = time.monotonic()
+        with self._lock:
+            if self._muted:
+                return
+            if samples.size and int(np.abs(samples).max()) > 300:
+                self._last_sound = time.monotonic()
         player.push(samples)
 
     def _on_message(self, event: dict) -> None:
@@ -320,33 +390,43 @@ class Live:
                 self.ready = True
             self._emit("ready")
         elif kind == "turn.created" and turn.get("role") == "user":
-            if self._muted:
-                self._unmute_next = True
-                self._unmute()
+            with self._lock:
+                if self._muted:
+                    self._unmute_next = True
+                    self._unmute()
         elif kind == "turn.done" and turn.get("role") == "user":
             words = str(turn.get("transcript", "")).strip()
             if words:
                 self._emit("heard", words)
         elif kind == "turn.created" and turn.get("role") == "assistant":
-            self._answer_open = True
-        elif kind == "output_transcript.added" and not self._muted:
-            # Measured: a turn's first words can arrive before the turn does, so the
-            # words so far are reset when a turn ends, not when one begins.
-            self._saying += str((event.get("item") or {}).get("text", ""))
-            self._emit("saying", self._saying.strip())
+            with self._lock:
+                self._answer_open = True
+        elif kind == "output_transcript.added":
+            saying = None
+            with self._lock:
+                if not self._muted:
+                    # Measured: a turn's first words can arrive before the turn does, so the
+                    # words so far are reset when a turn ends, not when one begins.
+                    self._saying += str((event.get("item") or {}).get("text", ""))
+                    saying = self._saying.strip()
+            if saying is not None:
+                self._emit("saying", saying)
         elif kind == "turn.done" and turn.get("role") == "assistant":
-            self._saying = ""
             said = str(turn.get("transcript", "")).strip()
-            if said and not self._muted:
+            emit_said = False
+            with self._lock:
+                self._saying = ""
+                if said and not self._muted:
+                    emit_said = True
+                self._answer_open = self._cut_open = False
+                self._unmute()
+            if emit_said:
                 self._emit("said", said)
-            self._answer_open = self._cut_open = False
-            self._unmute()
         elif kind == "delegation.created":
             parts = (event.get("item") or {}).get("content") or [{}]
             task = str((parts[0] or {}).get("text", "")).strip()
             if task:
                 self._emit("task", task)
-
 
     def _unmute(self) -> None:
         if self._muted and self._unmute_next and not self._cut_open:
@@ -368,7 +448,8 @@ class Rtc:
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True, name="live-rtc").start()
         self._lock = threading.Lock()
-        self._buf = np.zeros(0, np.int16)
+        self._buf: deque[np.ndarray] = deque()
+        self._buf_samples = 0
         self._av = av
         rtc = self
 
@@ -388,7 +469,8 @@ class Rtc:
                 if wait > 0:
                     await asyncio.sleep(wait)
                 with rtc._lock:
-                    chunk, rtc._buf = rtc._buf[:FRAME], rtc._buf[FRAME:]
+                    chunk, taken = _pop_samples(rtc._buf, FRAME)
+                    rtc._buf_samples -= taken
                 if chunk.size < FRAME:
                     chunk = np.concatenate([chunk, np.zeros(FRAME - chunk.size, np.int16)])
                 frame = av.AudioFrame.from_ndarray(chunk.reshape(1, -1), format="s16",
@@ -422,10 +504,29 @@ class Rtc:
         self._wait(self._pc.setRemoteDescription(RTCSessionDescription(sdp, "answer")))
 
     def send(self, samples: np.ndarray) -> None:
+        arr = np.asarray(samples, dtype=np.int16).reshape(-1)
+        if not arr.size:
+            return
+        max_samples = int(BACKLOG_SEC * RATE)
         with self._lock:
             # Bounded: what was said while it connected goes (`BACKLOG_SEC`), but a
             # stalled connection does not replay minutes of speech when it recovers.
-            self._buf = np.concatenate([self._buf, samples])[-int(BACKLOG_SEC * RATE):]
+            if arr.size >= max_samples:
+                self._buf.clear()
+                self._buf.append(arr[-max_samples:])
+                self._buf_samples = max_samples
+                return
+            self._buf.append(arr)
+            self._buf_samples += arr.size
+            while self._buf_samples > max_samples:
+                excess = self._buf_samples - max_samples
+                head = self._buf[0]
+                if head.size <= excess:
+                    self._buf.popleft()
+                    self._buf_samples -= head.size
+                else:
+                    self._buf[0] = head[excess:]
+                    self._buf_samples -= excess
 
     def _message(self, msg) -> None:
         import json
@@ -464,32 +565,81 @@ class Player:
 
     def __init__(self):
         import sounddevice as sd
+        from .audio import register_output_stream, unregister_output_stream
 
         self._lock = threading.Lock()
-        self._buf = np.zeros(0, np.int16)
-        self._stream = sd.OutputStream(samplerate=RATE, channels=1, dtype="int16",
-                                       blocksize=FRAME, callback=self._fill)
-        self._stream.start()
+        self._buf: deque[np.ndarray] = deque()
+        self._buf_samples = 0
+        self.active = False
+        self.last_played_at = 0.0
+        self._closed = False
+        self._stream = None
+        register_output_stream()
+        try:
+            self._stream = sd.OutputStream(samplerate=RATE, channels=1, dtype="int16",
+                                           blocksize=FRAME, callback=self._fill)
+            self._stream.start()
+        except Exception:
+            stream, self._stream = self._stream, None
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            self._closed = True
+            unregister_output_stream()
+            raise
 
     def _fill(self, out, frames, _time, _status) -> None:
         with self._lock:
-            chunk, self._buf = self._buf[:frames], self._buf[frames:]
+            chunk, taken = _pop_samples(self._buf, frames)
+            self._buf_samples -= taken
+            if chunk.size > 0:
+                self.active = True
+                self.last_played_at = time.monotonic()
+            else:
+                self.active = False
         out[:chunk.size, 0] = chunk
         out[chunk.size:, 0] = 0
 
     def push(self, samples: np.ndarray) -> None:
+        arr = np.asarray(samples, dtype=np.int16).reshape(-1)
+        if not arr.size:
+            return
         with self._lock:
-            self._buf = np.concatenate([self._buf, samples])
+            if self._closed:
+                return
+            self._buf.append(arr)
+            self._buf_samples += arr.size
 
     def flush(self) -> None:
         with self._lock:
-            self._buf = np.zeros(0, np.int16)
+            self._buf.clear()
+            self._buf_samples = 0
+            self.active = False
+            self.last_played_at = 0.0
 
     def close(self) -> None:
+        from .audio import unregister_output_stream
+
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            stream, self._stream = self._stream, None
+            self._buf.clear()
+            self._buf_samples = 0
+            self.active = False
+            self.last_played_at = 0.0
         try:
-            # `abort`, not `stop`: stop waits for the device to drain, measured 245 ms
-            # on the UI thread at every press; abort 5-14 ms.
-            self._stream.abort()
-            self._stream.close()
+            if stream is not None:
+                # `abort`, not `stop`: stop waits for the device to drain, measured 245 ms
+                # on the UI thread at every press; abort 5-14 ms.
+                try:
+                    stream.abort()
+                finally:
+                    stream.close()
         except Exception:
             pass
+        finally:
+            unregister_output_stream()

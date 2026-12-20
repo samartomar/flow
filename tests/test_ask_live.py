@@ -65,7 +65,8 @@ class AskLiveTest(unittest.TestCase):
         with patch("flow.session.ask") as agent:
             self.capture.events.append(("interrupt", "Actually I meant Windows. Go Tango."))
             self.live.tick()
-            self.assertIn("Actually I meant Windows", draft[0])
+            self.assertNotIn("Actually I meant Windows", draft[0])
+            self.assertEqual(draft[0], "Check if there are more settings.")
             self.say(self.live.enter_phrase)
             agent.assert_not_called()
 
@@ -740,7 +741,8 @@ class AskLiveTest(unittest.TestCase):
         self.begin()
         self.say("Review the proposed layout.")
         proc = Mock()
-        proc.communicate.return_value = (b"What should be easier to find?", None)
+        proc.poll.return_value = None
+        proc.stdout.readline.return_value = b'"What should be easier to find?"\n'
         with (patch("flow.live_models.pack_path", return_value=Path("/local")),
               patch("flow.live_runtime.launch", return_value=proc),
               patch("flow.session.ask", return_value=("Done", "local")) as agent):
@@ -774,7 +776,8 @@ class AskLiveTest(unittest.TestCase):
     def test_local_question_after_pause_never_dispatches_or_repeats(self):
         from pathlib import Path
         proc = Mock()
-        proc.communicate.return_value = (b"What should be easier to find?", None)
+        proc.poll.return_value = None
+        proc.stdout.readline.return_value = b'"What should be easier to find?"\n'
         with (patch("flow.ask_live.monotonic", return_value=10) as clock,
               patch("flow.live_models.pack_path", return_value=Path("/local")),
               patch("flow.live_runtime.launch", return_value=proc) as launch,
@@ -807,3 +810,142 @@ class AskLiveTest(unittest.TestCase):
             self.live.tick()
             launch.assert_not_called()
             self.voice.speak.assert_not_called()
+
+    def test_speak_answer_mutes_capture_immediately_and_choose_voice_closes_owned_speaker(self):
+        owned = Mock(speaking=True, playback_started=None)
+        owned.say.return_value = True
+        self.s.speaker = None
+        live = self.s.ask_live = AskLive(self.s, self.window, capture_factory=lambda *a, **k: self.capture)
+        with patch("flow.speak.Speaker", return_value=owned):
+            live.toggle(hands_free=True)
+            live._speech_factory = Mock(return_value=self.voice)
+            self.assertFalse(self.capture.muted)
+            live._op = self.s._ask_op = 7
+            live.partial(7, "First sentence.")
+            self.assertTrue(self.capture.muted)
+            live.choose_voice("say:Karen")
+            owned.close.assert_called_once()
+            live.stop()
+
+    def test_recover_refreshes_devices_safely_with_live_speaker_release(self):
+        self.window.toggle_hands_free()
+        self.s.live = Mock()
+        self.capture.events = [("recover", "audio lost")]
+        with patch("flow.audio.refresh_devices", return_value=True) as refresh:
+            self.live.tick()
+        self.s.live.release_speaker.assert_called_once()
+        refresh.assert_called_once()
+        self.s.live.reopen_speaker.assert_called_once()
+
+    def test_short_sapi_reply_with_playback_started_does_not_retry_or_double_speak(self):
+        from flow.ask_live import ConversationVoice
+
+        sp = Mock(speaking=False, playback_started=None)
+        sp.say.return_value = True
+        cv = ConversationVoice(sp)
+        diag = Mock()
+        with patch("flow.ask_live.monotonic", return_value=10.0), \
+             patch("flow.speak.Speaker") as fallback:
+            cv.speak("OK.")
+            sp.playback_started = 10.05
+            cv.check(diag, 10.0, op=1)
+        fallback.assert_not_called()
+        self.assertFalse(cv.failed)
+        self.assertIsNone(cv.attempt)
+
+    def test_completed_normalizes_spoken_prefix_to_avoid_double_speaking(self):
+        self.window.toggle_hands_free()
+        self.live._op = self.s._ask_op = 44
+        self.live.partial(44, "Start **now**.")
+        self.voice.speak.assert_called_once_with("Start now.")
+        self.voice.speak.reset_mock()
+        self.live.completed(44, "Start  now. Then finish the rest.")
+        self.live.tick()
+        self.voice.speak.assert_called_once_with("Then finish the rest.")
+
+    def test_blocks_send_vetoes_stop_retry_prior_draft_and_split_go(self):
+        from flow.voice_turn import spoken_turn
+
+        self.assertEqual(spoken_turn("I said stop listening.", ("tango", "go tango"))[1], "")
+        self.assertEqual(spoken_turn("Don't send it. Good angle.", ("tango", "go tango"))[1], "")
+
+        self.s.profile.send_word, self.s.profile.send_enter_word = "tango", "go tango"
+        draft = ["I said"]
+        self.window.view = Mock()
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda v: draft.__setitem__(0, v)
+        self.window.toggle_hands_free()
+        with patch("flow.session.ask") as agent:
+            self.say("Hello. Go Tango.")
+            agent.assert_not_called()
+            draft[0] = "Wait"
+            self.say("Go.")
+            self.say("Tango.")
+            agent.assert_not_called()
+
+    def test_in_home_stops_capture_immediately(self):
+        self.window.toggle_hands_free()
+        self.assertTrue(self.live.enabled)
+        self.window.in_home = True
+        self.live.tick()
+        self.assertFalse(self.live.enabled)
+        self.assertTrue(self.capture.closed)
+
+    def test_spoken_digest_handles_whitespace_diffs_tilde_fences_and_local_links(self):
+        from flow.voice_turn import spoken_digest
+
+        self.assertIn("proposed code change", spoken_digest("   --- a/foo.py\n+++ b/foo.py"))
+        self.assertIn("proposed code change", spoken_digest("diff --git a/x b/x\n--- a/x"))
+        cleaned = spoken_digest("See [the guide](docs/guide.md).\n~~~\nsecret_code()\n~~~\nDone.")
+        self.assertIn("See the guide.", cleaned)
+        self.assertIn("Done.", cleaned)
+        self.assertNotIn("secret_code", cleaned)
+        self.assertNotIn("docs/guide.md", cleaned)
+
+    def test_reflect_reuses_warm_worker_and_live_reflect_supports_both_modes(self):
+        import io
+        import json
+        import sys
+        import types
+        from pathlib import Path
+        from flow import _live_reflect
+
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.stdout.readline.side_effect = [b'"First question?"\n', b'"Second question?"\n']
+        self.begin()
+        self.say("First thought to review.")
+        with patch("flow.live_models.pack_path", return_value=Path("/local")), \
+             patch("flow.live_runtime.launch", return_value=proc) as launch:
+            self.live.reflect()
+            pump(self.s, lambda ev: self.live.reflection == "First question?")
+            self.say("Second thought to review.")
+            self.live.reflect()
+            pump(self.s, lambda ev: self.live.reflection == "Second question?")
+        launch.assert_called_once()
+
+        # Verify _live_reflect.py works in both one-shot and --worker mode.
+        fake_mlx = types.ModuleType("mlx_lm")
+        fake_tok = Mock()
+        fake_tok.apply_chat_template.return_value = "prompt"
+        fake_mlx.load = Mock(return_value=("model", fake_tok))
+        fake_mlx.generate = Mock(return_value="What matters most?")
+
+        out_worker = io.StringIO()
+        in_worker = io.StringIO(json.dumps("My thought") + "\n")
+        with patch.dict(sys.modules, {"mlx_lm": fake_mlx}), \
+             patch.object(sys, "stdin", in_worker), \
+             patch.object(sys, "stdout", out_worker), \
+             patch.object(sys, "argv", ["_live_reflect.py", "--worker"]):
+            _live_reflect.main()
+        self.assertEqual(out_worker.getvalue(), json.dumps("What matters most?") + "\n")
+
+        out_once = io.StringIO()
+        fake_stdin = Mock()
+        fake_stdin.buffer = io.BytesIO(b"My thought")
+        with patch.dict(sys.modules, {"mlx_lm": fake_mlx}), \
+             patch.object(sys, "stdin", fake_stdin), \
+             patch.object(sys, "stdout", out_once), \
+             patch.object(sys, "argv", ["_live_reflect.py"]):
+            _live_reflect.main()
+        self.assertEqual(out_once.getvalue().strip(), "What matters most?")

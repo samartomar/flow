@@ -272,5 +272,73 @@ class TestWithoutCodex(unittest.TestCase):
             self.assertEqual(live.available(), "")
 
 
+class TestPlayerAndDrain(LiveTest):
+    def test_player_registers_output_stream_and_tracks_active_drain(self):
+        from flow import audio
+
+        stream = mock.Mock()
+        with mock.patch("sounddevice.OutputStream", return_value=stream):
+            player = live.Player()
+            self.assertEqual(audio.active_output_streams(), 1)
+            self.assertFalse(audio.refresh_devices())
+            player.push(np.full(500, 1000, np.int16))
+            player.push(np.full(700, 2000, np.int16))
+            out = np.zeros((960, 1), np.int16)
+            player._fill(out, 960, None, None)
+            self.assertTrue(player.active)
+            self.assertGreater(player.last_played_at, 0.0)
+            self.assertTrue(np.all(out[:500, 0] == 1000))
+            self.assertTrue(np.all(out[500:, 0] == 2000))
+            # Remaining 240 samples then drain to empty.
+            out2 = np.zeros((960, 1), np.int16)
+            player._fill(out2, 960, None, None)
+            self.assertTrue(player.active)
+            self.assertTrue(np.all(out2[:240, 0] == 2000))
+            self.assertTrue(np.all(out2[240:, 0] == 0))
+            out3 = np.zeros((960, 1), np.int16)
+            player._fill(out3, 960, None, None)
+            self.assertFalse(player.active)
+            player.close()
+            player.close()  # idempotent unregister
+            self.assertEqual(audio.active_output_streams(), 0)
+            stream.abort.assert_called_once()
+            stream.close.assert_called_once()
+
+    def test_live_talking_tracks_player_active_and_tail_and_result_flushes(self):
+        stream = mock.Mock()
+        with mock.patch("sounddevice.OutputStream", return_value=stream):
+            player = live.Player()
+            self.addCleanup(player.close)
+        with self.v._speaker_lock:
+            self.v._player = player
+        player.push(np.full(960, 1000, np.int16))
+        out = np.zeros((960, 1), np.int16)
+        player._fill(out, 960, None, None)
+        self.assertTrue(self.v.talking)
+        player._fill(out, 960, None, None)
+        self.assertFalse(player.active)
+        # Still talking during TALKING_TAIL_SEC after last played audio.
+        self.assertTrue(self.v.talking)
+        # Hush during open assistant turn sets _cut_open; result() clears it and flushes.
+        self.rtc.on_message({"type": "turn.created", "turn": {"role": "assistant"}})
+        self.v.hush()
+        self.assertFalse(self.v.talking)
+        self.assertTrue(self.v._cut_open)
+        self.v.result("Done.")
+        self.assertFalse(self.v._cut_open)
+        self.assertFalse(self.v._muted)
+
+    def test_pop_samples_bounds_and_slices_deque_without_full_concat(self):
+        from collections import deque
+
+        buf = deque([np.arange(5, dtype=np.int16), np.arange(5, 12, dtype=np.int16)])
+        chunk, taken = live._pop_samples(buf, 8)
+        self.assertEqual(taken, 8)
+        np.testing.assert_array_equal(chunk, np.arange(8, dtype=np.int16))
+        rest, taken2 = live._pop_samples(buf, 10)
+        self.assertEqual(taken2, 4)
+        np.testing.assert_array_equal(rest, np.arange(8, 12, dtype=np.int16))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,10 +43,14 @@ _STOP = re.compile(
 def spoken_turn(text, words):
     """Only a complete final sentence can share a segment with the request."""
     body = text.strip()
-    while (stop := _STOP.search(body)):
-        body = body[:stop.start()].rstrip()
-    if body != text.strip():
-        return body, "stop"
+    trimmed = body
+    while (stop := _STOP.search(trimmed)):
+        before = trimmed[:stop.start()].rstrip()
+        if blocks_send(before):
+            return body, ""
+        trimmed = before
+    if trimmed != body:
+        return trimmed, "stop"
     end = re.search(r"(?<=[.!?])\s+([^.!?]+[.!?]*)$", body)
     if end and words[1] == "go " + words[0]:
         prefix = body[:end.start()]
@@ -56,6 +60,8 @@ def spoken_turn(text, words):
                 return body, ""
             return prefix, "send"
         if split_turn(end[1], words)[1] == "retry":
+            if blocks_send(prefix):
+                return body, ""
             return prefix, "retry"
     # Without an ASR sentence boundary the command could be prose.
     phrase = words[1].strip()
@@ -97,10 +103,10 @@ def terminology(text):
 
 def spoken_digest(text):
     """Choose complete statements in source order, preserving a closing question."""
-    if text.startswith("--- a/"):
+    if text.lstrip().startswith(("--- a/", "diff --git ")):
         return "There's a proposed code change in Ask. Review it before applying."
-    clean = re.sub(r"```[\s\S]*?(?:```|$)", "\n", text)
-    clean = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", clean)
+    clean = re.sub(r"(```|~~~)[\s\S]*?(?:\1|$)", "\n", text)
+    clean = re.sub(r"!?\[([^\]]+)\]\([^)]+\)", r"\1", clean)
     clean = re.sub(r"https?://\S+", "the link", clean)
     clean = re.sub(r"(?m)^\s*(?:#+|[-*]|\d+\.)\s+", "", clean).replace("**", "").replace("`", "")
     clean = clean.strip()

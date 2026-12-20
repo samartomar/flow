@@ -102,6 +102,13 @@ PREBUFFER_SEC = 0.5
 #: and the failure it guards against only appears under load.
 LATENCY = "high"
 
+#: Bound buffered PCM sentences so a stalled playback thread cannot grow RAM without limit.
+QUEUE_MAX = 32
+
+
+def _linked(path: Path) -> bool:
+    return isinstance(path, Path) and (path.is_symlink() or path.is_junction())
+
 
 def available() -> bool:
     """Whether the Piper package is importable at all. False is the ordinary case."""
@@ -162,8 +169,10 @@ def _read(model: Path) -> tuple[str, Voice] | None:
     """One model file as `(quality, Voice)`, or None if it is not a usable pair."""
     from .speak import Voice
 
+    if _linked(model) or _linked(model.parent):
+        return None
     sidecar = model.with_suffix(model.suffix + ".json")
-    if not sidecar.is_file():
+    if _linked(sidecar) or not sidecar.is_file():
         return None
     try:
         # Explicitly UTF-8, and that is load-bearing rather than habit: these sidecars
@@ -199,6 +208,7 @@ def _read(model: Path) -> tuple[str, Voice] | None:
 
 
 _CACHE: list[Voice] | None = None
+_CACHE_LOCK = threading.Lock()
 
 
 def voices(refresh: bool = False) -> list[Voice]:
@@ -214,25 +224,29 @@ def voices(refresh: bool = False) -> list[Voice]:
     which then cannot speak, the one failure `speak.py` is careful to avoid.
     """
     global _CACHE
-    if _CACHE is not None and not refresh:
-        return _CACHE
-    found: list[Voice] = []
-    if available():
-        try:
-            entries = sorted(VOICES_DIR.glob(f"*{MODEL_SUFFIX}"))
-        except OSError:
-            entries = []
-        pairs = [p for model in entries if (p := _read(model)) is not None]
-        # Best model first, because the head of this list is what `speak.default_voice`
-        # takes when nobody has chosen anything. Sorted by filename it was alphabetical,
-        # so `en_GB-alan-medium` became the default over `en_GB-cori-high` for no reason
-        # anybody could have named. Quality is stated in the sidecar; ties fall back to
-        # the name so the order is stable, and an unknown quality sorts last rather than
-        # first — a model that does not say is not a model to hand somebody by default.
-        pairs.sort(key=lambda p: (QUALITY_ORDER.get(p[0], len(QUALITY_ORDER)), p[1].name))
-        found = [v for _, v in pairs]
-    _CACHE = found
-    return found
+    with _CACHE_LOCK:
+        if _CACHE is not None and not refresh:
+            return list(_CACHE)
+        found: list[Voice] = []
+        if available():
+            if _linked(VOICES_DIR) or _linked(VOICES_DIR.parent):
+                entries = []
+            else:
+                try:
+                    entries = sorted(VOICES_DIR.glob(f"*{MODEL_SUFFIX}"))
+                except OSError:
+                    entries = []
+            pairs = [p for model in entries if (p := _read(model)) is not None]
+            # Best model first, because the head of this list is what `speak.default_voice`
+            # takes when nobody has chosen anything. Sorted by filename it was alphabetical,
+            # so `en_GB-alan-medium` became the default over `en_GB-cori-high` for no reason
+            # anybody could have named. Quality is stated in the sidecar; ties fall back to
+            # the name so the order is stable, and an unknown quality sorts last rather than
+            # first — a model that does not say is not a model to hand somebody by default.
+            pairs.sort(key=lambda p: (QUALITY_ORDER.get(p[0], len(QUALITY_ORDER)), p[1].name))
+            found = [v for _, v in pairs]
+        _CACHE = found
+        return list(found)
 
 
 class Synth:
@@ -245,8 +259,13 @@ class Synth:
 
     def __init__(self, voice: Voice, rate: int = 0) -> None:
         self._voice = voice
-        self._rate = rate
+        try:
+            rate = int(rate)
+        except (TypeError, ValueError):
+            rate = 0
+        self._rate = max(-10, min(10, rate))
         self._lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._model = None
         self._load_failed = False
         #: Set when the load thread finishes, either way. `say` waits on this rather than
@@ -254,12 +273,15 @@ class Synth:
         #: sitting out the full timeout for a model that is never coming.
         self._loaded = threading.Event()
         self._stream = None
+        self._stream_closed: list[bool] | None = None
+        self._q: queue.Queue | None = None
         #: Bumped by every `say` and every `stop`. The feeder compares it against the
         #: value it started with and returns when they differ, which is what stops a
         #: cancelled utterance from writing into the stream the next one is using.
         self._epoch = 0
         self._speaking = False
         self._deadline = 0.0
+        self.started_at = None
         # Started here rather than on first `say`, because 3.16 s was measured for the
         # load and a voice is normally chosen from a menu some seconds before anyone
         # speaks. By the time the first reply arrives this has usually finished.
@@ -268,6 +290,10 @@ class Synth:
     @property
     def voice(self) -> Voice:
         return self._voice
+
+    def trouble(self, wait: float = 0.0) -> str:
+        """Local synthesis has no remote refusal state to report."""
+        return ""
 
     def _load(self) -> None:
         try:
@@ -303,13 +329,68 @@ class Synth:
         than enforced by the feeder for the reason `speak.Speaker.speaking` gives — the
         reader must not depend on a thread that may itself be stuck.
         """
+        stream = state = q = None
         with self._lock:
             if not self._speaking:
                 return False
             if time.monotonic() >= self._deadline:
+                self._epoch += 1
                 self._speaking = False
-                return False
-            return True
+                stream, self._stream = self._stream, None
+                state, self._stream_closed = self._stream_closed, None
+                q, self._q = self._q, None
+            else:
+                return True
+        if q is not None:
+            self._finish_queue(q)
+        if stream is not None:
+            self._close_stream(stream, state, abort=True)
+        return False
+
+    def _put(self, q: queue.Queue, item: bytes, epoch: int) -> bool:
+        while True:
+            with self._lock:
+                if epoch != self._epoch:
+                    return False
+            try:
+                q.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+
+    @staticmethod
+    def _finish_queue(q: queue.Queue) -> None:
+        while True:
+            try:
+                q.put_nowait(None)
+                return
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def _close_stream(self, stream, state: list[bool] | None, *, abort: bool) -> None:
+        # Abort outside _stream_lock so any blocked stream.write() returns promptly.
+        if abort:
+            try:
+                stream.abort()
+            except Exception:
+                pass
+        with self._stream_lock:
+            if state is not None:
+                if state[0]:
+                    return
+                state[0] = True
+            if not abort:
+                try:
+                    stream.stop()
+                except Exception:
+                    pass
+            try:
+                stream.close()
+            except Exception:
+                pass
 
     def _synthesise(self, text: str, q: queue.Queue, epoch: int) -> None:
         """Generate PCM into `q`. Always terminates the queue with None.
@@ -330,26 +411,23 @@ class Synth:
 
             cfg = SynthesisConfig(length_scale=length_scale(self._rate))
             for chunk in model.synthesize(text, cfg):
-                with self._lock:
-                    if epoch != self._epoch:
-                        return
-                q.put(chunk.audio_int16_bytes)
+                if not self._put(q, chunk.audio_int16_bytes, epoch):
+                    return
         except Exception:
             # A model that failed on this input. The reply falls silent and the session
             # carries on, which is the contract every engine here shares.
             pass
         finally:
-            q.put(None)
+            self._finish_queue(q)
 
     def _play(self, q: queue.Queue, epoch: int) -> None:
         """Write what the producer generates, after building a cushion first."""
         import sounddevice as sd
+        from .audio import output_stream_guard
 
-        stream = None
-        current = False
+        need = int(self._voice.sample_rate * 2 * PREBUFFER_SEC)
+        pending, done = bytearray(), False
         try:
-            need = int(self._voice.sample_rate * 2 * PREBUFFER_SEC)
-            pending, done = bytearray(), False
             # Filled before the device is opened, so the cushion is audio in hand rather
             # than an empty buffer the consumer is already behind on.
             while len(pending) < need and not done:
@@ -363,52 +441,67 @@ class Synth:
                     pending += item
             if not pending:
                 return
-            stream = sd.RawOutputStream(
-                samplerate=self._voice.sample_rate, channels=1, dtype="int16",
-                latency=LATENCY,
-            )
-            stream.start()
             with self._lock:
                 if epoch != self._epoch:
-                    stream.close()
                     return
-                self._stream = stream
-            while True:
-                # Written in slices rather than whole. `write` blocks until the device has
-                # taken everything handed to it, so passing a whole sentence would make an
-                # interruption wait for that sentence to finish playing.
-                for i in range(0, len(pending), CHUNK_FRAMES * 2):
+            with output_stream_guard():
+                stream = None
+                state = [False]
+                try:
+                    stream = sd.RawOutputStream(
+                        samplerate=self._voice.sample_rate, channels=1, dtype="int16",
+                        latency=LATENCY,
+                    )
+                    stream.start()
                     with self._lock:
                         if epoch != self._epoch:
-                            return
-                    stream.write(bytes(pending[i:i + CHUNK_FRAMES * 2]))
+                            current = False
+                        else:
+                            self._stream = stream
+                            self._stream_closed = state
+                            current = True
+                    if not current:
+                        return
+                    while True:
+                        # Written in slices rather than whole. `write` blocks until the device
+                        # has taken everything handed to it, so passing a whole sentence would
+                        # make an interruption wait for that sentence to finish playing.
+                        for i in range(0, len(pending), CHUNK_FRAMES * 2):
+                            with self._stream_lock:
+                                with self._lock:
+                                    if epoch != self._epoch or state[0]:
+                                        return
+                                stream.write(bytes(pending[i:i + CHUNK_FRAMES * 2]))
+                            with self._lock:
+                                if self._epoch == epoch and self.started_at is None:
+                                    self.started_at = time.monotonic()
+                        if done:
+                            break
+                        item = q.get()
+                        if item is None:
+                            break
+                        pending = bytearray(item)
+                finally:
                     with self._lock:
-                        if self._epoch == epoch and self.started_at is None:
-                            self.started_at = time.monotonic()
-                if done:
-                    break
-                item = q.get()
-                if item is None:
-                    break
-                pending = bytearray(item)
+                        current = epoch == self._epoch
+                        if current:
+                            self._speaking = False
+                            self._stream = None
+                            self._stream_closed = None
+                            if self._q is q:
+                                self._q = None
+                    if stream is not None:
+                        self._close_stream(stream, state, abort=not current)
         except Exception:
             # A device that disappeared mid-reply, a model that failed on this input.
             # Both mean the utterance is over.
             pass
         finally:
             with self._lock:
-                current = epoch == self._epoch
-                if current:
+                if epoch == self._epoch:
                     self._speaking = False
-                    self._stream = None
-            if stream is not None and current:
-                # Drain rather than abort: this is the end of the answer, not an
-                # interruption, and clipping the last word would sound like a fault.
-                for step in (stream.stop, stream.close):
-                    try:
-                        step()
-                    except Exception:
-                        pass
+                    if self._q is q:
+                        self._q = None
 
     def say(self, text: str) -> bool:
         """Speak `text`, cutting off whatever is already speaking. False if silent."""
@@ -422,7 +515,7 @@ class Synth:
         # The ceiling covers the load as well as the speech, because on the very first
         # reply after a voice is chosen the model may still be coming in.
         ceiling = len(text.split()) / WORDS_PER_SEC + CEILING_SLACK_SEC + LOAD_WAIT_SEC
-        q: queue.Queue = queue.Queue()
+        q: queue.Queue = queue.Queue(maxsize=QUEUE_MAX)
         with self._lock:
             self._epoch += 1
             epoch = self._epoch
@@ -432,6 +525,7 @@ class Synth:
             self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
+            self._q = q
         threading.Thread(target=self._synthesise, args=(text, q, epoch),
                          daemon=True, name="piper-synth").start()
         threading.Thread(target=self._play, args=(q, epoch),
@@ -449,12 +543,12 @@ class Synth:
             self._epoch += 1
             self._speaking = False
             stream, self._stream = self._stream, None
+            state, self._stream_closed = self._stream_closed, None
+            q, self._q = self._q, None
+        if q is not None:
+            self._finish_queue(q)
         if stream is not None:
-            for step in (stream.abort, stream.close):
-                try:
-                    step()
-                except Exception:
-                    pass
+            self._close_stream(stream, state, abort=True)
         return True
 
     def close(self) -> None:
