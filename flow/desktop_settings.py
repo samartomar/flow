@@ -20,6 +20,7 @@ class DesktopSettings:
         running = bool(eye.native.running() or eye.active or eye.pending or eye.dialog)
         return dict(enabled=eye.enabled, version=eye.installed_version,
                     found=eye.candidate.is_file(), release=desktop_release.VERSION,
+                    supported=list(desktop_release.SUPPORTED),
                     patched=bool(eye.binary and eye.binary.sha256 in desktop_release.PATCHED),
                     managed=eye.candidate == desktop_release.TARGET and not eye.candidate.is_symlink(),
                     latest=eye.latest_version, notice=eye.notice, running=running,
@@ -43,8 +44,11 @@ class DesktopSettings:
             eye.set_enabled(body["on"])
         elif not eye.enabled or state["running"]:
             raise ValueError("Enable DeskDive and finish any active session before changing setup.")
-        elif action == "install" and state["managed"]:
-            eye._release(True)
+        elif action == "install" and state["managed"] and not state["patched"]:
+            version = body.get("version", state["release"])
+            if version not in state["supported"]:
+                raise ValueError("Choose a supported DeskDive release.")
+            eye._release(True, version)
         elif action == "updates":
             eye._release()
         elif action == "connect" and state["found"]:
