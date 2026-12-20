@@ -20,8 +20,11 @@ class TestEveryDaySettings(unittest.TestCase):
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const bars = Array.from({length: 9}, () => ({style: {}}));
+let paintedMeter = null;
 const document = {
   head: {appendChild: (el) => el.onload?.()}, querySelector: () => null,
+  querySelectorAll: (sel) => sel === '[data-meter-db]' && paintedMeter ? [paintedMeter] : [],
   createElement: (kind) => ({kind, dataset: {}}), addEventListener: () => {},
 };
 let page;
@@ -35,20 +38,28 @@ const data = {
   send: {word: 'boom', enter_word: 'go boom'},
   this_mac: {sounds: true, pause_media: false}, pill: {shown: true},
 };
-const html = window.FlowSettings.render('everyday', data, {esc: (v) => String(v), icon: () => '', C: {}});
-for (const copy of ['Listening', 'Microphone', 'Languages', 'Sending and sounds', 'Send word',
-  'Say “boom” to send a held draft', '“go boom” also presses Enter', 'Sounds',
-  'Pause media', 'Show the pill', 'English only', 'Prefers AirPods Pro when connected']) {
-  assert.ok(html.includes(copy), copy);
-}
-assert.equal((html.match(/>Change</g) || []).length, 3);
-assert.equal((html.match(/role="switch"/g) || []).length, 3);
-assert.ok(html.includes('data-act="listening-pill"'));
-assert.ok(html.includes('<span>On</span>'));
-assert.ok(html.includes('<span>Off</span>'));
-assert.ok(html.includes('data-meter'));
-const heights = [...html.matchAll(/<i style="height:(\d+)px"><\/i>/g)].map((match) => Number(match[1]));
-assert.ok(new Set(heights).size > 1, 'Every day microphone uses variable-height bars');
+(async () => {
+  const html = window.FlowSettings.render('everyday', data, {esc: (v) => String(v), icon: () => '', C: {}});
+  for (const copy of ['Listening', 'Microphone', 'Languages', 'Sending and sounds', 'Send word',
+    'Say “boom” to send a held draft', '“go boom” also presses Enter', 'Sounds',
+    'Pause media', 'Show the pill', 'English only', 'Prefers AirPods Pro when connected']) {
+    assert.ok(html.includes(copy), copy);
+  }
+  assert.equal((html.match(/>Change</g) || []).length, 3);
+  assert.equal((html.match(/role="switch"/g) || []).length, 3);
+  assert.ok(html.includes('data-act="listening-pill"'));
+  assert.ok(html.includes('<span>On</span>'));
+  assert.ok(html.includes('<span>Off</span>'));
+  assert.ok(html.includes('data-meter'));
+  assert.equal(html.includes('style='), false, 'CSP prohibits inline style attributes');
+  const dbMatch = html.match(/data-meter-db="([^"]+)"/);
+  assert.ok(dbMatch, 'meter exposes data-meter-db for DOM API sizing');
+  paintedMeter = {dataset: {meterDb: dbMatch[1]}, children: bars};
+  window.FlowSettings.render('everyday', data, {esc: (v) => String(v), icon: () => '', C: {}});
+  await Promise.resolve();
+  const heights = bars.map((bar) => Number(String(bar.style.height).replace('px', '')));
+  assert.ok(new Set(heights).size > 1, 'Every day microphone uses variable-height bars');
+})().catch((error) => { console.error(error); process.exit(1); });
 """
         result = run_node(script, STATIC / "settings.js", STATIC / "settings_listening.js")
         self.assertEqual(result.returncode, 0, result.stderr)

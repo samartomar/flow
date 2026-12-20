@@ -169,12 +169,14 @@
   const statuses = {checking:"Checking…", connected:"Connected", "signed-out":"Sign in needed",
     "signing-in":"Finish in your browser…", missing:"Not installed", unknown:"Couldn’t verify"};
   const customDrafts = new Map();
+  const inSettings = (context) => !context?.current || context.current() === "settings";
   let catalog = {}, poll, generation=0;
   function discover(context, body={}, signIn=false) {
     clearTimeout(poll);
+    if (!inSettings(context)) return;
     const id=++generation;
     context.api(signIn?"agents/login":"agents/catalog",body).then(result=>{
-      if(id!==generation) return;
+      if(id!==generation || !inSettings(context) || currentSection !== "agent") return;
       const changed=JSON.stringify(result)!==JSON.stringify(catalog);
       catalog=result;
       if(changed) {
@@ -191,7 +193,7 @@
       if(Object.values(result).some(row=>["signing-in","checking"].includes(row.status)))
         poll=setTimeout(()=>discover(context),900);
     }).catch(()=>{
-      if(id!==generation) return;
+      if(id!==generation || !inSettings(context) || currentSection !== "agent") return;
       for(const name of providers){
         if(!catalog[name] || ["checking","signing-in"].includes(catalog[name].status))
           catalog[name]={status:"unknown"};
@@ -209,7 +211,7 @@
   },"Saved");
   function cards(data,context){
     const prefs=data.preferences||{selected:"auto"}, selected=prefs.selected;
-    if(!Object.keys(catalog).length && !poll) poll=setTimeout(()=>discover(context),0);
+    if(!Object.keys(catalog).length && !poll && inSettings(context)) poll=setTimeout(()=>discover(context),0);
     const card=name=>{
       const row=catalog[name]||{status:"checking"}, active=name===selected;
       const model=prefs.models?.[name]||"", effort=prefs.efforts?.[name]||"low";
@@ -234,7 +236,7 @@
             </button>
             ${info?`<button class="icon-btn agent-info" data-act="agent-info" aria-expanded="false" title="${info}" aria-label="About ${titles[name]}">${context.icon("info",context.C.soft,15)}</button>`:""}
           </div>
-          <span class="agent-status ${ready?"ready":""}" role="status">${statuses[row.status]}</span>
+          <span class="agent-status ${ready?"ready":""}" role="status">${esc(statuses[row.status] || statuses.unknown)}</span>
           ${ready||active?`<div class="agent-controls">
             <select data-settings-change="agent-model" data-name="${name}" aria-label="${titles[name]} model" title="Model">
               ${options(choices,editing?null:model,{...row.labels,"":"CLI default"})}
@@ -266,9 +268,10 @@
   let desktopTimer, desktopData, desktopRequest = 0, expanded = false;
   async function desktopAction(context, action, options = {}) {
     clearTimeout(desktopTimer);
+    if (!inSettings(context)) return;
     const request = ++desktopRequest;
     const result = await context.run(() => context.api("settings/deskdive", {action, ...options}), null, false);
-    if (!result || request !== desktopRequest || !desktopData) return;
+    if (!result || request !== desktopRequest || !desktopData || !inSettings(context) || currentSection !== "agent") return;
     desktopData.desktop = result;
     context.redraw();
   }
@@ -277,7 +280,7 @@
     desktopData = data;
     const d = data.desktop;
     clearTimeout(desktopTimer);
-    if (d.busy || d.probing || d.running)
+    if ((d.busy || d.probing || d.running) && inSettings(context))
       desktopTimer = setTimeout(() => desktopAction(context, "status"), d.running ? 3000 : 700);
     const disabled = d.busy || d.running;
     const button = (label, action, primary = false, attrs = "") =>
@@ -310,7 +313,7 @@
         (d.found ? button(d.version ? "Check connection" : "Connect DeskDive", "connect") : "") + versions +
         button("Locate…", "locate") + button("Check for updates", "updates") + (d.version ? button("Disconnect", "disconnect") : "") +
         (d.latest && d.latest !== d.release && d.latest !== d.version ?
-          '<a href="https://github.com/lymvista/deskdive/releases/latest" target="_blank" rel="noopener">View release</a>' : ""));
+          '<a href="https://github.com/lymvista/deskdive/releases/latest" target="_blank" rel="noopener noreferrer">View release</a>' : ""));
     }
     if (d.version) {
       const model = d.endpoint?.[1];
@@ -349,7 +352,7 @@
         toggle("Ask preview", "Preview the display before sharing in Ask only", "preview");
     }
     if (d.version && expanded) {
-      html += row("Whisper server", `<input id="desktop-speech" aria-label="Local transcription port" type="number" min="0" max="65535" value="${d.speech_port || 0}">` +
+      html += row("Whisper server", `<input id="desktop-speech" aria-label="Local transcription port" type="number" min="0" max="65535" value="${Number(d.speech_port) || 0}">` +
         button("Set voice port", "speech") + "<span>Use a local transcription server instead of Parakeet. 0 turns it off.</span>");
     }
     return html + "</div></div>";
@@ -359,7 +362,7 @@
 
   const agent = {
     title: "Agents & Models",
-    leave() { clearTimeout(desktopTimer); desktopRequest++; desktopData = null; expanded = false; clearTimeout(poll); poll=0; generation++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
+    leave() { currentSection = ""; clearTimeout(desktopTimer); desktopRequest++; desktopData = null; expanded = false; clearTimeout(poll); poll=0; generation++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -406,13 +409,26 @@
         const action = el.dataset.command;
         if (action === "expand") { expanded = !expanded; c.redraw(); return; }
         if (action === "install" && el.dataset.version) return desktopAction(c, action, {version: el.dataset.version});
-        if (action === "speech") return desktopAction(c, action, {port: Number(document.getElementById("desktop-speech").value)});
-        if (action === "discover") {
-          return desktopAction(c, action, {port: Number(el.dataset.port || document.getElementById("desktop-port").value)});
+        if (action === "speech") {
+          const raw = document.getElementById("desktop-speech")?.value?.trim() || "";
+          if (!raw) return c.toast?.("Enter a port number (0 to turn off).", true);
+          const port = Number(raw);
+          if (!Number.isInteger(port) || port < 0 || port > 65535) return c.toast?.("Enter a port between 0 and 65535.", true);
+          return desktopAction(c, action, {port});
         }
-        if (action === "test") return desktopAction(c, action, {
-          port: desktopData.desktop.port, model: document.getElementById("desktop-model").value,
-        });
+        if (action === "discover") {
+          const raw = (el.dataset.port || document.getElementById("desktop-port")?.value || "").trim();
+          if (!raw) return c.toast?.("Enter a port number.", true);
+          const port = Number(raw);
+          if (!Number.isInteger(port) || port < 1024 || port > 65535) return c.toast?.("Enter a port between 1024 and 65535.", true);
+          return desktopAction(c, action, {port});
+        }
+        if (action === "test") {
+          const port = desktopData?.desktop?.port;
+          const model = document.getElementById("desktop-model")?.value;
+          if (!port || !model) return;
+          return desktopAction(c, action, {port, model});
+        }
         return desktopAction(c, action);
       },
       "agent-pin": (el,c)=>saveAgent(c,{cli:el.dataset.name}),

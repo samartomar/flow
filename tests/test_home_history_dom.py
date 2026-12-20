@@ -131,7 +131,7 @@ class HistoryRealDomTest(unittest.TestCase):
         self.page.wait_for_selector('.history-paused')
         self.page.locator('.history-paused [data-act="history-resume"]').click()
         self.page.wait_for_selector('.history-paused', state='detached')
-        self.page.evaluate("document.getElementById('page').innerHTML = '<div class=\"history-skeleton\"></div>'")
+        self.page.evaluate("document.getElementById('page').innerHTML = FlowPages.loading('history', window.context)")
         self.page.wait_for_selector('.history-loading .history-skeleton-row')
         self.assertEqual(self.page.locator('.history-skeleton-row').count(), 8)
 

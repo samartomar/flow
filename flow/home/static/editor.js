@@ -9,11 +9,11 @@ window.FlowEditor = (() => {
     const root = document.createElement("div");
     root.className = "flow-editor";
     const ctl = (cmd,label,glyph) => `<button data-cmd="${cmd}" title="${label}" aria-label="${label}">${icon(glyph,"currentColor",16)}</button>`;
-    root.innerHTML = `<aside><header><button data-cmd="sidebar">Back</button><h2></h2><button data-cmd="new" aria-label="New" title="New">＋</button></header>
+    root.innerHTML = `<aside><header><button data-cmd="sidebar">Back</button><h2></h2><button data-cmd="new" aria-label="New" title="New">${icon("plus","currentColor",16)}</button></header>
       <input type="search" aria-label="Search library" placeholder="Search">${ctl("search","Search notes","search")}<div class="items"></div>
       <div class="note-actions"><button data-cmd="transforms" title="Transforms" aria-label="Transforms">${icon("spark","currentColor")}<span>Transforms</span></button>
       <button data-cmd="format" title="Formatting" aria-label="Formatting">Aa<span>Formatting</span></button></div></aside>
-      <article><header><button data-cmd="sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">◫</button>
+      <article><header><button data-cmd="sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">${icon("sidebar","currentColor",16)}</button>
       <b></b>
       <label class="chat-workspace" hidden>${icon("folder","currentColor",16)}
         <select aria-label="Workspace"></select><span class="chat-provider"></span></label>
@@ -52,8 +52,8 @@ window.FlowEditor = (() => {
     root.classList.toggle("fold", root.clientWidth <= 680);
     const find = selector => root.querySelector(selector);
     const field = find("textarea"), filter = find("input"), messages = find(".messages");
-    const button = (cmd, name, blocked = false) => `<button data-cmd="${cmd}" ${blocked ? "disabled" : ""}>${name}</button>`;
-    const select = (cmd, name, items) => `<select title="${name}" aria-label="${name}" data-choice="${cmd}"><option value="" ${cmd === "refine" ? "" : cmd === "restore" ? "disabled selected" : "disabled"}>${name}</option>` +
+    const button = (cmd, name, blocked = false) => `<button data-cmd="${esc(cmd)}" ${blocked ? "disabled" : ""}>${esc(name)}</button>`;
+    const select = (cmd, name, items) => `<select title="${esc(name)}" aria-label="${esc(name)}" data-choice="${esc(cmd)}"><option value="" ${cmd === "refine" ? "" : cmd === "restore" ? "disabled selected" : "disabled"}>${esc(name)}</option>` +
       items.map(i => `<option value="${esc(i.key)}" ${i.current ? "selected" : ""}>${esc(i.label)}</option>`).join("") + "</select>";
     function html(el, value) {
       if (el._markup !== value) { el.innerHTML = value; el._markup = value; return true; }
@@ -220,12 +220,13 @@ window.FlowEditor = (() => {
       if (!opening || panel!==drawer) return;
       try {
         const catalog = await api("transforms");
+        if (left || drawer.hidden) return;
         suggestions = catalog.items.concat(Object.entries(catalog.note_actions || {})
           .map(([key,item])=>({...item,key:"tx:"+key})));
         priorities = (catalog.note_priorities || []).map(([pattern,keys])=>[new RegExp(pattern,"im"),keys]);
         offset = 0;
         showSuggestions();
-      } catch(err) { toast(err.message,true); }
+      } catch(err) { if (!left) toast(err.message,true); }
     }
     function showSuggestions() {
       if (drawer.hidden || !suggestions.length) return;
@@ -265,8 +266,13 @@ window.FlowEditor = (() => {
       e.preventDefault();
       if(prompt.value.trim()) apply({instruction:prompt.value.trim()});
     };
+    let lastListSig = null;
     function list() {
       const q = filter.value.toLowerCase().trim();
+      const sig = q + "\0" + (state.id || "") + "\0" + (state.capture || "") + "\0" +
+        state.rows.map(r => `${r.id}\t${r.at}\t${r.title}\t${r.text}`).join("\n");
+      if (sig === lastListSig) return;
+      lastListSig = sig;
       const items = state.rows.filter(r => (r.title + " " + r.text).toLowerCase().includes(q));
       html(find(".items"), items.map(r => {
         const lines = r.text.trim().split("\n");
@@ -303,7 +309,7 @@ window.FlowEditor = (() => {
       reviewedPlan=plan;
       dialog.querySelector("h2").textContent="Should I make the code change?";
       dialog.querySelector("p").textContent=workspace;
-      dialog.querySelector("pre").textContent=state.messages.at(-1).text;
+      dialog.querySelector("pre").textContent=state.messages.at(-1)?.text || "";
       dialog.querySelector('[value="approve"]').textContent="Yes";
       dialog.returnValue="";
       dialog.onclose=()=>{
@@ -430,7 +436,7 @@ window.FlowEditor = (() => {
         (state.busy ? button("stop-answer","Stop answer") : button("ask","Send",!state.canAsk)) :
         state.busy ? button("stop-answer","Stop") :
         `<button data-cmd="transforms" title="Transform draft or selection">${icon("spark","currentColor",15)} Transform</button>` +
-        (state.desktopEye ? button("desktop-eye",icon("eye","currentColor",15) + " " + esc(state.desktopEye)) : "") +
+        (state.desktopEye ? `<button data-cmd="desktop-eye">${icon("eye","currentColor",15)} ${esc(state.desktopEye)}</button>` : "") +
         handsFree + button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       updateSend();
       if (state.planReady && state.plan !== reviewedPlan && !state.busy) confirmPlan();
@@ -508,8 +514,7 @@ window.FlowEditor = (() => {
         if (action === "copy-session") toast("Session ID copied");
       }).catch(err => { if (!left) toast(err.message,true); }).finally(() => {
         clearTimeout(timer);
-        const typing = document.activeElement === field;
-        if (!left) timer = setTimeout(()=>run("read"), typing || state?.handsFree || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
+        if (!left) timer = setTimeout(()=>run("read"), state?.handsFree || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
       });
     }
     // Refresh on focus edges as well as the normal editor poll. A read
@@ -578,7 +583,8 @@ window.FlowEditor = (() => {
         }
       }
       if(cmd==="suggest"){
-        offset=(offset+3)%suggestions.filter(i=>i.key!==previousAction).length;
+        const len = suggestions.filter(i=>i.key!==previousAction).length;
+        if (len > 0) offset = (offset + 3) % len;
         showSuggestions();
         field.focus({preventScroll:true});
         return;
@@ -654,9 +660,11 @@ window.FlowEditor = (() => {
       left = true; clearTimeout(timer); clearTimeout(saveTimer); observer.disconnect(); resizeMessages.disconnect(); formatter.destroy();
       window.removeEventListener("focus", focusChanged);
       window.removeEventListener("blur", focusChanged);
-      if (state) queue.then(() =>
-        request(state.handsFree ? "stop-hands-free" : state.desktopEye ? "desktop-stop" : "read")).catch(() => {});
-      if (dirty) queue.then(save).catch(err=>toast(err.message,true));
+      if (dirty) queue = queue.then(save).catch(err=>toast(err.message,true));
+      if (state) {
+        const stopAction = state.handsFree ? "stop-hands-free" : state.desktopEye ? "desktop-stop" : "read";
+        queue = queue.then(() => request(stopAction)).catch(() => {});
+      }
     };
     run("read");
   }

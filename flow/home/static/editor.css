@@ -1,3 +1,4 @@
+.gone {z-index: 20000}
 .page:has(.flow-editor) {padding:0;overflow:hidden}
 .flow-editor {display:flex;height:100%;min-height:0;container:editor / inline-size}
 .flow-editor aside,.flow-editor article {display:flex;flex-direction:column;min-width:0}

@@ -13,12 +13,20 @@
     const live = !!device.listening || active;
     const level = Math.max(0, Math.min(1, ((device.level_db ?? -90) + 60) / 50));
     const strength = active && level <= 0 ? .55 : level;
-    return `<span class="meter${live ? " live" : ""}"${live ? " data-meter" : ""} aria-label="${live ? "Live microphone level" : "Microphone level"}">` +
-      Array.from({length: 9}, (_, index) => {
-        const shape = .45 + .55 * Math.sin(((index + 1) / 10) * Math.PI);
-        const height = live ? Math.max(3, Math.round(3 + 15 * strength * shape)) : 3;
-        return `<i style="height:${height}px"></i>`;
-      }).join("") + "</span>";
+    const db = live ? (strength * 50 - 60).toFixed(1) : "-90";
+    return `<span class="meter${live ? " live" : ""}"${live ? " data-meter" : ""} data-meter-db="${db}" aria-label="${live ? "Live microphone level" : "Microphone level"}">` +
+      "<i></i>".repeat(9) + "</span>";
+  };
+  const paintMeters = (root = document) => {
+    root?.querySelectorAll?.("[data-meter-db]")?.forEach?.((m) => {
+      const db = Number(m.dataset.meterDb ?? -90);
+      const norm = Math.max(0, Math.min(1, (db + 60) / 50));
+      const n = m.children.length;
+      [...m.children].forEach((bar, index) => {
+        const shape = .45 + .55 * Math.sin(((index + 1) / (n + 1)) * Math.PI);
+        bar.style.height = `${Math.max(3, Math.round(3 + 15 * norm * shape))}px`;
+      });
+    });
   };
   const microphoneValueRow = (data) => {
     const device = (data.mic?.devices || []).find((item) => item.name === data.mic?.current) || {name: data.mic?.current};
@@ -60,10 +68,17 @@
     if (!currentContext) return;
     currentContext.run(() => currentContext.api("start/listen", {action: "stop"}), "", false);
   };
+  const setChromeInert = (on) => {
+    for (const id of ["app-header", "sidebar"]) {
+      const el = document.getElementById?.(id);
+      if (el) el.inert = on;
+    }
+  };
   const focusSoon = (selector) => Promise.resolve().then(() => document.querySelector(selector)?.focus({preventScroll: true}));
   const closePopover = (context = currentContext, restore = true) => {
     if (!popover) return;
     popover = "";
+    setChromeInert(false);
     context?.redraw();
     stopListening();
     if (restore) focusSoon('[data-act="listening-mic-open"]');
@@ -71,6 +86,7 @@
   const openPopover = (context) => {
     currentContext = context;
     popover = "microphone";
+    setChromeInert(true);
     context.redraw();
     context.run(() => context.api("start/listen", {action: "start"}), "", false);
     const available = currentData.mic?.devices?.some(device => !device.busy);
@@ -85,6 +101,7 @@
   const everyday = (data, context) => {
     currentData = data;
     currentContext = context;
+    Promise.resolve().then(() => paintMeters());
     return `<div class="settings-group"><h4>Listening</h4><div class="settings-rows">` +
       microphoneValueRow(data) +
       settings.valueRow({name: "Languages", value: data.speech_model?.label || "Not loaded",
@@ -142,6 +159,7 @@
         microphonePage = true;
         context.run(() => context.api("start/listen", {action: "start"}), "", false);
       }
+      Promise.resolve().then(() => paintMeters());
       return `<button type="button" class="btn btn-secondary sm listening-back" data-act="settings-section" data-value="everyday">Every day</button>` +
         `<div class="listening-mic-page"><h4>Speak to test the selected microphone</h4>${microphoneOptions(data, context)}</div>`;
     },
@@ -151,18 +169,28 @@
     if (!popover) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      event.stopImmediatePropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       closePopover();
       return;
     }
     if (event.key !== "Tab") return;
     const dialog = document.querySelector("[data-listening-popover]");
     if (!dialog) return;
-    const controls = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+    const controls = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => !el.hidden);
     if (!controls.length) return;
     const first = controls[0], last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      first.focus();
+    }
   }, true);
   window.addEventListener?.("click", (event) => {
     if (!popover) return;
@@ -172,12 +200,13 @@
       closePopover();
     } else if (event.target.closest?.('[data-act="settings-close"], [data-settings-nav]')) {
       popover = "";
+      setChromeInert(false);
       stopListening();
     }
   }, true);
   const leaveSettings = () => {
     leaveMicrophone();
-    if (popover) { popover = ""; stopListening(); }
+    if (popover) { popover = ""; setChromeInert(false); stopListening(); }
   };
   window.addEventListener?.("hashchange", () => {
     if (currentContext?.current() !== "settings") leaveSettings();

@@ -3,6 +3,15 @@
 (() => {
   let latestContext = null;
   let entries = [];
+  let snippetQuery = "";
+  const DICTATE_TABS = ["corrections", "snippets", "say", "voice"];
+  const setChromeInert = (on) => {
+    if (typeof document === "undefined") return;
+    for (const id of ["app-header", "sidebar"]) {
+      const el = document.getElementById?.(id);
+      if (el) el.inert = on;
+    }
+  };
 
   function view(context) {
     if (!context.state.dictate) context.state.dictate = {tab: "corrections", adding: false};
@@ -20,7 +29,7 @@
   function tabs(state) {
     return `<div class="tabsline dictate-tabs" role="tablist" aria-label="Dictionary">${[
       ["corrections", "Corrections"], ["snippets", "Snippets"], ["say", "Voice commands"], ["voice", "Voice & languages"],
-    ].map(([id, label]) => `<button type="button" role="tab" aria-selected="${state.tab === id}" class="tab ${state.tab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>`;
+    ].map(([id, label]) => `<button type="button" role="tab" id="dictate-tab-${id}" aria-controls="dictate-panel" aria-selected="${state.tab === id}" tabindex="${state.tab === id ? "0" : "-1"}" class="tab ${state.tab === id ? "on" : ""}" data-act="dictate-tab" data-value="${id}">${label}</button>`).join("")}</div>`;
   }
 
   function corrections(data, context) {
@@ -55,20 +64,31 @@
     if (!entries.length) return `<section class="spell-example">
       <div><h2>Say a little, paste a lot</h2><p>${help}</p></div>
       <button data-act="entry-example"><span>Try</span><strong>my sign off</strong></button></section>`;
-    return `<p class="note">${help}</p>
-      <input class="input" type="search" id="entry-search" placeholder="Search snippets" aria-label="Search snippets">
-      <div class="dictate-pairs">${entries.map(({phrase,text}, i)=>`
-        <div class="offer dictionary-entry" data-row="${i}">
+    const needle = snippetQuery.trim().toLocaleLowerCase();
+    let found = false;
+    const rows = entries.map(({phrase, text}, i) => {
+      const hidden = !!needle && ![phrase, text].join(" ").toLocaleLowerCase().includes(needle);
+      if (!hidden) found = true;
+      return `
+        <div class="offer dictionary-entry" data-row="${i}"${hidden ? " hidden" : ""}>
           <div class="what"><b>${esc(phrase)}</b><div class="entry-preview">${esc(text)}</div></div>
           <button class="btn btn-secondary sm" data-act="entry-edit" data-index="${i}" aria-label="Edit ${esc(phrase)}">Edit</button>
           <button class="icon-btn" data-act="entry-remove" data-index="${i}" aria-label="Delete ${esc(phrase)}">${icon("trash")}</button>
-        </div>`).join("")}</div>
-      <p id="no-entries" role="status" hidden>No matches</p>`;
+        </div>`;
+    }).join("");
+    return `<p class="note">${help}</p>
+      <input class="input" type="search" id="entry-search" placeholder="Search snippets" aria-label="Search snippets" value="${esc(snippetQuery)}">
+      <div class="dictate-pairs">${rows}</div>
+      <p id="no-entries" role="status" ${found ? "hidden" : ""}>No matches</p>`;
   }
 
   function entryForm(element, context) {
     const previous = entries[element.dataset.index];
     const title = previous ? "Edit snippet" : "Add snippet";
+    const act = element.dataset.act;
+    const index = element.dataset.index;
+    const openerSelector = act === "entry-edit" ? `[data-act="entry-edit"][data-index="${index}"]`
+      : act === "entry-add" ? '[data-act="entry-add"]' : null;
     const box = document.createElement("dialog");
     box.className = "entry-form";
     box.setAttribute("aria-label", title);
@@ -80,10 +100,14 @@
       <button type="submit" class="btn btn-primary">Save snippet</button></footer></form>`;
     document.body.append(box);
     const form = box.querySelector("form"), error = box.querySelector("[role=alert]");
-    const example = element.dataset.act === "entry-example";
+    const example = act === "entry-example";
     form.elements.phrase.value = previous?.phrase || (example ? "my sign off" : "");
     form.elements.body.value = previous?.text || (example ? "Best wishes,\nAlex" : "");
-    box.onclose = () => { box.remove(); element.focus(); };
+    let saved = false;
+    box.onclose = () => {
+      box.remove();
+      if (!saved && element.isConnected) element.focus();
+    };
     box.querySelector('[type="button"]').onclick = () => box.close();
     form.onsubmit = async e => {
       e.preventDefault();
@@ -94,8 +118,14 @@
       try {
         await context.api("dictate/snippet", {action:previous?"edit":"add", previous,
           phrase, text:form.elements.body.value});
+        saved = true;
         box.close();
-        if (context.current() === "dictate") await context.run(() => context.api("dictate"), "Snippet saved");
+        if (context.current() === "dictate") {
+          await context.run(() => context.api("dictate"), "Snippet saved");
+          const target = (openerSelector && document.querySelector?.(openerSelector))
+            || document.querySelector?.('[data-act="entry-add"], #entry-search, #page');
+          target?.focus?.({preventScroll: true});
+        }
       } catch (err) {
         save.disabled = false;
         error.hidden = false;
@@ -142,10 +172,11 @@
     latestContext = context;
     context.shortcuts = data.shortcuts;
     const state = view(context);
+    setChromeInert(!!state.adding);
     const body = state.tab === "snippets" ? library(data, context) :
       state.tab === "say" ? commands(data, context) :
       state.tab === "voice" ? voice(data, context) : corrections(data, context);
-    return `${header(context, state)}<div class="dictate-body">${tabs(state)}${body}</div>${state.adding ? modal(context) : ""}`;
+    return `${header(context, state)}<div class="dictate-body">${tabs(state)}<div id="dictate-panel" role="tabpanel" aria-labelledby="dictate-tab-${state.tab}">${body}</div></div>${state.adding ? modal(context) : ""}`;
   }
 
   const actions = {
@@ -160,7 +191,9 @@
     "dictate-tab": (element, context) => {
       view(context).tab = element.dataset.value;
       view(context).adding = false;
+      setChromeInert(false);
       context.redraw();
+      document.querySelector?.(`[data-act="dictate-tab"][data-value="${element.dataset.value}"]`)?.focus?.({preventScroll: true});
     },
     "correction-open": (_element, context) => {
       view(context).fromExample = !!_element.dataset?.example;
@@ -176,9 +209,10 @@
     },
     "correction-close": (_element, context) => {
       view(context).adding = false;
+      setChromeInert(false);
       context.redraw();
       const opener = view(context).fromExample ? ".spell-example button" : ".dictate-head [data-act='correction-open']";
-      document.querySelector(opener)?.focus();
+      document.querySelector?.(opener)?.focus();
     },
     "correction-add": (_element, context) => {
       const wrong = document.getElementById("dictate-fix-wrong").value.trim();
@@ -187,6 +221,7 @@
       return context.run(async () => {
         const page = await context.api("dictate/correction", {wrong, right});
         view(context).adding = false;
+        setChromeInert(false);
         context.toast(`Flow writes ${right} when it hears “${wrong}”.`, false, {
           title: "Correction added",
           label: "Undo",
@@ -195,6 +230,7 @@
             return context.fetchPage(context.current());
           }, "Correction removed"),
         });
+        Promise.resolve().then(() => document.querySelector?.('.dictate-head [data-act="correction-open"]')?.focus?.({preventScroll: true}));
         return page;
       }, "", true, {
         title: "Couldn’t add the correction",
@@ -240,25 +276,45 @@
   if (typeof document !== "undefined") document.addEventListener("input", event => {
     if (event.target?.id?.startsWith("dictate-fix-")) syncSave();
     if (event.target?.id === "entry-search") {
-      const q = event.target.value.trim().toLocaleLowerCase();
+      snippetQuery = event.target.value;
+      const q = snippetQuery.trim().toLocaleLowerCase();
       let found = false;
       document.querySelectorAll(".dictionary-entry").forEach(row => {
         const entry = entries[row.dataset.row];
+        if (!entry) return;
         row.hidden = ![entry.phrase,entry.text].join(" ").toLocaleLowerCase().includes(q);
         if (!row.hidden) found = true;
       });
-      document.getElementById("no-entries").hidden = found;
+      const none = document.getElementById("no-entries");
+      if (none) none.hidden = found;
     }
   });
   if (typeof document !== "undefined") document.addEventListener("keydown", (event) => {
+    const tab = event.target?.closest?.('.dictate-tabs [role="tab"]');
+    if (tab && latestContext && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const index = DICTATE_TABS.indexOf(tab.dataset.value);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? DICTATE_TABS.length - 1
+        : (index + (event.key === "ArrowRight" ? 1 : -1) + DICTATE_TABS.length) % DICTATE_TABS.length;
+      const targetTab = document.querySelector?.(`[data-act="dictate-tab"][data-value="${DICTATE_TABS[next]}"]`);
+      if (targetTab) actions["dictate-tab"](targetTab, latestContext);
+      return;
+    }
     const dialog = event.target?.closest?.(".dictate-dialog");
     if (!dialog || !latestContext || event.isComposing) return;
     if (event.key === "Tab") {
-      const controls = dialog.querySelectorAll("button:enabled, input:enabled");
+      const controls = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => !el.hidden);
+      if (!controls.length) return;
       const first = controls[0], last = controls[controls.length - 1];
-      if (event.target === (event.shiftKey ? first : last)) {
+      if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
         event.preventDefault();
-        (event.shiftKey ? last : first).focus();
+        event.stopPropagation?.();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        first.focus();
       }
     } else if (event.key === "Enter" && event.target.matches("input")) {
       event.preventDefault();
@@ -267,9 +323,14 @@
       else if (event.target.id === "dictate-fix-wrong") document.getElementById("dictate-fix-right").focus();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation?.();
       actions["correction-close"]({}, latestContext);
     }
   });
 
-  window.FlowPages.register("dictate", {load: "dictate", render, actions});
+  function unmount() {
+    if (latestContext) view(latestContext).adding = false;
+    setChromeInert(false);
+  }
+  window.FlowPages.register("dictate", {load: "dictate", render, unmount, actions});
 })();

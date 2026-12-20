@@ -55,6 +55,52 @@ assert.ok(!html.includes('Rewrite as Chat message'));
         result = run_node(script, STATIC / "settings_shortcuts.js")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_route_guard_option_key_code_normalization_and_250ms_poll(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const listeners = {}, intervals = [];
+let definition, route = 'settings';
+const window = {
+  FlowSettings: {esc: String, registerSection: (_name, value) => { definition = value; }},
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+};
+const validated = [];
+const context = {
+  esc: String, icon: () => '', C: {}, redraw: () => {}, current: () => route,
+  run: async (fn) => { await fn(); },
+  api: async (path, body) => {
+    if (path === 'settings/recorder/validate') { validated.push(body.shortcut); return {accepted: true, binding: body.shortcut}; }
+    if (path === 'settings/recorder') return {shortcuts: {chord: {}, ask_chord: {}, hotkeys: []}, writing: {styles: []}, recorder: {accepted: true, binding: body.shortcut}};
+    return {recorder: {}};
+  },
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
+  window, document: {}, console, navigator: {platform: 'MacIntel'},
+  setInterval: (fn, ms) => { intervals.push(ms); return intervals.length; },
+  clearInterval: () => {},
+});
+(async () => {
+  await definition.actions['shortcut-record']({dataset: {action: 'paste_last'}}, context);
+  assert.equal(intervals[0], 250, 'poll interval reduced from 50ms to 250ms');
+  // Option+Z on macOS sends event.key='Ω' with event.code='KeyZ'
+  listeners.keydown[0]({key: 'Ω', code: 'KeyZ', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, repeat: false,
+    preventDefault() {}, stopImmediatePropagation() {}});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(validated, ['alt+z']);
+  // Guard stops recorder when route leaves settings
+  await definition.actions['shortcut-record']({dataset: {action: 'paste_last'}}, context);
+  assert.equal(definition.recording(), true);
+  route = 'home';
+  listeners.keydown[0]({key: 'x', code: 'KeyX', ctrlKey: true, repeat: false,
+    preventDefault() {}, stopImmediatePropagation() {}});
+  assert.equal(definition.recording(), false, 'capture clears recorder when outside settings');
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+        result = run_node(script, STATIC / "settings_shortcuts.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_headset_uses_supplied_device_identity_and_generic_fallback(self):
         script = r"""
 const assert = require('node:assert/strict');

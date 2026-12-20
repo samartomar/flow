@@ -524,22 +524,24 @@ class TestTodayRealDom(unittest.TestCase):
 
     def test_keyboard_focus_rings_the_row_and_reveals_actions(self):
         self.load()
-        focused = self.page.locator("[data-row='r3']")
+        row = self.page.locator("[data-row='r3']")
+        focused = row.locator(".transcript-preview")
         focused.focus()
         self.page.keyboard.press("Tab")
         self.page.keyboard.press("Shift+Tab")
-        self.assertEqual(focused.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
+        self.assertEqual(row.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
         time.sleep(1.2)
-        self.assertEqual(self.page.evaluate("document.activeElement.dataset.row"), "r3")
-        expect(focused.locator(".today-actions")).to_have_css("opacity", "1")
+        self.assertEqual(self.page.evaluate("document.activeElement.closest('[data-row]').dataset.row"), "r3")
+        expect(row.locator(".today-actions")).to_have_css("opacity", "1")
 
     def test_1024_at_200_percent_focused_third_row_stays_visible(self):
         self.page.set_viewport_size({"width": 1024, "height": 768})
         self.load()
         self.page.evaluate("document.body.style.zoom = '200%'")
-        focused = self.page.locator("[data-row='r3']")
+        row = self.page.locator("[data-row='r3']")
+        focused = row.locator(".transcript-preview")
         focused.focus()
-        box = focused.bounding_box()
+        box = row.bounding_box()
         self.assertGreaterEqual(box["y"], 0)
         geometry = self.page.evaluate("""() => ({
           sectionMin: getComputedStyle(document.querySelector('.today-main > .section-head')).minHeight,
@@ -549,7 +551,7 @@ class TestTodayRealDom(unittest.TestCase):
           pageHeight: document.querySelector('#page').clientHeight,
         })""")
         self.assertLessEqual(box["y"] + box["height"], 768, str((box, geometry)))
-        self.assertEqual(focused.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
+        self.assertEqual(row.evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
 
     def test_loading_after_300ms_preserves_header_and_seven_rows(self):
         data = copy.deepcopy(FIXTURES["populated"])

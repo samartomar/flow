@@ -13,6 +13,12 @@
     ["open_notes", "Open notes"], ["send", "Send a held draft"],
   ];
   let recorder = null, shared = null, timer = null, polling = false, sequence = 0, currentData = {};
+  const inSettings = () => !shared?.current || shared.current() === "settings";
+  const codeKey = (event) => {
+    if (event.code === "Space") return "space";
+    const match = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code || "");
+    return match ? (match[1] || match[2]).toLowerCase() : null;
+  };
   const deviceName = () => currentData.recorder?.device_name || recorder?.device_name || "";
   const buttonName = (shortcut) => shortcut === "headset_call" && deviceName() ?
     `${deviceName()} · call button` : buttons[shortcut];
@@ -123,6 +129,7 @@
     recorder.phase = "listening";
     recorder.result = null;
     recorder.mods = [];
+    if (timer === null && typeof setInterval === "function") timer = setInterval(poll, 250);
     redraw();
   };
   const persist = async (shortcut) => {
@@ -162,6 +169,7 @@
       });
       if (!recorder || recorder !== current || serial !== sequence) return;
       if (!result.accepted) {
+        stop();
         recorder.phase = "refused";
         recorder.result = {...result, shortcut};
         redraw();
@@ -171,6 +179,7 @@
       await persist(result.binding || shortcut);
     } catch (error) {
       if (!recorder || recorder !== current || serial !== sequence) return;
+      stop();
       recorder.phase = "refused";
       recorder.result = {accepted: false, code: "invalid", reason: error.message, shortcut};
       redraw();
@@ -178,11 +187,12 @@
   };
   const poll = async () => {
     if (polling || !recorder || recorder.phase !== "listening") return;
+    if (!inSettings()) { leave(); return; }
     const current = recorder;
     polling = true;
     try {
       const live = await shared.api("settings");
-      if (recorder === current && live.recorder?.event) {
+      if (recorder === current && inSettings() && live.recorder?.event) {
         recorder.device_name = live.recorder.device_name || "";
         await record(live.recorder.event);
       }
@@ -197,9 +207,8 @@
     recorder = {action: element.dataset.action, phase: "listening", result: null, mods: []};
     const current = recorder;
     try { await shared.api("settings"); } catch (_) {}
-    if (recorder !== current || recorder.phase !== "listening") return;
+    if (recorder !== current || recorder.phase !== "listening" || !inSettings()) return;
     listen();
-    timer = setInterval(poll, 50);
     Promise.resolve().then(() => document.querySelector?.('[data-act="shortcut-cancel"]')?.focus());
   };
   const undo = async (_element, context) => {
@@ -217,6 +226,7 @@
       ["Meta", "OS"].includes(event.key) ? "win" : "";
   const capture = (event) => {
     if (!recorder) return;
+    if (!inSettings()) { leave(); return; }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -232,11 +242,12 @@
         shift: event.shiftKey, win: event.metaKey}[name]));
     recorder.mods = mods;
     if (modifier(event)) { redraw(); return; }
-    const key = event.key === " " ? "space" : event.key.length === 1 ? event.key.toLowerCase() : event.key.toLowerCase();
+    const key = event.key === " " ? "space" : (codeKey(event) || event.key.toLowerCase());
     record([...mods, key].join("+"));
   };
   const release = (event) => {
     if (!recorder || recorder.phase !== "listening") return;
+    if (!inSettings()) { leave(); return; }
     event.preventDefault();
     event.stopImmediatePropagation();
     if (modifier(event) && ["dictate", "ask"].includes(recorder.action) && recorder.mods.length >= 2) {
@@ -246,10 +257,10 @@
       redraw();
     }
   };
-  window.addEventListener("keydown", capture, true);
-  window.addEventListener("keyup", release, true);
+  window.addEventListener?.("keydown", capture, true);
+  window.addEventListener?.("keyup", release, true);
   window.FlowSettings.registerSection("shortcuts", {
-    title: "Shortcuts", render, leave,
+    title: "Shortcuts", render, leave, recording: () => recorder?.phase === "listening",
     actions: {
       "shortcut-record": start,
       "shortcut-cancel": cancel,

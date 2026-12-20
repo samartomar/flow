@@ -96,12 +96,19 @@
       `<button type="button" class="btn ${layer.danger ? "btn-danger btn-destructive solid" : "btn-primary"}" data-act="settings-modal-confirm">${esc(layer.confirmLabel)}</button>` +
       "</footer></section></div>";
   };
+  const setChromeInert = (dialogOpen, modalOpen) => {
+    const sidebar = document.getElementById?.("sidebar");
+    if (sidebar) sidebar.inert = dialogOpen;
+    const header = document.getElementById?.("app-header");
+    if (header) header.inert = modalOpen;
+  };
   const draw = (data, context) => {
     remember(context);
     const first = !open;
     const scrollTop = first || renderedSection !== selected ? 0 : document.querySelector("[data-settings-body]")?.scrollTop || 0;
     renderedSection = selected;
     open = true;
+    setChromeInert(true, !!layer);
     const definition = sections[selected];
     const navigation = roots(context);
     const title = definition?.title || titles[selected] || navigation.find(([id]) => id === selected)?.[1] || "Settings";
@@ -154,10 +161,21 @@
     setTimeout(restore, 500);
     setTimeout(() => { observer.disconnect(); navObserver.disconnect(); }, 5000);
   };
+  const teardown = () => {
+    if (!open && !layer) return;
+    sections[selected]?.leave?.();
+    open = false;
+    layer = null;
+    renderedSection = "";
+    pendingFocus = "";
+    setChromeInert(false, false);
+  };
   const close = (context = shared) => {
+    if (context === null) { teardown(); return; }
     if (layer) { page.actions["settings-modal-cancel"](null, context); return; }
     sections[selected]?.leave?.();
     open = false;
+    setChromeInert(false, false);
     if (context) context.location.hash = "#/home";
     scheduleRestore();
   };
@@ -196,6 +214,7 @@
       return context.api("settings");
     },
     render: draw,
+    unmount: teardown,
     actions: {
       "settings-close": (_el, context) => close(context),
       "settings-section": (el, context) => select(el.dataset.value, context),
@@ -249,9 +268,11 @@
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
       event.preventDefault();
+      event.stopPropagation?.();
       last.focus();
     } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
       event.preventDefault();
+      event.stopPropagation?.();
       first.focus();
     }
   }, true);
@@ -276,7 +297,14 @@
       handler(element, shared);
     }
   });
+  if (typeof window !== "undefined") {
+    window.addEventListener?.("hashchange", () => {
+      if (shared?.current && shared.current() !== "settings") teardown();
+    });
+    window.addEventListener?.("pagehide", teardown);
+  }
+  const isRecording = () => !!sections.shortcuts?.recording?.();
   window.FlowSettings = Object.freeze({registerSection, ensure, render: renderSection, action, select, esc,
-    valueRow, switchRow, modal, confirm, toast, close});
+    valueRow, switchRow, modal, confirm, toast, close, isRecording});
   window.FlowPages.register("settings", page);
 })();

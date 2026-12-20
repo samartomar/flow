@@ -460,7 +460,7 @@ class TestHomeFailureBanners(unittest.TestCase):
         self.assertIn("function failureBanners", js)
         self.assertIn('f.level >= 3', js)
         self.assertIn('data-act="failure-fix"', js)
-        self.assertIn('data-action="${esc(f.fix.action)}"', js)
+        self.assertIn('data-action="${esc(f.fix?.action)}"', js)
         self.assertIn('class="btn sm primary"', js)
         self.assertIn('class="failure-banners"', js)
 
@@ -474,7 +474,7 @@ class TestHomeFailureBanners(unittest.TestCase):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         for word in ("Ready", "Listening", "Working", "Needs you", "Stopped"):
             self.assertIn(f'"{word}"', js)
-        self.assertIn('live.health === "listening" || live.health === "working"', js)
+        self.assertIn('live?.health === "listening" || live?.health === "working"', js)
         self.assertNotIn("EventSource", js)
         self.assertNotIn("WebSocket", js)
 

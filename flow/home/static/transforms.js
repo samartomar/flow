@@ -91,7 +91,7 @@
     const binding = item.key==="tx:palette";
     const {esc} = ctx;
     const rules = Object.entries(catalog.rules).map(([key,label]) =>
-      `<label class="tx-row"><span class="grow">${esc(label)}</span><input type="checkbox" value="${key}" ${item.rules?.includes(key)?"checked":""}></label>`).join("");
+      `<label class="tx-row"><span class="grow">${esc(label)}</span><input type="checkbox" value="${esc(key)}" ${item.rules?.includes(key)?"checked":""}></label>`).join("");
     const shortcut = `<label>Global shortcut<input class="input" data-shortcut readonly placeholder="Press a shortcut" value="${esc(item.shortcut||"")}"></label>
       <div class="note">Press Delete to clear. Check other apps for conflicts before saving.</div>`;
     const content = binding ? `<section>${shortcut}</section>` : `<div class="tx-split">
@@ -187,7 +187,7 @@
         if(text){before.value=text;before.oninput();}else status(box,"No recent paste.");}
       catch(error){status(box,error.message);}
     };
-    before.oninput=()=>{after.value="";after.disabled=copy.disabled=true;};
+    before.oninput=()=>{after.value="";after.disabled=copy.disabled=true;if(apply)apply.disabled=true;};
     box.querySelector("[data-preview]").onclick=async()=>{
       const original=before.value;
       const result=await preview(box,item,original);
@@ -321,15 +321,17 @@
   }
 
   function palette(target) {
-    const box=dialog("Transform text",`<section><input type="search" class="input" placeholder="Find a transform…" aria-label="Find a transform">
-      <div class="tx-options"></div></section>`,button("close","Cancel"));
+    const box=dialog("Transform text",`<section><input type="search" class="input" placeholder="Find a transform…" aria-label="Find a transform" aria-controls="tx-palette-list" aria-expanded="true" aria-autocomplete="list">
+      <div class="tx-options" id="tx-palette-list" role="listbox" aria-label="Transforms"></div></section>`,button("close","Cancel"));
     box.classList.add("tx-palette");
     const field=box.querySelector("input"), options=box.querySelector(".tx-options");
     let index=0, matches=[];
     function draw(){
       matches=catalog.items.filter(row=>row.name.toLowerCase().includes(field.value.trim().toLowerCase()));
-      options.innerHTML=matches.map((row,i)=>`<button class="tx-row ${i===index?"tx-active":""}" data-index="${i}">
+      options.innerHTML=matches.map((row,i)=>`<button class="tx-row ${i===index?"tx-active":""}" id="tx-opt-${i}" role="option" aria-selected="${i===index}" data-index="${i}">
         ${glyph(row)}<span class="grow">${ctx.esc(row.name)}</span>${row.shortcut?keys(row.shortcut):""}</button>`).join("")||"No matches";
+      if(matches[index]) field.setAttribute("aria-activedescendant", `tx-opt-${index}`);
+      else field.removeAttribute("aria-activedescendant");
       options.querySelector(".tx-active")?.scrollIntoView({block:"nearest"});
     }
     function choose(i){if(matches[i]){box.close();rewrite(matches[i],target);}}

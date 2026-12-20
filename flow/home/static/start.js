@@ -281,7 +281,7 @@
     if (state.busy) return;
     state.busy = true;
     try {
-      if (state.step === 7) { await finish(false); return; }
+      if (state.step === 7) { await runFinish(false); return; }
       if (state.step === 0) {
         if ((await sendStep({step: "welcome", action: "continue", display_name: document.getElementById("fr-name")?.value || ""}))?.outcome === "passed") await goStep(1);
       } else if (state.step === 1) {
@@ -311,9 +311,19 @@
     } finally { state.busy = false; }
   }
 
+  async function runFinish(skipped) {
+    try {
+      if (state.step === 3) await state.context.api("start/listen", {action: "stop"}).catch(() => {});
+      await request("start/done", {skipped});
+      state.step = null;
+      state.context.location.hash = "#/home";
+    } catch (error) { state.context.toast(error.message, true); }
+  }
   async function finish(skipped) {
-    try { await request("start/done", {skipped}); state.context.location.hash = "#/home"; }
-    catch (error) { state.context.toast(error.message, true); }
+    if (state.busy) return;
+    state.busy = true;
+    try { await runFinish(skipped); }
+    finally { state.busy = false; }
   }
 
   async function startPractice() {
@@ -332,10 +342,19 @@
 
   const actions = {
     "fr-next": () => advance(),
-    "fr-back": () => goStep(state.step - 1),
+    "fr-back": async () => {
+      if (state.busy) return;
+      state.busy = true;
+      try { await goStep(state.step - 1); }
+      finally { state.busy = false; }
+    },
     "fr-skip": () => finish(true),
     "fr-skip-practice": async () => {
-      if ((await sendStep({step: "practice", action: "skip"}))?.outcome === "skipped") await goStep(6);
+      if (state.busy) return;
+      state.busy = true;
+      try {
+        if ((await sendStep({step: "practice", action: "skip"}))?.outcome === "skipped") await goStep(6);
+      } finally { state.busy = false; }
     },
     "fr-other-keys": () => { state.context.location.hash = "#/settings"; },
     "fr-access-help": () => { state.accessHelp = true; state.context.redraw(); },
@@ -365,6 +384,11 @@
     }
   });
 
+  const codeKey = (event) => {
+    if (event.code === "Space") return "space";
+    const match = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code || "");
+    return match ? (match[1] || match[2]).toLowerCase() : null;
+  };
   const keyEvent = (event) => {
     const mods = [];
     if (event.ctrlKey) mods.push("ctrl");
@@ -372,7 +396,8 @@
     if (event.shiftKey) mods.push("shift");
     if (event.metaKey) mods.push(MAC ? "cmd" : "win");
     const modifier = ["Control", "Alt", "Shift", "Meta", "OS"].includes(event.key);
-    const key = ({ " ": "space", Spacebar: "space", Enter: "enter", Escape: "esc", "\\": "backslash" })[event.key] || event.key.toLowerCase();
+    const key = ({ " ": "space", Spacebar: "space", Enter: "enter", Escape: "esc", "\\": "backslash" })[event.key]
+      || codeKey(event) || event.key.toLowerCase();
     if (!modifier) mods.push(key);
     return {mods, modifier};
   };
@@ -413,5 +438,20 @@
     state.context?.redraw();
   };
 
-  window.FlowPages.register("start", {load: "start", render, actions});
+  function unmount() {
+    if (state.step === 3) {
+      state.context?.api?.("start/listen", {action: "stop"}).catch(() => {});
+    }
+    state.step = null;
+    state.keysLit = false;
+    state.presses.clear();
+    state.mic = "";
+    state.practice = "";
+    state.capture = null;
+  }
+  window.addEventListener?.("hashchange", () => {
+    if (state.context?.current && state.context.current() !== "start" && state.step !== null) unmount();
+  });
+
+  window.FlowPages.register("start", {load: "start", render, unmount, actions});
 })();
