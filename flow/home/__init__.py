@@ -38,6 +38,10 @@ def _route(page: str, section: str | None = None) -> str:
     return page
 
 
+#: Maximum time `Home.open()` waits synchronously for window focus/launch on the UI thread.
+OPEN_WAIT_SEC = 0.5
+
+
 class Home:
     """Flow Home for one session: the window, its server, and what it can change."""
 
@@ -76,9 +80,15 @@ class Home:
 
     # -- the window ------------------------------------------------------------
 
+    def _state_lock(self) -> threading.Lock:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            lock = self._lock = threading.Lock()
+        return lock
+
     def server(self) -> HomeServer:
         """The server, started the first time it is needed."""
-        with self._lock:
+        with self._state_lock():
             if self._server is None:
                 server = HomeServer(self.api.handle)
                 server.start()
@@ -102,63 +112,91 @@ class Home:
         pill shows, because a menu row that silently does nothing is the failure this
         product is being rebuilt to stop.
         """
+        from .models import warm_gpu
+
         # Native menu commands carry the whole route in one argument.
         if page.startswith("settings/") and page[9:] in SETTINGS_SECTIONS:
             page, section = page.split("/", 1)
         page = page if page in PAGES else "home"
         route = _route(page, section)
+        selected = f"&section={section}" if route != page else ""
         try:
             server = self.server()
         except OSError as exc:
             return f"Flow Home could not start: {exc}"
+        warm_gpu()
         link = _app_link()
         if link is not None:
             # Under Flow.app, Home is a window of the app's own (WKWebView), not a
             # browser: a Mac app's settings live in the app (Mac parity slice 4).
-            if self._opened_window:
-                self._navigate = route
             url = self.url(page, section=section)
+            with self._state_lock():
+                if self._opened_window:
+                    self._navigate = route
+                self._opened_window = True
             link.emit("home", url.replace("/#", f"/?{server.window_query}#", 1))
-            self._opened_window = True
-            return ""
-        if self._opened_window and window.focus(server.window_title):
-            # A minimized browser can pause polling. Use its window to decide
-            # whether to reopen, then navigate when polling resumes.
-            self._navigate = route
             return ""
         url = self.url(page, section=section)
         app_url = url.replace("/#", f"/?{server.window_query}#", 1)
-        how = window.launch(url, app_url=app_url)
-        if how == window.ISOLATED:
-            self._opened_window = True
-        if how == window.SHARED:
-            # Opened, but not apart from the person's browsing: said on the pill and the
-            # console, not left for somebody to notice (decisions.md 2026-11-08).
-            print(f"Flow Home: {window.SHARED_NOTICE}", flush=True)
-            return window.SHARED_NOTICE
-        if how:
-            return ""
-        # The whole address, token and all, on the console — the one place long enough
-        # for it — so a machine with no browser Flow can start is not a dead end.
-        print(f"Flow Home: {url}", flush=True)
-        return f"could not open a window - Flow Home's address is on the console ({server.origin})"
+        console_url = f"{server.origin}/#page={page}{selected}"
+        done = threading.Event()
+        result_box = [""]
+
+        def work() -> None:
+            try:
+                with self._state_lock():
+                    opened = self._opened_window
+                if opened and window.focus(server.window_title):
+                    # A minimized browser can pause polling. Use its window to decide
+                    # whether to reopen, then navigate when polling resumes.
+                    with self._state_lock():
+                        self._navigate = route
+                    result_box[0] = ""
+                    return
+                how = window.launch(url, app_url=app_url)
+                if how == window.ISOLATED:
+                    with self._state_lock():
+                        self._opened_window = True
+                if how == window.SHARED:
+                    # Opened, but not apart from the person's browsing: said on the pill and
+                    # the console, not left for somebody to notice (decisions.md 2026-11-08).
+                    print(f"Flow Home: {window.SHARED_NOTICE}", flush=True)
+                    result_box[0] = window.SHARED_NOTICE
+                    return
+                if how:
+                    result_box[0] = ""
+                    return
+                # Print only the origin/page on console — never leak the bearer token.
+                print(f"Flow Home: {console_url}", flush=True)
+                result_box[0] = (
+                    f"could not open a window - Flow Home's address is on the console ({server.origin})"
+                )
+            finally:
+                done.set()
+
+        threading.Thread(target=work, daemon=True, name="home-open").start()
+        if done.wait(OPEN_WAIT_SEC):
+            return result_box[0]
+        return ""
 
     def take_navigate(self) -> str | None:
         """The page or Settings section an open window should move to, once."""
-        page, self._navigate = self._navigate, None
-        return page
+        with self._state_lock():
+            page, self._navigate = self._navigate, None
+            return page
 
     def close(self) -> None:
+        from .api import cancel_pick_folder
+
         if getattr(self, "sync", None):
             self.sync.close()
         self.api.catalog.close()
-        # A tuning or a check still listening gives the microphone back first; the
-        # process is going, but a stream left open is a stream Windows shows as in use.
-        self.voice.tune.cancel()
-        self.voice.check.cancel()
-        self.voice.listen.stop()
-        self.voice.chain.cancel()
-        with self._lock:
+        cancel_pick_folder()
+        if getattr(self, "bridge", None) is not None:
+            self.bridge.close()
+        # Stop and bound-join every voice worker so mic streams close before teardown.
+        self.voice.stop_all()
+        with self._state_lock():
             server, self._server = self._server, None
             opened_window, self._opened_window = self._opened_window, False
         if server is not None:
@@ -183,23 +221,26 @@ class Home:
         from .models import BY_VARIANT
 
         previous = self.requested_build
-        if previous and previous != key:
+        if previous and previous != key and previous in BY_VARIANT:
             self.models.downloads.cancel(BY_VARIANT[previous].name)
         result = self.session.engine_switch() or {}
         repair = result.get("state") == "failed" and result.get("variant") == key
         self.requested_build = key
         self.session.cancel_engine_switch()
+        spec = BY_VARIANT.get(key)
+        if spec is None:
+            return
         if reason := parakeet.missing_runtime(key):
             self.session.fail_build(key, reason)
         elif parakeet.model_present(key) and not repair:
             self.session.set_engine("parakeet", key)
         else:
-            self.models.downloads.start(BY_VARIANT[key], then_use="build", repair=repair)
+            self.models.downloads.start(spec, then_use="build", repair=repair)
 
     def cancel_build(self) -> None:
         from .models import BY_VARIANT
 
-        if self.requested_build:
+        if self.requested_build and self.requested_build in BY_VARIANT:
             self.models.downloads.cancel(BY_VARIANT[self.requested_build].name)
         self.requested_build = ""
         self.session.cancel_engine_switch()
@@ -224,10 +265,15 @@ class Home:
         Runs on the download's thread, so the swap is posted rather than waited on — the
         session applies it at its next frame, and the page sees it at its next poll.
         """
-        if job.then_use == "build":
-            from .models import SPECS
+        from .models import SPECS
 
-            key = SPECS[job.name].variant
+        with self.models.downloads._lock:
+            then_use = job.then_use
+        if then_use == "build":
+            spec = SPECS.get(job.name)
+            if spec is None:
+                return
+            key = spec.variant
 
             def activate() -> None:
                 if (self.requested_build == key
@@ -236,15 +282,15 @@ class Home:
 
             self.session.post(activate)
             return
-        if job.then_use == "engine":
-            from .models import SPECS
-
+        if then_use == "engine":
             spec = SPECS.get(job.name)
             variant = getattr(spec, "variant", "") or None
 
             def activate_engine() -> None:
                 # A newer choice may have arrived while this waited for a frame.
-                if job.then_use == "engine":
+                with self.models.downloads._lock:
+                    still_engine = job.then_use == "engine"
+                if still_engine:
                     self.session.set_engine("parakeet", variant)
 
             self.session.post(activate_engine)

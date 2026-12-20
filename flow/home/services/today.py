@@ -1,8 +1,26 @@
 """Today service behind Home's public API router."""
 
-from ...history import answers_by_question
-from .. import api as _api
-from ..voice import accuracy_measurements
+from __future__ import annotations
+
+import sys
+import time
+
+from ... import stats
+from ...history import ASKED, KEEP, REFINED, answers_by_question
+from ...session import DICTATE, RECENT_ANSWERED, RECENT_ASKED
+from ...snapshot import build_snapshot
+from ..api import (
+    AGENT_NAMES,
+    ENGINE_NAMES,
+    HERE,
+    HISTORY_FILTERS,
+    MODE_KEYS,
+    _day,
+    _entry_view,
+    _loaded_detail,
+    _midnight,
+)
+from ..voice import accuracy_measurements, accuracy_summary
 from . import SERVICES
 
 
@@ -108,14 +126,15 @@ class TodayService:
         now = time.time()
         h = self.api._history()
         earlier = {}
+        history_snapshot = None
         if h.choice == KEEP:
             playable = h.playable_ids()
             midnight = _midnight(now)
             today_entries = []
             # Home previews three previous active days. History keeps the full list.
-            snapshot = h.entries()
-            answers = answers_by_question(snapshot)
-            for entry in snapshot:
+            history_snapshot = h.entries()
+            answers = answers_by_question(history_snapshot)
+            for entry in history_snapshot:
                 if entry["kind"] not in HISTORY_FILTERS["all"]:
                     continue
                 if entry["at"] >= midnight:
@@ -179,7 +198,7 @@ class TodayService:
             "cli": live["cli"],
             "shortcuts": self.api._shortcut_names(),
             "history": self.api._history_state(),
-            "receipt": self.api._receipt_summary(),
+            "receipt": self.api._receipt_summary(history_snapshot),
             "running": snapshot["health"] != "stopped",
             "health": snapshot["health"],
             "failures": snapshot["failures"],
@@ -195,14 +214,17 @@ class TodayService:
             }]),
         }
 
-    def _receipt_items(self) -> list[dict]:
+    def _receipt_items(self, entries=None) -> list[dict]:
         now = time.time()
         midnight = _midnight(now)
-        h = self.api._history()
-        entries = h.entries((REFINED, ASKED)) if h.choice == KEEP else \
-            list(getattr(self.api.session, "egress", []))
+        if entries is None:
+            h = self.api._history()
+            source = h.entries((REFINED, ASKED)) if h.choice == KEEP else \
+                list(getattr(self.api.session, "egress", []))
+        else:
+            source = [e for e in entries if e["kind"] in (REFINED, ASKED)]
         items = []
-        for e in entries:
+        for e in source:
             agent = e.get("cli", "")
             if e["at"] < midnight or not agent:
                 continue
@@ -217,8 +239,8 @@ class TodayService:
                           "kind": kind, "text": text})
         return items
 
-    def _receipt_summary(self) -> dict:
-        items = self.api._receipt_items()
+    def _receipt_summary(self, entries=None) -> dict:
+        items = self.api._receipt_items(entries) if entries is not None else self.api._receipt_items()
         audio = sum(item["kind"] == "audio" for item in items)
         texts = len(items) - audio
         agents: dict[str, int] = {}
@@ -268,6 +290,4 @@ class TodayService:
         }
 
 
-globals().update({name: value for name, value in vars(_api).items()
-                  if name not in {"Api", "_page_services"}})
 SERVICES.register(TodayService)

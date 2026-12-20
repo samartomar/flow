@@ -25,6 +25,7 @@ import json
 import secrets
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -87,6 +88,12 @@ HEADERS = {
     "Cache-Control": "no-store",
 }
 
+#: Maximum concurrent HTTP worker threads to bound request flooding.
+MAX_CONCURRENT_REQUESTS = 64
+
+#: Lifetime of a single-use bootstrap code exchanged at `POST /api/auth`.
+AUTH_CODE_TTL_SEC = 60.0
+
 #: What a window from an earlier launch is told. Its token died with that process.
 STALE = "this window belongs to a Flow that has quit - open Flow Home again from the pill"
 
@@ -104,8 +111,60 @@ class HomeServer(ThreadingHTTPServer):
         #: Monotonic time of the last authenticated API call: a Home window polls every
         #: second or so, so a recent one means a window is open. See `connected`.
         self.last_seen = 0.0
+        self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
+        self._auth_lock = threading.Lock()
+        self._auth_codes: dict[str, float] = {}
         super().__init__(("127.0.0.1", port), _Handler)
         self._thread: threading.Thread | None = None
+
+    def issue_auth_code(self, ttl: float = AUTH_CODE_TTL_SEC) -> str:
+        """Mint a single-use bootstrap code redeemable once at `POST /api/auth`."""
+        now = time.monotonic()
+        code = secrets.token_urlsafe(32)
+        with self._auth_lock:
+            expired = [k for k, exp in self._auth_codes.items() if exp <= now]
+            for k in expired:
+                del self._auth_codes[k]
+            if len(self._auth_codes) >= 64:
+                oldest = next(iter(self._auth_codes))
+                del self._auth_codes[oldest]
+            self._auth_codes[code] = now + ttl
+        return code
+
+    def consume_auth_code(self, code: str) -> bool:
+        """Consume a single-use bootstrap code once if valid and unexpired."""
+        if not isinstance(code, str) or not code:
+            return False
+        now = time.monotonic()
+        encoded = code.encode("utf-8", "replace")
+        with self._auth_lock:
+            expired = [k for k, exp in self._auth_codes.items() if exp <= now]
+            for k in expired:
+                del self._auth_codes[k]
+            matched = None
+            for candidate in self._auth_codes:
+                if hmac.compare_digest(encoded, candidate.encode("utf-8")):
+                    matched = candidate
+            if matched is None:
+                return False
+            del self._auth_codes[matched]
+            return True
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     @property
     def port(self) -> int:
@@ -144,6 +203,14 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "FlowHome"
     sys_version = ""
+    timeout = 10
+
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.connection.settimeout(self.timeout)
+        except OSError:
+            pass
 
     def log_message(self, *_args) -> None:
         # The console is Flow's own startup log; a line per poll would bury it.
@@ -156,7 +223,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._route("POST")
 
     def do_HEAD(self) -> None:
-        self._route("GET")
+        self._route("HEAD")
 
     # -- the checks ----------------------------------------------------------
 
@@ -168,6 +235,10 @@ class _Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return origin is None or origin in (
             self.server.origin, f"http://localhost:{self.server.port}")
+
+    def _sec_fetch_site_ok(self) -> bool:
+        site = self.headers.get("Sec-Fetch-Site")
+        return site is None or site.strip().lower() != "cross-site"
 
     def _token_ok(self) -> bool:
         got = self.headers.get("X-Flow-Token", "")
@@ -214,51 +285,75 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(payload).encode("utf-8"),
                    "application/json; charset=utf-8")
 
-    def _body(self, limit: int = MAX_BODY) -> dict | None:
-        """The JSON object a POST carried, or None when it is not one."""
+    def _body(self, limit: int = MAX_BODY) -> tuple[int, dict | None]:
+        """Parse a JSON object body, checking framing, Content-Type, and length before reading."""
+        if "Transfer-Encoding" in self.headers:
+            return 501, None
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return 400, None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            return None
-        if length < 0 or length > max(WRITING_BODY_LIMITS.values()):
-            return None
-        # Unread draft bytes can reset the connection before the caller gets
-        # the 400. Drain only up to the largest supported editor request.
+            return 400, None
+        if length < 0 or length > limit:
+            return 400, None
         raw = self.rfile.read(length) if length else b"{}"
-        if length > limit or ctype != "application/json":
-            return None
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            return None
-        return body if isinstance(body, dict) else None
+            return 400, None
+        return (200, body) if isinstance(body, dict) else (400, None)
 
     def _route(self, method: str) -> None:
         if not self._host_ok():
             self._json(421, {"error": "wrong host"})
             return
+        if "Transfer-Encoding" in self.headers:
+            self._json(501, {"error": "transfer-encoding not supported"})
+            return
         url = urlsplit(self.path)
         path = url.path
         if path.startswith("/api/"):
-            if not self._origin_ok():
+            if not self._origin_ok() or not self._sec_fetch_site_ok():
                 self._json(403, {"error": "not from Flow Home"})
+                return
+            if method == "HEAD":
+                self._json(405, {"error": "method not allowed"})
+                return
+            if path == "/api/auth" and method == "POST":
+                err_status, parsed = self._body(MAX_BODY)
+                if parsed is None:
+                    self._json(err_status, {"error": "expected a JSON object"
+                                            if err_status == 400 else "transfer-encoding not supported"})
+                    return
+                if not self.server.consume_auth_code(parsed.get("code", "")):
+                    self._json(401, {"error": STALE})
+                    return
+                self.server.last_seen = time.monotonic()
+                self._json(200, {"token": self.server.token})
                 return
             if not self._token_ok():
                 self._json(401, {"error": STALE})
                 return
             body: dict = {}
             if method == "POST":
-                parsed = self._body(WRITING_BODY_LIMITS.get(path, MAX_BODY))
+                err_status, parsed = self._body(WRITING_BODY_LIMITS.get(path, MAX_BODY))
                 if parsed is None:
-                    self._json(400, {"error": "expected a JSON object"})
+                    self._json(err_status, {"error": "expected a JSON object"
+                                            if err_status == 400 else "transfer-encoding not supported"})
                     return
                 body = parsed
             self.server.last_seen = time.monotonic()
-            status, payload = self.server.handle_api(method, path, body)
+            try:
+                status, payload = self.server.handle_api(method, path, body)
+            except Exception:
+                traceback.print_exc()
+                self._json(500, {"error": "internal server error"})
+                return
             self._json(status, payload)
             return
-        if method != "GET":
+        if method not in ("GET", "HEAD"):
             self._json(405, {"error": "not here"})
             return
         entry = FILES.get(path)

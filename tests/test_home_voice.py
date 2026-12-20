@@ -404,6 +404,69 @@ class TestTheAccuracyCheckEndToEnd(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("check", body["error"])
 
+    def test_chain_cancel_during_decode_never_pastes_and_returns_mic_after_stop(self):
+        h = Pumped(self, rate=20.0)
+        events = []
+        entered_decode = threading.Event()
+        release_decode = threading.Event()
+        self.addCleanup(release_decode.set)
+
+        class RecordingMic(ReadingMic):
+            def stop(self) -> None:
+                events.append("mic_stop")
+                super().stop()
+
+        h.home.mic_factory = lambda: RecordingMic(rate=20.0)
+        h.home.surface = mock.Mock()
+        h.home.surface._paste_last.side_effect = lambda **_kw: events.append("paste")
+
+        orig_text = h.session.asr.text
+
+        def slow_text(*args, **kwargs):
+            entered_decode.set()
+            release_decode.wait(2.0)
+            return orig_text(*args, **kwargs)
+
+        orig_return = h.session.return_mic
+        h.session.return_mic = lambda: (events.append("return_mic"), orig_return())[1]
+        h.session.asr.text = slow_text
+
+        chain = h.home.voice.chain
+        self.assertEqual(chain.start(), "")
+        self.assertTrue(entered_decode.wait(5.0))
+        chain.cancel()
+        release_decode.set()
+        h.wait(chain, ("idle",))
+        if chain._thread is not None:
+            chain._thread.join(timeout=2.0)
+        deadline = time.time() + 2.0
+        while h.session.mic_on_loan and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(chain.state, "idle")
+        self.assertNotIn("paste", events)
+        self.assertIn("mic_stop", events)
+        self.assertIn("return_mic", events)
+        self.assertLess(events.index("mic_stop"), events.index("return_mic"))
+
+    def test_chain_refine_resets_state_when_refine_writing_returns_false(self):
+        h = Pumped(self)
+        chain = h.home.voice.chain
+        chain.practice = True
+        chain.state = "done"
+        chain.fixed = "hello world"
+        h.session.refine_writing = lambda *_a, **_kw: False
+        self.assertFalse(chain.refine("tidy", lambda *_a: None))
+        self.assertEqual(chain.state, "done")
+
+    def test_set_mic_stops_active_voice_tasks_before_switching(self):
+        h = Pumped(self)
+        h.home.mic_factory = lambda: ReadingMic(rate=1.0)
+        self.assertEqual(h.home.voice.listen.start(), "")
+        self.assertTrue(h.home.voice.listen.busy)
+        status, _ = h.call("/api/settings/mic", {"name": "Headset"})
+        self.assertEqual(status, 200)
+        self.assertFalse(h.home.voice.listen.busy)
+
 
 class TestTuningEndToEnd(unittest.TestCase):
     def test_a_finished_tuning_is_saved_and_applied_to_the_live_gate(self):

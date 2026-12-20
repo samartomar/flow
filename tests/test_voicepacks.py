@@ -99,12 +99,21 @@ class TestAEnginesAreTheExtrasOwn(unittest.TestCase):
 class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):
 
     def test_uv_from_uv_run(self):
-        with mock.patch.dict("os.environ", {"UV": r"C:\bin\uv.exe"}), \
+        trusted_uv = r"C:\bin\uv.exe" if sys.platform == "win32" else "/usr/local/bin/uv"
+        with mock.patch.dict("os.environ", {"UV": trusted_uv}), \
                 mock.patch.object(vp.sys, "frozen", False, create=True):
             cmd, why = vp.installer("piper-tts>=1.6")
-        self.assertEqual(cmd, [r"C:\bin\uv.exe", "pip", "install", "--python",
+        self.assertEqual(cmd, [trusted_uv, "pip", "install", "--python",
                                sys.executable, "piper-tts>=1.6"])
         self.assertEqual(why, "")
+
+    def test_untrusted_uv_env_var_is_ignored(self):
+        with mock.patch.dict("os.environ", {"UV": "uv"}), \
+                mock.patch.object(vp.sys, "frozen", False, create=True), \
+                mock.patch.object(vp.shutil, "which", return_value=None), \
+                mock.patch.object(vp, "importable", return_value=True):
+            cmd, _why = vp.installer("piper-tts>=1.6")
+        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "piper-tts>=1.6"])
 
     def test_pip_when_there_is_no_uv(self):
         with mock.patch.dict("os.environ", {}, clear=True), \
@@ -294,6 +303,36 @@ class TestDAVoiceIsKeptOnlyWhole(unittest.TestCase):
         self.assertFalse(packs.delete(key))
         with self.assertRaises(ValueError):
             packs.delete("en_GB-nobody-high")
+
+    def test_delete_refused_while_download_running(self):
+        key = vp.CATALOG[0].key
+        packs = _Packs(self.folder)
+        packs._voices[key] = Job(state="running")
+        with self.assertRaises(RuntimeError):
+            packs.delete(key)
+
+    def test_non_https_hf_endpoint_and_http_redirect_are_blocked(self):
+        import urllib.error
+
+        packs = self._packs(self.MODEL, self.SIDECAR)
+        job = Job()
+        with mock.patch.dict("os.environ", {"HF_ENDPOINT": "http://evil.example"}):
+            packs._download(_voice(self.MODEL, self.SIDECAR), job)
+        self.assertEqual(job.state, "failed")
+        self.assertIn("https://", job.error)
+
+        handler = vp._SafeRedirectHandler(allow_local_http=False)
+        req = vp.urllib.request.Request("https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/a")
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://insecure.example/x")
+
+    def test_oversized_response_is_rejected_by_read_cap(self):
+        voice = _voice(self.MODEL, self.SIDECAR)
+        packs = self._packs(self.MODEL + b"extra", self.SIDECAR)
+        job = Job(total=voice.size)
+        packs._download(voice, job)
+        self.assertEqual(job.state, "failed")
+        self.assertEqual(list(self.folder.iterdir()), [])
 
 
 class TestECatalogue(unittest.TestCase):

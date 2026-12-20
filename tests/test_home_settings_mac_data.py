@@ -358,6 +358,32 @@ class TestThisMacApi(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn("true or false", error["error"])
 
+    def test_disable_open_at_login_unlinks_plist_when_launchctl_says_not_loaded(self):
+        h = Pumped(self)
+        mac = SimpleNamespace(platform="darwin", executable=sys.executable)
+        not_loaded = subprocess.CompletedProcess([], 5, "", "Boot-out failed: 5: Input/output error")
+        with mock.patch("flow.home.services.settings_mac_data.sys", mac), \
+                mock.patch("flow.home.services.settings_mac_data.os.getuid", return_value=501, create=True), \
+                mock.patch("flow.home.services.settings_mac_data.Path.home", return_value=Path(h.folder)), \
+                mock.patch("flow.home.services.settings_mac_data.subprocess.run", return_value=not_loaded):
+            agent = Path(h.folder) / "Library" / "LaunchAgents" / "com.samartomar.flow.plist"
+            agent.parent.mkdir(parents=True, exist_ok=True)
+            agent.write_text("plist", encoding="utf-8")
+            status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": False})
+            self.assertEqual(status, 200)
+            self.assertFalse(page["this_mac"]["open_at_login"])
+            self.assertFalse(agent.exists())
+
+    def test_windows_command_prefers_pythonw_when_unfrozen(self):
+        from flow.home.services import settings_mac_data as mac_data
+
+        exe = r"C:\venv\Scripts\python.exe" if sys.platform == "win32" else "/venv/Scripts/python.exe"
+        fake_sys = SimpleNamespace(frozen=False, executable=exe)
+        with mock.patch.object(mac_data, "sys", fake_sys), \
+                mock.patch("flow.home.services.settings_mac_data.Path.is_file", return_value=True):
+            cmd = mac_data._windows_command()
+        self.assertIn("pythonw.exe", cmd)
+
     def test_windows_open_at_login_uses_the_per_user_run_key(self):
         h = Pumped(self)
         values = {}

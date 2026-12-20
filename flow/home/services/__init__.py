@@ -33,3 +33,9 @@ class Registry:
 
 
 SERVICES = Registry()
+
+
+def call_mutating(api, fn):
+    """Run a non-idempotent mutation via `api._call_mutating` when available."""
+    method = getattr(api, "_call_mutating", None)
+    return method(fn) if callable(method) else api._call(fn)

@@ -30,7 +30,7 @@ def snapshot(w):
         "noteAnswer": w.drawer_answer if note and w.ask_drawer else "",
         "plan": plan,
         "canCopySession": bool(mode == "ask" and w.native_session_id and not w.session.asking),
-        "planReady": bool(plan and w.current_exchanges[-1].get("plan_ready")),
+        "planReady": bool(plan and w.current_exchanges and w.current_exchanges[-1].get("plan_ready")),
         "handsFreeAvailable": bool(live and (not live.enabled or hands_free)),
         "handsFree": hands_free,
         "micLevel": max(0, min(8, round((live.level_db + 84) / 8))) if hands_free else 0,

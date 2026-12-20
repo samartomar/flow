@@ -7,6 +7,7 @@ Mac and in CI. The one test that needs the real frameworks (CoreText) is skipped
 anywhere else.
 """
 
+import os
 import signal
 import sys
 import unittest
@@ -199,9 +200,11 @@ class TestHomeOnAMac(unittest.TestCase):
             self.assertEqual(window._mac_browser_pids(), [311])
         argv = run.call_args.args[0]
         # `--` first, or pgrep reads the flag as one of its own options (measured).
-        self.assertEqual(argv[:4], ["pgrep", "-o", "-f", "--"])
-        # Escaped, because `pgrep -f` reads an extended regex.
-        self.assertEqual(argv[4], r"--user-data-dir=/home/x/\.flow/home-chrome")
+        self.assertEqual(argv[:2], ["pgrep", "-o"])
+        if hasattr(os, "getuid"):
+            self.assertIn("-u", argv)
+            self.assertEqual(argv[argv.index("-u") + 1], str(os.getuid()))
+        self.assertEqual(argv[-3:], ["-f", "--", r"--user-data-dir=/home/x/\.flow/home-chrome"])
 
     def test_the_notice_names_chrome_first_on_a_mac(self):
         if sys.platform == "darwin":

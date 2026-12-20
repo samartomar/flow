@@ -1,9 +1,25 @@
 """Ask Home and conversation actions behind Home's public API router."""
 
+from __future__ import annotations
+
+import time
+
 from ... import answer_styles, perspectives
+from ...history import ANSWERED, ASKED
+from ...session import DICTATE
 from ...voice_turn import trigger_words
 from .. import api as _api
-from . import SERVICES
+from ..api import (
+    HERE,
+    MAX_QUESTION_CHARS,
+    MODE_KEYS,
+    ApiError,
+    _ask_choices,
+    _entry_view,
+    _leaf,
+    _when,
+)
+from . import SERVICES, call_mutating
 
 
 def _home_when(at: float, now: float) -> str:
@@ -116,13 +132,13 @@ class AskService:
         if len(text) > MAX_QUESTION_CHARS:
             raise ApiError(f"that is {len(text):,} characters - keep a question under "
                            f"{MAX_QUESTION_CHARS:,}")
-        why = self.api._call(lambda: self.api.session.ask(text))
+        why = call_mutating(self.api, lambda: self.api.session.ask(text))
         if why:
             raise ApiError(why)
         return self.api.ask_page({})
 
     def ask_new(self, _body: dict) -> dict:
-        self.api._call(self.api.session.new_conversation)
+        call_mutating(self.api, self.api.session.new_conversation)
         return self.api.ask_page({})
 
     def ask_continue(self, body: dict) -> dict:
@@ -130,7 +146,7 @@ class AskService:
         entries = self.api._history().conversation(conv) if isinstance(conv, str) else []
         if not entries:
             raise ApiError("that conversation is no longer kept", 404)
-        why = self.api._call(lambda: self.api.session.resume(conv, entries))
+        why = call_mutating(self.api, lambda: self.api.session.resume(conv, entries))
         if why:
             raise ApiError(why)
         return self.api.ask_page({})
@@ -142,7 +158,7 @@ class AskService:
         window = getattr(self.api.home, "flow_window", None) or getattr(self.api.session, "flow_window", None)
         if window is not None and body.get("confirmed") is True:
             try:
-                self.api._call(lambda: window.delete_library_item("conversation", conv))
+                call_mutating(self.api, lambda: window.delete_library_item("conversation", conv))
             except ValueError as exc:
                 raise ApiError(str(exc)) from exc
             return self.api.ask_page({})
@@ -166,18 +182,22 @@ class AskService:
 
     def ask_note(self, body: dict) -> dict:
         text, question = self.api._answer(body)
-        if not self.api._call(lambda: self.api.session.keep_note(text, question=question)):
+        if not call_mutating(self.api, lambda: self.api.session.keep_note(text, question=question)):
             raise ApiError("could not keep that note")
         return self.api.ask_page({"conv": body.get("conv")})
 
     def ask_wrap(self, body: dict) -> dict:
         s = self.api.session
-        held = self.api._call(lambda: len(s.notes))
-        if not held:
-            raise ApiError("nothing kept yet - press Keep note under an answer first")
-        if not self.api._call(lambda: s.wrap_up(pill=False)):
-            raise ApiError("could not write the notes - they are still kept")
-        doc, path = self.api._call(lambda: (s.reply, getattr(s, "wrapped_to", "")))
+
+        def wrap() -> tuple[int, str, str]:
+            held = len(s.notes)
+            if not held:
+                raise ApiError("nothing kept yet - press Keep note under an answer first")
+            if not s.wrap_up(pill=False):
+                raise ApiError("could not write the notes - they are still kept")
+            return held, s.reply, getattr(s, "wrapped_to", "")
+
+        held, doc, path = call_mutating(self.api, wrap)
         page = self.api.ask_page({"conv": body.get("conv")})
         page["wrapped"] = {"doc": doc, "path": path, "count": held}
         return page
@@ -185,7 +205,7 @@ class AskService:
     def ask_say(self, body: dict) -> dict:
         s = self.api.session
         if body.get("stop"):
-            self.api._call(s.stop_speaking)
+            call_mutating(self.api, s.stop_speaking)
             return self.api.ask_page({"conv": body.get("conv")})
         speaker = getattr(s, "speaker", None)
         if speaker is None:
@@ -193,7 +213,3 @@ class AskService:
         text, _question = self.api._answer(body)
         self.api._say(speaker, text)
         return self.api.ask_page({"conv": body.get("conv")})
-
-
-globals().update({name: value for name, value in vars(_api).items()
-                  if name not in {"Api", "_page_services"}})

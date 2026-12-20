@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import time
+from pathlib import Path
+
 from ... import clean, portable
-from .. import api as _api
-from . import SERVICES
+from ..api import ApiError
+from ..voice import accuracy_summary
+from . import SERVICES, call_mutating
 
 
 @SERVICES.register
@@ -18,10 +22,12 @@ class DictateService:
         self.api = api
 
     def dictate_page(self, _body: dict) -> dict:
-        from .voice import accuracy_measurements
+        return self._dictate_page(self.api.voice_page({}))
+
+    def _dictate_page(self, page: dict) -> dict:
+        from ..voice import accuracy_measurements
         from flow import snippets
 
-        page = self.api.voice_page({})
         dictionary = page["dictionary"]
         counts = {key.casefold(): value for key, value in
                   (getattr(self.api.profile, "pairs", {}) or {}).items()} \
@@ -96,7 +102,7 @@ class DictateService:
                 raise ApiError("Could not save cleanup. Check storage and try again.")
             return {"cleanup_level": level}
 
-        return self.api._call(save)
+        return call_mutating(self.api, save)
 
     def dictate_snippet(self, body: dict) -> dict:
         from flow import snippets
@@ -110,7 +116,7 @@ class DictateService:
         return self.api.dictate_page({})
 
     def dictate_correction(self, body: dict) -> dict:
-        from ..lexicon import append_pair
+        from ...lexicon import append_pair
 
         wrong, right = body.get("wrong"), body.get("right")
         if not isinstance(wrong, str) or not isinstance(right, str):
@@ -138,7 +144,7 @@ class DictateService:
         return self.api.dictate_page({})
 
     def _lexicon_path(self) -> Path | None:
-        from ..lexicon import NUL_PATH
+        from ...lexicon import NUL_PATH
 
         path = self.api.home.lexicon_path
         if path is None or Path(path) == NUL_PATH:
@@ -152,8 +158,8 @@ class DictateService:
         return path
 
     def voice_page(self, _body: dict) -> dict:
-        from ..help import COMMANDS
-        from ..lexicon import entries
+        from ...help import COMMANDS
+        from ...lexicon import entries
 
         path = self.api._lexicon_path()
         corrections: list[tuple[str, str]] = []
@@ -212,7 +218,7 @@ class DictateService:
         }
 
     def add_correction(self, body: dict) -> dict:
-        from ..lexicon import append_pair
+        from ...lexicon import append_pair
 
         wrong, right = body.get("wrong"), body.get("right")
         if not isinstance(wrong, str) or not isinstance(right, str):
@@ -223,7 +229,7 @@ class DictateService:
         return self.api.voice_page({})
 
     def remove_correction(self, body: dict) -> dict:
-        from ..lexicon import remove_entry
+        from ...lexicon import remove_entry
 
         wrong = body.get("wrong")
         if not isinstance(wrong, str) or not wrong.strip():
@@ -243,7 +249,7 @@ class DictateService:
         return self.api.voice_page({})
 
     def learned(self, body: dict) -> dict:
-        from ..lexicon import append_pair
+        from ...lexicon import append_pair
 
         wrong, right, action = body.get("wrong"), body.get("right"), body.get("action")
         if not isinstance(wrong, str) or not isinstance(right, str):
@@ -254,10 +260,10 @@ class DictateService:
             if why:
                 raise ApiError(why)
         elif action == "never":
-            self.api._call(lambda: profile.dismiss_pair(wrong, right))
+            call_mutating(self.api, lambda: profile.dismiss_pair(wrong, right))
             self.api._save()
         elif action == "forget":
-            if not self.api._call(lambda: profile.forget_pair(wrong, right)):
+            if not call_mutating(self.api, lambda: profile.forget_pair(wrong, right)):
                 raise ApiError("Flow had not learned that one")
             self.api._save()
         else:
@@ -309,8 +315,4 @@ class DictateService:
         if body.get("page") == "dictate":
             return self.api.dictate_page({})
         legacy = self.api.voice_page({})
-        return {**legacy, **self.api.dictate_page({})}
-
-
-globals().update({name: value for name, value in vars(_api).items()
-                  if name not in {"Api", "_page_services"}})
+        return {**legacy, **self._dictate_page(legacy)}

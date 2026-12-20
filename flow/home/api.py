@@ -58,6 +58,7 @@ from .voice import accuracy_summary
 # model loads on a worker. Give the build request and its response reads one
 # shared grace period. Other requests keep the normal menu timeout.
 _BUILD_DEADLINE = ContextVar("build_deadline", default=None)
+_CANCEL_ON_TIMEOUT = ContextVar("cancel_on_timeout", default=False)
 _BUILD_WAIT_SEC = 10.0
 
 
@@ -534,15 +535,23 @@ class Api:
             ("POST", "/api/settings/flows"): self.set_flows,
             ("POST", "/api/update"): self.update,
             ("POST", "/api/open"): self.open_folder,
+            ("GET", "/api/notes"): self.notes_page,
+            ("POST", "/api/notes/delete"): self.notes_delete,
+            ("POST", "/api/notes/new"): self.notes_new,
             ("POST", "/api/flow-window/open"): self.open_flow_window,
             ("POST", "/api/flow-window/editor"): self.flow_editor,
         }
 
     def _bind_page_services(self) -> None:
-        _services.bind(self)
+        from . import page_services  # noqa: F401, PLC0415 - registers page services on demand
+        from .services import SERVICES
+
+        SERVICES.bind(self)
 
     def _send_word(self) -> str:
-        return _page_services.OnboardingService._send_word(self)
+        from .services.onboarding import OnboardingService
+
+        return OnboardingService._send_word(self)
 
     def start_page(self, body: dict) -> dict:
         return self._page_routes["start_page"](body)
@@ -555,7 +564,9 @@ class Api:
                 self._bind_page_services()
         if name not in self._page_routes:
             raise AttributeError(name)
-        return lambda *args: _services.dispatch(self, name, *args)
+        from .services import SERVICES
+
+        return lambda *args: SERVICES.dispatch(self, name, *args)
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         route = self.routes.get((method, path))
@@ -587,11 +598,27 @@ class Api:
     def profile(self):
         return self.home.profile
 
-    def _call(self, fn):
+    def _call(self, fn, *, cancel_on_timeout: bool = False):
         deadline = _BUILD_DEADLINE.get()
+        cancellable = cancel_on_timeout or _CANCEL_ON_TIMEOUT.get()
+        if cancellable:
+            cancelled = threading.Event()
+            if deadline is not None:
+                return self.home.bridge.call(
+                    fn, timeout=max(CALL_TIMEOUT_SEC, deadline - time.monotonic()),
+                    cancelled=cancelled)
+            return self.home.bridge.call(fn, cancelled=cancelled)
         if deadline is not None:
             return self.home.bridge.call(fn, timeout=max(CALL_TIMEOUT_SEC, deadline - time.monotonic()))
         return self.home.bridge.call(fn)
+
+    def _call_mutating(self, fn):
+        """Run a non-idempotent mutation via `_call` with timeout cancellation enabled."""
+        token = _CANCEL_ON_TIMEOUT.set(True)
+        try:
+            return self._call(fn)
+        finally:
+            _CANCEL_ON_TIMEOUT.reset(token)
 
     #: Whether this process has already asked Microsoft for its natural-voice catalogue.
     _edge_asked = False
@@ -701,6 +728,7 @@ class Api:
                 data["transform_request"] = request.token
         data["version"] = version()
         data["lite"] = bool(self.home.lite)
+        data["badges"] = {**data.get("badges", {}), "notes": self._notes_count()}
         return data
 
     def failure_fix(self, body: dict) -> dict:
@@ -712,9 +740,9 @@ class Api:
             "continue_download": "models",
         }
         if action in pages and surface is not None:
-            self._call(lambda: surface._open_home(pages[action]))
+            self._call_mutating(lambda: surface._open_home(pages[action]))
         elif action == "paste_last" and surface is not None:
-            self._call(surface._paste_last)
+            self._call_mutating(surface._paste_last)
         elif action == "open_permissions":
             from .. import mac_app
 
@@ -724,14 +752,14 @@ class Api:
                     if state == "off":
                         link.emit("ask", name)
             elif surface is not None:
-                self._call(lambda: surface._open_home("start"))
+                self._call_mutating(lambda: surface._open_home("start"))
         elif action == "restart_dictation":
             from .. import mac_app
 
             if mac_app.current is not None:
                 mac_app.current.emit("relaunch")
             elif callable(getattr(surface, "_restart_dictation", None)):
-                self._call(surface._restart_dictation)
+                self._call_mutating(surface._restart_dictation)
             else:
                 raise ApiError("Restart Flow from its launcher")
         elif action == "secure_input_help":
@@ -856,6 +884,7 @@ class Api:
 
             if not parakeet.remove_legacy():
                 raise ApiError(f"the old Parakeet files are not on {HERE}")
+            self.home.models.invalidate_cache()
             return self.models({})
         spec = self._spec(body)
         if spec.name in self.home.models.in_use():
@@ -867,6 +896,7 @@ class Api:
 
         if not remove(spec):
             raise ApiError(f"{spec.name} is not on {HERE}")
+        self.home.models.invalidate_cache()
         return self.models({})
 
     def _speech_builds(self) -> dict:
@@ -888,7 +918,7 @@ class Api:
         builds = [describe(key) for key in dict.fromkeys(self.home.build_choices)
                   if key in BY_VARIANT]
         status = self.session.engine_switch()
-        if requested:
+        if requested and requested in BY_VARIANT:
             job = self.home.models.downloads.jobs().get(BY_VARIANT[requested].name)
             if job is not None and job.state in ("running", "paused", "failed"):
                 status = {**job.public(),
@@ -909,12 +939,12 @@ class Api:
         key = body.get("build")
         if key not in getattr(self.home, "build_choices", ()):
             raise ApiError("Choose a Parakeet build available on this computer")
-        self._call(lambda: self.home.stage_build(key))
+        self._call_mutating(lambda: self.home.stage_build(key))
         return self.models({})
 
     def model_build_cancel(self, _body: dict) -> dict:
         if getattr(self.home, "build_choices", ()):
-            self._call(self.home.cancel_build)
+            self._call_mutating(self.home.cancel_build)
         return self.models({})
 
     def model_cleanup(self, body: dict) -> dict:
@@ -934,7 +964,9 @@ class Api:
                 self.profile.speech_cleanup_decided = False
                 raise ApiError("Could not save the cleanup decision")
 
-        self._call(decide)
+        self._call_mutating(decide)
+        if action == "remove":
+            self.home.models.invalidate_cache()
         return self.models({})
 
     def model_engine(self, body: dict) -> dict:
@@ -963,7 +995,7 @@ class Api:
                 s.cancel_engine_switch()
                 self.home.models.downloads.start(chosen, then_use="engine")
 
-            self._call(download)
+            self._call_mutating(download)
             return self.models({})
 
         def change() -> str:
@@ -976,14 +1008,15 @@ class Api:
                 s.set_engine(name, variant)
             return why
 
-        why = self._call(change)
+        why = self._call_mutating(change)
         if why:
             raise ApiError(why)
         return self.models({})
 
     def model_engine_cancel(self, _body: dict) -> dict:
         """Take back a speech-engine switch that is waiting for the session to be idle."""
-        self._call(self.session.cancel_engine_switch)
+        self.home.models.downloads.cancel_engine_activation()
+        self._call_mutating(self.session.cancel_engine_switch)
         return self.models({})
 
     def agent_catalog(self, body):
@@ -1052,14 +1085,22 @@ class Api:
         s = self.session
         if getattr(s, "speaker", None) is None:
             raise ApiError(f"spoken replies are not available on {HERE}")
-        if "voice" in body:
+        has_voice = "voice" in body
+        has_muted = "muted" in body
+        if has_voice:
             name = body["voice"]
             if name is not None and name not in [v.name for v in s.voices()]:
                 raise ApiError("that voice is not installed")
-            self._call(lambda: s.set_voice(name))
-        if "muted" in body:
-            want = bool(body["muted"])
-            self._call(lambda: s.toggle_speech() if bool(s.muted) != want else None)
+        if has_voice or has_muted:
+            def apply() -> None:
+                if has_voice:
+                    s.set_voice(body["voice"])
+                if has_muted:
+                    want = bool(body["muted"])
+                    if bool(s.muted) != want:
+                        s.toggle_speech()
+
+            self._call_mutating(apply)
         return self.models({})
 
     def _say(self, speaker, text: str) -> None:
@@ -1125,8 +1166,11 @@ class Api:
             if getattr(speaker, "voice", None) == f"Piper {key}":
                 raise ApiError("that voice is the one Flow speaks with - choose another "
                                "first")
-            if not packs.delete(key):
-                raise ApiError(f"that voice is not on {HERE}")
+            try:
+                if not packs.delete(key):
+                    raise ApiError(f"that voice is not on {HERE}")
+            except RuntimeError as exc:
+                raise ApiError(str(exc)) from exc
         else:
             raise ApiError("the action is download, cancel or delete")
         return self.models({})
@@ -1235,11 +1279,11 @@ class Api:
         """Open one of Flow's own folders in the file manager. Only these, never a path
         the page sends: the page names *which* folder, and this decides where that is."""
         what = body.get("what")
-
+        lexicon = self._lexicon_path()
         folders = {
             "settings": self.profile.path.parent if self.profile is not None else None,
             "trace": Path(self.home.trace_path).parent if self.home.trace_path else None,
-            "lexicon": Path(self.home.lexicon_path).parent if self.home.lexicon_path else None,
+            "lexicon": lexicon.parent if lexicon is not None else None,
             "models": parakeet_models_dir(),
             "parakeet": parakeet_models_dir(),
         }
@@ -1299,6 +1343,21 @@ def reveal(folder: Path) -> None:
         pass
 
 
+_PICKER_LOCK = threading.Lock()
+_ACTIVE_PICKERS: set[subprocess.Popen] = set()
+
+
+def cancel_pick_folder() -> None:
+    """Terminate any active OS folder chooser dialog on Home teardown."""
+    with _PICKER_LOCK:
+        procs = list(_ACTIVE_PICKERS)
+    for proc in procs:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+
 def pick_folder() -> str:
     """Ask for a folder with the platform's own dialog. "" when cancelled or unavailable.
 
@@ -1306,34 +1365,41 @@ def pick_folder() -> str:
     thread, and a modal dialog on the pill's thread would freeze the pill while it is
     open. PowerShell's folder browser on Windows, AppleScript's chooser on a Mac.
     """
+    extra: dict = {}
+    if sys.platform == "win32":
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+            "$d.Description = 'Choose the project folder Ask should answer about';"
+            "$d.UseDescriptionForTitle = $true;"
+            "if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }"
+        )
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command", script]
+        extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    elif sys.platform == "darwin":
+        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt '
+                                  '"Choose the project folder Ask should answer about")']
+    else:
+        return ""
     try:
-        if sys.platform == "win32":
-            script = (
-                "Add-Type -AssemblyName System.Windows.Forms;"
-                "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
-                "$d.Description = 'Choose the project folder Ask should answer about';"
-                "$d.UseDescriptionForTitle = $true;"
-                "if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }"
-            )
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-STA", "-Command", script],
-                capture_output=True, text=True, timeout=600,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            return out.stdout.strip()
-        if sys.platform == "darwin":
-            out = subprocess.run(
-                ["osascript", "-e", 'POSIX path of (choose folder with prompt '
-                                    '"Choose the project folder Ask should answer about")'],
-                capture_output=True, text=True, timeout=600,
-            )
-            return out.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return ""
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **extra)
+    except OSError:
+        return ""
+    with _PICKER_LOCK:
+        _ACTIVE_PICKERS.add(proc)
+    try:
+        stdout, _ = proc.communicate(timeout=600)
+        return (stdout or "").strip() if proc.returncode == 0 else ""
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return ""
+    except OSError:
+        return ""
+    finally:
+        with _PICKER_LOCK:
+            _ACTIVE_PICKERS.discard(proc)
 
 
 __all__ = ["Api", "ApiError", "human"]
-
-from . import page_services as _page_services
-from .services import SERVICES as _services

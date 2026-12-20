@@ -137,6 +137,17 @@ class HistoryPageTest(unittest.TestCase):
         self.assertEqual(page["entries"][0]["text"], "Look at why the export queue drains early.")
         self.assertTrue((h.folder / "lexicon.txt").read_text(encoding="utf-8").endswith("\ncue -> queue\n"))
 
+    def test_history_fix_returns_404_when_update_returns_false(self):
+        from unittest import mock
+
+        h = Pumped(self)
+        self.seed(h)
+        entry = next(row for row in h.session.history.entries() if row["kind"] == DICTATED)
+        with mock.patch.object(h.session.history, "update", return_value=False):
+            status, _ = h.call("POST", "/api/history/fix", {
+                "id": entry["id"], "wrong": "cache", "right": "memory"})
+        self.assertEqual(status, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
