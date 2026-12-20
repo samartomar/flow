@@ -1193,21 +1193,29 @@ def _run_app(args, desktop_launch=None) -> int:
         say_gesture(design, args.arm)
         pill = build(design, arm=args.arm)
 
+        build_ready = _threading.Event()
+
         def finish_build_setup() -> None:
             """Resolve GPU backend and stage/warm speech models off pre-pill startup."""
-            backend = parakeet.gpu_backend()[0]
-            selected_build, build_choices = parakeet.language_choices(backend, saved_build)
-            if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
-                # Keep the requested language visible when its runtime needs repair.
-                build_choices = (selected_build, *build_choices)
-            if build_choices:
-                home.build_choices = build_choices
-                home.default_build = selected_build
-                if (not args.no_warm and not first_run
-                        and (saved_build != selected_build
-                             or not parakeet.model_present(selected_build)
-                             or profile is None or profile.warm)):
-                    home.stage_build(selected_build)
+            selected_build = initial_build
+            backend = ""
+            build_choices: tuple[str, ...] = ()
+            try:
+                backend = parakeet.gpu_backend()[0]
+                selected_build, build_choices = parakeet.language_choices(backend, saved_build)
+                if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
+                    # Keep the requested language visible when its runtime needs repair.
+                    build_choices = (selected_build, *build_choices)
+                if build_choices:
+                    home.build_choices = build_choices
+                    home.default_build = selected_build
+                    if (not args.no_warm
+                            and (saved_build != selected_build
+                                 or not parakeet.model_present(selected_build)
+                                 or profile is None or profile.warm)):
+                        home.stage_build(selected_build)
+            finally:
+                build_ready.set()
             if not args.no_warm and (profile is None or profile.warm):
                 staging_current = build_choices and home.requested_build == selected_build
                 if staging_current:
@@ -1267,6 +1275,7 @@ def _run_app(args, desktop_launch=None) -> int:
                 target=setup_speech, args=(session,), daemon=True, name="voices").start()
         if diag is not None:
             pill.after(10_000, record_identity_later)
+        build_ready.wait()
         # The rebuild-the-world loop, and it exists because a design's window tree really is
         # built once in its constructor — that fact is what made the switch launch-time
         # until now, and this is the one seam where it costs nothing. `mainloop()` returns

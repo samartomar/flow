@@ -1147,6 +1147,33 @@ class TestLifecycleHardeningAndStartup(unittest.TestCase):
         self.assertEqual(code, 0)
         stage.assert_not_called()
 
+    def test_fresh_launch_sets_default_build_and_stages_before_mainloop(self):
+        import flow.parakeet
+        import flow.profile
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        observed: list[str] = []
+
+        with tempfile.TemporaryDirectory() as folder:
+            prof = Path(folder) / "profile.json"
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(flow.profile, "DEFAULT_PATH", prof), \
+                    mock.patch.object(mod, "Session") as session, \
+                    mock.patch.object(flow.parakeet, "qualified_builds",
+                                      return_value=("v2-int8", "int8")), \
+                    mock.patch("flow.home.Home.stage_build") as stage, \
+                    mock.patch.object(flow.ui_compact, "CompactPill") as pill, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                pill.return_value.switch_to = None
+                pill.return_value.mainloop.side_effect = (
+                    lambda: observed.append(session.return_value.home.default_build)
+                )
+                code = mod.main(["--lite", "--no-speak", "--no-lexicon"])
+        self.assertEqual(code, 0)
+        self.assertEqual(observed, ["v2-int8"])
+        stage.assert_called_once_with("v2-int8")
+
     @unittest.skipUnless(sys.platform != "win32", "POSIX single-instance parity")
     def test_linux_uses_posix_single_instance_guard_and_survives_oserror(self):
         import flow.desktop_launch
