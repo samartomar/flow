@@ -174,3 +174,15 @@ class Voice(unittest.TestCase):
         payload = {"say": 'first\n{"stop":7}\nlast', "id": 7}
         data = json.dumps(payload).encode() + b'\nnot json\n{"id":"x","say":"bad"}\n{"stop":7}\n'
         self.assertEqual(list(_playback_events(io.BytesIO(data))), [payload, {"stop": 7}])
+
+    def test_rejects_non_loopback_host_header(self):
+        self.voice = FlowVoice(self.session)
+        self.addCleanup(self.voice.close)
+        conn = http.client.HTTPConnection(*self.voice.server_address, timeout=2)
+        try:
+            conn.request("POST", self.voice.route, clip(),
+                         {"Host": "evil.example.com:80",
+                          "Content-Type": "multipart/form-data; boundary=xyz"})
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()

@@ -352,3 +352,66 @@ class PickerLifecycle(unittest.TestCase):
             create.return_value.destroy.assert_called_once()
             self.assertEqual(eye.label, "Display")
             self.assertIsNone(eye.pending)
+
+    def test_call_handles_execute_timeout_without_spinning(self):
+        import threading
+        from flow.desktop_ask import DesktopTurn
+        turn = DesktopTurn(None, None, control=True)
+        turn._halt = threading.Event()
+        turn.thread, turn.turn = "eye", "one"
+        async def boom(_name, _args):
+            raise TimeoutError("rpc timed out")
+        turn.execute = boom
+        import asyncio
+        loop = asyncio.new_event_loop()
+        t = threading.Thread(target=loop.run_forever, daemon=True)
+        t.start()
+        try:
+            turn._loop = loop
+            reply = turn._call(dict(threadId="eye", turnId="one", callId="c1", tool="flow_observe"))
+            self.assertFalse(reply["success"])
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            t.join(timeout=2)
+            loop.close()
+
+    def test_flow_observe_waits_for_transient_review_and_answer_skips_3s_fadeout_wait(self):
+        import asyncio
+        import threading
+        import time
+        from unittest.mock import AsyncMock
+        from flow.desktop_ask import DesktopTurn
+        from flow.deskdive import Display, Observation
+
+        turn = DesktopTurn(None, Display("1", 0, 0, 2, 2), control=True)
+        turn._halt = threading.Event()
+        turn.bind(lambda: True, lambda: (7, 1))
+        turn.client = AsyncMock()
+        shot = Observation(2, 2, b"\x89PNG\r\n\x1a\n")
+        turn.client.observe.return_value = shot
+        turn._reviewing = True
+
+        async def clear_soon():
+            await asyncio.sleep(0.06)
+            turn._reviewing = False
+
+        async def run_obs():
+            asyncio.create_task(clear_soon())
+            return await turn.execute("flow_observe", {})
+
+        res = asyncio.run(run_obs())
+        self.assertTrue(res["success"])
+
+        turn.marked = time.monotonic()
+        turn.ready.set()
+        turn.local = True
+        with patch("flow.desktop_ask.DeskDive") as dd_cls, \
+                patch("flow.desktop_local.prepare", AsyncMock()), \
+                patch("flow.desktop_local.answer", AsyncMock(return_value=("ok", "ollama"))):
+            dd_cls.return_value.__aenter__ = AsyncMock(return_value=turn.client)
+            dd_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+            started = time.monotonic()
+            ans = turn.answer("q", {}, 5, threading.Event(), None)
+            elapsed = time.monotonic() - started
+        self.assertEqual(ans, ("ok", "ollama"))
+        self.assertLess(elapsed, 1.0)

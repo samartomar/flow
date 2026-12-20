@@ -1,5 +1,6 @@
 """Explicit Splash setup. Leave existing local servers and agents alone."""
 import asyncio
+from collections import deque
 import errno
 import os
 from pathlib import Path
@@ -8,6 +9,15 @@ import subprocess
 import threading
 
 from . import desktop_local
+
+_ENV_KEYS = ("HOME", "TMPDIR", "PATH", "USER", "LANG")
+
+
+def _scrubbed_env():
+    env = {k: os.environ[k] for k in _ENV_KEYS if k in os.environ}
+    env.setdefault("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+    env["NO_PROXY"] = "127.0.0.1,localhost"
+    return env
 
 BREW = Path("/opt/homebrew/bin/brew")
 CLI = Path("/opt/homebrew/bin/splash")
@@ -47,9 +57,27 @@ class Server:
         self.process = None
         self.lock = threading.Lock()
         self.closed = False
+        self._stderr = deque(maxlen=40)
 
     def running(self):
         return self.process is not None and self.process.poll() is None
+
+    def last_error(self) -> str:
+        with self.lock:
+            return self._stderr[-1] if self._stderr else ""
+
+    def _drain_stderr(self, stream):
+        if stream is None:
+            return
+        try:
+            with stream:
+                for raw in stream:
+                    line = (raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)).strip()
+                    if line:
+                        with self.lock:
+                            self._stderr.append(line[:240])
+        except Exception:
+            pass
 
     def start(self, *, offline=False):
         with self.lock:
@@ -67,10 +95,14 @@ class Server:
                         if exc.errno == errno.EADDRINUSE:
                             raise PortInUse from exc
                         raise
+                self._stderr.clear()
                 self.process = subprocess.Popen(
                     [str(CLI), "serve", "--model", MODEL, "--host", "127.0.0.1", "--port", str(PORT)]
                     + (["--offline"] if offline else []),
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    env=_scrubbed_env(),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                threading.Thread(target=self._drain_stderr, args=(self.process.stderr,),
+                                 name="splash-stderr", daemon=True).start()
             return self.process
 
     def stop(self):

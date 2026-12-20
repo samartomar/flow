@@ -10,16 +10,26 @@ class DesktopSettings:
         self.eye = eye
         self.splash = desktop_splash.Server()
         self.restore_attempted = False
+        self.restoring = False
         self.missing = False
         self.port = None
         self.models = []
         self.testing = False
+        self.brew_present = False
+        self.splash_present = False
+        self.refresh_paths()
+
+    def refresh_paths(self):
+        if hasattr(self.eye, "_refresh_paths"):
+            self.eye._refresh_paths()
+        self.brew_present = desktop_splash.BREW.is_file()
+        self.splash_present = desktop_splash.CLI.is_file()
 
     def snapshot(self):
         eye = self.eye
         running = bool(eye.native.running() or eye.active or eye.pending or eye.dialog)
         return dict(enabled=eye.enabled, version=eye.installed_version,
-                    found=eye.candidate.is_file(), release=desktop_release.VERSION,
+                    found=getattr(eye, "candidate_present", False), release=desktop_release.VERSION,
                     supported=list(desktop_release.SUPPORTED),
                     patched=bool(eye.binary and eye.binary.sha256 in desktop_release.PATCHED),
                     managed=eye.candidate == desktop_release.TARGET and not eye.candidate.is_symlink(),
@@ -28,18 +38,20 @@ class DesktopSettings:
                     ready=eye.ready, endpoint=eye.endpoint, local=eye.local, speech_port=eye.speech_port,
                     native=eye.native_enabled, installing=eye.installing,
                     destination=eye.destination, provider=eye.provider_label, missing=self.missing,
-                    brew=desktop_splash.BREW.is_file(), splash=desktop_splash.CLI.is_file(),
+                    brew=self.brew_present, splash=self.splash_present,
                     port=self.port, models=self.models, voice=eye.flow_voice,
                     talkback=eye.talkback, preview=eye.read_only)
 
     def change(self, body):
         eye = self.eye
         action = body.get("action")
-        state = self.snapshot()
         if action == "status":
-            return state
+            return self.snapshot()
+        self.refresh_paths()
+        state = self.snapshot()
         if state["busy"]:
             raise ValueError("A DeskDive check is already running.")
+        self.restore_attempted = False
         if action == "enabled" and type(body.get("on")) is bool:
             eye.set_enabled(body["on"])
         elif not eye.enabled or state["running"]:
@@ -131,6 +143,26 @@ class DesktopSettings:
             await asyncio.sleep(1)
         return False
 
+    def trigger_restore_splash(self):
+        if self.restoring or self.restore_attempted or not self.eye.enabled or not self.eye.managed_splash:
+            return
+        self.restoring = True
+
+        def work():
+            try:
+                ok = asyncio.run(self.restore_splash())
+            except Exception:
+                ok = False
+
+            def done():
+                self.restoring = False
+                if ok and self.eye.enabled and self.eye.managed_splash:
+                    self.eye.probe()
+
+            self.eye.session.post(done)
+
+        threading.Thread(target=work, name="deskdive-splash-restore", daemon=True).start()
+
     def _find_splash(self, *, install=False, start=False):
         eye = self.eye
         self.testing = True
@@ -143,6 +175,7 @@ class DesktopSettings:
 
         def finish(result):
             self.testing = False
+            self.refresh_paths()
             if isinstance(result, str):
                 self.missing = True
                 eye.notice = result
@@ -159,7 +192,9 @@ class DesktopSettings:
             elif install:
                 eye.notice = "Splash installation failed. Check Homebrew and macOS compatibility."
             elif start:
-                eye.notice = "Splash is not ready. Check disk space and the network, then find models again."
+                detail = self.splash.last_error()
+                eye.notice = ("Splash is not ready. Check disk space and the network, then find models again."
+                              + (f" ({detail})" if detail else ""))
             else:
                 eye.notice = "No models on ports 18870 or 8000. Start Splash or enter another port."
 

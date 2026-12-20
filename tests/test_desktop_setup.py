@@ -274,3 +274,90 @@ class Setup(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(done.wait(3))
             reply.assert_called_once_with("Native response")
             self.assertFalse(path.exists())
+
+    @unittest.skipUnless(os.name == "posix", "Mac desktop transport")
+    def test_native_scrubs_env_and_escalates_stop_to_sigkill_and_cleans_on_error(self):
+        import io
+        import signal
+        import subprocess
+        from unittest.mock import Mock
+        from flow.desktop_native import NativeSession, profile
+        import tomllib
+
+        for tricky in ('a\\b"c\nd', 'tab\there'):
+            cfg = tomllib.loads(profile((18870, tricky), 8080))
+            self.assertEqual(cfg["profiles"]["local"]["model"], tricky)
+
+        native = NativeSession()
+        child = Mock()
+        child.pid = 424242
+        child.poll.return_value = None
+        reader, writer = os.pipe()
+        child.stderr = io.BytesIO()
+        child.stdout = os.fdopen(reader, "rb")
+        child.wait.side_effect = [
+            subprocess.TimeoutExpired("deskdive", 1.5),
+            subprocess.TimeoutExpired("deskdive", 1.5),
+            0,
+            0,
+        ]
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret", "HOME": "/tmp/h"}, clear=False), \
+                patch("flow.desktop_native.subprocess.Popen", return_value=child) as launch, \
+                patch("flow.desktop_native.os.killpg") as killpg:
+            binary = SimpleNamespace(path=Path("/example/DeskDive"), sha256="x")
+            self.assertTrue(native.launch(binary, None, None, Mock(), Mock()))
+            env = launch.call_args.kwargs["env"]
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost")
+            config_path = Path(launch.call_args.args[0][-1])
+            native.stop()
+            child.terminate.assert_called_once()
+            killpg.assert_called_once_with(424242, signal.SIGKILL)
+            self.assertFalse(config_path.exists())
+            os.close(writer)
+
+        bad_child = Mock()
+        bad_child.wait.return_value = 0
+        with patch("flow.desktop_native.subprocess.Popen", return_value=bad_child), \
+                patch("flow.desktop_native.os.fdopen", side_effect=OSError("fdopen failed")), \
+                patch("flow.desktop_native.os.close") as close_fd:
+            with self.assertRaises(OSError):
+                NativeSession().launch(SimpleNamespace(path=Path("/x"), sha256="x"), None, None, Mock(), Mock())
+            bad_child.terminate.assert_called_once()
+            self.assertGreaterEqual(close_fd.call_count, 2)
+
+    def test_target_app_enforcement_stop_reentrancy_and_bar_visibility(self):
+        import tkinter as tk
+        from unittest.mock import Mock
+        from flow.deskdive import DeskDiveError, Display
+        display = Display("2", 100, 50, 1200, 800)
+        child_win = Mock(spec=tk.Toplevel)
+        child_win.winfo_viewable.return_value = True
+        child_win.attributes.return_value = 1.0
+        root = Mock(winfo_children=Mock(return_value=[child_win]))
+        session = Mock(asking=False, screen_mode="click", conversation="c", workspace="w",
+                       flow_window=Mock(view=Mock(capture_input=Mock(return_value="")), library_mode="ask"))
+        session.stop_ask.side_effect = lambda: eye.stop()
+        eye = DesktopEye(session, root)
+        eye.binary = Mock()
+        eye.local = True
+        bar = Mock(winfo_screenwidth=Mock(return_value=1920), winfo_screenheight=Mock(return_value=1080))
+        with patch("flow.desktop_mac.displays", return_value=[display]), \
+                patch("flow.desktop_mac.screen_bounds", return_value=(100, 50, 1200, 800)):
+            with patch("flow.desktop_eye.tk.Toplevel", return_value=bar), \
+                    patch("flow.desktop_eye.ttk.Label"), patch("flow.desktop_eye.ttk.Button"):
+                eye.arm(display, True, ("Editor", 57))
+            bar.geometry.assert_called_once_with("+760+745")
+            turn = eye.pending
+            turn.question = "help me"
+            with patch("flow.desktop_mac.focus", return_value=(99, 1)):
+                with self.assertRaises(DeskDiveError):
+                    turn._target()
+            with patch("flow.desktop_mac.focus", return_value=(57, 1)):
+                self.assertEqual(turn._target(), (57, 1))
+            eye.take()
+            root.attributes.assert_not_called()
+            child_win.attributes.assert_called_with("-alpha", 0)
+            eye.stop()
+            session.stop_ask.assert_called_once()
+            session.flow_window.view.set_capture_input.assert_called_once_with("help me")

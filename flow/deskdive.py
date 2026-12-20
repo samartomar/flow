@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import struct
 import tempfile
 from urllib.parse import urlsplit
@@ -82,7 +83,8 @@ def _recover_empty_homes(root: str):
         if not match:
             continue
         try:
-            if path.lstat().st_uid != os.getuid() or path.is_symlink():
+            st = path.lstat()
+            if st.st_uid != os.getuid() or stat.S_ISLNK(st.st_mode):
                 continue
             try:
                 os.kill(int(match[1]), 0)
@@ -177,7 +179,11 @@ class DeskDive:
             while line := await self._proc.stdout.readline():
                 _require(len(line) <= _LIMIT and line.endswith(b"\n"))
                 msg = json.loads(line)
-                _require(msg["jsonrpc"] == "2.0" and type(msg["id"]) is int)
+                _require(isinstance(msg, dict) and msg.get("jsonrpc") == "2.0")
+                if "method" in msg and "id" not in msg:
+                    _require(isinstance(msg["method"], str))
+                    continue
+                _require(type(msg["id"]) is int)
                 future = self._pending[msg["id"]]
                 _require(not future.done())
                 future.set_result(msg)
@@ -450,7 +456,20 @@ class ActionResult:
 class Observation:
     width: int
     height: int
-    png: bytes = field(repr=False)
+    data: bytes = field(repr=False)
+    mime: str = "image/png"
+    _png: bytes | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def png(self) -> bytes:
+        if self.mime == "image/png":
+            return self.data
+        cached = self._png
+        if cached is None:
+            from .desktop_mac import jpeg_png
+            cached = jpeg_png(self.data, self.width, self.height)
+            object.__setattr__(self, "_png", cached)
+        return cached
 
 
 def _decode(result, display, session, version="0.3.0"):
@@ -469,16 +488,46 @@ def _decode(result, display, session, version="0.3.0"):
         _require(isinstance(env["command_id"], str) and env["command_id"])
         for key in ("generation_id", "seq", "scene_revision", "observation_id"):
             _require(type(env[key]) is int and env[key] >= 0)
-        png = base64.b64decode(image["data"], validate=True)
-        if version in SUPPORTED and SUPPORTED[version].incremental_observations and image["mimeType"] == "image/jpeg":
-            from .desktop_mac import jpeg_png
-            png = jpeg_png(png, w, h)
-        else:
-            _require(image["mimeType"] == "image/png")
-            _validate_png(png, w, h)
-        return Observation(w, h, png), env
+        raw = base64.b64decode(image["data"], validate=True)
+        mime = image["mimeType"]
+        if version in SUPPORTED and SUPPORTED[version].incremental_observations and mime == "image/jpeg":
+            _validate_jpeg(raw, w, h)
+            return Observation(w, h, raw, mime="image/jpeg"), env
+        _require(mime == "image/png")
+        _validate_png(raw, w, h)
+        return Observation(w, h, raw), env
     except (ValueError, TypeError, KeyError, RecursionError, zlib.error, struct.error):
         raise DeskDiveError("Invalid DeskDive image.") from None
+
+
+def _validate_jpeg(jpeg, w, h):
+    """Validate bounded JPEG markers and SOF dimensions without full transcoding."""
+    _require(len(jpeg) <= _LIMIT and jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9"))
+    pos = 2
+    end = len(jpeg) - 2
+    while pos < end:
+        _require(jpeg[pos] == 0xFF)
+        while pos < end and jpeg[pos] == 0xFF:
+            pos += 1
+        _require(pos < end)
+        marker = jpeg[pos]
+        pos += 1
+        if marker in (0x00, 0x01) or (0xD0 <= marker <= 0xD7):
+            continue
+        if marker == 0xD9:
+            break
+        _require(pos + 2 <= len(jpeg))
+        seg_len, = struct.unpack_from(">H", jpeg, pos)
+        _require(seg_len >= 2 and pos + seg_len <= len(jpeg))
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            _require(seg_len >= 7)
+            _prec, jh, jw = struct.unpack_from(">BHH", jpeg, pos + 2)
+            _require(jw == w and jh == h)
+            return
+        if marker == 0xDA:
+            break
+        pos += seg_len
+    raise DeskDiveError("Incomplete JPEG.")
 
 
 def _validate_png(png, w, h):

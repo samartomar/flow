@@ -57,6 +57,10 @@ class DesktopEye:
         self.configured = False
         self.latest_version = None
         self.checking = False
+        self._in_stop = False
+        self.context = None
+        self.candidate_present = False
+        self.binary_present = False
         self.inline = DesktopSettings(self)
         try:
             if self.settings.is_symlink() or not self.settings.is_file() or self.settings.stat().st_size > 8192:
@@ -94,10 +98,16 @@ class DesktopEye:
                         self.local = False
         except (ValueError, OSError, TypeError, KeyError):
             pass
+        finally:
+            self._refresh_paths()
+
+    def _refresh_paths(self):
+        self.candidate_present = self.candidate.is_file()
+        self.binary_present = bool(self.binary and self.binary.path.is_file())
 
     @property
     def installed(self):
-        return self.binary is not None or self.candidate.is_file() or self.configured
+        return self.binary is not None or getattr(self, "candidate_present", False) or self.configured
 
     @property
     def available(self):
@@ -115,7 +125,7 @@ class DesktopEye:
 
     @property
     def installed_version(self):
-        if self.binary and self.binary.path.is_file():
+        if self.binary and getattr(self, "binary_present", False):
             return desktop_release.BUILDS.get(self.binary.sha256)
         return None
 
@@ -139,10 +149,13 @@ class DesktopEye:
         finally:
             if temp:
                 temp.unlink(missing_ok=True)
+            self._refresh_paths()
 
     def set_enabled(self, enabled):
         self.enabled = enabled
         self.ready = False
+        if inline := vars(self).get("inline"):
+            inline.restore_attempted = False
         if not enabled:
             self.warming = None
             self._dismiss()
@@ -167,6 +180,7 @@ class DesktopEye:
 
         def finish(result):
             self.installing = self.checking = False
+            self._refresh_paths()
             if isinstance(result, Binary):
                 self.binary = result
                 self.ready = False
@@ -224,6 +238,8 @@ class DesktopEye:
             self.candidate = binary.path
             self._save()
             self.probe()
+        else:
+            self._refresh_paths()
         self._render()
 
     def _locate(self):
@@ -233,6 +249,7 @@ class DesktopEye:
             self.binary = None
             self.ready = False
             self.candidate = Path(path)
+            self._refresh_paths()
             self.notice = "Select the official Apple silicon DeskDive executable."
             self._render()
 
@@ -272,6 +289,7 @@ class DesktopEye:
             return
         self.probing = True
         binary, endpoint = self.binary, self.endpoint
+        managed = self.managed_splash
 
         async def check():
             verified_binary(binary.path, binary)
@@ -279,26 +297,45 @@ class DesktopEye:
                 return False
             if endpoint:
                 # Setup already tested vision. Native DeskDive does not use Ask's JSON schema.
-                if self.managed_splash and endpoint == desktop_splash.MANAGED_ENDPOINT:
-                    return await self.inline.restore_splash()
+                if managed and endpoint == desktop_splash.MANAGED_ENDPOINT:
+                    return desktop_splash.MODEL in await desktop_local.discover(
+                        desktop_splash.PORT, owner="splash")
                 return endpoint[1] in await desktop_local.discover(endpoint[0])
             await desktop_local.check_ollama()
             return True
 
-        def finish(ok):
+        def finish(ok, paths):
             self.probing = False
+            if paths is not None:
+                self.candidate_present, self.binary_present, brew_ok, splash_ok = paths
+                if inline := vars(self).get("inline"):
+                    inline.brew_present = brew_ok
+                    inline.splash_present = splash_ok
             if self.endpoint != endpoint:
                 self.probe()
                 return
             self.ready = bool(ok and self.binary == binary and self.endpoint == endpoint
                               and self.enabled and self.native_enabled)
+            if (not ok and self.enabled and self.native_enabled and self.managed_splash
+                    and self.endpoint == desktop_splash.MANAGED_ENDPOINT):
+                if inline := vars(self).get("inline"):
+                    inline.trigger_restore_splash()
 
         def run():
+            try:
+                paths = (
+                    self.candidate.is_file(),
+                    bool(binary and binary.path.is_file()),
+                    desktop_splash.BREW.is_file(),
+                    desktop_splash.CLI.is_file(),
+                )
+            except OSError:
+                paths = None
             try:
                 ok = asyncio.run(check())
             except Exception:
                 ok = False
-            self.session.post(lambda: finish(ok))
+            self.session.post(lambda: finish(ok, paths))
 
         threading.Thread(target=run, daemon=True, name="local-readiness").start()
 
@@ -315,6 +352,8 @@ class DesktopEye:
         self.managed_splash = endpoint == desktop_splash.MANAGED_ENDPOINT and self.inline.splash.running()
         self.native_enabled = self.local = True
         self.ready = False
+        if inline := vars(self).get("inline"):
+            inline.restore_attempted = False
         self.notice = "Vision check passed."
         self._save()
         self.probe()
@@ -327,6 +366,8 @@ class DesktopEye:
             self.native_enabled = True
             self.endpoint = self.saved_api if index == 2 else None
         self.ready = False
+        if inline := vars(self).get("inline"):
+            inline.restore_attempted = False
         self.notice = ""
         self._save()
         self.probe()
@@ -335,6 +376,9 @@ class DesktopEye:
     def open_desktop(self, notify):
         """Launch the real interactive app. Only Ask uses DesktopTurn and MCP."""
         if not self.enabled or self.installing:
+            return
+        if getattr(self.session, "screen_mode", "never") == "never":
+            notify("Screen sharing is off. Change Never in Settings.")
             return
         if self.native.running():
             notify(self.native_status or "DeskDive is already running")
@@ -373,7 +417,8 @@ class DesktopEye:
         self._launch_native(notify)
 
     def _launch_native(self, notify, mic_unavailable=False):
-        if not self.enabled or self.installing or not self.ready or not self.binary:
+        if (not self.enabled or self.installing or not self.ready or not self.binary
+                or getattr(self.session, "screen_mode", "never") == "never"):
             return
         ended = threading.Event()
         playback = None
@@ -567,6 +612,8 @@ class DesktopEye:
             turn = self.pending
             if not turn:
                 return
+            if hasattr(turn, "question"):
+                turn.question = question
             why = self.session.ask(question)
             if why or self.active is not turn:
                 self.stop()
@@ -608,6 +655,8 @@ class DesktopEye:
             pid, window = desktop_mac.focus()
             if pid in (0, os.getpid(), os.getppid()):
                 raise DeskDiveError("Switch to the target application first.")
+            if turn.target_app and pid != turn.target_app[1]:
+                raise DeskDiveError("Switch to the selected target application.")
             return pid, window
         turn.bind(lambda: layout == frozenset(desktop_mac.displays()), target)
         self.context = (self.session.conversation, self.session.workspace)
@@ -633,7 +682,11 @@ class DesktopEye:
                 turn.pause.set()
         self.resume_button = ttk.Button(bar, text="Pause", command=toggle_pause)
         ttk.Button(bar, text="Stop", command=self.stop).pack(side="right", padx=6)
-        bar.geometry(f"+{max(0, bar.winfo_screenwidth() - 540)}+{max(55, bar.winfo_screenheight()-105)}")
+        sx, sy, sw, sh = desktop_mac.screen_bounds(display)
+        if sw <= 0 or sh <= 0:
+            sx, sy = 0, 0
+            sw, sh = bar.winfo_screenwidth(), bar.winfo_screenheight()
+        bar.geometry(f"+{sx + max(0, sw - 540)}+{sy + max(55, sh - 105)}")
         bar.bind("<Unmap>", lambda event: self.stop() if event.widget is self.bar else None)
         self._tick(turn)
 
@@ -651,9 +704,11 @@ class DesktopEye:
         return turn
 
     def _hide(self):
-        # Keep the stop surface visible. Do not close or discard a composer draft.
-        for win in [self.root, *self.root.winfo_children()]:
-            if win is self.bar or not isinstance(win, (tk.Tk, tk.Toplevel)):
+        # Keep the Flow pill and stop surface visible. Do not close or discard a composer draft.
+        if not self.root:
+            return
+        for win in self.root.winfo_children():
+            if win is self.bar or win is self.root or not isinstance(win, (tk.Tk, tk.Toplevel)):
                 continue
             if win.winfo_viewable():
                 self.hidden.append((win, win.attributes("-alpha")))
@@ -721,21 +776,32 @@ class DesktopEye:
         self.root.after(125, self._tick, turn)
 
     def stop(self):
-        turn = self.active or self.pending
-        if turn:
-            turn.cancelled.set()
-        self.active = self.pending = None
-        windows = self.bar, self.preview
-        self.bar = self.preview = None
-        for win in windows:
-            if win and win.winfo_exists():
-                win.destroy()
-        for win, alpha in self.hidden:
-            if win.winfo_exists():
-                win.attributes("-alpha", alpha)
-        self.hidden.clear()
-        if turn and not turn.sent and turn.question:
-            window = vars(self.session).get("flow_window")
-            if (window and window.view and self.context == (self.session.conversation, self.session.workspace)
-                    and window.library_mode == "ask" and not window.view.capture_input()):
-                window.view.set_capture_input(turn.question)
+        if getattr(self, "_in_stop", False):
+            return
+        self._in_stop = True
+        try:
+            turn = self.active or self.pending
+            if turn:
+                turn.cancelled.set()
+            self.active = self.pending = None
+            windows = self.bar, self.preview
+            self.bar = self.preview = None
+            for win in windows:
+                if win and win.winfo_exists():
+                    win.destroy()
+            for win, alpha in self.hidden:
+                if win.winfo_exists():
+                    win.attributes("-alpha", alpha)
+            self.hidden.clear()
+            session = getattr(self, "session", None)
+            if turn and not turn.sent and turn.question and session is not None:
+                window = vars(session).get("flow_window")
+                if (window and window.view and getattr(self, "context", None) == (session.conversation, session.workspace)
+                        and window.library_mode == "ask" and not window.view.capture_input()):
+                    window.view.set_capture_input(turn.question)
+            if turn and session is not None:
+                stop_ask = getattr(session, "stop_ask", None)
+                if callable(stop_ask):
+                    stop_ask()
+        finally:
+            self._in_stop = False

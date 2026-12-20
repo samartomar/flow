@@ -4,7 +4,7 @@ import json
 import secrets
 import threading
 import wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
@@ -15,8 +15,10 @@ def _samples(body):
     if not boundary.startswith(b"--") or len(boundary) > 128:
         raise ValueError
     header, _, data = fields.partition(b'Content-Type: audio/wav\r\n\r\n')
-    if b'name="file"' not in header or not data.endswith(b"\r\n" + boundary + b"--\r\n"):
+    trailer = b"\r\n" + boundary + b"--\r\n"
+    if b'name="file"' not in header or not data.endswith(trailer):
         raise ValueError
+    data = data[:-len(trailer)]
     with wave.open(io.BytesIO(data), "rb") as wav:
         count = wav.getnframes()
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 16000):
@@ -34,7 +36,10 @@ class _Speech(BaseHTTPRequestHandler):
         pass  # The request path contains the session token.
 
     def do_POST(self):
-        if self.path != self.server.route or self.headers.get("Origin"):
+        host = (self.headers.get("Host") or "").strip().lower()
+        port = self.server.server_port
+        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+                or self.path != self.server.route or self.headers.get("Origin")):
             self.send_error(403)
             return
         try:
@@ -60,8 +65,9 @@ class _Speech(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-class FlowVoice(HTTPServer):
+class FlowVoice(ThreadingHTTPServer):
     """Expose a CPU-only recognizer to native DeskDive."""
+    daemon_threads = True
     def __init__(self, session):
         self.session = session
         self.notice = lambda message: None

@@ -20,17 +20,25 @@ class DesktopLaunch:
         create.restype = wintypes.HANDLE
         self._signal = kernel.SetEvent
         self._signal.argtypes = (wintypes.HANDLE,)
+        self._signal.restype = wintypes.BOOL
         self._wait = kernel.WaitForSingleObject
         self._wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
         self._wait.restype = wintypes.DWORD
         self._close = kernel.CloseHandle
         self._close.argtypes = (wintypes.HANDLE,)
+        self._close.restype = wintypes.BOOL
 
         mutex = kernel.CreateMutexW
         mutex.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
         mutex.restype = wintypes.HANDLE
         self._release = kernel.ReleaseMutex
         self._release.argtypes = (wintypes.HANDLE,)
+        self._release.restype = wintypes.BOOL
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self._allow_foreground = user32.AllowSetForegroundWindow
+        self._allow_foreground.argtypes = (wintypes.DWORD,)
+        self._allow_foreground.restype = wintypes.BOOL
         # Open the signal before the mutex so a repeat launch can queue a
         # reopen even if the first launch has yet to build its window.
         with ExitStack() as resources:
@@ -74,9 +82,7 @@ class DesktopLaunch:
         # foreground permission. If Windows denies it, the request still runs.
         owner, = struct.unpack_from("I", self._owner)
         if owner:
-            allow = ctypes.WinDLL("user32").AllowSetForegroundWindow
-            allow.argtypes = (wintypes.DWORD,)
-            allow(owner)
+            self._allow_foreground(owner)
         if not self._signal(self._event):
             raise ctypes.WinError(ctypes.get_last_error())
         return not self._take_over_if_idle()
@@ -115,7 +121,7 @@ class PosixDesktopLaunch:
 
         self._fcntl = fcntl
         self.folder = Path(folder) if folder is not None else Path.home() / ".flow"
-        self.folder.mkdir(parents=True, exist_ok=True)
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock_path = self.folder / "desktop.lock"
         self.request_path = self.folder / "desktop.open"
         # "a+" and not "w": opening for writing would truncate the running owner's pid
@@ -162,7 +168,9 @@ class PosixDesktopLaunch:
             self.primary = True
             return False
         try:
-            self.request_path.touch()
+            flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(self.request_path, flags, 0o600)
+            os.close(fd)
         except OSError:
             return False
         # The owner may have quit between the lock check and the touch: then nobody will

@@ -1169,7 +1169,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..f2371aa4c3b67c578c8f2055f2d2582fd33500fa
 --- /dev/null
 +++ b/src/desktop/macos/accessibility.m
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,292 @@
 +// The model sees numbered controls, never AX handles, field values or selections.
 +#import <AppKit/AppKit.h>
 +#import <ApplicationServices/ApplicationServices.h>
@@ -1374,7 +1374,10 @@ index 0000000000000000000000000000000000000000..f2371aa4c3b67c578c8f2055f2d2582f
 +    if (!rows.count || ![app isEqual:scopedApp()]) return NULL;
 +    NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
 +    if (!data) return NULL;
-+    *json = strdup([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
++    NSString *jsonString = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
++    const char *utf8 = jsonString ? jsonString.UTF8String : NULL;
++    if (!utf8) return NULL;
++    *json = strdup(utf8);
 +    if (!*json) return NULL;
 +    return CFBridgingRetain([@{@"app":app,@"window":window,@"refs":refs} mutableCopy]);
 +  }
@@ -4331,11 +4334,11 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +static CURRENT: Mutex<Option<Playback>> = Mutex::new(None);
 +
 +pub(crate) fn enabled() -> bool {
-+    CURRENT.lock().unwrap().is_some()
++    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 +}
 +
 +pub fn enable() {
-+    *CURRENT.lock().unwrap() = Some(Playback::default());
++    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Playback::default());
 +}
 +
 +fn words(s: &str) -> Vec<String> {
@@ -4457,13 +4460,13 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +// Buffer deltas until the owner actually settles the turn. A transition
 +// to Listening can also be caused by cancellation, so it isn't a delimiter.
 +pub(crate) fn stage(text: &str) {
-+    if let Some(p) = CURRENT.lock().unwrap().as_mut() {
++    if let Some(p) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
 +        p.pending.push_str(text);
 +    }
 +}
 +
 +pub(crate) fn complete() {
-+    if let Some(p) = CURRENT.lock().unwrap().as_mut() {
++    if let Some(p) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
 +        let buf = std::mem::take(&mut p.pending);
 +        let text = buf.trim();
 +        if !text.is_empty() {
@@ -4496,12 +4499,12 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +}
 +
 +pub fn done(id: u64) {
-+    if let Some(p) = CURRENT.lock().unwrap().as_mut() {
++    if let Some(p) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
 +        p.end(id, Instant::now())
 +    }
 +}
 +pub fn interrupt() {
-+    if let Some(p) = CURRENT.lock().unwrap().as_mut() {
++    if let Some(p) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
 +        p.pending.clear();
 +        if !p.speaking {
 +            return;
@@ -4516,7 +4519,7 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +    let now = Instant::now();
 +    CURRENT
 +        .lock()
-+        .unwrap()
++        .unwrap_or_else(|e| e.into_inner())
 +        .as_ref()
 +        .filter(|p| p.overlaps(now))
 +        .map(|_| now)
@@ -4524,7 +4527,7 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +pub(crate) fn echo(text: &str, onset: Option<Instant>) -> bool {
 +    CURRENT
 +        .lock()
-+        .unwrap()
++        .unwrap_or_else(|e| e.into_inner())
 +        .as_ref()
 +        .is_some_and(|p| p.echo(text, onset.unwrap_or_else(Instant::now)))
 +}
@@ -4533,7 +4536,7 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +        .any(|pair| pair[0] == "stop" && matches!(pair[1].as_str(), "talking" | "speaking"))
 +}
 +pub(crate) fn playing_id() -> Option<u64> {
-+    let lock = CURRENT.lock().unwrap();
++    let lock = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
 +    lock.as_ref()
 +        .filter(|p| p.speaking && p.until.is_some_and(|t| Instant::now() < t))
 +        .map(|p| p.id)
@@ -4544,7 +4547,7 @@ index 0000000000000000000000000000000000000000..ae0b9d295bd1643f9fbfa62641a51961
 +    if !stop_in_speech(&words(text)) {
 +        return false;
 +    }
-+    let mut guard = CURRENT.lock().unwrap();
++    let mut guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
 +    let Some(p) = guard.as_mut() else {
 +        return false;
 +    };
