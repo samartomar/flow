@@ -42,7 +42,17 @@ _MAC_MOD_NAMES = {"ctrl": "ctrl", "alt": "opt", "shift": "shift", "win": "cmd"}
 
 #: What a person may record for a modifier: Windows' four names, and the Mac's for the
 #: same keys, so "ctrl+opt+m" recorded in Home on a Mac is "ctrl+alt+m" in the profile.
-_MOD_ALIASES = {"opt": "alt", "option": "alt", "cmd": "win", "command": "win"}
+_MOD_ALIASES = {
+    "control": "ctrl",
+    "ctl": "ctrl",
+    "opt": "alt",
+    "option": "alt",
+    "cmd": "win",
+    "command": "win",
+}
+
+
+CHORD_NAMES = ("ctrl", "alt", "shift", "win")
 
 
 def describe(mods: int, vk: int, mac: bool = False) -> str:
@@ -191,6 +201,8 @@ KEYS: dict[str, int] = {
     "esc": VK_ESCAPE,
     "backslash": VK_BACKSLASH,
     "\\": VK_BACKSLASH,
+    "semicolon": VK_SEMICOLON,
+    ";": VK_SEMICOLON,
     **{chr(code).lower(): code for code in range(0x41, 0x5B)},
     **{chr(code): code for code in range(0x30, 0x3A)},
 }
@@ -331,3 +343,50 @@ def person_bindings(overrides: dict | None) -> dict[str, tuple[int, int]]:
     front, read the same way. What is not usable is not here, and is said by
     `overridden`."""
     return {action: binding for action, _, binding in parsed_overrides(overrides)}
+
+
+def parse_chord(
+    text, *, allow_aliases: bool = False, allow_fn: bool = False,
+) -> tuple[frozenset | None, str]:
+    """`{"ctrl", "win"}` for "ctrl+win", or `None` and why not.
+
+    Two returns for the reason `parse` has two: the caller has to print what was wrong,
+    and a reason assembled at the call site is one that will eventually disagree with the
+    check that produced it.
+
+    **One modifier is refused**, and it is the refusal worth explaining. A single-modifier
+    "chord" fires every time that key is tapped and released cleanly — and a bare Ctrl tap
+    is a thing hands do constantly while thinking. The result would be a dictation app
+    that starts recording at random, which is a defect nobody would attribute to a
+    setting they typed.
+
+    **Four is refused for the opposite reason**: ctrl+alt+shift+win is not a shape, and a
+    chord that cannot be held is a chord that never fires.
+    """
+    if not isinstance(text, str):
+        return None, "not a string"
+    parts = [p.strip().lower() for p in text.split("+") if p.strip()]
+    if not parts:
+        return None, "empty"
+    if allow_fn and any(part in ("fn", "globe") for part in parts):
+        if len(parts) == 1:
+            return frozenset({"fn"}), ""
+        return None, "fn is a key on its own - it does not join a chord"
+    seen = set()
+    for part in parts:
+        if allow_aliases:
+            part = _MOD_ALIASES.get(part, part)
+        if part not in CHORD_NAMES:
+            return None, f"{_echo(part)} is not a modifier"
+        seen.add(part)
+    if len(seen) < 2:
+        return None, "a chord needs two modifiers"
+    if len(seen) > 3:
+        return None, "a chord of four modifiers cannot be held"
+    return frozenset(seen), ""
+
+
+def describe_chord(mods) -> str:
+    if "fn" in mods:
+        return "fn"
+    return "+".join(name for name in CHORD_NAMES if name in mods)

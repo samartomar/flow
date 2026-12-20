@@ -26,6 +26,7 @@ class TestButtonHolds(unittest.TestCase):
             with self.subTest(button=button):
                 presses = queue.Queue()
                 hold = ButtonHold(presses, button, action=action, end_action=end)
+                hold.start()
                 hold.feed("b", "unbound")
                 hold.feed("b", button)
                 hold.feed("b", button)
@@ -41,19 +42,57 @@ class TestButtonHolds(unittest.TestCase):
             with self.subTest(button=button):
                 presses = queue.Queue()
                 hold = button_hold(presses, button, ask=ask)
+                hold.start()
                 hold.feed("b", button)
                 self.assertEqual(self.drain(presses), ["warm", action])
                 hold.feed("B", button)
                 self.assertEqual(self.drain(presses), [end])
                 self.assertFalse(hasattr(hold, "break_action"))
 
+    def test_feed_ignores_events_until_started_and_after_stop_emits_end_when_held(self):
+        presses = queue.Queue()
+        hold = button_hold(presses, "mouse4")
+        hold.feed("b", "mouse4")
+        self.assertEqual(self.drain(presses), [])
+        self.assertTrue(hold.start())
+        hold.feed("b", "mouse4")
+        self.assertEqual(self.drain(presses), ["warm", "talk"])
+        hold.stop()
+        self.assertFalse(hold.installed)
+        self.assertEqual(self.drain(presses), ["talk-end"])
+        hold.feed("b", "mouse4")
+        self.assertEqual(self.drain(presses), [])
+
+    def test_toggle_gesture_and_diag_trace(self):
+        import tempfile
+        from flow.diag import REFUSED, Diag
+
+        presses = queue.Queue()
+        hold = button_hold(presses, "mouse4", gesture="toggle")
+        hold.start()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "diag.jsonl"
+            diag = Diag(path=path, background=False)
+            hold.trace = diag.write
+            hold.feed("b", "mouse4")
+            self.assertEqual(self.drain(presses), [])
+            hold.feed("B", "mouse4")
+            self.assertEqual(self.drain(presses), ["toggle"])
+            diag.close()
+            self.assertEqual(diag.rejected, 0)
+            written = path.read_text(encoding="utf-8")
+            self.assertNotIn(REFUSED, written)
+            self.assertIn("latch", written)
+
     def test_mac_protocol_carries_only_allowed_button_identity(self):
         helper = Helper("/nonexistent", own_pid=999)
         helper.keys = "ready"
         hotkeys = MacHotkeys(helper)
         hotkeys.chord = ButtonHold(hotkeys.presses, "mouse4")
+        hotkeys.chord.start()
         hotkeys.ask_chord = ButtonHold(hotkeys.presses, "headset_call", action="ask",
                                        end_action="ask-end")
+        hotkeys.ask_chord.start()
         helper._line("b mouse4 17\n")
         self.assertEqual(hotkeys.drain(), ["warm", "talk"])
         helper._line("B mouse4\n")
