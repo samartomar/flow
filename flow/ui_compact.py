@@ -22,6 +22,7 @@ import difflib
 import os
 import queue
 import sys
+import threading
 import time
 import math
 import tkinter as tk
@@ -37,6 +38,7 @@ from . import paint
 from . import glyphs
 from . import outline as outline_mod
 from . import screen as screen_mod
+from .paint import unkey as _unkey
 from .profile import DESIGNS
 from .lexicon import append_pair
 from .session import CONVERSE, DICTATE, REFINE, PasteRun, Session, State
@@ -764,30 +766,6 @@ def _round_rect(c, x1, y1, x2, y2, r, **kw) -> None:
     _tk_round_rect(c, x1, y1, x2, y2, r, **kw)
 
 
-def _unkey(win) -> None:
-    """Take a window off the colour key and off Tk's own alpha, for the
-    layered path.
-
-    Both are answers to the question `GdiCanvas` is now answering, and both
-    get in its way. `-transparentcolor` keys a colour out of whatever is
-    painted, so the pill's own `SHELL` pixels would be punched out of the
-    bitmap we just antialiased; `-alpha` puts the window into
-    `SetLayeredWindowAttributes` mode, and a window in that mode refuses
-    `UpdateLayeredWindow` outright — which photographed as the key colour
-    standing in a solid rectangle where the pill should be. The opacity
-    `-alpha` was carrying is not lost: it moves to the blend's
-    `SourceConstantAlpha` (`GdiCanvas.constant_alpha`).
-
-    Neither attribute exists off Windows, and neither is worth an exception
-    here: this only runs where `paint.available()` already said yes.
-    """
-    for attr, value in (("-transparentcolor", ""), ("-alpha", 1.0)):
-        try:
-            win.attributes(attr, value)
-        except tk.TclError:
-            pass
-
-
 def _capsule_points(x1, y1, x2, y2, inset=0.0) -> list:
     """The stadium as one open point run, from its top-left to its top-right.
 
@@ -1054,7 +1032,9 @@ class CompactPill(tk.Tk):
     #: The Mac's front-app record (`_mac_give_back`): class defaults, so a fixture
     #: built with `__new__` finds real values instead of recursing through Tk.
     mac_last_front = 0
+    mac_last_front_app = ("", "")
     _gave_back = False
+    _mac_give_back_pending = False
     #: Which of `profile.DESIGNS` this class *is* — ui.py:2492's field, and the
     #: same two readers: the menu's `(current)` marker and `switch_design`'s
     #: refusal to rebuild the surface already on screen. Uppercase because
@@ -1149,6 +1129,7 @@ class CompactPill(tk.Tk):
     #: words here" — see there. "" on a fixture, and "" is also the true answer
     #: for a pill whose session has never drafted anything.
     _draft_at_hold = ""
+    _draft_rev_at_hold = None
     #: When the wait above was armed, for its ceiling (`PTT_PASTE_WAIT_SEC`).
     #: `Pill._ptt_wait` is one attribute doing both jobs; here the two flags
     #: already say *which* wait is armed, so this says only when. None is no
@@ -1213,7 +1194,10 @@ class CompactPill(tk.Tk):
     #: words as said, which are what goes in if the CLI does not answer. None when
     #: nothing is on its way.
     _landing = None
+    _landing_gen = 0
+    _landing_id = 0
     _refine_clipboard = False
+    _hand_copied = False
     _refine_target = None
     _next_style = ""
     _dictation_target = None
@@ -1337,6 +1321,11 @@ class CompactPill(tk.Tk):
     _drawn_key = None
     last_silent_blocks: int | None = None
     _snapshot = None
+    _snapshot_sig = None
+    _snapshot_tick = 0
+    _diff_cache = None
+    _surface_focus_seq = 0
+    _profile_save_lock = None
     _failure_card = None
     _failure_dismissed = ""
     _failure_strip_code = ""
@@ -1372,6 +1361,11 @@ class CompactPill(tk.Tk):
         # the person launched Flow from, and after it was "python" — Aqua
         # activates a new Tk app as it starts. `_mac_give_back` returns it.
         self.mac_last_front = mac_front_pid() if sys.platform == "darwin" else 0
+        self.mac_last_front_app = (
+            self._mac_front_identity(self.mac_last_front)
+            if sys.platform == "darwin" else ("", "")
+        )
+        self._profile_save_lock = threading.Lock()
         super().__init__()
         set_icon(self)
         if sys.platform == "darwin":
@@ -1380,7 +1374,7 @@ class CompactPill(tk.Tk):
             # is already loaded: the pill does not decide whether Flow pastes.
             injector = sys.modules.get("flow.inject_mac")
             if injector is not None:
-                injector.last_front = lambda: self.mac_last_front
+                injector.last_front = self._verified_mac_last_front
         self.session = session
         # The session asks this pill for the front window's title when Refine is
         # about to write (`Session.kind_here`); see `_front_title`.
@@ -1575,6 +1569,7 @@ class CompactPill(tk.Tk):
         self._start_tray()
         self._mac_app_hooks()
         if sys.platform == "darwin":
+            self._mac_give_back_pending = True
             self.after(400, self._mac_give_back)
 
         self.after(30, self._tick)
@@ -1827,7 +1822,7 @@ class CompactPill(tk.Tk):
             self._meter_level = self._eased(0.0)
         self._pump_events()
         self._pump_click_utterance()
-        self._sync_failures()
+        self._sync_failures(force=False)
         # Immediately after the drain, and never before it: the words a wait is
         # waiting for arrive as a `draft` event, and `_pump_send` reads the
         # draft the event has just settled.
@@ -1877,8 +1872,46 @@ class CompactPill(tk.Tk):
             self._drawn_key = key
             self._draw()
 
-    def _sync_failures(self) -> None:
+    def _snapshot_signature(self) -> tuple:
+        s = self.session
+        failures = getattr(s, "failures", None)
+        fail_sig = tuple(
+            (f.get("code", ""), f.get("level", 0), f.get("holding", False))
+            if isinstance(f, dict) else id(f)
+            for f in failures
+        ) if isinstance(failures, (list, tuple)) else (id(failures),)
+        jobs = getattr(s, "jobs", None)
+        job_count = len(jobs) if isinstance(jobs, (list, tuple, dict, set)) else 0
+        return (
+            getattr(s, "state", None),
+            getattr(s, "mode", None),
+            bool(self.armed),
+            bool(self._handsfree),
+            bool(self._press_talking),
+            bool(self._panel_open),
+            self._panel_mode,
+            bool(self._hidden),
+            bool(self.pinned),
+            self.paste_target,
+            getattr(s, "target_app", ""),
+            getattr(s, "error_note", ""),
+            getattr(s, "loading", False),
+            getattr(s, "speech_ready", None),
+            getattr(s, "mic_gone", False),
+            fail_sig,
+            job_count,
+            self._tray is not None,
+        )
+
+    def _sync_failures(self, *, force: bool = True) -> None:
         """Render the core snapshot's strip and card, adding no rules of our own."""
+        sig = self._snapshot_signature()
+        if not force and self._snapshot is not None and sig == self._snapshot_sig \
+                and self._snapshot_tick < 10:
+            self._snapshot_tick += 1
+            return
+        self._snapshot_sig = sig
+        self._snapshot_tick = 0
         snap = build_snapshot(self.session, self)
         self._snapshot = snap
         failures = snap["failures"]
@@ -1967,7 +2000,7 @@ class CompactPill(tk.Tk):
         self.desktop = _virtual_desktop(sw, sh)
         # Windows may change DPI after the initial placement or a drag. Wait
         # for release so the pointer keeps the same grab offset throughout.
-        if isinstance(self.paint, paint.GdiCanvas) and self._press_at is None:
+        if isinstance(self.paint, (paint.GdiCanvas, paint.ScaledCanvas)) and self._press_at is None:
             scale = paint.scale_for(self)
             if scale != self.k:
                 centre = self._shell_xy[0] + self.dev(self._row_x() + SPLIT_W / 2)
@@ -1975,7 +2008,10 @@ class CompactPill(tk.Tk):
                 self.k = scale
                 self._saved_row_anchor = centre - self.dev(SPLIT_W / 2)
                 self._capsule_y = middle - self.dev(PILL_H / 2)
-                self.paint.resize(self._shell_w, self._shell_h, scale=scale)
+                if isinstance(self.paint, paint.GdiCanvas):
+                    self.paint.resize(self._shell_w, self._shell_h, scale=scale)
+                else:
+                    self.paint._k = float(scale)
                 self._sync_shell(reposition=True)
                 self._drawn_key = None
 
@@ -2411,8 +2447,11 @@ class CompactPill(tk.Tk):
                         self._open_panel()
             elif ev.kind == "reply":
                 if self._mac_workspace():
-                    if self._landing is not None and ev.text:
-                        self._land(ev.text)
+                    if self._landing is not None:
+                        if ev.text:
+                            self._land(ev.text)
+                        else:
+                            self._clear_landing()
                     continue
                 window = vars(self.session).get("flow_window")
                 if (self.session.mode == CONVERSE and window is not None) \
@@ -2441,6 +2480,8 @@ class CompactPill(tk.Tk):
                     # nowhere. Esc is "not looking right now", not "never tell
                     # me" — the question was asked from this surface.
                     self._open_panel()
+                elif not self.panel_flows and self._landing is not None:
+                    self._clear_landing()
             elif ev.kind == "mode":
                 self._close_panel()
             elif ev.kind == "error":
@@ -2459,9 +2500,11 @@ class CompactPill(tk.Tk):
                     # no text. Notes that are not this stay unread: the
                     # failure arrives as an `error`, and the rest have no
                     # surface the artboards draw.
+                    self._clear_landing()
                     self._panel_failed = True
                     self._panel_result = ev.text
                 else:
+                    self._clear_landing()
                     # Every other failure, and the same two with no panel to
                     # hold them. A flash with no sentence is a colour nobody can
                     # report (`ERROR_FRAMES`).
@@ -2519,6 +2562,7 @@ class CompactPill(tk.Tk):
                     # slash and the red ring persist until a capture answers.
                     self.armed = False
                     self._mic_gone = True
+                    self._dictation_target = None
                     # Hands-free is over with it: the flag claims a capture is
                     # running, and a device that left cannot answer the next
                     # double tap correctly if the flag still says it is up.
@@ -2561,7 +2605,7 @@ class CompactPill(tk.Tk):
                 # A Refine that grew its piece (decisions.md 2026-11-24) answers with
                 # this, not a `reply`: the landing the release decided is spent, and
                 # left set it would put the next answer into the window.
-                self._landing = None
+                self._clear_landing()
             elif ev.kind == "note" and ev.text.startswith(SAID_NOTES):
                 if ev.text.startswith("skipping "):
                     self._say(RETRY_AGENT)
@@ -2586,8 +2630,7 @@ class CompactPill(tk.Tk):
         # A growing piece can finish with only a notice (unchanged or
         # no longer editable). Retire its reservation after all events drain.
         if self._mac_workspace() and self._landing is not None and not self.session.agent_busy:
-            self._landing = None
-            self._refine_clipboard = False
+            self._clear_landing()
 
     def _pump_send(self) -> None:
         """Fire the release's armed send, once there is something to send it.
@@ -2636,7 +2679,7 @@ class CompactPill(tk.Tk):
                 if self.session.draft.revision != self._handsfree_revision:
                     self._land_handsfree()
                 return
-            if not self.session.draft.text.strip() or self.session.draft.text == self._draft_at_hold:
+            if not self._draft_changed_since_hold():
                 self._restore_click_mode()
                 if not self.panel_flows and self._strip_is_free():
                     # Sound came in and no words came out, and the session has not
@@ -2732,15 +2775,13 @@ class CompactPill(tk.Tk):
             finally:
                 self._restore_click_mode()
             return
-        self._refine_clipboard = route == "clipboard"
+        self._arm_landing(self.paste_target, self.session.draft.text,
+                          clipboard=(route == "clipboard"))
         self.session.refine_says_more = False
         self.session.refine_lands = not self._refine_clipboard
-        destination = (self.paste_target, self.session.draft.text)
         self.session.send()
-        if self.session.agent_busy:
-            self._landing = destination
-        else:
-            self._refine_clipboard = False
+        if not self.session.agent_busy:
+            self._clear_landing()
         self._restore_click_mode()
 
     def _ask(self) -> None:
@@ -2770,7 +2811,7 @@ class CompactPill(tk.Tk):
         if self.session.mode == CONVERSE and window is not None:
             # A mode selected from the menu can still reach the old hold
             # path. Release prepares an editable question, just like the mic.
-            self._landing = None
+            self._clear_landing()
             self._draft_question(window)
             self._restore_click_mode()
             return
@@ -2785,13 +2826,15 @@ class CompactPill(tk.Tk):
                 # (`Session._route_paste`), or it was nothing at all. Either way there
                 # is no dictation here to rewrite, and asking would refuse out loud on
                 # top of the change's own line.
-                self._landing = None
+                self._clear_landing()
                 self._restore_click_mode()
                 return
             said = self.session.draft.text or self._last_draft
             self._panel_mode = self.session.mode
-            self._landing = ((self.paste_target, said)
-                             if self.session.mode == REFINE else None)
+            if self.session.mode == REFINE:
+                self._arm_landing(self.paste_target, said)
+            else:
+                self._clear_landing()
             self._panel_heard = said
             self._panel_heard_final = True
             self._panel_result = ""
@@ -2887,6 +2930,33 @@ class CompactPill(tk.Tk):
             self._deliver(text, submit=submit, typed=True)
         else:
             self._show_heard()
+
+    def _arm_landing(self, target, said: str, *, clipboard: bool = False) -> int:
+        self._landing_gen += 1
+        self._landing_id = self._landing_gen
+        self._landing = (target, said)
+        self._refine_clipboard = clipboard
+        return self._landing_gen
+
+    def _clear_landing(self) -> None:
+        self._landing_gen += 1
+        self._landing = None
+        self._refine_clipboard = False
+
+    def _draft_changed_since_hold(self) -> bool:
+        draft = self.session.draft
+        text = getattr(draft, "text", "")
+        if not isinstance(text, str) or not text.strip():
+            return False
+        if text != self._draft_at_hold:
+            return True
+        rev = getattr(draft, "revision", None)
+        if (self._draft_rev_at_hold is not None
+                and isinstance(rev, int) and not isinstance(rev, bool)
+                and isinstance(self._draft_rev_at_hold, int)
+                and not isinstance(self._draft_rev_at_hold, bool)):
+            return rev != self._draft_rev_at_hold
+        return False
 
     def _target_landing_probe(self):
         if self.landing_probe is not None:
@@ -2986,7 +3056,7 @@ class CompactPill(tk.Tk):
                 return
             # A pin probes its own editor after it comes forward, never
             # the History button or the page the user is reading.
-            refusal = ("" if mac and self.pinned else
+            refusal = ("" if self.pinned and self.paste_target == self.pinned else
                        landing.check(self._target_landing_probe(), self.paste_target))
             if refusal:
                 problem = ("not pasted: Secure Keyboard Entry is on"
@@ -2995,7 +3065,7 @@ class CompactPill(tk.Tk):
                 _copy_to_clipboard(self, text)
                 self._recover = RECOVER_FRAMES
                 self._remember_landing_failure(refusal)
-                self._handed_over(text, problem)
+                self._handed_over(text, problem, copied=True)
                 return
             # Passed only when it is true, the idiom ui.py:3803-3806 keeps for
             # the same reason: a handler written before the flag existed —
@@ -3016,7 +3086,9 @@ class CompactPill(tk.Tk):
                 if isinstance(joined, str):
                     text = joined
                 hook.touched = False
+            self._hand_copied = False
             problem = self._hand(text, self.paste_target, **extra)
+            hand_copied, self._hand_copied = self._hand_copied, False
             if problem and typed and self._pin_lost_during_capture and not self.pinned:
                 # The pin closed between target polling and the handover.
                 # Keep this phrase with the rest of the undelivered run.
@@ -3033,7 +3105,7 @@ class CompactPill(tk.Tk):
                     self._flash = FLASH_FRAMES
             else:
                 self._clear_landing_failures()
-            self._handed_over(text, problem,
+            self._handed_over(text, problem, copied=hand_copied,
                               window=self.paste_target if hook is not None else None,
                               submitted=submit)
             if not problem and getattr(self.session, "mode", DICTATE) == DICTATE:
@@ -3074,7 +3146,9 @@ class CompactPill(tk.Tk):
                 self._remember_landing_failure(refusal)
                 self._handed_over(text, problem, window=None)
                 return problem
+            self._hand_copied = False
             problem = self._hand(text, target)
+            hand_copied, self._hand_copied = self._hand_copied, False
             if "secure keyboard entry" in problem.lower():
                 self._recover = RECOVER_FRAMES
                 self._remember_landing_failure(landing.SECURE_INPUT)
@@ -3083,7 +3157,10 @@ class CompactPill(tk.Tk):
                 self._remember_landing_failure(landing.NOT_PASTED)
             else:
                 self._clear_landing_failures()
-            self._handed_over(text, problem, window=None)
+            if hand_copied:
+                self._handed_over(text, problem, copied=True, window=None)
+            else:
+                self._handed_over(text, problem, window=None)
             return problem
         problem = _copy_to_clipboard(self, text)
         self._handed_over(text, problem or "", copied=True)
@@ -3318,7 +3395,7 @@ class CompactPill(tk.Tk):
             # foreground here would leave `_hand` nothing to hand back to.
             back = (self._last_front or self.paste_target) if self.pinned \
                 else self.paste_target
-            if back:
+            if back and (not self.pinned or window_alive(back)):
                 _user32.SetForegroundWindow(back)
             return
         held = modifiers_held(self.hotkeys)
@@ -3427,13 +3504,29 @@ class CompactPill(tk.Tk):
         if time.perf_counter() - self._press_at < PILL_HOLD_SEC:
             return
         if self._split_press:
-            if self._split_press not in (REFINE, CONVERSE) or not self._capture_workspace():
+            hit = self._split_press
+            if hit == DICTATE:
+                self._split_press = ""
+                if self.session.mode != DICTATE:
+                    self._click_return_mode = self.session.mode
+                    self.session.toggle_mode(to=DICTATE)
+                    self._talk_start()
+                    self._click_utterance = True
+                    if not self._press_talking:
+                        self._restore_click_mode()
+                        self._press_at = None
+                else:
+                    self._talk_start()
+                    if not self._press_talking:
+                        self._press_at = None
                 return
-            # Release ends the hold without also starting hands-free.
-            mode, self._split_press = self._split_press, ""
-            self._toggle_capture(mode, compact=True, hold=True)
-            if not self._press_talking:
-                self._press_at = None
+            if hit in (REFINE, CONVERSE):
+                # Release ends the hold without also starting hands-free.
+                self._split_press = ""
+                self._toggle_capture(hit, compact=True, hold=True)
+                if not self._press_talking:
+                    self._press_at = None
+                return
             return
         self._talk_start()
         if not self._press_talking:
@@ -3472,6 +3565,30 @@ class CompactPill(tk.Tk):
         else:
             self._on_hover(event)
 
+    def _save_profile(self, profile) -> None:
+        if profile is None:
+            return
+        if "tk" in vars(self):
+            lock = self._profile_save_lock
+            def write() -> None:
+                try:
+                    if lock is not None:
+                        with lock:
+                            profile.save()
+                    else:
+                        profile.save()
+                except Exception:
+                    pass
+            try:
+                threading.Thread(target=write, daemon=True).start()
+            except Exception:
+                pass
+            return
+        try:
+            profile.save()
+        except Exception:
+            pass
+
     def _on_enter(self, e=None) -> None:
         first = not self._hovering
         self._hovering = True
@@ -3482,10 +3599,7 @@ class CompactPill(tk.Tk):
             self._split_hint = not bool(getattr(profile, "split_hint_seen", False))
             if self._split_hint and profile is not None:
                 profile.split_hint_seen = True
-                try:
-                    profile.save()
-                except Exception:
-                    pass
+                self._save_profile(profile)
         if self._hover_part and not self._split_tooltip_visible \
                 and self._split_open_at is None:
             self._split_open_at = time.perf_counter() + SPLIT_OPEN_SEC
@@ -3614,7 +3728,11 @@ class CompactPill(tk.Tk):
         rects = self._split_rects()
         part = self._hover_part
         centre = (rects[0][1][0] + rects[0][1][2]) / 2
-        if self._desktop_surface():
+        if part == "pin" and (self._compact_meter_visible() or (
+                not self._desktop_surface() and not self.lite)):
+            mark = self._primary_mark_rect()
+            centre = (mark[0] + mark[2]) / 2 - self._row_x()
+        elif self._desktop_surface():
             centre = rects[0][1][0] + MAC_CONTROL_X.get(part, 25)
         else:
             for mode, rect, _ in rects:
@@ -3694,6 +3812,28 @@ class CompactPill(tk.Tk):
         chosen = getattr(self.hotkeys, "chosen", None)
         return chosen.get(action, "") if isinstance(chosen, dict) else ""
 
+    def _borrow_foreground(self) -> tuple[int, int]:
+        previous = foreground_hwnd() if self.no_activate else 0
+        seq = self._surface_focus_seq
+        if self.no_activate:
+            _user32.SetForegroundWindow(toplevel_hwnd(self))
+        return previous, seq
+
+    def _release_borrowed_foreground(self, previous: int, seq: int) -> None:
+        if (self.no_activate and previous and self._surface_focus_seq == seq
+                and foreground_hwnd() == toplevel_hwnd(self)):
+            _user32.SetForegroundWindow(previous)
+
+    @staticmethod
+    def _destroy_transient_menu(menu) -> None:
+        if getattr(menu, "_transient", False) and getattr(menu, "popup", None) is None:
+            destroy = getattr(menu, "destroy", None)
+            if callable(destroy):
+                try:
+                    destroy()
+                except tk.TclError:
+                    pass
+
     def _open_capsule_menu(self, mode: str, *, section: str = "") -> None:
         # The menu takes the place of the chevron tooltip.
         self._split_open_at = None
@@ -3702,6 +3842,7 @@ class CompactPill(tk.Tk):
         menu = vars(self).get("_menu") if root else None
         if menu is None:
             menu = self._pill_menu()
+            menu._transient = True
         else:
             menu.delete(0, "end")
         self._capsule_menu = menu
@@ -3744,15 +3885,13 @@ class CompactPill(tk.Tk):
         except (tk.TclError, AttributeError, TypeError, ValueError):
             w, h = 252, 200
         x, y = self._capsule_menu_origin(mode, w, h)
-        previous = foreground_hwnd() if self.no_activate else 0
-        if self.no_activate:
-            _user32.SetForegroundWindow(toplevel_hwnd(self))
+        previous, seq = self._borrow_foreground()
         try:
             menu.tk_popup(x, y)
         finally:
             menu.grab_release()
-            if previous:
-                _user32.SetForegroundWindow(previous)
+            self._release_borrowed_foreground(previous, seq)
+            self._destroy_transient_menu(menu)
 
     def _override_style(self, key):
         self._next_style = key
@@ -3799,7 +3938,7 @@ class CompactPill(tk.Tk):
             return False
         self.session.send(writing_style=key)
         if self.session.agent_busy:
-            self._landing = (target, said)
+            self._arm_landing(target, said)
         return True
 
     def _activate_capsule(self, mode: str) -> None:
@@ -3845,6 +3984,7 @@ class CompactPill(tk.Tk):
             self.session.toggle_mode(to=capture_mode)
         if local:
             self._draft_at_hold = self.session.draft.text
+            self._draft_rev_at_hold = getattr(self.session.draft, "revision", None)
             self._editor_revision = self.session.draft.revision
         if local and not hold:
             self._toggle()
@@ -3901,11 +4041,14 @@ class CompactPill(tk.Tk):
             cancel(self)
             return
         self._dictation_target = None
+        self._clear_landing()
         if not self._press_talking and not self._click_utterance:
             self._close_panel()
             return
         draft = getattr(self.session.draft, "text", "")
-        gained = draft if isinstance(draft, str) and draft != self._draft_at_hold else ""
+        gained = (draft if isinstance(draft, str)
+                  and (draft != self._draft_at_hold or self._draft_changed_since_hold())
+                  else "")
         self._handsfree = False
         self._cancelled_words = self._hold_words or gained
         if self._cancelled_words:
@@ -4060,6 +4203,7 @@ class CompactPill(tk.Tk):
         # against: what is in there *now* was not said into this hold.
         if not self._handsfree or self._dictation_target is None:
             self._draft_at_hold = self.session.draft.text
+            self._draft_rev_at_hold = getattr(self.session.draft, "revision", None)
         self._recover = 0  # a hold ends the launch notice: seen, and moved on
         self._hold_words = ""
         window_ask = self.session.mode == CONVERSE and vars(self.session).get("flow_window") is not None
@@ -4147,7 +4291,7 @@ class CompactPill(tk.Tk):
         # Keep the original baseline until that final is in, so silence cannot
         # send an older draft or leave the borrowed mode stuck.
         words = bool(pending or self.session.busy or self.session.worker.results_waiting is True
-                     or (draft.strip() and draft != self._draft_at_hold))
+                     or self._draft_changed_since_hold())
         read_audio = getattr(self.session, "hold_audio", None)
         audio = read_audio() if callable(read_audio) else None
         if self.trace is not None:
@@ -4224,6 +4368,7 @@ class CompactPill(tk.Tk):
             self._handsfree = True
             if self._mac_workspace():
                 self._draft_at_hold = self.session.draft.text
+                self._draft_rev_at_hold = getattr(self.session.draft, "revision", None)
                 self._begin_dictation_style()
             self._pin_lost_during_capture = False
             self._handsfree_run = object()
@@ -4272,6 +4417,7 @@ class CompactPill(tk.Tk):
             self._notice = 0
             self._notice_action = self._notice_action_label = ""
         if why:
+            self._dictation_target = None
             self.session.pause()
             self._say(why)
             return
@@ -4348,6 +4494,8 @@ class CompactPill(tk.Tk):
         read as a press on a capsule and started a hold instead of copying.
         """
         previous, self._focus_before_click = self._focus_before_click, None
+        self._split_press = ""
+        self._press_at = None
         if previous is not None:
             try:
                 if self.focus_get() is self:
@@ -4632,27 +4780,45 @@ class CompactPill(tk.Tk):
             from .windows_mac import front_surface
 
             home = front_surface() == "home"
-        if back != pinned and not bring_forward(pinned):
+        brought = back != pinned
+        if brought and (not bring_forward(pinned)
+                        or (sys.platform != "darwin" and foreground_hwnd() != pinned)):
             if extra.get("remove"):
                 return f"{verb}: {_OS} would not switch to {self.pinned_name}"
             return (f"{verb}: {_OS} would not switch to {self.pinned_name}"
                     " - click it, then Paste last")
+        keys_sent = False
         try:
-            if sys.platform == "darwin" and not self.lite and not extra.get("remove"):
+            if not self.lite and not extra.get("remove"):
                 refusal = landing.check(self._target_landing_probe(), pinned)
                 if refusal:
                     _copy_to_clipboard(self, text)
+                    self._hand_copied = True
                     return ("not pasted: Secure Keyboard Entry is on"
                             if refusal == landing.SECURE_INPUT else
                             "not pasted: no focused editable element")
-            return self.on_send(text, window, **extra) or ""
+            problem = self.on_send(text, window, **extra) or ""
+            keys_sent = not problem
+            return problem
         finally:
-            if back and back != pinned and (home or not owned_by_flow(back)):
-                time.sleep(PIN_SETTLE_SEC)
-                # Only while the pinned window still has it: one you picked
-                # while the keys were landing is newer than where you were.
-                if foreground_hwnd() == pinned:
-                    bring_forward(back)
+            if back and back != pinned:
+                if keys_sent and (home or not owned_by_flow(back)):
+                    self._schedule_pin_restore(back, pinned)
+                elif home:
+                    self._finish_pin_restore(back, pinned)
+
+    def _schedule_pin_restore(self, back, pinned) -> None:
+        if "tk" in vars(self) or callable(vars(self).get("after")):
+            self.after(round(PIN_SETTLE_SEC * 1000),
+                       lambda: self._finish_pin_restore(back, pinned))
+            return
+        self._finish_pin_restore(back, pinned)
+
+    def _finish_pin_restore(self, back, pinned) -> None:
+        # Only while the pinned window still has it: one you picked
+        # while the keys were landing is newer than where you were.
+        if foreground_hwnd() == pinned:
+            bring_forward(back)
 
     @staticmethod
     def _failure_title(card, name="", mic_name="Microphone"):
@@ -4727,12 +4893,14 @@ class CompactPill(tk.Tk):
         m.add_command(label="Hide the pill for an hour", command=self._hide_for_hour)
 
     def _open_library(self, tab) -> None:
+        self._surface_focus_seq += 1
         window = self.session.flow_window
         window.open(tab)
         if vars(window).get("in_home"):
             window.dock_in_home()
 
     def _open_notes(self) -> None:
+        self._surface_focus_seq += 1
         window = vars(self.session).get("flow_window")
         if window is not None:
             if sys.platform == "darwin" and callable(getattr(type(window), "open_notes_shortcut", None)):
@@ -4835,6 +5003,7 @@ class CompactPill(tk.Tk):
             m.add_command(label="Edit perspectives…", command=lambda: self._open_home("perspectives"))
 
     def _open_transforms(self, key="tx:palette"):
+        self._surface_focus_seq += 1
         from .transforms import request
         if getattr(self.session, "capturing", False) is True:
             self._say("Finish recording before opening Transforms.")
@@ -4856,6 +5025,7 @@ class CompactPill(tk.Tk):
         it does not: a menu row that does nothing is the failure this whole
         window exists to end.
         """
+        self._surface_focus_seq += 1
         home = getattr(self.session, "home", None)
         if home is None:
             self._say("Flow Home is not available in this session")
@@ -4885,9 +5055,7 @@ class CompactPill(tk.Tk):
         # line are the values of now, not of when the menu was first made.
         self._menu.delete(0, "end")
         self._populate_menu(self._menu)
-        previous = foreground_hwnd() if self.no_activate else 0
-        if self.no_activate:
-            _user32.SetForegroundWindow(toplevel_hwnd(self))
+        previous, seq = self._borrow_foreground()
         x, y = e.x_root, e.y_root
         if sys.platform == "darwin":
             x, y = self._mac_menu_origin(x)
@@ -4895,8 +5063,7 @@ class CompactPill(tk.Tk):
             self._menu.tk_popup(x, y)
         finally:
             self._menu.grab_release()  # the documented idiom; cheap insurance
-            if previous:
-                _user32.SetForegroundWindow(previous)
+            self._release_borrowed_foreground(previous, seq)
 
     # -- the tray ------------------------------------------------------------
 
@@ -4950,6 +5117,32 @@ class CompactPill(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
+    @staticmethod
+    def _mac_front_identity(pid: int) -> tuple[str, str]:
+        if not pid:
+            return ("", "")
+        try:
+            from .windows_mac import app_names
+            names = app_names(int(pid))
+            if isinstance(names, (tuple, list)) and len(names) >= 2:
+                return (names[0] or "", names[1] or "")
+        except Exception:
+            pass
+        return ("", "")
+
+    def _verified_mac_last_front(self) -> int:
+        pid = int(self.mac_last_front or 0)
+        if not pid:
+            return 0
+        recorded = self.mac_last_front_app
+        if any(recorded):
+            current = self._mac_front_identity(pid)
+            if any(current) and current != recorded:
+                self.mac_last_front = 0
+                self.mac_last_front_app = ("", "")
+                return 0
+        return pid
+
     def _mac_give_back(self) -> None:
         """Hand the front back to the app Flow's start took it from, then keep
         track of the last app in front that was not Flow.
@@ -4966,16 +5159,20 @@ class CompactPill(tk.Tk):
         then this pid — `mac_activate(pill.mac_last_front)` before the Cmd-V.
         Polled at 4 Hz on Tk's own clock: an app switch is a human act.
         """
-        if not self._alive:
+        if not self._alive or (self._hidden and self._gave_back):
+            self._mac_give_back_pending = False
             return
         mine = os.getpid()
         front = mac_front_pid()
-        if front == mine and self.mac_last_front and self.mac_last_front != mine \
+        target_pid = self._verified_mac_last_front()
+        if front == mine and target_pid and target_pid != mine \
                 and not self._gave_back:
-            mac_activate(self.mac_last_front)
+            mac_activate(target_pid)
         self._gave_back = True
         if front and front != mine:
             self.mac_last_front = front
+            self.mac_last_front_app = self._mac_front_identity(front)
+        self._mac_give_back_pending = True
         self.after(250, self._mac_give_back)
 
     def _reopen(self) -> None:
@@ -5089,6 +5286,10 @@ class CompactPill(tk.Tk):
         # draw and the pill would come back invisible. `_open_box` learned the
         # same thing on `<Map>`; this is the one place the key cannot see.
         self._drawn_key = None
+        if (sys.platform == "darwin" and self._alive and not self._mac_give_back_pending
+                and ("tk" in vars(self) or callable(vars(self).get("after")))):
+            self._mac_give_back_pending = True
+            self.after(250, self._mac_give_back)
 
     def _drain_tray(self) -> None:
         """What the icon decided, acted on from Tk's own thread — the only
@@ -5133,7 +5334,21 @@ class CompactPill(tk.Tk):
         if path is None:
             return
         request = Path(path).parent / "restart.request"
-        request.write_text("restart\n", encoding="utf-8")
+        tmp = Path(path).parent / f".restart.request.{os.getpid()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            if not request.is_symlink():
+                fd = os.open(tmp, flags, 0o600)
+                try:
+                    os.write(fd, b"restart\n")
+                finally:
+                    os.close(fd)
+                os.replace(tmp, request)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         self.quit_app()
 
     # -- the standalone box --------------------------------------------------
@@ -5165,6 +5380,7 @@ class CompactPill(tk.Tk):
         Enter, or a click anywhere else (`FocusOut`, which a no-activate
         window could never offer, is exactly what taking focus buys).
         """
+        self._surface_focus_seq += 1
         # Replace, not close: the caller has already set the new box's state
         # (`_palette`), which `_close_box` would wipe along with the old
         # window. One at a time still holds.
@@ -5569,13 +5785,14 @@ class CompactPill(tk.Tk):
             return
         holds = prefs.get(app) != "draft"
         prefs[app] = "draft" if holds else "paste"
-        try:
-            profile.save()
-        except Exception:
-            pass
+        self._save_profile(profile)
         name = app.rsplit(".", 1)[0]
         self._say(f"{name}: your words wait as a draft - send with the send key or say boom"
                   if holds else f"{name}: your words go in at once")
+
+    def _reset_refine_card_state(self) -> None:
+        self._changes_open = False
+        self._refine_outcome = None
 
     def _show_draft(self) -> None:
         """Put the held draft on the card, for the window it is meant for."""
@@ -5584,6 +5801,7 @@ class CompactPill(tk.Tk):
         if self._mac_workspace():
             self._expand_draft()
             return
+        self._reset_refine_card_state()
         self._panel_mode = DRAFTING
         self._panel_heard = self.session.draft.text
         self._panel_heard_final = True
@@ -5603,8 +5821,9 @@ class CompactPill(tk.Tk):
         if state == State.REFINING or not (said or "").strip():
             self._show_draft()
             return
+        self._reset_refine_card_state()
         self._drafting = self._drafting if self._drafting is not None else self.paste_target
-        self._landing = (self.paste_target, said)
+        self._arm_landing(self.paste_target, said)
         self._panel_mode = DRAFTING
         self._panel_heard = said
         self._panel_heard_final = True
@@ -5629,6 +5848,7 @@ class CompactPill(tk.Tk):
 
     def _show_piece(self) -> None:
         self._outcome_until = 0.0
+        self._changes_open = False
         kind = kinds.get(getattr(self.session, "refine_kind", kinds.PROMPT))
         self._card_title = f"Still writing this {kind.label.lower()}"
         self._panel_mode = REFINE_PIECE
@@ -5664,7 +5884,7 @@ class CompactPill(tk.Tk):
             self._panel_heard = (f"{changes} changes." if changes != 1 else "One change.")
         self._open_panel()
 
-    def _land(self, text: str, failed: str = "") -> None:
+    def _land(self, text: str, failed: str = "", *, request_id: int | None = None) -> None:
         """Put a Refine where it was said, or say why it is somewhere else.
 
         **This replaces the panel, the Send button and the second action**
@@ -5687,8 +5907,15 @@ class CompactPill(tk.Tk):
           dropped into a window that was not the one it was written for is the paste
           `inject.paste` exists to refuse. It is kept as what Paste last pastes.
         """
+        if self._landing is None:
+            return
+        expected = self._landing_id if request_id is None else request_id
+        if expected != self._landing_gen:
+            self._clear_landing()
+            return
         target, said = self._landing
-        self._landing = None
+        clipboard = self._refine_clipboard
+        self._clear_landing()
         if self._drafting is not None:
             # A Refine of a held draft comes back into the draft, not onto the page.
             self.session.draft.set(said if failed else text)
@@ -5702,8 +5929,7 @@ class CompactPill(tk.Tk):
         if not words.strip():
             self._say(_clip(failed or "nothing came back"), ERROR_FRAMES)
             return
-        if self._mac_workspace() and self._refine_clipboard:
-            self._refine_clipboard = False
+        if self._mac_workspace() and clipboard:
             problem = _copy_to_clipboard(self, words)
             self._handed_over(words, problem or "", copied=True)
             self._say(problem or ("Rewrite failed · Original copied" if failed else COPIED_TEXT))
@@ -5750,7 +5976,8 @@ class CompactPill(tk.Tk):
         band's height depend on whether the answer happened to contain a
         descender.
         """
-        cached = self._line_h.get(spec)
+        line_hs = vars(self).setdefault("_line_h", {})
+        cached = line_hs.get(spec)
         if cached is not None:
             return cached
         h = LINE_NOMINAL
@@ -5760,7 +5987,7 @@ class CompactPill(tk.Tk):
                 h = max(1, int(round(measure("Ag", spec)[1])))
             except Exception:
                 h = LINE_NOMINAL
-        self._line_h[spec] = h
+        line_hs[spec] = h
         return h
 
     def _panel_layout(self) -> _Layout:
@@ -5817,8 +6044,9 @@ class CompactPill(tk.Tk):
                     result_tag_y = y
                     y += TAG_GAP
             result_y = y
-            if card and result and self._changes_open and self._refine_outcome:
-                rows = self._diff_rows(result_cap)
+            if (card and result and self._panel_mode == REFINE_OUTCOME
+                    and self._changes_open and self._refine_outcome):
+                rows = self._diff_rows(max(1, result_cap))
                 result = "\n".join(" ".join(item[1] for item in row) for row in rows)
                 y += 16
             y += _lines(result) * line_h
@@ -5877,6 +6105,7 @@ class CompactPill(tk.Tk):
         answer rather than leaving a ten-line result drawn past the bottom of
         a 234 px window.
         """
+        self._surface_focus_seq += 1
         self._dismiss_pill_menu()
         self._panel_open = True
         self._sync_shell()
@@ -5895,6 +6124,7 @@ class CompactPill(tk.Tk):
         self._panel_open = False
         self._ask_pending = False
         self._outcome_until = 0.0
+        self._changes_open = False
         # The one door, so the one place the session is told a Refine result has gone
         # from the screen (`Session.end_refine`). Without it a Send that does not
         # begin with a hold - the `send` key, the spoken trigger after hands-free
@@ -6479,6 +6709,7 @@ class CompactPill(tk.Tk):
     def _show_job(self, job) -> None:
         """Put `job` on the card: where it stands, and what it wants or what it did."""
         from .jobs import DONE, NEEDS_YOU, WORKING
+        self._reset_refine_card_state()
         self._job = job.num
         self._panel_mode = JOB
         where = {NEEDS_YOU: "needs you", WORKING: "working", DONE: "done"}.get(
@@ -6518,6 +6749,7 @@ class CompactPill(tk.Tk):
             if self._panel_result == self._busy_text:
                 self._panel_result = ""
             return
+        self._reset_refine_card_state()
         self._panel_mode = CONVERSE
         self._card_title = "Still answering your last question"
         self._panel_heard = "Ask again when it’s done, or stop it now."
@@ -6758,6 +6990,9 @@ class CompactPill(tk.Tk):
             # while the CLI is out - whose seconds are the one thing here that
             # moves on its own, once a second, for as long as a call is waiting.
             self._result_tag(), self._waiting_line(), self._eye(),
+            self._row_offset, self._group_inset(),
+            self._split_tooltip(), self._busy_shown(),
+            self._app_settings_rows() if self._panel_mode == APP_SETTINGS else None,
             (self.paste_target, self.pinned_name, getattr(session, "target_app", ""))
             if self._panel_open else None,
         )
@@ -6788,7 +7023,7 @@ class CompactPill(tk.Tk):
             self._sync_shell()
             layout = self._panel_layout()
             self._draw_panel(c, layout)
-            self._draw_split(c)
+            self._draw_split(c, sync_shell=False)
             if self._notice_visible():
                 self._draw_notice(c)
             self._present()
@@ -6901,8 +7136,9 @@ class CompactPill(tk.Tk):
             from .pill_menu import deskdive_mark
             deskdive_mark(c, origin + MAC_CONTROL_X["desktop"], y + 17)
 
-    def _draw_split(self, c) -> None:
-        self._sync_shell()
+    def _draw_split(self, c, *, sync_shell: bool = True) -> None:
+        if sync_shell:
+            self._sync_shell()
         if self._idle_bar():
             grouped = bool(self._desktop_surface())
             _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2,
@@ -7063,10 +7299,20 @@ class CompactPill(tk.Tk):
         # still gets the nominal number.
         # A Mac only: Windows Lite keeps the nominal width it has always had.
         if sys.platform == "darwin" and getattr(self, "paint", None) is not None:
-            try:
-                return int(tkfont.Font(font=spec).measure(text))
-            except (tk.TclError, RuntimeError):
-                pass
+            fn = self._tk_measure(spec)
+            if fn is not None:
+                try:
+                    return int(fn(text))
+                except (tk.TclError, RuntimeError):
+                    fonts = vars(self).get("_fonts")
+                    if isinstance(fonts, dict):
+                        fonts.pop(spec, None)
+                    fn = self._tk_measure(spec)
+                    if fn is not None:
+                        try:
+                            return int(fn(text))
+                        except (tk.TclError, RuntimeError):
+                            pass
         return int(len(text) * abs(spec[1]) * 0.55)
 
     def _notice_height(self) -> int:
@@ -7162,6 +7408,7 @@ class CompactPill(tk.Tk):
         # card would dismiss a menu the user just opened over it.
         refreshing = (self._panel_open and self._panel_mode == FAILURE
                       and (self._failure_card or {}).get("code") == code)
+        self._reset_refine_card_state()
         self._failure_card = card
         self._card_title = self._failure_title(card, name, mic_name)
         self._panel_mode = FAILURE
@@ -7181,6 +7428,7 @@ class CompactPill(tk.Tk):
             self._open_panel()
 
     def _show_hold_recovery(self, kind: str) -> None:
+        self._reset_refine_card_state()
         draft = getattr(self.session.draft, "text", "")
         self._cancelled_words = (draft if isinstance(draft, str) and draft.strip()
                                  else self._hold_words or self._last_draft)
@@ -7197,6 +7445,7 @@ class CompactPill(tk.Tk):
         self._open_panel()
 
     def _show_cancelled(self) -> None:
+        self._reset_refine_card_state()
         self._card_title = "Cancelled"
         self._panel_mode = CANCELLED
         self._panel_heard = ""
@@ -7206,6 +7455,7 @@ class CompactPill(tk.Tk):
                   action="recover_cancelled", action_label="Recover")
 
     def _offer_correction(self, wrong: str, right: str) -> None:
+        self._reset_refine_card_state()
         self._correction_pair = (wrong, right)
         self._card_title = f"Always write “{right}”?"
         self._panel_mode = CORRECTION
@@ -7228,6 +7478,7 @@ class CompactPill(tk.Tk):
             self._offer_correction(*choices[0])
 
     def _show_app_settings(self) -> None:
+        self._reset_refine_card_state()
         shown = getattr(self.session, "target_app", "")
         name = shown.rsplit(".", 1)[0] if isinstance(shown, str) and shown else "this app"
         self._card_title = f"How Flow works in {name}"
@@ -7257,6 +7508,7 @@ class CompactPill(tk.Tk):
             self._say("Flow is running without a profile - nothing to remember it in")
             return
         menu = self._pill_menu()
+        menu._transient = True
         here = getattr(self.session, "kind_here", None)
         chosen = here() if callable(here) else kinds.PROMPT
         keys = kinds.keys()
@@ -7270,15 +7522,13 @@ class CompactPill(tk.Tk):
                                  command=lambda k=key: self._select_app_style(k))
         x = self._shell_xy[0]
         y = max(self.work[1], self._capsule_y - self.dev(200))
-        previous = foreground_hwnd() if self.no_activate else 0
-        if self.no_activate:
-            _user32.SetForegroundWindow(toplevel_hwnd(self))
+        previous, seq = self._borrow_foreground()
         try:
             menu.tk_popup(x, y)
         finally:
             menu.grab_release()
-            if previous:
-                _user32.SetForegroundWindow(previous)
+            self._release_borrowed_foreground(previous, seq)
+            self._destroy_transient_menu(menu)
 
     def _card_actions(self) -> list[tuple[str, str, bool]]:
         if self._busy_shown():
@@ -7368,6 +7618,7 @@ class CompactPill(tk.Tk):
             job = self._job_shown()
             if job is not None and job.question is not None:
                 self._panel_result = job.question.detail
+            self._sync_shell()
             return
         if action == "busy_stop":
             stop = getattr(self.session, "stop_ask", None)
@@ -7460,30 +7711,60 @@ class CompactPill(tk.Tk):
         if action == "restart_dictation":
             self._restart_dictation()
 
-    def _draw_app_settings(self, c) -> None:
+    def _middle_truncate(self, text: str, spec, max_w: int) -> str:
+        if max_w <= 0:
+            return "…" if text else ""
+        if not text or self._text_width(text, spec) <= max_w:
+            return text
+        if self._text_width("…", spec) > max_w:
+            return "…"
+        lo, hi, best = 0, len(text) - 1, "…"
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            left = (mid + 1) // 2
+            right = mid - left
+            candidate = f"{text[:left]}…{text[len(text) - right:]}" if right else f"{text[:left]}…"
+            if self._text_width(candidate, spec) <= max_w:
+                best = candidate
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def _app_settings_rows(self) -> tuple[tuple[str, str], ...]:
         here = getattr(self.session, "kind_here", None)
         selected = here() if callable(here) else getattr(self.session, "refine_kind", kinds.PROMPT)
         label = (kinds.dictate_label(kinds.dictate_style(self.session.profile, self._landing_app()))
                  if self._mac_workspace() else kinds.get(selected).noun.capitalize())
-        rows = (
+        return (
             ("Writing style", label),
             ("Hold a draft", "Yes" if self._holds_here() else "No, paste at once"),
             ("Pinned", "Yes" if self.pinned else "No"),
         )
-        for index, (key, value) in enumerate(rows):
+
+    def _draw_app_settings(self, c) -> None:
+        max_w = max(20, self._panel_w() - 116 - 16)
+        for index, (key, value) in enumerate(self._app_settings_rows()):
             y = STRIP_H + PANEL_PAD + index * 34
             if index:
                 c.create_line(16, y - 4, self._panel_w() - 16, y - 4, fill=SEAM)
             c.create_text(16, y + CHIP_H / 2, anchor="w", text=key,
                           font=FONT_BODY, fill=MUTED)
-            c.create_text(116, y + CHIP_H / 2, anchor="w", text=value,
+            c.create_text(116, y + CHIP_H / 2, anchor="w",
+                          text=self._middle_truncate(value, FONT_BODY, max_w),
                           font=FONT_BODY, fill=TEXT)
 
     def _diff_rows(self, cap: int):
         """Measure each word in its actual face. Reserve the last line for truncation."""
+        cap = max(1, int(cap))
         outcome = self._refine_outcome or {}
-        heard, landed = (outcome.get(k, "").split() for k in ("heard", "landed"))
-        right = self._panel_w() - 26
+        heard_text, landed_text = outcome.get("heard", ""), outcome.get("landed", "")
+        panel_w = self._panel_w()
+        cache_key = (heard_text, landed_text, cap, panel_w)
+        if self._diff_cache is not None and self._diff_cache[0] == cache_key:
+            return self._diff_cache[1]
+        heard, landed = heard_text.split(), landed_text.split()
+        right = panel_w - 26
         space = max(2, self._text_width(" ", FONT_BODY))
         rows = [[]]
         x = 26
@@ -7504,12 +7785,17 @@ class CompactPill(tk.Tk):
                         width = self._text_width(word, font)
                     if x + width > right:
                         if len(rows) == cap:
-                            rows[-1][-1] = (rows[-1][-1][0], "…", FONT_BODY, "equal", 0)
+                            if rows[-1]:
+                                rows[-1][-1] = (rows[-1][-1][0], "…", FONT_BODY, "equal", 0)
+                            else:
+                                rows[-1].append((26, "…", FONT_BODY, "equal", 0))
+                            self._diff_cache = (cache_key, rows)
                             return rows
                         rows.append([])
                         x = 26
                     rows[-1].append((x, word, font, kind, width))
                     x += width + space
+        self._diff_cache = (cache_key, rows)
         return rows
 
     def _draw_diff(self, c, layout):
@@ -7559,7 +7845,8 @@ class CompactPill(tk.Tk):
         if layout.heard:
             c.create_text(16, layout.heard_y, anchor="nw", text=layout.heard,
                           font=FONT_BODY, fill=MUTED)
-        if layout.result and self._changes_open and self._refine_outcome:
+        if (layout.result and self._panel_mode == REFINE_OUTCOME
+                and self._changes_open and self._refine_outcome):
             self._draw_diff(c, layout)
         elif layout.result:
             c.create_text(16, layout.result_y, anchor="nw", text=layout.result,
@@ -7605,14 +7892,18 @@ class CompactPill(tk.Tk):
         # The workspace is the CLI's system role (README) — this line is where
         # the panel says which repo it is about to be about.
         ws = getattr(self.session, "workspace", "") or ""
+        eye = self._eye()
+        right_label = "grounded" if ws else "plain talk"
+        right_w = self._text_width(right_label, FONT_TAG) + 12 if eye is None else 44
+        ws_max_w = max(40, layout.close[0] - 10 - right_w - (PAD_X + 20) - 8)
+        ws_shown = self._middle_truncate(ws, FONT_TAG, ws_max_w) if ws else "no workspace"
         self._draw_folder(c, PAD_X, STRIP_H // 2, HEARING if ws else DIM)
         c.create_text(PAD_X + 20, STRIP_H // 2, anchor="w",
-                      text=ws or "no workspace", font=FONT_TAG,
+                      text=ws_shown, font=FONT_TAG,
                       fill=CODE if ws else PLACEHOLDER)
-        eye = self._eye()
         if eye is None:
             c.create_text(layout.close[0] - 10, STRIP_H // 2, anchor="e",
-                          text="grounded" if ws else "plain talk",
+                          text=right_label,
                           font=FONT_TAG, fill=DIM)
         else:
             # Ask's eye stands where the grounding note stood: the folder's colour
@@ -7899,6 +8190,28 @@ class CompactPill(tk.Tk):
         c.create_text(16, foot + PALETTE_FOOT_H // 2, anchor="w",
                       text="↵ set    esc leave it", font=FONT_TAG, fill=DIM)
 
+    def _tk_measure(self, spec, *, allow_nominal: bool = False):
+        fonts = vars(self).setdefault("_fonts", {})
+        fn = fonts.get(spec)
+        if fn is None:
+            try:
+                fn = tkfont.Font(font=spec).measure
+                fonts[spec] = fn
+            except (tk.TclError, RuntimeError):
+                if not allow_nominal:
+                    return None
+                # No interpreter behind this instance, or none yet — every
+                # headless draw test. The palette's font is mono, so the nominal advance is
+                # the real answer there rather than a stand-in, and it is the
+                # same number the field's caret already steps by.
+                advance = abs(spec[1]) * 2 // 3
+                fn = lambda s, _w=advance: len(s) * _w  # noqa: E731
+                fn._nominal = True
+                fonts[spec] = fn
+        elif not allow_nominal and getattr(fn, "_nominal", False):
+            return None
+        return fn
+
     def _measure(self, c, spec):
         """A text-width function for `spec` on the target that is drawing.
 
@@ -7916,19 +8229,7 @@ class CompactPill(tk.Tk):
         measure = getattr(c, "measure", None)
         if measure is not None:
             return lambda text: measure(text, spec)[0]
-        fn = self._fonts.get(spec)
-        if fn is None:
-            try:
-                fn = tkfont.Font(font=spec).measure
-            except (tk.TclError, RuntimeError):
-                # No interpreter behind this instance, or none yet — every
-                # headless draw test. The palette's font is mono, so the nominal advance is
-                # the real answer there rather than a stand-in, and it is the
-                # same number the field's caret already steps by.
-                advance = abs(spec[1]) * 2 // 3
-                fn = lambda s, _w=advance: len(s) * _w  # noqa: E731
-            self._fonts[spec] = fn
-        return fn
+        return self._tk_measure(spec, allow_nominal=True)
 
     def _eased(self, target: float) -> float:
         """This frame's drawn level, one step closer to `target` than the last.

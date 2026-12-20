@@ -1270,5 +1270,87 @@ class TestSharedLandingChecks(unittest.TestCase):
             self.assertEqual(inject_mac.target_problem(1), "")
 
 
+class RedesignAuditRegressions(unittest.TestCase):
+    def test_capsule_push_to_talk_hold_and_release_dictate_refine_and_converse(self):
+        for cap_mode in (DICTATE, REFINE, CONVERSE):
+            with self.subTest(mode=cap_mode):
+                p = panel_pill(State.IDLE, mode=DICTATE, panel_flows=False)
+                p._capture_workspace = mock.Mock(return_value=False)
+                p._cli_offered = mock.Mock(return_value=True)
+                p._talk_start = mock.Mock(side_effect=lambda: setattr(p, "_press_talking", True))
+                p._talk_end = mock.Mock()
+                p._split_press = cap_mode
+                p._press_at = 100.0
+                with mock.patch.object(uc.time, "perf_counter",
+                                       return_value=100.0 + uc.PILL_HOLD_SEC + 0.05):
+                    p._pump_press()
+                self.assertEqual(p._split_press, "")
+                p._talk_start.assert_called_once_with()
+                p._on_release()
+                p._talk_end.assert_called_once_with(send=True)
+
+    def test_non_outcome_card_resets_diff_state_and_job_plan_syncs_shell(self):
+        p = panel_pill(State.IDLE, mode=REFINE, panel_flows=False)
+        p._refine_outcome = {"heard": "a", "landed": "b", "failed": ""}
+        p._changes_open = True
+        p._panel_mode = uc.FAILURE
+        p._panel_open = True
+        p._panel_result = "details"
+        # Diff rendering is gated strictly on REFINE_OUTCOME.
+        with mock.patch.object(p, "_draw_diff") as draw_diff:
+            p._draw()
+        draw_diff.assert_not_called()
+        p._show_cancelled()
+        self.assertFalse(p._changes_open)
+        self.assertIsNone(p._refine_outcome)
+        # job_plan syncs shell and _diff_rows clamps zero cap cleanly.
+        p.session.jobs = [SimpleNamespace(num=1, agent="codex", title="T", state="waiting",
+                                         question=SimpleNamespace(title="Q", detail="Step 1"),
+                                         doing="", text="", reason="")]
+        p._job = 1
+        p._sync_shell = mock.Mock()
+        p._run_card_action("job_plan")
+        p._sync_shell.assert_called_once_with()
+        p._refine_outcome = {"heard": "longword" * 10, "landed": "different" * 10, "failed": ""}
+        rows = p._diff_rows(0)
+        self.assertEqual(len(rows), 1)
+        self.assertIs(p._diff_rows(0), rows)
+
+    def test_draw_key_includes_layout_and_app_settings_and_skips_double_sync(self):
+        p = panel_pill(State.IDLE, panel_flows=False)
+        p._panel_mode = uc.APP_SETTINGS
+        p.session.target_app = "Mail.exe"
+        k1 = p._draw_key()
+        p._row_offset = 12
+        self.assertNotEqual(p._draw_key(), k1)
+        p._panel_open = True
+        k2 = p._draw_key()
+        p.session.target_app = "Notes.exe"
+        self.assertNotEqual(p._draw_key(), k2)
+        p._sync_shell = mock.Mock()
+        p._draw()
+        self.assertEqual(p._sync_shell.call_count, 1)
+
+    def test_long_workspace_and_app_setting_values_are_middle_truncated(self):
+        p = panel_pill(mode=CONVERSE)
+        p._panel_open = True
+        p._panel_mode = CONVERSE
+        long_ws = "/Users/example/work/" + ("very-long-repo-segment-" * 4) + "/app"
+        p.session.workspace = long_ws
+        p._draw()
+        shown_ws = [t[1] for t in p.canvas.texts if "…" in t[1] and t[1].endswith("/app")]
+        self.assertTrue(shown_ws)
+        self.assertLess(len(shown_ws[0]), len(long_ws))
+
+        p2 = panel_pill(mode=REFINE, panel_flows=False)
+        p2._panel_open = True
+        p2._panel_mode = uc.APP_SETTINGS
+        long_style = "Custom Long Writing Style Name That Overflows Row"
+        with mock.patch("flow.kinds.get", return_value=SimpleNamespace(noun=long_style)):
+            p2._draw()
+        shown_val = [t[1] for t in p2.canvas.texts if "…" in t[1]]
+        self.assertTrue(shown_val)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -621,9 +621,10 @@ def terminal(c, x: float, y: float, colour: str, *, size: float = UNIT,
     _line(c, b, (8.6, 10.8, 12, 10.8), colour, width, tags)
 
 
-def plus(canvas, x, y, colour, *, size):
-    canvas.create_line(x, y + 7, x + size, y + 7, fill=colour, width=1.5)
-    canvas.create_line(x + 7, y, x + 7, y + size, fill=colour, width=1.5)
+def plus(canvas, x, y, colour, *, size: float = UNIT,
+         width: float = STROKE, tags=()) -> None:
+    """A plus symbol scaled to `size` on the standard glyph box."""
+    continue_(canvas, x, y, colour, size=size, width=width, tags=tags)
 def notebook(c, x: float, y: float, colour: str, *, size: float = UNIT,
              width: float = STROKE, tags=()) -> None:
     b = _Box(x, y, size)

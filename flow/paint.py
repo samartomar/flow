@@ -94,8 +94,125 @@ class _RectF(ctypes.Structure):
                 ("w", ctypes.c_float), ("h", ctypes.c_float)]
 
 
-_user32 = _gdi32 = _gdiplus = None
+_LINE_CAPS = {"butt": 0, "projecting": 1, "round": 2}
+_LINE_JOINS = {"miter": 0, "bevel": 1, "round": 2}
+_user32 = _gdi32 = _gdiplus = _dpi_user32 = None
 _token = None
+
+
+def _configure_user32(user32) -> None:
+    """Declare Win32 user32 parameter and return types once per DLL handle."""
+    try:
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC.restype = ctypes.c_int
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = wintypes.LONG
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+        user32.SetWindowLongW.restype = wintypes.LONG
+        user32.UpdateLayeredWindow.argtypes = [
+            wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT),
+            ctypes.POINTER(wintypes.SIZE), wintypes.HDC, ctypes.POINTER(wintypes.POINT),
+            wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
+        ]
+        user32.UpdateLayeredWindow.restype = wintypes.BOOL
+        dpi_fn = getattr(user32, "GetDpiForWindow", None)
+        if dpi_fn is not None:
+            dpi_fn.argtypes = [wintypes.HWND]
+            dpi_fn.restype = wintypes.UINT
+        aware_fn = getattr(user32, "SetProcessDpiAwarenessContext", None)
+        if aware_fn is not None:
+            aware_fn.argtypes = [ctypes.c_void_p]
+            aware_fn.restype = wintypes.BOOL
+    except AttributeError:
+        pass
+
+
+def _configure_gdi(gdi32, gdiplus) -> None:
+    """Declare GDI32 and GDI+ parameter and return types once per DLL handle."""
+    try:
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateDIBSection.argtypes = [
+            wintypes.HDC, ctypes.POINTER(_BITMAPINFOHEADER), wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+        ]
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteObject.restype = wintypes.BOOL
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.DeleteDC.restype = wintypes.BOOL
+    except AttributeError:
+        pass
+    try:
+        gdiplus.GdiplusStartup.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(_GdiplusStartupInput), ctypes.c_void_p
+        ]
+        gdiplus.GdiplusStartup.restype = ctypes.c_int
+        for name, args in (
+            ("GdipNewPrivateFontCollection", [ctypes.c_void_p]),
+            ("GdipPrivateAddFontFile", [ctypes.c_void_p, ctypes.c_wchar_p]),
+            ("GdipCreateFontFamilyFromName", [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDeleteFontFamily", [ctypes.c_void_p]),
+            ("GdipCreateFont", [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]),
+            ("GdipDeleteFont", [ctypes.c_void_p]),
+            ("GdipStringFormatGetGenericTypographic", [ctypes.c_void_p]),
+            ("GdipCloneStringFormat", [ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDeleteStringFormat", [ctypes.c_void_p]),
+            ("GdipGetStringFormatFlags", [ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipSetStringFormatFlags", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipCreateBitmapFromScan0", [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDisposeImage", [ctypes.c_void_p]),
+            ("GdipGetImageGraphicsContext", [ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDeleteGraphics", [ctypes.c_void_p]),
+            ("GdipScaleWorldTransform", [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_int]),
+            ("GdipTranslateWorldTransform", [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_int]),
+            ("GdipSaveGraphics", [ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipRestoreGraphics", [ctypes.c_void_p, ctypes.c_uint]),
+            ("GdipSetSmoothingMode", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipSetPixelOffsetMode", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipSetTextRenderingHint", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipGraphicsClear", [ctypes.c_void_p, ctypes.c_uint]),
+            ("GdipCreateSolidFill", [ctypes.c_uint, ctypes.c_void_p]),
+            ("GdipFillPath", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDeleteBrush", [ctypes.c_void_p]),
+            ("GdipCreatePen1", [ctypes.c_uint, ctypes.c_float, ctypes.c_int, ctypes.c_void_p]),
+            ("GdipSetPenStartCap", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipSetPenEndCap", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipSetPenLineJoin", [ctypes.c_void_p, ctypes.c_int]),
+            ("GdipDrawPath", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDeletePen", [ctypes.c_void_p]),
+            ("GdipCreatePath", [ctypes.c_int, ctypes.c_void_p]),
+            ("GdipAddPathLine2", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]),
+            ("GdipAddPathArc", [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]),
+            ("GdipAddPathEllipse", [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]),
+            ("GdipClosePathFigure", [ctypes.c_void_p]),
+            ("GdipDeletePath", [ctypes.c_void_p]),
+            ("GdipMeasureString", [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]),
+            ("GdipDrawString", [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]),
+        ):
+            fn = getattr(gdiplus, name, None)
+            if fn is not None:
+                fn.argtypes = args
+                fn.restype = ctypes.c_int
+    except AttributeError:
+        pass
+
+
+def _get_user32():
+    global _dpi_user32
+    if _user32 is not None:
+        return _user32
+    if _dpi_user32 is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        _configure_user32(user32)
+        _dpi_user32 = user32
+    return _dpi_user32
 
 
 def _start():
@@ -110,14 +227,17 @@ def _start():
         # `GetLastError` reads whatever some later call left behind,
         # which is how a failing `UpdateLayeredWindow` reported
         # success-with-error-0 and looked like nothing at all.
-        _user32 = ctypes.WinDLL('user32', use_last_error=True)
-        _gdi32 = ctypes.windll.gdi32
-        _gdiplus = ctypes.windll.gdiplus
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        gdiplus = ctypes.WinDLL("gdiplus", use_last_error=True)
+        _configure_user32(user32)
+        _configure_gdi(gdi32, gdiplus)
         token = ctypes.c_void_p()
         inp = _GdiplusStartupInput(1, None, 0, 0)
-        if _gdiplus.GdiplusStartup(ctypes.byref(token), ctypes.byref(inp),
-                                   None) != 0:
+        if gdiplus.GdiplusStartup(ctypes.byref(token), ctypes.byref(inp),
+                                  None) != 0:
             return None
+        _user32, _gdi32, _gdiplus = user32, gdi32, gdiplus
     except (AttributeError, OSError):
         return None
     _token = token
@@ -151,15 +271,8 @@ def make_dpi_aware() -> bool:
     if sys.platform != "win32":
         return False
     try:
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         fn = user32.SetProcessDpiAwarenessContext
-        # The context is a `DPI_AWARENESS_CONTEXT` — a pointer-sized handle
-        # whose values happen to be small negative numbers. Declared, because
-        # ctypes defaults an int argument to 32 bits: on 64-bit Windows the
-        # -4 arrived as a truncated handle the call did not recognise, and it
-        # answered False with nothing to say about why.
-        fn.argtypes = [ctypes.c_void_p]
-        fn.restype = ctypes.c_int
         return bool(fn(ctypes.c_void_p(_PER_MONITOR_V2)))
     except (AttributeError, OSError):
         return False
@@ -176,7 +289,7 @@ def scale_for(win) -> float:
     if sys.platform != "win32":
         return 1.0
     try:
-        user32 = ctypes.windll.user32
+        user32 = _get_user32()
         hwnd = user32.GetAncestor(win.winfo_id(), 2)
         dpi = user32.GetDpiForWindow(hwnd)
     except (AttributeError, OSError):
@@ -411,6 +524,7 @@ class GdiCanvas:
         if _start() is None:
             raise OSError("GDI+ is not available on this machine")
         self._buf = self._bitmap = self._g = None
+        self._memdc = self._hbmp = self._old_bmp = self._bits = None
         self._w = self._h = 0
         #: Device pixels per design pixel. Every drawing call stays in the
         #: units `design/compact/gen.py` is written in; the bitmap is this much
@@ -472,22 +586,57 @@ class GdiCanvas:
         self.scale = scale
         self._w, self._h = w, h
         pw, ph = self.device_size
-        self._buf = ctypes.create_string_buffer(pw * ph * 4)
+        screen = _user32.GetDC(None)
+        try:
+            memdc = _gdi32.CreateCompatibleDC(screen)
+        finally:
+            if screen:
+                _user32.ReleaseDC(None, screen)
+        if not memdc:
+            raise OSError("CreateCompatibleDC failed")
+        bi = _BITMAPINFOHEADER()
+        bi.biSize = ctypes.sizeof(bi)
+        bi.biWidth, bi.biHeight = pw, -ph  # negative: top-down
+        bi.biPlanes, bi.biBitCount, bi.biCompression = 1, 32, 0
+        bits = ctypes.c_void_p()
+        hbmp = _gdi32.CreateDIBSection(memdc, ctypes.byref(bi), 0,
+                                       ctypes.byref(bits), None, 0)
+        if not hbmp or not bits.value:
+            _gdi32.DeleteDC(memdc)
+            raise OSError("CreateDIBSection failed")
+        old_bmp = _gdi32.SelectObject(memdc, hbmp)
         bitmap = ctypes.c_void_p()
-        _gdiplus.GdipCreateBitmapFromScan0(pw, ph, pw * 4, _PARGB, self._buf,
-                                           ctypes.byref(bitmap))
         g = ctypes.c_void_p()
-        _gdiplus.GdipGetImageGraphicsContext(bitmap, ctypes.byref(g))
-        # The whole of the DPI story, in one call: the caller keeps drawing in
-        # design pixels and GDI+ lays them down at device resolution. Curves
-        # are re-tessellated at the larger size and glyphs are hinted for it,
-        # which is the difference between a sharp pill and a magnified one.
-        if self.scale != 1.0:
-            _gdiplus.GdipScaleWorldTransform(g, ctypes.c_float(self.scale),
-                                             ctypes.c_float(self.scale), 0)
-        _gdiplus.GdipSetSmoothingMode(g, _SMOOTH_AA)
-        _gdiplus.GdipSetPixelOffsetMode(g, _OFFSET_HQ)
-        _gdiplus.GdipSetTextRenderingHint(g, _TEXT_AA)
+        try:
+            _gdiplus.GdipCreateBitmapFromScan0(pw, ph, pw * 4, _PARGB, bits,
+                                               ctypes.byref(bitmap))
+            if not bitmap.value:
+                raise OSError("GdipCreateBitmapFromScan0 failed")
+            _gdiplus.GdipGetImageGraphicsContext(bitmap, ctypes.byref(g))
+            if not g.value:
+                raise OSError("GdipGetImageGraphicsContext failed")
+            # The whole of the DPI story, in one call: the caller keeps drawing in
+            # design pixels and GDI+ lays them down at device resolution. Curves
+            # are re-tessellated at the larger size and glyphs are hinted for it,
+            # which is the difference between a sharp pill and a magnified one.
+            if self.scale != 1.0:
+                _gdiplus.GdipScaleWorldTransform(g, ctypes.c_float(self.scale),
+                                                 ctypes.c_float(self.scale), 0)
+            _gdiplus.GdipSetSmoothingMode(g, _SMOOTH_AA)
+            _gdiplus.GdipSetPixelOffsetMode(g, _OFFSET_HQ)
+            _gdiplus.GdipSetTextRenderingHint(g, _TEXT_AA)
+        except Exception:
+            if g.value:
+                _gdiplus.GdipDeleteGraphics(g)
+            if bitmap.value:
+                _gdiplus.GdipDisposeImage(bitmap)
+            if old_bmp:
+                _gdi32.SelectObject(memdc, old_bmp)
+            _gdi32.DeleteObject(hbmp)
+            _gdi32.DeleteDC(memdc)
+            raise
+        self._memdc, self._hbmp, self._old_bmp, self._bits = memdc, hbmp, old_bmp, bits
+        self._buf = (ctypes.c_char * (pw * ph * 4)).from_address(bits.value)
         self._bitmap, self._g = bitmap, g
 
     @property
@@ -498,11 +647,21 @@ class GdiCanvas:
                 max(1, round(self._h * self.scale)))
 
     def _release(self) -> None:
+        self._buf = None
         for handle, drop in ((self._g, "GdipDeleteGraphics"),
                              (self._bitmap, "GdipDisposeImage")):
             if handle is not None:
                 getattr(_gdiplus, drop)(handle)
+        if self._memdc:
+            if self._old_bmp:
+                _gdi32.SelectObject(self._memdc, self._old_bmp)
+            if self._hbmp:
+                _gdi32.DeleteObject(self._hbmp)
+            _gdi32.DeleteDC(self._memdc)
+        elif self._hbmp:
+            _gdi32.DeleteObject(self._hbmp)
         self._g = self._bitmap = None
+        self._memdc = self._hbmp = self._old_bmp = self._bits = None
 
     def close(self) -> None:
         self._release()
@@ -549,10 +708,15 @@ class GdiCanvas:
         brush = ctypes.c_void_p()
         _gdiplus.GdipCreateSolidFill(ctypes.c_uint(_argb(colour)),
                                      ctypes.byref(brush))
-        _gdiplus.GdipFillPath(self._g, brush, path)
-        _gdiplus.GdipDeleteBrush(brush)
+        if not brush.value:
+            return
+        try:
+            _gdiplus.GdipFillPath(self._g, brush, path)
+        finally:
+            _gdiplus.GdipDeleteBrush(brush)
 
-    def _stroke_path(self, path, colour, width=None) -> None:
+    def _stroke_path(self, path, colour, width=None, *,
+                     capstyle=None, joinstyle=None) -> None:
         """Trace `path` in `colour`, `width` **design** pixels wide.
 
         Unit 2 is Pixel, which is a width in *device* pixels that the world
@@ -574,8 +738,19 @@ class GdiCanvas:
         w = 1.0 if width is None else float(width) * self.scale
         _gdiplus.GdipCreatePen1(ctypes.c_uint(_argb(colour)),
                                 ctypes.c_float(w), 2, ctypes.byref(pen))
-        _gdiplus.GdipDrawPath(self._g, pen, path)
-        _gdiplus.GdipDeletePen(pen)
+        if not pen.value:
+            return
+        try:
+            cap = _LINE_CAPS.get(capstyle)
+            if cap:
+                _gdiplus.GdipSetPenStartCap(pen, cap)
+                _gdiplus.GdipSetPenEndCap(pen, cap)
+            join = _LINE_JOINS.get(joinstyle)
+            if join:
+                _gdiplus.GdipSetPenLineJoin(pen, join)
+            _gdiplus.GdipDrawPath(self._g, pen, path)
+        finally:
+            _gdiplus.GdipDeletePen(pen)
 
     @staticmethod
     def _floats(pts):
@@ -588,16 +763,22 @@ class GdiCanvas:
         pts = _points(args)
         path = ctypes.c_void_p()
         _gdiplus.GdipCreatePath(0, ctypes.byref(path))
-        if kw.get("smooth"):
-            pts = _tk_smooth(pts, closed=True)
-        arr = self._floats(pts)
-        _gdiplus.GdipAddPathLine2(path, arr, len(pts))
-        _gdiplus.GdipClosePathFigure(path)
-        if kw.get("fill"):
-            self._fill_path(path, kw["fill"])
-        if kw.get("outline"):
-            self._stroke_path(path, kw["outline"], kw.get("width"))
-        _gdiplus.GdipDeletePath(path)
+        if not path.value:
+            return
+        try:
+            if kw.get("smooth"):
+                pts = _tk_smooth(pts, closed=True)
+            arr = self._floats(pts)
+            _gdiplus.GdipAddPathLine2(path, arr, len(pts))
+            _gdiplus.GdipClosePathFigure(path)
+            if kw.get("fill"):
+                self._fill_path(path, kw["fill"])
+            if kw.get("outline"):
+                self._stroke_path(path, kw["outline"], kw.get("width"),
+                                  capstyle=kw.get("capstyle"),
+                                  joinstyle=kw.get("joinstyle"))
+        finally:
+            _gdiplus.GdipDeletePath(path)
 
     def create_line(self, *args, **kw) -> None:
         pts = _points(args)
@@ -605,9 +786,15 @@ class GdiCanvas:
             return
         path = ctypes.c_void_p()
         _gdiplus.GdipCreatePath(0, ctypes.byref(path))
-        _gdiplus.GdipAddPathLine2(path, self._floats(pts), len(pts))
-        self._stroke_path(path, kw.get("fill", "#000000"), kw.get("width"))
-        _gdiplus.GdipDeletePath(path)
+        if not path.value:
+            return
+        try:
+            _gdiplus.GdipAddPathLine2(path, self._floats(pts), len(pts))
+            self._stroke_path(path, kw.get("fill", "#000000"), kw.get("width"),
+                              capstyle=kw.get("capstyle"),
+                              joinstyle=kw.get("joinstyle"))
+        finally:
+            _gdiplus.GdipDeletePath(path)
 
     def round_rect(self, x1, y1, x2, y2, r, **kw) -> None:
         """A rounded rectangle from true quarter-circles.
@@ -626,31 +813,47 @@ class GdiCanvas:
                           else tuple(r))
         path = ctypes.c_void_p()
         _gdiplus.GdipCreatePath(0, ctypes.byref(path))
+        if not path.value:
+            return
         f = ctypes.c_float
         corners = ((x1, y1, tl, 180), (x2 - 2 * tr, y1, tr, 270),
                    (x2 - 2 * br, y2 - 2 * br, br, 0), (x1, y2 - 2 * bl, bl, 90))
-        prev = None
-        for cx, cy, rad, start in corners:
-            if rad <= 0:
-                # A corner with no radius is a point, and an arc of diameter
-                # zero is a GDI+ error rather than a corner. Which point it is
-                # depends on which corner asked.
-                pt = {180: (x1, y1), 270: (x2, y1),
-                      0: (x2, y2), 90: (x1, y2)}[start]
-                if prev is not None:
-                    arr = (ctypes.c_float * 4)(prev[0], prev[1], pt[0], pt[1])
-                    _gdiplus.GdipAddPathLine2(path, arr, 2)
-                prev = pt
-                continue
-            _gdiplus.GdipAddPathArc(path, f(cx), f(cy), f(2 * rad), f(2 * rad),
-                                    f(start), f(90))
-            prev = None
-        _gdiplus.GdipClosePathFigure(path)
-        if kw.get("fill"):
-            self._fill_path(path, kw["fill"])
-        if kw.get("outline"):
-            self._stroke_path(path, kw["outline"], kw.get("width"))
-        _gdiplus.GdipDeletePath(path)
+        first_pt = None
+        pending = []
+        try:
+            for cx, cy, rad, start in corners:
+                if rad <= 0:
+                    # A corner with no radius is a point, and an arc of diameter
+                    # zero is a GDI+ error rather than a corner. Keep every sharp
+                    # vertex so preceding or following rounded corners connect through it.
+                    pt = {180: (x1, y1), 270: (x2, y1),
+                          0: (x2, y2), 90: (x1, y2)}[start]
+                    if first_pt is None:
+                        first_pt = pt
+                    pending.append(pt)
+                    continue
+                arc_start = {180: (x1, y1 + rad), 270: (x2 - rad, y1),
+                             0: (x2, y2 - rad), 90: (x1 + rad, y2)}[start]
+                if first_pt is None:
+                    first_pt = arc_start
+                if pending:
+                    pts = [*pending, arc_start]
+                    _gdiplus.GdipAddPathLine2(path, self._floats(pts), len(pts))
+                    pending.clear()
+                _gdiplus.GdipAddPathArc(path, f(cx), f(cy), f(2 * rad), f(2 * rad),
+                                        f(start), f(90))
+            if pending:
+                pts = pending if len(pending) >= 2 else [*pending, first_pt]
+                _gdiplus.GdipAddPathLine2(path, self._floats(pts), len(pts))
+            _gdiplus.GdipClosePathFigure(path)
+            if kw.get("fill"):
+                self._fill_path(path, kw["fill"])
+            if kw.get("outline"):
+                self._stroke_path(path, kw["outline"], kw.get("width"),
+                                  capstyle=kw.get("capstyle"),
+                                  joinstyle=kw.get("joinstyle"))
+        finally:
+            _gdiplus.GdipDeletePath(path)
 
     def create_rectangle(self, x1, y1, x2, y2, **kw) -> None:
         self.create_polygon((x1, y1), (x2, y1), (x2, y2), (x1, y2), **kw)
@@ -658,31 +861,43 @@ class GdiCanvas:
     def create_oval(self, x1, y1, x2, y2, **kw) -> None:
         path = ctypes.c_void_p()
         _gdiplus.GdipCreatePath(0, ctypes.byref(path))
-        f = ctypes.c_float
-        _gdiplus.GdipAddPathEllipse(path, f(x1), f(y1), f(x2 - x1), f(y2 - y1))
-        if kw.get("fill"):
-            self._fill_path(path, kw["fill"])
-        if kw.get("outline"):
-            self._stroke_path(path, kw["outline"], kw.get("width"))
-        _gdiplus.GdipDeletePath(path)
+        if not path.value:
+            return
+        try:
+            f = ctypes.c_float
+            _gdiplus.GdipAddPathEllipse(path, f(x1), f(y1), f(x2 - x1), f(y2 - y1))
+            if kw.get("fill"):
+                self._fill_path(path, kw["fill"])
+            if kw.get("outline"):
+                self._stroke_path(path, kw["outline"], kw.get("width"),
+                                  capstyle=kw.get("capstyle"),
+                                  joinstyle=kw.get("joinstyle"))
+        finally:
+            _gdiplus.GdipDeletePath(path)
 
     def create_arc(self, x1, y1, x2, y2, **kw) -> None:
         path = ctypes.c_void_p()
         _gdiplus.GdipCreatePath(0, ctypes.byref(path))
-        f = ctypes.c_float
-        # Tk measures angles anticlockwise from three o'clock; GDI+ measures
-        # them clockwise from the same place. Every angle in this app is
-        # written the way Tk takes it, so the conversion belongs here and not
-        # at the forty call sites.
-        _gdiplus.GdipAddPathArc(path, f(x1), f(y1), f(x2 - x1), f(y2 - y1),
-                                f(-kw.get("start", 0)),
-                                f(-kw.get("extent", 90)))
-        if kw.get("style") == tk.PIESLICE and kw.get("fill"):
-            _gdiplus.GdipClosePathFigure(path)
-            self._fill_path(path, kw["fill"])
-        if kw.get("outline"):
-            self._stroke_path(path, kw["outline"], kw.get("width"))
-        _gdiplus.GdipDeletePath(path)
+        if not path.value:
+            return
+        try:
+            f = ctypes.c_float
+            # Tk measures angles anticlockwise from three o'clock; GDI+ measures
+            # them clockwise from the same place. Every angle in this app is
+            # written the way Tk takes it, so the conversion belongs here and not
+            # at the forty call sites.
+            _gdiplus.GdipAddPathArc(path, f(x1), f(y1), f(x2 - x1), f(y2 - y1),
+                                    f(-kw.get("start", 0)),
+                                    f(-kw.get("extent", 90)))
+            if kw.get("style") == tk.PIESLICE and kw.get("fill"):
+                _gdiplus.GdipClosePathFigure(path)
+                self._fill_path(path, kw["fill"])
+            if kw.get("outline"):
+                self._stroke_path(path, kw["outline"], kw.get("width"),
+                                  capstyle=kw.get("capstyle"),
+                                  joinstyle=kw.get("joinstyle"))
+        finally:
+            _gdiplus.GdipDeletePath(path)
 
     # -- text --------------------------------------------------------------
 
@@ -777,33 +992,36 @@ class GdiCanvas:
         wrap = kw.get("width")
         wrap = (float(wrap) if isinstance(wrap, (int, float)) and wrap > 0
                 else None)
-        w, h = self.measure(text, spec, wrap)
-        # Tk's anchors, because every call site is written in them: "w" is the
-        # left edge on the vertical centre, "nw" the top-left corner, "e" the
-        # right edge, and "center" — the default — is centred both ways.
-        #
-        # Tested for as whole words, not as substrings. "center" *contains*
-        # both "n" and "e", so a substring test reads Tk's default as
-        # top-anchored and right-anchored at once, which is why Send's label
-        # sat below and left of the chip it belongs in.
         anchor = kw.get("anchor", "center")
-        sides = set() if anchor in ("center", "centre") else set(anchor)
-        tx = x if "w" in sides else (x - w if "e" in sides else x - w / 2)
-        ty = y if "n" in sides else (y - h if "s" in sides else y - h / 2)
+        if anchor == "nw" and wrap is not None:
+            tx, ty = x, y
+            layout = _RectF(tx, ty, wrap, 8192.0)
+        else:
+            w, h = self.measure(text, spec, wrap)
+            # Tk's anchors, because every call site is written in them: "w" is the
+            # left edge on the vertical centre, "nw" the top-left corner, "e" the
+            # right edge, and "center" — the default — is centred both ways.
+            #
+            # Tested for as whole words, not as substrings. "center" *contains*
+            # both "n" and "e", so a substring test reads Tk's default as
+            # top-anchored and right-anchored at once, which is why Send's label
+            # sat below and left of the chip it belongs in.
+            sides = set() if anchor in ("center", "centre") else set(anchor)
+            tx = x if "w" in sides else (x - w if "e" in sides else x - w / 2)
+            ty = y if "n" in sides else (y - h if "s" in sides else y - h / 2)
+            layout = _RectF(tx, ty, wrap if wrap else w + 8, h + 4)
         brush = ctypes.c_void_p()
         _gdiplus.GdipCreateSolidFill(ctypes.c_uint(_argb(kw.get("fill",
                                                                 "#FFFFFF"))),
                                      ctypes.byref(brush))
-        # Generous slack as well as NoWrap: the flag stops the break, and the
-        # room stops the last glyph being clipped by a rounding error. A
-        # wrapped string keeps its column exactly — the slack is what it would
-        # break *into*, and a paragraph two pixels wider than its layout is a
-        # different set of line breaks from the one Tk measured.
-        layout = _RectF(tx, ty, wrap if wrap else w + 8, h + 4)
-        _gdiplus.GdipDrawString(self._g, ctypes.c_wchar_p(text), -1, font,
-                                ctypes.byref(layout),
-                                self._fmt_wrap if wrap else self._fmt, brush)
-        _gdiplus.GdipDeleteBrush(brush)
+        if not brush.value:
+            return
+        try:
+            _gdiplus.GdipDrawString(self._g, ctypes.c_wchar_p(text), -1, font,
+                                    ctypes.byref(layout),
+                                    self._fmt_wrap if wrap else self._fmt, brush)
+        finally:
+            _gdiplus.GdipDeleteBrush(brush)
 
     # -- presentation ------------------------------------------------------
 
@@ -816,22 +1034,15 @@ class GdiCanvas:
         its geometry, `WS_EX_NOACTIVATE`, its Tk bindings — is untouched: this
         replaces what Windows paints in it, not what it is.
         """
+        if not self._memdc or not self._hbmp:
+            return False
         hwnd = _user32.GetAncestor(win.winfo_id(), 2)  # GA_ROOT
+        if not hwnd:
+            return False
         if not self._took_over:
             self._take_over(hwnd)
             self._took_over = True
-        screen = _user32.GetDC(0)
-        memdc = _gdi32.CreateCompatibleDC(screen)
-        bi = _BITMAPINFOHEADER()
-        bi.biSize = ctypes.sizeof(bi)
         pw, ph = self.device_size
-        bi.biWidth, bi.biHeight = pw, -ph  # negative: top-down
-        bi.biPlanes, bi.biBitCount, bi.biCompression = 1, 32, 0
-        bits = ctypes.c_void_p()
-        hbmp = _gdi32.CreateDIBSection(memdc, ctypes.byref(bi), 0,
-                                       ctypes.byref(bits), None, 0)
-        ctypes.memmove(bits, self._buf, pw * ph * 4)
-        old = _gdi32.SelectObject(memdc, hbmp)
         size = wintypes.SIZE(pw, ph)
         src = wintypes.POINT(0, 0)
         # `at` when the caller knows where the window is going, because
@@ -842,28 +1053,29 @@ class GdiCanvas:
                                else (win.winfo_rootx(), win.winfo_rooty())))
         blend = _BLENDFUNCTION(_AC_SRC_OVER, 0, self.constant_alpha,
                                _AC_SRC_ALPHA)
-        ok = _user32.UpdateLayeredWindow(hwnd, screen, ctypes.byref(dst),
-                                         ctypes.byref(size), memdc,
-                                         ctypes.byref(src), 0,
-                                         ctypes.byref(blend), _ULW_ALPHA)
-        if not ok:
-            # A layered window keeps whichever of the two modes it was put in
-            # first, and Tk re-applies `-alpha` when it *maps* a window — so a
-            # takeover done before the window was on screen is undone by the
-            # mapping, and every present after it is refused. Retried rather
-            # than cached, because "has Tk touched this window since?" is not
-            # a question with a stable answer: a box is built, presented and
-            # mapped in that order, which is exactly the case that failed.
-            self._take_over(hwnd)
+        screen = _user32.GetDC(None)
+        try:
             ok = _user32.UpdateLayeredWindow(hwnd, screen, ctypes.byref(dst),
-                                             ctypes.byref(size), memdc,
+                                             ctypes.byref(size), self._memdc,
                                              ctypes.byref(src), 0,
                                              ctypes.byref(blend), _ULW_ALPHA)
-        _gdi32.SelectObject(memdc, old)
-        _gdi32.DeleteObject(hbmp)
-        _gdi32.DeleteDC(memdc)
-        _user32.ReleaseDC(0, screen)
-        return bool(ok)
+            if not ok:
+                # A layered window keeps whichever of the two modes it was put in
+                # first, and Tk re-applies `-alpha` when it *maps* a window — so a
+                # takeover done before the window was on screen is undone by the
+                # mapping, and every present after it is refused. Retried rather
+                # than cached, because "has Tk touched this window since?" is not
+                # a question with a stable answer: a box is built, presented and
+                # mapped in that order, which is exactly the case that failed.
+                self._take_over(hwnd)
+                ok = _user32.UpdateLayeredWindow(hwnd, screen, ctypes.byref(dst),
+                                                 ctypes.byref(size), self._memdc,
+                                                 ctypes.byref(src), 0,
+                                                 ctypes.byref(blend), _ULW_ALPHA)
+            return bool(ok)
+        finally:
+            if screen:
+                _user32.ReleaseDC(None, screen)
 
     @staticmethod
     def _take_over(hwnd) -> None:
@@ -1307,4 +1519,6 @@ def painter_for(canvas, w: int, h: int, lite: bool, alpha: float = 1.0,
             # A machine that has GDI+ but would not give us a bitmap. The
             # canvas still draws; it just draws Tk's stairs.
             pass
+    if float(scale) != 1.0 and not isinstance(canvas, ScaledCanvas):
+        return ScaledCanvas(canvas, scale)
     return canvas

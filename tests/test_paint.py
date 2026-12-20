@@ -292,5 +292,173 @@ class TestTheRealPlexFilesResolve(unittest.TestCase):
         self.assertNotAlmostEqual(plex, stand_in, delta=0.01)
 
 
+class TestPaintAuditRegressions(unittest.TestCase):
+    def test_painter_for_wraps_fallback_in_scaled_canvas_when_scale_differs(self):
+        canvas = object()
+        with mock.patch.object(paint, "available", return_value=False):
+            got = paint.painter_for(canvas, 120, 34, lite=False, scale=2.0)
+        self.assertIsInstance(got, paint.ScaledCanvas)
+        self.assertEqual(got._k, 2.0)
+        with mock.patch.object(paint, "available", return_value=False):
+            same = paint.painter_for(got, 120, 34, lite=False, scale=2.0)
+        self.assertIs(same, got)
+
+    def test_configure_win32_declares_argtypes_and_restype(self):
+        user32, gdi32, gdiplus = mock.Mock(), mock.Mock(), mock.Mock()
+        paint._configure_user32(user32)
+        paint._configure_gdi(gdi32, gdiplus)
+        self.assertEqual(len(user32.UpdateLayeredWindow.argtypes), 9)
+        self.assertIsNotNone(user32.GetAncestor.restype)
+        self.assertEqual(len(gdi32.CreateDIBSection.argtypes), 6)
+        self.assertIsNotNone(gdi32.CreateCompatibleDC.restype)
+        self.assertIsNotNone(gdiplus.GdipCreateBitmapFromScan0.argtypes)
+        self.assertIs(gdiplus.GdipCreateBitmapFromScan0.restype, ctypes.c_int)
+
+    @staticmethod
+    def _fake_gdi_canvas():
+        c = object.__new__(paint.GdiCanvas)
+        c._w = c._h = 100
+        c.scale = 1.0
+        c.constant_alpha = 255
+        c._took_over = True
+        c._bitmap = c._g = object()
+        c._memdc = c._hbmp = c._old_bmp = c._bits = c._buf = None
+        c._fonts = {("Segoe UI", -12): (object(), object())}
+        c._fmt = object()
+        c._fmt_wrap = object()
+        return c
+
+    def test_round_rect_keeps_sharp_corner_vertices_and_cleans_path(self):
+        c = self._fake_gdi_canvas()
+        lines = []
+        arcs = []
+
+        def fake_create_path(_mode, out):
+            out._obj.value = 1
+            return 0
+
+        gdiplus = mock.Mock()
+        gdiplus.GdipCreatePath.side_effect = fake_create_path
+        gdiplus.GdipCreateSolidFill.side_effect = fake_create_path
+        gdiplus.GdipAddPathLine2.side_effect = lambda _p, arr, cnt: lines.append(
+            [(arr[i * 2], arr[i * 2 + 1]) for i in range(cnt)]
+        )
+        gdiplus.GdipAddPathArc.side_effect = lambda _p, x, y, w, h, st, sw: arcs.append(
+            (x.value, y.value, w.value, h.value, st.value)
+        )
+        with mock.patch.object(paint, "_gdiplus", gdiplus):
+            c.round_rect(0, 0, 40, 20, (0, 8, 8, 8), fill="#1A1D23")
+            c.round_rect(0, 0, 40, 20, (8, 8, 0, 8), fill="#1A1D23")
+            c.round_rect(0, 0, 40, 20, (8, 8, 8, 0), fill="#1A1D23")
+        # Every sharp vertex must appear in line segments rather than being dropped.
+        flat_pts = {pt for seg in lines for pt in seg}
+        self.assertIn((0.0, 0.0), flat_pts)
+        self.assertIn((40.0, 20.0), flat_pts)
+        self.assertIn((0.0, 20.0), flat_pts)
+        self.assertEqual(gdiplus.GdipDeletePath.call_count, 3)
+        self.assertEqual(gdiplus.GdipDeleteBrush.call_count, 3)
+
+    def test_stroke_path_applies_round_caps_and_joins_and_deletes_on_error(self):
+        c = self._fake_gdi_canvas()
+        gdiplus = mock.Mock()
+
+        def set_handle(_c, *_a):
+            _a[-1]._obj.value = 99
+            return 0
+
+        gdiplus.GdipCreatePen1.side_effect = lambda col, w, u, out: setattr(out._obj, "value", 99) or 0
+        gdiplus.GdipDrawPath.side_effect = RuntimeError("draw failed")
+        with mock.patch.object(paint, "_gdiplus", gdiplus):
+            with self.assertRaises(RuntimeError):
+                c._stroke_path(object(), "#FFFFFF", 2.0, capstyle="round", joinstyle="round")
+        gdiplus.GdipSetPenStartCap.assert_called_once_with(mock.ANY, 2)
+        gdiplus.GdipSetPenEndCap.assert_called_once_with(mock.ANY, 2)
+        gdiplus.GdipSetPenLineJoin.assert_called_once_with(mock.ANY, 2)
+        gdiplus.GdipDeletePen.assert_called_once()
+
+    def test_create_text_skips_measure_for_nw_wrapped_text(self):
+        c = self._fake_gdi_canvas()
+        gdiplus = mock.Mock()
+        gdiplus.GdipCreateSolidFill.side_effect = lambda _col, out: setattr(out._obj, "value", 7) or 0
+        with mock.patch.object(paint, "_gdiplus", gdiplus), \
+                mock.patch.object(c, "measure") as measure:
+            c.create_text(16, 20, text="wrapped block", font=("Segoe UI", -12), anchor="nw", width=220)
+        measure.assert_not_called()
+        gdiplus.GdipDrawString.assert_called_once()
+        gdiplus.GdipDeleteBrush.assert_called_once()
+
+    def test_present_reuses_persistent_dib_without_allocating_or_memmove(self):
+        c = self._fake_gdi_canvas()
+        c._memdc, c._hbmp = 111, 222
+        user32, gdi32 = mock.Mock(), mock.Mock()
+        user32.GetAncestor.return_value = 10
+        user32.GetDC.return_value = 20
+        user32.UpdateLayeredWindow.return_value = 1
+        win = mock.Mock(winfo_id=lambda: 1, winfo_rootx=lambda: 0, winfo_rooty=lambda: 0)
+        with mock.patch.object(paint, "_user32", user32), \
+                mock.patch.object(paint, "_gdi32", gdi32), \
+                mock.patch.object(paint.ctypes, "memmove") as memmove:
+            self.assertTrue(c.present(win))
+        memmove.assert_not_called()
+        gdi32.CreateCompatibleDC.assert_not_called()
+        gdi32.CreateDIBSection.assert_not_called()
+        user32.ReleaseDC.assert_called_once_with(None, 20)
+
+    def test_release_disposes_handles_and_clears_buf(self):
+        c = self._fake_gdi_canvas()
+        c._memdc, c._hbmp, c._old_bmp, c._buf = 11, 22, 33, b"old"
+        gdi32, gdiplus = mock.Mock(), mock.Mock()
+        with mock.patch.object(paint, "_gdi32", gdi32), \
+                mock.patch.object(paint, "_gdiplus", gdiplus):
+            c._release()
+        gdi32.SelectObject.assert_called_once_with(11, 33)
+        gdi32.DeleteObject.assert_called_once_with(22)
+        gdi32.DeleteDC.assert_called_once_with(11)
+        self.assertIsNone(c._buf)
+        self.assertIsNone(c._memdc)
+
+    def test_resize_exposes_zero_copy_dib_buffer_view_with_raw(self):
+        c = self._fake_gdi_canvas()
+        c._w = c._h = 0
+        backing = (ctypes.c_char * 16).from_buffer_copy(b"\x01\x02\x03\xff" * 4)
+        backing_addr = ctypes.addressof(backing)
+        user32, gdi32, gdiplus = mock.Mock(), mock.Mock(), mock.Mock()
+        user32.GetDC.return_value = 10
+        gdi32.CreateCompatibleDC.return_value = 11
+        gdi32.SelectObject.return_value = 13
+
+        def fake_dib(_dc, _bi, _usage, bits_out, _sec, _off):
+            bits_out._obj.value = backing_addr
+            return 12
+
+        gdi32.CreateDIBSection.side_effect = fake_dib
+        gdiplus.GdipCreateBitmapFromScan0.side_effect = (
+            lambda _pw, _ph, _st, _fmt, _scan, out: setattr(out._obj, "value", 21) or 0
+        )
+        gdiplus.GdipGetImageGraphicsContext.side_effect = (
+            lambda _bmp, out: setattr(out._obj, "value", 22) or 0
+        )
+        with mock.patch.object(paint, "_user32", user32), \
+                mock.patch.object(paint, "_gdi32", gdi32), \
+                mock.patch.object(paint, "_gdiplus", gdiplus):
+            c.resize(2, 2, scale=1.0)
+            self.assertEqual(c._buf.raw, backing.raw)
+            c._release()
+        self.assertIsNone(c._buf)
+
+    def test_glyph_plus_delegates_to_continue_with_round_caps(self):
+        from flow import glyphs
+
+        canvas = mock.Mock()
+        glyphs.plus(canvas, 10, 20, "#FFFFFF", size=32)
+        self.assertEqual(canvas.create_line.call_count, 2)
+        for call in canvas.create_line.call_args_list:
+            self.assertEqual(call.kwargs["width"], glyphs.STROKE)
+            self.assertEqual(call.kwargs["capstyle"], "round")
+        canvas2 = mock.Mock()
+        glyphs.continue_(canvas2, 10, 20, "#FFFFFF", size=32)
+        self.assertEqual(canvas.create_line.call_args_list, canvas2.create_line.call_args_list)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -73,15 +73,18 @@ def _watch_outside(panel, width, height, buttons):
 
     def poll():
         nonlocal was_down
-        if not panel.winfo_exists():
-            return
-        down = bool(buttons())
-        if down and not was_down:
-            x, y = panel.winfo_pointerxy()
-            if not (0 <= x - panel.winfo_rootx() < width and
-                    0 <= y - panel.winfo_rooty() < height):
-                panel.destroy()
+        try:
+            if not panel.winfo_exists():
                 return
+            down = bool(buttons())
+            if down and not was_down:
+                x, y = panel.winfo_pointerxy()
+                if not (0 <= x - panel.winfo_rootx() < width and
+                        0 <= y - panel.winfo_rooty() < height):
+                    panel.destroy()
+                    return
+        except tk.TclError:
+            return
         was_down = down
         panel.master.after(25, poll)
 
@@ -90,6 +93,7 @@ def _watch_outside(panel, width, height, buttons):
 
 class PillMenu(tk.Menu):
     popup = None
+    _transient = False
 
     def __init__(self, parent):
         super().__init__(parent, tearoff=0)
@@ -97,7 +101,9 @@ class PillMenu(tk.Menu):
     def _rows(self):
         top = 6
         last = self.index("end")
-        for i in range(0 if last is None else last + 1):
+        if last is None:
+            return
+        for i in range(last + 1):
             kind = self.type(i)
             height = 7 if kind == "separator" else 26
             yield i, kind, top, top + height
@@ -110,25 +116,52 @@ class PillMenu(tk.Menu):
         return 234
 
     def dismiss(self):
-        if self.popup is not None:
-            self.popup.destroy()
+        panel = self.popup
+        if panel is None:
+            return
+        try:
+            panel.destroy()
+        except tk.TclError:
+            pass
+        if self.popup is panel:
+            self.popup = None
+            if getattr(self.master, "_active_pill_menu", None) is self:
+                self.master._active_pill_menu = None
+            if self._transient:
+                try:
+                    self.destroy()
+                except tk.TclError:
+                    pass
 
     def tk_popup(self, x, y, entry=""):
         self.master._dismiss_pill_menu()
         left, top, right, bottom = self.master.work
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        x = max(left, min(x, max(left, right - w)))
+        y = max(top, min(y, max(top, bottom - h)))
         # Allow the platform's scrolling menu for an unusually long list.
         if h > bottom - top or w > right - left:
-            return super().tk_popup(x, y, entry)
-        x = max(left, min(x, right - w))
-        y = max(top, min(y, bottom - h))
+            try:
+                return super().tk_popup(x, y, entry)
+            finally:
+                if self._transient:
+                    try:
+                        self.destroy()
+                    except tk.TclError:
+                        pass
         panel = self.popup = tk.Toplevel(self.master)
         self.master._active_pill_menu = self
+        choosing = False
 
         def closed(event):
             if event.widget is panel and self.popup is panel:
                 self.popup = None
                 self.master._active_pill_menu = None
+                if self._transient and not choosing:
+                    try:
+                        self.destroy()
+                    except tk.TclError:
+                        pass
 
         panel.bind("<Destroy>", closed)
         panel.withdraw()
@@ -136,7 +169,7 @@ class PillMenu(tk.Menu):
         panel.geometry(f"{w}x{h}+{x}+{y}")
         canvas = tk.Canvas(panel, width=w, height=h, bg=SHELL, highlightthickness=0, bd=0)
         canvas.pack()
-        _round_rect(canvas, 1, 1, w - 1, h - 1, 12, fill=SHELL, outline=RING_OUTER)
+        bg_id = _round_rect(canvas, 1, 1, w - 1, h - 1, 12, fill=SHELL, outline=RING_OUTER, tags="bg")
         enabled = {}
         active = None
         for i, kind, start, end in self._rows():
@@ -150,8 +183,13 @@ class PillMenu(tk.Menu):
                 enabled[i] = (start, end)
             selected = False
             if kind in ("checkbutton", "radiobutton"):
-                value = self.getvar(self.entrycget(i, "variable"))
-                selected = str(value) == str(self.entrycget(i, "value" if kind == "radiobutton" else "onvalue"))
+                var_name = self.entrycget(i, "variable")
+                if var_name:
+                    try:
+                        value = self.getvar(var_name)
+                        selected = str(value) == str(self.entrycget(i, "value" if kind == "radiobutton" else "onvalue"))
+                    except tk.TclError:
+                        selected = False
             hint = key_hint(self.entrycget(i, "accelerator"))
             if label in (ASK_OPTIONS, PILL_OPTIONS, NEXT_STYLE) or label.startswith("Project:"):
                 hint = "›"
@@ -175,7 +213,10 @@ class PillMenu(tk.Menu):
             if index is not None:
                 start, end = enabled[index]
                 _round_rect(canvas, 6, start, w - 6, end, 6, fill=CHIP, outline="", tags="highlight")
-                canvas.tag_lower("highlight", 2)
+                if bg_id is not None:
+                    canvas.tag_raise("highlight", bg_id)
+                else:
+                    canvas.tag_lower("highlight")
 
         def move(direction):
             indices = list(enabled)
@@ -189,15 +230,28 @@ class PillMenu(tk.Menu):
             return next((idx for idx, (a, b) in enabled.items() if 0 <= px < w and a <= py < b), None)
 
         def choose(index):
-            panel.destroy()
-            if index is not None:
-                self.invoke(index)
+            nonlocal choosing
+            choosing = True
+            try:
+                self.dismiss()
+                if index is not None:
+                    self.invoke(index)
+            finally:
+                if self._transient:
+                    try:
+                        self.destroy()
+                    except tk.TclError:
+                        pass
 
         def hover(event):
             if event.widget is canvas:
                 select(hit(event))
 
-        panel.bind("<Escape>", lambda _: panel.destroy())
+        def escape(_event=None):
+            self.dismiss()
+            return "break"
+
+        panel.bind("<Escape>", escape)
         panel.bind("<Down>", lambda _: move(1))
         panel.bind("<Up>", lambda _: move(-1))
         panel.bind("<Return>", lambda _: choose(active))
