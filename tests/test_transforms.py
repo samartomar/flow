@@ -150,3 +150,22 @@ class Transforms(unittest.TestCase):
         for update in ({"rules": ["bad"]}, {"name": " "}, {"key": "email"}, {"delete": True}):
             self.assertEqual(self.post("save", **{**self.rows[0], **update})[0], 400)
         self.assertEqual(self.p.transforms, {})
+
+    def test_catalog_filters_malformed_profile_transforms_and_cancel_uses_stored_api(self):
+        from types import SimpleNamespace
+        from flow import transform_panel
+        bad_profile = SimpleNamespace(transforms={
+            "bad-key": {"name": "Evil", "instructions": "x", "rules": []},
+            "tx:custom-1": {"name": "Good", "instructions": "Do it", "rules": ["short"]},
+            "tx:custom-bad": {"name": "BadRule", "instructions": "Do it", "rules": ["nope"]},
+        })
+        cat = catalog(bad_profile)
+        self.assertIn("tx:custom-1", cat)
+        self.assertNotIn("bad-key", cat)
+        self.assertNotIn("tx:custom-bad", cat)
+
+        api = Mock()
+        root = SimpleNamespace(transform_job="j1", transform_api=api, transform_home=SimpleNamespace(api=api),
+                               hotkeys=Mock(), _say=Mock())
+        self.assertTrue(transform_panel.cancel(root))
+        api.cancel_transform.assert_called_once_with({"id": "j1"})

@@ -20,6 +20,8 @@ SUMMARIES = {k: v.instructions or "Let Ask choose the format." for k, v in BUILT
 
 
 def clause(name: str, instructions: str) -> str:
-    if not instructions:
+    text = instructions.strip() if isinstance(instructions, str) else ""
+    if not text:
         return ""
-    return f"\n\nPreferred answer style ({name}), unless the question specifies otherwise:\n{instructions[:TEXT_MAX]}"
+    label = name.strip() if isinstance(name, str) and name.strip() else "selected"
+    return f"\n\nPreferred answer style ({label}), unless the question specifies otherwise:\n{text[:TEXT_MAX]}"

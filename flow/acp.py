@@ -31,8 +31,9 @@ from __future__ import annotations
 import base64
 import json
 import os
-import shutil
+import re
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Callable, NamedTuple
@@ -73,34 +74,57 @@ OWN_SESSIONS: set[str] = set()
 OWN_FILE = None
 #: How many ids the file keeps; the oldest go first.
 OWN_KEEP = 500
+_OWN_LOCK = threading.Lock()
+
+
+def is_own_session(session_id: str) -> bool:
+    with _OWN_LOCK:
+        return session_id in OWN_SESSIONS
 
 
 def remember_own(path) -> None:
     """Load Flow's own session ids from `path`, and keep new ones there from now on."""
     global OWN_FILE
-    OWN_FILE = path
+    lines: list[str] = []
     try:
         with open(path, encoding="utf-8") as f:
-            OWN_SESSIONS.update(line.strip() for line in f if line.strip())
+            lines = [line.strip() for line in f if line.strip()]
     except OSError:
         pass
+    with _OWN_LOCK:
+        OWN_FILE = path
+        OWN_SESSIONS.update(lines)
 
 
 def _own(session_id: str) -> None:
-    OWN_SESSIONS.add(session_id)
-    if OWN_FILE is None:
-        return
-    try:
-        with open(OWN_FILE, encoding="utf-8") as f:
-            kept = [line.strip() for line in f if line.strip()]
-    except OSError:
-        kept = []
-    kept = (kept + [session_id])[-OWN_KEEP:]
-    try:
-        with open(OWN_FILE, "w", encoding="utf-8") as f:
-            f.write("\n".join(kept) + "\n")
-    except OSError:
-        pass  # remembered for this run; the next one may mistake it, as before
+    with _OWN_LOCK:
+        OWN_SESSIONS.add(session_id)
+        path = OWN_FILE
+        if path is None:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                kept = [line.strip() for line in f if line.strip()]
+        except OSError:
+            kept = []
+        kept = (kept + [session_id])[-OWN_KEEP:]
+        parent = os.path.dirname(os.fspath(path)) or "."
+        tmp_path = None
+        try:
+            os.makedirs(parent, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(prefix=".own-", dir=parent)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("\n".join(kept) + "\n")
+            os.replace(tmp_path, path)
+            tmp_path = None
+        except OSError:
+            pass  # remembered for this run; the next one may mistake it, as before
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
 
 def resolve_route(name: str) -> tuple[str, ...] | None:
@@ -108,7 +132,8 @@ def resolve_route(name: str) -> tuple[str, ...] | None:
     route = ROUTES.get(name)
     if route is None:
         return None
-    exe = shutil.which(route.command[0])
+    from .refine import _which, trusted
+    exe = trusted(_which(route.command[0]))
     return (exe, *route.command[1:]) if exe else None
 
 
@@ -178,6 +203,20 @@ def edit_mode(options: list[dict]) -> tuple[str, str] | None:
     return None
 
 
+def has_read_only_mode(options: list[dict], applied: dict[str, str] | None = None) -> bool:
+    """Whether every `mode` option is already read-only or was switched to read-only."""
+    applied = applied or {}
+    mode_opts = [o for o in options if isinstance(o, dict) and o.get("category") == "mode"]
+    if not mode_opts:
+        return False
+    for opt in mode_opts:
+        cid = opt.get("id")
+        val = applied.get(cid, opt.get("currentValue")) if cid else opt.get("currentValue")
+        if mode_value([val], _READ_ONLY) is None:
+            return False
+    return True
+
+
 def choose_config(options: list[dict], model: str, effort: str) -> list[tuple[str, str]]:
     """The `(configId, value)` pairs to set on a new session, by ACP category.
 
@@ -226,8 +265,10 @@ class Agent:
         self._warming: set[str] = set()
         #: Who answers a session's permission requests, when not Flow's "no" (`flow.jobs`).
         self._askers: dict[str, Callable[[dict], None]] = {}
+        self._ignored: set[int] = set()
         self._next = 0
         self._dead = ""
+        self._closed = False
         #: What the agent said it takes in a prompt at `initialize`
         #: (`agentCapabilities.promptCapabilities`): `image` is what a screenshot needs.
         self.prompt_caps: dict = {}
@@ -236,13 +277,20 @@ class Agent:
 
     def start(self) -> None:
         try:
-            self.proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 list(self.argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
                 bufsize=1, env=self.env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 start_new_session=os.name != "nt")
         except OSError as exc:
             raise AgentError(f"{self.name} over ACP failed to start: {exc}") from exc
+        with self._lock:
+            self.proc = proc
+            closed = self._closed
+        if closed:
+            from .refine import _kill_tree
+            _kill_tree(proc)
+            raise AgentError(f"{self.name} over ACP stopped")
         threading.Thread(target=self._read, daemon=True, name=f"acp-{self.name}").start()
         hello = self.request("initialize", {
             "protocolVersion": 1,
@@ -254,16 +302,26 @@ class Agent:
 
     @property
     def alive(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None and not self._dead
+        with self._lock:
+            proc, dead, closed = self.proc, self._dead, self._closed
+        return proc is not None and proc.poll() is None and not dead and not closed
 
     def close(self) -> None:
-        proc, self.proc = self.proc, None
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._dead = self._dead or f"{self.name} over ACP stopped"
+            self._ignored.clear()
+            self._ready.notify_all()
+            proc = self.proc
         if proc is None:
             return
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         if proc.poll() is None:
             from .refine import _kill_tree  # the one way Flow ends a CLI and its children
             _kill_tree(proc)
@@ -271,17 +329,18 @@ class Agent:
             proc.wait(timeout=CANCEL_GRACE_SEC)
         except subprocess.TimeoutExpired:
             pass
-        try:
-            proc.stdout.close()
-        except (OSError, ValueError):
-            pass
-        self.proc = proc  # kept for `alive` and for tests to read the exit
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError):
+                pass
 
     def _read(self) -> None:
         proc = self.proc
         try:
-            for line in proc.stdout:
-                self._take(line)
+            if proc is not None and proc.stdout is not None:
+                for line in proc.stdout:
+                    self._take(line)
         except (OSError, ValueError):
             pass  # the pipe was closed under us: `close` ended this agent
         with self._lock:
@@ -293,17 +352,24 @@ class Agent:
             msg = json.loads(line)
         except ValueError:
             return  # an agent's stray log line is not a message
+        if not isinstance(msg, dict):
+            return
         if "method" in msg and "id" in msg:
             self._answer(msg)
         elif "method" in msg:
-            sid = (msg.get("params") or {}).get("sessionId")
+            params = msg.get("params")
+            sid = params.get("sessionId") if isinstance(params, dict) else None
             with self._lock:
                 listener = self._listeners.get(sid)
             if listener is not None:
                 listener(msg)
         else:
+            rid = msg.get("id")
             with self._lock:
-                self._responses[msg.get("id")] = msg
+                if rid in self._ignored:
+                    self._ignored.discard(rid)
+                    return
+                self._responses[rid] = msg
                 self._ready.notify_all()
 
     def _answer(self, msg: dict) -> None:
@@ -312,7 +378,8 @@ class Agent:
         A hand-off job (`flow.jobs`) answers its own session's requests instead: the
         question is put to the person, and the reply goes back with `reply` later."""
         if msg["method"] == "session/request_permission":
-            sid = (msg.get("params") or {}).get("sessionId")
+            params = msg.get("params")
+            sid = params.get("sessionId") if isinstance(params, dict) else None
             with self._lock:
                 asker = self._askers.get(sid)
             if asker is not None:
@@ -325,23 +392,31 @@ class Agent:
                         "error": {"code": -32601, "message": "Flow does not offer that"}})
 
     def _send(self, msg: dict) -> None:
-        proc = self.proc
-        if proc is None or proc.stdin is None:
-            raise AgentError(f"{self.name} over ACP is not running")
-        try:
-            with self._lock:
+        with self._lock:
+            proc = self.proc
+            if self._closed or self._dead or proc is None or proc.stdin is None:
+                raise AgentError(self._dead or f"{self.name} over ACP is not running")
+            try:
                 proc.stdin.write(json.dumps(msg) + "\n")
                 proc.stdin.flush()
-        except (OSError, ValueError) as exc:
-            raise AgentError(f"{self.name} over ACP stopped") from exc
+            except (OSError, ValueError) as exc:
+                raise AgentError(f"{self.name} over ACP stopped") from exc
 
     # -- requests --------------------------------------------------------------------
 
-    def send_request(self, method: str, params: dict) -> int:
+    def send_request(self, method: str, params: dict, *, forget: bool = False) -> int:
         with self._lock:
             self._next += 1
             rid = self._next
-        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            if forget:
+                self._ignored.add(rid)
+        try:
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        except AgentError:
+            if forget:
+                with self._lock:
+                    self._ignored.discard(rid)
+            raise
         return rid
 
     def response(self, rid: int, timeout: float) -> dict | None:
@@ -356,9 +431,10 @@ class Agent:
                     return None
                 self._ready.wait(left)
             msg = self._responses.pop(rid)
-        if "error" in msg:
+        if msg.get("error") is not None:
             err = msg["error"]
-            raise AgentError(f"{self.name}: {err.get('message', err)}"[:200])
+            detail = err.get("message", err) if isinstance(err, dict) else err
+            raise AgentError(f"{self.name}: {detail}"[:200])
         return msg.get("result") or {}
 
     def request(self, method: str, params: dict, timeout: float) -> dict:
@@ -434,6 +510,8 @@ class Pool:
                  env: Callable[[str], dict] | None = None):
         self.resolver, self.env = resolver, env or _env
         self._agents: dict[str, Agent] = {}
+        self._starting: dict[str, threading.Lock] = {}
+        self._gen = 0
         self._lock = threading.Lock()
 
     def _agent(self, name: str) -> Agent:
@@ -441,18 +519,36 @@ class Pool:
             agent = self._agents.get(name)
             if agent is not None and agent.alive:
                 return agent
+            gate = self._starting.setdefault(name, threading.Lock())
+        with gate:
+            with self._lock:
+                old = self._agents.get(name)
+                if old is not None and old.alive:
+                    return old
+                gen = self._gen
+            if old is not None:
+                old.close()
             argv = self.resolver(name)
             if not argv:
                 raise AgentError(f"{name} has no ACP route here")
             route = ROUTES.get(name)
             agent = Agent(name, argv, self.env(name), route.meta if route else {})
-            self._agents[name] = agent
-        try:
-            agent.start()
-        except AgentError:
-            agent.close()
-            raise
-        return agent
+            try:
+                agent.start()
+            except AgentError:
+                agent.close()
+                raise
+            with self._lock:
+                if self._gen != gen:
+                    # shutdown() ran while this agent was starting.
+                    close_after = True
+                else:
+                    self._agents[name] = agent
+                    close_after = False
+            if close_after:
+                agent.close()
+                raise AgentError(f"{name} over ACP stopped")
+            return agent
 
     def invoke(self, name: str, prompt: str, *, timeout: float, cwd: str | None = None,
                cancel: threading.Event | None = None, model: str = "",
@@ -512,7 +608,7 @@ class Pool:
         modes = {o.get("id") for o in options if o.get("category") == "mode"}
         model_options = [o for o in options if o.get("category") == "model"]
         if model:
-            if options:
+            if model_options:
                 supported = any(o.get("currentValue") == model or any(
                     isinstance(v, dict) and v.get("value") == model for v in o.get("options") or [])
                     for o in model_options)
@@ -520,17 +616,22 @@ class Pool:
                 supported = any(m and m.split("[")[0] == model for m in offered) or model in offered
             if not supported:
                 return None, f"{name} does not offer that model over ACP", True
+        applied_modes: dict[str, str] = {}
         for cid, value in choose_config(options, model, effort):
             try:
                 agent.request("session/set_config_option",
                               {"sessionId": sid, "configId": cid, "value": value}, START_SEC)
+                if cid in modes:
+                    applied_modes[cid] = value
             except AgentError as exc:
                 # Retry through the same provider's CLI before any prompt leaves Flow.
                 if any(o.get("id") == cid for o in model_options):
                     return None, f"{name} refused the selected model", True
                 if cid in modes:
                     return None, f"{name} would not stay read-only: {exc}", True
-        if not options:
+        if not has_read_only_mode(options, applied_modes):
+            return None, f"{name} has no read-only mode over ACP", True
+        if not model_options:
             pick = (choose_model(offered, models.get("currentModelId"), model, effort)
                     if offered else None)
             if pick:
@@ -541,17 +642,31 @@ class Pool:
                     if model:
                         return None, f"{name} refused the selected model", True
         chunks: list[str] = []
+        total_len = 0
+        sent_len = 0
+        last_sent = ""
 
         def on_update(msg: dict) -> None:
+            nonlocal total_len, sent_len, last_sent
             update = (msg.get("params") or {}).get("update") or {}
             content = update.get("content") or {}
             if update.get("sessionUpdate") == "agent_message_chunk" and content.get("type") == "text":
-                chunks.append(content.get("text", ""))
-                if on_chunk is not None:
-                    try:
-                        on_chunk("".join(chunks).strip())
-                    except Exception:
-                        pass
+                piece = content.get("text", "")
+                if not isinstance(piece, str) or not piece:
+                    return
+                chunks.append(piece)
+                total_len += len(piece)
+                if on_chunk is not None and (
+                        not sent_len or total_len - sent_len >= 64
+                        or "\n" in piece or re.search(r"[.!?](?:\s|$)", piece)):
+                    text = "".join(chunks).strip()
+                    if text and text != last_sent:
+                        sent_len = total_len
+                        last_sent = text
+                        try:
+                            on_chunk(text)
+                        except Exception:
+                            pass
 
         agent.listen(sid, on_update)
         try:
@@ -579,6 +694,11 @@ class Pool:
             return None, f"{name} stopped: {result.get('stopReason')}", False
         if not out:
             return None, f"{name} answered nothing", False
+        if on_chunk is not None and out != last_sent:
+            try:
+                on_chunk(out)
+            except Exception:
+                pass
         if conversation is not None and not session_id:
             conversation.acp_session = (agent, cwd, session)
         return out, "", False
@@ -608,6 +728,7 @@ class Pool:
 
     def shutdown(self) -> None:
         with self._lock:
+            self._gen += 1
             agents, self._agents = list(self._agents.values()), {}
         for agent in agents:
             agent.close()

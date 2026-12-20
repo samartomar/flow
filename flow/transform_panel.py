@@ -50,9 +50,16 @@ def run_shortcut(root, home, key):
 def cancel(root):
     job = vars(root).get("transform_job")
     if job:
+        api = vars(root).pop("transform_api", None)
+        home = vars(root).pop("transform_home", None)
+        if api is None:
+            if home is None:
+                home = getattr(getattr(root, "session", None), "home", None)
+            api = getattr(home, "api", None)
         root.transform_job = None
         root.hotkeys.transform_escape(False)
-        root.session.home.api.cancel_transform({"id": job})
+        if api is not None:
+            api.cancel_transform({"id": job})
         root._say("Rewrite cancelled")
         return True
     return False
@@ -62,10 +69,12 @@ def _run(root, home, item, selection, owner, *, previous=None, retry=False):
     if vars(root).get("transform_job"):
         return
     job = root.transform_job = secrets.token_hex(12)
+    api = home.api
+    root.transform_api = api
+    root.transform_home = home
     root._say(item["name"] + "…", frames=1800, action="cancel_transform", action_label="Cancel")
     root.hotkeys.transform_escape(True)
     replies = queue.SimpleQueue()
-    api = home.api
     original = selection.text
     undo_text = selection.field if selection.whole else original
     if previous:
@@ -88,6 +97,8 @@ def _run(root, home, item, selection, owner, *, previous=None, retry=False):
             root.after(50, receive)
             return
         root.transform_job = None
+        root.transform_api = None
+        root.transform_home = None
         root.hotkeys.transform_escape(False)
         # The helper may have received Escape before this poll, with its
         # queued action still waiting for the next hotkey drain.
@@ -129,7 +140,15 @@ def show_changes(root):
         root.clipboard_append(result)
         root._say("Copied")
         return
-    win = tk.Toplevel(root)
+    existing = vars(root).get("transform_window")
+    if existing is not None:
+        try:
+            if existing.winfo_exists():
+                existing.destroy()
+        except tk.TclError:
+            pass
+        root.transform_window = None
+    win = root.transform_window = tk.Toplevel(root)
     win.title(edit.item["name"])
     win.attributes("-topmost", True)
     for label, text in (("Original", edit.original), ("Rewrite", result)):
@@ -144,20 +163,45 @@ def show_changes(root):
     bar.pack(fill="x", padx=12, pady=(0, 12))
 
     def close(event=None):
-        win.destroy()
+        if vars(root).get("transform_window") is win:
+            root.transform_window = None
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
         restore_panel_target(owner)
+
+    def finish_undo(deadline):
+        try:
+            if not win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if root.transform_change is not change or root.transform_job or home.session.capturing:
+            status.set("This change is no longer available.")
+            return
+        if foreground_hwnd() == owner:
+            if selection.focused() and selection.update(edit.undo_text):
+                root.transform_change = None
+                close()
+                root._say("Original restored")
+            else:
+                status.set("Text changed or unavailable. Use Undo in the original app.")
+            return
+        if time.monotonic() < deadline:
+            root.after(25, lambda: finish_undo(deadline))
+            return
+        status.set("Text changed or unavailable. Use Undo in the original app.")
 
     def undo():
         if root.transform_change is not change or root.transform_job or home.session.capturing:
             status.set("This change is no longer available.")
             return
         restore_panel_target(owner)
-        if foreground_hwnd() == owner and selection.focused() and selection.update(edit.undo_text):
-            root.transform_change = None
-            close()
-            root._say("Original restored")
+        if foreground_hwnd() == owner:
+            finish_undo(time.monotonic())
         else:
-            status.set("Text changed or unavailable. Use Undo in the original app.")
+            root.after(25, lambda: finish_undo(time.monotonic() + 0.5))
 
     def again(item, retry=False):
         if root.transform_change is change and not root.transform_job and not home.session.capturing:
@@ -167,8 +211,8 @@ def show_changes(root):
             status.set("This change is no longer available.")
 
     def copy():
-        win.clipboard_clear()
-        win.clipboard_append(result)
+        root.clipboard_clear()
+        root.clipboard_append(result)
         status.set("Copied")
 
     menu = ttk.Menubutton(bar, text="Transform again")

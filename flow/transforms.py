@@ -84,7 +84,7 @@ def saved(value):
 
 def catalog(profile):
     rows = builtins()
-    for key, entry in getattr(profile, "transforms", {}).items():
+    for key, entry in saved(getattr(profile, "transforms", {})).items():
         rows[key] = {**rows.get(key, {}), **entry}
     return rows
 

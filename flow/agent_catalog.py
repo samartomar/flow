@@ -43,14 +43,17 @@ class Catalog:
         self.lock = threading.RLock()
         self.cache = {}
         self.active = set()
+        self.pending_login = set()
         self.children = set()
         self.closed = threading.Event()
 
     def close(self):
         with self.lock:
             self.closed.set()
-            for child in self.children:
-                refine._kill_tree(child)
+            children = list(self.children)
+            self.children.clear()
+        for child in children:
+            refine._kill_tree(child)
 
     def run(self, name, args, *, rpc=False, login=False):
         cli = refine.named(name)
@@ -87,7 +90,11 @@ class Catalog:
                             if not line or len(line) > remaining:
                                 raise OSError("Incomplete or oversized model list")
                             remaining -= len(line)
-                            if json.loads(line).get("id") == message["id"]:
+                            try:
+                                msg = json.loads(line)
+                            except ValueError:
+                                continue
+                            if isinstance(msg, dict) and msg.get("id") == message["id"]:
                                 if message["id"] == 2:
                                     return 0, line
                                 break
@@ -132,15 +139,28 @@ class Catalog:
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
         finally:
+            next_login = False
             with self.lock:
                 self.cache[name] = time.monotonic(), result
-                self.active.discard(name)
+                if not self.closed.is_set() and name in self.pending_login:
+                    self.pending_login.discard(name)
+                    self.cache[name] = time.monotonic(), dict(result, status="signing-in")
+                    next_login = True
+                else:
+                    self.active.discard(name)
+            if next_login:
+                threading.Thread(target=self.discover, args=(name, True), daemon=True).start()
 
     def read(self, refresh="", login=""):
         with self.lock:
             for name in agents.NAMES:
                 stamp, old = self.cache.get(name, (-float("inf"), {}))
-                if self.closed.is_set() or name in self.active:
+                if self.closed.is_set():
+                    continue
+                if name in self.active:
+                    if login == name:
+                        self.pending_login.add(name)
+                        self.cache[name] = stamp, dict(old, status="signing-in")
                     continue
                 if name not in (refresh, login) and time.monotonic() - stamp < 300:
                     continue

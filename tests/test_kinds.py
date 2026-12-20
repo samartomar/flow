@@ -438,5 +438,29 @@ class TestAStylesInstructionsAreWhatIsSent(unittest.TestCase):
         self.assertNotIn("DICTATED TEXT", shown)
         self.assertNotIn("{text}", shown)
 
+
+class TestStylesAndAskChoicesValidation(unittest.TestCase):
+    def test_dictate_style_handles_non_str_app_and_normalizes_keys(self):
+        profile = type("P", (), {"dictate_apps": {"  Mail  ": "email"}, "dictate_default": "clean"})()
+        self.assertEqual(kinds.dictate_style(profile, "mail"), "email")
+        self.assertEqual(kinds.dictate_style(profile, None), "clean")
+
+    def test_answer_styles_clause_mirrors_perspectives_clause(self):
+        from flow import answer_styles
+        self.assertEqual(answer_styles.clause("Concise", None), "")
+        self.assertEqual(answer_styles.clause("Concise", "   "), "")
+        self.assertIn("(selected)", answer_styles.clause("", "Keep it brief"))
+
+    def test_ask_choices_resolve_defensive_against_malformed_entries(self):
+        from flow import ask_choices, perspectives
+        bad_own = ["junk", {"key": "my:x", "name": 123, "instructions": "hi"},
+                   {"key": "my:ok", "name": "PM", "instructions": "Scope"}]
+        self.assertEqual(ask_choices.resolve(perspectives, "my:x", bad_own, {}).key, perspectives.NONE)
+        self.assertEqual(ask_choices.resolve(perspectives, "my:ok", bad_own, {}).label, "PM")
+        self.assertEqual(ask_choices.resolve(perspectives, perspectives.ARCHITECTURE, bad_own, "bad").key,
+                         perspectives.ARCHITECTURE)
+        self.assertEqual(ask_choices.custom_key("!!!"), "my:custom")
+        self.assertEqual(kinds.custom_key("!!!"), "my:style")
+
 if __name__ == "__main__":
     unittest.main()

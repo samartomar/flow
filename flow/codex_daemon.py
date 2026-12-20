@@ -29,7 +29,7 @@ import base64
 import json
 import os
 import queue
-import shutil
+import re
 import struct
 import subprocess
 import threading
@@ -39,6 +39,8 @@ from typing import Callable
 
 #: How long the daemon may take to answer one request.
 CALL_SEC = 5.0
+_MAX_HANDSHAKE_BYTES = 8192
+_MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
 class DaemonError(Exception):
@@ -47,9 +49,25 @@ class DaemonError(Exception):
 
 def _codex() -> str | None:
     """The daemon's own codex, which speaks its protocol; the one on PATH otherwise."""
+    from .refine import _which, trusted
+
     managed = Path.home() / ".codex" / "packages" / "app-server-daemon" / "current" / "bin"
     exe = managed / ("codex.exe" if os.name == "nt" else "codex")
-    return str(exe) if exe.is_file() else shutil.which("codex")
+    if exe.is_file():
+        return trusted(str(exe))
+    return trusted(_which("codex"))
+
+
+def _read_exact(read, size: int) -> bytes | None:
+    if size == 0:
+        return b""
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = read(size - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
 
 
 class Daemon:
@@ -68,21 +86,27 @@ class Daemon:
             self.proc = subprocess.Popen(
                 [exe, "app-server"] + ([] if own else ["proxy"]), stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, env=env,
+                start_new_session=os.name != "nt",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
             raise DaemonError(f"codex would not start: {exc}") from exc
         self._next = 0
         self._inbox: queue.Queue = queue.Queue()
         self._replies: dict[int, dict] = {}
+        self._write_lock = threading.Lock()
         #: Notifications that arrived while a reply was awaited, kept for `next_note`:
         #: the first words of an answer can beat `turn/start`'s own reply.
         self._notes: list[dict] = []
-        if not own:
-            self._handshake()
-        threading.Thread(target=self._read, daemon=True, name="codex-daemon").start()
-        self.call("initialize", {"clientInfo": {"name": "flow", "version": "0"},
-                                 "capabilities": {"experimentalApi": True}})
-        self._send({"jsonrpc": "2.0", "method": "initialized"})
+        try:
+            if not own:
+                self._handshake()
+            threading.Thread(target=self._read, daemon=True, name="codex-daemon").start()
+            self.call("initialize", {"clientInfo": {"name": "flow", "version": "0"},
+                                     "capabilities": {"experimentalApi": True}})
+            self._send({"jsonrpc": "2.0", "method": "initialized"})
+        except BaseException:
+            self.close()
+            raise
 
     def __enter__(self):
         return self
@@ -93,12 +117,14 @@ class Daemon:
     def close(self) -> None:
         proc = self.proc
         if proc.poll() is None:
-            proc.kill()
+            from .refine import _kill_tree
+            _kill_tree(proc)
         for pipe in (proc.stdin, proc.stdout):
-            try:
-                pipe.close()
-            except OSError:
-                pass
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
         try:
             proc.wait(timeout=CALL_SEC)
         except subprocess.TimeoutExpired:
@@ -108,88 +134,156 @@ class Daemon:
 
     def _handshake(self) -> None:
         key = base64.b64encode(os.urandom(16)).decode()
+        timed_out = threading.Event()
+        timer = threading.Timer(CALL_SEC, lambda: (timed_out.set(), self.close()))
+        timer.daemon = True
+        timer.start()
         try:
-            self.proc.stdin.write(
-                (f"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
-                 f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                 f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
-            self.proc.stdin.flush()
+            with self._write_lock:
+                self.proc.stdin.write(
+                    (f"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                     f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                     f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+                self.proc.stdin.flush()
             head = b""
             while b"\r\n\r\n" not in head:
+                if len(head) >= _MAX_HANDSHAKE_BYTES:
+                    raise DaemonError("the codex daemon refused the connection")
                 byte = self.proc.stdout.read(1)
                 if not byte:
-                    raise DaemonError("the codex daemon is not running")
+                    raise DaemonError(
+                        "the codex daemon did not answer in time" if timed_out.is_set()
+                        else "the codex daemon is not running")
                 head += byte
-        except OSError as exc:
-            raise DaemonError("the codex daemon is not running") from exc
+        except (OSError, ValueError) as exc:
+            raise DaemonError(
+                "the codex daemon did not answer in time" if timed_out.is_set()
+                else "the codex daemon is not running") from exc
+        finally:
+            timer.cancel()
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             raise DaemonError("the codex daemon refused the connection")
+
+    def _send_ws(self, opcode: int, data: bytes) -> None:
+        n = len(data)
+        first = 0x80 | (opcode & 0x0F)
+        if n < 126:
+            head = bytes([first, 0x80 | n])
+        elif n < 65536:
+            head = bytes([first, 0x80 | 126]) + struct.pack(">H", n)
+        else:
+            head = bytes([first, 0x80 | 127]) + struct.pack(">Q", n)
+        mask = os.urandom(4)
+        body = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        try:
+            with self._write_lock:
+                self.proc.stdin.write(head + mask + body)
+                self.proc.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise DaemonError("the codex daemon went away") from exc
 
     def _send(self, msg: dict) -> None:
         data = json.dumps(msg).encode()
         if self._lines:
             try:
-                self.proc.stdin.write(data + b"\n")
-                self.proc.stdin.flush()
+                with self._write_lock:
+                    self.proc.stdin.write(data + b"\n")
+                    self.proc.stdin.flush()
             except (OSError, ValueError) as exc:
                 raise DaemonError("codex went away") from exc
             return
-        n = len(data)
-        if n < 126:
-            head = bytes([0x81, 0x80 | n])
-        elif n < 65536:
-            head = bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
-        else:
-            head = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", n)
-        mask = os.urandom(4)
-        body = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
-        try:
-            self.proc.stdin.write(head + mask + body)
-            self.proc.stdin.flush()
-        except (OSError, ValueError) as exc:
-            raise DaemonError("the codex daemon went away") from exc
+        self._send_ws(1, data)
 
-    def _frame(self) -> tuple[int, bytes] | None:
+    def _frame(self) -> tuple[bool, int, bytes] | None:
         read = self.proc.stdout.read
-        head = read(2)
-        if len(head) < 2:
+        head = _read_exact(read, 2)
+        if head is None:
             return None
+        fin = bool(head[0] & 0x80)
+        op = head[0] & 0x0F
+        masked = bool(head[1] & 0x80)
         n = head[1] & 0x7F
-        if n == 126:
-            n = struct.unpack(">H", read(2))[0]
-        elif n == 127:
-            n = struct.unpack(">Q", read(8))[0]
-        return head[0] & 0x0F, read(n)
+        try:
+            if n == 126:
+                ext = _read_exact(read, 2)
+                if ext is None:
+                    return None
+                n = struct.unpack(">H", ext)[0]
+            elif n == 127:
+                ext = _read_exact(read, 8)
+                if ext is None:
+                    return None
+                n = struct.unpack(">Q", ext)[0]
+        except struct.error:
+            return None
+        if n > _MAX_FRAME_BYTES:
+            return None
+        mask = _read_exact(read, 4) if masked else b""
+        if mask is None:
+            return None
+        payload = _read_exact(read, n)
+        if payload is None:
+            return None
+        if mask:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        return fin, op, payload
 
     def _read(self) -> None:
-        if self._lines:
-            try:
+        try:
+            if self._lines:
                 for line in self.proc.stdout:
                     try:
-                        self._inbox.put(json.loads(line))
+                        msg = json.loads(line)
                     except ValueError:
                         continue
-            except (OSError, ValueError):
-                pass
-            self._inbox.put(None)
-            return
-        try:
+                    if isinstance(msg, dict):
+                        self._inbox.put(msg)
+                return
+            fragments: bytearray | None = None
             while True:
                 frame = self._frame()
                 if frame is None:
                     break
-                op, data = frame
+                fin, op, data = frame
                 if op == 8:  # close
                     break
-                if op != 1:
+                if op == 9:  # ping -> pong
+                    try:
+                        self._send_ws(10, data[:125])
+                    except DaemonError:
+                        break
+                    continue
+                if op == 10:  # pong
+                    continue
+                if op == 1:  # text
+                    if fin:
+                        fragments = None
+                        payload = data
+                    else:
+                        fragments = bytearray(data)
+                        continue
+                elif op == 0:  # continuation
+                    if fragments is None:
+                        continue
+                    if len(fragments) + len(data) > _MAX_FRAME_BYTES:
+                        break
+                    fragments.extend(data)
+                    if not fin:
+                        continue
+                    payload = bytes(fragments)
+                    fragments = None
+                else:
                     continue
                 try:
-                    self._inbox.put(json.loads(data))
+                    msg = json.loads(payload)
                 except ValueError:
                     continue
-        except (OSError, ValueError):
+                if isinstance(msg, dict):
+                    self._inbox.put(msg)
+        except (OSError, ValueError, struct.error):
             pass
-        self._inbox.put(None)
+        finally:
+            self._inbox.put(None)
 
     # -- JSON-RPC --------------------------------------------------------------------
 
@@ -249,8 +343,25 @@ def open_threads(daemon: Daemon | None = None) -> list[dict]:
         loaded = set(d.call("thread/loaded/list", {}).get("data") or [])
         if not loaded:
             return []
-        listed = d.call("thread/list", {"limit": 100}).get("data") or []
-        return [t for t in listed if isinstance(t, dict) and t.get("id") in loaded]
+        listed: list[dict] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        for _ in range(50):
+            params: dict = {"limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            page = d.call("thread/list", params)
+            batch = page.get("data") or []
+            if isinstance(batch, list):
+                listed.extend(t for t in batch if isinstance(t, dict))
+            next_cursor = page.get("nextCursor") or page.get("cursor")
+            if not next_cursor or not isinstance(next_cursor, str) or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+            if len({t.get("id") for t in listed if t.get("id") in loaded}) >= len(loaded):
+                break
+        return [t for t in listed if t.get("id") in loaded]
     finally:
         if own:
             d.close()
@@ -305,7 +416,11 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
     tid = (turn.get("turn") or {}).get("id", "")
     if desktop:
         desktop.turn = tid
-    text, end = "", time.monotonic() + timeout
+    parts: list[str] = []
+    total_len = 0
+    sent_len = 0
+    last_sent = ""
+    end = time.monotonic() + timeout
     while True:
         if cancel is not None and cancel.is_set():
             _interrupt(d, fid, tid)
@@ -321,7 +436,9 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
             continue
         method = note.get("method")
         if desktop and method == "item/started" and params.get("item", {}).get("type") == "agentMessage":
-            text = ""
+            parts.clear()
+            total_len = sent_len = 0
+            last_sent = ""
         if conversation and method == "item/started":
             kind = params.get("item", {}).get("type")
             conversation.progress = {
@@ -333,20 +450,38 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
             item = params.get("item", {})
             if item.get("type") == "plan":
                 conversation.plan_ready = True
-                text = item.get("text") or text
+                plan_text = item.get("text")
+                if plan_text:
+                    parts = [plan_text]
+                    total_len = len(plan_text)
         if method in ("item/agentMessage/delta", "item/plan/delta"):
-            text += str(params.get("delta", ""))
-            if on_chunk is not None:
-                try:
-                    on_chunk(text.strip())
-                except Exception:
-                    pass
+            delta = str(params.get("delta", ""))
+            if delta:
+                parts.append(delta)
+                total_len += len(delta)
+                if on_chunk is not None and (
+                        not sent_len or total_len - sent_len >= 64
+                        or "\n" in delta or re.search(r"[.!?](?:\s|$)", delta)):
+                    chunk_text = "".join(parts).strip()
+                    if chunk_text and chunk_text != last_sent:
+                        sent_len = total_len
+                        last_sent = chunk_text
+                        try:
+                            on_chunk(chunk_text)
+                        except Exception:
+                            pass
         elif method == "turn/completed":
             status = (params.get("turn") or {}).get("status")
             if (conversation or desktop) and status != "completed":
                 return None, f"codex turn {status}"
-            if text.strip():
-                return text.strip(), ""
+            out = "".join(parts).strip()
+            if out:
+                if on_chunk is not None and out != last_sent:
+                    try:
+                        on_chunk(out)
+                    except Exception:
+                        pass
+                return out, ""
             return None, f"codex answered nothing ({status})"
 
 
@@ -354,6 +489,8 @@ def ask_workspace(conversation, prompt, *, cwd, exe, env, model, effort, timeout
     """Use Codex's own Plan Mode and saved thread, including workspace configuration."""
     if cancel and cancel.is_set():
         return None, "codex was cancelled"
+    if not exe:
+        return None, "codex is not installed"
     try:
         with Daemon(exe, own=True, cwd=cwd, env=env) as d:
             params = {"cwd": cwd} if cwd else {}

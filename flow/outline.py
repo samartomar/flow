@@ -22,6 +22,7 @@ a no-op, since there is no window to outline.
 
 from __future__ import annotations
 
+import inspect
 import sys
 import tkinter as tk
 
@@ -44,7 +45,8 @@ _GWL_EXSTYLE = -20
 def bars(rect: tuple[int, int, int, int], t: int = RING_WIDTH) -> list[tuple[int, int, int, int]]:
     """One ring: the four bars - top, bottom, left, right - as `(x, y, w, h)`, inside `rect`."""
     left, top, right, bottom = rect
-    w, h = right - left, bottom - top
+    w, h = max(0, right - left), max(0, bottom - top)
+    t = max(0, min(t, w, h))
     return [
         (left, top, w, t),
         (left, bottom - t, w, t),
@@ -83,6 +85,28 @@ def glow(rect: tuple[int, int, int, int], screen: tuple[int, int, int, int] | No
     return found
 
 
+_PANEL_POS_CACHE: tuple[object, str | None] | None = None
+
+
+def _mac_panel_pos_param(mac_panel) -> str | None:
+    global _PANEL_POS_CACHE
+    cached = _PANEL_POS_CACHE
+    if cached is not None and cached[0] is mac_panel:
+        return cached[1]
+    param_name: str | None = None
+    try:
+        params = inspect.signature(mac_panel).parameters
+        for candidate in ("pos", "origin", "xy", "at"):
+            param = params.get(candidate)
+            if param is not None and param.kind != inspect.Parameter.VAR_KEYWORD:
+                param_name = candidate
+                break
+    except (TypeError, ValueError):
+        param_name = None
+    _PANEL_POS_CACHE = (mac_panel, param_name)
+    return param_name
+
+
 class Outline:
     """The glow round one window, shown and hidden as the picture comes and goes."""
 
@@ -93,6 +117,7 @@ class Outline:
         self._rect: tuple | None = None
         #: Bars a Mac has made click-through (`show`).
         self._through: set = set()
+        self._defer_click = False
 
     @property
     def shown(self) -> tuple | None:
@@ -109,7 +134,25 @@ class Outline:
         width = max(1, round(RING_WIDTH * _scale(self.root)))
         pieces = glow(rect, _monitor(rect), RINGS, width)
         if not self._bars:
-            self._bars = [self._bar(a) for *_r, a in pieces]
+            self._defer_click = sys.platform == "win32"
+            try:
+                self._bars = [self._bar(a) for *_r, a in pieces]
+            finally:
+                self._defer_click = False
+            if sys.platform == "win32":
+                try:
+                    self.root.update_idletasks()
+                except (tk.TclError, AttributeError):
+                    pass
+                for win, (*_r, a) in zip(self._bars, pieces):
+                    _click_through(win, a, update=False)
+        mac_panel = None
+        pos_param = None
+        if sys.platform == "darwin":
+            from .ui import mac_panel as _mac_panel  # noqa: PLC0415
+
+            mac_panel = _mac_panel
+            pos_param = _mac_panel_pos_param(mac_panel)
         for win, (x, y, w, h, _a) in zip(self._bars, pieces):
             if w <= 0 or h <= 0:
                 win.withdraw()
@@ -117,11 +160,10 @@ class Outline:
             win.geometry(f"{w}x{h}+{x}+{y}")
             win.deiconify()
             win.attributes("-topmost", True)
-            if sys.platform == "darwin" and win not in self._through:
+            if mac_panel is not None and win not in self._through:
                 # Once a bar has a frame to be found by: the NSWindow is looked up by it.
-                from .ui import mac_panel  # noqa: PLC0415
-
-                if mac_panel(win, (w, h), ignore_mouse=True):
+                extra = {pos_param: (x, y)} if pos_param else {}
+                if mac_panel(win, (w, h), ignore_mouse=True, **extra):
                     self._through.add(win)
         self._rect = rect
 
@@ -151,7 +193,8 @@ class Outline:
         win.overrideredirect(True)
         win.configure(bg=self.colour)
         win.attributes("-topmost", True)
-        _click_through(win, opacity)
+        if not self._defer_click:
+            _click_through(win, opacity)
         return win
 
 
@@ -162,6 +205,39 @@ def _scale(root) -> float:
         return max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
     except (tk.TclError, AttributeError, TypeError, ValueError):
         return 1.0
+
+
+_WIN32_BINDINGS = None
+
+
+def _win32():
+    global _WIN32_BINDINGS
+    if _WIN32_BINDINGS is not None:
+        return _WIN32_BINDINGS
+    import ctypes
+    from ctypes import wintypes
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    user32 = ctypes.WinDLL("user32")
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+    user32.MonitorFromRect.restype = wintypes.HMONITOR
+    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+    get = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+    put = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+    get.restype = ctypes.c_ssize_t
+    get.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    put.restype = ctypes.c_ssize_t
+    put.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    user32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                                  ctypes.c_ubyte, ctypes.c_uint]
+    _WIN32_BINDINGS = (ctypes, wintypes, user32, MONITORINFO, get, put)
+    return _WIN32_BINDINGS
 
 
 def _monitor(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
@@ -175,18 +251,7 @@ def _monitor(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int] | Non
         cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
         return _nearest_screen(cx, cy, screens)[0]
     try:
-        import ctypes
-        from ctypes import wintypes
-
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
-
-        user32 = ctypes.WinDLL("user32")
-        user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
-        user32.MonitorFromRect.restype = wintypes.HMONITOR
-        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
-        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        ctypes, wintypes, user32, MONITORINFO, _get, _put = _win32()
         mon = user32.MonitorFromRect(ctypes.byref(wintypes.RECT(*rect)), 2)  # NEAREST
         info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
         if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(info)):
@@ -197,7 +262,7 @@ def _monitor(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int] | Non
         return None
 
 
-def _click_through(win, opacity: float = 1.0) -> None:
+def _click_through(win, opacity: float = 1.0, *, update: bool = True) -> None:
     """Make `win` ignore the mouse and never activate, at `opacity`. Best effort: a bar that took a
     click would be a nuisance, not a fault, so a refusal here is not raised."""
     if sys.platform == "darwin":
@@ -209,23 +274,14 @@ def _click_through(win, opacity: float = 1.0) -> None:
             pass
         return
     try:
-        import ctypes
-
-        win.update_idletasks()
-        user32 = ctypes.WinDLL("user32")
+        _ctypes, _wintypes, user32, _info, get, put = _win32()
+        if update:
+            win.update_idletasks()
         hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
-        get = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-        put = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
-        get.restype = ctypes.c_ssize_t
-        get.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        put.restype = ctypes.c_ssize_t
-        put.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
         style = get(hwnd, _GWL_EXSTYLE)
         put(hwnd, _GWL_EXSTYLE, style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT
             | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE)
         # A layered window draws nothing until it is given an alpha.
-        user32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint,
-                                                      ctypes.c_ubyte, ctypes.c_uint]
         level = max(1, min(255, round(255 * opacity)))
         user32.SetLayeredWindowAttributes(hwnd, 0, level, 0x2)  # LWA_ALPHA
     except Exception:

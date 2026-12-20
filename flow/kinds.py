@@ -52,6 +52,8 @@ import re
 import sys
 from dataclasses import dataclass
 
+from .ask_choices import slug_key
+
 # Local Dictate choices never enter the agent style registry.
 LOCAL_STYLES = {"clean": "Clean", "verbatim": "Verbatim"}
 
@@ -59,7 +61,13 @@ LOCAL_STYLES = {"clean": "Clean", "verbatim": "Verbatim"}
 def dictate_style(profile, app: str) -> str:
     table = getattr(profile, "dictate_apps", {})
     default = getattr(profile, "dictate_default", "clean")
-    key = table.get(app.lower(), default) if isinstance(table, dict) else default
+    name = app.strip().lower() if isinstance(app, str) else ""
+    key = default
+    if name and isinstance(table, dict):
+        for exe, style in table.items():
+            if isinstance(exe, str) and exe.strip().lower() == name:
+                key = style
+                break
     return key if isinstance(key, str) and (key in LOCAL_STYLES or valid(key)) else "clean"
 
 
@@ -111,8 +119,9 @@ def get(key) -> Kind:
     PROMPT rather than an error, for `_app_note`'s reason: a hand-edited profile, or a
     kind retired by a later version, must cost that one setting and not the rewrite.
     """
-    if isinstance(key, str) and key in _CUSTOM:
-        return _CUSTOM[key]
+    custom = _CUSTOM
+    if isinstance(key, str) and key in custom:
+        return custom[key]
     return KINDS.get(key if isinstance(key, str) else "", KINDS[PROMPT])
 
 
@@ -135,8 +144,7 @@ _CUSTOM: dict[str, Kind] = {}
 
 def custom_key(name: str) -> str:
     """The key a style called `name` is stored under: the prefix and a slug."""
-    slug = "-".join("".join(c if c.isalnum() else " " for c in name.lower()).split())
-    return CUSTOM_PREFIX + (slug[:NAME_MAX] or "style")
+    return slug_key(name, "style", CUSTOM_PREFIX, NAME_MAX)
 
 
 def _custom_kind(key: str, name: str) -> Kind:
@@ -150,6 +158,7 @@ def register(styles) -> None:
 
     Replaces what was known, so a deleted style stops resolving at once. An entry that
     is not a well-formed custom style is passed over, `apps`' bargain."""
+    global _CUSTOM
     known: dict[str, Kind] = {}
     for entry in styles if isinstance(styles, list) else []:
         if not isinstance(entry, dict):
@@ -158,8 +167,7 @@ def register(styles) -> None:
         if (isinstance(key, str) and key.startswith(CUSTOM_PREFIX)
                 and isinstance(name, str) and name.strip()):
             known[key] = _custom_kind(key, " ".join(name.split())[:NAME_MAX])
-    _CUSTOM.clear()
-    _CUSTOM.update(known)
+    _CUSTOM = known
 
 
 def is_custom(key) -> bool:

@@ -100,6 +100,7 @@ class Job:
         self._answered = threading.Event()
         self._choice: Option | None = None
         self._stop = threading.Event()
+        self._in_turn = False
 
     @property
     def open(self) -> bool:
@@ -154,19 +155,22 @@ class Jobs:
                  env: Callable[[str], dict] | None = None):
         self.on_change, self.resolver, self.env = on_change, resolver, env or acp._env
         self.jobs: list[Job] = []
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     # -- what the pill reads ---------------------------------------------------------
 
     def working(self) -> int:
-        return sum(1 for j in self.jobs if j.state == WORKING)
+        with self._lock:
+            return sum(1 for j in self.jobs if j.state == WORKING)
 
     def waiting(self) -> list[Job]:
         """The jobs that need you, oldest first."""
-        return [j for j in self.jobs if j.state == NEEDS_YOU]
+        with self._lock:
+            return [j for j in self.jobs if j.state == NEEDS_YOU]
 
     def get(self, num: int) -> Job | None:
-        return next((j for j in self.jobs if j.num == num), None)
+        with self._lock:
+            return next((j for j in self.jobs if j.num == num), None)
 
     def can_run(self, agent: str) -> bool:
         return self.resolver(agent) is not None
@@ -184,60 +188,100 @@ class Jobs:
 
     def answer(self, num: int, option_id: str) -> bool:
         """Answer what job `num` asked, with one of its question's options."""
-        job = self.get(num)
-        if job is None or job.state != NEEDS_YOU or job.question is None:
-            return False
-        q = job.question
-        pick = next((o for o in q.options if o.id == option_id), None)
-        if pick is None:
-            return False
-        job.question = None
+        notify = False
+        with self._lock:
+            job = next((j for j in self.jobs if j.num == num), None)
+            if job is None or not job.open or job.state != NEEDS_YOU or job.question is None:
+                return False
+            q = job.question
+            pick = next((o for o in q.options if o.id == option_id), None)
+            if pick is None:
+                return False
+            job.question = None
+            if q.rid is None:
+                job._choice = pick
+                job.state = WORKING
+                job._answered.set()
+                notify = True
+            agent = job._agent
         if q.rid is None:
-            job._choice = pick
-            job.state = WORKING
-            self._changed(job)
-            job._answered.set()
+            if notify:
+                self._changed(job)
             return True
-        agent = job._agent
+        if agent is None:
+            self._end(job, FAILED, f"{job.agent} is not running")
+            job._stop.set()
+            return True
+        if q.plan and pick.allows:
+            try:
+                switched = self._to_edit_mode(job, wait=False)
+            except acp.AgentError as exc:
+                self._end(job, FAILED, str(exc))
+                job._stop.set()
+                return True
+            if not switched:
+                try:
+                    agent.reply(q.rid, {"outcome": {"outcome": "cancelled"}})
+                except acp.AgentError:
+                    pass
+                self._end(job, FAILED, f"{job.agent} offers no mode that edits and still asks")
+                job._stop.set()
+                return True
         try:
             agent.reply(q.rid, {"outcome": {"outcome": "selected", "optionId": pick.id}})
         except acp.AgentError as exc:
             self._end(job, FAILED, str(exc))
+            job._stop.set()
             return True
         if q.plan and not pick.allows:
             # "Not this" on a plan: the job is over, not sent back to plan again.
             self._end(job, STOPPED, "you turned the plan down")
             job._stop.set()
             return True
-        if q.plan and pick.allows:
-            job.phase = "edit"
-            self._to_edit_mode(job, wait=False)
-        job.state = WORKING
-        self._changed(job)
+        changed = False
+        with self._lock:
+            if job.open:
+                if q.plan and pick.allows:
+                    job.phase = "edit"
+                job.state = WORKING
+                changed = True
+        if changed:
+            self._changed(job)
         return True
 
     def stop(self, num: int) -> bool:
-        job = self.get(num)
-        if job is None or not job.open:
-            return False
-        q, job.question = job.question, None
-        if q is not None and q.rid is not None and job._agent is not None:
+        with self._lock:
+            job = next((j for j in self.jobs if j.num == num), None)
+            if job is None or not job.open:
+                return False
+            q, job.question = job.question, None
+            agent = job._agent
+            in_turn = job._in_turn
+            job.state, job.reason, job.ended = STOPPED, "stopped", time.time()
+            job._stop.set()
+            job._answered.set()
+        if q is not None and q.rid is not None and agent is not None:
             try:
-                job._agent.reply(q.rid, {"outcome": {"outcome": "cancelled"}})
+                agent.reply(q.rid, {"outcome": {"outcome": "cancelled"}})
             except acp.AgentError:
                 pass
-        self._end(job, STOPPED, "stopped")
-        job._stop.set()
-        job._answered.set()
+        if not in_turn and agent is not None:
+            agent.close()
+        self._changed(job)
         return True
 
     def shutdown(self) -> None:
-        for job in list(self.jobs):
-            if job.open:
-                job._stop.set()
-                job._answered.set()
-            if job._agent is not None:
-                job._agent.close()
+        with self._lock:
+            snapshot = list(self.jobs)
+            agents = []
+            for job in snapshot:
+                if job.open:
+                    job._stop.set()
+                    job._answered.set()
+                if job._agent is not None:
+                    agents.append(job._agent)
+        for agent in agents:
+            agent.close()
 
     # -- the job's own thread --------------------------------------------------------
 
@@ -248,22 +292,29 @@ class Jobs:
             pass  # a listener's failure is not the job's
 
     def _end(self, job: Job, state: str, reason: str = "") -> None:
-        if not job.open:
-            return
-        job.state, job.reason, job.ended = state, reason, time.time()
-        job.question = None
-        self._changed(job)
+        changed = False
+        with self._lock:
+            if job.open:
+                job.state, job.reason, job.ended = state, reason, time.time()
+                job.question = None
+                changed = True
+        if changed:
+            self._changed(job)
 
     def _to_edit_mode(self, job: Job, wait: bool) -> bool:
-        pick = acp.edit_mode(job._options)
-        if pick is None:
+        with self._lock:
+            options = list(job._options)
+            agent = job._agent
+            sid = job._sid
+        pick = acp.edit_mode(options)
+        if pick is None or agent is None:
             return False
-        params = {"sessionId": job._sid, "configId": pick[0], "value": pick[1]}
+        params = {"sessionId": sid, "configId": pick[0], "value": pick[1]}
         if wait:
-            job._agent.request("session/set_config_option", params, acp.START_SEC)
+            agent.request("session/set_config_option", params, acp.START_SEC)
         else:
-            # On the agent's reader thread (a permission answer): send, do not wait.
-            job._agent.send_request("session/set_config_option", params)
+            # On a permission answer: send without waiting, and do not retain the response id.
+            agent.send_request("session/set_config_option", params, forget=True)
         return True
 
     def _run(self, job: Job, model: str, effort: str) -> None:
@@ -272,57 +323,92 @@ class Jobs:
             self._end(job, FAILED, f"{job.agent} has no ACP route here")
             return
         route = acp.ROUTES.get(job.agent)
-        agent = job._agent = acp.Agent(job.agent, argv, self.env(job.agent),
-                                       route.meta if route else {})
+        agent = acp.Agent(job.agent, argv, self.env(job.agent),
+                          route.meta if route else {})
+        with self._lock:
+            if not job.open or job._stop.is_set():
+                return
+            job._agent = agent
         try:
             agent.start()
             session = agent.new_session(job.cwd)
-            job._sid = sid = session["sessionId"]
-            job._options = options = session.get("configOptions") or []
-            if not any(o.get("category") == "mode" for o in options):
+            sid = session["sessionId"]
+            options = session.get("configOptions") or []
+            with self._lock:
+                job._sid = sid
+                job._options = options
+            if not any(isinstance(o, dict) and o.get("category") == "mode" for o in options):
                 self._end(job, FAILED, f"{job.agent} has no read-only mode to plan in")
                 return
-            modes = {o.get("id") for o in options if o.get("category") == "mode"}
+            modes = {o.get("id") for o in options if isinstance(o, dict) and o.get("category") == "mode"}
+            applied_modes: dict[str, str] = {}
             for cid, value in acp.choose_config(options, model, effort):
                 try:
                     agent.request("session/set_config_option",
                                   {"sessionId": sid, "configId": cid, "value": value},
                                   acp.START_SEC)
+                    if cid in modes:
+                        applied_modes[cid] = value
                 except acp.AgentError as exc:
                     if cid in modes:
                         self._end(job, FAILED, f"{job.agent} would not stay read-only: {exc}")
                         return
+            if not acp.has_read_only_mode(options, applied_modes):
+                self._end(job, FAILED, f"{job.agent} has no read-only mode to plan in")
+                return
             agent.ask_with(sid, lambda msg: self._asked(job, msg))
             agent.listen(sid, lambda msg: self._update(job, msg))
             prompt = HANDOFF.format(task=job.task)
             while True:
-                stop = self._turn(job, prompt)
-                if not job.open:
-                    return
-                if stop == "cancelled":
+                with self._lock:
+                    if not job.open or job._stop.is_set():
+                        return
+                    job._in_turn = True
+                try:
+                    stop = self._turn(job, prompt)
+                finally:
+                    with self._lock:
+                        job._in_turn = False
+                with self._lock:
+                    if not job.open:
+                        return
+                    if stop == "cancelled":
+                        cancelled = True
+                    else:
+                        cancelled = False
+                    editing = job.phase == "edit"
+                if cancelled:
                     self._end(job, STOPPED, f"{job.agent} stopped")
                     return
-                if job.phase == "edit":
+                if editing:
                     self._end(job, DONE)
                     return
                 # A plan that ended the turn: ask, and wait as long as it takes.
-                job.question = Question(f"{job.agent}'s plan for {job.title}", job.text,
-                                        (Option("go", GO, "allow_once"),
-                                         Option("not", NOT, "reject_once")), True)
-                job.state = NEEDS_YOU
+                with self._lock:
+                    if not job.open or job._stop.is_set():
+                        return
+                    job.question = Question(f"{job.agent}'s plan for {job.title}", job.text,
+                                            (Option("go", GO, "allow_once"),
+                                             Option("not", NOT, "reject_once")), True)
+                    job.state = NEEDS_YOU
                 self._changed(job)
                 job._answered.wait()
                 job._answered.clear()
-                if not job.open:
-                    return
-                if job._choice is None or not job._choice.allows:
+                with self._lock:
+                    if not job.open:
+                        return
+                    choice = job._choice
+                if choice is None or not choice.allows:
                     self._end(job, STOPPED, "you turned the plan down")
                     return
                 if not self._to_edit_mode(job, wait=True):
                     self._end(job, FAILED, f"{job.agent} offers no mode that edits and "
                                            f"still asks")
                     return
-                job.phase = "edit"
+                with self._lock:
+                    if not job.open:
+                        return
+                    job.phase = "edit"
                 prompt = APPROVED
         except acp.AgentError as exc:
             self._end(job, FAILED, str(exc))
@@ -331,14 +417,16 @@ class Jobs:
 
     def _turn(self, job: Job, prompt: str) -> str:
         """One prompt, waited for; its stop reason, or "cancelled" once stopped."""
-        agent = job._agent
-        job.text = ""
+        with self._lock:
+            agent = job._agent
+            sid = job._sid
+            job.text = ""
         rid = agent.send_request("session/prompt", {
-            "sessionId": job._sid, "prompt": [{"type": "text", "text": prompt}]})
+            "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]})
         while True:
             if job._stop.is_set():
                 try:
-                    agent.notify("session/cancel", {"sessionId": job._sid})
+                    agent.notify("session/cancel", {"sessionId": sid})
                     agent.response(rid, acp.CANCEL_GRACE_SEC)
                 except acp.AgentError:
                     pass
@@ -350,30 +438,41 @@ class Jobs:
     def _update(self, job: Job, msg: dict) -> None:
         update = (msg.get("params") or {}).get("update") or {}
         kind = update.get("sessionUpdate")
-        if kind == "agent_message_chunk":
-            content = update.get("content") or {}
-            if content.get("type") == "text":
-                job.text += content.get("text", "")
-        elif kind == "tool_call" and update.get("title"):
-            job.doing = str(update["title"])[:80]
+        with self._lock:
+            if kind == "agent_message_chunk":
+                content = update.get("content") or {}
+                if content.get("type") == "text":
+                    job.text += content.get("text", "")
+            elif kind == "tool_call" and update.get("title"):
+                job.doing = str(update["title"])[:80]
 
     def _asked(self, job: Job, msg: dict) -> None:
         """A permission request: held open, and put to the person."""
         params = msg.get("params") or {}
         call = params.get("toolCall") or {}
         options = _options(params.get("options") or [])
-        if not job.open or not options:
-            job._agent.reply(msg["id"], {"outcome": {"outcome": "cancelled"}})
+        with self._lock:
+            agent = job._agent
+            if not job.open or not options:
+                asked = False
+            else:
+                title = str(call.get("title") or "a request")
+                plan = (job.phase == "plan" and (call.get("kind") == "switch_mode"
+                                                 or "plan" in title.lower()))
+                detail = _text_of(call)
+                if len(options) > 2:
+                    detail = (detail + "\n\n" if detail else "") + "\n".join(
+                        f"{i}. {o.label}" for i, o in enumerate(options[:-1], 1))
+                job.question = Question(f"{job.agent}'s plan for {job.title}" if plan
+                                        else f"{job.agent} asks: {title}", detail or job.text,
+                                        options, plan, msg["id"])
+                job.state = NEEDS_YOU
+                asked = True
+        if not asked:
+            if agent is not None:
+                try:
+                    agent.reply(msg["id"], {"outcome": {"outcome": "cancelled"}})
+                except acp.AgentError:
+                    pass
             return
-        title = str(call.get("title") or "a request")
-        plan = (job.phase == "plan" and (call.get("kind") == "switch_mode"
-                                         or "plan" in title.lower()))
-        detail = _text_of(call)
-        if len(options) > 2:
-            detail = (detail + "\n\n" if detail else "") + "\n".join(
-                f"{i}. {o.label}" for i, o in enumerate(options[:-1], 1))
-        job.question = Question(f"{job.agent}'s plan for {job.title}" if plan
-                                else f"{job.agent} asks: {title}", detail or job.text,
-                                options, plan, msg["id"])
-        job.state = NEEDS_YOU
         self._changed(job)

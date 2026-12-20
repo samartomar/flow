@@ -770,15 +770,18 @@ if __name__ == "__main__":
 
 class TestWordsThatAskToSee(unittest.TestCase):
     def test_asking_to_be_shown(self):
-        for words in ("what's on my screen", "What do you see now", "look at this error",
-                      "can you see this", "what is in this window", "take a look at my code",
-                      "explain the screenshot", "is the build green on screen"):
+        for words in ("what's on my screen", "What do you see now",
+                      "can you see this", "what is in the current window", "take a look at my screen",
+                      "explain the screenshot", "is the build green on the screen"):
             self.assertTrue(screen.asks_to_see(words), words)
 
     def test_merely_mentioning_seeing_is_not_asking(self):
         for words in ("do you see a problem with that approach", "see you tomorrow",
                       "how do I open a new window in Tk", "what is two plus two",
-                      "screen the candidates first", ""):
+                      "screen the candidates first", "",
+                      "is the build green on screen", "what is in this window",
+                      "check that window", "tell me what you see",
+                      "look at this error", "look at that"):
             self.assertFalse(screen.asks_to_see(words), words)
 
 
@@ -826,7 +829,7 @@ class TestSayingIt(unittest.TestCase):
         s.set_screen_mode("never")
         made = shot()
         try:
-            got, cap = self.ask_aloud(s, "look at this", made)
+            got, cap = self.ask_aloud(s, "what's on my screen", made)
             cap.assert_not_called()
             self.assertIsNone(got["image"])
         finally:
@@ -890,3 +893,22 @@ class TestSayingItToTheLiveVoice(unittest.TestCase):
         with mock.patch.object(screen, "capture") as cap:
             self.s._route("how many files are in this folder")
         cap.assert_not_called()
+
+
+class TestStaleCleanup(unittest.TestCase):
+    def test_cleanup_stale_removes_old_dirs_and_keeps_active_ones(self):
+        import tempfile
+        stale = tempfile.mkdtemp(prefix="flow-screen-")
+        active_shot = shot()
+        try:
+            old_t = time.time() - 7200
+            os.utime(stale, (old_t, old_t))
+            os.utime(active_shot.folder, (old_t, old_t))
+            removed = screen.cleanup_stale(max_age_sec=3600)
+            self.assertGreaterEqual(removed, 1)
+            self.assertFalse(os.path.exists(stale))
+            self.assertTrue(os.path.exists(active_shot.folder))
+        finally:
+            screen.discard(active_shot)
+            if os.path.exists(stale):
+                os.rmdir(stale)

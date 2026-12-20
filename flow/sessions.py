@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -26,6 +27,7 @@ from typing import Callable, NamedTuple
 
 #: How long the lookup may take before Ask goes ahead without it.
 LOOKUP_SEC = 5.0
+_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
 class Open(NamedTuple):
@@ -50,7 +52,7 @@ def same_dir(a: str, b: str) -> bool:
 
 
 def _norm(path: str) -> str:
-    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+    return os.path.normcase(os.path.normpath(os.path.realpath(path)))
 
 
 def parse_claude(text: str) -> list[Open]:
@@ -88,7 +90,7 @@ def parse_claude(text: str) -> list[Open]:
 
 def claude_sessions(run: Callable | None = None) -> list[Open]:
     """The claude sessions open on this machine, or none if claude cannot say."""
-    from .refine import named, resolve
+    from .refine import _agent_env, named, resolve
 
     cli = named("claude")
     exe = resolve(cli) if cli is not None else None
@@ -98,6 +100,7 @@ def claude_sessions(run: Callable | None = None) -> list[Open]:
         done = (run or subprocess.run)(
             [exe, "agents", "--json", "--all"], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=LOOKUP_SEC,
+            cwd=os.path.abspath(os.sep), env=_agent_env(cli),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return []
@@ -141,7 +144,7 @@ OPENCODE_RECENT_SEC = 3600.0
 
 def _opencode_api(*args: str, run: Callable | None = None) -> dict | None:
     """One request to the opencode service through `opencode api` (it holds the key)."""
-    from .refine import named, resolve
+    from .refine import _agent_env, named, resolve
 
     cli = named("opencode")
     exe = resolve(cli) if cli is not None else None
@@ -151,6 +154,7 @@ def _opencode_api(*args: str, run: Callable | None = None) -> dict | None:
         done = (run or subprocess.run)(
             [exe, "api", *args], capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=LOOKUP_SEC,
+            cwd=os.path.abspath(os.sep), env=_agent_env(cli),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
@@ -164,24 +168,31 @@ def _opencode_api(*args: str, run: Callable | None = None) -> dict | None:
 def opencode_sessions(api: Callable[..., dict | None] | None = None,
                       now: float | None = None) -> list[Open]:
     """The opencode session in each folder that is working or was just used."""
-    from .acp import OWN_SESSIONS
+    from . import acp
 
     api = api or _opencode_api
     listed = (api("GET", "/api/session") or {}).get("data") or []
+    if not isinstance(listed, list) or not listed:
+        return []
     running = (api("GET", "/api/session/active") or {}).get("data") or {}
+    if not isinstance(running, (dict, list, set)):
+        running = {}
     now = time.time() if now is None else now
     found = []
     for it in listed:
         if not isinstance(it, dict) or not str(it.get("id", "")).startswith("ses"):
             continue
-        if it["id"] in OWN_SESSIONS or not it.get("outcome"):
+        sid = it["id"]
+        if acp.is_own_session(sid) or not it.get("outcome"):
             # Flow's own (a side chat, a spare, a job), or one that has never answered:
             # the spare an ACP connection opens ahead of time is exactly that, and was
             # the first "open session" this found - which then could not be forked.
             continue
-        cwd = ((it.get("location") or {}).get("directory")) or ""
-        times = it.get("time") or {}
-        busy = it["id"] in running
+        loc = it.get("location")
+        cwd = (loc.get("directory") if isinstance(loc, dict) else None) or ""
+        times = it.get("time")
+        times = times if isinstance(times, dict) else {}
+        busy = sid in running
         try:
             updated = float(times.get("updated") or 0) / 1000.0
             started = float(times.get("created") or 0) / 1000.0
@@ -189,7 +200,7 @@ def opencode_sessions(api: Callable[..., dict | None] | None = None,
             continue
         if not cwd or not (busy or now - updated <= OPENCODE_RECENT_SEC):
             continue
-        found.append(Open("opencode", it["id"], cwd, busy, "interactive",
+        found.append(Open("opencode", sid, cwd, busy, "interactive",
                           str(it.get("title") or ""), started))
     return found
 
@@ -223,10 +234,12 @@ def ask_copy(agent: str, session_id: str, prompt: str, *, timeout: float,
         return codex_daemon.ask_copy(session_id, prompt, timeout=timeout, cancel=cancel,
                                      on_chunk=on_chunk, image=image)
     if agent == "opencode":
+        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
+            return None, "opencode would not copy that session"
         api = api or _opencode_api
         fork = (api("POST", f"/api/session/{session_id}/fork", "-d", "{}") or {}).get("data")
         fid = fork.get("id") if isinstance(fork, dict) else None
-        if not fid:
+        if not isinstance(fid, str) or not _SESSION_ID.fullmatch(fid):
             return None, "opencode would not copy that session"
         try:
             out, reason, _ = acp.POOL.invoke("opencode", prompt, timeout=timeout, cwd=cwd,
@@ -253,11 +266,42 @@ def find(cwd: str | None, agents: list[str], finders: dict | None = None) -> Ope
     if not cwd:
         return None
     finders = FINDERS if finders is None else finders
-    here = []
-    for agent in agents:
-        finder = finders.get(agent)
-        if finder is not None:
-            here += [s for s in finder() if same_dir(s.cwd, cwd)]
+    enabled = [(agent, finders[agent]) for agent in agents if finders.get(agent) is not None]
+    if not enabled:
+        return None
+    lock = threading.Lock()
+    done = threading.Condition(lock)
+    remaining = len(enabled)
+    here: list[Open] = []
+
+    def probe(finder: Callable[[], list[Open]]) -> None:
+        nonlocal remaining
+        found: list[Open] = []
+        try:
+            found = [s for s in finder() if same_dir(s.cwd, cwd)]
+        except Exception:
+            found = []
+        with lock:
+            if found:
+                here.extend(found)
+            remaining -= 1
+            done.notify_all()
+
+    if len(enabled) == 1:
+        probe(enabled[0][1])
+    else:
+        for agent, finder in enabled:
+            threading.Thread(target=probe, args=(finder,), daemon=True,
+                             name=f"session-find-{agent}").start()
+        deadline = time.monotonic() + LOOKUP_SEC
+        with lock:
+            while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                done.wait(left)
+            snapshot = list(here)
+        here = snapshot
     if not here:
         return None
     return sorted(here, key=lambda s: (s.busy, s.kind != "interactive", -s.started))[0]
