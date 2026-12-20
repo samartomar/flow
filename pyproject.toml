@@ -127,6 +127,30 @@ exclude = [
     # not something an install runs. Keeping the whole directory in the repository but
     # out of the sdist also holds the package under its 2 MB guard as the UI grows.
     "scripts/",
+    # Repository lockfile, CI/release packaging, contributor handbooks, and Swift test
+    # harnesses are repository/release infrastructure, not read by `uv tool install`.
+    # Keeps CRLF checkouts comfortably below the 2 MB sdist guard while retaining
+    # `flow/`, `native/*.swift`, and `docs/guide.md`.
+    "uv.lock",
+    "packaging/",
+    ".github/",
+    ".githooks/",
+    "native/tests/",
+    "AGENTS.md",
+    "GLOSSARY.md",
+    "docs/agents/",
+    "docs/testing/",
+    "docs/deskdive.md",
+    "docs/development.md",
+    "docs/english-qualification.md",
+    "docs/gpu-pascal.md",
+    "docs/mac-desk-check.md",
+    "docs/mac-parity.md",
+    "docs/notes-desk-check.md",
+    "docs/product.md",
+    "docs/record.html",
+    "docs/recording-kit.md",
+    "docs/voice-keys-and-markdown.md",
 ]
 
 [tool.uv]
