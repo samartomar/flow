@@ -615,6 +615,7 @@ class Split9MacAppAndBuildFixes(unittest.TestCase):
             self.assertTrue((dest / "Contents" / "Resources" / "flow-keys-bin.sha256").is_file())
 
     def test_keychain_uses_private_permissions_and_atomic_password_write(self):
+        import os
         import stat
         import tempfile
 
@@ -626,8 +627,11 @@ class Split9MacAppAndBuildFixes(unittest.TestCase):
                 got = build_mac_app._keychain()
             self.assertIsNotNone(got)
             secret = signing / "keychain-password"
-            self.assertEqual(stat.S_IMODE(signing.stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
+            self.assertTrue(secret.is_file())
+            self.assertTrue(secret.read_text(encoding="utf-8").strip())
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(signing.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
 
     def test_flow_app_swift_hardening_fixes_present(self):
         swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
