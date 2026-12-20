@@ -9,7 +9,13 @@ Flow supports exactly 0.3.0, 0.4.0 and 0.4.1. The [maintenance procedure](../../
 - On Apple silicon, verified all three stock downloads against the published checksums. In a temporary installation, MCP passed after each switch through 0.3.0 → 0.4.0 → 0.4.1 → 0.3.0 → 0.4.1.
 - The port tool reproduced seven merge conflicts. Adapted the microphone route to the recording tap, retained upstream speech rollover and end-of-turn support, and updated window capture and provider timeouts. Upstream changed its lockfile, including a new zocket entry. The patches leave each release’s Cargo.toml and Cargo.lock untouched.
 - A clean enhanced 0.4.0 reconstruction passed 483 native tests with six ignored, Clippy and MCP. Enhanced 0.4.1 passed 573 native tests with seven ignored, Clippy and MCP. Another 16 recording tests passed. Flow’s synthetic Splash image check passed independently. The generic doctor GET probe on the local API returned 404 and the placeholder speech port had no listener. These checks do not qualify live voice.
-- Enhanced 0.4.0 remains installed. Enhanced 0.4.1 is a source candidate only. Test through the signed third pill before promotion, with special attention to microphone switching, interrupted replies, focus and pointer preservation. The existing qualification issues remain open.
+
+### Enhanced 0.4.1 qualification
+
+**Keep enhanced 0.4.0 installed.** The [isolated signed third-pill run](../testing/freefall-splash.md#enhanced-041-candidate--109-and-110) used the MacBook microphone with Splash, Parakeet and Talkback. No production digest or Flow control policy changed.
+
+- [#110](https://github.com/samartomar/flow/issues/110) now includes native Accessibility reporting and action forwarding through the feedback wrapper. The pinned tree reconstructed cleanly. The locked suites passed 592 tests with seven ignored, including recording, emergency stop and speech rollover. Both stock and enhanced MCP passed. Both paused background transfers produced the exact text once without changing foreground app or pointer.
+- [#109](https://github.com/samartomar/flow/issues/109) remains open. Three quiet synthetic pairs passed. Only one of three pairs with competing speech passed. Two extra turns began before the follow-up. Competing speech alone also triggered a reply. Voice interruption missed once and worked on a fresh session. Resolve the extra turns and intermittent interruption, then repeat normal-volume human speech in quiet and with a second speaker, the Buds3 Pro runs, both live input switches, physical HUD Stop and target-window takeover before promotion.
 
 ### Phase 14 baseline
 
