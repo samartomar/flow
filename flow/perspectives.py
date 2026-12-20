@@ -67,5 +67,6 @@ def clause(name: str, instructions: str) -> str:
     text = instructions.strip() if isinstance(instructions, str) else ""
     if not text:
         return ""
-    return (_CLAUSE.replace("{name}", name or "selected")
+    label = name.strip() if isinstance(name, str) and name.strip() else "selected"
+    return (_CLAUSE.replace("{name}", label)
             .replace("{instructions}", text[:TEXT_MAX]))

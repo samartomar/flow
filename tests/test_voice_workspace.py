@@ -2,10 +2,16 @@
 import tempfile
 import unittest
 from pathlib import Path
+import sys
 from unittest.mock import patch
 
+_TESTS = str(Path(__file__).resolve().parent)
+if _TESTS not in sys.path:
+    sys.path.insert(0, _TESTS)
+
+from cli_env import cli_on_path
 from flow import agents, refine
-from flow.voice_workspace import Conversation, ask_input
+from flow.voice_workspace import Conversation, _MAX_SKILL_DEPTH, ask_input
 
 
 class VoiceWorkspace(unittest.TestCase):
@@ -28,6 +34,14 @@ class VoiceWorkspace(unittest.TestCase):
         for text in ("Yes", "Does Grill Me work?", "Group the remaining questions."):
             self.assertEqual(ask_input(text, self.root / "docs"), text)
 
+    def test_ask_input_bounds_ancestor_traversal_depth(self):
+        deep = self.root
+        for i in range(_MAX_SKILL_DEPTH + 3):
+            deep = deep / f"d{i}"
+        deep.mkdir(parents=True)
+        q = "Grill me about this deep directory."
+        self.assertIn("Grill Me:", ask_input(q, deep))
+
     def test_workspace_turns_use_native_planners_and_session_ids(self):
         from flow.voice_stream import planner_args
         for name, planner, resume in (("claude", "plan", "--resume"),
@@ -35,7 +49,7 @@ class VoiceWorkspace(unittest.TestCase):
                                       ("kiro-cli", "kiro_planner", "--resume-id")):
             voice = Conversation(native_id="session-id", provider=name)
             q = "Which settings already have defaults?" * 500
-            with patch.object(refine, "_run", return_value=("a" * 10000, "")) as run:
+            with cli_on_path(name), patch.object(refine, "_run", return_value=("a" * 10000, "")) as run:
                 answer, _ = refine.ask(q, cli=refine.named(name), conversation=voice,
                                        context=["old"], cwd=str(self.root), use_acp=True)
                 self.assertEqual(len(answer), 10000)
@@ -49,7 +63,7 @@ class VoiceWorkspace(unittest.TestCase):
                 self.assertIn("session-id", planner_args(name, voice))
 
     def test_codex_plan_and_handoff_use_same_thread(self):
-        with patch("flow.codex_daemon.Daemon") as factory:
+        with cli_on_path("codex"), patch("flow.codex_daemon.Daemon") as factory:
             d = factory.return_value.__enter__.return_value
             d.call.side_effect = lambda *a, **kw: {"thread": {"id": "saved"}, "model": "m"}
             voice = Conversation()

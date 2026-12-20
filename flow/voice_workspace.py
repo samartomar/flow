@@ -36,13 +36,17 @@ def interview_request(request):
     return ""
 
 
+_MAX_SKILL_DEPTH = 16
+
+
 def ask_input(question, cwd):
     if interview_request(question) != "grill-me":
         return question
     if cwd:
         here = Path(cwd).resolve()
-        root = next((p for p in (here, *here.parents) if (p / ".git").exists()), here)
-        for directory in (here, *here.parents):
+        ancestors = (here, *here.parents[:_MAX_SKILL_DEPTH])
+        root = next((p for p in ancestors if (p / ".git").exists()), here)
+        for directory in ancestors:
             if any((directory / folder / name / "SKILL.md").is_file()
                    for folder in _SKILL_DIRS for name in ("grill-me", "grilling")):
                 return question

@@ -243,5 +243,74 @@ class TestTheCardsOptions(unittest.TestCase):
         self.assertIn("README.md", jobs._text_of(kimi))
 
 
+class TestJobSafetyAndConcurrency(Harness):
+    def test_mode_without_read_only_value_fails_closed(self):
+        self.env["FAKE_ACP_CONFIG"] = json.dumps([
+            {"id": "mode", "category": "mode", "currentValue": "auto",
+             "options": [{"value": "auto"}, {"value": "acceptEdits"}]}])
+        job = self.hand_off()
+        self.until(job, jobs.FAILED)
+        self.assertIn("no read-only mode", job.reason)
+        self.assertEqual(self.requests("session/prompt"), [])
+
+    def test_answer_is_rejected_once_job_is_closed(self):
+        job = self.hand_off()
+        self.until(job, jobs.NEEDS_YOU)
+        self.assertTrue(self.jobs.stop(job.num))
+        self.assertFalse(self.jobs.answer(job.num, "go"))
+
+    def test_stop_before_turn_closes_agent(self):
+        started = threading.Event()
+        release = threading.Event()
+        closed = threading.Event()
+
+        class SlowAgent:
+            def __init__(self, *a, **kw):
+                pass
+            def start(self):
+                started.set()
+                release.wait(5)
+                raise jobs.acp.AgentError("stopped")
+            def close(self):
+                closed.set()
+                release.set()
+
+        with unittest.mock.patch.object(jobs.acp, "Agent", SlowAgent):
+            job = self.jobs.start("claude", "task", "title", self.dir)
+            self.assertTrue(started.wait(5))
+            self.assertTrue(self.jobs.stop(job.num))
+            self.assertTrue(closed.wait(5))
+            self.assertEqual(job.state, jobs.STOPPED)
+
+    def test_asked_rejects_when_closed_or_no_options(self):
+        j = jobs.Job(1, "claude", "task", "title", self.dir)
+        agent = unittest.mock.Mock()
+        j._agent = agent
+        j.state = jobs.STOPPED
+        self.jobs._asked(j, {"id": 77, "params": {"toolCall": {"title": "Run"},
+                                                  "options": [{"optionId": "a", "name": "A", "kind": "allow_once"}]}})
+        agent.reply.assert_called_once_with(77, {"outcome": {"outcome": "cancelled"}})
+        agent.reply.reset_mock()
+        j.state = jobs.WORKING
+        self.jobs._asked(j, {"id": 78, "params": {"toolCall": {"title": "Run"}, "options": []}})
+        agent.reply.assert_called_once_with(78, {"outcome": {"outcome": "cancelled"}})
+
+    def test_permission_plan_approval_switches_mode_before_reply_and_fails_cleanly_if_no_edit_mode(self):
+        j = jobs.Job(1, "claude", "task", "title", self.dir)
+        j.state = jobs.NEEDS_YOU
+        j._options = [{"id": "mode", "category": "mode", "currentValue": "plan",
+                       "options": [{"value": "plan"}]}]
+        j._sid = "s1"
+        agent = unittest.mock.Mock()
+        j._agent = agent
+        j.question = jobs.Question("plan", "detail",
+                                   (jobs.Option("go", "Go", "allow_once"),), True, rid=42)
+        with self.jobs._lock:
+            self.jobs.jobs.append(j)
+        self.jobs.answer(1, "go")
+        self.assertEqual(j.state, jobs.FAILED)
+        agent.reply.assert_called_once_with(42, {"outcome": {"outcome": "cancelled"}})
+
+
 if __name__ == "__main__":
     unittest.main()

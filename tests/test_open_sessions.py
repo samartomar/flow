@@ -247,5 +247,74 @@ class TestTheCodexCopy(unittest.TestCase):
                          (None, "the codex daemon is not running"))
 
 
+class TestCodexDaemonHardening(unittest.TestCase):
+    def test_open_threads_paginates_cursor(self):
+        d = mock.Mock()
+        calls = []
+
+        def call(method, params, timeout=5):
+            calls.append((method, dict(params)))
+            if method == "thread/loaded/list":
+                return {"data": ["t-1", "t-2"]}
+            if params.get("cursor") is None:
+                return {"data": [{"id": "t-1"}], "nextCursor": "p2"}
+            return {"data": [{"id": "t-2"}]}
+
+        d.call.side_effect = call
+        got = cd.open_threads(d)
+        self.assertEqual([t["id"] for t in got], ["t-1", "t-2"])
+        self.assertEqual(calls[2][1]["cursor"], "p2")
+
+    def test_codex_resolver_rejects_cwd_executable(self):
+        import os
+        cwd_exe = os.path.join(os.getcwd(), "codex")
+        with mock.patch("flow.refine._which", return_value=cwd_exe), \
+                mock.patch("pathlib.Path.is_file", return_value=False):
+            self.assertIsNone(cd._codex())
+
+    def test_websocket_continuation_and_ping_pong(self):
+        import io
+        import json
+        import queue
+        import struct
+
+        def ws_frame(fin: bool, op: int, payload: bytes) -> bytes:
+            b0 = (0x80 if fin else 0) | op
+            n = len(payload)
+            if n < 126:
+                return bytes([b0, n]) + payload
+            return bytes([b0, 126]) + struct.pack(">H", n) + payload
+
+        msg = json.dumps({"method": "turn/completed", "params": {"ok": True}}).encode()
+        stream = (ws_frame(True, 9, b"hi")
+                  + ws_frame(False, 1, msg[:10])
+                  + ws_frame(True, 0, msg[10:])
+                  + ws_frame(True, 8, b""))
+        d = cd.Daemon.__new__(cd.Daemon)
+        d._lines = False
+        d._inbox = queue.Queue()
+        d._write_lock = threading.Lock()
+        d.proc = mock.Mock()
+        d.proc.stdout = io.BytesIO(stream)
+        d.proc.stdin = io.BytesIO()
+        d._read()
+        first = d._inbox.get_nowait()
+        self.assertEqual(first, {"method": "turn/completed", "params": {"ok": True}})
+        self.assertIsNone(d._inbox.get_nowait())
+        sent = d.proc.stdin.getvalue()
+        self.assertEqual(sent[0], 0x8A)  # FIN + PONG
+
+    def test_handshake_rejects_oversized_header(self):
+        import io
+        d = cd.Daemon.__new__(cd.Daemon)
+        d._write_lock = threading.Lock()
+        d.proc = mock.Mock()
+        d.proc.poll.return_value = 0
+        d.proc.stdin = io.BytesIO()
+        d.proc.stdout = io.BytesIO(b"X" * (cd._MAX_HANDSHAKE_BYTES + 10))
+        with self.assertRaises(cd.DaemonError):
+            d._handshake()
+
+
 if __name__ == "__main__":
     unittest.main()

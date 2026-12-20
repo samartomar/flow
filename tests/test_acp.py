@@ -31,7 +31,10 @@ class FakeAgent(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="flow-acp-test-")
         self.log = os.path.join(self.dir, "log.jsonl")
-        self.env = {"FAKE_ACP_LOG": self.log}
+        self.env = {
+            "FAKE_ACP_LOG": self.log,
+            "FAKE_ACP_CONFIG": json.dumps([option("mode", "mode", "read-only", ["read-only"])]),
+        }
         self.pool = acp.Pool(lambda name: ARGV, env=self._env)
 
     def _env(self, name):
@@ -108,11 +111,18 @@ class TestTheAnswerStreams(FakeAgent):
     def test_each_chunk_is_reported_with_the_answer_so_far(self):
         self.env["FAKE_ACP_CHUNKS"] = "4"
         seen = []
-        out, _, _ = self.ask("grow", on_chunk=seen.append)
+        out, _, _ = self.ask("first sentence. " + "grow " * 40, on_chunk=seen.append)
         self.assertGreaterEqual(len(seen), 3)
         self.assertEqual(seen[-1], out)
         for a, b in zip(seen, seen[1:]):
             self.assertTrue(b.startswith(a), "each report extends the last")
+
+    def test_rapid_tiny_chunks_are_throttled(self):
+        self.env["FAKE_ACP_CHUNKS"] = "20"
+        seen = []
+        out, _, _ = self.ask("alpha beta gamma delta epsilon zeta", on_chunk=seen.append)
+        self.assertEqual(seen[-1], out)
+        self.assertLess(len(seen), 5)
 
     def test_a_listener_that_raises_does_not_cost_the_answer(self):
         def boom(_):
@@ -284,7 +294,8 @@ class TestRefineUsesItWhenAsked(unittest.TestCase):
     """`refine._call` asks the warm agent first when `use_acp`, else the one-shot CLI."""
 
     def setUp(self):
-        self.pool = acp.Pool(lambda name: ARGV, env=lambda n: dict(os.environ))
+        ro = json.dumps([option("mode", "mode", "read-only", ["read-only"])])
+        self.pool = acp.Pool(lambda name: ARGV, env=lambda n: {**os.environ, "FAKE_ACP_CONFIG": ro})
         patcher = mock.patch.object(acp, "POOL", self.pool)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -381,3 +392,61 @@ class TestAPicture(FakeAgent):
     def test_without_a_picture_the_prompt_is_the_words_alone(self):
         self.ask("make it short")
         self.assertEqual(self.prompt_blocks(), [{"type": "text", "text": "make it short"}])
+
+
+class TestSecurityAndConcurrency(FakeAgent):
+    def test_fails_closed_when_config_options_have_no_read_only_mode(self):
+        for cfg in ([], [option("mode", "mode", "auto", ["auto", "acceptEdits"])]):
+            with self.subTest(cfg=cfg):
+                self.env["FAKE_ACP_CONFIG"] = json.dumps(cfg)
+                out, reason, retry = self.ask("hello")
+                self.assertIsNone(out)
+                self.assertTrue(retry)
+                self.assertIn("read-only", reason)
+                self.assertNotIn("session/prompt", self.methods())
+
+    def test_pool_agent_serializes_concurrent_startup(self):
+        starts = []
+        gate = threading.Event()
+        real_start = acp.Agent.start
+
+        def slow_start(agent_self):
+            starts.append(agent_self)
+            gate.wait(2)
+            return real_start(agent_self)
+
+        with mock.patch.object(acp.Agent, "start", slow_start):
+            results = []
+            t1 = threading.Thread(target=lambda: results.append(self.pool._agent("claude")))
+            t2 = threading.Thread(target=lambda: results.append(self.pool._agent("claude")))
+            t1.start()
+            t2.start()
+            time.sleep(0.05)
+            gate.set()
+            t1.join(5)
+            t2.join(5)
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(len(results), 2)
+        self.assertIs(results[0], results[1])
+
+    def test_agent_close_is_idempotent_and_wakes_waiters(self):
+        self.ask("hi")
+        agent = self.pool._agents["claude"]
+        agent.close()
+        agent.close()
+        self.assertIsNotNone(agent.proc)
+        self.assertFalse(agent.alive)
+        with self.assertRaises(acp.AgentError):
+            agent.response(99999, 0.1)
+
+    def test_take_ignores_non_dict_and_response_allows_null_error(self):
+        agent = acp.Agent("claude", ARGV, {}, {})
+        agent._take("null\n")
+        agent._take("[1, 2, 3]\n")
+        agent._take('{"id": 7, "error": null, "result": {"ok": true}}\n')
+        self.assertEqual(agent.response(7, 0.1), {"ok": True})
+
+    def test_resolve_route_rejects_untrusted_cwd_executable(self):
+        cwd_exe = os.path.join(os.getcwd(), "claude-agent-acp")
+        with mock.patch("flow.refine._which", return_value=cwd_exe):
+            self.assertIsNone(acp.resolve_route("claude"))

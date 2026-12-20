@@ -133,3 +133,41 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(models("codex",json.dumps({"result":{"data":data}})), {"one":["high"]})
         self.assertEqual(models("kiro-cli",'{"models":[{"model_name":"one"}]}'), {"one":[]})
         self.assertIn("Gemini 4 Hydrogen",models("agy","  * Gemini 4 Hydrogen"))
+
+    def test_catalog_skips_non_json_and_non_dict_rpc_lines(self):
+        import io
+        with patch("flow.refine.resolve", return_value="/codex"), \
+                patch("flow.agent_catalog.subprocess.Popen") as launch, \
+                patch("flow.refine._kill_tree"):
+            child = launch.return_value
+            child.stdout = io.StringIO('banner\nnull\n{"id": 1}\n{"id": 2, "result": {"data": []}}\n')
+            child.wait.return_value = 0
+            code, line = Catalog().run("codex", ["app-server"], rpc=True)
+            self.assertEqual(code, 0)
+            self.assertIn('"id": 2', line)
+
+    def test_catalog_queues_login_when_check_is_already_active(self):
+        import threading
+        catalog = Catalog()
+        self.addCleanup(catalog.close)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        seen_login = []
+
+        def fake_run(name, args, **kwargs):
+            seen_login.append((name, bool(kwargs.get("login"))))
+            if not kwargs.get("login") and len(seen_login) == 1:
+                first_started.set()
+                release_first.wait(2)
+            return 0, ""
+
+        with patch.object(catalog, "run", side_effect=fake_run):
+            catalog.read(refresh="claude")
+            self.assertTrue(first_started.wait(2))
+            catalog.read(login="claude")
+            release_first.set()
+            for _ in range(200):
+                if not catalog.active:
+                    break
+                time.sleep(0.01)
+        self.assertTrue(any(login for name, login in seen_login if name == "claude"))

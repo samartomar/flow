@@ -218,5 +218,50 @@ class TestChoosingWhileItIsBusy(Routed):
         self.assertTrue(any(e.kind == "busy" and e.text for e in events))
 
 
+class TestSessionsSecurityAndConcurrency(unittest.TestCase):
+    def test_ask_copy_rejects_invalid_opencode_session_id(self):
+        api = mock.Mock()
+        out, reason = sessions.ask_copy("opencode", "../admin", "q", timeout=5, api=api)
+        self.assertIsNone(out)
+        self.assertIn("copy", reason)
+        api.assert_not_called()
+
+    def test_find_runs_finders_concurrently_with_shared_deadline(self):
+        slow_release = threading.Event()
+
+        def slow():
+            slow_release.wait(2.0)
+            return []
+
+        def fast():
+            return [Open("claude", "s1", HERE, False, "interactive", "fast", 100.0)]
+
+        with mock.patch.object(sessions, "LOOKUP_SEC", 0.15):
+            t0 = time.monotonic()
+            got = sessions.find(HERE, ["codex", "claude"], {"codex": slow, "claude": fast})
+            elapsed = time.monotonic() - t0
+        slow_release.set()
+        self.assertIsNotNone(got)
+        self.assertEqual(got.session_id, "s1")
+        self.assertLess(elapsed, 0.8)
+
+    def test_claude_sessions_and_opencode_api_use_root_cwd_and_sanitized_env(self):
+        done = mock.Mock(returncode=0, stdout="{}")
+        with mock.patch("flow.refine.resolve", return_value="/usr/bin/fake"), \
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "secret", "GIT_DIR": "/repo"}):
+            run = mock.Mock(return_value=done)
+            sessions.claude_sessions(run=run)
+            kw = run.call_args.kwargs
+            self.assertEqual(kw["cwd"], os.path.abspath(os.sep))
+            self.assertNotIn("GITHUB_TOKEN", kw["env"])
+            self.assertNotIn("GIT_DIR", kw["env"])
+            run.reset_mock()
+            sessions._opencode_api("GET", "/api/session", run=run)
+            kw2 = run.call_args.kwargs
+            self.assertEqual(kw2["cwd"], os.path.abspath(os.sep))
+            self.assertNotIn("GITHUB_TOKEN", kw2["env"])
+            self.assertNotIn("GIT_DIR", kw2["env"])
+
+
 if __name__ == "__main__":
     unittest.main()

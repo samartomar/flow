@@ -29,8 +29,15 @@ import shutil
 import struct
 import sys
 import tempfile
+import threading
+import time
 import zlib
 from dataclasses import dataclass
+
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
 
 #: The long edge a picture is shrunk to. Readable text on a 4K window survives it
 #: (bol uses the same figure), and it keeps the image well inside what either CLI
@@ -71,13 +78,11 @@ class Shot:
 #: egress says "screen: Code" and the eye reads "saw Code" afterwards.
 ASKS_TO_SEE = re.compile(r"""\b(
       (my|the|this|your|their|(the\s+)?users?'?s?)\s+(screen|display|monitor)
-    | (this|that|my|their|the\s+current|(the\s+)?users?'?s?)\s+window
-    | on\s+screen
+    | (my|their|the\s+current|(the\s+)?users?'?s?)\s+window
     | what\s+(do|can)\s+you\s+see
-    | what\s+you\s+see
     | can\s+you\s+see\s+(this|that|it|my|the|what)
-    | (look|looking)\s+at\s+(this|that|my|what)
-    | take\s+a\s+look\s+at\s+(this|that|my)
+    | (look|looking)\s+at\s+(my|what)
+    | take\s+a\s+look\s+at\s+my
     | screen\s*shot
 )\b""", re.I | re.X)
 
@@ -87,9 +92,62 @@ def asks_to_see(words: str) -> bool:
     return bool(ASKS_TO_SEE.search(words or ""))
 
 
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_FOLDERS: set[str] = set()
+_LAST_CLEANUP = 0.0
+_STALE_SEC = 3600.0
+_CLEANUP_INTERVAL_SEC = 600.0
+
+
+def cleanup_stale(max_age_sec: float = _STALE_SEC) -> int:
+    """Remove stale `flow-screen-*` temp folders owned by the current user."""
+    removed = 0
+    tmp = tempfile.gettempdir()
+    now = time.time()
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    with _ACTIVE_LOCK:
+        active = set(_ACTIVE_FOLDERS)
+    try:
+        entries = list(os.scandir(tmp))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith("flow-screen-"):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            real = os.path.realpath(entry.path)
+            if real in active:
+                continue
+            st = entry.stat(follow_symlinks=False)
+            if uid is not None and st.st_uid != uid:
+                continue
+            if now - st.st_mtime < max_age_sec:
+                continue
+            shutil.rmtree(entry.path, ignore_errors=True)
+            if not os.path.exists(entry.path):
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _maybe_cleanup_stale() -> None:
+    global _LAST_CLEANUP
+    now = time.monotonic()
+    with _ACTIVE_LOCK:
+        if now - _LAST_CLEANUP < _CLEANUP_INTERVAL_SEC:
+            return
+        _LAST_CLEANUP = now
+    cleanup_stale()
+
+
 def discard(shot: Shot | None) -> None:
     """Delete a picture and its folder. Safe to call twice, and on None."""
     if shot is not None:
+        with _ACTIVE_LOCK:
+            _ACTIVE_FOLDERS.discard(os.path.realpath(shot.folder))
         shutil.rmtree(shot.folder, ignore_errors=True)
 
 
@@ -107,7 +165,14 @@ def png(rgb: bytes, width: int, height: int) -> bytes:
     stride = width * 3
     if len(rgb) != stride * height:
         raise ValueError(f"{len(rgb)} bytes is not {width}x{height} RGB")
-    raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
+    if _np is not None and height > 0 and width > 0:
+        arr = _np.frombuffer(rgb, dtype=_np.uint8).reshape(height, stride)
+        rows = _np.empty((height, stride + 1), dtype=_np.uint8)
+        rows[:, 0] = 0
+        rows[:, 1:] = arr
+        raw: bytes | memoryview = memoryview(rows)
+    else:
+        raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (struct.pack(">I", len(data)) + kind + data
@@ -120,12 +185,18 @@ def png(rgb: bytes, width: int, height: int) -> bytes:
 
 def save(rgb: bytes, width: int, height: int, app: str, hwnd: int = 0) -> Shot:
     """Write a picture into a folder of its own and return it."""
+    _maybe_cleanup_stale()
     folder = tempfile.mkdtemp(prefix="flow-screen-")
+    real = os.path.realpath(folder)
+    with _ACTIVE_LOCK:
+        _ACTIVE_FOLDERS.add(real)
     path = os.path.join(folder, FILE_NAME)
     try:
         with open(path, "wb") as f:
             f.write(png(rgb, width, height))
     except BaseException:
+        with _ACTIVE_LOCK:
+            _ACTIVE_FOLDERS.discard(real)
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return Shot(path=path, folder=folder, app=app, width=width, height=height, hwnd=hwnd)
@@ -171,11 +242,23 @@ def _capture_mac(window: int, app: str) -> tuple[Shot | None, str]:
     if helper is None or not getattr(helper, "alive", False):
         return None, ("screen context on a Mac needs Flow's key helper - start Flow from "
                       "Flow.app, or install Xcode's command line tools")
+    _maybe_cleanup_stale()
     folder = tempfile.mkdtemp(prefix="flow-screen-")
+    real = os.path.realpath(folder)
+    with _ACTIVE_LOCK:
+        _ACTIVE_FOLDERS.add(real)
     path = os.path.join(folder, FILE_NAME)
-    why = helper.shot(int(window), path, MAX_EDGE)
-    size = _png_size(path) if why is None else None
+    try:
+        why = helper.shot(int(window), path, MAX_EDGE)
+        size = _png_size(path) if why is None else None
+    except BaseException:
+        with _ACTIVE_LOCK:
+            _ACTIVE_FOLDERS.discard(real)
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     if size is None or min(size) < 1:
+        with _ACTIVE_LOCK:
+            _ACTIVE_FOLDERS.discard(real)
         shutil.rmtree(folder, ignore_errors=True)
         return None, MAC_SHOT_REASONS.get(why or "write",
                                           f"could not picture that window ({why})")
@@ -289,14 +372,23 @@ def _capture_windows(hwnd: int, app: str) -> tuple[Shot | None, str]:
     HALFTONE = 4
     SRCCOPY = 0x00CC0020
 
-    screen_dc = user32.GetDC(None)
-    full_dc = gdi32.CreateCompatibleDC(screen_dc)
-    small_dc = gdi32.CreateCompatibleDC(screen_dc)
-    full_bmp = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
-    small_bmp = gdi32.CreateCompatibleBitmap(screen_dc, out_w, out_h)
-    old_full = gdi32.SelectObject(full_dc, full_bmp)
-    old_small = gdi32.SelectObject(small_dc, small_bmp)
+    screen_dc = full_dc = small_dc = full_bmp = small_bmp = old_full = old_small = None
     try:
+        screen_dc = user32.GetDC(None)
+        if not screen_dc:
+            return None, "could not picture that window"
+        full_dc = gdi32.CreateCompatibleDC(screen_dc)
+        small_dc = gdi32.CreateCompatibleDC(screen_dc)
+        if not full_dc or not small_dc:
+            return None, "could not picture that window"
+        full_bmp = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
+        small_bmp = gdi32.CreateCompatibleBitmap(screen_dc, out_w, out_h)
+        if not full_bmp or not small_bmp:
+            return None, "could not picture that window"
+        old_full = gdi32.SelectObject(full_dc, full_bmp)
+        old_small = gdi32.SelectObject(small_dc, small_bmp)
+        if not old_full or not old_small:
+            return None, "could not picture that window"
         if not user32.PrintWindow(hwnd, full_dc, PW_RENDERFULLCONTENT):
             return None, "Windows would not picture that window"
         gdi32.SetStretchBltMode(small_dc, HALFTONE)
@@ -326,14 +418,20 @@ def _capture_windows(hwnd: int, app: str) -> tuple[Shot | None, str]:
         if gdi32.GetDIBits(small_dc, small_bmp, 0, out_h, buf, ctypes.byref(info), 0) != out_h:
             return None, "could not read the picture of that window"
     finally:
-        if old_small is not None:
+        if small_dc and old_small:
             gdi32.SelectObject(small_dc, old_small)
-        gdi32.SelectObject(full_dc, old_full)
-        gdi32.DeleteObject(small_bmp)
-        gdi32.DeleteObject(full_bmp)
-        gdi32.DeleteDC(small_dc)
-        gdi32.DeleteDC(full_dc)
-        user32.ReleaseDC(None, screen_dc)
+        if full_dc and old_full:
+            gdi32.SelectObject(full_dc, old_full)
+        if small_bmp:
+            gdi32.DeleteObject(small_bmp)
+        if full_bmp:
+            gdi32.DeleteObject(full_bmp)
+        if small_dc:
+            gdi32.DeleteDC(small_dc)
+        if full_dc:
+            gdi32.DeleteDC(full_dc)
+        if screen_dc:
+            user32.ReleaseDC(None, screen_dc)
 
     bgra = np.frombuffer(buf.raw, dtype=np.uint8).reshape(out_h, out_w, 4)
     rgb = np.ascontiguousarray(bgra[:, :, 2::-1])

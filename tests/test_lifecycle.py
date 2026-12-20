@@ -268,7 +268,11 @@ class TestTheOrdinaryCallIsUnchanged(Temp):
         out, reason = _invoke(Cli("ghost", ("definitely-not-on-path-flow",)),
                               "prompt", timeout=10.0)
         self.assertIsNone(out)
-        self.assertIn("failed to start", reason)
+        self.assertIn("not installed", reason)
+        with mock.patch("flow.refine.resolve", return_value="/definitely/missing/ghost"):
+            out2, reason2 = _invoke(Cli("ghost", ("ghost",)), "prompt", timeout=10.0)
+        self.assertIsNone(out2)
+        self.assertIn("failed to start", reason2)
 
     def test_output_larger_than_a_pipe_buffer_does_not_deadlock(self):
         # The reason the wait is `communicate` and not `proc.wait`: a child that fills
