@@ -562,9 +562,12 @@ class TestEdgeVoices(unittest.TestCase):
         self.assertNotIn("fr-FR", [v.culture for v in self._voices()])
 
     def test_a_cartoon_voice_is_never_what_an_unnamed_request_gets(self):
-        # en-US-Ana is tagged Cartoon/Cute. Alphabetically it is first among the en-US
-        # females, so plain name order handed it to anyone who typed `--voice female`.
-        self.assertEqual(pick("female", self._voices()), "Natural en-US-AvaNeural")
+        # en-US-Ana is tagged Cartoon/Cute so it ranks after conversational voices, and
+        # generic gender selection never routes to the network engine at all.
+        names = [v.name for v in self._voices()]
+        self.assertLess(names.index("Natural en-US-AvaNeural"),
+                        names.index("Natural en-US-AnaNeural"))
+        self.assertIsNone(pick("female", self._voices()))
 
     def test_conversational_voices_outrank_news_ones(self):
         names = [v.name for v in self._voices()]
@@ -1086,6 +1089,210 @@ class TestProfileRemembersTheVoice(unittest.TestCase):
             p = Profile(path)
             self.assertIsNone(p.voice)
             self.assertEqual(p.floor_db, -96.5)
+
+
+class TestSplit4VoiceAndStreamHardening(unittest.TestCase):
+    def test_generic_gender_never_routes_to_edge_on_linux_lite(self):
+        from flow import speak
+
+        edge_only = [
+            Voice("Natural en-US-AvaNeural", "Female", "en-US", engine="edge",
+                  path="en-US-AvaNeural", sample_rate=24000),
+            Voice("Natural en-US-AndrewNeural", "Male", "en-US", engine="edge",
+                  path="en-US-AndrewNeural", sample_rate=24000),
+        ]
+        self.assertIsNone(speak.pick("female", edge_only))
+        self.assertIsNone(speak.pick("male", edge_only))
+        self.assertEqual(speak.pick("ava", edge_only), "Natural en-US-AvaNeural")
+
+    def test_why_silent_maps_429_and_5xx_explicitly(self):
+        from flow import edge
+
+        class HttpError(Exception):
+            def __init__(self, status):
+                self.status = status
+
+        self.assertEqual(edge.why_silent(HttpError(429)), edge.RATE_LIMITED)
+        self.assertEqual(edge.why_silent(HttpError(500)), edge.SERVER_ERROR)
+        self.assertEqual(edge.why_silent(HttpError(503)), edge.SERVER_ERROR)
+
+    def test_feeder_reads_across_chunks_with_cursor(self):
+        import queue
+        from flow.edge import _Feeder
+
+        q = queue.Queue()
+        q.put(b"abc")
+        q.put(b"")
+        q.put(b"defgh")
+        q.put(None)
+        feeder = _Feeder(q)
+        self.assertEqual(feeder.read(2), b"ab")
+        self.assertEqual(feeder.read(4), b"cdef")
+        self.assertEqual(feeder.read(10), b"gh")
+        self.assertEqual(feeder.read(5), b"")
+
+    def test_piper_and_edge_symlinks_are_rejected_and_cache_written_atomically(self):
+        import json as _json
+        import tempfile
+        from flow import edge, piper
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            real_model = root / "real.onnx"
+            real_sidecar = root / "real.onnx.json"
+            real_model.write_bytes(b"")
+            real_sidecar.write_text(_json.dumps({"audio": {"sample_rate": 22050}}))
+            link_model = root / "voices" / "linked.onnx"
+            link_model.parent.mkdir()
+            (link_model.parent / "linked.onnx.json").write_text(real_sidecar.read_text())
+            try:
+                link_model.symlink_to(real_model)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with mock.patch("flow.piper._CACHE", None), \
+                 mock.patch("flow.piper.VOICES_DIR", link_model.parent), \
+                 mock.patch("flow.piper.available", return_value=True):
+                self.assertEqual(piper.voices(refresh=True), [])
+
+            cache_link = root / "edge-voices.json"
+            target = root / "secret.json"
+            target.write_text("[]")
+            cache_link.symlink_to(target)
+            with mock.patch("flow.edge._CACHE", None), \
+                 mock.patch("flow.edge.CACHE_PATH", cache_link):
+                self.assertEqual(edge._cached(), [])
+
+            atomic_cache = root / "edge-atomic.json"
+            payload = [{"ShortName": "en-US-AvaNeural", "Locale": "en-US", "Gender": "Female",
+                        "VoiceTag": {"ContentCategories": ["Conversation"]}}]
+            with mock.patch("flow.edge._CACHE", None), \
+                 mock.patch("flow.edge.CACHE_PATH", atomic_cache), \
+                 mock.patch("flow.edge.available", return_value=True), \
+                 mock.patch("flow.edge._fetch", return_value=payload):
+                got = edge.voices(refresh=True)
+            self.assertEqual([v.name for v in got], ["Natural en-US-AvaNeural"])
+            self.assertEqual(_json.loads(atomic_cache.read_text(encoding="utf-8")), payload)
+
+    def test_piper_output_stream_guard_and_ceiling_expiry_aborts_stream(self):
+        import threading
+        from flow import audio, piper
+
+        entered_write = threading.Event()
+        release_write = threading.Event()
+        self.addCleanup(release_write.set)
+
+        class BlockingStream(TestPiperSynthesis.FakeStream):
+            def write(self, data):
+                entered_write.set()
+                release_write.wait(2)
+                super().write(data)
+
+        class FakeVoice:
+            @staticmethod
+            def load(path, *a, **kw):
+                return FakeVoice()
+
+            def synthesize(self, text, cfg=None, **kw):
+                yield TestPiperSynthesis.FakeChunk(b"\0" * 16000)
+
+        mod = types.ModuleType("piper")
+        mod.PiperVoice = FakeVoice
+        mod.SynthesisConfig = lambda **kw: kw
+        made = []
+
+        def factory(**kw):
+            st = BlockingStream(**kw)
+            made.append(st)
+            return st
+
+        v = Voice("Piper test", "NotSet", "en-GB", engine="piper",
+                  path="/v/test.onnx", sample_rate=22050)
+        with mock.patch.dict(sys.modules, {"piper": mod}), \
+             mock.patch("sounddevice.RawOutputStream", side_effect=factory):
+            s = piper.Synth(v)
+            self.addCleanup(s.close)
+            self.assertEqual(s.trouble(), "")
+            self.assertTrue(s.say("hello world"))
+            self.assertTrue(entered_write.wait(2))
+            self.assertGreater(audio.active_output_streams(), 0)
+            self.assertFalse(audio.refresh_devices())
+            with s._lock:
+                s._deadline = time.monotonic() - 1
+            # Ceiling expiry bumps epoch and aborts stream, but waits on _stream_lock
+            # before closing until write() exits.
+            t = threading.Thread(target=lambda: self.assertFalse(s.speaking), daemon=True)
+            t.start()
+            deadline = time.monotonic() + 2
+            while not made[0].aborted and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertTrue(made[0].aborted)
+            self.assertFalse(made[0].closed)
+            release_write.set()
+            t.join(2)
+            deadline = time.monotonic() + 2
+            while audio.active_output_streams() > 0 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(audio.active_output_streams(), 0)
+            self.assertTrue(made[0].closed)
+
+    def test_edge_pull_timeout_and_decode_failure_report_trouble(self):
+        import asyncio
+        import queue
+        import threading
+        from flow import edge
+
+        v = Voice("Natural en-US-AvaNeural", "Female", "en-US", engine="edge", path="en-US-AvaNeural")
+        synth = edge.Synth(v)
+
+        class HangingCommunicate:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def stream(self):
+                await asyncio.sleep(5)
+                yield {"type": "audio", "data": b"late"}
+
+        fake_edge = types.ModuleType("edge_tts")
+        fake_edge.Communicate = HangingCommunicate
+        q = queue.Queue(maxsize=4)
+        settled = threading.Event()
+        synth._epoch, synth._settled, synth._trouble = 1, settled, ""
+        with mock.patch.dict(sys.modules, {"edge_tts": fake_edge}), \
+             mock.patch("flow.edge.CHUNK_TIMEOUT_SEC", 0.05):
+            synth._pull("hello", q, 1, settled, stream_timeout=0.05)
+        self.assertTrue(settled.is_set())
+        self.assertEqual(synth.trouble(), edge.UNREACHABLE)
+        self.assertIsNone(q.get_nowait())
+
+        # Decode failure in _play sets NO_SOUND and closes PyAV container.
+        container = mock.Mock()
+        container.decode.side_effect = ValueError("corrupt mp3")
+        container.streams.audio = [mock.Mock()]
+        fake_av = types.ModuleType("av")
+        fake_av.open = mock.Mock(return_value=container)
+        fake_av.AudioResampler = mock.Mock()
+        synth2 = edge.Synth(v)
+        settled2 = threading.Event()
+        synth2._epoch, synth2._speaking, synth2._settled, synth2._trouble = 1, True, settled2, ""
+        q2 = queue.Queue(maxsize=4)
+        q2.put(None)
+        with mock.patch.dict(sys.modules, {"av": fake_av, "sounddevice": mock.Mock()}):
+            synth2._play(q2, 1)
+        container.close.assert_called_once()
+        self.assertEqual(synth2.trouble(), edge.NO_SOUND)
+        self.assertTrue(settled2.is_set())
+
+    def test_sapi_backend_does_not_enumerate_sapi_voices_when_cache_cold(self):
+        from flow import speak
+
+        with mock.patch("flow.speak._ALL", None), \
+             mock.patch("flow.speak.NATIVE", "sapi"), \
+             mock.patch("flow.edge.voices", return_value=[]), \
+             mock.patch("flow.piper.voices", return_value=[]), \
+             mock.patch("flow.speak._sapi_voices",
+                        side_effect=AssertionError("unexpected PowerShell startup")):
+            sp = speak.Speaker(voice="Microsoft Zira")
+            self.assertIsNone(sp._backend())
 
 
 if __name__ == "__main__":

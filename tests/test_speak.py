@@ -395,3 +395,156 @@ class TestSayNeverSeesACommand(unittest.TestCase):
 
     def test_ordinary_text_is_untouched(self):
         self.assertEqual(speak.say_safe("a [single] bracket"), "a [single] bracket")
+
+
+class FakeSapiProc:
+    """Fake PowerShell SAPI host process for testing epoch-tagged _watch and lifecycle."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.written = []
+        self.stdin_closed = False
+        self.stdout_closed = False
+        self.killed = False
+        self.wait_calls = 0
+        self.wait_timeout_once = False
+        self.returncode = None
+        self.lock = threading.Lock()
+        self.polled = threading.Event()
+        fake = self
+
+        class Stdin:
+            def write(self, data):
+                fake.written.append(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                fake.stdin_closed = True
+
+        class Stdout:
+            def readline(self):
+                with fake.lock:
+                    if not fake.responses:
+                        return ""
+                    item = fake.responses.pop(0)
+                if callable(item):
+                    return item()
+                return item
+
+            def close(self):
+                fake.stdout_closed = True
+
+        self.stdin = Stdin()
+        self.stdout = Stdout()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.wait_calls += 1
+        if self.wait_timeout_once and self.wait_calls == 1:
+            raise TimeoutError("still exiting")
+        self.returncode = 0
+        return 0
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+
+class TestSapiHostHardening(unittest.TestCase):
+    def setUp(self):
+        for p in (
+            mock.patch("flow.speak.NATIVE", "sapi"),
+            mock.patch("flow.speak.POLL_SEC", 0.005),
+            mock.patch("flow.speak._ALL", []),
+            mock.patch("flow.speak.host", return_value="powershell.exe"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_watch_epoch_prevents_stale_ready_from_clearing_newer_reply(self):
+        # First reply's _watch blocks on readline until second say() bumps _epoch.
+        release_first = threading.Event()
+        first_entered = threading.Event()
+        self.addCleanup(release_first.set)
+
+        def first_read():
+            first_entered.set()
+            release_first.wait(2)
+            return f"{speak.STATE_PREFIX}1:Ready\n"
+
+        proc = FakeSapiProc([
+            first_read,
+            f"{speak.STATE_PREFIX}1:Ready\n",  # stale line ignored by _watch(2)
+            f"{speak.STATE_PREFIX}2:Speaking\n",
+            f"{speak.STATE_PREFIX}2:Ready\n",
+        ])
+        with mock.patch("flow.speak.subprocess.Popen", return_value=proc):
+            sp = speak.Speaker()
+            self.addCleanup(sp.close)
+            self.assertTrue(sp.say("first reply"))
+            self.assertTrue(first_entered.wait(2))
+            self.assertTrue(sp.say("second reply"))
+            release_first.set()
+            time.sleep(0.03)
+            # _watch(1) must not clear speaking for epoch 2, and _watch(2) waits for epoch 2's Ready.
+            deadline = time.monotonic() + 2
+            while sp.speaking and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertFalse(sp.speaking)
+            self.assertIsNotNone(sp.started_at)
+
+    def test_short_sapi_reply_sets_started_at_on_ready(self):
+        proc = FakeSapiProc([f"{speak.STATE_PREFIX}1:Ready\n"])
+        with mock.patch("flow.speak.subprocess.Popen", return_value=proc):
+            sp = speak.Speaker()
+            self.addCleanup(sp.close)
+            self.assertTrue(sp.say("ok"))
+            deadline = time.monotonic() + 2
+            while sp.speaking and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertFalse(sp.speaking)
+            self.assertIsNotNone(sp.started_at)
+
+    def test_use_none_closes_proc_and_close_reaps_stdout_and_kill(self):
+        proc = FakeSapiProc([])
+        proc.wait_timeout_once = True
+        with mock.patch("flow.speak.subprocess.Popen", return_value=proc):
+            sp = speak.Speaker()
+            self.assertTrue(sp.say("hello"))
+            self.assertIs(sp._proc, proc)
+            self.assertTrue(sp.use(None))
+            self.assertIsNone(sp._proc)
+            self.assertTrue(proc.stdin_closed)
+            self.assertTrue(proc.stdout_closed)
+            self.assertTrue(proc.killed)
+            self.assertGreaterEqual(proc.wait_calls, 2)
+
+    def test_bounded_retry_with_cooldown_replaces_permanent_lockout(self):
+        with mock.patch("flow.speak.subprocess.Popen", side_effect=OSError("boom")):
+            sp = speak.Speaker()
+            self.assertIsNone(sp._ensure())
+            self.assertEqual(sp._failures, 1)
+            # Inside cooldown: does not immediately retry Popen.
+            with mock.patch("flow.speak.subprocess.Popen", side_effect=AssertionError("cooldown")):
+                self.assertIsNone(sp._ensure())
+            # Past cooldown: retries up to HOST_MAX_FAILURES.
+            sp._retry_after = 0.0
+            self.assertIsNone(sp._ensure())
+            self.assertEqual(sp._failures, 2)
+            sp._retry_after = 0.0
+            self.assertIsNone(sp._ensure())
+            self.assertEqual(sp._failures, 3)
+            sp._retry_after = 0.0
+            with mock.patch("flow.speak.subprocess.Popen", side_effect=AssertionError("maxed")):
+                self.assertIsNone(sp._ensure())
+
+    def test_rate_is_coerced_and_clamped_and_mac_say_exposes_trouble(self):
+        self.assertEqual(speak.Speaker(rate=99)._rate, 10)
+        self.assertEqual(speak.Speaker(rate="-25")._rate, -10)
+        self.assertEqual(speak.Speaker(rate="not-a-number")._rate, speak.DEFAULT_RATE)
+        synth = speak.MacSay(speak.Voice("Daniel", "NotSet", "en-GB", engine="say", path="Daniel"))
+        self.assertEqual(synth.trouble(), "")

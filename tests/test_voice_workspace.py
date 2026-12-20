@@ -162,3 +162,29 @@ class ProviderEvents(unittest.TestCase):
             self.assertEqual(seen, ["Public."], name)
             if name != "agy":
                 self.assertEqual(reader.result, "Public.")
+
+    def test_explicit_json_null_fields_do_not_fail_stream_and_agy_result_clears_progress(self):
+        import json
+        from flow.voice_stream import AnswerStream
+
+        conv = Conversation(progress="Checking project")
+        seen = []
+        agy = AnswerStream("agy", seen.append, conv)
+        agy.line(json.dumps({"event": "step_update", "step_update": None}))
+        self.assertFalse(agy.failed)
+        agy.line(json.dumps({"event": "result", "result": None}))
+        self.assertFalse(agy.failed)
+        self.assertEqual(conv.progress, "")
+
+        for provider, payload in (
+            ("claude", {"type": "stream_event", "event": None, "message": None}),
+            ("claude", {"type": "assistant", "message": {"content": None}}),
+            ("claude", {"type": "assistant", "message": {"content": [None, {"type": "tool_use", "name": "ExitPlanMode", "input": None}]}}),
+            ("kiro-cli", {"type": "sessionUpdate", "data": {"update": None}}),
+            ("kiro-cli", {"type": "sessionUpdate", "data": {"update": {"sessionUpdate": "agent_message_chunk", "content": None}}}),
+            ("codex", {"type": "item.started", "item": None}),
+            ("codex", {"type": "item.completed", "item": {"type": "agent_message", "text": None}}),
+        ):
+            stream = AnswerStream(provider, seen.append, Conversation())
+            stream.line(json.dumps(payload))
+            self.assertFalse(stream.failed, (provider, payload))

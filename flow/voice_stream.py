@@ -1,6 +1,19 @@
 """Structured CLI response events. Only assistant text can reach the voice."""
 import json
 import re
+import threading
+
+
+def _as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _as_str(value) -> str:
+    return value if isinstance(value, str) else ""
 
 
 def planner_args(name, conversation):
@@ -33,84 +46,112 @@ class AnswerStream:
         self.session = ""
         self.failed = False
         self.limited = False
+        self._lock = threading.Lock()
 
     def line(self, line):
-        if not line.strip() or self.failed:
+        if not isinstance(line, str) or not line.strip():
             return
-        try:
-            event = json.loads(line)
-            self._update(event)
-        except (AttributeError, TypeError, ValueError, KeyError, RecursionError):
-            self.failed = True
+        with self._lock:
+            if self.failed:
+                return
+            try:
+                event = json.loads(line)
+            except (TypeError, ValueError, RecursionError):
+                self.failed = True
+                return
+            if not isinstance(event, dict):
+                return
+            try:
+                report_text = self._update(event)
+            except (AttributeError, TypeError, ValueError, KeyError, RecursionError):
+                self.failed = True
+                return
+        if report_text is not None and self.report:
+            try:
+                self.report(report_text)
+            except Exception:
+                pass  # A presentation failure cannot invalidate a completed answer.
 
     def _update(self, event):
         kind = event.get("type")
         text = ""
         if event.get("error") in ("rate_limit", "rate_limit_exceeded", "insufficient_quota"):
             self.limited = True
-            return
-        if self.conversation is not None:
+            return None
+        step = _as_dict(event.get("step_update"))
+        data = _as_dict(event.get("data"))
+        update = _as_dict(data.get("update"))
+        item = _as_dict(event.get("item"))
+        ev = _as_dict(event.get("event"))
+        conv = self.conversation
+        if conv is not None:
             working = (
-                (self.provider == "agy" and event.get("step_update", {}).get("step_type")
+                (self.provider == "agy" and step.get("step_type")
                  in ("view_file", "list_dir", "grep_search", "find_by_name")) or
-                (self.provider == "kiro-cli" and event.get("data", {}).get("update", {}).get("sessionUpdate")
-                 == "tool_call") or
+                (self.provider == "kiro-cli" and update.get("sessionUpdate") == "tool_call") or
                 (self.provider == "codex" and kind == "item.started"
-                 and event.get("item", {}).get("type") == "command_execution") or
+                 and item.get("type") == "command_execution") or
                 (self.provider == "claude" and kind == "stream_event"
-                 and event.get("event", {}).get("content_block", {}).get("type") == "tool_use"))
+                 and _as_dict(ev.get("content_block")).get("type") == "tool_use"))
             if working:
-                self.conversation.progress = "Checking project"
-            elif kind in ("item.completed", "result", "runFinished"):
-                self.conversation.progress = ""
+                conv.progress = "Checking project"
+            elif (kind in ("item.completed", "result", "runFinished")
+                  or (self.provider == "agy" and event.get("event") == "result")):
+                conv.progress = ""
         if self.provider == "agy":
-            step = event.get("step_update", {})
             if step.get("step_type") != "agent_response" or step.get("state") not in ("ACTIVE", "DONE"):
-                return
-            if step.get("step_index") != self.index:
-                self.text, self.sent, self.index = "", 0, step["step_index"]
-            text = step.get("text_delta", "")
+                return None
+            step_index = step.get("step_index")
+            if step_index != self.index:
+                self.text, self.sent, self.index = "", 0, step_index
+            text = _as_str(step.get("text_delta"))
         elif self.provider == "kiro-cli":
-            data = event.get("data", {})
-            update = data.get("update", {})
             if kind == "sessionUpdate" and update.get("sessionUpdate") == "agent_message_chunk":
-                content = update["content"]
+                content = _as_dict(update.get("content"))
                 if content.get("type") == "text":
-                    text = content["text"]
+                    text = _as_str(content.get("text"))
             if kind == "runFinished" and data.get("status") == "success":
-                self.result = data.get("finalText")
-                cid = data.get("sessionId", "")
+                final_text = data.get("finalText")
+                if isinstance(final_text, str):
+                    self.result = final_text
+                cid = data.get("sessionId")
                 if isinstance(cid, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", cid):
                     self.session = cid
         elif self.provider == "codex":
-            item = event.get("item", {})
             if kind == "item.completed" and item.get("type") == "agent_message":
-                self.result = item["text"]
-                text = self.result
-                self.text, self.sent = "", 0
+                msg_text = item.get("text")
+                if isinstance(msg_text, str):
+                    self.result = msg_text
+                    text = msg_text
+                    self.text, self.sent = "", 0
             if kind in ("turn.failed", "error"):
                 self.failed = True
         elif self.provider == "claude":
             if kind == "stream_event" and not event.get("parent_tool_use_id"):
-                delta = event["event"].get("delta", {})
+                delta = _as_dict(ev.get("delta"))
                 if delta.get("type") == "text_delta":
-                    text = delta["text"]
-            if kind == "assistant" and self.conversation:
-                for block in event.get("message", {}).get("content", []):
+                    text = _as_str(delta.get("text"))
+            if kind == "assistant" and conv is not None:
+                for raw_block in _as_list(_as_dict(event.get("message")).get("content")):
+                    block = _as_dict(raw_block)
                     if block.get("type") == "tool_use" and block.get("name") == "ExitPlanMode":
-                        self.conversation.plan_ready = True
-                        self.result = block.get("input", {}).get("plan")
+                        conv.plan_ready = True
+                        plan = _as_dict(block.get("input")).get("plan")
+                        if isinstance(plan, str):
+                            self.result = plan
             if kind == "result" and not event.get("is_error"):
-                self.session = event.get("session_id", "")
-                self.result = event.get("result") or self.result
-        if text and self.conversation is not None:
-            self.conversation.progress = ""
+                sid = event.get("session_id")
+                if isinstance(sid, str):
+                    self.session = sid
+                res = event.get("result")
+                if isinstance(res, str) and res:
+                    self.result = res
+        if text and conv is not None:
+            conv.progress = ""
         if text and self.report and len(self.text) < 12000:
             self.text += text[:12000 - len(self.text)]
             if (not self.sent or len(self.text) - self.sent >= 64 or self.text.endswith("\n")
                     or re.search(r"[.!?](?:\s|$)", self.text[self.sent:])):
                 self.sent = len(self.text)
-                try:
-                    self.report(self.text)
-                except Exception:
-                    pass  # A presentation failure cannot invalidate a completed answer.
+                return self.text
+        return None

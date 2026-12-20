@@ -160,3 +160,41 @@ for line in sys.stdin:
             for call in self.launch.call_args_list:
                 self.assertEqual(call.args[0], ["/usr/bin/say", "-v", "Karen"])
             neural.assert_not_called()
+
+    def test_stop_suppresses_oserror_when_active_process_already_exited(self):
+        self.player.block = True
+        self.voice.speak("Hello")
+        self.assertTrue(self.player.entered.wait(1))
+        with patch.object(self.player, "kill", side_effect=ProcessLookupError("already exited")):
+            self.voice.stop()
+        self.player.ended.set()
+        self.wait_idle()
+
+    def test_live_talker_handles_empty_render_without_killing_warm_worker(self):
+        import io
+        import json
+        import types
+        from flow import _live_talker
+
+        fake_mlx_utils = types.ModuleType("mlx_audio.tts.utils")
+        fake_mlx_utils.load_model = lambda _path: object()
+        fake_mlx_tts = types.ModuleType("mlx_audio.tts")
+        fake_mlx_tts.utils = fake_mlx_utils
+        fake_mlx = types.ModuleType("mlx_audio")
+        fake_mlx.tts = fake_mlx_tts
+        fake_sd = types.ModuleType("sounddevice")
+        out_buf = io.StringIO()
+        in_buf = io.StringIO(json.dumps("first") + "\n" + json.dumps("second") + "\n")
+
+        with patch.dict(sys.modules, {
+            "mlx_audio": fake_mlx,
+            "mlx_audio.tts": fake_mlx_tts,
+            "mlx_audio.tts.utils": fake_mlx_utils,
+            "sounddevice": fake_sd,
+        }), \
+             patch.object(_live_talker, "render", side_effect=[iter(()), iter(())]), \
+             patch.object(sys, "stdin", in_buf), \
+             patch.object(sys, "stdout", out_buf), \
+             patch.object(sys, "argv", ["_live_talker.py", "ryan"]):
+            _live_talker.main()
+        self.assertEqual(out_buf.getvalue(), "done\ndone\n")

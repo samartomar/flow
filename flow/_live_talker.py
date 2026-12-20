@@ -23,7 +23,11 @@ def main():
     voice = load_model(str(Path.cwd()))
     for line in sys.stdin:
         patches = render(voice, json.loads(line), sys.argv[1])
-        rate, first = next(patches)
+        first_chunk = next(patches, None)
+        if first_chunk is None:
+            print("done", file=status, flush=True)
+            continue
+        rate, first = first_chunk
         with sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16") as out:
             print("playing", file=status, flush=True)
             out.write(first)

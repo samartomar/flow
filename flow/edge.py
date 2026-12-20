@@ -32,10 +32,12 @@ stall.
 
 from __future__ import annotations
 
+from collections import deque
 import json
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -189,6 +191,8 @@ BUFFER_SIZE = 4096
 PREBUFFER_SEC = 0.5
 CHUNK_FRAMES = 4096
 LATENCY = "high"
+QUEUE_MAX = 64
+CHUNK_TIMEOUT_SEC = LIST_TIMEOUT_SEC
 
 #: Why a reply made no sound, in words for the person who asked for it. A silent reply
 #: is still this engine's contract when the service fails - the session carries on - but
@@ -197,6 +201,8 @@ LATENCY = "high"
 #: six weeks (HTTP 403) and nothing on the screen had ever said so. `Synth.trouble` hands
 #: one of these to whoever asked for the sound.
 REFUSED = "Microsoft's voice service refused to speak"
+RATE_LIMITED = "Microsoft's voice service is busy - try again shortly"
+SERVER_ERROR = "Microsoft's voice service had an error - try again"
 UNREACHABLE = "could not reach Microsoft's voice service - check the connection"
 NO_SOUND = "Microsoft's voice service answered with no sound - try again"
 
@@ -211,11 +217,22 @@ def why_silent(exc: BaseException) -> str:
     """
     import asyncio
 
-    if getattr(exc, "status", None) in (401, 403):
+    status = getattr(exc, "status", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    if status in (401, 403):
         return REFUSED
+    if status == 429:
+        return RATE_LIMITED
+    if isinstance(status, int) and 500 <= status < 600:
+        return SERVER_ERROR
     if isinstance(exc, (OSError, asyncio.TimeoutError, TimeoutError)):
         return UNREACHABLE
     return NO_SOUND
+
+
+def _linked(path) -> bool:
+    return isinstance(path, Path) and (path.is_symlink() or path.is_junction())
 
 
 def available() -> bool:
@@ -275,6 +292,8 @@ def _fetch() -> list[dict]:
 
 
 def _cached() -> list[dict]:
+    if _linked(CACHE_PATH) or _linked(CACHE_PATH.parent):
+        return []
     try:
         data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -282,7 +301,36 @@ def _cached() -> list[dict]:
     return data if isinstance(data, list) else []
 
 
+def _write_cache(raw: list[dict]) -> None:
+    if not isinstance(CACHE_PATH, Path):
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_PATH.write_text(json.dumps(raw), encoding="utf-8")
+        return
+    if _linked(CACHE_PATH.parent) or _linked(CACHE_PATH):
+        return
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=CACHE_PATH.parent,
+            prefix=".edge-voices-", suffix=".tmp", delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            json.dump(raw, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, CACHE_PATH)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 _CACHE: list[Voice] | None = None
+_CACHE_LOCK = threading.Lock()
 
 
 def voices(refresh: bool = False) -> list[Voice]:
@@ -304,49 +352,51 @@ def voices(refresh: bool = False) -> list[Voice]:
     catalogue yet. `speak.installed_voices` concatenates this with the other engines.
     """
     global _CACHE
-    if _CACHE is not None and not refresh:
-        return _CACHE
-    found: list[Voice] = []
-    if available():
-        raw = _fetch() if refresh else []
-        if raw:
-            try:
-                CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                CACHE_PATH.write_text(json.dumps(raw), encoding="utf-8")
-            except OSError:
-                pass  # A cache that cannot be written is slow, not broken.
-        else:
-            # Not asked to refresh, or asked while offline: what the last fetch found is
-            # still the best answer, and reading it opens no socket.
-            raw = _cached()
-        order = [loc for loc in (_system_locale(),) if loc.startswith(LOCALE_PREFIX)]
-        order += [loc for loc in PREFERRED_LOCALES if loc not in order]
+    with _CACHE_LOCK:
+        if _CACHE is not None and not refresh:
+            return list(_CACHE)
+        found: list[Voice] = []
+        if available():
+            raw = _fetch() if refresh else []
+            if raw:
+                try:
+                    _write_cache(raw)
+                except OSError:
+                    pass  # A cache that cannot be written is slow, not broken.
+            else:
+                # Not asked to refresh, or asked while offline: what the last fetch found is
+                # still the best answer, and reading it opens no socket.
+                raw = _cached()
+            order = [loc for loc in (_system_locale(),) if loc.startswith(LOCALE_PREFIX)]
+            order += [loc for loc in PREFERRED_LOCALES if loc not in order]
 
-        ranked: list[tuple[tuple, Voice]] = []
-        for entry in raw:
-            if not str(entry.get("Locale") or "").startswith(LOCALE_PREFIX):
-                continue
-            if (v := _from_service(entry)) is None:
-                continue
-            tag = entry.get("VoiceTag") or {}
-            cats = tag.get("ContentCategories") or []
-            ranked.append(((
-                # This tuple is what `--voice female` resolves through, because
-                # `speak.pick` breaks ties with a stable `min` and so takes whatever is
-                # first here. Every term below was put in by watching it pick badly.
-                order.index(v.culture) if v.culture in order else len(order),
-                NOVELTY in cats,           # a cartoon voice is never the right default
-                CONVERSATIONAL not in cats,  # converse mode is a conversation
-                # Plain before Multilingual: both match `--voice ava`, and
-                # `en-US-AvaNeural` is the one somebody means by "Ava". Name order alone
-                # returns the Multilingual variant, which is a different voice.
-                "Multilingual" in v.path,
-                v.name,
-            ), v))
-        ranked.sort(key=lambda pair: pair[0])
-        found = [v for _, v in ranked]
-    _CACHE = found
-    return found
+            ranked: list[tuple[tuple, Voice]] = []
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                if not str(entry.get("Locale") or "").startswith(LOCALE_PREFIX):
+                    continue
+                if (v := _from_service(entry)) is None:
+                    continue
+                tag = entry.get("VoiceTag") or {}
+                cats = tag.get("ContentCategories") or []
+                ranked.append(((
+                    # This tuple is what `--voice female` resolves through, because
+                    # `speak.pick` breaks ties with a stable `min` and so takes whatever is
+                    # first here. Every term below was put in by watching it pick badly.
+                    order.index(v.culture) if v.culture in order else len(order),
+                    NOVELTY in cats,           # a cartoon voice is never the right default
+                    CONVERSATIONAL not in cats,  # converse mode is a conversation
+                    # Plain before Multilingual: both match `--voice ava`, and
+                    # `en-US-AvaNeural` is the one somebody means by "Ava". Name order alone
+                    # returns the Multilingual variant, which is a different voice.
+                    "Multilingual" in v.path,
+                    v.name,
+                ), v))
+            ranked.sort(key=lambda pair: pair[0])
+            found = [v for _, v in ranked]
+        _CACHE = found
+        return list(found)
 
 
 def pcm(frame) -> bytes:
@@ -375,18 +425,53 @@ class _Feeder:
 
     def __init__(self, q: queue.Queue) -> None:
         self._q = q
-        self._buf = bytearray()
+        self._chunks: deque[bytes] = deque()
+        self._pos = 0
+        self._avail = 0
         self._eof = False
 
     def read(self, n: int) -> bytes:
-        while len(self._buf) < n and not self._eof:
+        if n <= 0:
+            return b""
+        while self._avail < n and not self._eof:
             item = self._q.get()
             if item is None:
                 self._eof = True
                 break
-            self._buf += item
-        out, self._buf = bytes(self._buf[:n]), self._buf[n:]
-        return out
+            if item:
+                self._chunks.append(item)
+                self._avail += len(item)
+        if not self._avail:
+            return b""
+        take = min(n, self._avail)
+        head = self._chunks[0]
+        if len(head) - self._pos >= take:
+            end = self._pos + take
+            out = head[self._pos:end]
+            self._avail -= take
+            if end == len(head):
+                self._chunks.popleft()
+                self._pos = 0
+            else:
+                self._pos = end
+            return out
+        parts = []
+        remaining = take
+        while remaining:
+            head = self._chunks[0]
+            avail_head = len(head) - self._pos
+            if avail_head <= remaining:
+                parts.append(head[self._pos:] if self._pos else head)
+                self._chunks.popleft()
+                self._pos = 0
+                remaining -= avail_head
+            else:
+                end = self._pos + remaining
+                parts.append(head[self._pos:end])
+                self._pos = end
+                remaining = 0
+        self._avail -= take
+        return b"".join(parts)
 
 
 class Synth:
@@ -399,15 +484,23 @@ class Synth:
 
     def __init__(self, voice: Voice, rate: int = 0) -> None:
         self._voice = voice
-        self._rate = rate
+        try:
+            rate = int(rate)
+        except (TypeError, ValueError):
+            rate = 0
+        self._rate = max(-10, min(10, rate))
         self._lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._stream = None
+        self._stream_closed: list[bool] | None = None
+        self._q: queue.Queue | None = None
         #: Bumped by every `say` and every `stop`. Both worker threads compare it against
         #: the value they started with and return when they differ, which is what stops a
         #: cancelled reply from writing into the stream the next one is using.
         self._epoch = 0
         self._speaking = False
         self._deadline = 0.0
+        self.started_at = None
         #: The latest reply's outcome: set when its first sound arrives from the service
         #: or when it is known that none will, with `_trouble` saying why in the second
         #: case. One event per reply, so a reader waiting on an earlier one is not woken
@@ -450,38 +543,120 @@ class Synth:
         latched True would leave Flow permanently deaf, so the deadline is read by the
         reader and never depends on a worker that may itself be blocked on a socket.
         """
+        stream = state = q = None
         with self._lock:
             if not self._speaking:
                 return False
             if time.monotonic() >= self._deadline:
+                self._epoch += 1
                 self._speaking = False
-                return False
-            return True
+                stream, self._stream = self._stream, None
+                state, self._stream_closed = self._stream_closed, None
+                q, self._q = self._q, None
+            else:
+                return True
+        if q is not None:
+            self._finish_queue(q)
+        if stream is not None:
+            self._close_stream(stream, state, abort=True)
+        return False
+
+    def _put(self, q: queue.Queue, item: bytes, epoch: int) -> bool:
+        while True:
+            with self._lock:
+                if epoch != self._epoch:
+                    return False
+            try:
+                q.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+
+    @staticmethod
+    def _finish_queue(q: queue.Queue) -> None:
+        while True:
+            try:
+                q.put_nowait(None)
+                return
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def _close_stream(self, stream, state: list[bool] | None, *, abort: bool) -> None:
+        if abort:
+            try:
+                stream.abort()
+            except Exception:
+                pass
+        with self._stream_lock:
+            if state is not None:
+                if state[0]:
+                    return
+                state[0] = True
+            if not abort:
+                try:
+                    stream.stop()
+                except Exception:
+                    pass
+            try:
+                stream.close()
+            except Exception:
+                pass
 
     def _pull(self, text: str, q: queue.Queue, epoch: int,
-              settled: threading.Event | None = None) -> None:
+              settled: threading.Event | None = None,
+              stream_timeout: float | None = None) -> None:
         """Fetch MP3 from the service into `q`. Always terminates the queue with None,
         and always settles the reply: sound arrived, or `_trouble` says why not."""
         import asyncio
+        from .speak import CEILING_SLACK_SEC, WORDS_PER_SEC
 
         heard = False
         why = ""
+        budget = stream_timeout if stream_timeout is not None else (
+            len(text.split()) / WORDS_PER_SEC + CEILING_SLACK_SEC + LIST_TIMEOUT_SEC * 2
+        )
 
         async def go():
             nonlocal heard
             import edge_tts
 
             c = edge_tts.Communicate(text, self._voice.path, rate=rate_percent(self._rate))
-            async for chunk in c.stream():
-                with self._lock:
-                    if epoch != self._epoch:
-                        return
-                if chunk.get("type") == "audio" and chunk.get("data"):
-                    q.put(chunk["data"])
-                    if not heard:
-                        heard = True
-                        if settled is not None:
-                            settled.set()
+            deadline = time.monotonic() + max(CHUNK_TIMEOUT_SEC, budget)
+            it = c.stream().__aiter__()
+            try:
+                while True:
+                    with self._lock:
+                        if epoch != self._epoch:
+                            return
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("edge-tts stream timed out")
+                    try:
+                        chunk = await asyncio.wait_for(
+                            it.__anext__(), timeout=min(CHUNK_TIMEOUT_SEC, remaining)
+                        )
+                    except StopAsyncIteration:
+                        break
+                    with self._lock:
+                        if epoch != self._epoch:
+                            return
+                    if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
+                        if not self._put(q, chunk["data"], epoch):
+                            return
+                        if not heard:
+                            heard = True
+                            if settled is not None:
+                                settled.set()
+            finally:
+                aclose = getattr(it, "aclose", None)
+                if aclose is not None:
+                    try:
+                        await aclose()
+                    except Exception:
+                        pass
 
         try:
             asyncio.run(go())
@@ -500,14 +675,53 @@ class Synth:
                     self._trouble = why
             if settled is not None:
                 settled.set()
-            q.put(None)
+            self._finish_queue(q)
 
     def _play(self, q: queue.Queue, epoch: int) -> None:
         """Decode what arrives and write it to the device until one of them ends."""
         import av
         import sounddevice as sd
+        from .audio import register_output_stream, unregister_output_stream
 
         stream = None
+        container = None
+        registered = False
+        wrote_audio = False
+        state = [False]
+        current = False
+
+        def open_stream():
+            nonlocal stream, registered
+            with self._lock:
+                if epoch != self._epoch:
+                    return None
+            register_output_stream()
+            registered = True
+            s = sd.RawOutputStream(
+                samplerate=SAMPLE_RATE, channels=1, dtype="int16", latency=LATENCY,
+            )
+            stream = s
+            s.start()
+            with self._lock:
+                if epoch != self._epoch:
+                    return None
+                self._stream = s
+                self._stream_closed = state
+            return s
+
+        def write_slice(s, data: bytes) -> bool:
+            nonlocal wrote_audio
+            with self._stream_lock:
+                with self._lock:
+                    if epoch != self._epoch or state[0]:
+                        return False
+                s.write(data)
+            wrote_audio = True
+            with self._lock:
+                if self._epoch == epoch and self.started_at is None:
+                    self.started_at = time.monotonic()
+            return True
+
         try:
             container = av.open(
                 _Feeder(q), format="mp3", buffer_size=BUFFER_SIZE,
@@ -529,61 +743,44 @@ class Synth:
                         # the device drains during a gap and the reply breaks up.
                         continue
                     if stream is None:
-                        stream = sd.RawOutputStream(
-                            samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                            latency=LATENCY,
-                        )
-                        stream.start()
-                        with self._lock:
-                            if epoch != self._epoch:
-                                stream.close()
-                                return
-                            self._stream = stream
+                        if open_stream() is None:
+                            return
                     for i in range(0, len(pending), CHUNK_FRAMES * 2):
-                        with self._lock:
-                            if epoch != self._epoch:
-                                return
-                        stream.write(bytes(pending[i:i + CHUNK_FRAMES * 2]))
-                        with self._lock:
-                            if self._epoch == epoch and self.started_at is None:
-                                self.started_at = time.monotonic()
+                        if not write_slice(stream, bytes(pending[i:i + CHUNK_FRAMES * 2])):
+                            return
                     pending = bytearray()
-            if pending and stream is not None:
-                stream.write(bytes(pending))
-                with self._lock:
-                    if self._epoch == epoch and self.started_at is None:
-                        self.started_at = time.monotonic()
-            elif pending:
-                # Shorter than the cushion: the whole reply fits in one go.
-                stream = sd.RawOutputStream(
-                    samplerate=SAMPLE_RATE, channels=1, dtype="int16", latency=LATENCY,
-                )
-                stream.start()
-                with self._lock:
-                    if epoch != self._epoch:
-                        stream.close()
+            if pending:
+                if stream is None and open_stream() is None:
+                    return
+                for i in range(0, len(pending), CHUNK_FRAMES * 2):
+                    if not write_slice(stream, bytes(pending[i:i + CHUNK_FRAMES * 2])):
                         return
-                    self._stream = stream
-                stream.write(bytes(pending))
-                with self._lock:
-                    if self._epoch == epoch and self.started_at is None:
-                        self.started_at = time.monotonic()
         except Exception:
             pass
         finally:
+            if container is not None:
+                try:
+                    container.close()
+                except Exception:
+                    pass
+            settled = None
             with self._lock:
                 current = epoch == self._epoch
                 if current:
                     self._speaking = False
                     self._stream = None
-            if stream is not None and current:
-                # Drain rather than abort: this is the end of the answer, and clipping
-                # the last word would sound like a fault.
-                for step in (stream.stop, stream.close):
-                    try:
-                        step()
-                    except Exception:
-                        pass
+                    self._stream_closed = None
+                    if self._q is q:
+                        self._q = None
+                    if not wrote_audio and not self._trouble:
+                        self._trouble = NO_SOUND
+                        settled = self._settled
+            if settled is not None:
+                settled.set()
+            if stream is not None:
+                self._close_stream(stream, state, abort=not current)
+            if registered:
+                unregister_output_stream()
 
     def say(self, text: str) -> bool:
         """Speak `text`, cutting off whatever is already speaking. False if silent."""
@@ -596,7 +793,7 @@ class Synth:
         # waits on a network before its first sample.
         ceiling = (len(text.split()) / WORDS_PER_SEC + CEILING_SLACK_SEC
                    + LIST_TIMEOUT_SEC)
-        q: queue.Queue = queue.Queue()
+        q: queue.Queue = queue.Queue(maxsize=QUEUE_MAX)
         settled = threading.Event()
         with self._lock:
             self._epoch += 1
@@ -608,7 +805,8 @@ class Synth:
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
             self._settled, self._trouble = settled, ""
-        threading.Thread(target=self._pull, args=(text, q, epoch, settled),
+            self._q = q
+        threading.Thread(target=self._pull, args=(text, q, epoch, settled, ceiling),
                          daemon=True, name="edge-pull").start()
         threading.Thread(target=self._play, args=(q, epoch),
                          daemon=True, name="edge-play").start()
@@ -625,12 +823,12 @@ class Synth:
             self._epoch += 1
             self._speaking = False
             stream, self._stream = self._stream, None
+            state, self._stream_closed = self._stream_closed, None
+            q, self._q = self._q, None
+        if q is not None:
+            self._finish_queue(q)
         if stream is not None:
-            for step in (stream.abort, stream.close):
-                try:
-                    step()
-                except Exception:
-                    pass
+            self._close_stream(stream, state, abort=True)
         return True
 
     def close(self) -> None:

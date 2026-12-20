@@ -1,8 +1,10 @@
 """Opt-in conversation microphone for Ask. Only Flow dispatches work and produces answers."""
+from contextlib import suppress
+import json
+import re
+import select
 import subprocess
 import threading
-from contextlib import suppress
-import re
 from time import monotonic
 
 
@@ -31,6 +33,8 @@ class ConversationVoice:
 
     def speak(self, text, *, retry=False):
         from .speak import Speaker
+        if self.playing:
+            self.active.stop()
         if retry and self.fallback is None:
             self.fallback = Speaker()
         self.active = self.fallback if retry else self.speaker
@@ -72,6 +76,12 @@ class ConversationVoice:
             self.fallback.close()
 
 
+def _norm_sentence(text: str) -> str:
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = text.replace("**", "").replace("__", "").replace("`", "")
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
 class AskLive:
     def __init__(self, session, window, *, capture_factory=None, speech_factory=None):
         from .live_capture import LiveCapture
@@ -98,7 +108,12 @@ class AskLive:
         self.auto_reflect = getattr(session.profile, "ask_live_auto_reflect", True) is not False
         self._models = {}
         self._check_after = 0
+        self._pack_checking = False
         self._voice = self._capture = None
+        self._own_speaker = False
+        self._started_in_home = False
+        self._reflect_helper = None
+        self._reflect_lock = threading.Lock()
         self._op = None
         self._spoken_prefix = ""
         self._interrupted = False
@@ -114,9 +129,22 @@ class AskLive:
     def _pack(self, name):
         from .live_models import pack_path
 
-        if monotonic() >= self._check_after:
+        now = monotonic()
+        if self._check_after == 0:
             self._models = {key: pack_path(key) for key in ("amphion", "qwen")}
-            self._check_after = monotonic() + 1
+            self._check_after = now + 5
+        elif now >= self._check_after and not self._pack_checking:
+            self._check_after = now + 5
+            self._pack_checking = True
+
+            def refresh():
+                try:
+                    found = {key: pack_path(key) for key in ("amphion", "qwen")}
+                    self._models = found
+                finally:
+                    self._pack_checking = False
+
+            threading.Thread(target=refresh, daemon=True, name="live-pack-check").start()
         return self._models.get(name)
 
     @property
@@ -217,40 +245,83 @@ class AskLive:
             if not profile.save():
                 self._notice = "Changed for this session only"
 
+    def _discard_reflect_helper(self):
+        with self._reflect_lock:
+            proc, self._reflect_helper = self._reflect_helper, None
+        if proc is not None:
+            for pipe in (getattr(proc, "stdin", None), getattr(proc, "stdout", None)):
+                if pipe is not None:
+                    with suppress(OSError):
+                        pipe.close()
+            with suppress(OSError):
+                proc.kill()
+            with suppress(OSError, subprocess.SubprocessError):
+                proc.wait(timeout=0.5)
+
     def _cancel_reflection(self):
         self._reflect_at = None
         self._reflection_to_say = ""
         self.reflection = ""
-        proc, self._reflector = self._reflector, None
-        if proc is not None:
-            with suppress(OSError):
-                proc.kill()
+        token, self._reflector = self._reflector, None
+        if token is not None:
+            # An in-flight generation must be interrupted; an idle warm helper stays alive.
+            self._discard_reflect_helper()
 
     def reflect(self):
         if not self.can_reflect:
             return
         self._reflect_at = None
         from .live_runtime import launch
-        try:
-            proc = launch("_live_reflect.py", self._models["amphion"] / "thinker_mlx")
-        except OSError:
-            self.reflection = "Local model unavailable · check Settings"
-            return
-        self._reflector = proc
+        folder = self._models["amphion"] / "thinker_mlx"
+        with self._reflect_lock:
+            proc = self._reflect_helper
+            if proc is not None and proc.poll() is not None:
+                self._reflect_helper = None
+                proc = None
+        if proc is None:
+            try:
+                proc = launch("_live_reflect.py", folder, "--worker")
+            except OSError:
+                self.reflection = "Local model unavailable · check Settings"
+                return
+            with self._reflect_lock:
+                self._reflect_helper = proc
+        token = object()
+        self._reflector = token
         self.reflection = "Thinking locally…"
-        excerpt = self.draft[-3000:].encode()
+        payload = (json.dumps(self.draft[-3000:], ensure_ascii=False) + "\n").encode()
 
         def work():
             result = ""
+            failed = False
             try:
-                data, _ = proc.communicate(excerpt, timeout=30)
-                result = data.decode(errors="replace").strip()
-            except (OSError, subprocess.TimeoutExpired):
-                proc.kill()
-                proc.wait()
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+                if hasattr(select, "select") and proc.stdout is not None:
+                    try:
+                        ready, _, _ = select.select([proc.stdout], [], [], 30)
+                    except (OSError, TypeError, ValueError):
+                        ready = [proc.stdout]
+                else:
+                    ready = [proc.stdout] if proc.stdout is not None else []
+                if not ready:
+                    raise TimeoutError("reflection timed out")
+                raw = proc.stdout.readline()
+                if not isinstance(raw, (bytes, bytearray)) or not raw:
+                    raise OSError("reflection worker closed")
+                text = raw.decode(errors="replace").strip()
+                try:
+                    decoded = json.loads(text)
+                    result = decoded if isinstance(decoded, str) else ""
+                except ValueError:
+                    result = text
+            except (OSError, TimeoutError, subprocess.SubprocessError):
+                failed = True
+            if failed:
+                self._discard_reflect_helper()
 
             def display():
-                if self._reflector is proc:
+                if self._reflector is token:
                     self._reflector = None
                     self._reflection_to_say = result
                     self.reflection = result or "Couldn't generate a local question. Try again."
@@ -290,6 +361,8 @@ class AskLive:
         self._confirm_send = self._fragmented = False
         self._workspace = s.workspace
         self._home_seen = monotonic()
+        self._started_in_home = bool(self.window.in_home)
+        self._own_speaker = False
         self.enabled = True
         self._conversation = s.conversation
         self._ready = self._hearing = self._heard_words = False
@@ -337,20 +410,26 @@ class AskLive:
         except Exception:
             self.status = "Check microphone · unable to close input"
         finally:
-            if self._voice:
-                with suppress(Exception):
-                    self._voice.close()
-                    if isinstance(self._voice, ConversationVoice) and self._own_speaker:
-                        self._voice.speaker.close()
-            self._capture = self._voice = None
+            self._close_voice()
+            self._discard_reflect_helper()
+            self._capture = None
             self.session.return_mic()
             self.session.diag.write("ask_mic", effect="stopped")
+
+    def _close_voice(self):
+        voice, self._voice = self._voice, None
+        own, self._own_speaker = self._own_speaker, False
+        if voice is not None:
+            with suppress(Exception):
+                voice.close()
+                if isinstance(voice, ConversationVoice) and own:
+                    voice.speaker.close()
 
     def choose_voice(self, choice):
         if not self.enabled or self.voice_choice == choice:
             return
         replacement = self._speech_factory(choice)
-        self._voice.close()
+        self._close_voice()
         self._voice = replacement
         self.voice_choice = choice
         profile = self.session.profile
@@ -411,6 +490,8 @@ class AskLive:
     def _speak_answer(self, text):
         self._last_audio = text
         self._voice.speak(text)
+        if self._capture is not None and getattr(self._voice, "failed", False) is not True:
+            self._capture.playback(True)
         if self.hands_free and self._sent_at is not None and getattr(self._voice, "failed", False) is not True:
             if isinstance(self._voice, ConversationVoice):
                 self._playback_wait = self._sent_at
@@ -453,7 +534,15 @@ class AskLive:
                 return
             if self.hands_free and self._interrupted:
                 return
-            remaining = self._answer.strip().removeprefix(self._spoken_prefix).strip()
+            answer_text = self._answer.strip()
+            remaining = answer_text
+            if self._spoken_prefix:
+                if answer_text.startswith(self._spoken_prefix):
+                    remaining = answer_text[len(self._spoken_prefix):].strip()
+                else:
+                    lead = re.match(r"[^\n]{2,320}?[.!?](?=\s|$)", answer_text)
+                    if lead and _norm_sentence(lead[0]) == _norm_sentence(self._spoken_prefix):
+                        remaining = answer_text[lead.end():].strip()
             if remaining or not self._answer:
                 self.read_aloud(remaining or "I couldn't get an answer. Your question is in Ask.")
 
@@ -495,13 +584,17 @@ class AskLive:
                 heard = decode.get("heard", "")
                 raw = heard.removesuffix(suffix).strip() if heard.endswith(suffix) else words
                 decode = {"corrected": words, "heard": raw}
+            prior_draft = self.window.view.capture_input()
             prefix, self._go = self._go, None
             if action == "stop" and not self._fragmented:
                 if words:
                     self._append(words, decode)
                 self.stop()
                 return
-            if action == "retry" and not self._fragmented and (words or self.window.view.capture_input().strip()):
+            if (action == "retry" and not self._fragmented
+                    and (words or prior_draft.strip())
+                    and not blocks_send(prior_draft)
+                    and not (words and blocks_send(words))):
                 if words:
                     self._append(words, decode)
                 self._sending = None
@@ -512,9 +605,11 @@ class AskLive:
                 words, action = text, ""
             if prefix and not self._fragmented and key in (triggers[0], "tengo"):
                 deadline, original, displayed = prefix
-                if (monotonic() <= deadline and self.window.view.capture_input() == displayed
+                if (monotonic() <= deadline and prior_draft == displayed
+                        and not blocks_send(original)
                         and split_turn("go " + key, triggers)[1] == "send"):
                     self.window.view.set_capture_input(original)
+                    prior_draft = original
                     words, action = "", "send"
             fragmented, self._fragmented = self._fragmented, False
             if not fragmented and key in ("repeat that", "say that again", "replay") and self.replay():
@@ -536,7 +631,8 @@ class AskLive:
                 self._notice = f"Check your draft · repeat {self.enter_phrase} to send"
                 self._pending = f"Check the draft, then say {self.enter_phrase} again."
             elif action == "send":
-                if blocks_send(self.window.view.capture_input()):
+                if (blocks_send(prior_draft) or (words and blocks_send(words))
+                        or blocks_send(self.window.view.capture_input())):
                     self._notice = "Send paused · review the draft and click Send"
                     return
                 self.handoff(spoken=True)
@@ -578,8 +674,15 @@ class AskLive:
     def tick(self):
         if not self.enabled:
             return
-        if self.hands_free and (self._workspace != self.session.workspace or
-                                (self.window.in_home and monotonic() - self._home_seen > 4)):
+        if self.window.in_home:
+            if (not self._started_in_home
+                    or getattr(self.window, "library_mode", "ask") != "ask"
+                    or monotonic() - self._home_seen > 4):
+                self.stop()
+                return
+        else:
+            self._started_in_home = False
+        if self.hands_free and self._workspace != self.session.workspace:
             self.stop()
             return
         if (not self.available or not self.window.visible or self.window.minimised
@@ -625,6 +728,17 @@ class AskLive:
                 self._ready = self._hearing = self._fragmented = False
                 self._notice = "Input interrupted · check draft and repeat missing words"
                 self.status = "Reconnecting microphone…"
+                from . import audio
+                if self.speaking:
+                    self._voice.stop()
+                live_voice = getattr(s, "live", None)
+                if live_voice is not None:
+                    live_voice.release_speaker()
+                try:
+                    audio.refresh_devices()
+                finally:
+                    if live_voice is not None:
+                        live_voice.reopen_speaker()
                 self._capture.start()
                 return
             if kind in ("error", "recover"):
@@ -638,10 +752,9 @@ class AskLive:
                 self.interrupt()
                 if value:
                     self._sending = self._go = None
-                    # A partial may include speaker echo. Never execute or send it.
-                    self._append(value)
+                    # A partial may include speaker echo. Never append or execute it.
                     self._confirm_send = True
-                    self._notice = "Check the interrupted phrase before sending"
+                    self._notice = "Speech interrupted · repeat your correction"
                 continue
             if kind == "ready":
                 self._ready = True
@@ -697,6 +810,8 @@ class AskLive:
                 self._reflection_to_say = ""
             elif self._reflection_to_say and not self.speaking:
                 self._voice.speak(self._reflection_to_say)
+                if self._capture is not None and getattr(self._voice, "failed", False) is not True:
+                    self._capture.playback(True)
                 self._reflection_to_say = ""
                 self._last_reflection = monotonic()
                 s.diag.write("ask_mic", effect="reflection_voice")

@@ -83,11 +83,26 @@ def _receipt(folder: Path, key: str) -> dict:
     return {}
 
 
+def _validate_tree(folder: Path, key: str) -> None:
+    expected = set(_MANIFEST[key]["files"]) | {_MARKER}
+    directories = {
+        p.as_posix()
+        for name in expected
+        for p in Path(name).parents
+        if p.as_posix() != "."
+    }
+    for path in folder.rglob("*"):
+        allowed = directories if path.is_dir() else expected
+        if _linked(path) or path.relative_to(folder).as_posix() not in allowed:
+            raise ValueError("Unexpected files in this Live pack. Nothing was removed.")
+
+
 def _assets(pack_id: str) -> Path | None:
     folder = _target(pack_id)
     receipt = _receipt(folder, pack_id)
     try:
         if receipt and receipt == _stamp(folder, pack_id):
+            _validate_tree(folder, pack_id)
             return folder
     except (ValueError, OSError):
         pass
@@ -125,12 +140,7 @@ def _remove(folder: Path, key: str) -> None:
     receipt = _receipt(folder, key)
     if not receipt:
         raise ValueError("This folder is not a Flow-managed Live pack.")
-    expected = set(_MANIFEST[key]["files"]) | {_MARKER}
-    directories = {Path(name).parent.as_posix() for name in expected}
-    for path in folder.rglob("*"):
-        allowed = directories if path.is_dir() else expected
-        if _linked(path) or path.relative_to(folder).as_posix() not in allowed:
-            raise ValueError("Unexpected files in this Live pack. Nothing was removed.")
+    _validate_tree(folder, key)
     shutil.rmtree(folder)
 
 
@@ -207,6 +217,8 @@ def _install(key: str, folder: Path, job: _Job) -> None:
             runtime()
             return
         error = "Download failed. Check the connection and available space, then retry."
+        if _linked(folder.parent) or _linked(folder):
+            raise ValueError("Live packs need a local folder, not a symbolic link.")
         folder.parent.mkdir(parents=True, exist_ok=True)
         total = _size(key)
         if shutil.disk_usage(folder.parent).free < total:
@@ -241,22 +253,41 @@ def _install(key: str, folder: Path, job: _Job) -> None:
             check()
             error = "Could not finish installing the Live pack. Check its folder and retry."
             (scratch / _MARKER).write_text(json.dumps(_stamp(scratch, key)), encoding="utf-8")
-            with _lock:
-                check()
-                if folder.exists():
-                    _remove(folder, key)
-            # Windows can briefly hold a new pack open after verification.
-            # Keep the rename atomic and allow cancellation between attempts.
-            for attempt in range(4):
+            backup_dir = None
+            backup = None
+            installed = False
+            try:
                 with _lock:
                     check()
-                    try:
-                        scratch.rename(folder)
-                        break
-                    except PermissionError:
-                        if sys.platform != "win32" or attempt == 3:
-                            raise
-                job.cancel.wait(0.05)
+                    if folder.exists():
+                        if not _receipt(folder, key):
+                            raise ValueError("This folder is not a Flow-managed Live pack.")
+                        _validate_tree(folder, key)
+                        backup_dir = Path(tempfile.mkdtemp(prefix=f".{key}-old-", dir=folder.parent))
+                        backup = backup_dir / key
+                        folder.rename(backup)
+                # Windows can briefly hold a new pack open after verification.
+                # Keep the rename atomic and allow cancellation between attempts.
+                for attempt in range(4):
+                    with _lock:
+                        check()
+                        try:
+                            scratch.rename(folder)
+                            installed = True
+                            break
+                        except PermissionError:
+                            if sys.platform != "win32" or attempt == 3:
+                                raise
+                    job.cancel.wait(0.05)
+            finally:
+                if backup is not None:
+                    if not installed and backup.exists() and not folder.exists():
+                        try:
+                            backup.rename(folder)
+                        except OSError:
+                            pass
+                    if backup_dir is not None and backup_dir.exists():
+                        shutil.rmtree(backup_dir, ignore_errors=True)
     except parakeet.Cancelled:
         pass
     except Exception:

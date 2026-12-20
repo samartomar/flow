@@ -271,6 +271,44 @@ class TestLiveCapture(unittest.TestCase):
         self.assertEqual(self.live.poll(), [("speech", "")])
         self.assertEqual(self.wait_result(), [("text", "hello")])
 
+    def test_hands_free_playback_commits_inflight_blocks_and_tags_generation(self):
+        self.live.interruptible = True
+        self.live.poll()
+        self.mic.blocks = [LOUD] * 4
+        self.assertEqual(self.live.poll(), [("speech", "")])
+        self.live.playback(True)
+        self.assertEqual(self.wait_result(), [("fragment", "hello")])
+        self.assertEqual(self.asr.text.call_count, 1)
+
+    def test_hands_free_single_overflow_spike_does_not_abort_stream(self):
+        self.live.interruptible = True
+        self.live.poll()
+        self.mic.overflows = 1
+        self.mic.blocks = [QUIET] * 2
+        self.assertEqual(self.live.poll(), [])
+        self.assertFalse(self.mic.stopped)
+        # Sustained overflows still trigger recover.
+        self.mic.overflows = 4
+        self.assertEqual(self.live.poll()[0][0], "recover")
+
+    def test_finish_input_preserves_error_events_and_returns_false_when_mic_closed(self):
+        self.live.interruptible = True
+        self.live.poll()
+        self.mic.trouble = "unplugged"
+        self.assertFalse(self.live.finish_input())
+        self.assertIsNone(self.live._mic)
+        self.assertEqual(self.live.poll(), [("recover", "Microphone interrupted")])
+
+    def test_playback_skips_partial_decode_without_energy_jump(self):
+        self.live.interruptible = True
+        self.live.poll()
+        self.live.playback(True)
+        self.mic.blocks = [QUIET] * 24
+        self.assertEqual(self.live.poll(), [])
+        time.sleep(0.05)
+        self.assertEqual(self.live.poll(), [])
+        self.asr.text.assert_not_called()
+
 
 class TestLiveStream(unittest.TestCase):
     @patch("flow.audio.sd")

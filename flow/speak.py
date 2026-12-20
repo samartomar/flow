@@ -86,6 +86,8 @@ LIST_TIMEOUT_SEC = 15.0
 #: work. It only has to be fine enough that the microphone reopens promptly once the
 #: answer ends.
 POLL_SEC = 0.1
+HOST_MAX_FAILURES = 3
+HOST_RETRY_COOLDOWN_SEC = 30.0
 
 #: A ceiling on how long `speaking` may report True, derived from the text.
 #:
@@ -300,6 +302,7 @@ class Voice(NamedTuple):
 #: Filled once per process by `installed_voices`. Voices do not appear mid-session, and
 #: the query costs a PowerShell start-up.
 _CACHE: list[Voice] | None = None
+_VOICES_LOCK = threading.RLock()
 
 
 def installed_voices(refresh: bool = False) -> list[Voice]:
@@ -331,24 +334,25 @@ def installed_voices(refresh: bool = False) -> list[Voice]:
     is for. See `flow/piper.py`.
     """
     global _CACHE
-    if _CACHE is not None and not refresh:
-        return _CACHE
-    every = all_voices(refresh=refresh)
-    # The 2013 voices are offered only when nothing better is installed. They are not
-    # removed outright, and the difference is the whole point: a default install declares
-    # three dependencies and has neither extra, so SAPI is the only thing it can speak
-    # with — dropping it unconditionally would make converse mode silent for everyone who
-    # never opted in. Once a Piper model exists, nobody should be offered a voice from
-    # 2013, so they disappear from the menu. A natural voice does not count: see `_offered`.
-    #
-    # Disappearing from the *menu* is not the same as becoming unreachable: `pick`
-    # resolves against `all_voices`, so a profile or a `--voice` that names a Windows
-    # voice still gets it, and `Speaker` still speaks it. Hidden, not withdrawn.
-    # From the rows `all_voices` already holds, not a second `_sapi_voices()`: that was
-    # a second PowerShell start-up — 439 ms measured — on the launch path of every
-    # machine without a better engine, to list the same three voices again.
-    _CACHE = _offered(every)
-    return _CACHE
+    with _VOICES_LOCK:
+        if _CACHE is not None and not refresh:
+            return list(_CACHE)
+        every = all_voices(refresh=refresh)
+        # The 2013 voices are offered only when nothing better is installed. They are not
+        # removed outright, and the difference is the whole point: a default install declares
+        # three dependencies and has neither extra, so SAPI is the only thing it can speak
+        # with — dropping it unconditionally would make converse mode silent for everyone who
+        # never opted in. Once a Piper model exists, nobody should be offered a voice from
+        # 2013, so they disappear from the menu. A natural voice does not count: see `_offered`.
+        #
+        # Disappearing from the *menu* is not the same as becoming unreachable: `pick`
+        # resolves against `all_voices`, so a profile or a `--voice` that names a Windows
+        # voice still gets it, and `Speaker` still speaks it. Hidden, not withdrawn.
+        # From the rows `all_voices` already holds, not a second `_sapi_voices()`: that was
+        # a second PowerShell start-up — 439 ms measured — on the launch path of every
+        # machine without a better engine, to list the same three voices again.
+        _CACHE = _offered(every)
+        return list(_CACHE)
 
 
 def _offered(every: list[Voice]) -> list[Voice]:
@@ -380,13 +384,14 @@ def all_voices(refresh: bool = False) -> list[Voice]:
     hiding the 2013 voices cannot break a saved profile that names one.
     """
     global _ALL
-    if _ALL is not None and not refresh:
-        return _ALL
-    from . import edge, piper
+    with _VOICES_LOCK:
+        if _ALL is not None and not refresh:
+            return list(_ALL)
+        from . import edge, piper
 
-    _ALL = (edge.voices(refresh=refresh) + piper.voices(refresh=refresh)
-            + _native_voices())
-    return _ALL
+        _ALL = (edge.voices(refresh=refresh) + piper.voices(refresh=refresh)
+                + _native_voices())
+        return list(_ALL)
 
 
 def voices_changed(engine: str) -> None:
@@ -402,15 +407,16 @@ def voices_changed(engine: str) -> None:
     global _ALL, _CACHE
     from . import edge, piper
 
-    if engine == "piper":
-        piper.voices(refresh=True)
-    elif engine == "edge":
-        edge.voices(refresh=True)
-    native = ([v for v in _ALL if v.engine in NATIVE_ENGINES] if _ALL is not None
-              else _native_voices())
-    every = edge.voices() + piper.voices() + native
-    _ALL = every
-    _CACHE = _offered(every)
+    with _VOICES_LOCK:
+        if engine == "piper":
+            piper.voices(refresh=True)
+        elif engine == "edge":
+            edge.voices(refresh=True)
+        native = ([v for v in _ALL if v.engine in NATIVE_ENGINES] if _ALL is not None
+                  else _native_voices())
+        every = edge.voices() + piper.voices() + native
+        _ALL = every
+        _CACHE = _offered(every)
 
 
 def _native_voices() -> list[Voice]:
@@ -611,7 +617,8 @@ def pick(want: str | None, voices: list[Voice] | None = None) -> str | None:
         if v.name.lower() == wanted:
             return v.name
     if wanted in ("male", "female"):
-        matching = [v for v in voices if v.gender.lower() == wanted]
+        # Never route a generic gender request to the network engine (egress on Linux Lite).
+        matching = [v for v in voices if v.engine != "edge" and v.gender.lower() == wanted]
         english = [v for v in matching if v.culture.lower().startswith("en")]
         for pool in (english, matching):
             if pool:
@@ -658,7 +665,11 @@ class MacSay:
 
     def __init__(self, voice: Voice, rate: int = DEFAULT_RATE) -> None:
         self._voice = voice
-        self._rate = rate
+        try:
+            rate = int(rate)
+        except (TypeError, ValueError):
+            rate = DEFAULT_RATE
+        self._rate = max(-10, min(10, rate))
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         #: Bumped by every `say` and `stop`, so the watcher of a reply that was cut off
@@ -666,10 +677,14 @@ class MacSay:
         self._epoch = 0
         self._speaking = False
         self._deadline = 0.0
+        self.started_at = None
 
     @property
     def voice(self) -> Voice:
         return self._voice
+
+    def trouble(self, wait: float = 0.0) -> str:
+        return ""
 
     @property
     def ready(self) -> bool:
@@ -761,6 +776,8 @@ class MacSay:
             pass
         with self._lock:
             if epoch == self._epoch:
+                if getattr(proc, "returncode", None) == 0 and self.started_at is None:
+                    self.started_at = time.monotonic()
                 self._speaking = False
                 self._proc = None
 
@@ -785,7 +802,7 @@ class MacSay:
 #: be mistaken for an answer. `$s.State` is `Speaking` or `Ready` — verified directly
 #: against the engine before this was built on top of it.
 STATE_PREFIX = "FLOWSTATE="
-_STATE = f'[Console]::Out.WriteLine("{STATE_PREFIX}" + $s.State);'
+_STATE = f'[Console]::Out.WriteLine("{STATE_PREFIX}{{epoch}}:$($s.State)");'
 
 STARTUP_SEC = 10.0
 
@@ -802,7 +819,11 @@ class Speaker:
         self, rate: int = DEFAULT_RATE, enabled: bool = True, voice: str | None = None
     ) -> None:
         self.playback_id = None
-        self._rate = rate
+        try:
+            rate = int(rate)
+        except (TypeError, ValueError):
+            rate = DEFAULT_RATE
+        self._rate = max(-10, min(10, rate))
         self._enabled = enabled
         #: The exact installed name, or None for whatever the engine defaults to. Not
         #: resolved here: `pick()` costs a PowerShell start-up and this constructor runs
@@ -814,14 +835,17 @@ class Speaker:
         #: same reason `_voice` is not: finding out costs an enumeration.
         self._synth = None
         self._proc: subprocess.Popen | None = None
-        self._tried = False
+        self._failures = 0
+        self._retry_after = 0.0
         self._lock = threading.Lock()
         #: Serialises writes to the host's stdin. Two threads reach it now — whoever
         #: calls say()/stop(), and the watcher asking for state — and interleaved
         #: writes would corrupt both commands.
         self._io = threading.Lock()
+        self._epoch = 0
         self._speaking = False
         self._deadline = 0.0
+        self.started_at = None
 
     @property
     def available(self) -> bool:
@@ -859,7 +883,20 @@ class Speaker:
 
         match = None
         if name:
-            match = next((v for v in all_voices() if v.name == name), None)
+            with _VOICES_LOCK:
+                cached = _ALL
+            if cached is not None:
+                match = next((v for v in cached if v.name == name), None)
+            elif name.startswith("Piper "):
+                match = next((v for v in piper.voices() if v.name == name), None)
+            elif name.startswith("Natural "):
+                match = next((v for v in edge.voices() if v.name == name), None)
+            elif NATIVE == "say":
+                match = next((v for v in all_voices() if v.name == name), None)
+            else:
+                # On SAPI hosts, only Piper/Edge voices need a Synth object; avoid a
+                # synchronous PowerShell enumeration just to discard a SAPI match.
+                match = next((v for v in (edge.voices() + piper.voices()) if v.name == name), None)
         with self._lock:
             stale, self._synth = self._synth, None
         if stale is not None:
@@ -912,11 +949,16 @@ class Speaker:
         self.stop()
         self._voice = name
         self._backend()
-        if self._synth is not None:
+        if self._synth is not None or name is None:
+            with self._lock:
+                proc, self._proc = self._proc, None
+                self._failures = 0
+                self._retry_after = 0.0
+            self._close_proc(proc)
             return True
         if self._proc is None:
             return True  # nothing running; the bootstrap will carry it
-        return self._write(_select(name)) if name else True
+        return self._write(_select(name))
 
     @property
     def speaking(self) -> bool:
@@ -938,44 +980,60 @@ class Speaker:
             if not self._speaking:
                 return False
             if time.monotonic() >= self._deadline:
+                self._epoch += 1
                 self._speaking = False
                 return False
+            epoch = self._epoch
+            proc = self._proc
         # A dead host is not speaking, whatever the deadline says. Without this, losing
         # the engine mid-reply would hold the microphone shut for the rest of a ceiling
         # sized for the *text*, which for a long answer is half a minute of silence the
         # user cannot explain.
-        proc = self._proc
         if proc is not None and proc.poll() is not None:
             with self._lock:
-                self._speaking = False
+                if self._epoch == epoch:
+                    self._speaking = False
             return False
         return True
 
-    def _watch(self) -> None:
+    def _watch(self, epoch: int) -> None:
         """Poll the host until it stops speaking, so the mic reopens as soon as possible.
 
         Best-effort by design. Everything that matters for safety is the deadline in
         `speaking`; this only makes the common case — an answer that ends well before
         its ceiling — end promptly instead of at the ceiling.
         """
-        while True:
-            time.sleep(POLL_SEC)
+        tag = f"{STATE_PREFIX}{epoch}:"
+        try:
+            while True:
+                time.sleep(POLL_SEC)
+                with self._lock:
+                    if self._epoch != epoch or not self._speaking or time.monotonic() >= self._deadline:
+                        if self._epoch == epoch:
+                            self._speaking = False
+                        return
+                    proc = self._proc
+                if proc is None or proc.stdout is None or not self._write(_STATE.format(epoch=epoch)):
+                    break
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                if tag not in line:
+                    continue
+                with self._lock:
+                    if self._epoch != epoch:
+                        return
+                    self._failures = 0
+                    if "Speaking" in line and self.started_at is None:
+                        self.started_at = time.monotonic()
+                    if "Ready" in line:
+                        if self.started_at is None:
+                            self.started_at = time.monotonic()
+                        break
+        finally:
             with self._lock:
-                if not self._speaking or time.monotonic() >= self._deadline:
+                if self._epoch == epoch:
                     self._speaking = False
-                    return
-            proc = self._proc
-            if proc is None or proc.stdout is None or not self._write(_STATE):
-                break
-            line = proc.stdout.readline()
-            if not line:
-                break
-            if STATE_PREFIX in line and "Speaking" in line and self.started_at is None:
-                self.started_at = time.monotonic()
-            if STATE_PREFIX in line and "Ready" in line:
-                break
-        with self._lock:
-            self._speaking = False
 
     def _ensure(self) -> subprocess.Popen | None:
         with self._lock:
@@ -983,9 +1041,11 @@ class Speaker:
                 return self._proc
             # The PowerShell host is SAPI's. On a Mac a `pwsh` from Homebrew would be
             # found and started, and `System.Speech` does not exist on its .NET there.
-            if self._tried or not self._enabled or NATIVE != "sapi":
+            if (not self._enabled or NATIVE != "sapi"
+                    or self._failures >= HOST_MAX_FAILURES
+                    or time.monotonic() < self._retry_after):
                 return None
-            self._tried = True
+            proc = None
             try:
                 proc = subprocess.Popen(
                     [host(), "-NoProfile", "-NonInteractive", "-Command", "-"],
@@ -1004,6 +1064,9 @@ class Speaker:
                 proc.stdin.write(boot + "\n")
                 proc.stdin.flush()
             except (OSError, ValueError):
+                self._failures += 1
+                self._retry_after = time.monotonic() + HOST_RETRY_COOLDOWN_SEC
+                self._close_proc(proc)
                 return None
             self._proc = proc
             return proc
@@ -1018,10 +1081,12 @@ class Speaker:
                 proc.stdin.flush()
             return True
         except (OSError, ValueError):
-            # The host died — a later call will not resurrect it, because a speech
-            # engine that crashes once is not worth retrying on every reply.
             with self._lock:
-                self._proc = None
+                if self._proc is proc:
+                    self._proc = None
+                self._failures += 1
+                self._retry_after = time.monotonic() + HOST_RETRY_COOLDOWN_SEC
+            self._close_proc(proc)
             return False
 
     def say(self, text: str) -> bool:
@@ -1042,16 +1107,17 @@ class Speaker:
         # or the first syllable of the reply is captured as if the user had said it.
         ceiling = len(text.split()) / WORDS_PER_SEC + CEILING_SLACK_SEC
         with self._lock:
-            already = self._speaking
+            self._epoch += 1
+            epoch = self._epoch
             self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
         if not self._write(_SAY.format(b64=b64)):
             with self._lock:
-                self._speaking = False
+                if self._epoch == epoch:
+                    self._speaking = False
             return False
-        if not already:
-            threading.Thread(target=self._watch, daemon=True, name="speech").start()
+        threading.Thread(target=self._watch, args=(epoch,), daemon=True, name="speech").start()
         return True
 
     def trouble(self, wait: float = 0.0) -> str:
@@ -1084,11 +1150,41 @@ class Speaker:
         if NATIVE != "sapi":
             # No PowerShell host to tell, and `_write` would try to start one.
             with self._lock:
+                self._epoch += 1
                 self._speaking = False
             return True
         with self._lock:
+            self._epoch += 1
             self._speaking = False
         return self._write(_STOP)
+
+    @staticmethod
+    def _close_proc(proc: subprocess.Popen | None) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.15)
+            except Exception:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+        finally:
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
 
     def close(self) -> None:
         # `_speaking` is cleared here and not left to the watcher, because `speaking`
@@ -1097,16 +1193,10 @@ class Speaker:
         # and the microphone is gated on that, so the last thing a closing session
         # would do is go deaf for the length of a long answer.
         with self._lock:
+            self._epoch += 1
             self._speaking = False
             proc, self._proc = self._proc, None
             synth, self._synth = self._synth, None
         if synth is not None:
             synth.close()
-        if proc is None:
-            return
-        try:
-            if proc.stdin is not None:
-                proc.stdin.close()
-            proc.wait(timeout=2.0)
-        except Exception:
-            proc.kill()
+        self._close_proc(proc)

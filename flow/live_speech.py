@@ -1,6 +1,7 @@
 """Local playback through installed Mac voices or a managed Qwen pack."""
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 from pathlib import Path
 import re
@@ -71,7 +72,8 @@ class LiveSpeech:
             self._pending = ""
             self.busy = self.playing = False
             if self._active is not None:
-                self._active.kill()
+                with suppress(OSError):
+                    self._active.kill()
 
     def close(self):
         with self._lock:
@@ -101,7 +103,8 @@ class LiveSpeech:
     def _discard_helper(self):
         if self._helper is not None:
             with self._helper as proc:
-                proc.kill()
+                with suppress(OSError):
+                    proc.kill()
             self._helper = None
 
     def _play(self, folder, line, token):
