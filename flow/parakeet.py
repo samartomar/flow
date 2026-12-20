@@ -115,6 +115,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 import wave
@@ -126,9 +127,11 @@ import numpy as np
 
 from . import SAMPLE_RATE
 from .asr import DROP_HISTORY, Drop
-from .clean import clean_speech, invented_reason, normalise
-from .dev_vocab import DevVocabCorrector, default_corrector as default_dev_corrector
+from .clean import apply_vocabulary, clean_speech, invented_reason, normalise
+from .dev_vocab import DevVocabCorrector
 from .lexicon import Lexicon
+
+_ORIG_URLOPEN = urllib.request.urlopen
 
 #: Where Flow keeps what it did not install itself, beside the profile and the voices.
 MODELS_DIR = Path.home() / ".flow" / "models"
@@ -549,10 +552,19 @@ def _detect_backend() -> tuple[str, str]:
     return "", "no GPU with a CUDA or Vulkan driver was found"
 
 
-def gpu_backend() -> tuple[str, str]:
+def clear_backend_cache() -> None:
+    """Clear cached GPU backend detection so the next query re-probes hardware."""
+    global _backend_cache, _nvidia_cache
+    _backend_cache = None
+    _nvidia_cache = None
+
+
+def gpu_backend(*, refresh: bool = False) -> tuple[str, str]:
     """Which backend the GPU build would use on this PC, once: CUDA when the runtime is here
     and an NVIDIA GPU is, else Vulkan (any Vulkan GPU, no CUDA needed), else none."""
     global _backend_cache
+    if refresh:
+        clear_backend_cache()
     if _backend_cache is None:
         _backend_cache = _detect_backend()
     return _backend_cache
@@ -589,14 +601,12 @@ def verify_runtime(backend: str) -> Path:
     exe = runtime_dir(backend) / runtime.exe
     if not runtime_present(backend):
         raise NotAvailable(f"the GPU helper is not installed yet ({exe})")
-    digest = hashlib.sha256()
     try:
         with open(exe, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 22), b""):
-                digest.update(chunk)
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
     except OSError as exc:
         raise NotAvailable(f"could not read the GPU helper: {exc}") from exc
-    if digest.hexdigest() != runtime.exe_sha256:
+    if digest != runtime.exe_sha256:
         raise NotAvailable(f"{runtime.exe} does not match the release it was downloaded from "
                            f"- not running it. Delete {exe.parent} and download it again")
     return exe
@@ -825,11 +835,31 @@ def release_url(name: str, repo: str = CPP_REPO, version: str = CPP_VERSION) -> 
     return f"https://github.com/{repo}/releases/download/{version}/{name}"
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP/FTP downgrades during model and helper downloads."""
+
+    def __init__(self, allow_file: bool = False) -> None:
+        self._allowed = ("https", "file") if allow_file else ("https",)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        scheme = urllib.parse.urlparse(target).scheme.lower()
+        if scheme not in self._allowed:
+            raise NotAvailable(f"blocked insecure redirect to {scheme or 'unknown'}://")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _download(url: str, out: Path, file: File, before: int, total: int,
               progress, cancelled, *, resume: bool = False) -> None:
     """One file, to `out`, with its size and checksum verified. Raises on any mismatch."""
+    initial_scheme = urllib.parse.urlparse(url).scheme.lower()
+    if initial_scheme not in ("https", "file"):
+        raise NotAvailable(f"unsupported download URL scheme: {initial_scheme or 'none'}")
+    allow_file = initial_scheme == "file"
+    allowed_schemes = ("https", "file") if allow_file else ("https",)
+
     got = out.stat().st_size if resume and out.exists() else 0
-    if got > file.size:
+    if got >= file.size:
         got = 0
     headers = {"User-Agent": "flow"}
     if got:
@@ -837,7 +867,17 @@ def _download(url: str, out: Path, file: File, before: int, total: int,
     request = urllib.request.Request(url, headers=headers)
     digest = hashlib.sha256()
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC) as answer:
+        if urllib.request.urlopen is not _ORIG_URLOPEN:
+            opening = urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC)
+        else:
+            opener = urllib.request.build_opener(_SafeRedirectHandler(allow_file=allow_file))
+            opening = opener.open(request, timeout=FETCH_TIMEOUT_SEC)
+        with opening as answer:
+            final_url = answer.geturl() if hasattr(answer, "geturl") else ""
+            if isinstance(final_url, str) and final_url:
+                final_scheme = urllib.parse.urlparse(final_url).scheme.lower()
+                if final_scheme and final_scheme not in allowed_schemes:
+                    raise NotAvailable(f"blocked insecure redirect to {final_scheme}://")
             continued = bool(got) and getattr(answer, "status", None) == 206
             if continued:
                 content_range = answer.headers.get("Content-Range", "")
@@ -860,6 +900,8 @@ def _download(url: str, out: Path, file: File, before: int, total: int,
                     chunk = answer.read(_CHUNK)
                     if not chunk:
                         break
+                    if got + len(chunk) > file.size:
+                        raise NotAvailable(f"{file.name} exceeded expected size {file.size}")
                     sink.write(chunk)
                     digest.update(chunk)
                     got += len(chunk)
@@ -914,19 +956,47 @@ def _resume_scratch(resume: dict | None, key: str, parent: Path, cancelled, paus
 
 
 def _install(scratch: Path, dest: Path, what: str) -> None:
-    """Move a finished scratch directory into place, replacing whatever was there."""
+    """Move a finished scratch directory into place, preserving any existing copy on error."""
+    backup: Path | None = None
     if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
+        backup = dest.parent / f".backup-{dest.name}-{uuid.uuid4().hex}"
+        for delay in (0.04, 0.08, 0.16, None):
+            try:
+                os.replace(dest, backup)
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                    raise NotAvailable(f"could not install the {what} at {dest}: {exc}") from exc
+                time.sleep(delay)
     for delay in (0.04, 0.08, 0.16, None):
         try:
             os.replace(scratch, dest)
-            return
+            break
         except OSError as exc:
             # Windows can briefly deny a directory rename while a newly closed file
             # is being scanned. Keep the verified scratch and allow the handle to close.
             if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                if backup is not None and backup.exists():
+                    try:
+                        os.replace(backup, dest)
+                    except OSError:
+                        pass
                 raise NotAvailable(f"could not install the {what} at {dest}: {exc}") from exc
             time.sleep(delay)
+    if backup is not None and backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _file_matches(path: Path, file: File) -> bool:
+    if not file.sha256:
+        return False
+    try:
+        if not path.is_file() or path.stat().st_size != file.size:
+            return False
+        with path.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest() == file.sha256
+    except OSError:
+        return False
 
 
 def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
@@ -936,11 +1006,17 @@ def _fetch_files(variant: Variant, dest: Path, url_for, progress, cancelled,
     with _resume_scratch(resume, "scratch", dest.parent, cancelled, pausing) as (saved, scratch):
         for file in variant.files:
             out = scratch / file.name
-            if saved is not None and out.exists() and out.stat().st_size == file.size:
+            if saved is not None and _file_matches(out, file):
                 before += file.size
                 if progress is not None:
                     progress(before, total)
                 continue
+            if saved is not None and out.exists():
+                try:
+                    if out.stat().st_size >= file.size:
+                        out.unlink()
+                except OSError:
+                    pass
             _download(url_for(file.name), out, file, before, total,
                       progress, cancelled, resume=saved is not None)
             before += file.size
@@ -1053,8 +1129,13 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int,
     with _resume_scratch(resume, "runtime_scratch", dest.parent, cancelled, pausing) as (saved, scratch):
         # Named after the pinned asset, so `_unpack` reads the format the pin says it is.
         archive = scratch / runtime.zip.name
-        if not (saved is not None and archive.exists()
-                and archive.stat().st_size == runtime.zip.size):
+        if not (saved is not None and _file_matches(archive, runtime.zip)):
+            if saved is not None and archive.exists():
+                try:
+                    if archive.stat().st_size >= runtime.zip.size:
+                        archive.unlink()
+                except OSError:
+                    pass
             _download(url_for(runtime.zip.name), archive, runtime.zip, 0, total, progress,
                       cancelled, resume=saved is not None)
         out = scratch / "unpacked"
@@ -1064,7 +1145,8 @@ def _fetch_runtime(runtime: Runtime, url_for, progress, cancelled, total: int,
         except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError) as exc:
             raise NotAvailable(f"could not unpack the GPU helper: {exc}") from exc
         exe = out / runtime.exe
-        digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+        with exe.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
         if digest != runtime.exe_sha256 or exe.stat().st_size != runtime.exe_bytes:
             raise NotAvailable(f"{runtime.exe} in the release is not the one this Flow pins")
         _make_runnable(exe)
@@ -1185,7 +1267,12 @@ def mean_logprob(result) -> float | None:
     probs = getattr(result, "logprobs", None)
     if probs is None or len(probs) == 0:
         return None
-    return float(np.mean(np.asarray(probs, dtype=np.float64)))
+    values = [
+        float(v)
+        for v in probs
+        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    ]
+    return float(np.mean(values)) if values else None
 
 
 def token_word_scores(result) -> list[dict]:
@@ -1201,7 +1288,7 @@ def token_word_scores(result) -> list[dict]:
             and not any(str(token).startswith(("▁", " ")) for token in tokens):
         return [{"word": word, "score": float(score), "scale": "token"}
                 for word, score in zip(text.split(), probs)
-                if isinstance(score, (int, float)) and math.isfinite(score)]
+                if not isinstance(score, bool) and isinstance(score, (int, float)) and math.isfinite(score)]
     grouped: list[tuple[str, list[float]]] = []
     for token, score in zip(tokens, probs):
         if not isinstance(token, str) or isinstance(score, bool) \
@@ -1261,7 +1348,7 @@ class ParakeetTranscriber:
         self._model = None
         self._loading = False
         #: One model, one decode at a time; also serialises load/unload against it.
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._drops: list[Drop] = []
         self._drops_lock = threading.Lock()
         self._decode: dict | None = None
@@ -1340,8 +1427,8 @@ class ParakeetTranscriber:
         block = np.ascontiguousarray(audio, dtype=np.float32)
         if block.size == 0:
             return ""
-        self.load()
         with self._lock:
+            self.load()
             self._recognised_scores = []
             raw, lp, conf = self._recognise(block)
             scores = self._recognised_scores
@@ -1366,22 +1453,14 @@ class ParakeetTranscriber:
                 self._drops.append(Drop(raw, reason, None, lp, final, conf))
                 del self._drops[:-DROP_HISTORY]
             return ""
-        if isinstance(self.lexicon, Lexicon):
-            corrected, user_spans = self.lexicon.apply_with_spans(cleaned)
-        else:
-            corrected, user_spans = self.lexicon.apply(cleaned), ()
-        if self.dev_vocab:
-            corrector = self._dev_corrector or default_dev_corrector()
-            corrected = corrector.apply(
-                corrected, word_scores=scores, protected=user_spans, variant=self.variant,
-            )
+        corrected = apply_vocabulary(cleaned, self, word_scores=scores)
         self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
         return corrected
 
     def desktop_text(self, audio: np.ndarray) -> str:
         """Decode a native DeskDive clip without writing draft or correction data."""
-        self.load()
         with self._lock:
+            self.load()
             raw, _, _ = self._recognise(audio)
         return raw.strip()
 
@@ -1417,6 +1496,7 @@ GPU_START_TIMEOUT_SEC = 120.0
 GPU_REQUEST_TIMEOUT_SEC = 60.0
 
 _job_handle = None
+_job_lock = threading.Lock()
 
 
 def _bind_to_job(proc: subprocess.Popen) -> bool:
@@ -1465,18 +1545,25 @@ def _bind_to_job(proc: subprocess.Popen) -> bool:
         kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel32.SetInformationJobObject.argtypes = [
             wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        if _job_handle is None:
-            job = kernel32.CreateJobObjectW(None, None)
-            if not job:
-                return False
-            info = _Extended()
-            info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-            if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info),
-                                                    ctypes.sizeof(info)):
-                return False
-            _job_handle = job  # held for the life of the process: closing it is the kill
-        return bool(kernel32.AssignProcessToJobObject(_job_handle, int(proc._handle)))
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        with _job_lock:
+            if _job_handle is None:
+                job = kernel32.CreateJobObjectW(None, None)
+                if not job:
+                    return False
+                info = _Extended()
+                info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+                if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info),
+                                                        ctypes.sizeof(info)):
+                    kernel32.CloseHandle(job)
+                    return False
+                _job_handle = job  # held for the life of the process: closing it is the kill
+            job_handle = _job_handle
+        return bool(kernel32.AssignProcessToJobObject(job_handle, int(proc._handle)))
     except (OSError, AttributeError, ValueError):
         return False
 
@@ -1506,6 +1593,24 @@ def _command_of(pid: int) -> str:
     return out.stdout.strip()
 
 
+def _same_executable(cmd: str, exe: Path) -> bool:
+    if not cmd:
+        return False
+    try:
+        return Path(cmd).resolve() == exe.resolve()
+    except OSError:
+        return os.path.realpath(cmd) == os.path.realpath(str(exe))
+
+
+def _wait_dead(pid: int, timeout: float = 0.5) -> bool:
+    deadline = time.monotonic() + timeout
+    while _alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
 def _reap_orphans(exe: Path) -> int:
     """Stop helpers a previous Flow started from `exe` and did not live to stop. POSIX only.
 
@@ -1523,6 +1628,7 @@ def _reap_orphans(exe: Path) -> int:
     """
     import signal
 
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     stopped = 0
     try:
         records = list(exe.parent.glob(_OWNER_PREFIX + "*"))
@@ -1536,16 +1642,29 @@ def _reap_orphans(exe: Path) -> int:
             continue
         if owner and _alive(owner):
             continue
-        if _alive(helper) and _command_of(helper) == str(exe):
+        still_alive = False
+        if _alive(helper) and _same_executable(_command_of(helper), exe):
             try:
                 os.kill(helper, signal.SIGTERM)
                 stopped += 1
+                if not _wait_dead(helper, 0.5):
+                    try:
+                        os.kill(helper, sigkill)
+                    except ProcessLookupError:
+                        pass
+                    except OSError:
+                        still_alive = True
+                    if not still_alive:
+                        still_alive = not _wait_dead(helper, 0.5)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                still_alive = _alive(helper)
+        if not still_alive:
+            try:
+                record.unlink()
             except OSError:
                 pass
-        try:
-            record.unlink()
-        except OSError:
-            pass
     return stopped
 
 
@@ -1574,7 +1693,14 @@ def mean_word_conf(words) -> float | None:
     A word's `conf` is NeMo's `max_prob`: the probability of the token the decoder emitted,
     the minimum over the word's tokens, in (0, 1]. None, not 1.0, when there are no words.
     """
-    values = [w["conf"] for w in (words or []) if isinstance(w.get("conf"), (int, float))]
+    values = [
+        float(w["conf"])
+        for w in (words or [])
+        if isinstance(w, dict)
+        and not isinstance(w.get("conf"), bool)
+        and isinstance(w.get("conf"), (int, float))
+        and math.isfinite(w["conf"])
+    ]
     return float(np.mean(values)) if values else None
 
 
@@ -1622,8 +1748,32 @@ class _Helper:
         return [*self.prefix, str(self.exe), "--model", str(self.model), "--host", "127.0.0.1",
                 "--port", str(self.port)]
 
+    @staticmethod
+    def _is_bind_conflict(message: str) -> bool:
+        lowered = message.lower()
+        return any(
+            hint in lowered
+            for hint in (
+                "address already in use",
+                "eaddrinuse",
+                "failed to bind",
+                "could not bind",
+                "only one usage of each socket address",
+            )
+        )
+
     def start(self, timeout: float = GPU_START_TIMEOUT_SEC) -> None:
         """Launch the process and wait until it says it is listening, or raise why not."""
+        for attempt in range(2):
+            try:
+                self._start_once(timeout)
+                return
+            except NotAvailable as exc:
+                if attempt == 0 and self._is_bind_conflict(str(exc)):
+                    continue
+                raise
+
+    def _start_once(self, timeout: float) -> None:
         self.port = _free_port()
         env = dict(os.environ)
         if self.env_dirs:
@@ -1648,15 +1798,21 @@ class _Helper:
             except OSError:
                 pass  # only the clean-up after a hard kill; the helper itself is fine
         deadline = time.monotonic() + timeout
-        while True:
-            if self.ready_message in self.log_text():
-                return
-            if self.proc.poll() is not None:
-                raise NotAvailable(self.failure())
-            if time.monotonic() > deadline:
-                self.stop()
-                raise NotAvailable(f"the GPU helper did not start within {timeout:.0f} s")
-            time.sleep(0.05)
+        try:
+            while True:
+                if self.ready_message in self.log_text():
+                    return
+                if self.proc.poll() is not None:
+                    msg = self.failure()
+                    self.stop()
+                    raise NotAvailable(msg)
+                if time.monotonic() > deadline:
+                    self.stop()
+                    raise NotAvailable(f"the GPU helper did not start within {timeout:.0f} s")
+                time.sleep(0.05)
+        except BaseException:
+            self.stop()
+            raise
 
     def log_text(self) -> str:
         try:
@@ -1719,26 +1875,46 @@ class _Helper:
         except ValueError as exc:
             raise NotAvailable("the GPU helper's answer was not JSON") from exc
 
-    def stop(self) -> None:
+    def stop(self, *, wait: bool = True) -> None:
         """Ask the process to end, then insist. Idempotent; frees the GPU's memory."""
+        try:
+            atexit.unregister(self.stop)
+        except Exception:
+            pass
         proc, self.proc = self.proc, None
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        record, self._record = self._record, None
+        log_path, self._log = self._log, ""
+
+        def _finish() -> None:
+            if proc is not None and proc.poll() is None:
                 try:
                     proc.wait(timeout=5.0)
                 except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+            if record is not None:
+                try:
+                    record.unlink()
+                except OSError:
                     pass
-        record, self._record = self._record, None
-        if record is not None:
+            if log_path:
+                try:
+                    os.unlink(log_path)
+                except OSError:
+                    pass
+
+        if proc is not None and proc.poll() is None:
             try:
-                record.unlink()
+                proc.terminate()
             except OSError:
                 pass
-        self._forget_log()
+        if wait:
+            _finish()
+        else:
+            threading.Thread(target=_finish, name="parakeet-stop", daemon=True).start()
 
     def _forget_log(self) -> None:
         try:
@@ -1845,8 +2021,8 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
 
     def transcription_port(self) -> int:
         """Current loopback server for native transcription clients."""
-        self.load()
         with self._lock:
+            self.load()
             if not self._model or not self._model.alive:
                 raise NotAvailable("Parakeet server unavailable")
             return self._model.port
@@ -1865,11 +2041,14 @@ class ParakeetGpuTranscriber(ParakeetTranscriber):
             finally:
                 self._loading = False
 
-    def unload(self) -> None:
+    def unload(self, *, wait: bool = False) -> None:
         with self._lock:
             helper, self._model = self._model, None
         if helper is not None:
-            helper.stop()
+            try:
+                helper.stop(wait=wait)
+            except TypeError:
+                helper.stop()
 
     def _recognise(self, block):
         helper = self._model

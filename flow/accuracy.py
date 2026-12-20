@@ -70,8 +70,12 @@ class Score:
     @property
     def missed(self) -> list[str]:
         """Words that were said and not written, in the sentence's own spelling."""
-        spelled = {w.lower().strip(".,!?;:'\""): w.strip(".,!?;:'\"")
-                   for w in self.reference.split()}
+        spelled: dict[str, str] = {}
+        for chunk in self.reference.split():
+            for part in chunk.split("-"):
+                clean = part.strip(".,!?;:'\"")
+                if clean:
+                    spelled.setdefault(clean.lower(), clean)
         return [spelled.get(s.said, s.said) for s in self.steps if s.op in ("sub", "del")]
 
 

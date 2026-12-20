@@ -280,6 +280,20 @@ class TestTheSignOffHallucinationInFrontOfRealSpeech(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNotNone(invented_reason(text, None))
 
+    def test_caption_domain_urls_are_stripped_but_ordinary_urls_survive(self):
+        self.assertEqual(normalise("www.amara.org hello world"), "hello world")
+        self.assertEqual(normalise("www.opensubtitles.org/en hello world"), "hello world")
+        self.assertEqual(normalise("www.example.com is live"), "www.example.com is live")
+
+    def test_collapse_repeats_compares_case_insensitively(self):
+        self.assertEqual(collapse_repeats("Okay. okay. OKAY. okay. okay."), "Okay. okay. OKAY.")
+
+    def test_parakeet_keeps_high_confidence_fillers_and_drops_low_confidence_ones(self):
+        self.assertIsNone(invented_reason("Thank you.", mean_token_logprob=-0.10))
+        self.assertIsNone(invented_reason("Okay.", mean_word_conf=0.95))
+        self.assertEqual(invented_reason("Okay.", mean_token_logprob=-0.60), "filler")
+        self.assertEqual(invented_reason("Okay.", mean_word_conf=0.39), "filler")
+
 
 class TestTokenConfidenceForAnEngineWithNoSilenceProbability(unittest.TestCase):
     """Parakeet's gate: `mean_token_logprob`, read only when `no_speech_prob` is None.

@@ -34,6 +34,25 @@ class TestCaptureSounds(unittest.TestCase):
                     self.assertLess(audio.getnframes() / audio.getframerate(), 0.2)
                     self.assertGreater(audio.getnframes(), 100)
 
+    def test_unsupported_platform_returns_false_and_macos_reaps_afplay(self):
+        profile = Profile(Path("/nonexistent/profile.json"))
+        profile.sounds = True
+        with mock.patch.object(sounds.sys, "platform", "linux"):
+            self.assertFalse(sounds.capture("start", profile))
+
+        proc = mock.Mock()
+        with mock.patch.object(sounds.sys, "platform", "darwin"), \
+                mock.patch.object(sounds.subprocess, "Popen", return_value=proc) as popen:
+            self.assertTrue(sounds.capture("start", profile))
+        popen.assert_called_once()
+        # Give the daemon reaper thread a moment to call proc.wait().
+        for _ in range(50):
+            if proc.wait.called:
+                break
+            import time
+            time.sleep(0.01)
+        proc.wait.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

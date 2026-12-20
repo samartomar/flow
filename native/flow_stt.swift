@@ -73,7 +73,9 @@ let SAMPLE_RATE = 16000.0
 let DECODE_TIMEOUT: TimeInterval = 30
 
 func die(_ message: String, _ code: Int32 = 1) -> Never {
-    FileHandle.standardError.write(("flow-stt: " + message + "\n").data(using: .utf8)!)
+    if let data = ("flow-stt: " + message + "\n").data(using: .utf8) {
+        try? FileHandle.standardError.write(contentsOf: data)
+    }
     exit(code)
 }
 
@@ -115,7 +117,9 @@ func makeRecognizer() -> SFSpeechRecognizer {
     // Off the main queue, deliberately. `transcribe` waits on a semaphore for the
     // result, and a recogniser delivering that result *to the thread doing the waiting*
     // is a deadlock. This is the line that makes the blocking call safe.
-    rec.queue = OperationQueue()
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 1
+    rec.queue = queue
     return rec
 }
 
@@ -164,7 +168,10 @@ func transcribe(_ rec: SFSpeechRecognizer, _ samples: [Float]) -> String {
     }
     // Bounded, because a recogniser that never calls back would otherwise hang the
     // decode worker and, through it, the draft the user is waiting for.
-    if gate.wait(timeout: .now() + DECODE_TIMEOUT) == .timedOut { task.cancel() }
+    if gate.wait(timeout: .now() + DECODE_TIMEOUT) == .timedOut {
+        task.cancel()
+        die("recognition timed out after \(Int(DECODE_TIMEOUT))s", 7)
+    }
     lock.lock(); defer { lock.unlock() }
     return text
 }
@@ -173,8 +180,9 @@ func transcribe(_ rec: SFSpeechRecognizer, _ samples: [Float]) -> String {
 func readExactly(_ handle: FileHandle, _ count: Int) -> Data? {
     var out = Data()
     while out.count < count {
-        let chunk = handle.readData(ofLength: count - out.count)
-        if chunk.isEmpty { return nil }
+        guard let chunk = try? handle.read(upToCount: count - out.count), !chunk.isEmpty else {
+            return nil
+        }
         out.append(chunk)
     }
     return out
@@ -190,7 +198,7 @@ func serve(_ rec: SFSpeechRecognizer) {
         let count = Int(header.withUnsafeBytes {
             $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self).littleEndian
         })
-        guard count > 0, count < 30 * Int(SAMPLE_RATE) * 60 else { return }
+        guard count > 0, count <= 120 * Int(SAMPLE_RATE) else { return }
         guard let payload = readExactly(input, count * 4) else { return }
         var samples = [Float](repeating: 0, count: count)
         // `_ =` because `withUnsafeMutableBytes` hands back whatever the closure
@@ -199,8 +207,12 @@ func serve(_ rec: SFSpeechRecognizer) {
         _ = samples.withUnsafeMutableBytes { dst in
             payload.copyBytes(to: dst.bindMemory(to: UInt8.self))
         }
-        let line = transcribe(rec, samples).replacingOccurrences(of: "\n", with: " ")
-        if let data = (line + "\n").data(using: .utf8) { output.write(data) }
+        let line = transcribe(rec, samples)
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+        if let data = (line + "\n").data(using: .utf8) {
+            try? output.write(contentsOf: data)
+        }
     }
 }
 

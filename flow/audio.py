@@ -14,8 +14,8 @@ of stdlib maths beats a 13 MB dependency here.
 
 from __future__ import annotations
 
+import contextlib
 import math
-import queue
 import threading
 import time
 from collections import deque
@@ -100,8 +100,50 @@ FLOOR_MAX_DB = -25.0
 PREROLL_BLOCKS = 4
 
 
+_pa_lock = threading.RLock()
+_output_streams = 0
+_active_opens = 0
+
+
+def register_output_stream() -> None:
+    """Record an active PortAudio output stream so `refresh_devices()` stands down."""
+    global _output_streams
+    with _pa_lock:
+        _output_streams += 1
+
+
+def unregister_output_stream() -> None:
+    """Release an active PortAudio output stream registration."""
+    global _output_streams
+    with _pa_lock:
+        _output_streams = max(0, _output_streams - 1)
+
+
+def active_output_streams() -> int:
+    """Number of currently registered in-process PortAudio output streams."""
+    with _pa_lock:
+        return _output_streams
+
+
+@contextlib.contextmanager
+def output_stream_guard():
+    """Keep PortAudio alive across the lifetime of a `RawOutputStream`."""
+    register_output_stream()
+    try:
+        yield
+    finally:
+        unregister_output_stream()
+
+
 def rms_db(block: np.ndarray) -> float:
-    return 20.0 * math.log10(float(np.sqrt(np.mean(block**2))) + 1e-9)
+    n = len(block)
+    if n == 0:
+        return -180.0
+    vec = block if block.ndim == 1 else block.ravel()
+    mean_sq = float(np.dot(vec, vec)) / n
+    if mean_sq < 0.0:
+        return math.nan
+    return 20.0 * math.log10(math.sqrt(mean_sq) + 1e-9)
 
 
 def refresh_devices() -> bool:
@@ -133,12 +175,15 @@ def refresh_devices() -> bool:
     one failure to report and a second one from the diagnosis would bury it; False here
     only means the reopen behind it is working from the older list.
     """
-    try:
-        sd._terminate()
-        sd._initialize()
-        return True
-    except Exception:
-        return False
+    with _pa_lock:
+        if _output_streams > 0 or _active_opens > 0:
+            return False
+        try:
+            sd._terminate()
+            sd._initialize()
+            return True
+        except Exception:
+            return False
 
 
 class NotConnected(OSError):
@@ -167,12 +212,12 @@ class Mic:
         #: or None. The index above is still the pin; this is how `start` finds the
         #: same microphone again after the machine's device list has changed under it.
         self.want: str | None = None
-        self._q: queue.Queue[np.ndarray] = queue.Queue(maxsize=max_blocks)
+        self._max_blocks = max(0, max_blocks)
+        self._q: deque[np.ndarray] = deque(maxlen=self._max_blocks)
         self._stream: sd.InputStream | None = None
         self._open_result: Future | None = None
         self._open_thread: threading.Thread | None = None
         self._level = -90.0
-        self._lock = threading.Lock()
         self.dropped = 0
         #: Monotonic time of the last block PortAudio handed over, and the whole of the
         #: liveness check. Written on the PortAudio thread and read on the session's; a
@@ -214,17 +259,19 @@ class Mic:
             if status.input_overflow:
                 self.overflows += 1
         block = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
-        with self._lock:
-            self._level = rms_db(block)
-        try:
-            self._q.put_nowait(block)
-        except queue.Full:
-            try:
-                self._q.get_nowait()
-                self._q.put_nowait(block)
-            except queue.Empty:
-                pass
+        level = rms_db(block)
+        if math.isfinite(level):
+            self._level = level
+        if self._max_blocks == 0:
             self.dropped += 1
+            return
+        if len(self._q) >= self._max_blocks:
+            try:
+                self._q.popleft()
+                self.dropped += 1
+            except IndexError:
+                pass
+        self._q.append(block)
 
     @property
     def opening(self) -> bool:
@@ -239,6 +286,7 @@ class Mic:
         self._accept_stream(stream)
 
     def start_in_background(self) -> None:
+        global _active_opens
         self._check_opening()
         # Leave the future cancellable while the driver is opening. If the hold
         # ends first, the worker owns closing any late stream.
@@ -247,39 +295,54 @@ class Mic:
         self._open_thread = threading.Thread(
             target=self._open_in_background, args=(result,), name="mic-open", daemon=True,
         )
-        self._open_thread.start()
+        with _pa_lock:
+            _active_opens += 1
+        try:
+            self._open_thread.start()
+        except Exception:
+            with _pa_lock:
+                _active_opens = max(0, _active_opens - 1)
+            raise
 
     def _check_opening(self) -> None:
         if self.opening:
             raise OSError("Windows is still opening the microphone")
 
     def _open_in_background(self, result: Future) -> None:
+        global _active_opens
         try:
-            stream = self._open_stream(result)
-        except Exception as exc:
             try:
-                result.set_exception(exc)
+                stream = self._open_stream(result)
+            except Exception as exc:
+                try:
+                    result.set_exception(exc)
+                except InvalidStateError:
+                    pass  # the hold ended while the driver was opening
+                return
+            if stream is None:
+                return
+            opened_name = self._stream_device_name(stream)
+            try:
+                result.set_result((stream, opened_name))
             except InvalidStateError:
-                pass  # the hold ended while the driver was opening
-            return
-        if stream is None:
-            return
-        try:
-            result.set_result(stream)
-        except InvalidStateError:
-            stream.close()
+                stream.close()
+        finally:
+            with _pa_lock:
+                _active_opens = max(0, _active_opens - 1)
 
     def finish_start(self) -> bool:
         result = self._open_result
         if result is None or not result.done():
             return False
         self._open_result = None
-        self._accept_stream(result.result())
+        got = result.result()
+        stream, opened_name = got if isinstance(got, tuple) else (got, None)
+        self._accept_stream(stream, opened_name)
         return True
 
-    def _accept_stream(self, stream: sd.InputStream) -> None:
+    def _accept_stream(self, stream: sd.InputStream, opened_name: str | None = None) -> None:
         self._stream = stream
-        self.opened_name = self.device_name
+        self.opened_name = self._stream_device_name(stream) if opened_name is None else opened_name
 
     def _open_stream(self, result: Future | None = None) -> sd.InputStream | None:
         # A microphone chosen by name is opened by name, every time: indexes are handed
@@ -333,11 +396,12 @@ class Mic:
         if not self._stopping:
             self._ended = True
 
-    def stop(self) -> None:
+    def stop(self, *, wait: bool = False) -> None:
         result, self._open_result = self._open_result, None
         if result is not None and not result.cancel() and result.exception() is None:
             # The worker handed the stream back just before cancellation.
-            self._stream = result.result()
+            got = result.result()
+            self._stream = got[0] if isinstance(got, tuple) else got
         self._ended = False
         self.opened_name = ""
         if self._stream is not None:
@@ -347,6 +411,13 @@ class Mic:
                 stream.stop()
             finally:
                 stream.close()
+        thread = self._open_thread
+        if thread is not None and thread is not threading.current_thread():
+            if wait:
+                thread.join(timeout=2.0)
+            if not thread.is_alive():
+                thread.join(0)
+                self._open_thread = None
 
     def __enter__(self) -> "Mic":
         self.start()
@@ -357,8 +428,7 @@ class Mic:
 
     @property
     def level_db(self) -> float:
-        with self._lock:
-            return self._level
+        return self._level
 
     @property
     def trouble(self) -> str:
@@ -425,6 +495,15 @@ class Mic:
         """
         return self._device
 
+    def _stream_device_name(self, stream: sd.InputStream | None) -> str:
+        try:
+            index = stream.device if stream is not None else self._device
+            if index is None:
+                index = sd.default.device[0]
+            return str(sd.query_devices(index)["name"])
+        except Exception:
+            return ""
+
     @property
     def device_name(self) -> str:
         """Which input device this is, by name, or "" when it cannot be named.
@@ -443,13 +522,7 @@ class Mic:
         Microphone (" with the bracket left open. Compared, not parsed, so a stable
         truncation is as good as a full name.
         """
-        try:
-            index = self._stream.device if self._stream is not None else self._device
-            if index is None:
-                index = sd.default.device[0]
-            return str(sd.query_devices(index)["name"])
-        except Exception:
-            return ""
+        return self._stream_device_name(self._stream)
 
     def restart(self) -> None:
         """Close whatever is left, and open again against the machine as it is now.
@@ -479,6 +552,12 @@ class Mic:
         microphone simply does not have it and the suite never terminates the real
         PortAudio — the `getattr` idiom `dropped` and `trouble` are read through.
         """
+        thread = self._open_thread
+        if thread is not None and thread is not threading.current_thread():
+            if thread.is_alive():
+                thread.join(timeout=0.05)
+            if not thread.is_alive():
+                self._open_thread = None
         return not self.opening and refresh_devices()
 
     def use(self, name: str | None) -> str:
@@ -499,7 +578,10 @@ class Mic:
         """
         if self.opening:
             return "Windows is still opening the microphone"
+        if active_output_streams() > 0:
+            return "finish the reply first - switching the microphone would cut it off"
         was_open = self._stream is not None
+        old_device, old_want = self._device, self.want
         if was_open:
             self.stop()
         self.refresh()
@@ -508,12 +590,26 @@ class Mic:
             index = find_input(name)
             if index is None:
                 if was_open:
-                    self.start()
+                    try:
+                        self.start()
+                    except (OSError, NotConnected) as exc:
+                        return f"{name} is not connected (could not reopen previous microphone: {exc})"
                 return f"{name} is not connected"
         self._device = index
         self.want = name or None
         if was_open:
-            self.start()
+            try:
+                self.start()
+            except (OSError, NotConnected) as exc:
+                self._device, self.want = old_device, old_want
+                try:
+                    self.start()
+                except (OSError, NotConnected) as rollback_exc:
+                    return (
+                        f"could not switch to {name or 'the system default'} "
+                        f"({exc}; previous microphone failed too: {rollback_exc})"
+                    )
+                return f"could not switch to {name or 'the system default'}: {exc}"
         return ""
 
     def drain(self) -> list[np.ndarray]:
@@ -521,8 +617,8 @@ class Mic:
         out = []
         while True:
             try:
-                out.append(self._q.get_nowait())
-            except queue.Empty:
+                out.append(self._q.popleft())
+            except IndexError:
                 return out
 
 
@@ -621,7 +717,10 @@ class SpeechGate:
 
     def push(self, block: np.ndarray, *, hang_blocks: int | None = None) -> tuple[bool, bool]:
         """Feed one block. A temporary pause threshold leaves the gate default intact."""
-        level = self.last_level_db = rms_db(block)
+        level = rms_db(block)
+        if not math.isfinite(level):
+            return False, False
+        self.last_level_db = level
         self.last_threshold_db = self.floor_db + self.margin_db
         loud = level > self.last_threshold_db
 
@@ -737,18 +836,27 @@ def mac_host_app(pid: int | None = None, ps=None) -> str:
     import re
     import subprocess
 
-    def _ps(p: int) -> tuple[int, str]:
-        out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(p)],
-                             capture_output=True, text=True, timeout=2).stdout.strip()
-        ppid, _, comm = out.partition(" ")
-        return int(ppid or 0), comm.strip()
-
-    ps = ps or _ps
-    p = os.getpid() if pid is None else pid
     try:
+        if ps is None:
+            out = subprocess.run(["ps", "-eo", "pid=,ppid=,comm="],
+                                 capture_output=True, text=True, timeout=2).stdout
+            table: dict[int, tuple[int, str]] = {}
+            for line in out.splitlines():
+                parts = line.split(None, 2)
+                if len(parts) < 3:
+                    continue
+                try:
+                    table[int(parts[0])] = (int(parts[1]), parts[2].strip())
+                except ValueError:
+                    continue
+            ps = lambda p: table.get(p, (0, ""))
+
+        p = os.getpid() if pid is None else pid
+        seen: set[int] = set()
         for _ in range(32):
-            if p <= 1:
+            if p <= 1 or p in seen:
                 return ""
+            seen.add(p)
             p, comm = ps(p)
             m = re.search(r"/([^/]+)\.app/Contents/MacOS/", comm)
             if m:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 from typing import Callable, Sequence
@@ -45,7 +47,7 @@ def entries(text: str) -> tuple[list[str], list[tuple[str, str]]]:
             continue
         wrong, arrow, right = entry.partition("->")
         if arrow:
-            wrong, right = wrong.strip(), right.strip()
+            wrong, right = " ".join(wrong.split()), " ".join(right.split())
             # An identical pair is a no-op, but a case fix is the commonest correction
             # there is — "priya" -> "Priya" — so only an exact match is discarded.
             if not wrong or not right or wrong == right:
@@ -57,6 +59,7 @@ def entries(text: str) -> tuple[list[str], list[tuple[str, str]]]:
             seen_wrong.add(wrong.lower())
             corrections.append((wrong, right))
         else:
+            entry = " ".join(entry.split())
             if len(entry) > MAX_TERM_CHARS or entry.lower() in seen_terms:
                 continue
             seen_terms.add(entry.lower())
@@ -74,11 +77,149 @@ def pairs(text: str) -> list[tuple[str, str]]:
     return entries(text)[1]
 
 
+def _compile_corrections(
+    corrections: Sequence[tuple[str, str]],
+) -> tuple[re.Pattern[str] | None, dict[str, str]]:
+    if not corrections:
+        return None, {}
+    lookup: dict[str, str] = {}
+    for wrong, right in corrections:
+        key = " ".join(wrong.split()).lower()
+        if key:
+            lookup.setdefault(key, right)
+    if not lookup:
+        return None, {}
+    # Longest left side first, so a two-word correction is not pre-empted by a one-word
+    # one that starts it. `(?<!\w)`/`(?!\w)` rather than `\b`, because both sides come
+    # out of a text file and may begin or end with punctuation.
+    ordered = sorted(lookup, key=len, reverse=True)
+    pattern = re.compile(
+        r"(?<!\w)(?:"
+        + "|".join(r"\s+".join(re.escape(w) for w in key.split()) for key in ordered)
+        + r")(?!\w)",
+        re.I,
+    )
+    return pattern, lookup
+
+
+def _normalize_spans(spans: Sequence[tuple[int, int]], length: int) -> list[tuple[int, int]]:
+    cleaned = sorted((max(0, s), min(length, e)) for s, e in spans if s < e and e > 0 and s < length)
+    if not cleaned:
+        return []
+    merged: list[tuple[int, int]] = [cleaned[0]]
+    for s, e in cleaned[1:]:
+        prev_s, prev_e = merged[-1]
+        if s <= prev_e:
+            merged[-1] = (prev_s, max(prev_e, e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _substitute_compiled(
+    text: str,
+    pattern: re.Pattern[str] | None,
+    lookup: dict[str, str],
+    *,
+    protected: Sequence[tuple[int, int]] = (),
+    format_unmatched: Callable[[str], str] | None = None,
+) -> tuple[str, list[tuple[int, int]]]:
+    if not text:
+        return text, []
+    prot = _normalize_spans(protected, len(text))
+
+    if pattern is None:
+        if format_unmatched is None:
+            return text, []
+        if not prot:
+            return format_unmatched(text), []
+        parts: list[str] = []
+        cursor = 0
+        for ps, pe in prot:
+            if cursor < ps:
+                parts.append(format_unmatched(text[cursor:ps]))
+            parts.append(text[ps:pe])
+            cursor = pe
+        if cursor < len(text):
+            parts.append(format_unmatched(text[cursor:]))
+        return "".join(parts), []
+
+    parts = []
+    out_spans: list[tuple[int, int]] = []
+    out_len = 0
+
+    def emit_plain(chunk: str) -> None:
+        nonlocal out_len
+        if chunk:
+            parts.append(chunk)
+            out_len += len(chunk)
+
+    def emit_replaced(chunk: str) -> None:
+        nonlocal out_len
+        parts.append(chunk)
+        out_spans.append((out_len, out_len + len(chunk)))
+        out_len += len(chunk)
+
+    if format_unmatched is None:
+        cursor = 0
+        for match in pattern.finditer(text):
+            emit_plain(text[cursor:match.start()])
+            if any(start < match.end() and match.start() < end for start, end in prot):
+                emit_plain(match[0])
+            else:
+                emit_replaced(lookup[" ".join(match[0].split()).lower()])
+            cursor = match.end()
+        emit_plain(text[cursor:])
+        return "".join(parts), out_spans
+
+    def emit_unprotected_formatted(chunk: str) -> None:
+        formatted = format_unmatched(chunk)
+        if not formatted:
+            return
+        sub_cursor = 0
+        for m in pattern.finditer(formatted):
+            emit_plain(formatted[sub_cursor:m.start()])
+            emit_replaced(lookup[" ".join(m[0].split()).lower()])
+            sub_cursor = m.end()
+        emit_plain(formatted[sub_cursor:])
+
+    def emit_gap(g0: int, g1: int) -> None:
+        if g0 >= g1:
+            return
+        if not prot:
+            emit_unprotected_formatted(text[g0:g1])
+            return
+        cur = g0
+        for ps, pe in prot:
+            if pe <= cur:
+                continue
+            if ps >= g1:
+                break
+            if cur < ps:
+                emit_unprotected_formatted(text[cur:ps])
+            overlap_end = min(pe, g1)
+            emit_plain(text[max(cur, ps):overlap_end])
+            cur = overlap_end
+        if cur < g1:
+            emit_unprotected_formatted(text[cur:g1])
+
+    cursor = 0
+    for match in pattern.finditer(text):
+        if any(start < match.end() and match.start() < end for start, end in prot):
+            continue
+        emit_gap(cursor, match.start())
+        emit_replaced(lookup[" ".join(match[0].split()).lower()])
+        cursor = match.end()
+    emit_gap(cursor, len(text))
+    return "".join(parts), out_spans
+
+
 def substitute_with_spans(
     text: str,
     corrections: Sequence[tuple[str, str]],
     *,
     protected: Sequence[tuple[int, int]] = (),
+    format_unmatched: Callable[[str], str] | None = None,
 ) -> tuple[str, list[tuple[int, int]]]:
     """Apply declared corrections and return `(result, matched_output_spans)`.
 
@@ -86,38 +227,10 @@ def substitute_with_spans(
     returned string that came from a user-declared correction, so downstream
     post-processors (such as `flow.dev_vocab`) never overwrite user choices.
     """
-    if not text or not corrections:
-        return text, []
-    lookup: dict[str, str] = {}
-    for wrong, right in corrections:
-        lookup.setdefault(" ".join(wrong.split()).lower(), right)
-
-    def phrase(wrong: str) -> str:
-        return r"\s+".join(re.escape(w) for w in wrong.split())
-
-    ordered = sorted(lookup, key=len, reverse=True)
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(phrase(w) for w in ordered) + r")(?!\w)", re.I)
-
-    parts: list[str] = []
-    out_spans: list[tuple[int, int]] = []
-    out_len = 0
-    cursor = 0
-    for match in pattern.finditer(text):
-        prefix = text[cursor:match.start()]
-        parts.append(prefix)
-        out_len += len(prefix)
-        if any(start < match.end() and match.start() < end for start, end in protected):
-            piece = match[0]
-            parts.append(piece)
-            out_len += len(piece)
-        else:
-            piece = lookup[" ".join(match[0].split()).lower()]
-            parts.append(piece)
-            out_spans.append((out_len, out_len + len(piece)))
-            out_len += len(piece)
-        cursor = match.end()
-    parts.append(text[cursor:])
-    return "".join(parts), out_spans
+    pattern, lookup = _compile_corrections(corrections)
+    return _substitute_compiled(
+        text, pattern, lookup, protected=protected, format_unmatched=format_unmatched,
+    )
 
 
 def substitute(text: str, corrections: Sequence[tuple[str, str]], *,
@@ -129,46 +242,10 @@ def substitute(text: str, corrections: Sequence[tuple[str, str]], *,
     word be rewritten again by a later line — `a -> b` followed by `b -> c` turning "a"
     into "c" — which makes the file's meaning depend on line order in a way nobody
     typing it intends, and makes a cycle non-terminating.
-
-    Longest left side first, so a two-word correction is not pre-empted by a one-word
-    one that starts it. `(?<!\\w)`/`(?!\\w)` rather than `\\b`, because both sides come
-    out of a text file and may begin or end with punctuation, where `\\b` means the
-    opposite of what is wanted.
     """
-    if not text or not corrections:
-        return format_unmatched(text) if format_unmatched else text
-    lookup: dict[str, str] = {}
-    for wrong, right in corrections:
-        lookup.setdefault(" ".join(wrong.split()).lower(), right)
-    # Whitespace inside a phrase is matched loosely: `normalise` has collapsed runs by
-    # the time this runs, but a correction is worth applying to text that did not come
-    # through it.
-    def phrase(wrong: str) -> str:
-        return r"\s+".join(re.escape(w) for w in wrong.split())
-
-    ordered = sorted(lookup, key=len, reverse=True)
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(phrase(w) for w in ordered) + r")(?!\w)", re.I)
-
-    def replacement(match: re.Match) -> str:
-        if any(start < match.end() and match.start() < end for start, end in protected):
-            return match[0]
-        return lookup[" ".join(match[0].split()).lower()]
-
-    if format_unmatched is None:
-        return pattern.sub(replacement, text)
-
-    # Spoken matches own their spans. Only remaining speech can be formatted
-    # and matched in its written form. Never look inside a replacement.
-    def written(span: str) -> str:
-        return pattern.sub(replacement, format_unmatched(span))
-
-    parts = []
-    start = 0
-    for match in pattern.finditer(text):
-        parts.extend((written(text[start:match.start()]), replacement(match)))
-        start = match.end()
-    parts.append(written(text[start:]))
-    return "".join(parts)
+    return substitute_with_spans(
+        text, corrections, protected=protected, format_unmatched=format_unmatched,
+    )[0]
 
 
 def ensure(path: Path | str) -> bool:
@@ -266,16 +343,16 @@ def remove_entry(path: Path | str, *, term: str | None = None,
         return "there is no lexicon file yet"
     except (OSError, UnicodeDecodeError) as exc:
         return f"could not read {path} safely - edit it by hand ({exc})"
-    key = (term if term is not None else wrong).strip().lower()
+    key = " ".join((term if term is not None else wrong).split()).lower()
     kept: list[str] = []
     removed = 0
     for line in text.splitlines(keepends=True):
-        entry = line.split("#", 1)[0].strip()
+        entry = " ".join(line.split("#", 1)[0].split())
         left, arrow, _right = entry.partition("->")
         if term is not None and entry and not arrow and entry.lower() == key:
             removed += 1
             continue
-        if wrong is not None and arrow and left.strip().lower() == key:
+        if wrong is not None and arrow and " ".join(left.split()).lower() == key:
             if expected_right is not None and (removed or line.rstrip("\r\n") != f"{wrong} -> {expected_right}"):
                 return "The correction changed. Check your dictionary before removing it."
             removed += 1
@@ -283,12 +360,28 @@ def remove_entry(path: Path | str, *, term: str | None = None,
         kept.append(line)
     if not removed:
         return "that entry is not in the file"
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp_path: Path | None = None
     try:
-        with tmp.open("w", encoding="utf-8", newline="") as fh:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
             fh.write("".join(kept))
-        tmp.replace(path)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
     except OSError as exc:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return f"could not write {path}: {exc}"
     return ""
 
@@ -305,7 +398,8 @@ class Lexicon:
         self.path = Path(path) if path is not None else DEFAULT_PATH
         self._terms: list[str] = []
         self._pairs: list[tuple[str, str]] = []
-        self._stamp: tuple[float, int] | None = None
+        self._compiled: tuple[re.Pattern[str] | None, dict[str, str]] = (None, {})
+        self._stamp: tuple[int, int] | None = None
         self._lock = threading.Lock()
 
     def terms(self) -> list[str]:
@@ -318,6 +412,11 @@ class Lexicon:
             self._refresh()
             return list(self._pairs)
 
+    def _get_compiled(self) -> tuple[re.Pattern[str] | None, dict[str, str]]:
+        with self._lock:
+            self._refresh()
+            return self._compiled
+
     def apply(self, text: str) -> str:
         """The decoded text with this file's corrections applied.
 
@@ -325,20 +424,30 @@ class Lexicon:
         the lock exists to keep two threads from re-reading the file at once, not to
         serialise work on a string nobody else can see.
         """
-        return substitute(text, self.pairs())
+        pattern, lookup = self._get_compiled()
+        return _substitute_compiled(text, pattern, lookup)[0]
 
-    def apply_with_spans(self, text: str) -> tuple[str, list[tuple[int, int]]]:
+    def apply_with_spans(
+        self,
+        text: str,
+        *,
+        protected: Sequence[tuple[int, int]] = (),
+        format_unmatched: Callable[[str], str] | None = None,
+    ) -> tuple[str, list[tuple[int, int]]]:
         """Apply this file's corrections and return `(text, protected_output_spans)`."""
-        return substitute_with_spans(text, self.pairs())
+        pattern, lookup = self._get_compiled()
+        return _substitute_compiled(
+            text, pattern, lookup, protected=protected, format_unmatched=format_unmatched,
+        )
 
     def _refresh(self) -> None:
         try:
             st = self.path.stat()
-            stamp = (st.st_mtime, st.st_size)
+            stamp = (st.st_mtime_ns, st.st_size)
         except OSError:
             # No file is the normal case, not an error: Flow works without one.
             if self._stamp is not None:
-                self._terms, self._pairs, self._stamp = [], [], None
+                self._terms, self._pairs, self._compiled, self._stamp = [], [], (None, {}), None
             return
         if stamp == self._stamp:
             return
@@ -347,4 +456,5 @@ class Lexicon:
         except OSError:
             return  # mid-write, or a permissions blip; keep the previous terms
         self._terms, self._pairs = entries(text)
+        self._compiled = _compile_corrections(self._pairs)
         self._stamp = stamp

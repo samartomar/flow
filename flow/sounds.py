@@ -4,19 +4,35 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 
-def _play(path: Path) -> None:
+def _reap(proc: subprocess.Popen) -> None:
+    try:
+        proc.wait()
+    except OSError:
+        pass
+
+
+def _play(path: Path) -> bool:
     if sys.platform == "win32":
         import winsound
 
         winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
-    elif sys.platform == "darwin":
-        subprocess.Popen(["afplay", str(path)], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+        return True
+    if sys.platform == "darwin":
+        proc = subprocess.Popen(
+            ["afplay", str(path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        threading.Thread(target=_reap, args=(proc,), name="flow-sound-reap", daemon=True).start()
+        return True
+    return False
 
 
 def capture(name: str, profile, player=_play) -> bool:
@@ -26,7 +42,6 @@ def capture(name: str, profile, player=_play) -> bool:
     if not path.is_file():
         return False
     try:
-        player(path)
+        return player(path) is not False
     except (OSError, RuntimeError):
         return False
-    return True

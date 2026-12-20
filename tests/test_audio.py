@@ -215,3 +215,131 @@ class TestQuietRoomFloor(unittest.TestCase):
         for block in self._room(-10.0):
             gate.push(block)
         self.assertLessEqual(gate.floor_db, FLOOR_MAX_DB)
+
+
+class TestPortAudioGuardAndMicHardening(unittest.TestCase):
+    def test_refresh_devices_refuses_while_output_stream_guard_or_open_active(self):
+        from unittest import mock
+
+        from flow import audio
+
+        fake_sd = mock.Mock()
+        with mock.patch.object(audio, "sd", fake_sd):
+            self.assertEqual(audio.active_output_streams(), 0)
+            with audio.output_stream_guard():
+                self.assertEqual(audio.active_output_streams(), 1)
+                self.assertFalse(audio.refresh_devices())
+                fake_sd._terminate.assert_not_called()
+            self.assertEqual(audio.active_output_streams(), 0)
+            self.assertTrue(audio.refresh_devices())
+            fake_sd._terminate.assert_called_once()
+
+            # Simulate an active background open thread.
+            with audio._pa_lock:
+                audio._active_opens += 1
+            try:
+                self.assertFalse(audio.refresh_devices())
+                self.assertEqual(fake_sd._terminate.call_count, 1)
+            finally:
+                with audio._pa_lock:
+                    audio._active_opens = max(0, audio._active_opens - 1)
+            self.assertTrue(audio.refresh_devices())
+            self.assertEqual(fake_sd._terminate.call_count, 2)
+
+    def test_mic_callback_never_drops_newest_block_when_full_and_ignores_non_finite_level(self):
+        from flow import audio
+
+        mic = audio.Mic(max_blocks=2)
+        b1 = np.full(BLOCK, 0.1, dtype=np.float32)
+        b2 = np.full(BLOCK, 0.2, dtype=np.float32)
+        b3 = np.full(BLOCK, 0.3, dtype=np.float32)
+        mic._callback(b1, BLOCK, None, None)
+        mic._callback(b2, BLOCK, None, None)
+        mic._callback(b3, BLOCK, None, None)
+        drained = mic.drain()
+        self.assertEqual(len(drained), 2)
+        self.assertTrue(np.allclose(drained[-1], b3))
+        self.assertEqual(mic.dropped, 1)
+
+        prev_level = mic.level_db
+        mic._callback(np.full(BLOCK, np.nan, dtype=np.float32), BLOCK, None, None)
+        self.assertEqual(mic.level_db, prev_level)
+
+    def test_speech_gate_ignores_non_finite_blocks(self):
+        gate = SpeechGate()
+        before_floor = gate.floor_db
+        before_level = gate.last_level_db
+        self.assertEqual(gate.push(np.full(BLOCK, np.nan, dtype=np.float32)), (False, False))
+        self.assertEqual(gate.push(np.full(BLOCK, np.inf, dtype=np.float32)), (False, False))
+        self.assertFalse(gate.speaking)
+        self.assertEqual(gate.floor_db, before_floor)
+        self.assertEqual(gate.last_level_db, before_level)
+        self.assertEqual(gate.take_preroll(), [])
+
+    def test_mic_use_restores_device_and_returns_refusal_on_open_error(self):
+        from unittest import mock
+
+        from flow import audio
+
+        mic = audio.Mic(device=1)
+        mic.want = "OldMic"
+        mic._stream = mock.Mock()
+        with mock.patch.object(mic, "stop"), \
+                mock.patch.object(mic, "refresh", return_value=True), \
+                mock.patch.object(audio, "find_input", return_value=2), \
+                mock.patch.object(mic, "start", side_effect=[OSError("busy"), None]):
+            why = mic.use("NewMic")
+        self.assertIn("could not switch", why)
+        self.assertEqual((mic._device, mic.want), (1, "OldMic"))
+
+        # Even if reopening the old device fails too, it returns a string rather than raising.
+        with mock.patch.object(mic, "stop"), \
+                mock.patch.object(mic, "refresh", return_value=True), \
+                mock.patch.object(audio, "find_input", return_value=2), \
+                mock.patch.object(mic, "start", side_effect=OSError("no device")):
+            why = mic.use("NewMic")
+        self.assertIn("previous microphone failed", why)
+        self.assertEqual((mic._device, mic.want), (1, "OldMic"))
+
+    def test_mic_use_refuses_while_output_stream_is_active(self):
+        from flow import audio
+
+        mic = audio.Mic()
+        with audio.output_stream_guard():
+            self.assertIn("reply", mic.use("Headset"))
+
+    def test_rms_db_matches_definition_without_temp_square(self):
+        from flow.audio import rms_db
+
+        self.assertEqual(rms_db(np.zeros(0, dtype=np.float32)), -180.0)
+        self.assertAlmostEqual(rms_db(LOUD), 20.0 * np.log10(0.2 + 1e-9), places=4)
+        self.assertAlmostEqual(rms_db(LOUD.reshape(-1, 1)), 20.0 * np.log10(0.2 + 1e-9), places=4)
+
+    def test_mac_host_app_reads_process_table_once(self):
+        from unittest import mock
+
+        from flow import audio
+
+        ps_out = "  10     1 /sbin/launchd\n  20    10 /Applications/Claude.app/Contents/MacOS/Claude\n  30    20 /usr/bin/python3\n"
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=ps_out)) as run:
+            self.assertEqual(audio.mac_host_app(pid=30), "Claude")
+        run.assert_called_once()
+
+    def test_background_open_fetches_device_name_in_worker(self):
+        from unittest import mock
+
+        from flow import audio
+
+        fake_sd = mock.Mock()
+        fake_stream = mock.Mock(device=0)
+        fake_sd.InputStream.return_value = fake_stream
+        fake_sd.query_devices.return_value = {"name": "Worker Mic"}
+        mic = audio.Mic()
+        with mock.patch.object(audio, "sd", fake_sd):
+            mic.start_in_background()
+            mic._open_thread.join(2.0)
+            self.assertTrue(mic.finish_start())
+        self.assertEqual(mic.opened_name, "Worker Mic")
+        # Only called once inside worker, not again inside _accept_stream.
+        fake_sd.query_devices.assert_called_once_with(0)
+        mic.stop(wait=True)
