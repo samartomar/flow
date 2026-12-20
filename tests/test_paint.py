@@ -417,6 +417,35 @@ class TestPaintAuditRegressions(unittest.TestCase):
         self.assertIsNone(c._buf)
         self.assertIsNone(c._memdc)
 
+    def test_resize_exposes_zero_copy_dib_buffer_view_with_raw(self):
+        c = self._fake_gdi_canvas()
+        c._w = c._h = 0
+        backing = (ctypes.c_char * 16).from_buffer_copy(b"\x01\x02\x03\xff" * 4)
+        backing_addr = ctypes.addressof(backing)
+        user32, gdi32, gdiplus = mock.Mock(), mock.Mock(), mock.Mock()
+        user32.GetDC.return_value = 10
+        gdi32.CreateCompatibleDC.return_value = 11
+        gdi32.SelectObject.return_value = 13
+
+        def fake_dib(_dc, _bi, _usage, bits_out, _sec, _off):
+            bits_out._obj.value = backing_addr
+            return 12
+
+        gdi32.CreateDIBSection.side_effect = fake_dib
+        gdiplus.GdipCreateBitmapFromScan0.side_effect = (
+            lambda _pw, _ph, _st, _fmt, _scan, out: setattr(out._obj, "value", 21) or 0
+        )
+        gdiplus.GdipGetImageGraphicsContext.side_effect = (
+            lambda _bmp, out: setattr(out._obj, "value", 22) or 0
+        )
+        with mock.patch.object(paint, "_user32", user32), \
+                mock.patch.object(paint, "_gdi32", gdi32), \
+                mock.patch.object(paint, "_gdiplus", gdiplus):
+            c.resize(2, 2, scale=1.0)
+            self.assertEqual(c._buf.raw, backing.raw)
+            c._release()
+        self.assertIsNone(c._buf)
+
     def test_glyph_plus_delegates_to_continue_with_round_caps(self):
         from flow import glyphs
 

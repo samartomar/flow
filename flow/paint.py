@@ -636,6 +636,7 @@ class GdiCanvas:
             _gdi32.DeleteDC(memdc)
             raise
         self._memdc, self._hbmp, self._old_bmp, self._bits = memdc, hbmp, old_bmp, bits
+        self._buf = (ctypes.c_char * (pw * ph * 4)).from_address(bits.value)
         self._bitmap, self._g = bitmap, g
 
     @property
@@ -646,6 +647,7 @@ class GdiCanvas:
                 max(1, round(self._h * self.scale)))
 
     def _release(self) -> None:
+        self._buf = None
         for handle, drop in ((self._g, "GdipDeleteGraphics"),
                              (self._bitmap, "GdipDisposeImage")):
             if handle is not None:
@@ -660,7 +662,6 @@ class GdiCanvas:
             _gdi32.DeleteObject(self._hbmp)
         self._g = self._bitmap = None
         self._memdc = self._hbmp = self._old_bmp = self._bits = None
-        self._buf = None
 
     def close(self) -> None:
         self._release()
