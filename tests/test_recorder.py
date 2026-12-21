@@ -96,8 +96,16 @@ class TestRecorderAndShortcuts(unittest.TestCase):
 @contextlib.contextmanager
 def _mock_win32_modules():
     """Import `flow.hotkey` and `flow.inject` safely on any OS with mocked WinDLL."""
-    saved = {name: sys.modules.get(name) for name in ("flow.hotkey", "flow.inject")}
-    had_dependents = {name: name in sys.modules for name in ("flow.ui", "flow.__main__")}
+    import flow as _flow_pkg
+
+    saved = {
+        name: sys.modules.get(name)
+        for name in ("flow.hotkey", "flow.inject", "flow.ui", "flow.__main__")
+    }
+    saved_attrs = {
+        attr: (hasattr(_flow_pkg, attr), getattr(_flow_pkg, attr, None))
+        for attr in ("hotkey", "inject", "ui", "__main__")
+    }
     dlls: dict[str, mock.MagicMock] = {}
     tids = iter(range(1001, 2000))
     thread_tids: dict[int, int] = {}
@@ -183,9 +191,11 @@ def _mock_win32_modules():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = mod
-        for name, existed in had_dependents.items():
-            if not existed:
-                sys.modules.pop(name, None)
+        for attr, (had, val) in saved_attrs.items():
+            if had:
+                setattr(_flow_pkg, attr, val)
+            elif hasattr(_flow_pkg, attr):
+                delattr(_flow_pkg, attr)
 
 
 class TestCrossPlatformWin32Mocks(unittest.TestCase):
