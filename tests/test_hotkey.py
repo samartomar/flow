@@ -791,6 +791,33 @@ class TestMouseAndHeadsetHolds(unittest.TestCase):
         keys.ask_chord = ask
         self.assertIs(keys.hook, ask)
 
+    def test_undo_keyboard_dictate_restarts_standalone_ask_hook(self):
+        from flow.buttons import ButtonHold
+
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        button = ButtonHold(keys.presses, "mouse4")
+        keys.chord = button
+
+        # Use real worker threads without installing a system hook.
+        def run(ask):
+            ask.installed = True
+            ask._ready.set()
+
+        with mock.patch.object(hotkey.Chord, "_run", run):
+            ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}), **hotkey.ASK_ACTIONS)
+            keys.ask_chord = ask
+            self.assertTrue(ask.start())
+            ask._thread.join(2)
+            talk = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+            talk.installed = True
+            keys.chord = talk
+            self.assertEqual(talk.riders, [ask])
+            keys.chord = button
+            self.assertTrue(ask.installed)
+            ask._thread.join(2)
+            self.assertEqual(talk.riders, [])
+            ask.stop()
+
     def test_replacing_chord_transfers_riders(self):
         from flow.buttons import ButtonHold
 

@@ -90,6 +90,24 @@ class Snippets(unittest.TestCase):
         self.assertEqual(self.s.send(), "sk-updated")
         self.assertEqual(self.s.thread.last, "api key")
 
+    def test_undo_restores_the_origin_of_the_saved_text(self):
+        self.assertEqual(self.post(**self.entry)[0], 200)
+        self.s._route("My sign off.")
+        self.s._route("change off to of")
+        self.assertEqual(self.s.draft.text, "My sign of.")
+        self.assertTrue(self.s.undo_edit())
+        self.assertEqual(self.s.send(), self.entry["text"])
+
+        self.s._route("My sign off.")
+        self.s.draft.set("Rewritten text.")
+        self.s._route("undo")
+        self.assertEqual(self.s.send(), self.entry["text"])
+
+        self.s.paste_draft("My sign off.")
+        self.s._route("change off to of")
+        self.s._route("undo")
+        self.assertEqual(self.s.send(), "My sign off.")
+
     def test_snippet_expansion_preserved_across_hand_edit_and_local_edit_but_not_non_speech(self):
         self.assertEqual(self.post(**self.entry)[0], 200)
 

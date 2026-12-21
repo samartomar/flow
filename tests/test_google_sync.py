@@ -750,6 +750,27 @@ device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
         self.call(b, "sync")
         self.assertEqual(b.profile.theme, "dark")
 
+    def test_interrupted_compaction_does_not_restore_deleted_terms(self):
+        from unittest.mock import patch
+        from flow import reconcile
+
+        a, b = self.start(), self.start()
+        a.home.lexicon_path.write_text("alpha\nbeta\nkeep\n")
+        for device in (a, b):
+            self.call(device, "connect")
+            self.approve(device, ["terms"])
+        self.call(a, "reset", keys=["term:alpha", "term:beta"], scope="everywhere")
+        with patch.object(reconcile, "MAX_TOMBSTONES", 1):
+            with patch.object(self.google, "remove", side_effect=OSError("offline")):
+                self.assertTrue(self.call(a, "sync")["error"])
+            self.assertEqual(len(self.google.files), 2)
+            self.assertEqual(self.call(b, "sync")["error"], "")
+            self.assertEqual(b.home.lexicon_path.read_text().split(), ["keep"])
+            self.assertEqual(len(self.google.files), 1)
+            self.assertEqual(len(next(iter(self.google.files.values()))["deleted"]), 1)
+            self.assertEqual(self.call(a, "sync")["error"], "")
+            self.assertEqual(a.home.lexicon_path.read_text().split(), ["keep"])
+
     def test_three_device_end_to_end_sync_after_tombstone_compaction(self):
         from unittest.mock import patch
         from flow import reconcile

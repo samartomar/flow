@@ -847,7 +847,8 @@ class Draft:
     #: by the time one comes back the text it was computed from may no longer exist;
     #: this is how the caller can tell without keeping a copy of it.
     revision: int = 0
-    _history: list[str] = field(default_factory=list)
+    _history: list[tuple[str, bool]] = field(default_factory=list)
+    from_speech: bool = False
     _on_clear: object = field(default=None, init=False, repr=False, compare=False)
     MAX_HISTORY = 30
     #: R8: 30 snapshots of a very long draft is the one place undo can quietly become
@@ -859,11 +860,12 @@ class Draft:
         # that knows the text is about to change. `undo` bumps the revision itself.
         if not self.text:
             self.held_since = time.monotonic()
-        self._history.append(self.text)
+        self._history.append((self.text, self.from_speech))
+        self.from_speech = False
         self.revision += 1
         while len(self._history) > self.MAX_HISTORY or (
             len(self._history) > 1
-            and sum(len(h) for h in self._history) > self.MAX_HISTORY_CHARS
+            and sum(len(text) for text, _ in self._history) > self.MAX_HISTORY_CHARS
         ):
             self._history.pop(0)
 
@@ -889,7 +891,7 @@ class Draft:
     def undo(self) -> bool:
         if not self._history:
             return False
-        self.text = self._history.pop()
+        self.text, self.from_speech = self._history.pop()
         self.revision += 1
         return True
 
@@ -1240,7 +1242,6 @@ class Session:
         self._playback_revision = -1
         self._playback_ids: tuple[int, ...] = ()
         self._playback_handoff = None
-        self._speech_revision = -1
         self._edit_from_speech = False
         #: The audio of the utterance being decoded, kept until routing is done so a
         #: suspected mis-heard command can be re-decoded without asking the user to
@@ -3333,7 +3334,6 @@ class Session:
         if p.kind == "append":
             self._append_dictation(utterance, record)
         elif p.kind == "undo":
-            was_speech = self._is_speech_origin()
             # P8: an undo that lands straight on top of an append is the signature of
             # a command the router read as dictation. Recorded before the undo, since
             # undoing is what clears the evidence.
@@ -3341,8 +3341,6 @@ class Session:
                 self.profile.note_misroute(self._last_append.text)
             if not self.draft.undo():
                 self._emit("note", "nothing to undo")
-            else:
-                self._keep_speech_origin(was_speech)
         elif p.kind == "local":
             was_speech = self._is_speech_origin()
             before = self.draft.text
@@ -4360,18 +4358,15 @@ class Session:
         # matching words or from the most recently completed decode.
         revision = self.draft.revision
         empty = not self.draft.text
-        empty = not self.draft.text
         was_speech = self._is_speech_origin() if not empty else False
         self.draft.append(utterance)
         if empty or was_speech:
-            self._speech_revision = self.draft.revision
+            self.draft.from_speech = True
         if self.draft.revision == revision:
             return
         if empty:
             self._playback_ids = ()
             self._refine_failed = False
-        if empty or self._speech_revision == revision:
-            self._speech_revision = self.draft.revision
         if (record is not None and record.playback_epoch is not None
                 and self.draft.revision == revision + 1
                 and (empty or self._playback_revision == revision)
@@ -4460,11 +4455,11 @@ class Session:
         )
 
     def _is_speech_origin(self) -> bool:
-        return self._speech_revision == self.draft.revision and bool(self.draft.text)
+        return self.draft.from_speech and bool(self.draft.text)
 
     def _keep_speech_origin(self, was_speech: bool) -> None:
         if was_speech and self.draft.text:
-            self._speech_revision = self.draft.revision
+            self.draft.from_speech = True
 
     def rescue_last_append(self) -> bool:
         """"That was a command." Take back the last dictation and re-read it.
@@ -4491,12 +4486,10 @@ class Session:
         )
         self._last_append = None
 
-        was_speech = self._is_speech_origin()
         restored = self.draft.undo()
         if not restored:
             self._emit("note", "nothing to re-read")
             return False
-        self._keep_speech_origin(was_speech)
 
         p = plan(utterance, self.draft.text, self.send_words, mode=self.mode)
         if self._apply_rescued_plan(p, "re-read"):
@@ -4533,7 +4526,7 @@ class Session:
         was_speech = self._is_speech_origin() if not empty else False
         self.draft.append(utterance)
         if empty or was_speech:
-            self._speech_revision = self.draft.revision
+            self.draft.from_speech = True
         self._last_append = Append(
             utterance,
             Utterance(-1, audio, self._capture_generation) if audio is not None else None,
@@ -4580,9 +4573,7 @@ class Session:
             self._emit("send", p.op)
             return True
         if p.kind == "undo":
-            was_speech = self._is_speech_origin()
             if self.draft.undo():
-                self._keep_speech_origin(was_speech)
                 self._emit("edit", f"{verb} — undid")
             else:
                 self._emit("note", "nothing to undo")
@@ -6283,7 +6274,7 @@ class Session:
         self._refine_failed = False
         text = self.draft.text
         raw_text = text
-        from_speech = self._speech_revision == self.draft.revision and bool(text)
+        from_speech = self._is_speech_origin()
         styled = (self.mode == DICTATE and kinds.valid(writing_style))
         if not styled and (dictate or self.mode == DICTATE):
             # Expand only on dictation handoff, after command routing. The saved

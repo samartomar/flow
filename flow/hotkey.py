@@ -929,6 +929,13 @@ class Chord:
         self._thread = threading.Thread(target=self._run, daemon=True, name="chord")
 
     def start(self, timeout: float = 2.0) -> bool:
+        # A standalone Ask hook may have spent a turn riding Dictate's hook.
+        if self._thread.ident is not None:
+            if self._thread.is_alive():
+                return self.installed and not self._stopped
+            self._ready.clear()
+            self._thread = threading.Thread(target=self._run, daemon=True, name="chord")
+        self._stopped = False
         self._thread.start()
         if not self._ready.wait(timeout) or not self.installed:
             self.stop()

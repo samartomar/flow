@@ -473,8 +473,6 @@ class Synth:
                             self._speaking = False
                             self._stream = None
                             self._stream_closed = None
-                            if self._q is q:
-                                self._q = None
                     if stream is not None:
                         self._close_stream(stream, state, abort=not current)
         except Exception:
@@ -486,6 +484,8 @@ class Synth:
                 if epoch == self._epoch:
                     self._speaking = False
                     if self._q is q:
+                        # A failed consumer can leave the producer waiting on a full queue.
+                        self._epoch += 1
                         self._q = None
 
     def say(self, text: str) -> bool:

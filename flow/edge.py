@@ -754,6 +754,8 @@ class Synth:
                     self._stream = None
                     self._stream_closed = None
                     if self._q is q:
+                        # A failed consumer can leave the producer waiting on a full queue.
+                        self._epoch += 1
                         self._q = None
                     if not wrote_audio and not self._trouble:
                         self._trouble = NO_SOUND

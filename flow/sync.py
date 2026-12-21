@@ -371,6 +371,32 @@ class Sync:
                        device=device, pending={}, skipped=skipped, last=now, attempt=now)
             self.review = None
 
+    def _publish(self, drive, files, updated, device, unchanged):
+        """Verify a successor before retiring its inputs. Retry if Drive changed."""
+        if drive.list() != files:
+            return None
+        if updated not in files.values():
+            pending = self.state.get("pending", {})
+            if pending.get("publication") == updated:
+                key = pending["id"]
+            else:
+                key = drive.reserve()
+                with self.lock:
+                    self.check()
+                    self._save(device=device, pending=dict(id=key, publication=updated))
+            self.home.api._call(unchanged)
+            self.check()
+            drive.create(key, updated)
+            if drive.list() != files | {key: updated}:
+                return None
+        else:
+            key = next(k for k, v in files.items() if v == updated)
+        for old in files:
+            if old != key:
+                self.check()
+                drive.remove(old)
+        return key
+
     def _sync(self, drive, body):
         with self.lock:
             self.check()
@@ -437,29 +463,14 @@ class Sync:
                                            {k: v[0] for k, v in remote.items()}, categories))
                 return
 
-            if drive.list() != files:
+            key = self._publish(drive, files, updated, device, unchanged)
+            if key is None:
                 continue
-            if updated not in files.values():
-                pending = state.get("pending", {})
-                if pending.get("publication") == updated:
-                    key = pending["id"]
-                else:
-                    key = drive.reserve()
-                    with self.lock:
-                        self.check()
-                        self._save(device=device, pending=dict(id=key, publication=updated))
-                        state = self.state
-                self.home.api._call(unchanged)
-                self.check()
-                drive.create(key, updated)
-                if drive.list() != files | {key: updated}:
+            compacted = reconcile.compact_retired(updated)
+            if compacted is not updated:
+                if self._publish(drive, {key: updated}, compacted, device, unchanged) is None:
                     continue
-            else:
-                key = next(k for k, v in files.items() if v == updated)
-            for old in files:
-                if old != key:
-                    self.check()
-                    drive.remove(old)
+                updated = compacted
             break
         else:
             raise SignInError("Drive is changing. Try Sync Now again.")
