@@ -90,10 +90,12 @@ class Bridge:
             if self._closed.is_set():
                 raise Busy("Flow is closing")
             raise Busy("Flow did not answer in time - it may be showing a menu")
-        if not finished and self._closed.is_set() and "error" not in box and "value" not in box:
-            if cancelled is not None:
-                cancelled.set()
-            raise Busy("Flow is closing")
         if "error" in box:
             raise box["error"]
-        return box.get("value")
+        if "value" not in box:
+            if cancelled is not None:
+                cancelled.set()
+            if self._closed.is_set():
+                raise Busy("Flow is closing")
+            raise Busy("Flow did not answer in time - it may be showing a menu")
+        return box["value"]

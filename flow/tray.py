@@ -496,7 +496,9 @@ class Tray:
         if self._on_tray_thread():
             self._apply_health_sync()
         else:
-            _user32().PostMessageW(self.hwnd, _WM_HEALTH_SYNC, 0, 0)
+            hwnd = self.hwnd
+            if hwnd:
+                _user32().PostMessageW(hwnd, _WM_HEALTH_SYNC, 0, 0)
 
     def notify(self, failure: dict) -> None:
         """Show a cause-only notification, with two independent actions for a crash."""
@@ -511,15 +513,18 @@ class Tray:
             if code != "core_crashed":
                 self._pending_balloon = (
                     failure["sentence"], f"Flow: {health_word}", _NIIF_WARNING)
+        hwnd = self.hwnd
         if was_crashed and code != "core_crashed":
-            _user32().PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
+            if hwnd:
+                _user32().PostMessageW(hwnd, _WM_TOAST_HIDE, 0, 0)
         if code == "core_crashed":
-            _user32().PostMessageW(self.hwnd, _WM_TOAST_SHOW, 0, 0)
+            if hwnd:
+                _user32().PostMessageW(hwnd, _WM_TOAST_SHOW, 0, 0)
             return
         if self._on_tray_thread():
             self._apply_balloon_sync()
-        else:
-            _user32().PostMessageW(self.hwnd, _WM_BALLOON_SYNC, 0, 0)
+        elif hwnd:
+            _user32().PostMessageW(hwnd, _WM_BALLOON_SYNC, 0, 0)
 
     def withdraw(self, code: str) -> None:
         with self._get_lock():
@@ -528,12 +533,14 @@ class Tray:
             self._notification_code = self._notification_action = ""
             if code != "core_crashed":
                 self._pending_balloon = ("", "", 0)
+        hwnd = self.hwnd
         if code == "core_crashed":
-            _user32().PostMessageW(self.hwnd, _WM_TOAST_HIDE, 0, 0)
+            if hwnd:
+                _user32().PostMessageW(hwnd, _WM_TOAST_HIDE, 0, 0)
         elif self._on_tray_thread():
             self._apply_balloon_sync()
-        else:
-            _user32().PostMessageW(self.hwnd, _WM_BALLOON_SYNC, 0, 0)
+        elif hwnd:
+            _user32().PostMessageW(hwnd, _WM_BALLOON_SYNC, 0, 0)
 
     def _destroy_stopped_toast(self) -> None:
         hwnd = getattr(self, "_toast_hwnd", 0)

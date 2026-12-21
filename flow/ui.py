@@ -204,6 +204,12 @@ if sys.platform == "win32":
     _get_style.restype = ctypes.c_ssize_t
     _set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
     _set_style.restype = ctypes.c_ssize_t
+    _user32.MonitorFromPoint.argtypes = [_POINT, ctypes.c_uint]
+    _user32.MonitorFromPoint.restype = ctypes.c_void_p
+    _user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _user32.GetMonitorInfoW.restype = ctypes.c_int
+    _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _user32.GetAsyncKeyState.restype = ctypes.c_short
 else:
     # `inject.py` is not made portable and is not imported: 470 lines of Win32 with no
     # meaning in a body that never types into another window. Its four exports are the
@@ -394,7 +400,24 @@ def _safe_root_xy(win) -> tuple[int | None, int | None]:
     return _read("winfo_rootx"), _read("winfo_rooty")
 
 
-def _ns_window_of(win, size=None, origin=None):
+def _mac_window_snapshot():
+    """Return `(screens, NSApp.windows)` once for batching multi-window macOS setup."""
+    if sys.platform != "darwin":
+        return [], None
+    got = _objc_send(ctypes.c_void_p)
+    if got is None:
+        return [], None
+    send, cls, sel = got
+    try:
+        screens = _mac_screens()
+        app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
+        windows = send(app, sel(b"windows")) if app else None
+        return screens, windows
+    except (OSError, ValueError):
+        return [], None
+
+
+def _ns_window_of(win, size=None, origin=None, *, screens=None, windows=None):
     """The NSWindow behind Tk window `win`, found by its frame `(w, h, x, y)`.
     `size` is the size just asked of `geometry`, which `winfo_*` may not report yet.
     `origin` optionally supplies `(x, y)` in Tk screen points when `winfo_root*` has
@@ -408,10 +431,12 @@ def _ns_window_of(win, size=None, origin=None):
     send, cls, sel = got
     w, h = size or (win.winfo_width(), win.winfo_height())
     x, y = origin if origin is not None else _safe_root_xy(win)
-    screens = _mac_screens() if y is not None else []
+    if screens is None:
+        screens = _mac_screens() if y is not None else []
     primary_h = screens[0][0][3] if screens else None
-    app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
-    windows = send(app, sel(b"windows")) if app else None
+    if windows is None:
+        app = send(cls(b"NSApplication"), sel(b"sharedApplication"))
+        windows = send(app, sel(b"windows")) if app else None
     if not windows:
         return None
     best_x = None
@@ -564,7 +589,8 @@ def _nearest_screen(x: int, y: int, screens) -> tuple[tuple, tuple]:
 _PANEL_BEHAVIOR = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8)
 
 
-def mac_panel(win, size=None, *, ignore_mouse: bool = False, origin=None) -> bool:
+def mac_panel(win, size=None, *, ignore_mouse: bool = False, origin=None,
+              update: bool = True, screens=None, windows=None) -> bool:
     """Make Tk window `win` behave as a non-activating NSPanel on a Mac.
 
     Tk 9 always makes a `TKWindow` — its `MacWindowStyle` takes `nonActivating` and
@@ -585,8 +611,9 @@ def mac_panel(win, size=None, *, ignore_mouse: bool = False, origin=None) -> boo
         return False
     send, cls, sel = got
     try:
-        win.update_idletasks()
-        ns = _ns_window_of(win, size, origin=origin)
+        if update:
+            win.update_idletasks()
+        ns = _ns_window_of(win, size, origin=origin, screens=screens, windows=windows)
         if not ns:
             return False
         took = False
@@ -1043,7 +1070,7 @@ def _monitor_at(x: int, y: int, sw: int, sh: int, win=None) -> tuple[tuple, tupl
     the call is unavailable places exactly where it placed before.
     """
     try:
-        user32 = ctypes.windll.user32
+        user32 = _user32
         handle = user32.MonitorFromPoint(_POINT(int(x), int(y)),
                                          _MONITOR_DEFAULTTONEAREST)
         info = _MONITORINFO()
@@ -3018,6 +3045,7 @@ class Pill(tk.Tk):
     _press_talking = False
     _press_timer = None
     _hit_control = False
+    _press_control = False
     _handsfree = False
     no_activate = False
     desktop = None
@@ -3302,7 +3330,7 @@ class Pill(tk.Tk):
             self._drag = (e.x_root - self.x, e.y_root - self.y)
 
         def drag(e):
-            if self._press_talking or self._hit_control:
+            if self._press_talking or self._hit_control or self._press_control:
                 return
             left, top, right, bottom = self.desktop or self.work
             w, h = dev(self.pill_w), dev(self._shell_h)
@@ -3326,10 +3354,12 @@ class Pill(tk.Tk):
         """
         if self._hit_control:
             self._hit_control = False
+            self._press_control = True
             self._press_at = None
             self._press_moved = False
             self._press_talking = False
             return
+        self._press_control = False
         self._press_at = time.perf_counter()
         self._press_xy = (e.x_root, e.y_root)
         self._press_moved = False
@@ -3360,8 +3390,9 @@ class Pill(tk.Tk):
         if self._press_timer is not None:
             self.after_cancel(self._press_timer)
             self._press_timer = None
-        if self._hit_control:
+        if self._hit_control or self._press_control:
             self._hit_control = False
+            self._press_control = False
             self._press_at = None
             self._press_talking = False
             return
@@ -4290,7 +4321,7 @@ class Pill(tk.Tk):
         # words they just pressed a key to stop. Clear means clear.
         self._ptt_wait = None
         self.session.stop_speaking()
-        self.session.draft.clear()
+        self.session.clear_draft()
         self.bubble.hide()
 
     def hide_to_tray(self) -> bool:

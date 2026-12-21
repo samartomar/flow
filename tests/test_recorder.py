@@ -219,6 +219,21 @@ class TestCrossPlatformWin32Mocks(unittest.TestCase):
             self.assertEqual(c2.riders, [rider])
             self.assertEqual(c1.riders, [])
 
+            # Chord -> ButtonHold starts standalone rider without leaving it in ButtonHold.riders,
+            # so ButtonHold -> Chord does not double-feed; replace_chord(None) also starts orphans.
+            with mock.patch.object(rider, "start") as rider_start:
+                keys.replace_chord(btn)
+                rider_start.assert_called_once_with()
+                self.assertEqual(btn.riders, [])
+                self.assertEqual(c2.riders, [])
+                c3 = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+                keys.replace_chord(c3)
+                self.assertEqual(c3.riders, [])
+                c3.riders.append(rider)
+                keys.replace_chord(None)
+                self.assertEqual(c3.riders, [])
+                self.assertEqual(rider_start.call_count, 2)
+
             # Bounded queues and WM_MOUSEMOVE skip cast
             for i in range(50):
                 keys.button_hook.feed("b", f"mouse{i}")

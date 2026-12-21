@@ -622,7 +622,7 @@ class TestSharedPillLanding(unittest.TestCase):
         self.assertEqual(problem, "not pasted: no focused editable element")
         pill._hand.assert_not_called()
         pill._handed_over.assert_called_once_with(
-            "Words", "not pasted: no focused editable element", window=None)
+            "Words", "not pasted: no focused editable element", copied=True, window=None)
 
 
 class FakeText:

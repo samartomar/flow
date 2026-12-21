@@ -298,3 +298,52 @@ assert.equal(header.inert, false);
         result = subprocess.run(["node", "-e", script, str(STATIC / "settings.js")],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_everyday_section_registers_leave_and_teardown_resets_after_close(self):
+        script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const sidebar = {inert: false}, header = {inert: false};
+const document = {
+  head: {appendChild() {}},
+  activeElement: null,
+  body: {tagName: 'BODY', isConnected: true},
+  querySelector: () => null,
+  getElementById: (id) => id === 'sidebar' ? sidebar : id === 'app-header' ? header : null,
+  createElement: (kind) => ({kind, dataset: {}}),
+  addEventListener() {},
+};
+let page;
+const window = {
+  FlowPages: {register: (_name, value) => { page = value; }},
+  addEventListener() {},
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {window, document, console, setTimeout, clearTimeout});
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), {window, document, console});
+const calls = [];
+const context = {
+  esc: String, icon: () => '', C: {}, location: {hash: '#/settings/everyday'},
+  current: () => 'settings', redraw: () => {}, show: () => {}, toast: () => {},
+  run: (fn) => fn(),
+  api: async (path, body) => { calls.push([path, body]); return {}; },
+};
+page.render({mic: {current: 'Mic', devices: []}, send: {}, this_mac: {}, pill: {}}, context);
+page.actions['listening-mic-open'](null, context);
+assert.equal(sidebar.inert, true);
+assert.equal(calls.some(([p, b]) => p === 'start/listen' && b.action === 'start'), true);
+// Switching section from everyday leaves popover closed and stops listening.
+window.FlowSettings.select('shortcuts', context, false, false);
+assert.equal(sidebar.inert, false);
+assert.equal(calls.some(([p, b]) => p === 'start/listen' && b.action === 'stop'), true);
+// teardown() resets renderedSection even after close() already set open = false.
+window.FlowSettings.select('everyday', context, false, false);
+page.render({mic: {current: 'Mic', devices: []}, send: {}, this_mac: {}, pill: {}}, context);
+window.FlowSettings.close(context);
+window.FlowSettings.close(null);
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(STATIC / "settings.js"), str(STATIC / "settings_listening.js")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)

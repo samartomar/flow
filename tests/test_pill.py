@@ -1726,8 +1726,19 @@ class TestPillHardeningRegressions(unittest.TestCase):
         p.geometry.assert_not_called()
         p._on_press(mock.Mock(x_root=100, y_root=100))
         self.assertIsNone(p._press_at)
+        # Real Tk order: <B1-Motion> after _on_press must STILL not drag the pill!
+        bindings["<B1-Motion>"](mock.Mock(x_root=160, y_root=160))
+        p.geometry.assert_not_called()
         p._on_release()
         p._toggle.assert_not_called()
+        # Next background click is NOT blocked even if a popup swallowed <ButtonRelease-1>.
+        mark_hit(mock.Mock())
+        p._on_press(mock.Mock(x_root=100, y_root=100))
+        self.assertTrue(p._press_control)
+        p._on_press(mock.Mock(x_root=100, y_root=100))
+        self.assertFalse(p._press_control)
+        self.assertIsNotNone(p._press_at)
+        p._press_at = None
 
         # Also drag ignores when _press_talking is True.
         p._hit_control = False

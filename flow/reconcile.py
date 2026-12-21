@@ -9,13 +9,23 @@ from .google_drive import SignInError
 MAX_TOMBSTONES = 512
 
 
+class Revisions(dict):
+    """Per-key vector clocks plus the compacted tombstone floor from Drive."""
+
+    def __init__(self, mapping=(), floor=None):
+        super().__init__(mapping)
+        self.floor = dict(floor or {})
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
-def publication(values, clocks):
+def publication(values, clocks, floor=None):
     data = dict(version=1, settings=portable.document(dict(sorted(values.items()))), clocks=clocks,
                 deleted=sorted(k for k, v in values.items() if v is None))
+    if floor:
+        data["floor"] = floor
     return data | {"checksum": digest(data)}
 
 
@@ -30,6 +40,7 @@ def _join(clocks):
 def read(files, validate):
     """Discard only dominated revisions. Concurrent children remain alternatives."""
     entries = {}
+    floors = []
     for _, file in sorted(files.items()):
         if not isinstance(file, dict) or "checksum" not in file:
             raise ValueError("Invalid publication")
@@ -40,7 +51,14 @@ def read(files, validate):
         values = portable.flatten(data["settings"])
         values.update(dict.fromkeys(data["deleted"]))
         clocks = data["clocks"]
-        if (values.keys() != clocks.keys() or publication(values, clocks) != file
+        floor = data.get("floor")
+        if floor is not None:
+            if not isinstance(floor, dict) or not floor or any(
+                    not isinstance(dev, str) or not dev or type(n) is not int or n < 1
+                    for dev, n in floor.items()):
+                raise ValueError("Invalid publication")
+            floors.append(floor)
+        if (values.keys() != clocks.keys() or publication(values, clocks, floor) != file
                 or type(data["version"]) is not int):
             raise ValueError("Invalid publication")
         for key, value in values.items():
@@ -60,7 +78,7 @@ def read(files, validate):
                 heads.append(value)
         alternatives[key] = heads
         revisions[key] = _join(c for _, c in versions)
-    return alternatives, revisions
+    return alternatives, Revisions(revisions, _join(floors))
 
 
 def merge(state, local, remote, clocks, categories, choices):
@@ -70,14 +88,19 @@ def merge(state, local, remote, clocks, categories, choices):
         if portable.category(key) in categories and local.get(key) == portable.DEFAULTS.get(key):
             local[key] = None
     device = state.get("device") or secrets.token_hex(16)
+    gc_floor = dict(getattr(clocks, "floor", {}) or {})
     values, conflicts = {}, []
     for key in dict.fromkeys([*local, *remote, *previous]):
         options = remote.get(key, [])
         revision = clocks.get(key, {})
+        compacted = False
         if key in previous and _join([previous[key], revision]) != revision:
-            raise SignInError(
-                "Drive is missing an older sync revision. Disconnect and reconnect to Google to resync."
-            )
+            if not revision and gc_floor and _join([previous[key], gc_floor]) == gc_floor:
+                compacted = True
+            else:
+                raise SignInError(
+                    "Drive is missing an older sync revision. Disconnect and reconnect to Google to resync."
+                )
         if (portable.category(key) not in categories or key in state.get("excluded", [])
                 or key in portable.FIELDS and key not in local):
             if portable.category(key) not in categories and len(options) > 1:
@@ -85,6 +108,10 @@ def merge(state, local, remote, clocks, categories, choices):
             if options:
                 values[key] = options[0]
             continue
+        if compacted and key not in local:
+            continue
+        if compacted:
+            options = [None]
         changed = key in local and (key in state.get("resets", []) or
                                     key not in previous or local[key] != base.get(key))
         if changed and previous.get(key) == revision:
@@ -115,5 +142,7 @@ def merge(state, local, remote, clocks, categories, choices):
         excess = len(tombstones) - MAX_TOMBSTONES
         for doomed in evictable[:excess]:
             values.pop(doomed, None)
-            clocks.pop(doomed, None)
-    return publication(values, clocks), conflicts, device
+            doomed_clock = clocks.pop(doomed, None)
+            if doomed_clock:
+                gc_floor = _join([gc_floor, doomed_clock])
+    return publication(values, clocks, gc_floor), conflicts, device

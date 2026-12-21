@@ -39,3 +39,9 @@ class DirectLaunch(unittest.TestCase):
             for port in (51001, 52002):
                 eye.open_desktop(Mock())
                 self.assertEqual(launch.call_args.args[2], port)
+
+    def test_profile_sets_reasoning_effort_for_splash_port_8000(self):
+        from flow import desktop_native, desktop_splash
+
+        parsed = tomllib.loads(desktop_native.profile((desktop_splash.PORT, desktop_splash.MODEL)))
+        self.assertEqual(parsed["profiles"]["local"]["reasoning_effort"], "high")

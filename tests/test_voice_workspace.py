@@ -188,3 +188,15 @@ class ProviderEvents(unittest.TestCase):
             stream = AnswerStream(provider, seen.append, Conversation())
             stream.line(json.dumps(payload))
             self.assertFalse(stream.failed, (provider, payload))
+
+    def test_stray_non_json_stdout_is_ignored_without_failing_stream(self):
+        import json
+        from flow.voice_stream import AnswerStream
+
+        seen = []
+        stream = AnswerStream("claude", seen.append, Conversation())
+        stream.line("warning: debug banner on stdout")
+        self.assertFalse(stream.failed)
+        stream.line(json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Hello"}}}))
+        self.assertFalse(stream.failed)
+        self.assertEqual(seen, ["Hello"])

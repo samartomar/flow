@@ -48,6 +48,11 @@ class Route(NamedTuple):
 
 
 #: The six agents measured on 2026-12-04, keyed by `refine.Cli.name`.
+#: `claude-agent-acp` accepts `claudeCode.options.settingSources: []` to skip user hooks
+#: and settings; `codex-acp`, `kiro-cli`, `copilot`, `opencode`, and `kimi` have no
+#: documented clean-profile or no-persistence ACP flag/meta option (checked via CLI
+#: `--help`), and `Pool.invoke` / `Jobs._run` fail closed via `has_read_only_mode`
+#: whenever an agent offers no read-only mode.
 ROUTES: dict[str, Route] = {
     "claude": Route(("claude-agent-acp",), {"claudeCode": {"options": {"settingSources": []}}}),
     "codex": Route(("codex-acp",)),

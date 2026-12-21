@@ -457,6 +457,30 @@ class TestTheBridge(unittest.TestCase):
         q.get_nowait()()
         self.assertEqual(ran, [])
 
+    def test_close_before_queued_run_executes_raises_busy_instead_of_returning_none(self):
+        q = queue.SimpleQueue()
+        bridge = Bridge(q.put)
+        done = threading.Event()
+        errors = []
+
+        def worker():
+            try:
+                bridge.call(lambda: 42, timeout=5.0)
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        fn = q.get(timeout=2.0)
+        bridge.close()
+        fn()  # Drained after close(): sets done[0]=True without populating box["value"].
+        self.assertTrue(done.wait(2.0))
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], Busy)
+        self.assertIn("closing", str(errors[0]))
+
 
 # ------------------------------------------------------------------------------ API
 

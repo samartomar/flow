@@ -88,12 +88,13 @@ def glow(rect: tuple[int, int, int, int], screen: tuple[int, int, int, int] | No
 _PANEL_POS_CACHE: tuple[object, str | None] | None = None
 
 
-def _mac_panel_pos_param(mac_panel) -> str | None:
+def _mac_panel_params(mac_panel) -> tuple[str | None, bool]:
     global _PANEL_POS_CACHE
     cached = _PANEL_POS_CACHE
     if cached is not None and cached[0] is mac_panel:
         return cached[1]
     param_name: str | None = None
+    supports_batch = False
     try:
         params = inspect.signature(mac_panel).parameters
         for candidate in ("pos", "origin", "xy", "at"):
@@ -101,10 +102,19 @@ def _mac_panel_pos_param(mac_panel) -> str | None:
             if param is not None and param.kind != inspect.Parameter.VAR_KEYWORD:
                 param_name = candidate
                 break
+        supports_batch = all(
+            (p := params.get(name)) is not None and p.kind != inspect.Parameter.VAR_KEYWORD
+            for name in ("update", "screens", "windows")
+        )
     except (TypeError, ValueError):
         param_name = None
-    _PANEL_POS_CACHE = (mac_panel, param_name)
-    return param_name
+        supports_batch = False
+    _PANEL_POS_CACHE = (mac_panel, (param_name, supports_batch))
+    return param_name, supports_batch
+
+
+def _mac_panel_pos_param(mac_panel) -> str | None:
+    return _mac_panel_params(mac_panel)[0]
 
 
 class Outline:
@@ -148,11 +158,18 @@ class Outline:
                     _click_through(win, a, update=False)
         mac_panel = None
         pos_param = None
+        supports_batch = False
+        mac_snapshot = None
         if sys.platform == "darwin":
             from .ui import mac_panel as _mac_panel  # noqa: PLC0415
 
             mac_panel = _mac_panel
-            pos_param = _mac_panel_pos_param(mac_panel)
+            pos_param, supports_batch = _mac_panel_params(mac_panel)
+            if supports_batch:
+                from .ui import _mac_window_snapshot as _mac_snapshot  # noqa: PLC0415
+
+                mac_snapshot = _mac_snapshot
+        pending_mac: list[tuple] = []
         for win, (x, y, w, h, _a) in zip(self._bars, pieces):
             if w <= 0 or h <= 0:
                 win.withdraw()
@@ -161,8 +178,21 @@ class Outline:
             win.deiconify()
             win.attributes("-topmost", True)
             if mac_panel is not None and win not in self._through:
+                pending_mac.append((win, x, y, w, h))
+        if pending_mac and mac_panel is not None:
+            screens = windows = None
+            if supports_batch:
+                try:
+                    self.root.update_idletasks()
+                except (tk.TclError, AttributeError):
+                    pass
+                if mac_snapshot is not None:
+                    screens, windows = mac_snapshot()
+            for win, x, y, w, h in pending_mac:
                 # Once a bar has a frame to be found by: the NSWindow is looked up by it.
                 extra = {pos_param: (x, y)} if pos_param else {}
+                if supports_batch:
+                    extra.update(update=False, screens=screens, windows=windows)
                 if mac_panel(win, (w, h), ignore_mouse=True, **extra):
                     self._through.add(win)
         self._rect = rect

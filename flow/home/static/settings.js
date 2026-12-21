@@ -162,12 +162,12 @@
     setTimeout(() => { observer.disconnect(); navObserver.disconnect(); }, 5000);
   };
   const teardown = () => {
+    renderedSection = "";
+    pendingFocus = "";
     if (!open && !layer) return;
     sections[selected]?.leave?.();
     open = false;
     layer = null;
-    renderedSection = "";
-    pendingFocus = "";
     setChromeInert(false, false);
   };
   const close = (context = shared) => {

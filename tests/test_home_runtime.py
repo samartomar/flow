@@ -352,3 +352,8 @@ const context = {
         fmt_js = (STATIC / "note_format.js").read_text(encoding="utf-8")
         self.assertIn('execCommand?.("delete"', fmt_js)
         self.assertIn('syncTypography', fmt_js)
+
+        history_js = (STATIC / "history.js").read_text(encoding="utf-8")
+        self.assertNotIn('tabindex="0"', history_js)
+        self.assertIn("failureSignature = JSON.stringify(live.failures);", app_js)
+        self.assertIn("recoveryMode = false;\n        failureSignature = \"\";", app_js)

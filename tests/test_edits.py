@@ -847,10 +847,15 @@ class TestRegressionSplit2(unittest.TestCase):
 
     def test_dictate_mode_gates_mode_specific_verbs(self):
         for utterance in ("go do it", "hand it off", "use that answer",
-                          "wrap up", "keep note", "note that the API is red"):
+                          "wrap up", "keep note", "note that the API is red",
+                          "Also, let's check", "One more thing, please",
+                          "On top of that, we should wait",
+                          "follow up: and add the logs", "and also check"):
             with self.subTest(utterance=utterance):
                 self.assertEqual(plan(utterance, "", mode="dictate").kind, "append")
                 self.assertEqual(plan(utterance, "draft text", mode="dictate").kind, "append")
+        self.assertEqual(plan("Also, add the logs", "", mode="refine").kind, "followup")
+        self.assertEqual(plan("follow up: add the logs", "", mode="converse").kind, "followup")
 
     def test_precomputed_tables_exist(self):
         from flow import edits

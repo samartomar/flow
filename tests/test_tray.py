@@ -729,3 +729,21 @@ class TestTrayHardeningAndThreadSafety(unittest.TestCase):
         p._open_home.assert_called_once_with("notes")
         p.hide_to_tray.assert_called_once_with()
 
+    def test_zero_hwnd_skips_post_message_in_health_notify_and_withdraw(self):
+        icon = tray.Tray.__new__(tray.Tray)
+        icon.hwnd = 0
+        icon.health = "ready"
+        icon.failure = None
+        icon.title = "Flow"
+        icon._notification_code = ""
+        icon._notification_action = ""
+        icon._pending_balloon = ("", "", 0)
+        icon._lock = mock.MagicMock()
+        icon._on_tray_thread = lambda: False
+        user32 = mock.Mock()
+        with mock.patch.object(tray, "_user32", return_value=user32):
+            icon.set_health("needs_you", {"code": "mic_gone", "sentence": "No mic", "fix": {"action": "open"}})
+            icon.notify({"code": "core_crashed", "sentence": "Stopped", "fix": {"action": "restart"}})
+            icon.withdraw("core_crashed")
+        user32.PostMessageW.assert_not_called()
+

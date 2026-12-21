@@ -801,6 +801,18 @@ class TestMouseAndHeadsetHolds(unittest.TestCase):
         keys.chord = second
         self.assertEqual(second.riders, [ask])
         self.assertEqual(first.riders, [])
+        btn = ButtonHold(keys.presses, "mouse4")
+        with mock.patch.object(ask, "start") as ask_start:
+            keys.replace_chord(btn)
+            ask_start.assert_called_once_with()
+            self.assertEqual(btn.riders, [])
+            third = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+            keys.replace_chord(third)
+            self.assertEqual(third.riders, [])
+            third.riders.append(ask)
+            keys.replace_chord(None)
+            self.assertEqual(third.riders, [])
+            self.assertEqual(ask_start.call_count, 2)
 
     def test_lazy_mouse_hook_and_selective_keyboard_hook(self):
         fake = FakeUser32()

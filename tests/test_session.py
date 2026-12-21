@@ -798,6 +798,24 @@ class TestSplit2SessionRegressions(unittest.TestCase):
         self.assertTrue(paste_unfit("ok \U0001F44D"))
         self.assertTrue(piece_unfit("ok cafe\u0301"))
 
+    def test_start_refine_catches_unexpected_exception_and_unwedges_refining(self):
+        from flow.session import State
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        s.draft.set("hello world")
+        with mock.patch("flow.session.refine", side_effect=RuntimeError("boom")):
+            s._start_refine("make it shorter")
+            deadline = time.perf_counter() + 3.0
+            while s._refine_op is not None and time.perf_counter() < deadline:
+                s.pump_results()
+                time.sleep(0.01)
+        self.assertIsNone(s._refine_op)
+        self.assertEqual(s.state, State.DRAFT)
+        self.assertTrue(s._refine_failed)
+        errors = [e.text for e in s.events() if e.kind == "error"]
+        self.assertTrue(any("refine error: boom" in err for err in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -227,6 +227,16 @@ class Jobs:
                 self._end(job, FAILED, f"{job.agent} offers no mode that edits and still asks")
                 job._stop.set()
                 return True
+        if not (q.plan and not pick.allows):
+            changed = False
+            with self._lock:
+                if job.open and job.question is None and job.state == NEEDS_YOU:
+                    if q.plan and pick.allows:
+                        job.phase = "edit"
+                    job.state = WORKING
+                    changed = True
+            if changed:
+                self._changed(job)
         try:
             agent.reply(q.rid, {"outcome": {"outcome": "selected", "optionId": pick.id}})
         except acp.AgentError as exc:
@@ -238,15 +248,6 @@ class Jobs:
             self._end(job, STOPPED, "you turned the plan down")
             job._stop.set()
             return True
-        changed = False
-        with self._lock:
-            if job.open:
-                if q.plan and pick.allows:
-                    job.phase = "edit"
-                job.state = WORKING
-                changed = True
-        if changed:
-            self._changed(job)
         return True
 
     def stop(self, num: int) -> bool:

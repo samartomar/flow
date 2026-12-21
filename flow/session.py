@@ -721,7 +721,7 @@ class DecodeWorker:
         with self._cv:
             out = list(self._out)
             self._out.clear()
-            return out
+        return out
 
     def take_timings(self) -> list[tuple[str, float]]:
         """Return and clear recorded decode durations.
@@ -735,7 +735,7 @@ class DecodeWorker:
         with self._cv:
             out = list(self.timings)
             self.timings.clear()
-            return out
+        return out
 
     def close(self, timeout: float = JOIN_SEC) -> None:
         """Signal, then wait a bounded moment for the thread to actually leave.
@@ -848,7 +848,7 @@ class Draft:
     #: this is how the caller can tell without keeping a copy of it.
     revision: int = 0
     _history: list[str] = field(default_factory=list)
-    held_since: float | None = field(default=None, init=False, compare=False)
+    _on_clear: object = field(default=None, init=False, repr=False, compare=False)
     MAX_HISTORY = 30
     #: R8: 30 snapshots of a very long draft is the one place undo can quietly become
     #: megabytes, so the history is bounded by total characters as well as by count.
@@ -897,6 +897,8 @@ class Draft:
         out = self.text
         self._remember()
         self.text = ""
+        if callable(self._on_clear):
+            self._on_clear()
         return out
 
 
@@ -1154,6 +1156,7 @@ class Session:
         self._switching_to: tuple[str, str] | None = None
         self._engine_result: dict | None = None
         self.draft = Draft()
+        self.draft._on_clear = self._invalidate_rescue
         #: P6: what has already been sent. Send appends here instead of erasing, so a
         #: follow-up has something to follow.
         self.thread = Thread()
@@ -3051,6 +3054,14 @@ class Session:
                 self._finalise()
             self._eligible_blocks += 1
 
+        if (
+            self._trigger_pending is not None
+            and self.gate.speaking
+            and self._utter
+            and self._utter_sec() > TRIGGER_MAX_SEC
+        ):
+            self._trigger_pending = None
+
         # A send trigger the partial decoder heard, once the speaker has stopped. The
         # utterance is spent here — no final, no hangover — because the final would be
         # a slower way of hearing the same word. See `TRIGGER_QUIET_BLOCKS`.
@@ -3103,9 +3114,12 @@ class Session:
             or not self.draft.text
             or self._utter_sec() > TRIGGER_MAX_SEC
         ):
+            self._trigger_pending = None
             return
         if plan(text, self.draft.text, self.send_words).kind == "send_trigger":
             self._trigger_pending = text
+        else:
+            self._trigger_pending = None
 
     def _finalise(self) -> None:
         if not self._utter:
@@ -3950,6 +3964,21 @@ class Session:
         if self._handed and self._handed[0] == text:
             self._kept_run = None
 
+    def _invalidate_rescue(self) -> None:
+        self._post_hoc = None
+        self._pending_rescue = None
+
+    def clear_draft(self) -> str:
+        """Clear the draft and invalidate any pending post-hoc rescue or refine state."""
+        self._post_hoc = None
+        self._pending_rescue = None
+        self._refine_failed = False
+        self._last_append = None
+        self._settled_at = None
+        text = self.draft.clear()
+        self._after_draft_change()
+        return text
+
     @property
     def last_handed(self) -> str:
         """What Paste last pastes: the newest thing a Send handed over.
@@ -3972,6 +4001,8 @@ class Session:
         if not last:
             self._emit("note", "nothing sent yet")
             return
+        self._post_hoc = None
+        self._pending_rescue = None
         if self.draft.text:
             # Never silently discard what is on screen to make room for history.
             self.draft.append(last)
@@ -5529,14 +5560,17 @@ class Session:
 
         def work() -> None:
             passed_over: list[str] = []
-            result = refine(
-                before, instruction, cwd=self._refine_cwd, polish=polish,
-                context=context, cancel=self._cancel,
-                timeout=self._cli_timeout, **route,
-                skipped=passed_over, app=app, kind=wanted, name=signed,
-                instructions=styled,
-                health=self.cli_health, use_acp=self.use_acp,
-            )
+            try:
+                result = refine(
+                    before, instruction, cwd=self._refine_cwd, polish=polish,
+                    context=context, cancel=self._cancel,
+                    timeout=self._cli_timeout, **route,
+                    skipped=passed_over, app=app, kind=wanted, name=signed,
+                    instructions=styled,
+                    health=self.cli_health, use_acp=self.use_acp,
+                )
+            except Exception as exc:
+                result = (None, f"refine error: {exc}")
             with self._refine_lock:
                 self._refine_result = (op, revision, result, tuple(passed_over))
 
@@ -5613,6 +5647,8 @@ class Session:
             self.diag.write("stale", op=op, route="refine")
             self._emit("note", "discarded a stale rewrite — the draft moved on")
         else:
+            self._post_hoc = None
+            self._pending_rescue = None
             self.draft.set(revised)
             self._emit("note", done)
         self._after_draft_change()
