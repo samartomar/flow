@@ -18,10 +18,69 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write # `gh release create` writes to the repo's Releases
+  contents: read
 
 jobs:
+  gate:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+
+      - name: The tag and the version have to be the same number
+        shell: bash
+        run: |
+          version=$(uv run --no-project --python 3.12 python -c \
+            "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          tag="${GITHUB_REF_NAME#v}"
+          echo "pyproject says $version, the tag says $tag"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match pyproject version $version"
+            exit 1
+          fi
+
+      - name: A published release is not rebuilt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
+          $have = gh release view $env:GITHUB_REF_NAME --json assets,isDraft --jq 'select(.isDraft | not) | .assets[].name' 2>&1
+          $viewCode = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($viewCode -ne 0) {
+            $errText = ($have | Out-String)
+            if ($errText -notmatch 'release not found|not found|HTTP 404') {
+              throw "gh release view failed (exit $viewCode): $errText"
+            }
+            $have = @()
+          }
+          if ($viewCode -eq 0 -and ($have -contains "flow-windows-x64.zip.sha256")) {
+            throw "$env:GITHUB_REF_NAME is out with its checksum, which the package manifests pin - cut a new version, or delete this release first if replacing it is really meant"
+          }
+          exit 0
+
+      - name: Audit locked dependencies and runtime manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv export --frozen --all-extras --all-groups --no-emit-project -o "$RUNNER_TEMP/locked-all.txt"
+          uvx pip-audit --disable-pip --strict -r "$RUNNER_TEMP/locked-all.txt"
+          uvx pip-audit --disable-pip --strict -r flow/live-requirements.txt
+          uvx pip-audit --disable-pip --strict -r flow/voice-requirements.txt
+          uvx pip-audit --disable-pip --strict -r flow/edge-requirements.txt
+
+      - name: The gate
+        run: uv run --locked python -m unittest discover -s tests
+
   release:
+    needs: gate
+    permissions:
+      contents: write # `gh release create` writes to the repo's Releases
     runs-on: windows-latest # the only platform Flow runs on, so the only one it builds on
     steps:
       # Pinned to commit SHAs for the reason `ci.yml` gives: a tag is mutable, and this

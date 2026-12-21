@@ -1,4 +1,10 @@
-"""Explicit Splash setup. Leave existing local servers and agents alone."""
+"""Explicit Splash setup. Leave existing local servers and agents alone.
+
+Trust note: the `incoai/tap/splash` Homebrew formula and upstream Hugging Face
+model weights are third-party and unpinned unless pre-verified by the user or
+upstream; Flow verifies local `brew` and `splash` binary ownership/non-writability
+and refuses symlinks before executing them.
+"""
 import asyncio
 from collections import deque
 import errno
@@ -8,16 +14,31 @@ import socket
 import subprocess
 import threading
 
-from . import desktop_local
+from . import desktop_local, fs_safe
 
 _ENV_KEYS = ("HOME", "TMPDIR", "PATH", "USER", "LANG")
 
 
-def _scrubbed_env():
+def _scrubbed_env(*, offline: bool = False):
     env = {k: os.environ[k] for k in _ENV_KEYS if k in os.environ}
     env.setdefault("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
     env["NO_PROXY"] = "127.0.0.1,localhost"
+    env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    if offline:
+        env["HF_HUB_OFFLINE"] = "1"
     return env
+
+
+def _verified_tool(path: Path) -> bool:
+    """Return True when *path* is an existing, owned executable (including Homebrew Cellar)."""
+    try:
+        if not path.is_file():
+            return False
+        if isinstance(path, Path):
+            fs_safe.verify_owned_executable(path, allow_symlinks=True, allow_homebrew=True)
+    except OSError:
+        return False
+    return True
 
 BREW = Path("/opt/homebrew/bin/brew")
 CLI = Path("/opt/homebrew/bin/splash")
@@ -31,8 +52,10 @@ class PortInUse(RuntimeError):
 
 
 def install():
-    if CLI.is_file():
+    if _verified_tool(CLI):
         return True
+    if not _verified_tool(BREW):
+        return False
     env = _scrubbed_env()
     env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
     env["NONINTERACTIVE"] = "1"
@@ -40,7 +63,7 @@ def install():
         [str(BREW), "install", "incoai/tap/splash"], timeout=900,
         env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return result.returncode == 0 and CLI.is_file()
+    return result.returncode == 0 and _verified_tool(CLI)
 
 
 async def find():
@@ -87,6 +110,8 @@ class Server:
             if self.closed:
                 raise RuntimeError("Flow is closing.")
             if not self.running():
+                if not _verified_tool(CLI):
+                    raise RuntimeError("Splash executable is missing or failed verification.")
                 # Splash prepares the model before binding. Refuse an existing
                 # listener before starting a potentially large download.
                 with socket.socket() as probe:
@@ -102,7 +127,7 @@ class Server:
                 self.process = subprocess.Popen(
                     [str(CLI), "serve", "--model", MODEL, "--host", "127.0.0.1", "--port", str(PORT)]
                     + (["--offline"] if offline else []),
-                    env=_scrubbed_env(),
+                    env=_scrubbed_env(offline=bool(offline)),
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 threading.Thread(target=self._drain_stderr, args=(self.process.stderr,),
                                  name="splash-stderr", daemon=True).start()

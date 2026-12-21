@@ -1479,6 +1479,28 @@ class TestHistoryHardeningAndPerf(unittest.TestCase):
         self.assertEqual([e["text"] for e in h.entries(limit=2)], ["item 4", "item 3"])
         self.assertEqual(h.entries(limit=0), [])
 
+    def test_sec23_rewrite_temp_cleanup_and_history_clear_clears_recent_dictation(self):
+        h = kept(self)
+        h.add(DICTATED, "one")
+        h.flush()
+        orphan = h.path.parent / f".{h.path.name}.stale.tmp"
+        orphan.write_text("leftover", encoding="utf-8")
+        self.assertTrue(h.forget())
+        self.assertFalse(orphan.exists())
+
+        hp = Pumped(self, choice=KEEP)
+        hp.session._recent.extend([
+            ("said", "dictated words"),
+            ("asked", "asked question"),
+            ("answer", "kept answer"),
+        ])
+        status, _ = hp.call("/api/history/clear", {})
+        self.assertEqual(status, 200)
+        self.assertNotIn("said", [kind for kind, _text in hp.session.recent])
+        self.assertNotIn("dictated words", [text for _kind, text in hp.session.recent])
+        self.assertIn("asked question", [text for _kind, text in hp.session.recent])
+        self.assertIn("kept answer", [text for _kind, text in hp.session.recent])
+
 
 class TestContinueInFlow(unittest.TestCase):
     def test_asks_footer_carries_the_conversation_to_the_page(self):

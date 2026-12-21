@@ -46,6 +46,8 @@ import AVFoundation
 import AppKit
 import ApplicationServices
 import CryptoKit
+import Darwin
+import Security
 import WebKit
 import UserNotifications
 
@@ -153,30 +155,85 @@ final class Core {
     private var pendingReplies: Set<String> = []
     private var queuedRequests: [String] = []
     private(set) var ready = false
+    private var ipcNonce = ""
     var onSend: ((String) -> Void)?
+
+    private func openPrivateLog() -> FileHandle? {
+        var dirSt = Darwin.stat()
+        if Darwin.lstat(flowHome, &dirSt) == 0 {
+            guard (dirSt.st_mode & S_IFMT) == S_IFDIR, dirSt.st_uid == Darwin.getuid() else {
+                return nil
+            }
+            if (dirSt.st_mode & 0o077) != 0 {
+                _ = Darwin.chmod(flowHome, 0o700)
+            }
+        } else {
+            do {
+                try FileManager.default.createDirectory(
+                    atPath: flowHome,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            } catch {
+                return nil
+            }
+            guard Darwin.lstat(flowHome, &dirSt) == 0,
+                  (dirSt.st_mode & S_IFMT) == S_IFDIR,
+                  dirSt.st_uid == Darwin.getuid() else {
+                return nil
+            }
+        }
+        var logSt = Darwin.stat()
+        if Darwin.lstat(logPath, &logSt) == 0 {
+            guard (logSt.st_mode & S_IFMT) == S_IFREG else {
+                return nil
+            }
+            if logSt.st_size > 1_000_000 {
+                _ = Darwin.unlink(logPath)
+            }
+        }
+        let fd = Darwin.open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return nil }
+        var fst = Darwin.stat()
+        guard Darwin.fstat(fd, &fst) == 0,
+              (fst.st_mode & S_IFMT) == S_IFREG,
+              fst.st_uid == Darwin.getuid() else {
+            _ = Darwin.close(fd)
+            return nil
+        }
+        if (fst.st_mode & 0o077) != 0 {
+            _ = Darwin.fchmod(fd, 0o600)
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    private static func makeNonce() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        var rng = SystemRandomNumberGenerator()
+        return String(format: "%016llx%016llx", rng.next(), rng.next())
+    }
 
     func start(repo: String) -> String? {
         pending.removeAll()
         pendingReplies.removeAll()
         queuedRequests.removeAll()
         ready = false
+        ipcNonce = Self.makeNonce()
         let python = repo + "/.venv/bin/python"
         guard FileManager.default.isExecutableFile(atPath: python) else {
             return "No Python at \(python). Run `uv sync` in \(repo)."
         }
-        if let size = (try? FileManager.default.attributesOfItem(atPath: logPath))?[.size] as? Int,
-           size > 1_000_000 {
-            try? FileManager.default.removeItem(atPath: logPath)
-        }
-        FileManager.default.createFile(atPath: logPath, contents: nil) // no-op if it exists
-        let log = FileHandle(forWritingAtPath: logPath)
-        log?.seekToEndOfFile()
+        let log = openPrivateLog()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: python)
         p.arguments = ["-m", "flow"]
         p.currentDirectoryURL = URL(fileURLWithPath: repo)
         var env = ProcessInfo.processInfo.environment
         env["FLOW_APP"] = "1"
+        env["FLOW_APP_NONCE"] = ipcNonce
         // The key helper built into this app (`keys_mac.bundled`): used while it matches
         // the repo's source, so a first launch needs no Swift toolchain.
         let keys = Bundle.main.bundlePath + "/Contents/MacOS/flow-keys"
@@ -217,6 +274,25 @@ final class Core {
         return nil
     }
 
+    private func handleLine(_ line: String, log: FileHandle?) {
+        let prefix = "@flow-app "
+        if line.hasPrefix(prefix) {
+            let rest = String(line.dropFirst(prefix.count))
+            if !ipcNonce.isEmpty {
+                let auth = ipcNonce + " "
+                if rest.hasPrefix(auth) {
+                    onLine(String(rest.dropFirst(auth.count)))
+                    return
+                }
+                try? log?.write(contentsOf: Data((line + "\n").utf8))
+                return
+            }
+            onLine(rest)
+        } else {
+            try? log?.write(contentsOf: Data((line + "\n").utf8))
+        }
+    }
+
     private func take(_ chunk: Data, log: FileHandle?) {
         if !chunk.isEmpty {
             pending.append(chunk)
@@ -224,21 +300,13 @@ final class Core {
         while let nl = pending.firstIndex(of: 0x0A) {
             let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
             pending.removeSubrange(pending.startIndex...nl)
-            if line.hasPrefix("@flow-app ") {
-                onLine(String(line.dropFirst("@flow-app ".count)))
-            } else {
-                try? log?.write(contentsOf: Data((line + "\n").utf8))
-            }
+            handleLine(line, log: log)
         }
         if chunk.isEmpty {
             if !pending.isEmpty {
                 let line = String(decoding: pending, as: UTF8.self)
                 pending.removeAll()
-                if line.hasPrefix("@flow-app ") {
-                    onLine(String(line.dropFirst("@flow-app ".count)))
-                } else {
-                    try? log?.write(contentsOf: Data((line + "\n").utf8))
-                }
+                handleLine(line, log: log)
             }
             try? log?.close()
         }
@@ -359,22 +427,33 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
         return page == "notes" && section == "editor"
     }
 
+    func resetOrigin() {
+        expectedOrigin = nil
+    }
+
     /// Open at `url`, or bring the open window forward: the core moves the page itself
     /// (`take_navigate`), so a window on screen keeps what it shows.
     func show(_ url: String) {
-        if let u = URL(string: url),
-           let scheme = u.scheme?.lowercased(), ["http", "https"].contains(scheme),
-           let host = u.host?.lowercased(), ["127.0.0.1", "localhost"].contains(host) {
-            expectedOrigin = (scheme: scheme, host: host, port: u.port)
+        guard let u = URL(string: url),
+              let scheme = u.scheme?.lowercased(), scheme == "http",
+              let host = u.host?.lowercased(), ["127.0.0.1", "localhost"].contains(host),
+              let port = u.port else {
+            return
         }
-        if let target = URL(string: url), let current = web.url, !recovering,
-           isNotesEditorFragment(current.fragment), isNotesEditorFragment(target.fragment),
-           target.scheme == current.scheme, target.host == current.host, target.port == current.port {
+        if let expected = expectedOrigin {
+            guard expected.scheme == scheme, expected.host == host, expected.port == port else {
+                return
+            }
+        } else {
+            expectedOrigin = (scheme: scheme, host: host, port: port)
+        }
+        if let current = web.url, !recovering,
+           isNotesEditorFragment(current.fragment), isNotesEditorFragment(u.fragment),
+           scheme == current.scheme?.lowercased(), host == current.host?.lowercased(), port == current.port {
             bringForward()
             return
         }
-        if !window.isVisible || web.url == nil || recovering || web.url?.absoluteString != url,
-           let u = URL(string: url) {
+        if !window.isVisible || web.url == nil || recovering || web.url?.absoluteString != url {
             recovering = false
             web.load(URLRequest(url: u))
         }
@@ -698,6 +777,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
     func startCore() {
         stopped = nil
+        home.resetOrigin()
         guard let repo = repoPath() else {
             stopped = "Flow does not know where its folder is. Run scripts/build_mac_app.py again."
             return

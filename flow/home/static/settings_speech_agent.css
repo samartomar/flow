@@ -80,6 +80,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.settings-project-trust { padding: 0 12px 8px 42px; }
+.settings-project-trust[hidden] { display: none; }
 .settings-project-path-compact { display: none; }
 html[data-flow-text-size="200"] .settings-project-path-full { display: none; }
 html[data-flow-text-size="200"] .settings-project-path-compact { display: block; }

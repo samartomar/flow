@@ -102,11 +102,14 @@ from __future__ import annotations
 import atexit
 import contextlib
 import hashlib
+import hmac
 import http.client
 import importlib.util
+import inspect
 import io
 import math
 import os
+import secrets
 import shutil
 import stat
 import socket
@@ -125,7 +128,7 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
-from . import SAMPLE_RATE
+from . import SAMPLE_RATE, fs_safe
 from .asr import DROP_HISTORY, Drop
 from .clean import apply_vocabulary, clean_speech, invented_reason, normalise
 from .dev_vocab import DevVocabCorrector
@@ -463,7 +466,17 @@ def cuda_dirs() -> list[str]:
     from .asr import _wheel_dll_dirs
 
     # shutil.which uses PATHEXT on Windows, which normally omits .DLL.
-    path_dirs = [entry.strip('"') for entry in os.get_exec_path() if entry.strip('"')]
+    cwd_real = os.path.realpath(os.getcwd())
+    path_dirs: list[str] = []
+    for raw_entry in os.get_exec_path():
+        entry = raw_entry.strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        if sys.platform == "win32" and not os.path.splitdrive(entry)[0]:
+            continue
+        if os.path.realpath(entry) == cwd_real:
+            continue
+        path_dirs.append(entry)
     found: dict[str, str] = {}
     setup_dirs = [str(Path(sys.executable).parent / "cuda")] if getattr(sys, "frozen", False) else []
     for directory in setup_dirs + _wheel_dll_dirs() + path_dirs:
@@ -594,8 +607,25 @@ def runtime_present(backend: str) -> bool:
         return False
 
 
+def _expected_runtime_sha256(exe: Path) -> str | None:
+    """Return pinned SHA-256 when *exe* is one of Flow's managed parakeet-server paths."""
+    try:
+        resolved = exe.resolve(strict=False)
+    except OSError:
+        resolved = exe
+    for backend, runtime in RUNTIMES.items():
+        candidate = runtime_dir(backend) / runtime.exe
+        try:
+            if exe == candidate or resolved == candidate.resolve(strict=False):
+                return runtime.exe_sha256
+        except OSError:
+            if exe == candidate:
+                return runtime.exe_sha256
+    return None
+
+
 def verify_runtime(backend: str) -> Path:
-    """The helper's path, once its SHA-256 has been checked against the pinned one.
+    """The helper's path, once its ownership, permissions, and SHA-256 have been checked.
 
     Run before **every** launch. Hashing the 170 MB CUDA executable takes about 0.2 s
     (measured, warm cache), which is cheap beside the seconds the load costs, and the
@@ -603,14 +633,48 @@ def verify_runtime(backend: str) -> Path:
     """
     runtime = RUNTIMES[backend]
     exe = runtime_dir(backend) / runtime.exe
+    if fs_safe.is_link(exe) or fs_safe.is_link(exe.parent):
+        raise NotAvailable(f"{runtime.exe} cannot be a symbolic link - not running it. "
+                           f"Delete {exe.parent} and download it again")
     if not runtime_present(backend):
         raise NotAvailable(f"the GPU helper is not installed yet ({exe})")
+    if os.name == "posix" and not runtime.exe.endswith(".exe"):
+        try:
+            fs_safe.verify_owned_executable(exe, expected_sha256=runtime.exe_sha256)
+            return exe
+        except OSError as exc:
+            if "digest mismatch" in str(exc):
+                raise NotAvailable(
+                    f"{runtime.exe} does not match the release it was downloaded from "
+                    f"- not running it. Delete {exe.parent} and download it again"
+                ) from exc
+            raise NotAvailable(f"the GPU helper failed verification ({exc})") from exc
+    if os.name == "posix":
+        try:
+            st = exe.stat()
+            pst = exe.parent.stat()
+            uid = os.getuid()
+            if st.st_uid not in (uid, 0) or pst.st_uid not in (uid, 0):
+                raise OSError("Executable has untrusted owner")
+            if (st.st_mode & 0o022) != 0 or (pst.st_mode & 0o022) != 0:
+                raise OSError("Executable or parent directory is group- or world-writable")
+        except OSError as exc:
+            raise NotAvailable(f"the GPU helper failed verification ({exc})") from exc
     try:
-        with open(exe, "rb") as handle:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        fd = os.open(exe, fs_safe._nofollow_read_flags())
+        fd_owned = False
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("Not a regular file")
+            with os.fdopen(fd, "rb") as handle:
+                fd_owned = True
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        finally:
+            if not fd_owned:
+                fs_safe._close_quietly(fd)
     except OSError as exc:
         raise NotAvailable(f"could not read the GPU helper: {exc}") from exc
-    if digest != runtime.exe_sha256:
+    if not hmac.compare_digest(digest.lower(), runtime.exe_sha256.lower()):
         raise NotAvailable(f"{runtime.exe} does not match the release it was downloaded from "
                            f"- not running it. Delete {exe.parent} and download it again")
     return exe
@@ -657,18 +721,35 @@ def variant_dir(key: str) -> Path:
     return MODELS_DIR / VARIANTS[key].name
 
 
-def model_present(key: str, model_dir: Path | None = None) -> bool:
+_SMALL_MODEL_FILE_MAX_BYTES = 10 * 1024 * 1024
+
+
+def model_present(key: str, model_dir: Path | None = None, *,
+                  verify_small_hashes: bool = False) -> bool:
     """Whether every file of variant `key` is in its directory, at exactly the right size.
     For the GPU build that includes the helper for the backend this PC would use.
 
-    By size and not merely by existence: a file cut short is the one failure `fetch()`'s
-    atomic rename cannot see on a disk that filled up later or was edited by hand.
+    Refuses symlinks/junctions on `root` and every model file. When
+    `verify_small_hashes` is True (used at CPU load time), also verifies SHA-256 for
+    small metadata/preprocessor files (`<= 10 MiB`), while keeping fast exact byte-size
+    checks for multi-hundred-MB `.onnx` weights.
     """
     root = Path(model_dir) if model_dir else variant_dir(key)
+    if fs_safe.is_link(root):
+        return False
     try:
-        files = all((root / f.name).is_file() and (root / f.name).stat().st_size == f.size
-                    for f in VARIANTS[key].files)
-    except OSError:
+        if not root.is_dir():
+            return False
+        for f in VARIANTS[key].files:
+            path = root / f.name
+            if fs_safe.is_link(path) or not path.is_file() or path.stat().st_size != f.size:
+                return False
+            if verify_small_hashes and f.size <= _SMALL_MODEL_FILE_MAX_BYTES:
+                data = fs_safe.open_read_nofollow(path, max_bytes=_SMALL_MODEL_FILE_MAX_BYTES)
+                if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), f.sha256.lower()):
+                    return False
+        files = True
+    except (OSError, ValueError):
         return False
     if not files or not is_gpu(key) or model_dir is not None:
         return files
@@ -1253,12 +1334,39 @@ def load_model(key: str, model_dir: Path | None = None, threads: int | None = No
         return start_helper(backend or gpu_backend()[0], model_dir, key=key)
     onnx_asr, onnxruntime = _import_runtime()
     root = Path(model_dir) if model_dir else variant_dir(key)
+    if fs_safe.is_link(root) or not root.is_dir():
+        raise NotAvailable(f"model directory missing or unsafe ({root})")
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = threads if threads else default_threads()
-    model = onnx_asr.load_model(
-        "nemo-parakeet-tdt-0.6b-v2" if key == "v2-int8" else ONNX_ASR_NAME,
-        path=root, quantization=VARIANTS[key].quantization,
-        sess_options=options, providers=["CPUExecutionProvider"])
+    model_name = "nemo-parakeet-tdt-0.6b-v2" if key == "v2-int8" else ONNX_ASR_NAME
+    manager_cls = getattr(getattr(onnx_asr, "loader", None), "Manager", None)
+    use_offline_manager = False
+    if manager_cls is not None and hasattr(manager_cls, "create_asr"):
+        try:
+            use_offline_manager = "offline" in inspect.signature(manager_cls.create_asr).parameters
+        except (TypeError, ValueError):
+            use_offline_manager = False
+    if use_offline_manager:
+        manager = manager_cls(sess_options=options, providers=["CPUExecutionProvider"])
+        model = manager.create_asr(
+            model_name,
+            local_dir=root,
+            quantization=VARIANTS[key].quantization,
+            offline=True,
+        )
+    else:
+        prev_offline = os.environ.get("HF_HUB_OFFLINE")
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        try:
+            model = onnx_asr.load_model(
+                model_name,
+                path=root, quantization=VARIANTS[key].quantization,
+                sess_options=options, providers=["CPUExecutionProvider"])
+        finally:
+            if prev_offline is None:
+                os.environ.pop("HF_HUB_OFFLINE", None)
+            else:
+                os.environ["HF_HUB_OFFLINE"] = prev_offline
     return model.with_timestamps()
 
 
@@ -1377,7 +1485,7 @@ class ParakeetTranscriber:
             self._loading = True
             try:
                 root = self._dir or variant_dir(self.variant)
-                if not model_present(self.variant, root):
+                if not model_present(self.variant, root, verify_small_hashes=True):
                     raise NotAvailable(f"model not downloaded yet ({root})")
                 self._model = load_model(self.variant, root, self._threads)
             finally:
@@ -1673,7 +1781,15 @@ def _reap_orphans(exe: Path) -> int:
 
 
 def _free_port() -> int:
-    """A port nothing is listening on, on the loopback interface only."""
+    """A randomized high loopback port nothing is listening on."""
+    for _ in range(16):
+        port = 49152 + secrets.randbelow(16384)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
@@ -1727,9 +1843,15 @@ class _Helper:
     (`--host`; the default is the same, and the docker image's is not): a dictation engine
     is not something to leave listening on the LAN. One request at a time, which is all a
     dictation session makes.
+
+    Upstream note: `parakeet.cpp` `parakeet-server` (`v0.6.1`) does not expose an
+    `--api-key` or auth-token flag, so local access relies on loopback binding, randomized
+    high ephemeral ports, pre-launch executable verification (`verify_owned_executable`),
+    and bounded 2 MiB JSON response reads.
     """
 
     ready_message = "listening on"
+    _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
     def __init__(self, exe: Path, model: Path, env_dirs: list[str] | None = None,
                  prefix: list[str] | None = None) -> None:
@@ -1778,6 +1900,14 @@ class _Helper:
                 raise
 
     def _start_once(self, timeout: float) -> None:
+        if not self.prefix:
+            try:
+                fs_safe.verify_owned_executable(
+                    self.exe,
+                    expected_sha256=_expected_runtime_sha256(self.exe),
+                )
+            except OSError as exc:
+                raise NotAvailable(f"could not start the GPU helper: {exc}") from exc
         self.port = _free_port()
         env = dict(os.environ)
         if self.env_dirs:
@@ -1856,7 +1986,9 @@ class _Helper:
                 conn.request("POST", "/v1/audio/transcriptions", body,
                              {"Content-Type": f"multipart/form-data; boundary={boundary}"})
                 answer = conn.getresponse()
-                payload = answer.read()
+                payload = answer.read(self._MAX_RESPONSE_BYTES + 1)
+                if len(payload) > self._MAX_RESPONSE_BYTES:
+                    raise NotAvailable("the GPU helper returned an oversized response")
             finally:
                 conn.close()
         except (OSError, http.client.HTTPException) as exc:

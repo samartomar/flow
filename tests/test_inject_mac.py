@@ -71,8 +71,8 @@ class Ran:
     def script(self) -> str:
         """The keystroke script, which is the last osascript that is not the query."""
         for argv, _stdin in reversed(self.calls):
-            if argv[0] == "/usr/bin/osascript" and not is_query(argv[-1]) \
-                    and not is_native_clipboard(argv):
+            if argv[0] == "/usr/bin/osascript" and "-l" not in argv \
+                    and not is_query(argv[-1]) and not is_native_clipboard(argv):
                 return argv[-1]
         return ""
 
@@ -114,8 +114,8 @@ class Paste(unittest.TestCase):
         copied = next(i for i, (argv, _s) in enumerate(ran.calls)
                       if is_native_clipboard(argv))
         typed = next(i for i, (argv, _s) in enumerate(ran.calls)
-                     if argv[0] == "/usr/bin/osascript" and not is_query(argv[-1])
-                     and not is_native_clipboard(argv))
+                     if argv[0] == "/usr/bin/osascript" and "-l" not in argv
+                     and not is_query(argv[-1]) and not is_native_clipboard(argv))
         self.assertLess(copied, typed)
 
     def test_submit_presses_return_by_key_code_and_not_as_a_character(self):
@@ -651,13 +651,22 @@ class TestAPasteGoesToTheWindowItIsAimedAt(TestTheHelperRoute):
         self.assertEqual(helper.window, 55)
         self.assertEqual(helper.pastes, [(777, False)])
 
-    def test_a_gone_or_flow_window_falls_back_to_the_last_app(self):
+    def test_a_gone_or_flow_window_refuses_instead_of_falling_back_to_the_last_app(self):
         for pid, flow in ((0, False), (777, True)):
-            patch, _wm = self.aimed(pid=pid, flow=flow)
-            helper = FakeHelper()
-            with patch:
-                self.run_paste(helper, hwnd=55)
-            self.assertEqual(helper.pastes, [(4242, False)], (pid, flow))
+            with self.subTest(pid=pid, flow=flow):
+                patch, _wm = self.aimed(pid=pid, flow=flow)
+                helper = FakeHelper()
+                with patch:
+                    ok, _ran, _later, warnings = self.run_paste(helper, hwnd=55)
+                self.assertFalse(ok)
+                self.assertEqual(helper.pastes, [])
+                if flow:
+                    self.assertEqual(helper.copied(), [])
+                    self.assertIn("Flow had the focus", warnings[0])
+                else:
+                    self.assertEqual(helper.copied(), ["hello"])
+                    self.assertIn("not pasted:", warnings[0])
+                    self.assertIn("Cmd-V", warnings[0])
 
     def test_aimed_needs_no_remembered_front(self):
         patch, _wm = self.aimed()
@@ -1034,3 +1043,158 @@ class TestClipboardAndConcurrencyFixes(unittest.TestCase):
         t2.join(2.0)
         self.assertEqual([e[0] for e in events],
                          ["clip", "paste", "restore", "clip", "paste", "restore"])
+
+
+class TestGroup2MacSecurityHardening(unittest.TestCase):
+    def setUp(self):
+        inject_mac.take_warnings()
+        self.addCleanup(inject_mac.take_warnings)
+        self.addCleanup(inject_mac.use_helper, None)
+        self.addCleanup(inject_mac._release)
+
+    def test_strip_controls_bare_cr_and_synced_ids(self):
+        self.assertIn("com.raphaelamorim.rio", inject_mac.TERMINAL_IDS)
+        self.assertIn("dev.kiro.desktop", inject_mac.EDITOR_HOST_IDS)
+        self.assertIn("com.kiro.desktop", inject_mac.EDITOR_HOST_IDS)
+
+        payload, why = inject_mac.prepare(
+            "ls \x1b[201~x\x1b]52;c;YQ==\x9b\x00\n",
+            "Terminal",
+            "com.apple.Terminal",
+        )
+        self.assertEqual((payload, why), ("ls [201~x]52;c;YQ==", ""))
+
+        # Bare CR triggers terminal refusal for unbracketed terminals
+        payload, why = inject_mac.prepare("a\rb", "OldTerm", "com.example.oldterm")
+        self.assertEqual(payload, "a\rb")
+        self.assertIn("each line", why)
+
+        # Bare CR suppresses submit in editor hosts
+        helper = FakeHelper(front=(9, "com.microsoft.VSCode", "Code"))
+        inject_mac.use_helper(helper)
+        self.assertTrue(inject_mac.paste("a\rb", submit=True))
+        self.assertEqual(helper.pastes, [(9, False)])
+        self.assertIn("not submitted", inject_mac.take_warnings()[0])
+
+    def test_unbracketed_shell_title_disables_brackets_paste_and_browser_web_terminals(self):
+        for bundle in ("com.apple.Terminal", "com.googlecode.iterm2"):
+            self.assertTrue(inject_mac.brackets_paste(bundle, title="samar — -zsh — 80×24"))
+            self.assertTrue(inject_mac.brackets_paste(bundle, title="fish"))
+            for title in ("samar — -bash — 80×24", "python3", "python3.12", "sqlite3", "psql", "node", "sh"):
+                with self.subTest(bundle=bundle, title=title):
+                    self.assertFalse(inject_mac.brackets_paste(bundle, title=title))
+                    _p, why = inject_mac.prepare("a\nb", "Terminal", bundle, title=title)
+                    self.assertIn("each line", why)
+
+        for browser in ("com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac",
+                        "org.mozilla.firefox", "company.thebrowser.Browser", "com.brave.Browser",
+                        "com.operasoftware.Opera", "com.vivaldi.Vivaldi"):
+            self.assertTrue(inject_mac.hosts_terminal(browser, title="GitHub Codespaces - Chrome"))
+            self.assertFalse(inject_mac.hosts_terminal(browser, title="Inbox - Gmail"))
+            self.assertEqual(
+                inject_mac.prepare("ls\n", "Chrome", browser, title="JupyterLab - Chrome"),
+                ("ls", ""),
+            )
+
+        helper = FakeHelper(front=(9, "com.google.Chrome", "Google Chrome"))
+        inject_mac.use_helper(helper)
+        with mock.patch.object(inject_mac, "_window_title", return_value="ttyd - Google Chrome"):
+            self.assertTrue(inject_mac.paste("echo 1\necho 2", hwnd=0, submit=True))
+        # hwnd=0 -> window=0 so title not fetched; with hwnd=55 via _paste_with_helper:
+        helper2 = FakeHelper(front=(9, "com.google.Chrome", "Google Chrome"))
+        wm = mock.Mock()
+        wm.window_pid.return_value = 9
+        wm.owned_by_flow.return_value = False
+        wm.app_names.return_value = ("Google Chrome", "com.google.Chrome", "Google Chrome")
+        wm.window_title.return_value = "xterm.js console - Google Chrome"
+        import flow  # noqa: PLC0415
+
+        inject_mac.use_helper(helper2)
+        with mock.patch.object(flow, "windows_mac", wm, create=True), \
+                mock.patch.object(inject_mac, "windows_mac", wm):
+            self.assertTrue(inject_mac.paste("echo 1\necho 2", hwnd=55, submit=True))
+        self.assertEqual(helper2.pastes, [(9, False)])
+        self.assertIn("not submitted", inject_mac.take_warnings()[-1])
+
+    def test_failed_or_empty_frontmost_copies_concealed_and_never_sends_keystrokes(self):
+        for ran in (
+            Ran(front="", bundle=""),
+            Ran(fail="System Events", reason="(-1719)"),
+            Ran(fail="System Events", reason="(-1743)"),
+            Ran(fail="System Events", reason="unexpected failure"),
+        ):
+            with self.subTest(reason=ran.reason):
+                inject_mac.take_warnings()
+                with mock.patch.object(inject_mac, "_run", ran), \
+                        mock.patch.object(inject_mac, "_restore_later") as later:
+                    ok = inject_mac.paste("secret\x1b[201~ words", submit=True)
+                self.assertFalse(ok)
+                self.assertEqual(ran.script(), "")
+                self.assertEqual(ran.copied(), ["secret[201~ words"])
+                later.assert_not_called()
+                self.assertTrue(inject_mac.take_warnings())
+
+    def test_unbundled_app_name_guard_and_rejection(self):
+        ran = Ran(front="MyCLI Tool-1.0", bundle="")
+        with mock.patch.object(inject_mac, "_run", ran), \
+                mock.patch.object(inject_mac, "_restore_later"):
+            ok = inject_mac.paste("hello", submit=True)
+        self.assertTrue(ok)
+        script = ran.script()
+        self.assertIn('if name of p is not "MyCLI Tool-1.0" then error number 9001', script)
+        self.assertIn('if name of p is not "MyCLI Tool-1.0" then error number 9002', script)
+
+        bad_ran = Ran(front='Bad"App', bundle="")
+        with mock.patch.object(inject_mac, "_run", bad_ran):
+            ok = inject_mac.paste("hello")
+        self.assertFalse(ok)
+        self.assertEqual(bad_ran.copied(), [])
+        self.assertEqual(bad_ran.script(), "")
+        self.assertIn("not pasted", inject_mac.take_warnings()[0])
+
+    def test_autogenerated_type_and_concealed_restore_preservation(self):
+        self.assertIn("org.nspasteboard.AutoGeneratedType", inject_mac._CLIPBOARD_JXA)
+
+        board = ["password123"]
+        calls = []
+
+        def run(argv, stdin=None):
+            calls.append((argv, stdin))
+            if argv[0] == "pbpaste":
+                return True, board[0]
+            if argv[0] == "/usr/bin/osascript" and "-l" in argv and "board.types" in argv[-1]:
+                return True, "public.utf8-plain-text\norg.nspasteboard.ConcealedType"
+            if is_native_clipboard(argv) or is_native_restore(argv):
+                board[0] = base64.b64decode(argv[-1]).decode("utf-8")
+                return True, ""
+            if argv[0] == "/usr/bin/osascript" and is_query(argv[-1]):
+                return True, "TextEdit|com.apple.TextEdit"
+            return True, ""
+
+        with mock.patch.object(inject_mac, "_run", run), \
+                mock.patch.object(inject_mac, "RESTORE_DELAY_SEC", 0.01):
+            self.assertTrue(inject_mac.paste("dictated"))
+            worker = inject_mac._BORROWED.worker
+            if worker is not None:
+                worker.join(2.0)
+        self.assertEqual(board[0], "password123")
+        restore_writes = [argv for argv, _s in calls if is_native_clipboard(argv)]
+        self.assertEqual(len(restore_writes), 2)
+
+    def test_set_clipboard_text_uses_live_helper_when_running(self):
+        helper = FakeHelper()
+        inject_mac.use_helper(helper)
+        self.assertTrue(inject_mac.set_clipboard_text("copied via helper"))
+        self.assertEqual(helper.copied(), ["copied via helper"])
+        self.assertEqual(helper.clips[0][:2], ("clip", 0))
+
+    def test_target_problem_returns_secure_input_for_secure_input_and_password_field(self):
+        from flow import landing
+
+        with mock.patch.object(inject_mac.windows_mac, "is_secure_input", return_value=True), \
+                mock.patch.object(inject_mac.windows_mac, "is_password_field", return_value=False):
+            self.assertEqual(inject_mac.target_problem(1), landing.SECURE_INPUT)
+
+        with mock.patch.object(inject_mac.windows_mac, "is_secure_input", return_value=False), \
+                mock.patch.object(inject_mac.windows_mac, "is_password_field", return_value=True):
+            self.assertEqual(inject_mac.target_problem(1), landing.SECURE_INPUT)

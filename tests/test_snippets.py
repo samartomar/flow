@@ -133,3 +133,25 @@ class Snippets(unittest.TestCase):
         self.s._route("change of to off")
         self.assertEqual(self.s.draft.text, "My sign off.")
         self.assertEqual(self.s.send(), self.entry["text"])
+
+    def test_sec22_snippets_enforce_private_permissions_and_refuse_symlinks(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from flow import snippets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "flow_dir"
+            lex = sub / "lexicon.txt"
+            snippets.change(lex, {"action": "add", "phrase": "hi", "text": "hello"})
+            snip_file = snippets.path_for(lex)
+            if os.name == "posix":
+                self.assertEqual(sub.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(snip_file.stat().st_mode & 0o777, 0o600)
+
+            target = Path(tmp) / "real.json"
+            target.write_text("{}", encoding="utf-8")
+            snip_file.unlink()
+            snip_file.symlink_to(target)
+            with self.assertRaises(OSError):
+                snippets.read(lex)

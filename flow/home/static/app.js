@@ -2019,7 +2019,7 @@
       return out;
     }, "Carried on - ask the next question here or on the pill"),
     "conv-delete": (el) => askConfirm("Delete this conversation from History?", () => run(async () => {
-      const out = await api("ask/delete", { conv: el.dataset.conv });
+      const out = await api("ask/delete", { conv: el.dataset.conv, confirmed: true });
       askView.conv = "";
       return out;
     }, "Deleted")),

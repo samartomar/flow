@@ -35,20 +35,24 @@ def _failure_codes(path) -> list[tuple[float, str]]:
     return list(failures)
 
 
-def _redact_mic(name: str, home: Path) -> str:
-    if not name:
-        return "None"
+def _redact_user_text(text: str, home: Path) -> str:
     home_str = str(home)
-    redacted = name.replace(home_str, "~")
+    redacted = text.replace(home_str, "~") if home_str else text
     if os.name == "nt" and home_str:
         redacted = re.sub(re.escape(home_str), "~", redacted, flags=re.IGNORECASE)
-    # Redact possessive owner prefixes like "Samar's AirPods" / "Alice’s Mic".
-    redacted = re.sub(r"^[^/\\\n]+?['\u2019]s\b", "[owner]'s", redacted)
     for candidate in (home.name, os.environ.get("USER", ""), os.environ.get("USERNAME", "")):
         if candidate and len(candidate) >= 2:
             redacted = re.sub(r"(?<!\w)" + re.escape(candidate) + r"(?!\w)",
                               "[user]", redacted, flags=re.IGNORECASE)
     return redacted
+
+
+def _redact_mic(name: str, home: Path) -> str:
+    if not name:
+        return "None"
+    # Redact possessive owner prefixes like "Samar's AirPods" / "Alice’s Mic".
+    redacted = re.sub(r"^[^/\\\n]+?['\u2019]s\b", "[owner]'s", name)
+    return _redact_user_text(redacted, home)
 
 
 def build(home, access: dict | None) -> str:
@@ -87,8 +91,4 @@ def build(home, access: dict | None) -> str:
                  for at, code in failures)
     if not failures:
         lines.append("None recorded")
-    home_path = str(home_dir)
-    text = "\n".join(lines).replace(home_path, "~")
-    if os.name == "nt" and home_path:
-        text = re.sub(re.escape(home_path), "~", text, flags=re.IGNORECASE)
-    return text
+    return _redact_user_text("\n".join(lines), home_dir)

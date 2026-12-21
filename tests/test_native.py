@@ -89,14 +89,22 @@ class TestItRefusesOffAMacWithAReason(unittest.TestCase):
         self.assertIn("xcode-select --install", why)
 
     def test_a_build_error_carries_the_compilers_last_word(self):
+        import tempfile
+
         fail = mock.Mock(returncode=1, stderr="flow_stt.swift:9: error: no such module",
                          stdout="")
-        with mock.patch.object(sys, "platform", "darwin"), \
-                mock.patch.object(Path, "exists", _only(native.SOURCE)), \
-                mock.patch.object(Path, "mkdir", lambda *a, **k: None), \
-                mock.patch.object(native, "_run",
-                                  side_effect=[mock.Mock(returncode=0), fail]):
-            ok, why = native.available()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            binary = bin_dir / "flow-stt"
+            stamp = bin_dir / "stamp"
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(native, "BUILD_DIR", bin_dir), \
+                    mock.patch.object(native, "BINARY", binary), \
+                    mock.patch.object(native, "STAMP", stamp), \
+                    mock.patch.object(native, "_run",
+                                      side_effect=[mock.Mock(returncode=0), fail]):
+                ok, why = native.available()
         self.assertFalse(ok)
         self.assertIn("no such module", why)
 
@@ -267,6 +275,9 @@ class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
         return calls, run
 
     def test_a_fresh_build_is_stamped_and_then_reused(self):
+        import os
+        import stat
+
         calls, run = self.compile()
         with mock.patch.object(sys, "platform", "darwin"), \
                 mock.patch.object(native, "_run", run):
@@ -274,6 +285,13 @@ class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
             native.build()
         self.assertEqual(sum(1 for c in calls if c[:2] == ["/usr/bin/xcrun", "swiftc"]), 1)
         self.assertTrue(native._up_to_date())
+        self.assertTrue(self.binary.with_name("flow-stt-bin.sha256").is_file())
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.binary.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o700)
+        # Tampering with the compiled binary or its permissions invalidates _up_to_date.
+        self.binary.write_text("tampr")
+        self.assertFalse(native._up_to_date())
 
     def test_a_changed_source_or_plist_is_rebuilt(self):
         calls, run = self.compile()

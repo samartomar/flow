@@ -1247,3 +1247,38 @@ class TestAHelperAHardKillLeftBehindIsStoppedNextTime(unittest.TestCase):
         helper._record = self.record(4242, os.getpid())
         helper.stop()
         self.assertEqual(list(self.dir.glob(parakeet._OWNER_PREFIX + "*")), [])
+
+
+class TestGpuHardening(unittest.TestCase):
+    def test_cuda_dirs_excludes_relative_and_cwd_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "cwd"
+            cwd.mkdir()
+            for dll in parakeet.CUDA_DLLS:
+                (cwd / dll).write_bytes(b"")
+            with mock.patch("flow.asr._wheel_dll_dirs", return_value=[]), \
+                    mock.patch("os.getcwd", return_value=str(cwd)), \
+                    mock.patch("os.get_exec_path", return_value=["", ".", "relative/cuda", str(cwd)]):
+                self.assertEqual(parakeet.cuda_dirs(), [])
+
+    def test_free_port_uses_randomized_high_ephemeral_ports(self):
+        port = parakeet._free_port()
+        self.assertGreaterEqual(port, 49152)
+        self.assertLessEqual(port, 65535)
+
+    def test_helper_rejects_oversized_response_and_unverified_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "parakeet-server"
+            helper = parakeet._Helper(missing, Path(tmp) / "m.gguf")
+            with self.assertRaises(parakeet.NotAvailable):
+                helper.start()
+
+            helper_live = parakeet._Helper(Path(tmp) / "s.py", Path(tmp) / "m.gguf", prefix=[sys.executable])
+            helper_live.port = 55555
+            fake_resp = mock.Mock(status=200)
+            fake_resp.read.return_value = b"x" * (helper_live._MAX_RESPONSE_BYTES + 1)
+            fake_conn = mock.Mock()
+            fake_conn.getresponse.return_value = fake_resp
+            with mock.patch("http.client.HTTPConnection", return_value=fake_conn):
+                with self.assertRaisesRegex(parakeet.NotAvailable, "oversized response"):
+                    helper_live.recognise(np.zeros(160, dtype=np.float32))

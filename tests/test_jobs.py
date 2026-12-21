@@ -234,6 +234,11 @@ class TestTheCardsOptions(unittest.TestCase):
                {"optionId": "no", "name": "No", "kind": "reject_once"}]
         self.assertEqual([o.id for o in jobs._options(raw)], ["no"])
 
+    def test_allow_always_is_never_promoted_when_no_allow_once_exists(self):
+        raw = [{"optionId": "always", "name": "Proceed", "kind": "allow_always"},
+               {"optionId": "no", "name": "No", "kind": "reject_once"}]
+        self.assertEqual([o.id for o in jobs._options(raw)], ["no"])
+
     def test_the_plan_is_read_from_wherever_the_agent_put_it(self):
         self.assertEqual(jobs._text_of({"rawInput": {"plan": " the plan "}}), "the plan")
         kimi = {"content": [{"type": "content", "content": {"type": "text", "text": "P"}},
@@ -337,6 +342,67 @@ class TestJobSafetyAndConcurrency(Harness):
         self.assertEqual(j.state, jobs.NEEDS_YOU)
         self.assertIsNotNone(j.question)
         self.assertEqual(j.question.rid, 11)
+
+    def test_non_switch_tool_with_plan_in_title_is_not_classified_as_plan(self):
+        j = jobs.Job(1, "claude", "task", "title", self.dir)
+        j.state = jobs.WORKING
+        j._agent = unittest.mock.Mock()
+        self.jobs._asked(j, {
+            "id": 55,
+            "params": {
+                "toolCall": {
+                    "title": "read LOOP_PLAN.md",
+                    "kind": "execute",
+                    "rawInput": {"command": "cat LOOP_PLAN.md"},
+                },
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+            },
+        })
+        self.assertIsNotNone(j.question)
+        self.assertFalse(j.question.plan)
+
+        self.jobs._asked(j, {
+            "id": 56,
+            "params": {
+                "toolCall": {
+                    "title": "Read PLAN.md",
+                    "kind": "read",
+                    "rawInput": {"path": "PLAN.md"},
+                },
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+            },
+        })
+        self.assertIsNotNone(j.question)
+        self.assertFalse(j.question.plan)
+
+    def test_failed_to_edit_mode_cancels_rid_and_fails_without_entering_edit_phase(self):
+        j = jobs.Job(1, "claude", "task", "title", self.dir)
+        j.state = jobs.NEEDS_YOU
+        j._options = [{"id": "mode", "category": "mode", "currentValue": "plan",
+                       "options": [{"value": "plan"}, {"value": "acceptEdits"}]}]
+        j._sid = "s1"
+        agent = unittest.mock.Mock()
+        agent.request.side_effect = jobs.acp.AgentError("mode switch failed")
+        j._agent = agent
+        j.question = jobs.Question(
+            "plan", "detail", (jobs.Option("go", "Go", "allow_once"),), True, rid=43
+        )
+        with self.jobs._lock:
+            self.jobs.jobs.append(j)
+        self.assertTrue(self.jobs.answer(1, "go"))
+        self.assertEqual(j.state, jobs.FAILED)
+        self.assertEqual(j.phase, "plan")
+        self.assertTrue(j._stop.is_set())
+        agent.reply.assert_called_once_with(43, {"outcome": {"outcome": "cancelled"}})
+
+    def test_update_caps_job_text_at_output_max_chars(self):
+        j = jobs.Job(1, "claude", "task", "title", self.dir)
+        big = "x" * (jobs.acp.OUTPUT_MAX_CHARS + 200)
+        self.jobs._update(j, {"params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                                    "content": {"type": "text", "text": big}}}})
+        self.jobs._update(j, {"params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                                    "content": {"type": "text", "text": "more"}}}})
+        self.assertEqual(len(j.text), jobs.acp.OUTPUT_MAX_CHARS)
 
 
 if __name__ == "__main__":

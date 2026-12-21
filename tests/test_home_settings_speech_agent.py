@@ -152,7 +152,7 @@ const context = {
 const data = {
   agent: {current: 'claude', label: 'Claude Code', choices: ['auto', 'claude', 'codex', 'kiro-cli', 'agy']},
   ask: {read_answers: false, speaks: true},
-  projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site']},
+  projects: {current: '/work/billing', recent: ['/work/billing', '/work/export-service', '/work/notes-site'], trusted: ['/work/billing']},
 };
 let html = window.FlowSettings.render('agent', data, context);
 const desktop = {enabled:true, release:"0.4.0", managed:true, models:[]};
@@ -209,6 +209,9 @@ html = window.FlowSettings.render('agent', data, context);
 for (const label of ['Automatic', 'Claude Code', 'Codex', 'Kiro CLI', 'Antigravity']) assert.match(html, new RegExp(label));
 window.FlowSettings.action('agent', 'read-answers', {getAttribute: () => 'false'}, context);
 window.FlowSettings.action('agent', 'project-select', {dataset: {path: '/work/export-service'}, getAttribute: () => 'false'}, context);
+assert.match(html, /Trusted · hooks &amp; tools allowed/);
+assert.match(html, /Trust hooks &amp; tools/);
+window.FlowSettings.action('agent', 'project-trust', {dataset: {path: '/work/export-service', trusted: 'false'}}, context);
 window.FlowSettings.action('agent', 'project-add', {}, context);
 const search = {value: 'bil', matches: (selector) => selector === '[data-project-search]'};
 listeners.input[0]({target: search});
@@ -223,6 +226,7 @@ setTimeout(() => {
       ['agents/preferences', {cli: 'codex'}],
       ['settings/read_answers', {on: true}],
       ['settings/workspace', {path: '/work/export-service'}],
+      ['settings/workspace', {trust: '/work/export-service', trusted: true}],
       ['settings/workspace/add', {}], ['settings'], ['agents/catalog', {}],
     ]));
   } catch (error) { console.error(error); process.exit(1); }
@@ -388,6 +392,29 @@ class TestSpeechModelApi(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(page["speech_model"]["choices"], [])
         self.assertFalse(page["speech_model"]["show_selector"])
+
+    def test_workspace_trust_api_and_forget_workspace(self):
+        import os
+        import tempfile
+        from flow import portable
+
+        h = Pumped(self)
+        with tempfile.TemporaryDirectory() as ws:
+            real_ws = os.path.realpath(ws)
+            h.profile.note_workspace(ws)
+            h.profile.save()
+            status, page = h.call("POST", "/api/settings/workspace", {"trust": ws, "trusted": True})
+            self.assertEqual(status, 200)
+            self.assertIn(real_ws, page["projects"]["trusted"])
+            self.assertIn(real_ws, page["workspaces"]["trusted"])
+
+            exported = portable.export(h.profile, h.home.lexicon_path, ["preferences"])
+            self.assertNotIn("trusted_workspaces", exported["preferences"])
+
+            status, page = h.call("POST", "/api/settings/workspace/forget", {"path": ws})
+            self.assertEqual(status, 200)
+            self.assertEqual(page["projects"]["trusted"], [])
+            self.assertEqual(h.profile.trusted_workspaces, [])
 
 
 if __name__ == "__main__":

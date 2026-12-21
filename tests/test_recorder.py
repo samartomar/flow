@@ -360,7 +360,7 @@ class TestCrossPlatformWin32Mocks(unittest.TestCase):
                     mock.patch.object(inject, "get_clipboard_text", return_value="secret"), \
                     mock.patch.object(inject, "set_clipboard_text",
                                       side_effect=lambda t, exclude_history=True: (writes.append((t, exclude_history)), True)[1]), \
-                    mock.patch.object(inject, "clipboard_sequence", side_effect=[1, 2, 2]):
+                    mock.patch.object(inject, "clipboard_sequence", side_effect=[1, 1, 1, 2, 2, 2, 2]):
                 self.assertTrue(inject.paste("first", restore_clipboard=True))
                 self.assertTrue(inject.paste("second", restore_clipboard=True))
                 for t in threading.enumerate():
@@ -461,6 +461,102 @@ class TestCrossPlatformWin32Mocks(unittest.TestCase):
             user32.GetForegroundWindow.return_value = 0x99
             with mock.patch.object(inject.time, "sleep", side_effect=AssertionError("slept")):
                 self.assertFalse(inject.bring_forward(0x42, wait=0.3))
+
+    def test_group2_windows_security_hardening(self):
+        from flow import landing
+
+        # SEC-07: strip_unsafe_controls removes ESC, CSI, NUL, C0/DEL while preserving tab/LF/CR
+        raw = "a\x00b\x1b[201~c\x1b]52;c;YQ==\x07d\x9be\x7ff\t\n\r"
+        self.assertEqual(landing.strip_unsafe_controls(raw), "ab[201~c]52;c;YQ==def\t\n\r")
+
+        with _mock_win32_modules() as (_hotkey, inject, dlls):
+            user32 = dlls["user32"]
+            # SEC-07: terminal/editor sync & browser web-terminal / elevated target
+            for proc in ("wsl.exe", "ubuntu.exe", "debian.exe", "kali.exe",
+                         "mobaxterm.exe", "securecrt.exe", "ttermpro.exe", "rio.exe"):
+                self.assertIn(proc, inject.TERMINAL_PROCESSES)
+            self.assertIn("kiro.exe", inject.EDITOR_HOSTS)
+            for proc in ("alacritty.exe", "wezterm-gui.exe", "kitty.exe", "ghostty.exe",
+                         "warp.exe", "tabby.exe", "hyper.exe", "mintty.exe"):
+                self.assertIn(proc, inject._MULTI_SHELL_HOSTS)
+            self.assertEqual(
+                inject.prepare("echo \x1b[201~hi\x00\n", inject.Target("ConsoleWindowClass", "wsl.exe")),
+                ("echo [201~hi", ""),
+            )
+            with mock.patch.object(inject, "_process_name", return_value="chrome.exe"), \
+                    mock.patch.object(inject, "window_title", return_value="GitHub Codespaces - Google Chrome"), \
+                    mock.patch.object(inject, "owned_by_flow", return_value=False):
+                browser_term = inject.classify(0x77)
+            self.assertTrue(browser_term.hosts_terminal)
+            self.assertEqual(inject.prepare("ls\n", browser_term), ("ls", ""))
+            with mock.patch.object(inject, "_process_name", return_value=""), \
+                    mock.patch.object(inject, "owned_by_flow", return_value=False):
+                elevated = inject.classify(0x88)
+            self.assertTrue(elevated.hosts_terminal)
+            self.assertEqual(inject.prepare("ls\n", elevated), ("ls", ""))
+
+            # SEC-08: ES_PASSWORD on Edit control returns landing.SECURE_INPUT
+            user32.GetWindowThreadProcessId.return_value = 42
+            user32.GetGUIThreadInfo.return_value = 1
+            user32.GetWindowLongW.return_value = inject.ES_PASSWORD | 0x50010000
+
+            def fill_edit(_hwnd, buf, _size):
+                buf.value = "Edit"
+                return 4
+
+            with mock.patch.object(user32, "GetClassNameW", side_effect=fill_edit):
+                self.assertEqual(inject.target_problem(0x10), landing.SECURE_INPUT)
+
+            # SEC-10: focus change during _wait_for_modifiers_release() aborts Backspace, Ctrl-V, and Return
+            editor = inject.Target("Notepad", "notepad.exe")
+            changed = inject.Target("Chrome_WidgetWin_1", "chrome.exe", stale=True)
+            inject.take_warnings()
+            with mock.patch.object(inject, "resolve", side_effect=[editor, changed]), \
+                    mock.patch.object(inject, "_wait_for_modifiers_release", return_value=True), \
+                    mock.patch.object(inject, "_send") as sent:
+                self.assertFalse(inject.paste("", hwnd=0x22, remove="old"))
+            sent.assert_not_called()
+            self.assertIn("target window changed", inject.take_warnings()[0])
+
+            inject.take_warnings()
+            with mock.patch.object(inject, "resolve", side_effect=[editor, changed]), \
+                    mock.patch.object(inject, "get_clipboard_text", return_value=None), \
+                    mock.patch.object(inject, "set_clipboard_text", return_value=True), \
+                    mock.patch.object(inject, "_wait_for_modifiers_release", return_value=True), \
+                    mock.patch.object(inject, "_send") as sent:
+                self.assertFalse(inject.paste("hello", hwnd=0x22, restore_clipboard=False))
+            sent.assert_not_called()
+            self.assertIn("target window changed", inject.take_warnings()[0])
+
+            inject.take_warnings()
+            with mock.patch.object(inject, "resolve", side_effect=[editor, editor, changed]), \
+                    mock.patch.object(inject, "get_clipboard_text", return_value=None), \
+                    mock.patch.object(inject, "set_clipboard_text", return_value=True), \
+                    mock.patch.object(inject, "_wait_for_modifiers_release", return_value=True), \
+                    mock.patch.object(inject, "clipboard_sequence", return_value=1), \
+                    mock.patch.object(inject.time, "sleep"), \
+                    mock.patch.object(inject, "_send", side_effect=lambda *e: len(e)) as sent:
+                self.assertTrue(inject.paste("hello", hwnd=0x22, submit=True, restore_clipboard=False))
+            self.assertEqual(sent.call_count, 1)
+            self.assertIn("not submitted: the window changed after the paste", inject.take_warnings()[0])
+
+            # SEC-11: clipboard_sequence change during _borrow() triggers re-read
+            inject.take_warnings()
+            inject._release()
+            with mock.patch.object(inject, "RESTORE_DELAY_SEC", 0.0), \
+                    mock.patch.object(inject, "resolve", return_value=editor), \
+                    mock.patch.object(inject, "clipboard_sequence", side_effect=[10, 11, 12, 12]), \
+                    mock.patch.object(inject, "clipboard_formats",
+                                      side_effect=[[inject.CF_UNICODETEXT], [inject.CF_DIB]]), \
+                    mock.patch.object(inject, "get_clipboard_text", side_effect=["stale", "newer"]), \
+                    mock.patch.object(inject, "set_clipboard_text", return_value=True) as put, \
+                    mock.patch.object(inject, "_send", side_effect=lambda *e: len(e)):
+                self.assertTrue(inject.paste("payload", restore_clipboard=True))
+                for t in threading.enumerate():
+                    if t.name == "clipboard-restore":
+                        t.join(timeout=5.0)
+            self.assertEqual(put.call_args_list[-1].args[0], "newer")
+            self.assertIn("an image", inject.take_warnings()[0])
 
 
 if __name__ == "__main__":

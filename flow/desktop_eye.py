@@ -45,7 +45,7 @@ class DesktopEye:
         self.talkback = False
         self.speech_port = None
         self.native_enabled = False
-        self.read_only = False
+        self.read_only = True
         self.local = False
         self.binary = None
         self.dialog = self.bar = self.preview = None
@@ -74,7 +74,7 @@ class DesktopEye:
             self.enabled = data.get("enabled", True) is True
             if data.get("sha256") in desktop_release.BUILDS:
                 self.binary = Binary(self.candidate, data["sha256"])
-                self.read_only = data.get("read_only") is True
+                self.read_only = data.get("read_only", True) is not False
                 self.local = data.get("local") is True
                 self.native_enabled = data.get("native_enabled", self.local) is True
                 self.talkback = data.get("talkback") is True
@@ -581,6 +581,17 @@ class DesktopEye:
         line("Task")
         entry = ttk.Entry(body, textvariable=self.task, width=48)
         entry.pack(fill="x", pady=4)
+        control_var = tk.BooleanVar(master=self.dialog, value=not self.read_only)
+        def toggle_mode():
+            self.read_only = not control_var.get()
+            self._save()
+            self._render()
+        ttk.Checkbutton(
+            body,
+            text="Allow desktop control (uncheck to preview before sending, read-only)",
+            variable=control_var,
+            command=toggle_mode,
+        ).pack(anchor="w", pady=(6, 2))
         line("Shares the whole display, including notifications." +
              ("" if self.local else " Codex may retain it.") +
              (" Review before sending." if self.read_only else " Allows clicks and typing until Stop or task completion."))
@@ -672,7 +683,7 @@ class DesktopEye:
         def toggle_pause():
             if turn is not self.active:
                 return
-            if turn.status == "Paused":
+            if turn.status.startswith("Paused"):
                 # Clicking the bar transfers focus to Flow. Return it to the
                 # observed application before the worker requests a fresh image.
                 if turn.focus:
@@ -764,8 +775,9 @@ class DesktopEye:
                     self.stop()
                     return
         if turn.control and turn.sent:
-            self.resume_button.configure(text="Resume Flow" if status == "Paused" else "Pause",
-                                         state="normal" if status == "Paused" or (
+            paused = status.startswith("Paused")
+            self.resume_button.configure(text="Resume Flow" if paused else "Pause",
+                                         state="normal" if paused or (
                                              not turn.pause.is_set() and not turn._reviewing) else "disabled")
             self.resume_button.pack(side="right")
         else:

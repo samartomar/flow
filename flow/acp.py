@@ -68,6 +68,8 @@ START_SEC = 30.0
 #: After a cancel, how long to wait for the agent to confirm the turn ended.
 CANCEL_GRACE_SEC = 3.0
 _POLL_SEC = 0.05
+_MAX_LINE_BYTES = 16 * 1024 * 1024
+OUTPUT_MAX_CHARS = 1_000_000
 
 #: Every session Flow opened itself while it runs: side chats, spares, hand-off jobs.
 #: opencode's service lists them beside the person's own and nothing tells them apart,
@@ -281,6 +283,11 @@ class Agent:
     # -- the process -----------------------------------------------------------------
 
     def start(self) -> None:
+        from .refine import SHIM_SUFFIXES, safe_shim_args
+
+        if (self.argv and os.path.splitext(self.argv[0])[1].lower() in SHIM_SUFFIXES
+                and not safe_shim_args(self.argv)):
+            raise AgentError(f"{self.name} over ACP refused unsafe arguments for a .cmd/.bat launcher")
         try:
             proc = subprocess.Popen(
                 list(self.argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -342,14 +349,27 @@ class Agent:
 
     def _read(self) -> None:
         proc = self.proc
+        overflow = False
         try:
             if proc is not None and proc.stdout is not None:
-                for line in proc.stdout:
+                while True:
+                    line = proc.stdout.readline(_MAX_LINE_BYTES + 1)
+                    if not line:
+                        break
+                    if len(line) > _MAX_LINE_BYTES:
+                        overflow = True
+                        break
                     self._take(line)
         except (OSError, ValueError):
             pass  # the pipe was closed under us: `close` ended this agent
+        if overflow and proc is not None:
+            from .refine import _kill_tree
+            _kill_tree(proc)
         with self._lock:
-            self._dead = self._dead or f"{self.name} over ACP stopped"
+            if overflow:
+                self._dead = f"{self.name} over ACP exceeded max line size"
+            else:
+                self._dead = self._dead or f"{self.name} over ACP stopped"
             self._ready.notify_all()
 
     def _take(self, line: str) -> None:
@@ -443,8 +463,12 @@ class Agent:
         return msg.get("result") or {}
 
     def request(self, method: str, params: dict, timeout: float) -> dict:
-        result = self.response(self.send_request(method, params), timeout)
+        rid = self.send_request(method, params)
+        result = self.response(rid, timeout)
         if result is None:
+            with self._lock:
+                self._ignored.add(rid)
+                self._responses.pop(rid, None)
             raise AgentError(f"{self.name} did not answer {method} in {timeout:.0f}s")
         return result
 
@@ -579,7 +603,7 @@ class Pool:
         try the one-shot CLI, and False for a timeout or a cancel, where trying again
         would only double the wait the user is already in.
         """
-        cwd = cwd or os.getcwd()
+        cwd = cwd or _default_cwd()
         try:
             agent = self._agent(name)
             if session_id:
@@ -657,8 +681,10 @@ class Pool:
             content = update.get("content") or {}
             if update.get("sessionUpdate") == "agent_message_chunk" and content.get("type") == "text":
                 piece = content.get("text", "")
-                if not isinstance(piece, str) or not piece:
+                if not isinstance(piece, str) or not piece or total_len >= OUTPUT_MAX_CHARS:
                     return
+                if len(piece) > OUTPUT_MAX_CHARS - total_len:
+                    piece = piece[:OUTPUT_MAX_CHARS - total_len]
                 chunks.append(piece)
                 total_len += len(piece)
                 if on_chunk is not None and (
@@ -725,7 +751,7 @@ class Pool:
 
         def work():
             try:
-                self._agent(name).warm(cwd or os.getcwd())
+                self._agent(name).warm(cwd or _default_cwd())
             except AgentError:
                 pass
 
@@ -737,6 +763,11 @@ class Pool:
             agents, self._agents = list(self._agents.values()), {}
         for agent in agents:
             agent.close()
+
+
+def _default_cwd() -> str:
+    from .refine import _neutral_cwd
+    return _neutral_cwd()
 
 
 def _env(name: str) -> dict:

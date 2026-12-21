@@ -331,5 +331,5 @@ class OnboardingService:
             return profile.save()
 
         if not call_mutating(self.api, apply):
-            raise ApiError(f"could not save {profile.path}")
+            raise ApiError("could not save settings")
         return self.api.start_page({})

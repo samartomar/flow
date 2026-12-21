@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 import threading
 from pathlib import Path
 from typing import Callable, Sequence
+
+from . import fs_safe
 
 #: Where the file lives unless told otherwise. `~` expands on Windows too.
 DEFAULT_PATH = Path.home() / ".flow" / "lexicon.txt"
@@ -256,10 +257,11 @@ def ensure(path: Path | str) -> bool:
     anything has been calibrated or learned, but a first run has neither.
     """
     path = Path(path)
-    if path.exists():
+    if os.path.lexists(path):
+        if fs_safe.is_link(path):
+            raise OSError("Refusing symlinked lexicon")
         return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(TEMPLATE, encoding="utf-8")
+    fs_safe.atomic_write_private(path, TEMPLATE)
     return True
 
 
@@ -280,8 +282,8 @@ def append_pair(path: Path | str, wrong: str, right: str) -> str:
     path = Path(path)
     try:
         ensure(path)
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
+        text = fs_safe.open_read_nofollow(path).decode("utf-8", "replace")
+    except (OSError, ValueError) as exc:
         return f"could not open {path}: {exc}"
     _, corrections = entries(text)
     if wrong.lower() in {w.lower() for w, _r in corrections}:
@@ -310,8 +312,21 @@ def _append(path: Path, text: str, line: str) -> str:
     # `term-> right` is a different entry from either of the two it was made of.
     lead = "" if not text or text.endswith("\n") else "\n"
     try:
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(f"{lead}{line}\n")
+        if fs_safe.is_link(path):
+            raise OSError("Refusing symlinked lexicon")
+        fs_safe.ensure_private_dir(path.parent)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
+        fd_owned = False
+        try:
+            if os.name == "posix":
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fd_owned = True
+                fh.write(f"{lead}{line}\n")
+        finally:
+            if not fd_owned:
+                os.close(fd)
     except OSError as exc:
         return f"could not write {path}: {exc}"
     return ""
@@ -337,8 +352,7 @@ def remove_entry(path: Path | str, *, term: str | None = None,
         raise ValueError("name a term or a correction, not both")
     path = Path(path)
     try:
-        with path.open(encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        text = fs_safe.open_read_nofollow(path).decode("utf-8")
     except FileNotFoundError:
         return "there is no lexicon file yet"
     except (OSError, UnicodeDecodeError) as exc:
@@ -360,28 +374,9 @@ def remove_entry(path: Path | str, *, term: str | None = None,
         kept.append(line)
     if not removed:
         return "that entry is not in the file"
-    tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp_path = Path(fh.name)
-            fh.write("".join(kept))
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
+        fs_safe.atomic_write_private(path, "".join(kept))
     except OSError as exc:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
         return f"could not write {path}: {exc}"
     return ""
 
@@ -452,8 +447,8 @@ class Lexicon:
         if stamp == self._stamp:
             return
         try:
-            text = self.path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            text = fs_safe.open_read_nofollow(self.path).decode("utf-8", "replace")
+        except (OSError, ValueError):
             return  # mid-write, or a permissions blip; keep the previous terms
         self._terms, self._pairs = entries(text)
         self._compiled = _compile_corrections(self._pairs)

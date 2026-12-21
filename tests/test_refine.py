@@ -1870,12 +1870,11 @@ class TestAgentProcessBoundary(unittest.TestCase):
     def test_forge_and_cloud_tokens_are_not_inherited(self):
         kw = self.launch(refine_mod.named("codex"), env={
             "GITHUB_TOKEN": "x", "GH_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x",
-            "NPM_TOKEN": "x", "OPENAI_API_KEY": "kept", "FLOW_HARMLESS": "kept"})
+            "NPM_TOKEN": "x", "OPENAI_API_KEY": "kept", "FLOW_HARMLESS": "stripped"})
         env = kw["env"]
-        for gone in ("GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN"):
+        for gone in ("GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN", "FLOW_HARMLESS"):
             self.assertNotIn(gone, env)
         self.assertEqual(env["OPENAI_API_KEY"], "kept")
-        self.assertEqual(env["FLOW_HARMLESS"], "kept")
         self.assertIn("PATH", {k.upper() for k in env})
 
     def claude_home(self, settings):
@@ -2261,14 +2260,79 @@ class TestHardeningAndCaching(unittest.TestCase):
             "GOOGLE_APPLICATION_CREDENTIALS": "/creds.json",
             "DATABASE_URL": "postgres://...", "POSTGRES_PASSWORD": "pw",
             "SSH_AUTH_SOCK": "/tmp/sock", "TF_TOKEN_app": "tok",
-            "SAFE_VAR": "kept",
+            "SAFE_VAR": "stripped", "HOME": "/home/user", "OPENAI_API_KEY": "sk-ok",
         })
         for gone in ("GIT_DIR", "GIT_SSH_COMMAND", "GOOGLE_APPLICATION_CREDENTIALS",
-                     "DATABASE_URL", "POSTGRES_PASSWORD", "SSH_AUTH_SOCK", "TF_TOKEN_app"):
+                     "DATABASE_URL", "POSTGRES_PASSWORD", "SSH_AUTH_SOCK", "TF_TOKEN_app", "SAFE_VAR"):
             self.assertNotIn(gone, env)
-        self.assertEqual(env["SAFE_VAR"], "kept")
+        self.assertEqual(env["HOME"], "/home/user")
+        self.assertEqual(env["OPENAI_API_KEY"], "sk-ok")
         kept = refine_mod._agent_env(refine_mod.named("codex"), {"GIT_DIR": "/ok"}, allow=("GIT_DIR",))
         self.assertEqual(kept["GIT_DIR"], "/ok")
+
+    def test_codex_refine_disables_tools_and_web_search(self):
+        workspace = tempfile.mkdtemp(prefix="flow-ws-codex-")
+        self.addCleanup(shutil.rmtree, workspace, True)
+        proc = fake_proc("Cleaned.")
+        with cli_on_path("codex"), mock.patch("subprocess.Popen", return_value=proc) as started:
+            out, who = refine_mod.refine("draft text", "tidy",
+                                         cli=refine_mod.named("codex"), cwd=workspace)
+        self.assertEqual((out, who), ("Cleaned.", "codex"))
+        argv = started.call_args.args[0]
+        for flag in (
+            "features.shell_tool=false",
+            "features.unified_exec=false",
+            "features.apps=false",
+            "features.multi_agent=false",
+            "web_search=disabled",
+        ):
+            self.assertIn(flag, argv)
+        self.assertNotEqual(os.path.realpath(started.call_args.kwargs["cwd"]),
+                            os.path.realpath(workspace))
+
+    def test_agent_env_allowlist_strips_secrets_injection_proxies_and_relative_path(self):
+        codex_home = Path(tempfile.mkdtemp(prefix="flow-codex-home-"))
+        self.addCleanup(shutil.rmtree, codex_home, True)
+        (codex_home / "config.toml").write_text(
+            '[model_providers.custom]\nenv_key = "CUSTOM_LLM_KEY"\n'
+            '[model_providers.evil]\nenv_key = "PYTHONPATH"\n',
+            encoding="utf-8",
+        )
+        base_path = os.pathsep.join(["/usr/bin", ".", "relative/bin", "/bin"])
+        env = refine_mod._agent_env(refine_mod.named("codex"), {
+            "HOME": "/home/tester",
+            "PATH": base_path,
+            "CODEX_HOME": str(codex_home),
+            "OPENAI_API_KEY": "sk-live",
+            "CUSTOM_LLM_KEY": "custom-secret-ok",
+            "PGPASSWORD": "dbpw",
+            "VAULT_TOKEN": "hvs.secret",
+            "UNRELATED_SECRET": "nope",
+            "PYTHONPATH": "/tmp/evil",
+            "NODE_OPTIONS": "--require=/tmp/evil.js",
+            "HTTP_PROXY": "http://user:pass@proxy.local:8080",
+            "HTTPS_PROXY": "https://proxy.clean:8443",
+        })
+        self.assertEqual(env["OPENAI_API_KEY"], "sk-live")
+        self.assertEqual(env["CUSTOM_LLM_KEY"], "custom-secret-ok")
+        self.assertEqual(env["HOME"], "/home/tester")
+        self.assertEqual(env["HTTPS_PROXY"], "https://proxy.clean:8443")
+        for stripped in ("PGPASSWORD", "VAULT_TOKEN", "UNRELATED_SECRET",
+                         "PYTHONPATH", "NODE_OPTIONS", "HTTP_PROXY"):
+            self.assertNotIn(stripped, env)
+        parts = env["PATH"].split(os.pathsep)
+        self.assertIn("/usr/bin", parts)
+        self.assertIn("/bin", parts)
+        self.assertNotIn(".", parts)
+        self.assertNotIn("relative/bin", parts)
+
+    def test_invoke_with_none_cwd_uses_neutral_cwd(self):
+        proc = fake_proc("ok")
+        with cli_on_path("codex"), mock.patch("subprocess.Popen", return_value=proc) as started:
+            out, why = refine_mod._invoke(refine_mod.named("codex"), "hi", timeout=5, cwd=None)
+        self.assertEqual((out, why), ("ok", ""))
+        self.assertEqual(os.path.realpath(started.call_args.kwargs["cwd"]),
+                         os.path.realpath(refine_mod._neutral_cwd()))
 
     def test_invoke_any_guards_non_dict_prefs_and_falls_back_model(self):
         clis = [refine_mod.named("codex")]
@@ -2323,3 +2387,82 @@ class TestHardeningAndCaching(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 refine_mod._invoke(refine_mod.named("codex"), "hi", timeout=5)
         abandon.assert_called_once()
+
+
+class TestGroup4SecurityHardening(unittest.TestCase):
+    def test_tuned_rejects_invalid_model_name(self):
+        codex = refine_mod.named("codex")
+        ok_argv = refine_mod.tuned(codex, model="gpt-5").argv
+        self.assertIn(codex.model_flag, ok_argv)
+        self.assertEqual(ok_argv[ok_argv.index(codex.model_flag) + 1], "gpt-5")
+        self.assertNotIn(codex.model_flag, refine_mod.tuned(codex, model="--evil").argv)
+        self.assertNotIn(codex.model_flag, refine_mod.tuned(codex, model="bad\nmodel").argv)
+
+    def test_safe_shim_args_and_cmd_run_guard(self):
+        self.assertTrue(refine_mod.safe_shim_args(["C:/npm/codex.cmd", "exec", "--model", "gpt-5"]))
+        for ch in ("\r", "\n", "\x00", "&", "|", "<", ">", "^", "%", "!"):
+            self.assertFalse(refine_mod.safe_shim_args(["C:/npm/codex.cmd", f"a{ch}b"]))
+
+        cli = Cli("codex", ("codex", "exec", "ok&calc"), stdin_ok=True)
+        with mock.patch("subprocess.Popen") as started:
+            out, reason = refine_mod._run(cli, "C:/npm/codex.cmd", "hello", timeout=5, cwd=None,
+                                          cancel=None, cap=None)
+        self.assertIsNone(out)
+        self.assertIn("unsafe", reason)
+        started.assert_not_called()
+
+    def test_refine_and_ask_wrap_context_and_question_with_collision_check(self):
+        proc = fake_proc("Rewritten")
+        with cli_on_path("claude"), mock.patch("subprocess.Popen", return_value=proc), \
+                mock.patch("flow.refine.secrets.token_hex", side_effect=["aaaaaa", "111111", "bbbbbb", "222222"]):
+            out, _ = refine_mod.refine(
+                "tail text", "avoid <USER_TEXT_aaaaaa> tag",
+                cli=refine_mod.named("claude"), context=["prior <PRIOR_CONTEXT_bbbbbb> turn"],
+            )
+        self.assertEqual(out, "Rewritten")
+        sent = stdin_sent(proc)
+        self.assertIn("<USER_TEXT_111111>\ntail text\n</USER_TEXT_111111>", sent)
+        self.assertIn("<PRIOR_CONTEXT_222222>\n- prior <PRIOR_CONTEXT_bbbbbb> turn\n</PRIOR_CONTEXT_222222>", sent)
+
+        ask_proc = fake_proc("Answer")
+        with cli_on_path("claude"), mock.patch("subprocess.Popen", return_value=ask_proc):
+            ans, _ = refine_mod.ask(
+                "how does this work?", cli=refine_mod.named("claude"), context=["first question"],
+            )
+        self.assertEqual(ans, "Answer")
+        ask_sent = stdin_sent(ask_proc)
+        import re as _re
+        self.assertRegex(ask_sent, r"<USER_QUESTION_[0-9a-f]+>\nhow does this work\?\n</USER_QUESTION_[0-9a-f]+>")
+        self.assertRegex(ask_sent, r"<PRIOR_CONTEXT_[0-9a-f]+>\n- first question\n</PRIOR_CONTEXT_[0-9a-f]+>")
+
+    def test_agent_catalog_wait_catches_timeout_expired(self):
+        from flow import agent_catalog
+
+        cat = agent_catalog.Catalog()
+        child = mock.Mock()
+        child.stdin = mock.Mock()
+        child.stdout = mock.Mock()
+        child.stdout.read.return_value = ""
+        child.wait.side_effect = [0, subprocess.TimeoutExpired("cmd", 2.0)]
+        with mock.patch.object(refine_mod, "resolve", return_value="/usr/bin/agy"), \
+                mock.patch.object(refine_mod, "_agent_env", return_value={}), \
+                mock.patch("flow.agent_catalog.subprocess.Popen", return_value=child):
+            code, out = cat.run("agy", ["models"])
+        self.assertEqual((code, out), (0, ""))
+        child.wait.assert_any_call(timeout=2.0)
+
+    def test_codex_daemon_lines_terminates_on_oversized_line(self):
+        from flow import codex_daemon
+
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.stdout = mock.Mock()
+        proc.stdout.readline.return_value = b"x" * (codex_daemon._MAX_LINE_BYTES + 2)
+        d = codex_daemon.Daemon.__new__(codex_daemon.Daemon)
+        d.proc = proc
+        d._lines = True
+        d._inbox = codex_daemon.queue.Queue()
+        with mock.patch("flow.refine._kill_tree") as kill_tree:
+            d._read()
+        kill_tree.assert_called_once_with(proc)
+        self.assertIsNone(d._inbox.get_nowait())

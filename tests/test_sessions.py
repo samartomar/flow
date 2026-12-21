@@ -86,9 +86,17 @@ def open_session(busy=False, sid="term-idle"):
 
 class Routed(unittest.TestCase):
     def setUp(self):
-        self.s = Session(asr=FakeAsr(), mic=FakeMic())
-        self.s.use_acp = True
+        import tempfile
+        from pathlib import Path
+        from flow.profile import Profile
+        self._tmp = tempfile.TemporaryDirectory(prefix="flow-sessions-test-")
+        self.addCleanup(self._tmp.cleanup)
+        profile = Profile(Path(self._tmp.name) / "profile.json")
+        profile.history = "keep"
+        profile.acp = True
+        self.s = Session(asr=FakeAsr(), mic=FakeMic(), profile=profile)
         self.s._refine_cwd = HERE
+        self.s.set_workspace_trusted(HERE, True)
         self.calls = []
         from types import SimpleNamespace
         patch = mock.patch("flow.session.available",
@@ -153,6 +161,16 @@ class TestRouting(Routed):
     def test_without_acp_nothing_is_looked_up(self):
         self.s.use_acp = False
         found = mock.Mock(return_value=open_session())
+        self.ask(found, [("an answer", "claude")])
+        found.assert_not_called()
+
+    def test_untrusted_workspace_or_history_off_never_looks_up_open_session(self):
+        found = mock.Mock(return_value=open_session())
+        self.s.set_workspace_trusted(HERE, False)
+        self.ask(found, [("an answer", "claude")])
+        found.assert_not_called()
+        self.s.set_workspace_trusted(HERE, True)
+        self.s.profile.history = "off"
         self.ask(found, [("an answer", "claude")])
         found.assert_not_called()
 

@@ -34,6 +34,8 @@ import time
 import zlib
 from dataclasses import dataclass
 
+from . import fs_safe
+
 try:
     import numpy as _np
 except ImportError:
@@ -103,6 +105,7 @@ def cleanup_stale(max_age_sec: float = _STALE_SEC) -> int:
     """Remove stale `flow-screen-*` temp folders owned by the current user."""
     removed = 0
     tmp = tempfile.gettempdir()
+    tmp_real = os.path.realpath(tmp)
     now = time.time()
     uid = os.getuid() if hasattr(os, "getuid") else None
     with _ACTIVE_LOCK:
@@ -115,9 +118,17 @@ def cleanup_stale(max_age_sec: float = _STALE_SEC) -> int:
         if not entry.name.startswith("flow-screen-"):
             continue
         try:
-            if not entry.is_dir(follow_symlinks=False):
+            if fs_safe.is_link(entry.path) or not entry.is_dir(follow_symlinks=False):
                 continue
             real = os.path.realpath(entry.path)
+            rel = os.path.relpath(real, tmp_real)
+            if (
+                rel in ("", ".", "..")
+                or os.sep in rel
+                or (os.altsep and os.altsep in rel)
+                or os.path.isabs(rel)
+            ):
+                continue
             if real in active:
                 continue
             st = entry.stat(follow_symlinks=False)
@@ -125,8 +136,8 @@ def cleanup_stale(max_age_sec: float = _STALE_SEC) -> int:
                 continue
             if now - st.st_mtime < max_age_sec:
                 continue
-            shutil.rmtree(entry.path, ignore_errors=True)
-            if not os.path.exists(entry.path):
+            shutil.rmtree(real, ignore_errors=True)
+            if not os.path.exists(real):
                 removed += 1
         except OSError:
             continue

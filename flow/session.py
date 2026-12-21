@@ -1399,6 +1399,7 @@ class Session:
         #: None disables learning entirely — the tests and the benchmarks pass None so
         #: a harness run never writes to the user's real profile.
         self.profile = profile
+        self._trusted_workspaces: set[str] = set()
         #: The executable in front, as `inject.Target.process` spells it, or "".
         #:
         #: Written by the pill rather than read here, and that is the split that keeps
@@ -2183,7 +2184,9 @@ class Session:
         process took six (measured 2026-12-04); switching to Refine or Ask is the moment
         somebody has said they are about to need it. The CLI is the pin, or the first the
         walk would try."""
-        if not self.use_acp or (self.mode == CONVERSE and self._refine_cwd):
+        if not self.use_acp or not self._keep_history() or (self.mode == CONVERSE and self._refine_cwd):
+            return
+        if self._refine_cwd and not self.is_workspace_trusted(self._refine_cwd):
             return
         cli = agents.conversation_cli(self) if self.mode == CONVERSE else self._cli
         if cli is None:
@@ -2192,7 +2195,7 @@ class Session:
                 order = self.cli_health.order(order)
             cli = order[0] if order else None
         if cli is not None:
-            acp.POOL.prewarm(cli.name, self._refine_cwd)
+            acp.POOL.prewarm(cli.name, self._refine_cwd if self.mode == CONVERSE else None)
 
     def _provider(self, *, chat=True) -> str:
         """Which agent CLI will answer, named *before* it is used.
@@ -4135,6 +4138,47 @@ class Session:
             if not self.profile.save():
                 self._emit("note", f"could not save {self.profile.path} - "
                                    "the switch lasts this session only")
+        return True
+
+    def _keep_history(self) -> bool:
+        return bool(self.profile is not None and getattr(self.profile, "history", None) not in (None, "", "off"))
+
+    def is_workspace_trusted(self, path: str | None = None) -> bool:
+        """Return True if *path* (or current workspace) is explicitly trusted."""
+        target = self._refine_cwd if path is None else path
+        if not isinstance(target, str) or not target.strip() or "\x00" in target:
+            return False
+        raw = target.strip()
+        if not os.path.isabs(raw):
+            return False
+        if self.profile is not None:
+            return self.profile.is_workspace_trusted(raw)
+        key = path_key(os.path.realpath(raw))
+        return bool(key and key in self._trusted_workspaces)
+
+    def set_workspace_trusted(self, path: str, trusted: bool) -> bool:
+        """Trust or untrust an absolute workspace path locally."""
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            return False
+        raw = path.strip()
+        if not os.path.isabs(raw):
+            return False
+        if self.profile is not None:
+            changed = self.profile.set_workspace_trusted(raw, trusted)
+            if changed:
+                self.profile.save()
+            return changed
+        key = path_key(os.path.realpath(raw))
+        if not key:
+            return False
+        if trusted:
+            if key in self._trusted_workspaces:
+                return False
+            self._trusted_workspaces.add(key)
+            return True
+        if key not in self._trusted_workspaces:
+            return False
+        self._trusted_workspaces.remove(key)
         return True
 
     @property
@@ -6342,7 +6386,7 @@ class Session:
         `ask` for what that changes when the answer lands. `live_task` is one the live
         voice handed over: its answer goes back to the voice to say.
         """
-        if not typed:
+        if not typed and not live_task:
             self._picture_if_asked(question)
         if self._screen_taking:
             # The eye was clicked a moment before the release, and the picture is not
@@ -6353,6 +6397,12 @@ class Session:
                 SCREEN_WAIT_SEC, lambda: self.post(lambda: self._ask_waited_too_long(gen)))
             timer.daemon = True
             timer.start()
+            return
+        workspace = self._refine_cwd
+        ws_trusted = bool(workspace and self.is_workspace_trusted(workspace))
+        keep_history = self._keep_history()
+        if implement and workspace and not ws_trusted:
+            self._emit("error", "Trust this workspace in Settings before letting the agent edit files")
             return
         op = self._ask_op = self._next_op()
         self._ask_typed = typed
@@ -6463,16 +6513,16 @@ class Session:
         # The thread already holds this question (send() added it), so the context is
         # every *earlier* turn — passing the current one would ask the CLI not to
         # answer the thing it was just asked.
-        workspace = self._refine_cwd
         voice_options = {}
         context = []
         if native:
             from .voice_workspace import Conversation
             prior = Conversation(workspace=workspace if excerpts else None,
-                                 excerpts=excerpts, implementing=implement)
+                                 excerpts=excerpts, implementing=implement,
+                                 trusted=ws_trusted, keep_history=keep_history)
             last = next((e for e in reversed(self.exchanges)
                          if e.get("kind") == ANSWERED and not e.get("failed")), {})
-            if (last.get("native_id") and last.get("cli") == getattr(cli, "name", None)
+            if (keep_history and last.get("native_id") and last.get("cli") == getattr(cli, "name", None)
                     and path_key(last.get("ws")) == path_key(prior.workspace)):
                 prior.provider = last["cli"]
                 prior.native_id = last["native_id"]
@@ -6535,11 +6585,12 @@ class Session:
                             f"asking a side chat instead")
                         result = None
                 if result is None:
+                    acp_enabled = bool(self.use_acp and keep_history and (not workspace or ws_trusted))
                     result = ask(framed, cwd=workspace, context=context, **voice_options,
                                  cancel=halt, artifact=artifact,
                                  timeout=self.ask_timeout, **route,
                                  skipped=passed_over, health=self.cli_health,
-                                 use_acp=self.use_acp, on_chunk=piece,
+                                 use_acp=acp_enabled, on_chunk=piece,
                                  image=image, image_app=image_app)
             except (OSError, ValueError, RuntimeError) as exc:
                 result = None, f"Ask could not prepare the workspace ({type(exc).__name__})"
@@ -6762,6 +6813,9 @@ class Session:
             self._emit("note", "nothing handed off - a job needs a project folder; "
                                "pick one first")
             return False
+        if not self.is_workspace_trusted(self._refine_cwd):
+            self._emit("error", "Trust this workspace in Flow Home → Settings → Workspaces before handing off a job.")
+            return False
         draft = self.draft.text.strip()
         if draft:
             task, title = draft, draft
@@ -6840,7 +6894,7 @@ class Session:
         copy of the busy session anyway, which knows the task but not what the
         terminal is doing this minute.
         """
-        if not self.use_acp or not self._refine_cwd:
+        if not self.use_acp or not self._keep_history() or not self._refine_cwd or not self.is_workspace_trusted(self._refine_cwd):
             return None
         cli = agents.config(self, chat=True)["cli"]
         names = [cli.name] if cli is not None else [c.name for c in available()]
@@ -6954,7 +7008,7 @@ class Session:
             native = getattr(self, "_voice_conversation", None)
             entry = make_entry(ANSWERED, answer, conv=self.conversation, cli=note, secs=secs,
                                ws=native.workspace if native else None,
-                               native_id=native.native_id if native else None,
+                               native_id=native.native_id if (native and getattr(native, "keep_history", True)) else None,
                                implemented=True if native and native.implementing else None,
                                plan_ready=True if native and native.plan_ready else None)
             self.exchanges.append(entry)

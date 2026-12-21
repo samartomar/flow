@@ -15,11 +15,11 @@ stdlib `ctypes` only — no `pyautogui`, no `pywin32`, no `keyboard` (R16).
 from __future__ import annotations
 
 import ctypes
-import re
 import threading
 import time
 from ctypes import wintypes
 
+from . import landing
 from .takeback import TAKE_BACK_MAX, backspaces  # noqa: F401 - re-exported
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -632,9 +632,20 @@ def paste(
         back = [_key(VK_BACK), _key(VK_BACK, up=True)] * count
     if not text:
         # A take-back and nothing after it: no clipboard to borrow at all.
-        if back and not _wait_for_modifiers_release():
-            _warn(f"{refused}: modifier keys are still held")
-            return False
+        if back:
+            if not _wait_for_modifiers_release():
+                _warn(f"{refused}: modifier keys are still held")
+                return False
+            again = resolve(hwnd)
+            if again.is_flow:
+                _warn(f"{refused}: Flow had the focus, not the window you were aiming at")
+                return False
+            if again.stale:
+                _warn(
+                    f"{refused}: the target window changed before Send"
+                    + (f" - {again.process} has the focus now" if again.process else "")
+                )
+                return False
         taken = _send(*back) if back else 0
         if taken != len(back):
             _warn(f"{refused}: Windows took {taken} of {len(back)} keystrokes")
@@ -649,8 +660,16 @@ def paste(
     # than restored. Capturing arbitrary formats means enumerating and copying every one
     # of them, which is a great deal of ctypes for a path that ends with Flow owning a
     # copy of the user's screenshot.
+    seq_before = clipboard_sequence()
     formats = clipboard_formats()
     previous, initiated = _borrow(restore_clipboard, formats)
+    if clipboard_sequence() != seq_before:
+        formats = clipboard_formats()
+        if initiated:
+            with _BORROWED.lock:
+                _BORROWED.owed_excluded = _has_exclusion_formats(formats)
+                _BORROWED.owed = get_clipboard_text()
+                previous = _BORROWED.owed
     scheduled = False
     try:
         # So the limit is said out loud instead. It lived in the comment above for the life
@@ -694,6 +713,23 @@ def paste(
             _warn(
                 f"{refused}: modifier keys are still held - the text is on the clipboard, "
                 f"so Ctrl-V is yours"
+            )
+            _release()
+            return False
+
+        again = resolve(hwnd)
+        if again.is_flow:
+            _warn(
+                f"{refused}: Flow had the focus, not the window you were aiming at"
+                " - the text is on the clipboard, so Ctrl-V is yours"
+            )
+            _release()
+            return False
+        if again.stale:
+            _warn(
+                f"{refused}: the target window changed before Send"
+                + (f" - {again.process} has the focus now" if again.process else "")
+                + " - the text is on the clipboard, so Ctrl-V is yours"
             )
             _release()
             return False
@@ -745,32 +781,33 @@ def paste(
             # the user presses Enter if it was a command. A single line still submits: that
             # is a chat box or a prompt, and a send is what was asked for.
             time.sleep(SUBMIT_SETTLE_SEC)
-            again = resolve(hwnd)
             if target.hosts_terminal and ("\n" in payload or "\r" in payload):
                 _warn(
                     f"pasted, but not submitted: {target.process} may have a terminal "
                     f"focused, and Enter would run every line - press it yourself"
                 )
-            elif again.is_flow:
-                _warn("pasted, but not submitted: Flow took the focus back")
-            elif again.stale:
-                _warn(
-                    "pasted, but not submitted: the window changed after the paste"
-                    + (f" - {again.process} has the focus now" if again.process else "")
-                )
             elif not _wait_for_modifiers_release(0.15):
                 _warn("pasted, but not submitted: modifier keys are still held - press Enter yourself")
             else:
-                entered = _send(_key(VK_RETURN), _key(VK_RETURN, up=True))
-                if entered != SUBMIT_KEYS:
-                    # A different failure from the one above and reported as one: the text is
-                    # in the window, so the Send worked and only the submit is missing. Saying
-                    # "not pasted" here would send the user looking for text that is already
-                    # in front of them.
+                again = resolve(hwnd)
+                if again.is_flow:
+                    _warn("pasted, but not submitted: Flow took the focus back")
+                elif again.stale:
                     _warn(
-                        f"pasted, but Enter did not go in ({entered} of {SUBMIT_KEYS}) - "
-                        f"press it yourself"
+                        "pasted, but not submitted: the window changed after the paste"
+                        + (f" - {again.process} has the focus now" if again.process else "")
                     )
+                else:
+                    entered = _send(_key(VK_RETURN), _key(VK_RETURN, up=True))
+                    if entered != SUBMIT_KEYS:
+                        # A different failure from the one above and reported as one: the text is
+                        # in the window, so the Send worked and only the submit is missing. Saying
+                        # "not pasted" here would send the user looking for text that is already
+                        # in front of them.
+                        _warn(
+                            f"pasted, but Enter did not go in ({entered} of {SUBMIT_KEYS}) - "
+                            f"press it yourself"
+                        )
 
         if previous is not None:
             _schedule_restore(stamp, end_active=True)
@@ -818,6 +855,8 @@ TERMINAL_PROCESSES = {
     "pwsh.exe", "powershell_ise.exe", "mintty.exe", "bash.exe", "alacritty.exe",
     "wezterm-gui.exe", "kitty.exe", "hyper.exe", "conemu64.exe", "conemu.exe",
     "cmder.exe", "tabby.exe", "ghostty.exe", "warp.exe", "putty.exe",
+    "wsl.exe", "ubuntu.exe", "debian.exe", "kali.exe", "mobaxterm.exe",
+    "securecrt.exe", "ttermpro.exe", "rio.exe",
 }
 
 #: Terminals that implement bracketed paste, so the *shell* receives a multi-line
@@ -832,11 +871,9 @@ BRACKETED_PASTE = {
 
 _MULTI_SHELL_HOSTS = frozenset({
     "windowsterminal.exe", "wt.exe", "conemu64.exe", "conemu.exe", "cmder.exe",
+    "alacritty.exe", "wezterm-gui.exe", "kitty.exe", "ghostty.exe", "warp.exe",
+    "tabby.exe", "hyper.exe", "mintty.exe",
 })
-_UNBRACKETED_SHELL_TITLE_RE = re.compile(
-    r"(?:^|[\s\-:\\/|>])(?:command prompt|cmd(?:\.exe)?|python(?:\.exe)?(?:\s+[\d.]+)?|ipython|node(?:\.exe|\.js)?|irb|sqlite3?)(?:$|[\s\-:\\/|<(])",
-    re.IGNORECASE,
-)
 _SHIFT_INSERT_TERMINALS = frozenset({"mintty.exe", "putty.exe"})
 _CTRL_SHIFT_V_TERMINALS = frozenset({
     "alacritty.exe", "wezterm-gui.exe", "kitty.exe", "hyper.exe",
@@ -872,7 +909,7 @@ _BROWSER_PROCESSES = frozenset({
 EDITOR_HOSTS = {
     # VS Code and its forks
     "code.exe", "code - insiders.exe", "codium.exe", "vscodium.exe", "cursor.exe",
-    "windsurf.exe", "positron.exe", "trae.exe", "antigravity.exe",
+    "windsurf.exe", "positron.exe", "trae.exe", "kiro.exe", "antigravity.exe",
     # Other modern editors / IDEs with integrated terminals
     "zed.exe", "devenv.exe",
     # JetBrains, 64-bit launchers and the plain names some installs use
@@ -900,7 +937,7 @@ class Target:
 
     def __init__(
         self, window_class: str = "", process: str = "", is_flow: bool = False,
-        stale: bool = False, title: str = "",
+        stale: bool = False, title: str = "", hosts_terminal: bool = False,
     ) -> None:
         self.window_class = window_class
         self.process = process
@@ -912,6 +949,7 @@ class Target:
         #: aimed at. Like `is_flow`, a refusal rather than a target.
         self.stale = stale
         self.title = title
+        self._hosts_terminal = hosts_terminal
 
     @property
     def is_terminal(self) -> bool:
@@ -924,14 +962,19 @@ class Target:
     def hosts_terminal(self) -> bool:
         """An editor whose window may have an integrated terminal focused inside it.
         Not `is_terminal`, deliberately: see `EDITOR_HOSTS` for what each one changes."""
-        return self.process.lower() in EDITOR_HOSTS
+        proc = self.process.lower()
+        if self._hosts_terminal or proc in EDITOR_HOSTS:
+            return True
+        if proc in _BROWSER_PROCESSES and self.title:
+            return landing.is_web_terminal_title(self.title)
+        return False
 
     @property
     def brackets_paste(self) -> bool:
         proc = self.process.lower()
         if proc not in BRACKETED_PASTE:
             return False
-        if proc in _MULTI_SHELL_HOSTS and self.title and _UNBRACKETED_SHELL_TITLE_RE.search(self.title):
+        if proc in _MULTI_SHELL_HOSTS and self.title and landing.is_unbracketed_shell_title(self.title):
             return False
         return True
 
@@ -1003,9 +1046,18 @@ def classify(hwnd) -> Target:
             return Target()
         buf = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(hwnd, buf, 256)
+        cls = buf.value
         process = _process_name(hwnd)
-        title = window_title(hwnd) if process.lower() in _MULTI_SHELL_HOSTS else ""
-        return Target(buf.value, process, is_flow=owned_by_flow(hwnd), title=title)
+        proc_lower = process.lower()
+        title = window_title(hwnd) if (
+            proc_lower in _MULTI_SHELL_HOSTS or proc_lower in _BROWSER_PROCESSES
+        ) else ""
+        is_term = cls.lower() in TERMINAL_CLASSES or proc_lower in TERMINAL_PROCESSES
+        unreadable = not process and not is_term and not cls
+        return Target(
+            cls, process, is_flow=owned_by_flow(hwnd), title=title,
+            hosts_terminal=unreadable,
+        )
     except OSError:
         return Target()
 
@@ -1090,6 +1142,7 @@ def prepare(text: str, target: Target) -> tuple[str, str]:
     dictating a paragraph into the editor still works. Silent, because there is nothing
     to warn about — a stripped newline is not a hazard in either place.
     """
+    text = landing.strip_unsafe_controls(text)
     if target.hosts_terminal and not target.is_terminal:
         return text.rstrip("\r\n"), ""
     if not target.is_terminal:
@@ -1138,8 +1191,13 @@ class _GUITHREADINFO(ctypes.Structure):
     ]
 
 
+GWL_STYLE = -16
+ES_PASSWORD = 0x0020
+
 user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
 user32.GetGUIThreadInfo.restype = wintypes.BOOL
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
 
 
 def target_problem(hwnd=0) -> str:
@@ -1153,20 +1211,26 @@ def target_problem(hwnd=0) -> str:
         info.cbSize = ctypes.sizeof(info)
         if not thread or not user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
             return ""
+        focus = info.hwndFocus or window
+        focus_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(focus, focus_buf, 256)
+        focus_cls = focus_buf.value.lower()
+        if "edit" in focus_cls:
+            style = user32.GetWindowLongW(focus, GWL_STYLE)
+            if isinstance(style, int) and (style & ES_PASSWORD) != 0:
+                return landing.SECURE_INPUT
         if not info.hwndFocus:
             target = classify(window)
             if (target.is_terminal or target.hosts_terminal
                     or target.process.lower() in _BROWSER_PROCESSES
                     or target.window_class.lower().startswith("chrome_widgetwin")):
                 return ""
-            return "not_pasted"
-        buf = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(info.hwndFocus, buf, 256)
+            return landing.NOT_PASTED
         non_editors = {
             "button", "syslistview32", "systreeview32", "toolbarwindow32",
             "shell_traywnd", "progman", "workerw", "msctls_statusbar32",
         }
-        return "not_pasted" if buf.value.lower() in non_editors else ""
+        return landing.NOT_PASTED if focus_cls in non_editors else ""
     except (OSError, ctypes.ArgumentError, TypeError, ValueError):
         return ""
 

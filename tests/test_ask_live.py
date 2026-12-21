@@ -949,3 +949,58 @@ class AskLiveTest(unittest.TestCase):
              patch.object(sys, "argv", ["_live_reflect.py"]):
             _live_reflect.main()
         self.assertEqual(out_once.getvalue().strip(), "What matters most?")
+
+    def test_sec21_echo_suppression_busy_mute_non_hands_free_blocks_and_flush_race(self):
+        # 1. Mic pause gated on voice.busy as well as playing/talking.
+        self.begin()
+        self.voice.busy = True
+        self.voice.playing = False
+        self.live.tick()
+        self.assertTrue(self.capture.muted)
+        self.voice.busy = False
+
+        # 2. Non-hands-free _turn checks _confirm_send and blocks_send before handoff.
+        self.live.draft = "don't send this yet"
+        with patch.object(self.live, "handoff") as handoff:
+            self.say("go boom")
+            handoff.assert_not_called()
+        self.live.draft = "valid question"
+        self.live._confirm_send = True
+        with patch.object(self.live, "handoff") as handoff:
+            self.say("go boom")
+            handoff.assert_not_called()
+        with patch.object(self.live, "handoff") as handoff:
+            self.say("please don't send go boom")
+            handoff.assert_not_called()
+
+        # 3. Acoustic echo matching recent TTS cannot self-trigger stop or send.
+        self.live.stop()
+        self.window.view = Mock()
+        draft = ["Ask something"]
+        self.window.view.capture_input.side_effect = lambda: draft[0]
+        self.window.view.set_capture_input.side_effect = lambda v: draft.__setitem__(0, v)
+        self.window.toggle_hands_free()
+        self.live.tick()
+        self.live._speak_answer("You can say stop live, stop speaking, or go boom to continue.")
+        with patch.object(self.live, "interrupt") as interrupt, \
+                patch.object(self.live, "handoff") as handoff, \
+                patch.object(self.live, "stop") as stop:
+            self.say("stop speaking")
+            self.say("go boom")
+            self.say("stop live")
+            interrupt.assert_not_called()
+            handoff.assert_not_called()
+            stop.assert_not_called()
+
+        # 4. Same-batch fragment + flushed and blocks_send text + flushed do not handoff.
+        self.capture.finish_input = Mock(return_value=True)
+        self.assertTrue(self.live.send_now())
+        with patch.object(self.live, "handoff") as handoff:
+            self.capture.events = [("fragment", "extra"), ("flushed", "")]
+            self.live.tick()
+            handoff.assert_not_called()
+        self.assertTrue(self.live.send_now())
+        with patch.object(self.live, "handoff") as handoff:
+            self.capture.events = [("text", "don't send"), ("flushed", "")]
+            self.live.tick()
+            handoff.assert_not_called()

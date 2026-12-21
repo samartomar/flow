@@ -162,7 +162,10 @@ def _keychain() -> tuple[Path, str] | None:
     SIGNING.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SIGNING, 0o700)
     password = secrets.token_hex(16)
-    run = lambda *a: subprocess.run(list(a), check=True, capture_output=True)  # noqa: E731
+    p12_pass = secrets.token_hex(16)
+    run = lambda *a, input_text=None: subprocess.run(  # noqa: E731
+        list(a), input=input_text, text=True, check=True, capture_output=True
+    )
     try:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -171,16 +174,24 @@ def _keychain() -> tuple[Path, str] | None:
                 "-keyout", str(t / "k.pem"), "-out", str(t / "c.pem"),
                 "-config", str(t / "c.cnf"))
             run(OPENSSL, "pkcs12", "-export", "-inkey", str(t / "k.pem"),
-                "-in", str(t / "c.pem"), "-out", str(t / "c.p12"), "-passout", "pass:x")
+                "-in", str(t / "c.pem"), "-out", str(t / "c.p12"),
+                "-passout", "stdin", input_text=f"{p12_pass}\n")
             if chain.exists():
                 chain.unlink()
-            run("security", "create-keychain", "-p", password, str(chain))
-            run("security", "set-keychain-settings", str(chain))  # no auto-lock
-            run("security", "unlock-keychain", "-p", password, str(chain))
-            run("security", "import", str(t / "c.p12"), "-k", str(chain), "-P", "x",
-                "-T", "/usr/bin/codesign")
-            run("security", "set-key-partition-list", "-S", "apple-tool:,apple:",
-                "-k", password, str(chain))
+            run("/usr/bin/security", "-i",
+                input_text=f"create-keychain -p {shlex.quote(password)} {shlex.quote(str(chain))}\n")
+            if chain.exists():
+                os.chmod(chain, 0o600)
+            security_script = "\n".join([
+                f"set-keychain-settings {shlex.quote(str(chain))}",
+                f"unlock-keychain -p {shlex.quote(password)} {shlex.quote(str(chain))}",
+                (f"import {shlex.quote(str(t / 'c.p12'))} -k {shlex.quote(str(chain))} "
+                 f"-P {shlex.quote(p12_pass)} -T /usr/bin/codesign"),
+                (f"set-key-partition-list -S apple-tool:,apple: "
+                 f"-k {shlex.quote(password)} {shlex.quote(str(chain))}"),
+                "",
+            ])
+            run("/usr/bin/security", "-i", input_text=security_script)
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"Could not make Flow's signing certificate ({exc}).", file=sys.stderr)
         return None

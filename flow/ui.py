@@ -2883,20 +2883,36 @@ def _panel_chrome(c: tk.Canvas, w: int, h: int, radius, ring_color: str,
 def _copy_to_clipboard(widget, text: str) -> str:
     """Text onto the clipboard, returning what went wrong, or "".
 
-    On Windows in full mode, routes through `inject.set_clipboard_text(...,
+    On Windows (full and Lite), routes through `inject.set_clipboard_text(...,
     exclude_history=True)` so Clipboard History and Cloud Sync exclusions apply
-    consistently. Elsewhere and in Lite (or test stubs overriding `clipboard_append`),
-    uses Tk's clipboard with `update_idletasks` to flush without re-entering `_tick`.
+    consistently. On macOS, routes through `inject_mac.set_clipboard_text(...,
+    exclude_history=True)` so pasteboard confidentiality markers apply, falling back to
+    Tk's clipboard only if that fails. Test stubs overriding `clipboard_append` on the
+    widget instance continue to use Tk's clipboard directly.
     """
-    if (sys.platform == "win32" and set_clipboard_text is not None
-            and getattr(widget, "lite", False) is not True
-            and "clipboard_append" not in getattr(widget, "__dict__", {})):
+    has_override = "clipboard_append" in getattr(widget, "__dict__", {})
+    if sys.platform == "win32" and not has_override:
+        setter = set_clipboard_text
+        if setter is None:
+            try:
+                from .inject import set_clipboard_text as setter
+            except (ImportError, OSError):
+                setter = None
+        if setter is not None:
+            try:
+                if setter(text, exclude_history=True):
+                    return ""
+                return "could not copy: clipboard unavailable"
+            except OSError as exc:
+                return f"could not copy: {exc}"
+    elif sys.platform == "darwin" and not has_override:
         try:
-            if set_clipboard_text(text, exclude_history=True):
+            from . import inject_mac
+
+            if inject_mac.set_clipboard_text(text, exclude_history=True):
                 return ""
-            return "could not copy: clipboard unavailable"
-        except OSError as exc:
-            return f"could not copy: {exc}"
+        except (ImportError, OSError, ValueError, TypeError):
+            pass
     try:
         widget.clipboard_clear()
         widget.clipboard_append(text)

@@ -14,6 +14,8 @@ class Conversation:
     implementing: bool = False
     plan_ready: bool = False
     acp_session: tuple | None = None
+    trusted: bool = False
+    keep_history: bool = True
 
 
 _SKILL_DIRS = (".agents/skills", ".claude/skills", ".codex/skills", ".agent/skills",

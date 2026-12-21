@@ -26,6 +26,8 @@ import threading
 import webbrowser
 from pathlib import Path
 
+from .. import fs_safe
+
 #: Where Edge keeps this window's profile. Flow's own folder, so deleting `~/.flow`
 #: removes it with everything else Flow wrote.
 PROFILE_DIR = Path.home() / ".flow" / "home"
@@ -184,6 +186,22 @@ def edge_args(edge: str, url: str, profile: Path | None = None) -> list[str]:
     ]
 
 
+_BOOTSTRAP_LOCK = threading.Lock()
+_BOOTSTRAPS: set[Path] = set()
+
+
+def cleanup_bootstraps() -> None:
+    """Remove any pending local bootstrap redirect files after code redemption."""
+    with _BOOTSTRAP_LOCK:
+        paths = list(_BOOTSTRAPS)
+        _BOOTSTRAPS.clear()
+    for target in paths:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _write_bootstrap(url: str, profile: Path) -> Path:
     """Write a 0600 local redirect page so the bearer token stays out of browser argv."""
     target = profile / "launch.html"
@@ -192,15 +210,9 @@ def _write_bootstrap(url: str, profile: Path) -> Path:
         "<!doctype html><meta charset=\"utf-8\">"
         f"<meta http-equiv=\"refresh\" content=\"0;url={escaped}\">"
     )
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, content.encode("utf-8"))
-    finally:
-        os.close(fd)
-    try:
-        os.chmod(target, 0o600)
-    except OSError:
-        pass
+    fs_safe.atomic_write_private(target, content)
+    with _BOOTSTRAP_LOCK:
+        _BOOTSTRAPS.add(target)
     return target
 
 
@@ -213,7 +225,7 @@ def launch(url: str, *, app_url: str | None = None) -> str:
         name, path = browser
         profile = profile_dir(name)
         try:
-            profile.mkdir(parents=True, exist_ok=True)
+            fs_safe.ensure_private_dir(profile)
             target_url = app_url or url
             bootstrap = None
             if "code=" in target_url or "token=" in target_url:

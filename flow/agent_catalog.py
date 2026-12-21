@@ -106,7 +106,10 @@ class Catalog:
         finally:
             timer.cancel()
             refine._kill_tree(child)
-            child.wait()
+            try:
+                child.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                pass
             for stream in (child.stdin, child.stdout):
                 if stream:
                     stream.close()

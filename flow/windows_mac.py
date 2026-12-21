@@ -32,6 +32,7 @@ from ctypes import POINTER, byref, c_bool, c_char_p, c_double, c_int, c_long, c_
 _CF = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _CG = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _AS = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+_CARBON = "/System/Library/Frameworks/Carbon.framework/Carbon"
 
 _UTF8 = 0x08000100
 _SINT64 = 4  # kCFNumberSInt64Type
@@ -95,7 +96,34 @@ def _load():
 
 
 _LIB = None
+_CARBON_SECURE = None
 _KEYS: dict[str, int] = {}
+
+
+def _secure_fn():
+    """Bind Carbon's IsSecureEventInputEnabled once, or None if unavailable."""
+    global _CARBON_SECURE
+    if _CARBON_SECURE is None:
+        try:
+            carbon = ctypes.CDLL(_CARBON)
+            fn = carbon.IsSecureEventInputEnabled
+            fn.restype = c_bool
+            fn.argtypes = []
+            _CARBON_SECURE = fn
+        except (OSError, AttributeError):
+            _CARBON_SECURE = False
+    return _CARBON_SECURE or None
+
+
+def is_secure_input() -> bool:
+    """Whether macOS Secure Keyboard Entry is currently enabled."""
+    fn = _secure_fn()
+    if fn is None:
+        return False
+    try:
+        return bool(fn())
+    except (OSError, ValueError, TypeError, ctypes.ArgumentError):
+        return False
 
 
 def _lib():
@@ -479,6 +507,42 @@ def window_title(wid) -> str:
         _lib()[0].CFRelease(app)
 
 
+def _ax_str(cf, el, attr: str) -> str:
+    value = _ax_copy(el, attr)
+    if not value:
+        return ""
+    try:
+        return _string(value)
+    finally:
+        cf.CFRelease(value)
+
+
+def is_password_field(target=0) -> bool:
+    """Whether the focused Accessibility element is an AXSecureTextField."""
+    del target
+    lib = _lib()
+    if lib is None or not lib[2].AXIsProcessTrusted():
+        return False
+    cf, _cg, ax = lib
+    system = ax.AXUIElementCreateSystemWide()
+    if not system:
+        return False
+    try:
+        ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
+        focused = _ax_copy(system, "AXFocusedUIElement")
+        if not focused:
+            return False
+        try:
+            ax.AXUIElementSetMessagingTimeout(focused, AX_TIMEOUT_SEC)
+            return _ax_str(cf, focused, "AXSubrole") == "AXSecureTextField"
+        finally:
+            cf.CFRelease(focused)
+    except (OSError, ValueError, TypeError):
+        return False
+    finally:
+        cf.CFRelease(system)
+
+
 def focused_editable(target=0) -> bool | None:
     """Whether Accessibility proves a focused editable element, or None if unknown."""
     lib = _lib()
@@ -500,12 +564,9 @@ def focused_editable(target=0) -> bool | None:
             return None
         try:
             ax.AXUIElementSetMessagingTimeout(focused, AX_TIMEOUT_SEC)
-            role_value = _ax_copy(focused, "AXRole")
-            try:
-                role = _string(role_value) if role_value else ""
-            finally:
-                if role_value:
-                    cf.CFRelease(role_value)
+            if _ax_str(cf, focused, "AXSubrole") == "AXSecureTextField":
+                return False
+            role = _ax_str(cf, focused, "AXRole")
             if role in {
                     "AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXWebArea"}:
                 return True

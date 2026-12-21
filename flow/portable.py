@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from . import answer_styles, clean, kinds, languages, lexicon
+from . import answer_styles, clean, fs_safe, kinds, languages, lexicon
 from .history import retry_sharing
 from .profile import REFINE_KIND_DEFAULT, THEME_DEFAULT, THEMES
 
@@ -38,7 +38,7 @@ def _dictionary(path):
     if not dictionary_enabled(path):
         return ""
     try:
-        return Path(path).read_bytes().decode("utf-8-sig")
+        return fs_safe.open_read_nofollow(path).decode("utf-8-sig")
     except FileNotFoundError:
         return ""
 
@@ -87,6 +87,8 @@ def validate(document):
     terms, pairs = document.get("terms", []), document.get("pairs", [])
     if not isinstance(prefs, dict) or not isinstance(terms, list) or not isinstance(pairs, list):
         raise ValueError("Invalid categories.")
+    if len(terms) > 2000 or len(pairs) > 2000:
+        raise ValueError("Too many dictionary entries.")
     if (any(not isinstance(t, str) for t in terms)
             or any(not isinstance(p, list) or len(p) != 2
                    or not all(isinstance(v, str) for v in p) for p in pairs)):
@@ -194,7 +196,9 @@ def apply(profile, path, document, choices, *, remove=()):
         merged = _merge(text, entries)
         if _entries(*lexicon.entries(merged)) != expected:
             raise ValueError("Dictionary contains invalid or conflicting entries.")
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if fs_safe.is_link(path):
+            raise OSError("Refusing symlinked dictionary")
+        fs_safe.ensure_private_dir(path.parent)
         try:
             with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
                 staged = Path(handle.name)
@@ -271,8 +275,6 @@ def document(values, categories=CATEGORIES):
 
 def apply_with_backup(profile, path, document, choices, backup, *, remove=()):
     """Keep one recovery copy for the last local apply, regardless of source."""
-    from tempfile import NamedTemporaryFile
-
     if not isinstance(choices, list) or not all(isinstance(key, str) for key in choices):
         raise ValueError("Invalid choices")
     keys = choices + list(remove)
@@ -282,35 +284,25 @@ def apply_with_backup(profile, path, document, choices, backup, *, remove=()):
     saved = export(profile, path, categories)
     if any(key in FIELDS and key not in saved["preferences"] for key in choices):
         raise ValueError("A custom style must stay local.")
-    backup.parent.mkdir(parents=True, exist_ok=True)
+    fs_safe.ensure_private_dir(backup.parent)
 
-    def store(content):
-        with NamedTemporaryFile(dir=backup.parent, delete=False) as file:
-            staged = Path(file.name)
-            try:
-                file.write(content)
-                file.close()
-                staged.replace(backup)
-            finally:
-                staged.unlink(missing_ok=True)
-
-    previous = backup.read_bytes() if backup.exists() else None
+    previous = fs_safe.open_read_nofollow(backup) if backup.exists() else None
     data = json.dumps(dict(settings=saved, keys=keys))
-    store(json.dumps([data, hashlib.sha256(data.encode()).hexdigest()]).encode())
+    fs_safe.atomic_write_private(backup, json.dumps([data, hashlib.sha256(data.encode()).hexdigest()]))
     try:
         apply(profile, path, document, choices, remove=remove)
     except (ValueError, OSError):
         if previous is None:
             backup.unlink(missing_ok=True)
         else:
-            store(previous)
+            fs_safe.atomic_write_private(backup, previous)
         raise
 
 
 def recover(profile, path, backup, body, before_restore=None):
     if not backup.exists():
         return {"available": False}
-    content, checksum = loads(backup.read_text(encoding="utf8"))
+    content, checksum = loads(fs_safe.open_read_nofollow(backup).decode("utf8"))
     if not isinstance(content, str) or hashlib.sha256(content.encode()).hexdigest() != checksum:
         raise ValueError("Damaged recovery copy")
     data = loads(content)

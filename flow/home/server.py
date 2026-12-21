@@ -20,6 +20,7 @@ anything but 404, so no spelling of a path can reach another file on the machine
 
 from __future__ import annotations
 
+from collections import deque
 import hmac
 import json
 import secrets
@@ -85,6 +86,8 @@ HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Cache-Control": "no-store",
 }
 
@@ -93,6 +96,9 @@ MAX_CONCURRENT_REQUESTS = 64
 
 #: Lifetime of a single-use bootstrap code exchanged at `POST /api/auth`.
 AUTH_CODE_TTL_SEC = 60.0
+AUTH_MAX_FAILURES = 20
+AUTH_WINDOW_SEC = 60.0
+REQUEST_DEADLINE_SEC = 30.0
 
 #: What a window from an earlier launch is told. Its token died with that process.
 STALE = "this window belongs to a Flow that has quit - open Flow Home again from the pill"
@@ -103,8 +109,9 @@ class HomeServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, handle, token: str | None = None, port: int = 0) -> None:
+    def __init__(self, handle, token: str | None = None, port: int = 0, *, on_auth=None) -> None:
         self.handle_api = handle
+        self.on_auth = on_auth
         self.token = token or secrets.token_urlsafe(32)
         # The native caption identifies this launch without displaying its API token.
         self._window_id = secrets.token_hex(8)
@@ -114,6 +121,7 @@ class HomeServer(ThreadingHTTPServer):
         self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
         self._auth_lock = threading.Lock()
         self._auth_codes: dict[str, float] = {}
+        self._auth_failures: deque[float] = deque()
         super().__init__(("127.0.0.1", port), _Handler)
         self._thread: threading.Thread | None = None
 
@@ -149,6 +157,22 @@ class HomeServer(ThreadingHTTPServer):
                 return False
             del self._auth_codes[matched]
             return True
+
+    def auth_rate_limited(self) -> bool:
+        now = time.monotonic()
+        cutoff = now - AUTH_WINDOW_SEC
+        with self._auth_lock:
+            while self._auth_failures and self._auth_failures[0] <= cutoff:
+                self._auth_failures.popleft()
+            return len(self._auth_failures) >= AUTH_MAX_FAILURES
+
+    def record_auth_failure(self) -> None:
+        now = time.monotonic()
+        cutoff = now - AUTH_WINDOW_SEC
+        with self._auth_lock:
+            while self._auth_failures and self._auth_failures[0] <= cutoff:
+                self._auth_failures.popleft()
+            self._auth_failures.append(now)
 
     def process_request(self, request, client_address) -> None:
         if not self._slots.acquire(blocking=False):
@@ -207,10 +231,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
+        self._req_start = time.monotonic()
         try:
             self.connection.settimeout(self.timeout)
         except OSError:
             pass
+
+    def parse_request(self) -> bool:
+        self._req_start = time.monotonic()
+        return super().parse_request()
 
     def log_message(self, *_args) -> None:
         # The console is Flow's own startup log; a line per poll would bury it.
@@ -225,6 +254,18 @@ class _Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._route("HEAD")
 
+    def do_PUT(self) -> None:
+        self._route("PUT")
+
+    def do_DELETE(self) -> None:
+        self._route("DELETE")
+
+    def do_PATCH(self) -> None:
+        self._route("PATCH")
+
+    def do_OPTIONS(self) -> None:
+        self._route("OPTIONS")
+
     # -- the checks ----------------------------------------------------------
 
     def _host_ok(self) -> bool:
@@ -238,7 +279,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _sec_fetch_site_ok(self) -> bool:
         site = self.headers.get("Sec-Fetch-Site")
-        return site is None or site.strip().lower() != "cross-site"
+        return site is None or site.strip().lower() in ("same-origin", "none")
 
     def _token_ok(self) -> bool:
         got = self.headers.get("X-Flow-Token", "")
@@ -292,13 +333,42 @@ class _Handler(BaseHTTPRequestHandler):
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         if ctype != "application/json":
             return 400, None
+        cl_values = self.headers.get_all("Content-Length") or []
+        if len(cl_values) > 1:
+            return 400, None
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(cl_values[0]) if cl_values else 0
         except ValueError:
             return 400, None
         if length < 0 or length > limit:
             return 400, None
-        raw = self.rfile.read(length) if length else b"{}"
+        raw = b"{}"
+        if length:
+            deadline = getattr(self, "_req_start", time.monotonic()) + REQUEST_DEADLINE_SEC
+            buf = bytearray()
+            try:
+                while len(buf) < length:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return 408, None
+                    try:
+                        self.connection.settimeout(min(self.timeout, left))
+                    except OSError:
+                        pass
+                    chunk = self.rfile.read(min(65536, length - len(buf)))
+                    if not chunk:
+                        return 400, None
+                    buf.extend(chunk)
+            except TimeoutError:
+                return 408, None
+            except OSError:
+                return 400, None
+            finally:
+                try:
+                    self.connection.settimeout(self.timeout)
+                except OSError:
+                    pass
+            raw = bytes(buf)
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -306,30 +376,56 @@ class _Handler(BaseHTTPRequestHandler):
         return (200, body) if isinstance(body, dict) else (400, None)
 
     def _route(self, method: str) -> None:
+        if time.monotonic() - getattr(self, "_req_start", time.monotonic()) > REQUEST_DEADLINE_SEC:
+            self._json(408, {"error": "request timeout"})
+            return
         if not self._host_ok():
             self._json(421, {"error": "wrong host"})
             return
         if "Transfer-Encoding" in self.headers:
             self._json(501, {"error": "transfer-encoding not supported"})
             return
+        cl_values = self.headers.get_all("Content-Length") or []
+        if len(cl_values) > 1:
+            self._json(400, {"error": "invalid content-length"})
+            return
+        if method in ("GET", "HEAD") and cl_values:
+            try:
+                if int(cl_values[0]) != 0:
+                    self._json(400, {"error": "unexpected request body"})
+                    return
+            except ValueError:
+                self._json(400, {"error": "invalid content-length"})
+                return
         url = urlsplit(self.path)
         path = url.path
         if path.startswith("/api/"):
             if not self._origin_ok() or not self._sec_fetch_site_ok():
                 self._json(403, {"error": "not from Flow Home"})
                 return
-            if method == "HEAD":
+            if method not in ("GET", "POST"):
                 self._json(405, {"error": "method not allowed"})
                 return
             if path == "/api/auth" and method == "POST":
+                if self.server.auth_rate_limited():
+                    self._json(429, {"error": "too many failed attempts"})
+                    return
                 err_status, parsed = self._body(MAX_BODY)
                 if parsed is None:
-                    self._json(err_status, {"error": "expected a JSON object"
-                                            if err_status == 400 else "transfer-encoding not supported"})
+                    msg = ("request timeout" if err_status == 408
+                           else "transfer-encoding not supported" if err_status == 501
+                           else "expected a JSON object")
+                    self._json(err_status, {"error": msg})
                     return
                 if not self.server.consume_auth_code(parsed.get("code", "")):
+                    self.server.record_auth_failure()
                     self._json(401, {"error": STALE})
                     return
+                if self.server.on_auth is not None:
+                    try:
+                        self.server.on_auth()
+                    except OSError:
+                        pass
                 self.server.last_seen = time.monotonic()
                 self._json(200, {"token": self.server.token})
                 return
@@ -340,8 +436,10 @@ class _Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 err_status, parsed = self._body(WRITING_BODY_LIMITS.get(path, MAX_BODY))
                 if parsed is None:
-                    self._json(err_status, {"error": "expected a JSON object"
-                                            if err_status == 400 else "transfer-encoding not supported"})
+                    msg = ("request timeout" if err_status == 408
+                           else "transfer-encoding not supported" if err_status == 501
+                           else "expected a JSON object")
+                    self._json(err_status, {"error": msg})
                     return
                 body = parsed
             self.server.last_seen = time.monotonic()

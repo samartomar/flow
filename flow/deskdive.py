@@ -10,6 +10,7 @@ import base64
 from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ import tempfile
 from urllib.parse import urlsplit
 import zlib
 
+from . import fs_safe
 from .desktop_versions import SUPPORTED
 
 _PROTOCOL = "2025-06-18"
@@ -53,11 +55,20 @@ class Binary:
         if not path.is_absolute():
             raise DeskDiveError("Select an absolute executable path.")
         try:
-            path = path.resolve(strict=True)
-            if not path.is_file() or not os.access(path, os.X_OK):
-                raise DeskDiveError("Select an executable file.")
-            with path.open("rb") as f:
-                return cls(path, hashlib.file_digest(f, "sha256").hexdigest())
+            if fs_safe.is_link(path):
+                raise DeskDiveError("DeskDive is unavailable.")
+            real = fs_safe.verify_owned_executable(path)
+            fd = os.open(real, fs_safe._nofollow_read_flags())
+            fd_owned = False
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise DeskDiveError("Select an executable file.")
+                with os.fdopen(fd, "rb") as f:
+                    fd_owned = True
+                    return cls(real, hashlib.file_digest(f, "sha256").hexdigest())
+            finally:
+                if not fd_owned:
+                    fs_safe._close_quietly(fd)
         except OSError:
             raise DeskDiveError("DeskDive is unavailable.") from None
 
@@ -120,6 +131,14 @@ class DeskDive:
             raise DeskDiveError("DeskDive session unavailable.")
         if await asyncio.to_thread(Binary.approve, self._binary.path) != self._binary:
             raise DeskDiveError("DeskDive changed. Review the executable again.")
+        try:
+            await asyncio.to_thread(
+                fs_safe.verify_owned_executable,
+                self._binary.path,
+                expected_sha256=self._binary.sha256,
+            )
+        except OSError:
+            raise DeskDiveError("DeskDive changed. Review the executable again.") from None
         await asyncio.to_thread(_recover_empty_homes, tempfile.gettempdir())
         if self._closed or self._stopped:
             raise DeskDiveError("DeskDive startup cancelled.")
@@ -326,12 +345,26 @@ class DeskDive:
         _require(intent in ("open_url", "launch_app", "focus_window", "clipboard_paste"))
         _require(_plain(target) and _plain(expected_effect))
         if intent == "open_url":
+            _require(len(target) <= 512)
             try:
                 url = urlsplit(target)
-                _require(url.scheme == "https" and url.hostname and url.username is None
+                host = (url.hostname or "").rstrip(".").lower()
+                _require(url.scheme == "https" and bool(host) and url.username is None
                          and not any(c.isspace() for c in target) and url.port != 0)
             except ValueError:
                 raise DeskDiveError("Invalid desktop URL.") from None
+            if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+                raise DeskDiveError("Local URLs are not allowed.")
+            try:
+                ip = ipaddress.ip_address(host.split("%", 1)[0])
+            except ValueError:
+                ip = None
+            if ip is not None:
+                mapped = getattr(ip, "ipv4_mapped", None)
+                for addr in (ip, mapped) if mapped is not None else (ip,):
+                    if (addr.is_loopback or addr.is_private or addr.is_link_local
+                            or addr.is_unspecified or addr.is_multicast or addr.is_reserved):
+                        raise DeskDiveError("Private or loopback URLs are not allowed.")
         elif intent in ("launch_app", "focus_window"):
             _require(not target.lstrip().startswith("-") and len(target) <= 512)
         update = dict(semantic_action=dict(intent=intent, target=target, expected_effect=expected_effect))

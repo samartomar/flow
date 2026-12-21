@@ -101,6 +101,35 @@ class TestAskHomeApi(unittest.TestCase):
         self.assertEqual(page["conversations"]["past"], [])
         self.assertIn("current", page["conversations"])
 
+    def test_sec28_ask_delete_requires_confirmation_and_editor_bounds_questions(self):
+        from unittest import mock
+        from flow.flow_notes import NoteStore
+        from flow.flow_window import FlowWindow
+        from flow.home.editor import editor_action
+
+        h = Pumped(self)
+        h.home.flow_window = w = FlowWindow(h.session, NoteStore(h.folder / "notes"))
+        w.open_conversation()
+        status, err = h.call("POST", "/api/ask/delete", {"conv": "other"})
+        self.assertEqual(status, 400)
+        self.assertIn("confirm", err["error"])
+
+        w.in_home = True
+        w.open("conversations")
+        w.capture_mode = False
+        w.view = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "Expected text"):
+            editor_action(w, {"action": "edit", "id": w.current.id, "mode": "ask",
+                              "capture": False, "base": "", "value": "bad\x00text"})
+        w.view.capture_input.return_value = "a" * 20_001
+        with self.assertRaisesRegex(ValueError, "20,000"):
+            editor_action(w, {"action": "ask", "id": w.current.id, "mode": "ask", "capture": False})
+        w.new_note("hello")
+        w.open("notes")
+        with self.assertRaisesRegex(ValueError, "20,000"):
+            editor_action(w, {"action": "ask-note", "id": w.current.id, "mode": "notes",
+                              "capture": False, "value": "q" * 20_001})
+
 
 class TestAskHomeDom(unittest.TestCase):
     def test_drawing_fixture_rows_open_their_own_native_conversations(self):

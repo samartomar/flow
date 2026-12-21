@@ -6,9 +6,11 @@ envelope, grant itself control or resume after physical takeover.
 import asyncio
 import base64
 import concurrent.futures
+import re
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 
 from . import codex_daemon, desktop_local, refine
 from .deskdive import DeskDive, DeskDiveError
@@ -26,6 +28,35 @@ def _tool(name, description, **properties):
                                  required=list(properties), additionalProperties=False))
 
 
+_BLOCKED_APP_SWITCH_CHORDS = (
+    frozenset({"cmd", "tab"}),
+    frozenset({"super", "tab"}),
+    frozenset({"cmd", "space"}),
+    frozenset({"super", "space"}),
+    frozenset({"ctrl", "up"}),
+)
+_CHORD_ALIASES = {"command": "cmd", "control": "ctrl", "uparrow": "up"}
+
+
+def _norm_chord(chord: list) -> frozenset[str]:
+    tokens: set[str] = set()
+    for part in chord:
+        if not isinstance(part, str):
+            continue
+        for tok in part.lower().replace("-", "+").split("+"):
+            cleaned = tok.strip()
+            if cleaned:
+                tokens.add(_CHORD_ALIASES.get(cleaned, cleaned))
+    return frozenset(tokens)
+
+
+def _is_app_switch_chord(chord: list) -> bool:
+    tokens = _norm_chord(chord)
+    if tokens in _BLOCKED_APP_SWITCH_CHORDS:
+        return True
+    return frozenset({"cmd", "tab"}) <= tokens or frozenset({"super", "tab"}) <= tokens
+
+
 def _reply(text, image=None, success=True):
     parts = [dict(type="inputText", text=text)]
     if image:
@@ -34,11 +65,14 @@ def _reply(text, image=None, success=True):
 
 
 class DesktopTurn:
+    MAX_MUTATING_CALLS = 48
+
     def __init__(self, binary, display, *, control, local=False):
         self.local = local
         self.endpoint = None
         self.engine = "ollama"
         self.binary, self.display, self.control = binary, display, control
+        self.target_app = None
         self.cancelled = threading.Event()
         self.pause = threading.Event()
         self.resume = threading.Event()
@@ -52,6 +86,8 @@ class DesktopTurn:
         self.question = ""
         self.marked = 0
         self._calls = set()
+        self._approved_semantics = set()
+        self._mutating_calls = 0
         self._last_insert = None
         self.duplicate_blocked = False
         self._loop = None
@@ -116,7 +152,22 @@ class DesktopTurn:
         self.status = "Local AI is looking" if self.local else "Codex is looking"
         return shot
 
-    async def _review(self, state="reviewing"):
+    def _semantic_explicitly_requested(self, intent: str, target: str) -> bool:
+        q = (self.question or "").lower()
+        if not q or not isinstance(target, str):
+            return False
+        if intent == "open_url":
+            try:
+                host = (urlsplit(target).hostname or "").strip().lower()
+            except ValueError:
+                return False
+            return bool(host) and host in q
+        if intent == "launch_app":
+            app = target.strip().lower()
+            return bool(app) and bool(re.search(rf"(?<!\w){re.escape(app)}(?!\w)", q))
+        return False
+
+    async def _review(self, state="reviewing", *, pause_label="Paused"):
         self._reviewing = True
         self.image = None
         self.resume.clear()
@@ -128,7 +179,7 @@ class DesktopTurn:
                 self.status = "You have control"
             elif state == "paused":
                 self.pause.set()
-                self.status = "Paused"
+                self.status = pause_label
                 if self.resume.is_set():
                     self.resume.clear()
                     await self.client.resume()
@@ -139,7 +190,7 @@ class DesktopTurn:
                 # DeskDive's HUD may resume its own session first. Keep Flow
                 # suspended until its local button is explicitly pressed.
                 if self.pause.is_set() and not self.resume.is_set():
-                    self.status = "Paused"
+                    self.status = pause_label
                 else:
                     self.pause.clear()
                     self.resume.clear()
@@ -184,6 +235,39 @@ class DesktopTurn:
         # A fresh observation does not guarantee the model saw the previous
         # insertion. Treat retries with a new call ID as duplicates too.
         action = args.get("action") if name == "flow_action" else None
+        if self.target_app is not None:
+            target_name, _pid = self.target_app
+            if name == "flow_action" and isinstance(action, dict):
+                key_spec = action.get("key")
+                if isinstance(key_spec, dict) and isinstance(key_spec.get("chord"), list):
+                    if _is_app_switch_chord(key_spec["chord"]):
+                        return _reply("App-switching shortcuts are blocked while locked to a target app.",
+                                      success=False)
+            elif name == "flow_semantic":
+                intent = args.get("intent")
+                target = args.get("target")
+                if intent in ("launch_app", "focus_window"):
+                    if not isinstance(target, str) or target.strip().lower() != str(target_name).strip().lower():
+                        return _reply(f"{intent} is restricted to {target_name}.", success=False)
+        if name in ("flow_action", "flow_semantic"):
+            if self._mutating_calls >= self.MAX_MUTATING_CALLS:
+                return _reply("Desktop action limit reached for this turn.", success=False)
+            self._mutating_calls += 1
+        if name == "flow_semantic" and args.get("intent") in ("open_url", "launch_app"):
+            intent = args["intent"]
+            target = args.get("target")
+            if isinstance(target, str):
+                approval_key = (intent, target)
+                if (approval_key not in self._approved_semantics
+                        and not self._semantic_explicitly_requested(intent, target)):
+                    self.pause.set()
+                    pause_label = f"Paused · Resume to allow {intent}"
+                    self.status = pause_label
+                    await self._review("paused", pause_label=pause_label)
+                    self._check()
+                    if self.focus != self._target():
+                        return _reply("Focus changed before confirming action.", success=False)
+                    self._approved_semantics.add(approval_key)
         text = action.get("text") if isinstance(action, dict) else None
         if name == "flow_semantic" and args.get("intent") == "clipboard_paste":
             text = args.get("target")

@@ -25,7 +25,7 @@ import sys
 import tomllib
 import unittest
 import urllib.error
-from pathlib import Path
+from pathlib import Path, PurePath
 from unittest import mock
 
 _HAS_TK = importlib.util.find_spec("tkinter") is not None
@@ -381,44 +381,88 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
         self.assertEqual(importers, {"__main__.py", "home/api.py", "home/services/settings.py"})
 
     def test_and_nothing_else_in_the_package_opens_a_url(self):
-        """Recursive AST check for URL openers, HTTP clients, sockets, and curl/wget."""
+        """Recursive AST check for URL openers, HTTP clients, sockets, and downloaders."""
         urllib_users = set()
         http_client_users = set()
         socket_conn_users = set()
+        socket_users = set()
+        third_party_net: dict[str, set[str]] = {}
         shell_dl_users = set()
+        installer_users = set()
+        net_pkgs = {
+            "edge_tts", "aiortc", "aiohttp", "httpx",
+            "requests", "websockets", "huggingface_hub",
+        }
         for path in sorted((ROOT / "flow").rglob("*.py")):
             rel = path.relative_to(ROOT / "flow").as_posix()
             tree = ast.parse(path.read_text(encoding="utf-8"))
+            env: dict[str, str] = {}
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                        and isinstance(node.targets[0], ast.Name)):
+                    if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                        env[node.targets[0].id] = node.value.value
+                    elif (isinstance(node.value, ast.Call)
+                          and isinstance(node.value.func, ast.Name)
+                          and node.value.func.id == "Path"
+                          and node.value.args
+                          and isinstance(node.value.args[0], ast.Constant)
+                          and isinstance(node.value.args[0].value, str)):
+                        env[node.targets[0].id] = node.value.args[0].value
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
+                        top = alias.name.split(".")[0]
                         if alias.name == "urllib.request":
                             urllib_users.add(rel)
                         elif alias.name == "http.client":
                             http_client_users.add(rel)
+                        elif top in net_pkgs:
+                            third_party_net.setdefault(top, set()).add(rel)
                 elif isinstance(node, ast.ImportFrom):
-                    if node.module == "urllib.request":
+                    mod = node.module or ""
+                    top = mod.split(".")[0]
+                    names = {a.name for a in node.names}
+                    if mod == "urllib.request" or (mod == "urllib" and "request" in names):
                         urllib_users.add(rel)
-                    elif node.module == "http.client":
+                    elif mod == "http.client" or (mod == "http" and "client" in names):
                         http_client_users.add(rel)
-                    elif node.module == "socket" and any(
-                            a.name == "create_connection" for a in node.names):
+                    elif mod == "socket":
+                        if "create_connection" in names:
+                            socket_conn_users.add(rel)
+                        if "socket" in names:
+                            socket_users.add(rel)
+                    elif mod == "asyncio" and ({"open_connection", "create_connection"} & names):
                         socket_conn_users.add(rel)
+                    elif top in net_pkgs:
+                        third_party_net.setdefault(top, set()).add(rel)
                 elif isinstance(node, ast.Attribute):
-                    if node.attr in ("urlopen", "build_opener"):
+                    if node.attr in ("urlopen", "build_opener", "urlretrieve"):
                         urllib_users.add(rel)
                     elif node.attr in ("HTTPConnection", "HTTPSConnection"):
                         http_client_users.add(rel)
-                    elif node.attr == "create_connection":
+                    elif node.attr in ("create_connection", "open_connection"):
                         socket_conn_users.add(rel)
+                    elif (node.attr == "socket"
+                          and isinstance(node.value, ast.Name)
+                          and node.value.id == "socket"):
+                        socket_users.add(rel)
                 elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                     if node.func.attr in ("run", "Popen", "call", "check_call", "check_output",
                                           "system", "popen"):
+                        texts: list[str] = []
                         for sub in ast.walk(node):
                             if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                words = sub.value.lower().split()
-                                if any(cmd in words for cmd in ("curl", "wget")):
+                                texts.append(sub.value)
+                            elif isinstance(sub, ast.Name) and sub.id in env:
+                                texts.append(env[sub.id])
+                        for text in texts:
+                            for word in text.lower().split():
+                                p = PurePath(word)
+                                if p.name in ("curl", "wget") or p.stem in ("curl", "wget"):
                                     shell_dl_users.add(rel)
+                                if p.name in ("pip", "brew") or p.stem in ("pip", "brew"):
+                                    installer_users.add(rel)
         self.assertEqual(
             urllib_users,
             {"version.py", "parakeet.py", "google_drive.py", "desktop_release.py",
@@ -426,7 +470,10 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
         )
         self.assertEqual(http_client_users, {"desktop_local.py", "parakeet.py"})
         self.assertEqual(socket_conn_users, set())
+        self.assertEqual(socket_users, {"desktop_splash.py", "parakeet.py"})
+        self.assertEqual(third_party_net, {"aiortc": {"live.py"}, "edge_tts": {"edge.py"}})
         self.assertEqual(shell_dl_users, set())
+        self.assertEqual(installer_users, {"desktop_splash.py"})
 
 
 class TestEveryLineSurvivesALegacyConsole(unittest.TestCase):

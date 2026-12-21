@@ -37,11 +37,12 @@ import json
 import os
 import queue
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from . import fs_safe
 
 if TYPE_CHECKING:  # `speak` imports this module, so the Voice import cannot be circular.
     from .speak import Voice
@@ -232,7 +233,7 @@ def why_silent(exc: BaseException) -> str:
 
 
 def _linked(path) -> bool:
-    return isinstance(path, Path) and (path.is_symlink() or path.is_junction())
+    return isinstance(path, Path) and fs_safe.is_link(path)
 
 
 def available() -> bool:
@@ -295,7 +296,12 @@ def _cached() -> list[dict]:
     if _linked(CACHE_PATH) or _linked(CACHE_PATH.parent):
         return []
     try:
-        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        raw = (
+            fs_safe.open_read_nofollow(CACHE_PATH).decode("utf-8")
+            if isinstance(CACHE_PATH, Path)
+            else CACHE_PATH.read_text(encoding="utf-8")
+        )
+        data = json.loads(raw)
     except (OSError, ValueError):
         return []
     return data if isinstance(data, list) else []
@@ -308,25 +314,7 @@ def _write_cache(raw: list[dict]) -> None:
         return
     if _linked(CACHE_PATH.parent) or _linked(CACHE_PATH):
         return
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=CACHE_PATH.parent,
-            prefix=".edge-voices-", suffix=".tmp", delete=False,
-        ) as handle:
-            tmp_path = handle.name
-            json.dump(raw, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, CACHE_PATH)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+    fs_safe.atomic_write_private(CACHE_PATH, json.dumps(raw))
 
 
 _CACHE: list[Voice] | None = None

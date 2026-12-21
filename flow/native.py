@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import deque
 import hashlib
+import hmac
 import os
 import struct
 import subprocess
@@ -27,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import fs_safe
 from .asr import DROP_HISTORY, Drop
 from .clean import apply_vocabulary, clean_speech, invented_reason, normalise
 from .dev_vocab import DevVocabCorrector
@@ -80,10 +82,20 @@ def _source_digest() -> str:
 
 
 def _up_to_date() -> bool:
-    """Whether the built binary came from the source and plist that are here now."""
+    """Whether the built binary is intact and came from the source and plist here now."""
+    bin_stamp = BINARY.with_name("flow-stt-bin.sha256")
+    if fs_safe.is_link(BINARY) or fs_safe.is_link(STAMP) or fs_safe.is_link(bin_stamp):
+        return False
     try:
-        return STAMP.read_text(encoding="utf-8").strip() == _source_digest()
-    except OSError:
+        src_have = fs_safe.open_read_nofollow(STAMP, max_bytes=256).decode("utf-8").strip()
+        if not src_have or not hmac.compare_digest(src_have, _source_digest()):
+            return False
+        bin_have = fs_safe.open_read_nofollow(bin_stamp, max_bytes=256).decode("utf-8").strip()
+        if not bin_have:
+            return False
+        fs_safe.verify_owned_executable(BINARY, expected_sha256=bin_have)
+        return True
+    except (OSError, ValueError, UnicodeDecodeError):
         return False
 
 
@@ -122,8 +134,12 @@ def build(force: bool = False) -> Path:
             raise NotAvailable(f"no Swift toolchain: {exc}") from exc
         if which.returncode != 0:
             raise NotAvailable("no Swift toolchain - run: xcode-select --install")
-        BUILD_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            fs_safe.ensure_private_dir(BUILD_DIR)
+        except OSError as exc:
+            raise NotAvailable(f"build directory unsafe: {exc}") from exc
         tmp_binary = BUILD_DIR / f".flow-stt-{uuid.uuid4().hex}"
+        bin_stamp = BINARY.with_name("flow-stt-bin.sha256")
         try:
             # `-parse-as-library` is required, not tuning: a single-file executable is
             # parsed as a script, and `@main` cannot coexist with script mode.
@@ -133,10 +149,21 @@ def build(force: bool = False) -> Path:
                 detail = (built.stderr or built.stdout or "").strip().splitlines()
                 raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
             if tmp_binary.exists():
+                if os.name == "posix":
+                    os.chmod(tmp_binary, 0o700)
+                if fs_safe.is_link(BINARY):
+                    raise NotAvailable(f"refusing symlinked helper path: {BINARY}")
+                bin_digest = hashlib.sha256(fs_safe.open_read_nofollow(tmp_binary)).hexdigest()
                 os.replace(tmp_binary, BINARY)
-            elif not BINARY.exists():
+            elif BINARY.exists() and not fs_safe.is_link(BINARY):
+                if os.name == "posix":
+                    os.chmod(BINARY, 0o700)
+                bin_digest = hashlib.sha256(fs_safe.open_read_nofollow(BINARY)).hexdigest()
+            else:
                 detail = (built.stderr or built.stdout or "").strip().splitlines()
                 raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
+        except NotAvailable:
+            raise
         except (OSError, subprocess.SubprocessError) as exc:
             raise NotAvailable(f"build failed: {exc}") from exc
         finally:
@@ -145,7 +172,8 @@ def build(force: bool = False) -> Path:
             except OSError:
                 pass
         try:
-            STAMP.write_text(_source_digest() + "\n", encoding="utf-8")
+            fs_safe.atomic_write_private(STAMP, _source_digest() + "\n")
+            fs_safe.atomic_write_private(bin_stamp, bin_digest + "\n")
         except OSError:
             pass  # the binary works; the next launch rebuilds it, which costs time, not words
         return BINARY

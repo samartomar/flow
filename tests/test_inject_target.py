@@ -395,9 +395,10 @@ class TestTheClipboardIsGivenBackOnlyIfNobodyElseTookIt(unittest.TestCase):
         the first when Flow's text lands, the second after the pause."""
         take_warnings()
         writes: list[tuple[str, bool]] = []
+        seq_readings = [sequences[0], sequences[0], *sequences]
         with mock.patch("flow.inject.resolve", return_value=EDITOR), \
              mock.patch("flow.inject.RESTORE_DELAY_SEC", 0.0), \
-             mock.patch("flow.inject.clipboard_sequence", side_effect=sequences), \
+             mock.patch("flow.inject.clipboard_sequence", side_effect=seq_readings), \
              mock.patch("flow.inject.get_clipboard_text", return_value=previous), \
              mock.patch("flow.inject.set_clipboard_text",
                         side_effect=lambda t, *, exclude_history=True: (
@@ -575,7 +576,7 @@ class TestTheTargetIsCheckedAgainBeforeEnter(unittest.TestCase):
 
     def _submit_with(self, live_at_paste, live_at_enter):
         take_warnings()
-        answers = iter((live_at_paste, live_at_enter, live_at_enter))
+        answers = iter((live_at_paste, live_at_paste, live_at_enter))
         with mock.patch("flow.inject.foreground_hwnd",
                         side_effect=lambda: next(answers, live_at_enter)), \
                 mock.patch("flow.inject.classify",
@@ -1670,3 +1671,93 @@ class TestAuditHardeningAndSecurity(unittest.TestCase):
             self.assertTrue(inject.paste("new", restore_clipboard=True))
             settle()
         self.assertIn("could not put your clipboard back", take_warnings())
+
+
+class TestGroup2SecurityHardening(unittest.TestCase):
+    def setUp(self):
+        take_warnings()
+        self.addCleanup(take_warnings)
+
+    def test_strip_unsafe_controls_removes_escape_and_c0_preserves_tab_lf_cr(self):
+        from flow import landing
+
+        raw = "a\x00b\x1b[201~c\x1b]52;c;YQ==\x07d\x9be\x7ff\t\n\r"
+        self.assertEqual(landing.strip_unsafe_controls(raw), "ab[201~c]52;c;YQ==def\t\n\r")
+        self.assertEqual(prepare("ls\x1b[201~\n", CMD), ("ls[201~", ""))
+
+    def test_terminal_editor_sync_web_terminals_and_elevated_targets(self):
+        for proc in ("wsl.exe", "ubuntu.exe", "debian.exe", "kali.exe",
+                     "mobaxterm.exe", "securecrt.exe", "ttermpro.exe", "rio.exe"):
+            self.assertIn(proc, TERMINAL_PROCESSES)
+        self.assertIn("kiro.exe", EDITOR_HOSTS)
+        with mock.patch("flow.inject._process_name", return_value="chrome.exe"), \
+                mock.patch("flow.inject.window_title",
+                           return_value="GitHub Codespaces - Google Chrome"), \
+                mock.patch("flow.inject.owned_by_flow", return_value=False):
+            browser_term = inject.classify(0x77)
+        self.assertTrue(browser_term.hosts_terminal)
+        self.assertEqual(prepare("ls\n", browser_term), ("ls", ""))
+        with mock.patch("flow.inject._process_name", return_value=""), \
+                mock.patch("flow.inject.owned_by_flow", return_value=False):
+            elevated = inject.classify(0x88)
+        self.assertTrue(elevated.hosts_terminal)
+        self.assertEqual(prepare("ls\n", elevated), ("ls", ""))
+
+    def test_es_password_edit_control_returns_secure_input(self):
+        from flow import landing
+
+        def fill_edit(_hwnd, buf, _size):
+            buf.value = "Edit"
+            return 4
+
+        with mock.patch.object(inject.user32, "GetWindowThreadProcessId", return_value=42), \
+                mock.patch.object(inject.user32, "GetGUIThreadInfo", return_value=1), \
+                mock.patch.object(inject.user32, "GetClassNameW", side_effect=fill_edit), \
+                mock.patch.object(inject.user32, "GetWindowLongW",
+                                  return_value=inject.ES_PASSWORD | 0x50010000):
+            self.assertEqual(inject.target_problem(0x10), landing.SECURE_INPUT)
+
+    def test_focus_change_during_modifier_wait_aborts_backspace_paste_and_return(self):
+        changed = Target("Chrome_WidgetWin_1", "chrome.exe", stale=True)
+
+        with mock.patch("flow.inject.resolve", side_effect=[EDITOR, changed]), \
+                mock.patch("flow.inject._wait_for_modifiers_release", return_value=True), \
+                mock.patch("flow.inject._send") as sent:
+            self.assertFalse(inject.paste("", hwnd=0x22, remove="old"))
+        sent.assert_not_called()
+        self.assertIn("target window changed", take_warnings()[0])
+
+        with mock.patch("flow.inject.resolve", side_effect=[EDITOR, changed]), \
+                mock.patch("flow.inject.get_clipboard_text", return_value=None), \
+                mock.patch("flow.inject.set_clipboard_text", return_value=True), \
+                mock.patch("flow.inject._wait_for_modifiers_release", return_value=True), \
+                mock.patch("flow.inject._send") as sent:
+            self.assertFalse(inject.paste("hello", hwnd=0x22, restore_clipboard=False))
+        sent.assert_not_called()
+        self.assertIn("target window changed", take_warnings()[0])
+
+        with mock.patch("flow.inject.resolve", side_effect=[EDITOR, EDITOR, changed]), \
+                mock.patch("flow.inject.get_clipboard_text", return_value=None), \
+                mock.patch("flow.inject.set_clipboard_text", return_value=True), \
+                mock.patch("flow.inject._wait_for_modifiers_release", return_value=True), \
+                mock.patch("flow.inject.clipboard_sequence", return_value=1), \
+                mock.patch("flow.inject.time.sleep"), \
+                mock.patch("flow.inject._send", side_effect=all_inserted) as sent:
+            self.assertTrue(inject.paste("hello", hwnd=0x22, submit=True, restore_clipboard=False))
+        self.assertEqual(sent.call_count, 1)
+        self.assertIn("not submitted: the window changed after the paste", take_warnings()[0])
+
+    def test_clipboard_sequence_change_during_borrow_rereads_formats_and_text(self):
+        inject._release()
+        with mock.patch("flow.inject.RESTORE_DELAY_SEC", 0.0), \
+                mock.patch("flow.inject.resolve", return_value=EDITOR), \
+                mock.patch("flow.inject.clipboard_sequence", side_effect=[10, 11, 12, 12]), \
+                mock.patch("flow.inject.clipboard_formats",
+                                  side_effect=[[CF_UNICODETEXT], [inject.CF_DIB]]), \
+                mock.patch("flow.inject.get_clipboard_text", side_effect=["stale", "newer"]), \
+                mock.patch("flow.inject.set_clipboard_text", return_value=True) as put, \
+                mock.patch("flow.inject._send", side_effect=all_inserted):
+            self.assertTrue(inject.paste("payload", restore_clipboard=True))
+            settle()
+        self.assertEqual(put.call_args_list[-1].args[0], "newer")
+        self.assertIn("an image", take_warnings()[0])

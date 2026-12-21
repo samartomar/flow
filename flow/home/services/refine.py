@@ -143,7 +143,7 @@ class RefineService:
             profile.style_shortcuts = table
             if not profile.save():
                 profile.style_shortcuts = previous
-                raise ApiError(f"could not save {profile.path}")
+                raise ApiError("could not save settings")
 
         call_mutating(self.api, apply)
         self.api._refresh_style_keys()

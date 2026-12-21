@@ -67,7 +67,8 @@ def read(files, validate):
         for key, value in values.items():
             clock = clocks[key]
             if not isinstance(clock, dict) or not clock or any(
-                    type(n) is not int or n < 1 for n in clock.values()):
+                    not isinstance(dev, str) or not dev or type(n) is not int or n < 1
+                    for dev, n in clock.items()):
                 raise ValueError("Missing revision")
             entries.setdefault(key, []).append((value, clock))
 

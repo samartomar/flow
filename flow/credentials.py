@@ -77,8 +77,10 @@ def _keychain(account, action, data):
     service = b"Flow Google Drive"
     lookup = (None, len(service), service, len(account), account)
     length, content, item = c.c_uint32(), c.c_void_p(), c.c_void_p()
+    len_ptr = c.byref(length) if action == "read" else None
+    content_ptr = c.byref(content) if action == "read" else None
     status = security.SecKeychainFindGenericPassword(
-        *lookup, c.byref(length), c.byref(content), c.byref(item))
+        *lookup, len_ptr, content_ptr, c.byref(item))
     if status == -25300:  # errSecItemNotFound
         if action != "write":
             return None
@@ -99,7 +101,7 @@ def _keychain(account, action, data):
             else:
                 status = security.SecKeychainItemModifyAttributesAndData(item, None, len(data), data)
         finally:
-            if content.value:
+            if action == "read" and content.value:
                 security.SecKeychainItemFreeContent(None, content)
             if item.value:
                 core.CFRelease(item)

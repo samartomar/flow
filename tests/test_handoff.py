@@ -33,6 +33,7 @@ class Handing(unittest.TestCase):
         self.s = Session(asr=FakeAsr(), mic=FakeMic())
         self.s.toggle_mode(to=CONVERSE)
         self.s._refine_cwd = HERE
+        self.s.set_workspace_trusted(HERE, True)
         self.started = []
 
         def start(agent, task, title, cwd, model="", effort=""):
@@ -103,6 +104,14 @@ class TestWhatIsRefused(Handing):
         self.s.jobs.can_run = lambda name: False
         self.assertFalse(self.s.hand_off())
         self.assertTrue(any("needs an agent over ACP" in n for n in self.notes()))
+
+    def test_untrusted_workspace_is_refused(self):
+        self.answered()
+        self.s.set_workspace_trusted(HERE, False)
+        self.assertFalse(self.s.hand_off())
+        self.assertEqual(self.started, [])
+        errors = [e.text for e in self.s.events() if e.kind == "error"]
+        self.assertTrue(any("Trust this workspace" in e for e in errors))
 
 
 class TestTheNewsReachesTheSurfaces(Handing):

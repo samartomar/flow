@@ -396,6 +396,27 @@ class TestTheMenuOffersIt(unittest.TestCase):
         commands["Open settings folder"]()
         opener.assert_called_once()
 
+    def test_sec22_lexicon_uses_private_permissions_and_refuses_symlinks(self):
+        import os
+        from flow.lexicon import append_pair, ensure
+
+        with tempfile.TemporaryDirectory() as tmp:
+            private_dir = Path(tmp) / "sub"
+            lex_path = private_dir / "lexicon.txt"
+            self.assertTrue(ensure(lex_path))
+            self.assertEqual(append_pair(lex_path, "semir", "Samir"), "")
+            if os.name == "posix":
+                self.assertEqual(private_dir.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(lex_path.stat().st_mode & 0o777, 0o600)
+
+            target = Path(tmp) / "target.txt"
+            target.write_text("keep\n", encoding="utf-8")
+            link = Path(tmp) / "link.txt"
+            link.symlink_to(target)
+            msg = append_pair(link, "foo", "bar")
+            self.assertIn("could not", msg)
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
 
 if __name__ == "__main__":
     unittest.main()

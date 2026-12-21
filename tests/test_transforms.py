@@ -169,3 +169,17 @@ class Transforms(unittest.TestCase):
                                hotkeys=Mock(), _say=Mock())
         self.assertTrue(transform_panel.cancel(root))
         api.cancel_transform.assert_called_once_with({"id": "j1"})
+
+    def test_unapplied_transform_copy_routes_through_ui_copy_to_clipboard(self):
+        from types import SimpleNamespace
+        from flow import transform_panel
+
+        change = transform_panel.Change({"name": "Polish"}, "orig", "orig", "rewritten", False)
+        root = SimpleNamespace(
+            transform_change=(None, None, None, change),
+            _say=Mock(),
+        )
+        with patch.object(transform_panel, "_copy_to_clipboard", return_value="") as copy:
+            transform_panel.show_changes(root)
+        copy.assert_called_once_with(root, "rewritten")
+        root._say.assert_called_once_with("Copied")

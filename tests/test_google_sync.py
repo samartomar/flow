@@ -1188,3 +1188,69 @@ class SecurityAndResilienceRegressions(unittest.TestCase):
             self.assertEqual(sync.error, "")
             self.assertEqual(sync.account["id"], "A")
             self.assertEqual(sync.state, {"categories": [], "daily": False})
+
+    def test_sec23_disconnect_unlinks_state_file_and_revokes_token_keeping_live_files(self):
+        from flow.google_drive import GoogleDrive
+        from flow.sync import Sync
+
+        a = Pumped(self)
+        google = Account()
+        vault = Vault()
+        a.sync = a.home.sync = Sync(a.home, google, vault)
+        self.addCleanup(a.sync.close)
+        a.profile.save()
+        a.home.lexicon_path.write_text("semir -> Samir\n", encoding="utf-8")
+        a.sync._run({"action": "connect"})
+        a.sync._run({"action": "approve", "choices": [], "categories": ["preferences"]})
+        state_path = a.sync.path
+        self.assertTrue(state_path.exists())
+        revoked = []
+        google.revoke = lambda tok: revoked.append(tok)
+        a.sync.command({"action": "disconnect"})
+        self.assertFalse(state_path.exists())
+        self.assertEqual(len(revoked), 1)
+        self.assertTrue(a.profile.path.exists())
+        self.assertTrue(a.home.lexicon_path.exists())
+
+        seen_reqs = []
+        gd = GoogleDrive("cid", "csec", request=lambda r: seen_reqs.append(r))
+        gd.revoke("refresh-tok")
+        self.assertEqual(len(seen_reqs), 1)
+        self.assertIn("oauth2.googleapis.com/revoke", seen_reqs[0].full_url)
+
+    def test_sec29_authorize_listener_uses_security_headers(self):
+        import urllib.request
+        from flow.google_drive import _authorize
+
+        cancel = threading.Event()
+        opened = []
+
+        def fake_browser(url):
+            from urllib.parse import parse_qs, urlsplit
+            q = parse_qs(urlsplit(url).query)
+            redirect = q["redirect_uri"][0]
+            state = q["state"][0]
+            with urllib.request.urlopen(f"{redirect}?state={state}&code=auth-code-1", timeout=2) as resp:
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(resp.headers.get("Content-Security-Policy"), "default-src 'none'; frame-ancestors 'none'")
+                opened.append(resp.read())
+            return True
+
+        out = _authorize("cid", fake_browser, cancel)
+        self.assertEqual(out["code"], "auth-code-1")
+        self.assertEqual(opened, [b"Return to Flow."])
+
+    def test_sec33_keychain_non_read_does_not_request_or_free_password_data(self):
+        from flow import credentials
+        from unittest.mock import Mock, patch
+
+        sec = Mock()
+        core = Mock()
+        sec.SecKeychainFindGenericPassword.return_value = 0
+        sec.SecKeychainItemDelete.return_value = 0
+        with patch.object(credentials, "_mac_libs", return_value=(sec, core)):
+            credentials._keychain(b"acct", "delete", None)
+        args = sec.SecKeychainFindGenericPassword.call_args.args
+        self.assertIsNone(args[5])
+        self.assertIsNone(args[6])
+        sec.SecKeychainItemFreeContent.assert_not_called()

@@ -1398,3 +1398,32 @@ class TestProfileHardeningRegressions(unittest.TestCase):
             self.assertFalse(p.save())
             # Existing file remains valid JSON on disk.
             self.assertTrue(Profile(path).loaded)
+
+    def test_trusted_workspaces_validation_bounds_and_canonical_matching(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ws_dir = Path(folder) / "repo"
+            ws_dir.mkdir()
+            real_ws = os.path.realpath(ws_dir)
+            p = tmp_profile()
+            self.assertFalse(p.set_workspace_trusted("relative/path", True))
+            self.assertTrue(p.set_workspace_trusted(str(ws_dir), True))
+            self.assertFalse(p.set_workspace_trusted(str(ws_dir), True))
+            self.assertTrue(p.is_workspace_trusted(str(ws_dir) + os.sep))
+            self.assertTrue(p.save())
+
+            reloaded = Profile(p.path)
+            self.assertEqual(reloaded.trusted_workspaces, [real_ws])
+            self.assertTrue(reloaded.is_workspace_trusted(real_ws))
+            self.assertTrue(reloaded.set_workspace_trusted(str(ws_dir), False))
+            self.assertFalse(reloaded.is_workspace_trusted(real_ws))
+
+            bad = written(trusted_workspaces=["relative/bad", 42])
+            self.assertEqual(bad.trusted_workspaces, [])
+            self.assertIn("trusted_workspaces", bad.faults)
+
+    def test_invalid_cli_model_and_cli_models_are_filtered_and_faulted(self):
+        p = written(cli_model="--bad-flag", cli_models=["gpt-5", ";evil", "claude-sonnet-4"])
+        self.assertEqual(p.cli_model, "")
+        self.assertEqual(p.cli_models, ("gpt-5", "claude-sonnet-4"))
+        self.assertIn("cli_model", p.faults)
+        self.assertIn("cli_models", p.faults)

@@ -30,11 +30,12 @@ exact path through System Settings, rather than left as a silent no-op (invarian
 
 import base64
 import contextlib
+import re
 import subprocess
 import threading
 import time
 
-from . import keys_mac, takeback, windows_mac
+from . import keys_mac, landing, takeback, windows_mac
 
 #: How long the target app gets to read the clipboard before Flow puts the old contents
 #: back. `inject.py`'s reasoning applies unchanged: the keystroke is queued, not waited
@@ -86,6 +87,7 @@ TERMINAL_IDS = frozenset({
     "org.tabby",
     "com.mitchellh.ghostty",
     "dev.warp.Warp-Stable",
+    "com.raphaelamorim.rio",
 })
 
 #: The terminals above that hand a multi-line paste to the shell as one block (bracketed
@@ -121,10 +123,23 @@ EDITOR_HOST_IDS = frozenset({
     "com.trae.app",
     "co.posit.positron",
     "dev.zed.Zed",
+    "dev.kiro.desktop",
+    "com.kiro.desktop",
     "com.google.android.studio",
 })
 #: JetBrains IDEs share one prefix, and every one of them has a terminal panel.
 EDITOR_HOST_PREFIXES = ("com.jetbrains.",)
+
+_MAC_BROWSER_IDS = frozenset({
+    "com.apple.Safari",
+    "com.google.Chrome",
+    "com.microsoft.edgemac",
+    "org.mozilla.firefox",
+    "company.thebrowser.Browser",
+    "com.brave.Browser",
+    "com.operasoftware.Opera",
+    "com.vivaldi.Vivaldi",
+})
 
 #: How long after the helper's paste the pasteboard is put back. The keystroke is posted
 #: when the helper answers `ok`; the target reads the pasteboard as it handles it.
@@ -180,10 +195,15 @@ def _run(argv: list[str], stdin: str | None = None) -> tuple[bool, str]:
 def target_problem(hwnd=0) -> str:
     """The refusal macOS can prove before a paste, or "" when it cannot tell."""
     try:
+        if windows_mac.is_secure_input() or windows_mac.is_password_field(hwnd):
+            return landing.SECURE_INPUT
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
         editable = windows_mac.focused_editable(hwnd)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         editable = None
-    return "not_pasted" if editable is False else ""
+    return landing.NOT_PASTED if editable is False else ""
 
 
 def denied(reason: str) -> bool:
@@ -220,13 +240,8 @@ def permission_note() -> str:
         "clipboard, so Cmd-V works in the meantime.", mac_host_app())
 
 
-def frontmost() -> tuple[str, str]:
-    """`(name, bundle id)` of the app that will receive the paste, or `("", "")`.
-
-    Both in one `osascript`, because each call is a process launch and this one is on the
-    path of every send. The bundle id is what identifies a terminal; the name is what a
-    warning has to be readable with, and what the Flow-has-the-focus check reads.
-    """
+def _frontmost_checked() -> tuple[bool, str, str, str]:
+    """`(ok, name, bundle id, error)` of the frontmost app via System Events."""
     # `|` rather than a newline between the two: AppleScript string literals cannot
     # contain a raw line break, so joining them with one is a script that does not
     # compile. A pipe cannot appear in a bundle identifier, and a name carrying one still
@@ -234,14 +249,39 @@ def frontmost() -> tuple[str, str]:
     script = chr(10).join([
         'tell application "System Events"',
         "set p to first process whose frontmost is true",
-        'get (name of p) & "|" & (bundle identifier of p)',
+        "set b to bundle identifier of p",
+        'if b is missing value then set b to ""',
+        'get (name of p) & "|" & b',
         "end tell",
     ])
     ok, out = _run(["/usr/bin/osascript", "-e", script])
     if not ok:
-        return "", ""
-    name, _, bundle = out.strip().rpartition("|")
-    return (name.strip(), bundle.strip()) if name else (bundle.strip(), "")
+        return False, "", "", out
+    name, sep, bundle = out.strip().rpartition("|")
+    if not sep:
+        return False, "", "", out.strip()
+    return True, name.strip(), bundle.strip(), ""
+
+
+def frontmost() -> tuple[str, str]:
+    """`(name, bundle id)` of the app that will receive the paste, or `("", "")`.
+
+    Both in one `osascript`, because each call is a process launch and this one is on the
+    path of every send. The bundle id is what identifies a terminal; the name is what a
+    warning has to be readable with, and what the Flow-has-the-focus check reads.
+    """
+    ok, name, bundle, _err = _frontmost_checked()
+    return (name, bundle) if ok else ("", "")
+
+
+_REAL_FRONTMOST = frontmost
+
+
+def _query_frontmost() -> tuple[bool, str, str, str]:
+    if frontmost is not _REAL_FRONTMOST:
+        name, bundle = frontmost()
+        return bool(name or bundle), name, bundle, ""
+    return _frontmost_checked()
 
 
 def is_terminal(name: str, bundle: str) -> bool:
@@ -249,17 +289,35 @@ def is_terminal(name: str, bundle: str) -> bool:
     return bundle in TERMINAL_IDS or "term" in (name or "").lower()
 
 
-def brackets_paste(bundle: str) -> bool:
+def brackets_paste(bundle: str, title: str = "") -> bool:
     """A terminal that hands a multi-line paste to the shell as one block."""
-    return bundle in BRACKETED_IDS
+    if bundle not in BRACKETED_IDS:
+        return False
+    if title and landing.is_unbracketed_shell_title(title, include_bash=True):
+        return False
+    return True
 
 
-def hosts_terminal(bundle: str) -> bool:
-    """An editor whose window may have an integrated terminal focused inside it."""
-    return bundle in EDITOR_HOST_IDS or bundle.startswith(EDITOR_HOST_PREFIXES)
+def hosts_terminal(bundle: str, title: str = "") -> bool:
+    """An editor or browser web-terminal whose window may have a terminal focused."""
+    if bundle in EDITOR_HOST_IDS or bundle.startswith(EDITOR_HOST_PREFIXES):
+        return True
+    if bundle in _MAC_BROWSER_IDS and title:
+        return landing.is_web_terminal_title(title)
+    return False
 
 
-def prepare(text: str, name: str, bundle: str) -> tuple[str, str]:
+def _window_title(window: int = 0) -> str:
+    if not window:
+        return ""
+    try:
+        title = windows_mac.window_title(window)
+    except Exception:
+        return ""
+    return title if isinstance(title, str) else ""
+
+
+def prepare(text: str, name: str, bundle: str, title: str = "") -> tuple[str, str]:
     """`(payload, warning)` for pasting `text` into that app. `inject.prepare`'s rule.
 
     **Never submit for the user.** A draft ending in a newline pastes as text plus
@@ -276,14 +334,15 @@ def prepare(text: str, name: str, bundle: str) -> tuple[str, str]:
     is now the reason `paste` declines, after the clipboard write — still worded "may",
     because it still does not claim which behaviour this terminal has.
     """
-    if hosts_terminal(bundle) and not is_terminal(name, bundle):
+    text = landing.strip_unsafe_controls(text)
+    if hosts_terminal(bundle, title=title) and not is_terminal(name, bundle):
         # Windows' rule for an editor that hosts a terminal: the trailing newline goes,
         # the interior ones stay, so dictating a paragraph into the editor still works.
         return text.rstrip(chr(13) + chr(10)), ""
     if not is_terminal(name, bundle):
         return text, ""
     payload = text.rstrip(chr(13) + chr(10))
-    if chr(10) in payload and not brackets_paste(bundle):
+    if (chr(10) in payload or chr(13) in payload) and not brackets_paste(bundle, title=title):
         return payload, (
             f"{name or 'this terminal'} may run each line as it arrives, if it does "
             "not bracket pastes"
@@ -295,6 +354,7 @@ def prepare(text: str, name: str, bundle: str) -> tuple[str, str]:
 _BUNDLE_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"
 )
+_SAFE_NAME_RE = re.compile(r"\A[A-Za-z0-9 ._+-]{1,120}\Z")
 
 
 def _safe_bundle(bundle: str) -> bool:
@@ -303,18 +363,19 @@ def _safe_bundle(bundle: str) -> bool:
     return bool(bundle) and all(ch in _BUNDLE_CHARS for ch in bundle)
 
 
-def _guard(bundle: str, number: int) -> list[str]:
-    """AppleScript lines that stop the script unless `bundle` is still frontmost.
-
-    Empty when there is no identifier to compare against — see `paste` for why that one
-    case proceeds unguarded. Callers have already refused any id `_safe_bundle` rejects.
-    """
-    if not bundle:
-        return []
-    return [
-        "set p to first process whose frontmost is true",
-        f'if bundle identifier of p is not "{bundle}" then error number {number}',
-    ]
+def _guard(bundle: str, number: int, name: str = "") -> list[str]:
+    """AppleScript lines that stop the script unless `bundle` (or `name`) is still frontmost."""
+    if bundle:
+        return [
+            "set p to first process whose frontmost is true",
+            f'if bundle identifier of p is not "{bundle}" then error number {number}',
+        ]
+    if name and _SAFE_NAME_RE.match(name):
+        return [
+            "set p to first process whose frontmost is true",
+            f'if name of p is not "{name}" then error number {number}',
+        ]
+    return []
 
 
 def get_clipboard_text() -> str | None:
@@ -333,7 +394,17 @@ function run(argv) {
   item.setStringForType(text, "public.utf8-plain-text");
   item.setDataForType($.NSData.data, "org.nspasteboard.ConcealedType");
   item.setDataForType($.NSData.data, "org.nspasteboard.TransientType");
+  item.setDataForType($.NSData.data, "org.nspasteboard.AutoGeneratedType");
   return board.writeObjects([item]) ? "true" : "false";
+}
+'''
+
+_CLIPBOARD_TYPES_JXA = r'''
+function run() {
+  ObjC.import("AppKit");
+  const board = $.NSPasteboard.generalPasteboard;
+  const types = ObjC.unwrap(board.types) || [];
+  return types.map(function (t) { return ObjC.unwrap(t); }).join("\n");
 }
 '''
 
@@ -352,14 +423,13 @@ function run(argv) {
 '''
 
 
-def set_clipboard_text(text: str, *, exclude_history: bool = True,
-                       transient: bool = False) -> bool:
-    """Write text to the native pasteboard, concealed unless it is being restored.
+def _clipboard_has_concealed() -> bool:
+    ok, out = _run(["/usr/bin/osascript", "-l", "JavaScript", "-e", _CLIPBOARD_TYPES_JXA])
+    return ok and "org.nspasteboard.ConcealedType" in out.splitlines()
 
-    Tk owns its selection only while the interpreter lives. `pbcopy` persists but cannot
-    carry `org.nspasteboard.ConcealedType` / `TransientType`, so dictation and restore
-    use NSPasteboard through JXA.
-    """
+
+def _write_clipboard(text: str, *, exclude_history: bool = True,
+                     transient: bool = False) -> bool:
     if exclude_history or transient:
         script = _CLIPBOARD_JXA if exclude_history else _RESTORE_CLIPBOARD_JXA
         payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -371,6 +441,27 @@ def set_clipboard_text(text: str, *, exclude_history: bool = True,
     if not ok:
         _warn(f"could not reach the clipboard: {reason}")
     return ok
+
+
+def set_clipboard_text(text: str, *, exclude_history: bool = True,
+                       transient: bool = False) -> bool:
+    """Write text to the native pasteboard, concealed unless it is being restored.
+
+    Tk owns its selection only while the interpreter lives. `pbcopy` persists but cannot
+    carry `org.nspasteboard.ConcealedType` / `TransientType` / `AutoGeneratedType`, so
+    dictation and restore use NSPasteboard through the live helper or JXA.
+    """
+    helper = _helper
+    if exclude_history and not transient and helper is not None and getattr(helper, "alive", False):
+        helper_lock = getattr(helper, "_paste_lock", None) or contextlib.nullcontext()
+        payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        with _helper_paste_lock, helper_lock:
+            why = helper.clipboard("clip", 0, payload)
+        if why is None:
+            return True
+        _warn(f"could not reach the clipboard: {why}")
+        return False
+    return _write_clipboard(text, exclude_history=exclude_history, transient=transient)
 
 
 # -- the clipboard Flow borrows -------------------------------------------------------
@@ -397,6 +488,8 @@ class _Borrowed:
         self.pending = False
         #: What the user had before that first send, or None when nothing is owed.
         self.owed: str | None = None
+        #: Whether the borrowed pasteboard carried org.nspasteboard.ConcealedType.
+        self.owed_concealed = False
         #: What Flow last wrote, so the restore can tell whether it is still there.
         self.written: str | None = None
         self.due = 0.0
@@ -404,6 +497,7 @@ class _Borrowed:
 
 
 _BORROWED = _Borrowed()
+_osascript_paste_lock = threading.Lock()
 
 
 def _borrow(restore: bool) -> str | None:
@@ -420,10 +514,16 @@ def _borrow(restore: bool) -> str | None:
             _BORROWED.due = max(_BORROWED.due, time.monotonic() + RESTORE_DELAY_SEC)
             return _BORROWED.owed
     previous = get_clipboard_text()
+    if not previous:
+        return None
+    concealed = _clipboard_has_concealed()
+    with _BORROWED.lock:
+        if not _BORROWED.pending:
+            _BORROWED.owed_concealed = concealed
     # Empty is an empty clipboard or one holding an image or files, which `pbpaste`
     # cannot tell apart: either way there is no text to give back, and writing "" over
     # Flow's text would only take away the thing just dictated.
-    return previous or None
+    return previous
 
 
 def _write(text: str) -> bool:
@@ -441,6 +541,7 @@ def _release() -> None:
     with _BORROWED.lock:
         _BORROWED.pending = False
         _BORROWED.owed = None
+        _BORROWED.owed_concealed = False
 
 
 def _restore_later(previous: str | None) -> None:
@@ -472,29 +573,34 @@ def _restore_worker() -> None:
                 if not _BORROWED.pending or _BORROWED.owed is None:
                     _BORROWED.pending = False
                     _BORROWED.owed = None
+                    _BORROWED.owed_concealed = False
                     _BORROWED.worker = None
                     return
         if wait > 0:
             time.sleep(wait)
             continue
-        now = get_clipboard_text()
-        with _BORROWED.lock:
-            if not _BORROWED.pending or _BORROWED.owed is None:
+        with _osascript_paste_lock:
+            now = get_clipboard_text()
+            with _BORROWED.lock:
+                if not _BORROWED.pending or _BORROWED.owed is None:
+                    _BORROWED.worker = None
+                    return
+                if _BORROWED.due - time.monotonic() > 0:
+                    continue
+                owed = _BORROWED.owed
+                written = _BORROWED.written
+                concealed = _BORROWED.owed_concealed
+                kept = now is not None and written is not None and now != written
+                _BORROWED.pending = False
+                _BORROWED.owed = None
+                _BORROWED.owed_concealed = False
                 _BORROWED.worker = None
+            if kept:
+                _warn("kept what you copied since - the clipboard Flow borrowed was "
+                      "not put back")
                 return
-            if _BORROWED.due - time.monotonic() > 0:
-                continue
-            owed, written = _BORROWED.owed, _BORROWED.written
-            kept = now is not None and written is not None and now != written
-            _BORROWED.pending = False
-            _BORROWED.owed = None
-            _BORROWED.worker = None
-        if kept:
-            _warn("kept what you copied since - the clipboard Flow borrowed was "
-                  "not put back")
+            set_clipboard_text(owed, exclude_history=concealed, transient=True)
             return
-        set_clipboard_text(owed, exclude_history=False, transient=True)
-        return
 
 
 # -- the helper route -------------------------------------------------------------------
@@ -606,16 +712,18 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
     """
     refused = "not changed" if back else "not pasted"
     pid, bundle, name = front or helper.front
-    text, hazard = prepare(text, name, bundle)
+    title = _window_title(window)
+    text, hazard = prepare(text, name, bundle, title=title)
     if not text:
         _warn(f"{refused}: nothing left to paste")
         return False
-    if submit and hosts_terminal(bundle) and chr(10) in text:
+    suppressed_submit = (
+        submit and hosts_terminal(bundle, title=title) and ("\n" in text or "\r" in text)
+    )
+    if suppressed_submit:
         # Windows' `paste`: a terminal may be focused inside the editor, and Return
         # there would run every line. The paste goes in; the Return is the person's.
         submit = False
-        _warn(f"pasted, but not submitted: {name or 'that editor'} may have a terminal "
-              "focused, and Return would run every line - press it yourself")
     # The pasteboard is the helper's (NSPasteboard): every type of what was there is
     # kept, not only text, and put back only while nobody has copied since.
     helper_lock = getattr(helper, "_paste_lock", None) or contextlib.nullcontext()
@@ -635,6 +743,9 @@ def _paste_with_helper(helper, text: str, restore_clipboard: bool,
         if why is None or why == "submit":
             if why == "submit":
                 _warn("pasted, but not submitted: the window changed after the paste")
+            elif suppressed_submit:
+                _warn(f"pasted, but not submitted: {name or 'that editor'} may have a terminal "
+                      "focused, and Return would run every line - press it yourself")
             if restore_clipboard:
                 helper.clipboard("restore", HELPER_RESTORE_MS)
             return True
@@ -680,6 +791,33 @@ def paste(
     if not text:
         return False
     aimed = _aimed_at(hwnd)
+    if hwnd not in (None, 0) and aimed is None:
+        helper = _live_helper(False)
+        if helper is not None:
+            try:
+                from . import windows_mac as _wm  # noqa: PLC0415
+
+                flow_owned = bool(_wm.owned_by_flow(hwnd))
+            except Exception:
+                flow_owned = False
+            if flow_owned:
+                _warn("not pasted: Flow had the focus, not the window you were aiming at")
+                return False
+            clean = landing.strip_unsafe_controls(text)
+            if not clean:
+                _warn("not pasted: nothing left to paste")
+                return False
+            helper_lock = getattr(helper, "_paste_lock", None) or contextlib.nullcontext()
+            with _helper_paste_lock, helper_lock:
+                copied = helper.clipboard(
+                    "clip", 0, base64.b64encode(clean.encode("utf-8")).decode("ascii")
+                ) is None
+            if copied:
+                _warn("not pasted: the target window is no longer available"
+                      " - the text is on the clipboard, so Cmd-V puts it in")
+            else:
+                _warn("not pasted: the target window is no longer available")
+            return False
     helper = _live_helper(aimed is not None)
     if helper is not None:
         return _paste_with_helper(helper, text, restore_clipboard, submit, aimed,
@@ -728,90 +866,120 @@ def _paste_with_osascript(text: str, restore_clipboard: bool, submit: bool) -> b
     when the pill has taken the front (a click on it), the frontmost app *is* Flow, and
     the only safe answer here is the refusal below.
     """
-    # Asked before anything is touched, so the refusal costs no clipboard — and asked
-    # *once*, because the answer decides both whether to paste at all and what to paste.
-    name, bundle = frontmost()
-    if name.lower() in FLOW_NAMES and _give_back():
-        name, bundle = frontmost()
-    if name.lower() in FLOW_NAMES:
-        _warn(f"not pasted: {name} had the focus, not the window you were aiming at")
-        return False
-
-    # P7's guarantee, on the platform that had none: a draft ending in a newline does not
-    # paste into a shell, it runs. Classified before the clipboard is touched, the same
-    # order `inject.paste` uses and for the same reason.
-    text, hazard = prepare(text, name, bundle)
-    if not text:
-        _warn("not pasted: nothing left to paste")
-        return False
-
-    # The bundle id is about to be spelled into AppleScript source, so it is checked
-    # before anything is touched. Real identifiers are reverse-DNS — letters, digits,
-    # dots and hyphens — and anything else is either not an identifier at all or a
-    # string that could close the literal and keep going. Refused rather than escaped:
-    # escaping is a second parser to be right about, and an app whose id fails this is
-    # not one Flow can name in the guard below. Empty is the exception, and it is the
-    # frontmost query failing — almost always the Accessibility refusal, which the
-    # keystroke script then reports properly with `permission_note`. Refusing on it here
-    # would replace that note with a less useful one.
-    if bundle and not _safe_bundle(bundle):
-        _warn(f"not pasted: Flow could not identify {name or 'the window in front'} "
-              f"safely enough to aim at it")
-        return False
-
-    previous = _borrow(restore_clipboard)
-    if not _write(text):
-        return False
-
-    if hazard:
-        # Refused after the clipboard write, and that write is the whole recovery: the
-        # Cmd-V Flow declines to synthesise is the one the user can press deliberately.
-        # `inject.paste`'s reasoning, word for word. No restore, for the same reason —
-        # it would take away the thing the hand needs.
-        _warn(f"not pasted: {hazard} - the text is on the clipboard, so Cmd-V is yours")
-        _release()
-        return False
-
-    # One script rather than two calls: each `osascript` is a process launch, and the gap
-    # between a Cmd-V and a Return is exactly where another window could come forward and
-    # take the Return.
-    #
-    # And the target is asked again *inside* that script, because the question above was
-    # asked two process launches ago (`pbpaste`, `pbcopy`) and its answer decided the
-    # payload. A window that came forward in between would receive a paste prepared for
-    # somebody else — the newline kept for an editor, landing in a terminal. Same check
-    # `inject.resolve` makes on Windows, done where no further launch can separate it
-    # from the keystroke. 9001 means nothing was pasted; 9002 is the same question asked
-    # again before the Return, after the paste did land.
-    guard = _guard(bundle, 9001)
-    keys = [*guard, 'keystroke "v" using command down']
-    if submit:
-        # `key code 36` is Return. Spelled as a code because `keystroke return` sends the
-        # character, and an app that tells them apart gets a newline instead of a send.
-        # The delay lets the paste land first — without it both events arrive in the same
-        # turn of the target's run loop and the Return can win.
-        keys += ["delay 0.05", *_guard(bundle, 9002), "key code 36"]
-    script = chr(10).join(['tell application "System Events"', *keys, "end tell"])
-    ok, reason = _run(["/usr/bin/osascript", "-e", script])
-    if not ok:
-        if "9002" in reason:
-            # The text is in the window; only the Return was declined. Not "not pasted",
-            # which would send the user looking for text already in front of them.
-            _warn("pasted, but not submitted: the window changed after the paste")
-            if restore_clipboard:
-                _restore_later(previous)
-            return True
-        _release()
-        if "9001" in reason:
-            _warn("not pasted: the target window changed before Send"
-                  " - the text is on the clipboard, so Cmd-V puts it in")
+    with _osascript_paste_lock:
+        # Asked before anything is touched, so the refusal costs no clipboard — and asked
+        # *once*, because the answer decides both whether to paste at all and what to paste.
+        query_ok, name, bundle, query_err = _query_frontmost()
+        if query_ok and name.lower() in FLOW_NAMES and _give_back():
+            query_ok, name, bundle, query_err = _query_frontmost()
+        if not query_ok or (not name and not bundle):
+            clean = landing.strip_unsafe_controls(text)
+            if not clean:
+                _warn("not pasted: nothing left to paste")
+                return False
+            copied = _write(clean)
+            _release()
+            if automation_denied(query_err):
+                _warn(automation_note())
+            elif denied(query_err):
+                _warn(permission_note())
+            else:
+                suffix = " - the text is on the clipboard, so Cmd-V puts it in" if copied else ""
+                _warn(f"not pasted: {query_err or 'could not identify the frontmost window'}{suffix}")
             return False
-        if automation_denied(reason):
-            _warn(automation_note())
-        else:
-            _warn(permission_note() if denied(reason) else f"not pasted: {reason}")
-        return False
+        if name.lower() in FLOW_NAMES:
+            _warn(f"not pasted: {name} had the focus, not the window you were aiming at")
+            return False
 
-    if restore_clipboard:
-        _restore_later(previous)
-    return True
+        title = ""
+        try:
+            raw_wid = windows_mac.foreground_hwnd()
+            if isinstance(raw_wid, int) and not isinstance(raw_wid, bool) and raw_wid:
+                title = _window_title(raw_wid)
+        except Exception:
+            title = ""
+
+        # P7's guarantee, on the platform that had none: a draft ending in a newline does not
+        # paste into a shell, it runs. Classified before the clipboard is touched, the same
+        # order `inject.paste` uses and for the same reason.
+        text, hazard = prepare(text, name, bundle, title=title)
+        if not text:
+            _warn("not pasted: nothing left to paste")
+            return False
+
+        # The bundle id (or unbundled process name) is about to be spelled into AppleScript
+        # source, so it is checked before anything is touched.
+        if bundle and not _safe_bundle(bundle):
+            _warn(f"not pasted: Flow could not identify {name or 'the window in front'} "
+                  "safely enough to aim at it")
+            return False
+        if not bundle and not _SAFE_NAME_RE.match(name):
+            _warn(f"not pasted: Flow could not identify {name or 'the window in front'} "
+                  "safely enough to aim at it")
+            return False
+
+        suppressed_submit = (
+            submit and hosts_terminal(bundle, title=title) and ("\n" in text or "\r" in text)
+        )
+        if suppressed_submit:
+            submit = False
+
+        previous = _borrow(restore_clipboard)
+        if not _write(text):
+            return False
+
+        if hazard:
+            # Refused after the clipboard write, and that write is the whole recovery: the
+            # Cmd-V Flow declines to synthesise is the one the user can press deliberately.
+            # `inject.paste`'s reasoning, word for word. No restore, for the same reason —
+            # it would take away the thing the hand needs.
+            _warn(f"not pasted: {hazard} - the text is on the clipboard, so Cmd-V is yours")
+            _release()
+            return False
+
+        # One script rather than two calls: each `osascript` is a process launch, and the gap
+        # between a Cmd-V and a Return is exactly where another window could come forward and
+        # take the Return.
+        #
+        # And the target is asked again *inside* that script, because the question above was
+        # asked two process launches ago (`pbpaste`, `pbcopy`) and its answer decided the
+        # payload. A window that came forward in between would receive a paste prepared for
+        # somebody else — the newline kept for an editor, landing in a terminal. Same check
+        # `inject.resolve` makes on Windows, done where no further launch can separate it
+        # from the keystroke. 9001 means nothing was pasted; 9002 is the same question asked
+        # again before the Return, after the paste did land.
+        guard = _guard(bundle, 9001, name=name)
+        keys = [*guard, 'keystroke "v" using command down']
+        if submit:
+            # `key code 36` is Return. Spelled as a code because `keystroke return` sends the
+            # character, and an app that tells them apart gets a newline instead of a send.
+            # The delay lets the paste land first — without it both events arrive in the same
+            # turn of the target's run loop and the Return can win.
+            keys += ["delay 0.05", *_guard(bundle, 9002, name=name), "key code 36"]
+        script = chr(10).join(['tell application "System Events"', *keys, "end tell"])
+        ok, reason = _run(["/usr/bin/osascript", "-e", script])
+        if not ok:
+            if "9002" in reason:
+                # The text is in the window; only the Return was declined. Not "not pasted",
+                # which would send the user looking for text already in front of them.
+                _warn("pasted, but not submitted: the window changed after the paste")
+                if restore_clipboard:
+                    _restore_later(previous)
+                return True
+            _release()
+            if "9001" in reason:
+                _warn("not pasted: the target window changed before Send"
+                      " - the text is on the clipboard, so Cmd-V puts it in")
+                return False
+            if automation_denied(reason):
+                _warn(automation_note())
+            else:
+                _warn(permission_note() if denied(reason) else f"not pasted: {reason}")
+            return False
+
+        if suppressed_submit:
+            _warn(f"pasted, but not submitted: {name or 'that editor'} may have a terminal "
+                  "focused, and Return would run every line - press it yourself")
+        if restore_clipboard:
+            _restore_later(previous)
+        return True

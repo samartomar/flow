@@ -13,6 +13,7 @@ _PORT = 11434
 # Qwen counts reasoning against this limit even with think=False. Live control
 # truncated a single action at 768 tokens. The separate 15 s freshness check still applies.
 _OPTIONS = {"temperature": 0, "num_ctx": 8192, "num_predict": 1536}
+_OLLAMA_ENDPOINTS: set[tuple[int, str]] = set()
 
 
 class LocalError(DeskDiveError):
@@ -20,7 +21,10 @@ class LocalError(DeskDiveError):
 
 
 async def _request(path, payload, *, port=None, prefix="/api/", timeout=120):
-    connection = http.client.HTTPConnection("127.0.0.1", _PORT if port is None else port, timeout=timeout)
+    target_port = _PORT if port is None else port
+    if type(target_port) is not int or not 1024 <= target_port <= 65535:
+        raise LocalError("Use a local API port from 1024 to 65535.")
+    connection = http.client.HTTPConnection("127.0.0.1", target_port, timeout=timeout)
     stopped = threading.Event()
     lock = threading.Lock()
     closed = False
@@ -67,8 +71,8 @@ async def _request(path, payload, *, port=None, prefix="/api/", timeout=120):
                     pass
 
 
-async def check_ollama(model=MODEL):
-    info = await _request("show", {"model": model})
+async def check_ollama(model=MODEL, port=None):
+    info = await _request("show", {"model": model}, port=port)
     if info.get("remote_host") or info.get("remote_model") or "vision" not in info.get("capabilities", []):
         raise LocalError("A local vision model is required.")
 
@@ -128,19 +132,31 @@ async def discover(port, *, owner=None):
     models = data.get("data", [])
     if not isinstance(models, list):
         raise LocalError("Invalid local model list.")
-    return [m["id"] for m in models if isinstance(m, dict)
-            and (owner is None or m.get("owned_by") == owner)
-            and isinstance(m.get("id"), str) and 0 < len(m["id"]) <= 180
-            and m["id"].isprintable() and not m.get("remote_host")
-            and not m.get("remote_model") and m.get("vision") is not False]
+    found = []
+    for m in models:
+        if not (isinstance(m, dict)
+                and (owner is None or m.get("owned_by") == owner)
+                and isinstance(m.get("id"), str) and 0 < len(m["id"]) <= 180
+                and m["id"].isprintable() and not m.get("remote_host")
+                and not m.get("remote_model") and m.get("vision") is not False):
+            continue
+        is_ollama = port == _PORT or str(m.get("owned_by") or "").lower() in ("library", "ollama")
+        if is_ollama:
+            try:
+                await check_ollama(m["id"], port=port)
+            except LocalError:
+                continue
+            _OLLAMA_ENDPOINTS.add((port, m["id"]))
+        found.append(m["id"])
+    return found
 
 
 async def api_step(endpoint, rules, prompt, image, schema):
     from . import desktop_splash
 
     port, model = endpoint
-    if port == 11434:
-        await check_ollama(model)
+    if port == _PORT or (port, model) in _OLLAMA_ENDPOINTS:
+        await check_ollama(model, port=port)
     image_url = image if image.startswith("data:") else "data:image/png;base64," + image
     payload = dict(model=model, stream=False, temperature=0, max_tokens=1536,
                    messages=[dict(role="system", content=rules),

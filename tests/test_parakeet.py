@@ -475,7 +475,8 @@ class TestTheShippedTables(unittest.TestCase):
 
     def test_cpu_english_requests_the_v2_decoder(self):
         runtime = _FakeRuntime().patch(self)
-        parakeet.load_model("v2-int8")
+        with tempfile.TemporaryDirectory() as tmp:
+            parakeet.load_model("v2-int8", model_dir=Path(tmp))
         self.assertEqual(runtime.built[0][0], "nemo-parakeet-tdt-0.6b-v2")
 
     def test_english_v2_runs_on_windows_and_mac_cpu(self):
@@ -789,6 +790,9 @@ class TestParakeetReal(unittest.TestCase):
         params = inspect.signature(onnx_asr.load_model).parameters
         for name in ("model", "path", "quantization", "sess_options", "providers"):
             self.assertIn(name, params)
+        import onnx_asr.loader
+        mgr_params = inspect.signature(onnx_asr.loader.Manager.create_asr).parameters
+        self.assertIn("offline", mgr_params)
 
     def test_the_result_still_carries_text_and_logprobs(self):
         from onnx_asr.adapters import TextResultsAsrAdapter, TimestampedResult
@@ -945,3 +949,55 @@ class TestSecurityAndReliabilityHardening(_TempCase):
         # Holding the RLock around load()+_recognise() prevents that race.
         self.assertIsInstance(t._lock, type(parakeet.threading.RLock()))
         self.assertEqual(t.text(np.full(1600, 0.1, dtype=np.float32)), "hello world")
+
+    def test_cpu_load_verifies_small_file_hashes_and_rejects_symlinks_and_offline(self):
+        _FakeRuntime().patch(self)
+        root = self.put("fp32")
+        # Same-length tampering of vocab.txt must fail CPU load integrity check.
+        (root / "vocab.txt").write_bytes(b"XXXXX")
+        self.assertEqual((root / "vocab.txt").stat().st_size, len(b"vocab"))
+        t = parakeet.ParakeetTranscriber("fp32", model_dir=root)
+        with self.assertRaises(parakeet.NotAvailable):
+            t.load()
+
+        # Restore valid vocab, then test symlink rejection.
+        (root / "vocab.txt").write_bytes(b"vocab")
+        link_root = self.tmp / "fp32-link"
+        try:
+            link_root.symlink_to(root, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.assertFalse(parakeet.model_present("fp32", link_root))
+        with self.assertRaises(parakeet.NotAvailable):
+            parakeet.load_model("fp32", model_dir=link_root)
+
+        # Offline Manager path is used when onnx_asr.loader.Manager supports offline=True.
+        seen = []
+
+        class FakeManager:
+            def __init__(self, **kw):
+                seen.append(("init", kw))
+
+            def create_asr(self, model, local_dir=None, *, quantization=None, offline=None):
+                seen.append(("create", model, local_dir, quantization, offline))
+                return _Adapter()
+
+        fake_mod = SimpleNamespace(
+            load_model=lambda *a, **k: None,
+            loader=SimpleNamespace(Manager=FakeManager),
+        )
+        with mock.patch.dict(sys.modules, {"onnx_asr": fake_mod}):
+            parakeet.load_model("fp32", model_dir=root)
+        self.assertEqual(seen[-1], ("create", parakeet.ONNX_ASR_NAME, root, None, True))
+
+        # Mocked load_model without loader.Manager sets HF_HUB_OFFLINE=1 temporarily.
+        observed_env = []
+        fake_legacy = SimpleNamespace(
+            load_model=lambda *a, **k: (observed_env.append(os.environ.get("HF_HUB_OFFLINE")), _Adapter())[1]
+        )
+        with mock.patch.dict("os.environ", {}, clear=False), \
+                mock.patch.dict(sys.modules, {"onnx_asr": fake_legacy}):
+            os.environ.pop("HF_HUB_OFFLINE", None)
+            parakeet.load_model("fp32", model_dir=root)
+            self.assertIsNone(os.environ.get("HF_HUB_OFFLINE"))
+        self.assertEqual(observed_env, ["1"])

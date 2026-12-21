@@ -247,3 +247,26 @@ jobs:
           out=$("$RUNNER_TEMP/flow-keys" --check)
           echo "$out"
           case "$out" in *listen=*post=*) ;; *) echo "expected listen= post="; exit 1 ;; esac
+
+  dependency-audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Export locked dependency graph
+        run: uv export --frozen --all-extras --all-groups --no-emit-project -o "$RUNNER_TEMP/locked-all.txt"
+      - name: Audit locked dependencies and runtime manifests
+        run: |
+          set -euo pipefail
+          uvx pip-audit --disable-pip --strict -r "$RUNNER_TEMP/locked-all.txt"
+          uvx pip-audit --disable-pip --strict -r flow/live-requirements.txt
+          uvx pip-audit --disable-pip --strict -r flow/voice-requirements.txt
+          uvx pip-audit --disable-pip --strict -r flow/edge-requirements.txt

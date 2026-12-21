@@ -90,7 +90,7 @@ class Home:
         """The server, started the first time it is needed."""
         with self._state_lock():
             if self._server is None:
-                server = HomeServer(self.api.handle)
+                server = HomeServer(self.api.handle, on_auth=window.cleanup_bootstraps)
                 server.start()
                 from ..recovery import save_connection
 

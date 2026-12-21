@@ -143,7 +143,7 @@ def _options(raw: list) -> tuple[Option, ...]:
     once = [o for o in allows if o.kind == "allow_once"]
     if len(once) > 1:
         return tuple(once + rejects[:1])
-    first = (once or allows)[:1]
+    first = once[:1]
     return tuple(first + rejects[:1])
 
 
@@ -214,8 +214,12 @@ class Jobs:
             return True
         if q.plan and pick.allows:
             try:
-                switched = self._to_edit_mode(job, wait=False)
+                switched = self._to_edit_mode(job, wait=True)
             except acp.AgentError as exc:
+                try:
+                    agent.reply(q.rid, {"outcome": {"outcome": "cancelled"}})
+                except acp.AgentError:
+                    pass
                 self._end(job, FAILED, str(exc))
                 job._stop.set()
                 return True
@@ -312,7 +316,7 @@ class Jobs:
             return False
         params = {"sessionId": sid, "configId": pick[0], "value": pick[1]}
         if wait:
-            agent.request("session/set_config_option", params, acp.START_SEC)
+            agent.request("session/set_config_option", params, min(5.0, acp.START_SEC))
         else:
             # On a permission answer: send without waiting, and do not retain the response id.
             agent.send_request("session/set_config_option", params, forget=True)
@@ -443,7 +447,9 @@ class Jobs:
             if kind == "agent_message_chunk":
                 content = update.get("content") or {}
                 if content.get("type") == "text":
-                    job.text += content.get("text", "")
+                    piece = content.get("text", "")
+                    if isinstance(piece, str) and piece and len(job.text) < acp.OUTPUT_MAX_CHARS:
+                        job.text += piece[:acp.OUTPUT_MAX_CHARS - len(job.text)]
             elif kind == "tool_call" and update.get("title"):
                 job.doing = str(update["title"])[:80]
 
@@ -458,8 +464,20 @@ class Jobs:
                 asked = False
             else:
                 title = str(call.get("title") or "a request")
-                plan = (job.phase == "plan" and (call.get("kind") == "switch_mode"
-                                                 or "plan" in title.lower()))
+                kind = str(call.get("kind") or "")
+                raw = call.get("rawInput")
+                plan = (
+                    job.phase == "plan"
+                    and (
+                        kind == "switch_mode"
+                        or (
+                            kind in ("", "plan")
+                            and isinstance(raw, dict)
+                            and isinstance(raw.get("plan"), str)
+                            and bool(raw["plan"].strip())
+                        )
+                    )
+                )
                 detail = _text_of(call)
                 if len(options) > 2:
                     detail = (detail + "\n\n" if detail else "") + "\n".join(

@@ -200,6 +200,27 @@ class DesktopTrust(unittest.TestCase):
             eye = DesktopEye(None, None, prefs)
             self.assertIsNone(eye.binary)
             self.assertTrue(eye.installed)
+            self.assertTrue(eye.read_only)
+
+    def test_desktop_eye_defaults_to_read_only_and_preserves_explicit_false(self):
+        import tempfile
+        import json
+        from pathlib import Path
+        from flow.desktop_eye import DesktopEye, _MAC_DIGEST
+        with tempfile.TemporaryDirectory() as folder:
+            fresh = DesktopEye(None, None, Path(folder) / "missing.json")
+            self.assertTrue(fresh.read_only)
+
+            prefs = Path(folder) / "config.json"
+            prefs.write_text(json.dumps({"path": str(Path(folder) / "deskdive"), "sha256": _MAC_DIGEST}))
+            self.assertTrue(DesktopEye(None, None, prefs).read_only)
+
+            prefs.write_text(json.dumps({
+                "path": str(Path(folder) / "deskdive"),
+                "sha256": _MAC_DIGEST,
+                "read_only": False,
+            }))
+            self.assertFalse(DesktopEye(None, None, prefs).read_only)
 
     @unittest.skipUnless(os.name == "posix", "Mac desktop transport")
     def test_disconnect_does_not_follow_settings_symlinks(self):
@@ -415,3 +436,87 @@ class PickerLifecycle(unittest.TestCase):
             elapsed = time.monotonic() - started
         self.assertEqual(ans, ("ok", "ollama"))
         self.assertLess(elapsed, 1.0)
+
+
+class DesktopControlSafeguards(unittest.IsolatedAsyncioTestCase):
+    def _turn(self, *, question="check the editor", target_app=("Notes", 101)):
+        import threading
+        import time
+        from unittest.mock import AsyncMock
+        from flow.desktop_ask import DesktopTurn
+        from flow.deskdive import ActionResult
+
+        turn = DesktopTurn(None, None, control=True)
+        turn._halt = threading.Event()
+        turn.question = question
+        turn.target_app = target_app
+        turn.bind(lambda: True, lambda: (101, 1))
+        turn.focus = (101, 1)
+        turn.image = object()
+        turn.captured = time.monotonic()
+        turn.client = AsyncMock()
+        turn.client.status.return_value = "running"
+        turn.client.act.return_value = ActionResult("verified", "uncertain")
+        turn.client.semantic.return_value = ActionResult("executed", None)
+        return turn
+
+    async def test_target_app_blocks_cross_app_semantic_and_app_switch_chords(self):
+        turn = self._turn()
+        res1 = await turn.execute("flow_semantic", {
+            "intent": "launch_app", "target": "Terminal", "expected_effect": "opened",
+        })
+        self.assertFalse(res1["success"])
+        turn.client.semantic.assert_not_called()
+
+        turn.image = object()
+        res2 = await turn.execute("flow_semantic", {
+            "intent": "focus_window", "target": "Safari", "expected_effect": "focused",
+        })
+        self.assertFalse(res2["success"])
+        turn.client.semantic.assert_not_called()
+
+        for chord in (["Command", "Tab"], ["cmd", "space"], ["ctrl", "up"]):
+            turn.image = object()
+            res = await turn.execute("flow_action", {"action": {"key": {"chord": chord}}})
+            self.assertFalse(res["success"], chord)
+        turn.client.act.assert_not_called()
+
+        turn.image = object()
+        ok = await turn.execute("flow_semantic", {
+            "intent": "focus_window", "target": "Notes", "expected_effect": "focused",
+        })
+        self.assertTrue(ok["success"])
+        turn.client.semantic.assert_awaited_once()
+
+    async def test_unrequested_open_url_and_launch_app_require_local_resume(self):
+        import asyncio
+        turn = self._turn(question="summarize this window", target_app=None)
+
+        async def resume_soon():
+            while not turn.pause.is_set():
+                await asyncio.sleep(0.01)
+            self.assertTrue(turn.status.startswith("Paused"))
+            turn.resume.set()
+
+        task = asyncio.create_task(resume_soon())
+        res = await asyncio.wait_for(turn.execute("flow_semantic", {
+            "intent": "open_url", "target": "https://example.com/docs", "expected_effect": "opened",
+        }), 2.0)
+        await task
+        self.assertTrue(res["success"])
+        self.assertIn(("open_url", "https://example.com/docs"), turn._approved_semantics)
+
+        turn2 = self._turn(question="open example.com docs", target_app=None)
+        res2 = await turn2.execute("flow_semantic", {
+            "intent": "open_url", "target": "https://example.com/docs", "expected_effect": "opened",
+        })
+        self.assertTrue(res2["success"])
+        self.assertFalse(turn2.pause.is_set())
+
+    async def test_mutating_call_budget_blocks_past_limit(self):
+        from flow.desktop_ask import DesktopTurn
+        turn = self._turn(target_app=None)
+        turn._mutating_calls = DesktopTurn.MAX_MUTATING_CALLS
+        res = await turn.execute("flow_action", {"action": {"text": "blocked"}})
+        self.assertFalse(res["success"])
+        turn.client.act.assert_not_called()

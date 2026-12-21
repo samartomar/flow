@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from tkinter import ttk
 
 from . import transforms
-from .ui import mac_activate
+from .ui import _copy_to_clipboard, mac_activate
 from .windows_mac import foreground_hwnd, restore_panel_target, selected_text
 
 
@@ -136,9 +136,8 @@ def show_changes(root):
     home, selection, owner, edit = change
     result = edit.result
     if not edit.applied:
-        root.clipboard_clear()
-        root.clipboard_append(result)
-        root._say("Copied")
+        err = _copy_to_clipboard(root, result)
+        root._say(err or "Copied")
         return
     existing = vars(root).get("transform_window")
     if existing is not None:
@@ -211,9 +210,8 @@ def show_changes(root):
             status.set("This change is no longer available.")
 
     def copy():
-        root.clipboard_clear()
-        root.clipboard_append(result)
-        status.set("Copied")
+        err = _copy_to_clipboard(root, result)
+        status.set(err or "Copied")
 
     menu = ttk.Menubutton(bar, text="Transform again")
     choices = tk.Menu(menu, tearoff=False)

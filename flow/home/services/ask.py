@@ -117,6 +117,8 @@ class AskService:
             "history": history,
             "project": {"current": live["workspace"],
                         "recent": list(getattr(self.api.profile, "workspaces", []) or [])
+                        if self.api.profile is not None else [],
+                        "trusted": list(getattr(self.api.profile, "trusted_workspaces", []) or [])
                         if self.api.profile is not None else []},
             "shortcuts": self.api._shortcut_names(),
             "hands_free": live["hands_free"],
@@ -156,7 +158,9 @@ class AskService:
         if not isinstance(conv, str) or not conv:
             raise ApiError("name the conversation to delete")
         window = getattr(self.api.home, "flow_window", None) or getattr(self.api.session, "flow_window", None)
-        if window is not None and body.get("confirmed") is True:
+        if window is not None:
+            if body.get("confirmed") is not True:
+                raise ApiError("confirm deleting that conversation")
             try:
                 call_mutating(self.api, lambda: window.delete_library_item("conversation", conv))
             except ValueError as exc:

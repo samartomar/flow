@@ -25,6 +25,7 @@ from ...history import (
     answers_by_question,
     matches,
 )
+from ...session import RECENT_ANSWERED, RECENT_ASKED
 from ..api import (
     HISTORY_PAGE,
     ApiError,
@@ -241,9 +242,9 @@ class HistoryService:
                 try:
                     (profile.path.parent / name).unlink(missing_ok=True)
                 except OSError as exc:
-                    raise ApiError(f"could not delete accuracy history: {exc}")
+                    raise ApiError("could not delete accuracy history") from exc
         if not self.api._call(apply):
-            raise ApiError(f"could not save {profile.path}")
+            raise ApiError("could not save settings")
         h.paused = False
         return self.api.history_page({})
 
@@ -258,7 +259,7 @@ class HistoryService:
             return profile.save()
 
         if not self.api._call(apply):
-            raise ApiError(f"could not save {profile.path}")
+            raise ApiError("could not save settings")
         return self.api._history_view(body)
 
     def history_pause(self, body: dict) -> dict:
@@ -290,7 +291,7 @@ class HistoryService:
             if not isinstance(entry_id, str) or not self.api._history().remove(entry_id):
                 raise ApiError("that entry is already gone")
         except OSError as exc:
-            raise ApiError(str(exc), 503) from exc
+            raise ApiError("could not delete that entry - try again", 503) from exc
         return self.api._history_view(body)
 
     def history_clear(self, body: dict) -> dict:
@@ -298,7 +299,17 @@ class HistoryService:
         try:
             self.api._history().clear(DICTATION)
         except OSError as exc:
-            raise ApiError(str(exc), 503) from exc
+            raise ApiError("could not clear history - try again", 503) from exc
+
+        def clear_recent() -> None:
+            recent = getattr(self.api.session, "_recent", None)
+            if recent is None:
+                return
+            kept = [item for item in recent if item[0] in (RECENT_ASKED, RECENT_ANSWERED)]
+            recent.clear()
+            recent.extend(kept)
+
+        call_mutating(self.api, clear_recent)
         return self.api._history_view(body)
 
     def history_fix(self, body: dict) -> dict:

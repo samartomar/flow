@@ -126,6 +126,27 @@ def _text_list(value, cap: int) -> list[str]:
     return [t for t in (_text(v) for v in value) if t][:cap]
 
 
+def _trusted_workspaces(value, _default=None) -> list[str]:
+    """Validated canonical absolute paths for locally trusted workspaces."""
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        raw = _text(item)
+        if not raw or "\x00" in raw or not os.path.isabs(raw):
+            continue
+        real = os.path.realpath(raw)
+        key = path_key(real)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(real)
+        if len(out) >= MAX_WORKSPACES:
+            break
+    return out
+
+
 def _pair(value) -> list[int] | None:
     """A pair of whole numbers, or None. Never raises, for anything.
 
@@ -502,6 +523,9 @@ class Profile:
         #: this machine has no business being one tap from grounding a question.
         #: Additive, schema stays 1, bounded at MAX_WORKSPACES on save *and* load.
         self.workspaces: list[str] = []
+        #: Workspaces explicitly trusted on this machine to run hooks, tools, or edits.
+        #: Never synced or exported via `portable.py`.
+        self.trusted_workspaces: list[str] = []
         #: Count edits so a single change never prompts a correction offer.
         self.pairs: Counter[str] = Counter()
         #: Utterances the router appended that the user then undid — the signature of a
@@ -849,6 +873,7 @@ class Profile:
             self.workspaces = take(
                 "workspaces", lambda v, _d: _text_list(v, MAX_WORKSPACES), []
             )
+            self.trusted_workspaces = take("trusted_workspaces", _trusted_workspaces, [])
             # Zero is the default *and* a legitimate value, so `take`'s "present but degraded"
             # rule does the right thing here for free: a file carrying `0` reports no fault,
             # and one carrying `-3` or `"lots"` names the field so `--stats` can say the total
@@ -938,6 +963,9 @@ class Profile:
                 self.theme = THEME_DEFAULT
             self.agents = take("agents", agents.clean, {})
             self.cli_model = take("cli_model", _text, "")
+            if not agents.valid_model(self.cli_model):
+                self.faults.append("cli_model")
+                self.cli_model = ""
             self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
             self.acp = take("acp", _flag, False)
             self.live_voice = take("live_voice", _flag, False)
@@ -955,9 +983,11 @@ class Profile:
             if self.screen not in SCREEN_MODES:
                 self.faults.append("screen")
                 self.screen = SCREEN_DEFAULT
-            self.cli_models = tuple(
-                take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
-            )
+            raw_cli_models = take("cli_models", lambda v, _d=None: _text_list(v, CLI_MODEL_CAP), [])
+            valid_cli_models = tuple(m for m in raw_cli_models if agents.valid_model(m))
+            if len(valid_cli_models) != len(raw_cli_models):
+                self.faults.append("cli_models")
+            self.cli_models = valid_cli_models
             self.engine = take("engine", _text, "")
             if self.engine and self.engine not in ENGINES:
                 self.faults.append("engine")
@@ -1076,6 +1106,7 @@ class Profile:
             "send_enter_word": self.send_enter_word,
             "workspace": self.workspace,
             "workspaces": list(self.workspaces[:MAX_WORKSPACES]),
+            "trusted_workspaces": list(self.trusted_workspaces[:MAX_WORKSPACES]),
             "words_dictated": self.words_dictated,
             "dictated_ms": self.dictated_ms,
             # Written back exactly as it was read, so a hand-edit survives every save
@@ -1308,6 +1339,40 @@ class Profile:
         self.workspaces = [w for w in self.workspaces if path_key(w) != key]
         self.workspaces.insert(0, path)
         del self.workspaces[MAX_WORKSPACES:]
+
+    def is_workspace_trusted(self, path: str | None) -> bool:
+        """Return True if *path* has been explicitly trusted on this machine."""
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            return False
+        raw = path.strip()
+        if not os.path.isabs(raw):
+            return False
+        target = path_key(os.path.realpath(raw))
+        if not target:
+            return False
+        return any(path_key(os.path.realpath(w)) == target for w in self.trusted_workspaces)
+
+    def set_workspace_trusted(self, path: str, trusted: bool) -> bool:
+        """Trust or untrust an absolute workspace path locally. Return True if changed."""
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            return False
+        raw = path.strip()
+        if not os.path.isabs(raw):
+            return False
+        real = os.path.realpath(raw)
+        target = path_key(real)
+        if not target:
+            return False
+        kept = [w for w in self.trusted_workspaces if path_key(os.path.realpath(w)) != target]
+        if trusted:
+            if len(kept) != len(self.trusted_workspaces):
+                return False
+            self.trusted_workspaces = ([real] + kept)[:MAX_WORKSPACES]
+            return True
+        if len(kept) == len(self.trusted_workspaces):
+            return False
+        self.trusted_workspaces = kept
+        return True
 
     def note_misroute(self, utterance: str) -> None:
         """An appended utterance the user immediately undid.
